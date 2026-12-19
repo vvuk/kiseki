@@ -6,23 +6,21 @@ schema "printer" version="1"
 node "heater" parent="" repeat="keyed" {
     help "A heater: a board heater output with its thermistor, the limits the device enforces and how the host controls it."
     doc "config.md#heaters-and-fans"
-    arg "name" type="name" required=#true help="Its name (`bed`, `hotend` and `chamber` also set the kind; M104/M109 address `hotend`)"
+    arg "name" type="name" required=#true help="Its name (`bed`, `hotend` and `chamber` also set the kind; a toolhead's heater is a hotend)"
     prop "output" type="socket" kind="heater" required=#true help="The board `heater` it switches, `<device>:<heater>`"
     prop "sensor" type="socket" kind="thermistor" required=#true help="The board `thermistor` on the same device, `<device>:<thermistor>`"
-    value "kind" type="enum" enum="bed hotend chamber other" help="What it heats: `hotend` takes the hotend's safety defaults, the others the bed's. Default from the name, else `other`"
+    value "kind" type="enum" enum="bed hotend chamber other" help="What it heats: `hotend` takes the hotend's safety defaults, the others the bed's. Default: `hotend` for a toolhead's heater, else from the name, else `other`"
     value "min-temp" type="f64" unit="C" default=0 range="-100..100" help="Colder reads as an open sensor"
     value "max-temp" type="f64" unit="C" range="30..500" required=#true help="Hard limit: the device shuts the heater down at it. At least 10 °C above `min-temp`"
     value "max-target" type="f64" unit="C" range="0..500" required=#true help="Highest target the host accepts, strictly below `max-temp` (5 to 10 °C below it)"
     value "max-power" type="f64" default=1.0 range="0..1" help="Duty cap, above 0 up to 1 (0 is refused: remove the node instead)"
     value "pwm-period-ms" type="f64" unit="ms" default=100 range="10..10000" help="Time-proportioning period (an SSR on mains: 1000)"
-    value "min-extrude-temp" type="f64" unit="C" range="0..500" help="Cold-extrusion minimum of an extruder using this heater (the extruder's own wins)"
     example #"""
         heater "hotend" output="main:HE0" sensor="main:TH0" {
             kind "hotend"
             sensor-type "epcos-b57560g104f"
             max-temp 285
             max-target 270
-            min-extrude-temp 170
             control "bang-bang" { hysteresis 2; }
         }
         """#

@@ -43,7 +43,7 @@ fn config(shaped: bool) -> PrinterConfig {
             frequency: 45.0,
             damping: 0.1,
         });
-        let e = cfg.extruder.as_mut().unwrap();
+        let e = cfg.extruder_mut().unwrap();
         e.pressure_advance = 0.05;
         e.pressure_advance_smooth_time = 0.03;
     }

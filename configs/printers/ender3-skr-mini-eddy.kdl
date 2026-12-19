@@ -65,7 +65,6 @@ kinematics "cartesian" {
     x "stepper-x"
     y "stepper-y"
     z "stepper-z"
-    e "extruder"
 }
 
 // Sense resistors 0.11 ohm come from the board file.
@@ -105,14 +104,20 @@ stepper "extruder" motor="main:E" {
     // move retracted; flipped to #true, 100 mm fed measured exact.
     invert-direction #true
 }
-extruder {
-    max-velocity 10
-    max-accel 500
-    max-extrude-only-velocity 10
-    max-extrude-only-accel 500
-    instantaneous-velocity 1
-    filament-diameter 1.75
-    nozzle-diameter 0.4
+toolhead "t0" {
+    heater "hotend"
+    part-fan "fan2"
+    extruder {
+        stepper "extruder"
+        max-velocity 10
+        max-accel 500
+        max-extrude-only-velocity 10
+        max-extrude-only-accel 500
+        instantaneous-velocity 1
+        filament-diameter 1.75
+        nozzle-diameter 0.4
+        min-extrude-temp 170
+    }
 }
 
 axis "x" {
@@ -216,7 +221,6 @@ heater "hotend" output="main:HE0" sensor="main:TH0" {
     min-temp 0                    // colder reads as an open sensor
     max-temp 275                  // hard limit: the device shuts down at it
     max-target 220                // highest target the host accepts (first runs)
-    min-extrude-temp 170
     control "bang-bang" { hysteresis 2; }
 }
 heater "bed" output="main:HB" sensor="main:THB" {

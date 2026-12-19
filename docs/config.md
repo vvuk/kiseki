@@ -75,7 +75,6 @@ kinematics "corexy" {
     max-velocity 300
     max-accel 3000
     square-corner-velocity 5           // cornering, mm/s (default 5; 0 = stop at corners)
-    e "extruder"                       // optional: the extruder stepper
     a "belt-a"                         // roles -> steppers (names are free)
     b "belt-b"
     z "z-left" "z-right"               // several motors per role
@@ -97,20 +96,24 @@ stepper "z1" motor="octo:MOTOR2" {     // a board driver socket (`driver "socket
     driver "tmc2209" sense-ohm=0.11    // the module plugged in (kind, sense resistor,
     run-current 0.8                    //   address=0 default); configured over the
 }                                      //   socket's own line like a soldered TMC2209
-extruder {                             // limits; the stepper is role `e` in `kinematics`
-    max-velocity 50                    // filament mm/s in moves with X/Y/Z (default 50)
-    max-accel 5000                     // filament mm/s^2 (default 5000)
-    max-extrude-only-velocity 60       // retract/unretract/priming (default max-velocity)
-    max-extrude-only-accel 5000        // (default max-accel)
-    instantaneous-velocity 1           // filament speed step allowed at a junction (default 1)
-    // pressure-advance 0.04           // s, off by default ("Pressure advance" below)
-    filament-diameter 1.75             // default 1.75
-    nozzle-diameter 0.4                // default 0.4
-    max-extrude-cross-section 0.64     // mm^2 per mm of path (default 4 x nozzle^2)
-    heater "hotend"                    // the heater melting its filament (default: the one named `hotend`)
-    min-extrude-temp 170               // default: the heater's min-extrude-temp, else 170 °C
-    allow-cold-extrusion #false        // default #false, see below
-    retraction { length 0.8; speed 35; }   // G10/G11 ("Firmware retraction" below)
+toolhead "t0" {                        // "Toolhead" below; tool=0 by default
+    heater "hotend"                    // the heater melting its filament (required with an extruder)
+    part-fan "part"                    // M106/M107 without P (optional; a manual fan)
+    extruder {
+        stepper "extruder"             // required: the stepper(s) driving the filament
+        max-velocity 50                // filament mm/s in moves with X/Y/Z (default 50)
+        max-accel 5000                 // filament mm/s^2 (default 5000)
+        max-extrude-only-velocity 60   // retract/unretract/priming (default max-velocity)
+        max-extrude-only-accel 5000    // (default max-accel)
+        instantaneous-velocity 1       // filament speed step allowed at a junction (default 1)
+        // pressure-advance 0.04       // s, off by default ("Pressure advance" below)
+        filament-diameter 1.75         // default 1.75
+        nozzle-diameter 0.4            // default 0.4
+        max-extrude-cross-section 0.64 // mm^2 per mm of path (default 4 x nozzle^2)
+        min-extrude-temp 170           // default 170 °C
+        allow-cold-extrusion #false    // default #false, see below
+        retraction { length 0.8; speed 35; }   // G10/G11 ("Firmware retraction" below)
+    }
 }
 axis "x" {
     position-min 0
@@ -266,8 +269,10 @@ remove stepper "z3"
 * Merge. A node with the identity of one already there merges into it:
   properties key by key, children recursively, new children appended. At
   the top level the identity is the type and, for the named types (list
-  below), the name; `kinematics`, `extruder`, `probing`, `machine`,
-  `z-tilt`, `bed-mesh` and the other unnamed nodes by type alone.
+  below), the name; `kinematics`, `probing`, `machine`, `z-tilt`,
+  `bed-mesh` and the other unnamed nodes by type alone. A block child
+  without a name (a toolhead's `extruder`, its `retraction`, an axis'
+  `homing`) merges the same way.
 * Arguments. A node's arguments beyond its name may be left out
   (`kinematics { max-velocity 400 }` keeps `"corexy"`); given, they
   replace. A changed kind merges like anything else: the values of the
@@ -380,7 +385,7 @@ include it:
   calibration leaves the defaults in force (a skipped eddy calibration:
   the probe is not calibrated, Z homing refuses).
 * `<path>` is always the full path from the top, type and key pairs:
-  `depends-on extruder "e0" nozzle`, `depends-on device "main" jumper
+  `depends-on toolhead "t0" extruder`, `depends-on device "main" jumper
   "X-DIAG"`, also inside a nested block. A word after a named type (or a
   keyed child, list above) is its name; every other word is a type.
 * Values: each child of the `depends-on` block must match the child of
@@ -410,19 +415,22 @@ include it:
 ### Kinematics and steppers
 
 **Roles.** `kinematics` maps roles to freely named steppers: cartesian
-`x`, `y`, `z`; CoreXY `a`, `b`, `z`; optional `e` for the extruder. A role
-takes one or more steppers (`z "z-left" "z-right"`, dual X `x "x1"
-"x2"`): several motors in parallel. Every role is required and every stepper
-mapped exactly once; errors name unknown steppers (did-you-mean), a
-stepper mapped twice, a missing or foreign role (CoreXY has no `x`), a
-stepper driving no role.
+`x`, `y`, `z`; CoreXY `a`, `b`, `z`. A role takes one or more steppers
+(`z "z-left" "z-right"`, dual X `x "x1" "x2"`): several motors in
+parallel. The extruder's steppers are not a role: a toolhead's `extruder
+{ stepper "..." }` names them ("Toolhead" below). Every role is required
+and every stepper drives exactly one role or one extruder; errors name
+unknown steppers (did-you-mean), a stepper named twice (naming both
+places), a missing or foreign role (CoreXY has no `x`), a stepper driving
+nothing.
 
 **Motor groups** ([motor-groups-proposal.md](proposals/motor-groups-proposal.md),
 `kiseki-config` `motor_group`). A role of two or more steppers is a motor
 group (user decision, `docs/decisions.md` "Motor groups"): the role line
-is the declaration. This holds for every role, `e` too: two extruder
-motors on one `e` role share one stream, and a dual-motor extruder with
-different gearing needs `group=#false`. `group=#false` on the role opts
+is the declaration. The same holds for a toolhead extruder's `stepper`
+line (its messages name `toolhead "t0" extruder`): two extruder motors on
+it share one stream, and a dual-motor extruder with different gearing
+needs `group=#false` there. `group=#false` on the role opts
 out (its motors run as independent motors); `group=#true` is the default
 written out; any `group=` on a role of one stepper is refused. Every
 grouped role is checked, whatever the device's step output (the output
@@ -640,29 +648,65 @@ axis "x" {
 | `realtime-priority` | `#true` | relay threads ask for `SCHED_FIFO`; `--no-rt` also turns it off; never in the simulator ([host-architecture.md](host-architecture.md) "Link threads") |
 | `password` | a string, or `#false` (`"kiseki"`) | the password of the daemon's TCP port, accepted wherever an API token is; `#false`: no password, API tokens only. Not empty, no space at either end, not 64 hex characters. Applied again at every config load (reload, SIGHUP); a change closes the connections opened with the old one ([06-running-kiseki.md](user/06-running-kiseki.md#access) "Access") |
 
-### Extruder
+### Toolhead
 
-A redesign that moves the extruder into a `toolhead` node is proposed in
-[proposals/toolhead-proposal.md](proposals/toolhead-proposal.md).
+A toolhead is the assembly that lays down filament: its extruder, the
+heater that melts the filament (with that heater's sensor) and its
+part-cooling fan. `toolhead "<name>" [tool=<n>] { ... }` (keys in the
+example above) puts it together from nodes named elsewhere: heaters, fans
+and steppers stay top-level. A toolhead names no device: its parts may be
+on the main board, on a toolhead board, or split.
 
-The extruder's stepper is role `e` in `kinematics` (several in parallel
-allowed); the optional `extruder` node holds its limits (keys in the
-example above). An `extruder` without an `e` role is an error; `stepper`
-inside `extruder` is refused. E is planned with X/Y/Z on any device.
+* `tool=` is the number G-code selects the toolhead by (0 to 99). With
+  one toolhead it may be left out (0). A name of the form `t<n>` must
+  match it (`toolhead "t2"` without `tool=2` is refused); the shipped
+  configs use `t0`.
+* `heater "<heater>"`: required with an extruder. M104/M109 address it,
+  whatever its name. The heater is of kind `hotend` unless it writes a
+  kind; another written kind is refused, and so is a heater without
+  `kind` whose name makes it the bed or the chamber (`bed`, `chamber`):
+  write `kind "hotend"` in it if it really is the hotend. A heater
+  belongs to at most one
+  toolhead. A heater of kind `hotend` that no toolhead names loads with a
+  warning (M104 cannot reach it).
+* `part-fan "<fan>"`: optional. M106/M107 without `P` set it; without a
+  `part-fan` they are refused (address a fan with `P<n>`), and a
+  toolhead with an extruder but no `part-fan` loads with a warning. It
+  must be a manual fan (no `heater`, `with-motors` or `cool`), of one
+  toolhead.
+* `extruder { ... }`: optional, at most one. `stepper "<s>" ["<s>" ...]
+  [group=#false]` is required: the stepper(s) that drive the filament,
+  two or more a motor group by the rules of a kinematics role ("Motor
+  groups" above). Every other key is the extruder's: limits, pressure
+  advance, filament and nozzle, retraction, `min-extrude-temp` (default
+  170 °C). E is planned with X/Y/Z on any device. Without an extruder E
+  moves are refused.
+* A toolhead with neither a heater nor an extruder is refused.
+* **One toolhead.** Tool changing is not built: a config with two or more
+  toolheads is checked in full, then refused (`remove toolhead "<name>"`
+  in a layer above takes the others out).
+* **Older forms are refused**, each with the toolhead block to write
+  built from the config's own names: role `e` in `kinematics`, a
+  top-level `extruder` node, `heater` inside an extruder, and
+  `min-extrude-temp` on a heater. The block names as `part-fan` the fan
+  M106 without `P` drove in the older form: the manual fan named `part`,
+  else the first manual fan. `ks-fw` refuses these forms too, but it
+  does not check the toolhead rules above (two toolheads, an extruder
+  without a heater): the daemon's load does.
+
+Limits and safety:
 
 * A move with X/Y/Z motion keeps the filament within `max-velocity` and
   `max-accel`; extrude-only moves use `max-extrude-only-*`. A move
   extruding more than `max-extrude-cross-section` mm^2 per mm of path is
   refused (catches E in mm^3).
 * **Cold extrusion**: an E move is refused when queued unless the
-  extruder's `heater` reads at least `min-extrude-temp` (default the
-  heater's, else 170 °C); a feeding move is also refused when the target
-  was turned down below it with none queued again. `allow-cold-extrusion
-  #true` bypasses (filament unloaded only); a simulated printer without the
-  heater allows. Mechanism: [host-architecture.md](host-architecture.md)
+  toolhead's heater reads at least the extruder's `min-extrude-temp`; a
+  feeding move is also refused when the target was turned down below it
+  with none queued again. `allow-cold-extrusion #true` bypasses (filament
+  unloaded only). Mechanism: [host-architecture.md](host-architecture.md)
   "Thermal with continuous motion", [thermal.md](thermal.md) "Cold
-  extrusion at queue time". A named heater that does not exist is an
-  error.
+  extrusion at queue time".
 
 ### G-code behaviour
 
@@ -699,8 +743,9 @@ types (`name `x` is used twice: stepper "x" at p.kdl:15:1 and axis "x"
 here`). The firmware view checks the same. Named types
 (`parse.rs` `NAMED_TYPES`): `device`, `stepper`, `axis`, `heater`, `fan`,
 `temperature-sensor`, `led`, `neopixel`, `i2c-bus`, `spi-bus`,
-`eddy-probe`, `accelerometer`, `gcode-macro`, `plugin`. Singletons (`machine`,
-`kinematics`, `extruder`, `probing`, `z-tilt`, `bed-mesh`, ...) and
+`eddy-probe`, `accelerometer`, `load-cell`, `toolhead`, `gcode-macro`,
+`plugin`. Singletons (`machine`, `kinematics`, `probing`, `z-tilt`,
+`bed-mesh`, ...) and
 children are not in it. Board objects live in the board's namespace
 ([board-definition.md](board-definition.md) "One namespace per board"),
 referenced as `<device>:<name>`. A reference that finds the name on
@@ -1275,9 +1320,11 @@ at 0.1 then) or an accelerometer measurement.
 ### Pressure advance
 
 ```kdl
-extruder {
-    pressure-advance 0.04               // s (default 0: off)
-    pressure-advance-smooth-time 0.04   // s (default 0.04)
+toolhead "t0" {
+    extruder {
+        pressure-advance 0.04               // s (default 0: off)
+        pressure-advance-smooth-time 0.04   // s (default 0.04)
+    }
 }
 ```
 
@@ -1297,18 +1344,20 @@ Both are changeable at run time (`SET_INPUT_SHAPER`,
 
 ### Firmware retraction
 
-`G10` retracts and `G11` unretracts by the extruder's `retraction`
-settings (ranges `RETRACT_LENGTH_MAX`, `RETRACT_EXTRA_MAX`, `Z_HOP_MAX` in
+`G10` retracts and `G11` unretracts by the toolhead extruder's
+`retraction` settings (ranges `RETRACT_LENGTH_MAX`, `RETRACT_EXTRA_MAX`, `Z_HOP_MAX` in
 `crates/kiseki-config/src/lib.rs`):
 
 ```kdl
-extruder {
-    retraction {
-        length 0.8                  // mm of filament, required, above 0 to 50
-        speed 35                    // mm/s, required, above 0, at most max-extrude-only-velocity
-        unretract-speed 30          // mm/s (default: speed), at most max-extrude-only-velocity
-        unretract-extra-length 0    // mm pushed on top of length (default 0, 0 to 10)
-        z-hop 0.4                   // mm (default 0: no hop, 0 to 10)
+toolhead "t0" {
+    extruder {
+        retraction {
+            length 0.8                  // mm of filament, required, above 0 to 50
+            speed 35                    // mm/s, required, above 0, at most max-extrude-only-velocity
+            unretract-speed 30          // mm/s (default: speed), at most max-extrude-only-velocity
+            unretract-extra-length 0    // mm pushed on top of length (default 0, 0 to 10)
+            z-hop 0.4                   // mm (default 0: no hop, 0 to 10)
+        }
     }
 }
 ```
@@ -1342,7 +1391,7 @@ User guide:
 
 ```kdl
 heater "hotend" output="main:HE0" sensor="main:TH0" {
-    kind "hotend"         // "bed", "hotend", "chamber" or "other"; default from the name
+    kind "hotend"         // "bed", "hotend", "chamber" or "other"; default: hotend for a toolhead's heater, else from the name
     sensor-type "epcos-b57560g104f"   // or semitec-104nt-4-r025h42g / -h43g, pt1000,
                                       // ntc-100k-3950, "beta" r25=100000 beta=3950,
                                       // "steinhart-hart" a= b= c=,
@@ -1352,7 +1401,6 @@ heater "hotend" output="main:HE0" sensor="main:TH0" {
     min-temp 0            // colder reads as an open sensor (default 0)
     max-power 1.0         // duty cap 0..1 (default 1)
     pwm-period-ms 100     // time-proportioning period (default 100; SSR on mains: 1000)
-    min-extrude-temp 170  // cold-extrusion minimum of an extruder using this heater (the extruder's own wins)
     control "bang-bang" { hysteresis 2; lead 5; }  // default; `lead`: predictive switch-off, s
                                                    // (default 5 s for a hotend, 0 for the other kinds)
     // control "model" { gain 600; time-constant 220; dead-time 2; fan-loss 0.5; fan "part"; response 11; ambient 22; }
@@ -1387,12 +1435,11 @@ led "case" output="main:FAN3" { default 0; max-power 1.0; }             // LED s
 * `kind` picks the safety defaults and bounds: `hotend` the hotend's,
   every other kind the bed's (runaway, bang-bang `lead`, the M109/M190
   wait: ±2 °C for 3 s within 10 min for a hotend, ±1.5 °C for 5 s within
-  30 min otherwise). Without it the exact name decides (`bed`, `hotend`,
+  30 min otherwise). Without it a toolhead's heater is `hotend` ("Toolhead"
+  above); for any other heater the exact name decides (`bed`, `hotend`,
   `chamber`; any other name is `other`). At most one `bed`; M140/M190
-  address it, M104/M109 the heater named `hotend`, else the first with
-  `min-extrude-temp`. A heater that is evidently a hotend
-  (`min-extrude-temp`, or an extruder's `heater`) but has no `kind` and
-  another name is refused (it would get the bed's limits).
+  address it, M104/M109 the toolhead's heater. The cold-extrusion minimum
+  is the toolhead extruder's `min-extrude-temp`, not the heater's.
 * `output` a board `heater`, `sensor` a board `thermistor` on the same
   device; the pull-up is the board's with its jumpers applied.
 * `max-temp` 30..500, at least 10 °C above `min-temp`; `max-target`
@@ -1441,8 +1488,9 @@ led "case" output="main:FAN3" { default 0; max-power 1.0; }             // LED s
   on").
 
 **Fan.** `output` a board `pwm-output`. Manual (`M106`) or one of
-`heater`, `with-motors`, `cool`. A bound fan (`with-motors`, `cool`)
-cannot be set by M106 and does not count in `M106 P<n>`. Rules:
+`heater`, `with-motors`, `cool`. M106/M107 without `P` set the toolhead's
+`part-fan`; `M106 P<n>` the n-th manual fan. A bound fan (`with-motors`,
+`cool`) cannot be set by M106 and does not count in `M106 P<n>`. Rules:
 [thermal.md](thermal.md) "Bound fans".
 
 * `max-power` is a hard limit on every path, host and device; every duty

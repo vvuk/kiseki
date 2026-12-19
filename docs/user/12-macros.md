@@ -367,7 +367,7 @@ The table lists every readable name, without the `printer.` in front.
 
 | object | fields |
 |---|---|
-| `toolhead` | `position.x` `.y` `.z` `.e`: where the queued moves end, in G-code coordinates, mm. `live_position.x` `.y` `.z`: where the nozzle is now, in machine coordinates, mm. `homed.x` `.y` `.z`. `offset.x` `.y` `.z` (mm). `filament_diameter`, `nozzle_diameter` (mm), from the config's `extruder`. `active`, `heater`, `part_fan`, `id`, `name`. |
+| `toolhead` | `position.x` `.y` `.z` `.e`: where the queued moves end, in G-code coordinates, mm. `live_position.x` `.y` `.z`: where the nozzle is now, in machine coordinates, mm. `homed.x` `.y` `.z`. `offset.x` `.y` `.z` (mm). `filament_diameter`, `nozzle_diameter` (mm), from the toolhead's `extruder` in the config. `active`, `heater`, `part_fan`, `id`, `name`. |
 | `homed` | `x`, `y`, `z`, and `xy`, `xz`, `yz`, `all`: whether those axes are all homed. The same names work under `toolhead.homed`. |
 | `machine` | `state`: `ready`, `faulted`, `configured` and the other machine states. `reason`, `fault_released`, `release_in_s`, `idle_timeout_s`, `idle_release_in_s`, `age_s`, `clock_samples`, `lock_hold_max_s`. `motor_position.x` `.y` `.z` (mm). `mesh_correction.x`, `.y`, `.mesh`, `.logical_z`, `.motor_z` (mm), `.fade` (0 to 1). |
 | `motion` | `velocity`, `accel`, `square_corner_velocity`: the limits for moves queued from now on, the config's or lower ones set by `SET_VELOCITY_LIMIT`. `last_move.cruise`: the cruise speed of the last queued move after every limit and the `M220` factor, mm/s; a short move may not reach it. |
@@ -421,7 +421,7 @@ input shaper on X", "no value now". In particular:
 * `shaper.x.frequency` and `.damping` are an error while the axis has no
   shaper.
 * `toolhead.filament_diameter` and `.nozzle_diameter` are a load error in
-  a config without an `extruder`.
+  a config whose toolhead has no `extruder`.
 
 `toolhead.position.*` and `motion.last_move.cruise` are computed only for
 macros, and always read `null` in the API. `homed.all`, the pairs and
@@ -588,7 +588,7 @@ PA = START + (END - START) * (height - LAYER) / (LAYER * (layers - 1))
 
 where `layers` is the layer count that the macro prints when it ends.
 With the defaults this is about one fortieth of the height in mm. Set the
-value in the config (`extruder { pressure-advance ... }`) or with
+value in the config (`pressure-advance` in the toolhead's `extruder`) or with
 `SET_PRESSURE_ADVANCE ADVANCE=...`. If the best band is wide, narrow the
 range and print again.
 

@@ -21,8 +21,12 @@ pub const MAX_MEMBER_INDEX: u8 = 7;
 /// A motor group of the config: the steppers of one kinematics role.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MotorGroupConfig {
-    /// The role whose steppers form it.
+    /// The role whose steppers form it ([`Role::E`]: a toolhead's
+    /// extruder).
     pub role: Role,
+    /// What it is in messages: ``kinematics role `z` `` or
+    /// ``toolhead "t0" extruder`` (in backticks).
+    pub label: String,
     /// The device every member is on.
     pub device: usize,
     /// Member indices into [`crate::PrinterConfig::steppers`], ascending by
@@ -155,7 +159,11 @@ fn check(
     if members.len() != r.steppers.len() {
         return None;
     }
-    let optout = "or add `group=#false` to the role to run them as independent motors";
+    let optout = if r.role == Role::E.name() {
+        "or add `group=#false` to the `stepper` line to run them as independent motors"
+    } else {
+        "or add `group=#false` to the role to run them as independent motors"
+    };
     let mut ok = true;
     // One device.
     let mut devs: Vec<usize> = members.iter().map(|&i| steppers[i].motor.device).collect();
@@ -178,8 +186,8 @@ fn check(
             e.at(
                 &r.origin,
                 format!(
-                    "kinematics role `{}`: its steppers form a motor group but are on devices {}",
-                    r.role,
+                    "{}: its steppers form a motor group but are on devices {}",
+                    r.label,
                     join_and(&on)
                 ),
                 Some(format!(
@@ -224,8 +232,8 @@ fn check(
             e.at(
                 &r.origin,
                 format!(
-                    "kinematics role `{}`: its steppers form a motor group but step differently: {}{note}",
-                    r.role,
+                    "{}: its steppers form a motor group but step differently: {}{note}",
+                    r.label,
                     each.join("; ")
                 ),
                 Some(format!(
@@ -243,8 +251,8 @@ fn check(
                 e.at(
                     &r.origin,
                     format!(
-                        "kinematics role `{}`: motor group member `{}` is motor {} of device `{}`; motor groups hold motors 0 to {MAX_MEMBER_INDEX}",
-                        r.role, s.name, s.motor.index, dev_names[s.motor.device]
+                        "{}: motor group member `{}` is motor {} of device `{}`; motor groups hold motors 0 to {MAX_MEMBER_INDEX}",
+                        r.label, s.name, s.motor.index, dev_names[s.motor.device]
                     ),
                     Some(format!("put it on another motor, {optout}")),
                 );
@@ -257,6 +265,7 @@ fn check(
     members.sort_by_key(|&i| steppers[i].motor.index);
     Some(MotorGroupConfig {
         role: first.role,
+        label: r.label.clone(),
         device: devs[0],
         members,
         origin: r.origin.clone(),
@@ -308,6 +317,7 @@ mod tests {
     fn role(names: &[&str]) -> RawRole {
         RawRole {
             role: "z".into(),
+            label: "kinematics role `z`".into(),
             steppers: names.iter().map(|n| (n.to_string(), origin())).collect(),
             group: true,
             origin: origin(),

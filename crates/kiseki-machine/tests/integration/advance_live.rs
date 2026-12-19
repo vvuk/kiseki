@@ -41,14 +41,14 @@ fn up(cfg: &PrinterConfig, so: &SimOptions) -> (Machine, SimPrinter) {
 /// The Ender fixture with pressure advance `k`, smooth time `w`.
 fn cfg_with(k: f64, w: f64) -> PrinterConfig {
     let mut cfg = config("ender3-skr-mini-test-fixture.kdl");
-    let x = cfg.extruder.as_mut().unwrap();
+    let x = cfg.extruder_mut().unwrap();
     x.pressure_advance = k;
     x.pressure_advance_smooth_time = w;
     cfg
 }
 
 fn e_index(m: &Machine) -> usize {
-    m.config().extruder.as_ref().unwrap().stepper
+    m.config().extruder().unwrap().steppers[0]
 }
 
 fn e_spm(m: &Machine) -> f64 {
@@ -208,7 +208,7 @@ fn advance_change_mid_run_keeps_moving() {
     let (k0, k1, w) = (0.03, 0.05, 0.04);
     let feed = 60.0;
     let cfg = cfg_with(k0, w);
-    let v_lim = cfg.extruder.as_ref().unwrap().max_velocity;
+    let v_lim = cfg.extruder().unwrap().max_velocity;
     let mut runs = Vec::new();
     for change in [false, true] {
         let (m, sim) = up(&cfg, &sim_opts([20.0, 100.0, 0.3]));
@@ -270,7 +270,7 @@ fn advance_change_mid_run_keeps_moving() {
 #[test]
 fn many_advance_changes_in_one_run() {
     let cfg = cfg_with(0.04, 0.04);
-    let v_lim = cfg.extruder.as_ref().unwrap().max_velocity;
+    let v_lim = cfg.extruder().unwrap().max_velocity;
     let (m, sim) = up(&cfg, &sim_opts([20.0, 100.0, 0.3]));
     // Off and on again needs a stage the run keeps: the advance is off
     // only for the last moves (turning it on from off waits, see
@@ -309,7 +309,7 @@ fn many_advance_changes_in_one_run() {
 #[test]
 fn advance_changes_stay_within_the_extruders_limit() {
     let cfg = cfg_with(0.05, 0.04);
-    let v_lim = cfg.extruder.as_ref().unwrap().max_velocity;
+    let v_lim = cfg.extruder().unwrap().max_velocity;
     let (m, sim) = up(&cfg, &sim_opts([100.0, 100.0, 0.3]));
     let mut e = m.queued_pose().unwrap()[3];
     m.take_captured_segments();
@@ -415,7 +415,7 @@ fn advance_turned_on_inside_a_shaped_run() {
         frequency: 40.0,
         damping: 0.1,
     });
-    let v_lim = cfg.extruder.as_ref().unwrap().max_velocity;
+    let v_lim = cfg.extruder().unwrap().max_velocity;
     let (m, sim) = up(&cfg, &sim_opts([20.0, 100.0, 0.3]));
     let run = straight(&m, &sim, 20, R, 80.0, &|m, i| {
         if i == 8 {
@@ -489,7 +489,7 @@ fn advance_change_steps_the_extruder_within_instantaneous_velocity() {
     let w = 0.04;
     let feed = 150.0;
     let cfg = cfg_with(0.03, w);
-    let iv = cfg.extruder.as_ref().unwrap().e_jump;
+    let iv = cfg.extruder().unwrap().e_jump;
     for (k1, label) in [
         (None, "no change"),
         (Some(0.05), "0.03 -> 0.05"),
@@ -520,7 +520,7 @@ fn advance_change_steps_the_extruder_within_instantaneous_velocity() {
 #[test]
 fn two_advance_changes_before_a_move_limit_the_outer_pair() {
     let cfg = cfg_with(0.01, 0.04);
-    let iv = cfg.extruder.as_ref().unwrap().e_jump;
+    let iv = cfg.extruder().unwrap().e_jump;
     let (m, sim) = up(&cfg, &sim_opts([20.0, 100.0, 0.3]));
     let run = straight(&m, &sim, 20, R, 150.0, &|m, i| {
         if i == 10 {
@@ -554,8 +554,8 @@ fn advance_change_before_a_travel_keeps_the_limits() {
     let mut steps = Vec::new();
     for change in [false, true] {
         let cfg = cfg_with(if change { 0.01 } else { 0.08 }, 0.04);
-        let iv = cfg.extruder.as_ref().unwrap().e_jump;
-        let v_lim = cfg.extruder.as_ref().unwrap().max_velocity;
+        let iv = cfg.extruder().unwrap().e_jump;
+        let v_lim = cfg.extruder().unwrap().max_velocity;
         let (m, sim) = up(&cfg, &sim_opts([20.0, 100.0, 0.3]));
         let run = straight(&m, &sim, 20, R, 150.0, &|m, i| {
             if i == 10 {
@@ -585,7 +585,7 @@ fn advance_change_before_a_travel_keeps_the_limits() {
 #[test]
 fn advance_change_waits_when_no_junction_speed_holds_the_limits() {
     let mut cfg = cfg_with(0.3, 0.04);
-    cfg.extruder.as_mut().unwrap().max_velocity = 3.0;
+    cfg.extruder_mut().unwrap().max_velocity = 3.0;
     let (m, sim) = up(&cfg, &sim_opts([100.0, 100.0, 0.3]));
     let e = m.queued_pose().unwrap()[3];
     m.queue_move([Some(150.0), None, None], Some(e + 1.0), 100.0)

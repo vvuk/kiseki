@@ -32,7 +32,7 @@
 //! | `M109 S<°C>` / `M109 R<°C>` | set and wait: `S` waits only when heating, `R` heating or cooling | `set_temperature`, `wait_temperature` |
 //! | `M140 S<°C>` / `M190 S|R<°C>` | bed, as M104 / M109 | same |
 //! | `M105` | report temperatures (`T:<now> /<target> B:<now> /<target>`) | `temperatures` |
-//! | `M106 [S<0..255>] [P<n>]` / `M107 [P<n>]` | fan duty / off; `P` = n-th manual fan (not heater-linked, not bound by `with-motors` or `cool`), default the fan named `part` | `set_fan` |
+//! | `M106 [S<0..255>] [P<n>]` / `M107 [P<n>]` | fan duty / off; `P` = n-th manual fan (not heater-linked, not bound by `with-motors` or `cool`), default the toolhead's `part-fan` (refused without one) | `set_fan` |
 //! | `SET_FAN FAN=<name> SPEED=<0..1>` | duty of a fan by name (a manual fan: not heater-linked, not bound by `with-motors` or `cool`); queued state | `queue_fan` |
 //! | `SET_HEATER_TEMPERATURE HEATER=<name> TARGET=<°C>` | target of any heater by name (0 off, at most its `max-target`; no wait); queued state as M104 | `queue_temperature` |
 //! | `TEMPERATURE_WAIT SENSOR=<name>\|HEATER=<name> [MINIMUM=<°C>] [MAXIMUM=<°C>]` | wait (at most 30 min, after queued motion) until one reading is inside the closed range (MINIMUM default 0, no MAXIMUM: no upper bound); sets no target | `begin_temperature_range`, `poll_temperature_range` |
@@ -48,8 +48,7 @@
 //! | `EXCLUDE_OBJECT_DEFINE NAME= [CENTER=] [POLYGON=]`, `EXCLUDE_OBJECT_START NAME=`, `EXCLUDE_OBJECT_END [NAME=]` | slicer object labels: fill the job's object table, name the current object (outside a job: skipped with a note; unreadable: skipped with a note) | none |
 //! | `EXCLUDE_OBJECT [NAME=<name>]` | exclude a labelled object of the running job: its moves are skipped from the next line read ([`objects`]); no parameters: list the objects | none |
 //!
-//! The tool heater is the one named `hotend` (else the first with
-//! `min-extrude-temp`), the bed the heater of kind `bed` (`kind "bed"`,
+//! The tool heater is the toolhead's `heater`, the bed the heater of kind `bed` (`kind "bed"`,
 //! or named `bed` without a `kind`), whatever its name. A temperature wait
 //! (`M109`, `M190`) follows the heater's kind. Heater commands work before
 //! motors are enabled (cold machine).
@@ -2045,7 +2044,7 @@ impl Interpreter {
             }
         };
         let mut s = format!("X:{} Y:{} Z:{}", f(0), f(1), f(2));
-        if m.config().extruder.is_some() {
+        if m.config().extruder().is_some() {
             s.push_str(&format!(" E:{}", f(3)));
         }
         if homed != [true; 3] {
@@ -2090,7 +2089,7 @@ pub(crate) fn heater_name(m: &Machine, bed: bool) -> Result<String, MachineError
         MachineError::Refused(if bed {
             "no bed heater in the config (a heater of kind `bed`: `kind \"bed\"`, or named `bed` without `kind`)".to_string()
         } else {
-            "no tool heater in the config (a heater named `hotend`, or one with `min-extrude-temp`)".to_string()
+            "no tool heater in the config (the toolhead's `heater`)".to_string()
         })
     })
 }
@@ -2104,7 +2103,8 @@ pub(crate) fn source_text(s: &TemperatureSource) -> String {
 }
 
 /// The fan M106/M107 `P<index>` addresses: the index-th manual fan
-/// (neither heater-linked nor bound), without one `part` or the first.
+/// (neither heater-linked nor bound); without `P` the toolhead's
+/// `part-fan`.
 pub(crate) fn fan_name(m: &Machine, index: Option<u8>) -> Result<String, MachineError> {
     let cfg = m.config();
     let free: Vec<&str> = cfg
@@ -2115,11 +2115,18 @@ pub(crate) fn fan_name(m: &Machine, index: Option<u8>) -> Result<String, Machine
         .collect();
     let name = match index {
         Some(i) => free.get(usize::from(i)).copied(),
-        None => free
-            .iter()
-            .copied()
-            .find(|n| *n == "part")
-            .or(free.first().copied()),
+        None => {
+            return cfg.part_fan().map(String::from).ok_or_else(|| {
+                MachineError::Refused(format!(
+                    "no part fan: the toolhead names no `part-fan` (write `part-fan \"<fan>\"` in it), or address a manual fan with P<index> ({})",
+                    if free.is_empty() {
+                        "none configured".to_string()
+                    } else {
+                        free.join(", ")
+                    }
+                ))
+            });
+        }
     };
     name.map(String::from).ok_or_else(|| {
         MachineError::Refused(format!(
@@ -3021,7 +3028,7 @@ impl Interpreter {
     /// The extruder's firmware retraction settings, or why there are none.
     fn retraction(m: &Machine, cmd: &str) -> Result<kiseki_config::RetractionConfig, MachineError> {
         let cfg = m.config();
-        let Some(x) = cfg.extruder.as_ref() else {
+        let Some(x) = cfg.extruder() else {
             return Err(MachineError::Refused(format!(
                 "{cmd}: no extruder in the printer config"
             )));

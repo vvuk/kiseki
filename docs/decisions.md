@@ -333,10 +333,10 @@ representative and machine configs, `PROTOCOL_VERSION`).
 - A heater's safety defaults come from an explicit `kind` (`bed`,
   `hotend`, `chamber`, `other`), never from its `max-temp`; without `kind`
   the name decides. At most one heater of kind `bed`. M140/M190 address
-  the `bed` heater whatever its name; M104/M109 find the tool heater by
-  the name `hotend`, else by `min-extrude-temp`. A heater that is evidently
-  a hotend whose kind, inferred from its name, is not `hotend` is refused
-  at load (user, 2026-12-14, K-792; `config.md` "Heater").
+  the `bed` heater whatever its name; M104/M109 address the toolhead's
+  heater, which is of kind `hotend` unless written otherwise (refused)
+  (user, 2026-12-14, K-792, and 2026-12-19; `config.md` "Heater",
+  "Toolhead").
 - Heater actions (typed calls outside the G-code stream): one that takes
   an extruder heater's target from at or above its extrusion minimum to
   below it is refused while a job prints or any non-job command runs; a

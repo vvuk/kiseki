@@ -118,13 +118,12 @@ kinematics "cartesian" {
     x "stepper-x"
     y "stepper-y"
     z "stepper-z"
-    e "extruder"
 }
 ```
 
 `kinematics` says what kind of machine this is and gives each stepper
-its *role*. On a cartesian printer the roles are `x`, `y` and `z`, and
-`e` is the extruder. The names on the right are the `stepper` nodes that
+its *role*. On a cartesian printer the roles are `x`, `y` and `z`. The
+extruder's motor is not here: the toolhead names it. The names on the right are the `stepper` nodes that
 follow.
 
 `max-velocity` and `max-accel` limit the toolhead, in mm/s and mm/s².
@@ -182,27 +181,40 @@ the first homing and see which way it moves.
 
 More: [Steppers](03f-motion.md#steppers).
 
-## The extruder
+## The toolhead
 
 ```kdl
-extruder {
-    max-velocity 10
-    max-accel 500
-    max-extrude-only-velocity 10
-    max-extrude-only-accel 500
-    instantaneous-velocity 1
-    filament-diameter 1.75
-    nozzle-diameter 0.4
+toolhead "t0" {
+    heater "hotend"
+    part-fan "fan2"
+    extruder {
+        stepper "extruder"
+        max-velocity 10
+        max-accel 500
+        max-extrude-only-velocity 10
+        max-extrude-only-accel 500
+        instantaneous-velocity 1
+        filament-diameter 1.75
+        nozzle-diameter 0.4
+        min-extrude-temp 170
+    }
 }
 ```
 
-The extruder's motor is the stepper with the `e` role. The `extruder`
-node holds its limits: one pair for the filament's speed during a
-printing move, and one pair for a move that only extrudes or retracts.
-This is also where pressure advance and firmware retraction are set. The
-example uses neither.
+The toolhead puts together the parts that print: the heater that melts
+the filament, the fan that cools the print, and the extruder. The heater
+and the fan are nodes of their own, further down; the toolhead names
+them. `M104` sets the toolhead's heater, and `M106` without `P` its part
+fan, here `fan2`.
 
-More: [The extruder](03f-motion.md#the-extruder).
+The `extruder` block names the extruder's motor, the stepper `extruder`,
+and holds its limits: one pair for the filament's speed during a printing
+move, and one pair for a move that only extrudes or retracts.
+`min-extrude-temp` is the temperature below which Kiseki refuses to
+extrude. This block is also where pressure advance and firmware
+retraction are set. The example uses neither.
+
+More: [The toolhead](03f-motion.md#the-toolhead).
 
 ## The axes
 
@@ -327,7 +339,6 @@ heater "hotend" output="main:HE0" sensor="main:TH0" {
     min-temp 0
     max-temp 275
     max-target 220
-    min-extrude-temp 170
     control "bang-bang" { hysteresis 2; }
 }
 heater "bed" output="main:HB" sensor="main:THB" {
@@ -340,9 +351,9 @@ heater "bed" output="main:HB" sensor="main:THB" {
 ```
 
 A `heater` joins a heater output of a board to a thermistor input of the
-same board. The names `hotend` and `bed` matter: G-code's `M104` sets
-the heater called `hotend` and `M140` the one called `bed`, and each
-name also picks the safety limits that suit that kind of heater.
+same board. The toolhead names `hotend`, so `M104` sets it and it gets
+the safety limits of a hotend. The name `bed` matters: `M140` sets the
+heater called `bed`, with a bed's limits.
 
 `sensor-type` names the thermistor. The pull-up resistor it is read
 through comes from the board file.
@@ -351,9 +362,6 @@ The three temperatures are the heater's limits. `max-temp` is where the
 board itself shuts the heater down. `max-target` is the highest target
 Kiseki accepts, and must be below `max-temp`. A reading below `min-temp`
 counts as a broken sensor. The targets here are low, for first runs.
-
-`min-extrude-temp` is the temperature below which Kiseki refuses to
-extrude.
 
 `control "bang-bang"` switches the heater fully on and off around the
 target, 2 °C either side for the hotend. It needs no tuning, which makes
@@ -384,7 +392,8 @@ A `fan` puts a fan on one of a board's PWM outputs. The first is the
 fan that cools the hotend's heat sink. It is bound to the hotend: it
 runs whenever the hotend is above 50 °C, and the board enforces that by
 itself. The second has no block, so G-code sets it with `M106` and
-`M107`. It is the part cooling fan.
+`M107`. It is the part cooling fan: the toolhead names it as its
+`part-fan`, so `M106` without `P` sets it.
 
 More: [Fans](03g-heaters-fans-and-lights.md#fans).
 

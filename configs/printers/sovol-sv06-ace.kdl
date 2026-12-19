@@ -45,7 +45,6 @@ kinematics "cartesian" {
     x "stepper-x"
     y "stepper-y"
     z "stepper-z" "stepper-z1"
-    e "extruder"
 }
 
 // X/Y: belts, 40 mm per rotation, 16 microsteps (stock). Run currents are
@@ -105,12 +104,18 @@ stepper "extruder" motor="toolhead:E" {
     invert-direction #true
 }
 // Nozzle 0.4, filament 1.75, pressure advance 0.03 with a smooth time of
-// 0.035 s (stock). Cold extrusion: the hotend's 150 °C (stock), below.
-extruder {
-    nozzle-diameter 0.4
-    filament-diameter 1.75
-    pressure-advance 0.03
-    pressure-advance-smooth-time 0.035
+// 0.035 s (stock). Cold extrusion: 150 °C (stock).
+toolhead "t0" {
+    heater "hotend"
+    part-fan "part"
+    extruder {
+        stepper "extruder"
+        nozzle-diameter 0.4
+        filament-diameter 1.75
+        pressure-advance 0.03
+        pressure-advance-smooth-time 0.035
+        min-extrude-temp 150        // stock
+    }
 }
 
 // X and Y home sensorless to min (stock), on their TMC2209s' DIAG outputs
@@ -261,7 +266,6 @@ heater "hotend" output="toolhead:HE" sensor="toolhead:TH" {
     }
     max-temp 260
     max-target 250
-    min-extrude-temp 150            // stock
     control "bang-bang" { hysteresis 2; }
 }
 // Bed: heater PC9, sensor TB (PA1) an EPCOS 100K B57560G104F (stock) on the

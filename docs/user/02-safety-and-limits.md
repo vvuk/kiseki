@@ -110,8 +110,8 @@ They react within a few seconds to a few minutes, depending on the
 rule and the heater. Their settings are in the `runaway` node
 of each heater ([Runaway rules](03g-heaters-fans-and-lights.md#runaway-rules)).
 
-**Cold extrusion.** The host refuses to extrude below the hotend's
-`min-extrude-temp`, 170 °C by default. It also refuses once the hotend's
+**Cold extrusion.** The host refuses to extrude below the extruder's
+`min-extrude-temp`, 170 °C by default, read on the toolhead's heater. It also refuses once the hotend's
 target has been lowered below that temperature, by `M104 S0`,
 `TURN_OFF_HEATERS` or a fault followed by `recover`, even while the
 nozzle is still hot. A print job then ends as failed at that line. Set a

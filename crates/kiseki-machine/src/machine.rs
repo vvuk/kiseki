@@ -1690,7 +1690,7 @@ impl Machine {
             let mut c = Cornering::from_square_corner(
                 k.square_corner_velocity,
                 k.max_accel,
-                cfg.extruder.as_ref().map_or(1.0, |x| x.e_jump),
+                cfg.extruder().map_or(1.0, |x| x.e_jump),
             );
             c.stop_at_corners = opts.queue.stop_at_corners;
             let az = cfg.axis(Axis::Z).max_accel;
@@ -1742,10 +1742,10 @@ impl Machine {
                 seg_density: vec![crate::queue::model::DENSITY_PRIOR; n_motors],
                 last_dir: None,
                 shaping: crate::shaping::Shaping::from_config(&cfg),
-                // Simulators without the extruder's heater allow; with
-                // one the thermal guard applies as on hardware.
-                guard: (simulated && cfg.extruder.as_ref().is_some_and(|x| x.heater.is_none()))
-                    .then(|| Arc::new(AllowExtrusion) as Arc<dyn ExtrusionGuard>),
+                // The thermal guard applies on the simulator as on
+                // hardware (a loaded config's extruder always has its
+                // toolhead's heater).
+                guard: None,
                 eddy_probe,
                 load_cells,
                 lc_tele: crate::load_cell::LcTele::default(),
@@ -2996,7 +2996,7 @@ impl Machine {
         advance: Option<f64>,
         smooth_time: Option<f64>,
     ) -> Result<(), MachineError> {
-        if self.cfg.extruder.is_none() {
+        if self.cfg.extruder().is_none() {
             return Err(MachineError::Refused(
                 "pressure advance needs an `extruder` in the printer config".into(),
             ));
@@ -4768,7 +4768,7 @@ impl Inner {
 
     /// [`Inner::advance_limits`] under the settings `sh`.
     pub(crate) fn advance_limits_for(&self, sh: &crate::Shaping) -> Option<AdvanceLimits> {
-        let x = self.cfg.extruder.as_ref()?;
+        let x = self.cfg.extruder()?;
         if !sh.advancing() {
             return None;
         }
@@ -4834,7 +4834,7 @@ impl Inner {
         old: crate::Shaping,
         next: crate::Shaping,
     ) -> ChangeCap {
-        let Some(x) = self.cfg.extruder.as_ref() else {
+        let Some(x) = self.cfg.extruder() else {
             return ChangeCap::Free;
         };
         let (lo, ln) = (
@@ -4917,11 +4917,11 @@ impl Inner {
         let u = m.dir;
         let only = m.extrude_only();
         let de = to[3] - from[3];
-        let x = self.cfg.extruder.as_ref();
+        let x = self.cfg.extruder();
         if de.abs() > 1e-12 {
             let Some(x) = x else {
                 return Err(MachineError::Refused(
-                    "the move extrudes, but the printer config has no `extruder`".into(),
+                    "the move extrudes, but the printer config has no extruder (a toolhead's `extruder`)".into(),
                 ));
             };
             let guard = if x.allow_cold {
@@ -4932,9 +4932,9 @@ impl Inner {
                 // Feeding: also a target turned down (`may_feed`).
                 // Retractions only need the reading (end G-code retracts
                 // after M104 S0).
-                self.peripherals.may_feed(x)
+                self.peripherals.may_feed(x, self.cfg.tool_heater())
             } else {
-                self.peripherals.may_extrude(x)
+                self.peripherals.may_extrude(x, self.cfg.tool_heater())
             };
             guard.map_err(|r| MachineError::Refused(format!("extrusion refused: {r}")))?;
             if !only && de > 0.0 {
@@ -6616,8 +6616,8 @@ impl Machine {
     /// lookup shared by the job runner's console rule and the daemon's
     /// output actions.
     pub fn extrusion_minimum(&self, heater: &str) -> Option<f64> {
-        let x = self.cfg.extruder.as_ref()?;
-        let h = x.heater.clone().or_else(|| self.tool_heater())?;
+        let x = self.cfg.extruder()?;
+        let h = self.cfg.tool_heater()?;
         (h == heater && !x.allow_cold).then_some(x.min_extrude_temp)
     }
 
@@ -7083,16 +7083,10 @@ impl Machine {
         lock(&self.inner).peripherals.notices.clone()
     }
 
-    /// The heater that G-code addresses as the tool (M104/M109): the one
-    /// named `hotend`, else the first with `min-extrude-temp`. PROPOSED;
-    /// no other name (user decision 2026-12-14, K-792).
+    /// The heater that G-code addresses as the tool (M104/M109): the
+    /// toolhead's `heater`, whatever its name (user decision 2026-12-19).
     pub fn tool_heater(&self) -> Option<String> {
-        let c = &self.cfg;
-        c.heaters
-            .iter()
-            .find(|h| h.name == "hotend")
-            .or_else(|| c.heaters.iter().find(|h| h.min_extrude_temp.is_some()))
-            .map(|h| h.name.clone())
+        self.cfg.tool_heater().map(str::to_string)
     }
 
     /// The heater G-code addresses as the bed (M140/M190): the one of

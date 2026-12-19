@@ -38,7 +38,6 @@ kinematics "cartesian" {
     x "stepper-x"
     y "stepper-y"
     z "stepper-z"
-    e "extruder"            // the extruder stepper (limits: `extruder` node)
 }
 
 stepper "stepper-x" motor="main:X" {
@@ -72,31 +71,37 @@ stepper "extruder" motor="main:E" {
     max-current 0.8         // VERIFY
     invert-direction #false // VERIFY: + feeds filament into the hotend
 }
-extruder {
-    max-velocity 50                 // filament mm/s during printing moves
-    max-accel 3000
-    max-extrude-only-velocity 40    // retract / unretract
-    max-extrude-only-accel 3000
-    instantaneous-velocity 1        // filament speed step allowed at a corner
-    filament-diameter 1.75
-    nozzle-diameter 0.4
-    // allow-cold-extrusion #true   // only with the filament unloaded (cold-extrusion guard: 170 °C)
-    // Pressure advance (off unless set; docs/config.md "Pressure advance"):
-    // seconds, i.e. mm of filament ahead per mm/s of filament speed. The
-    // value is found by a calibration print on the real printer (hardware
-    // test queue); 0.02..0.08 is typical for a direct drive, 0.3..1 for a
-    // bowden tube. Also at run time: SET_PRESSURE_ADVANCE ADVANCE=0.04.
-    // pressure-advance 0.04
-    // pressure-advance-smooth-time 0.04   // s, the default
-    // Firmware retraction: what G10 / G11 do (docs/config.md "Firmware
-    // retraction"). Only used when the slicer sends G10/G11; without this
-    // block they are refused. Speeds at most max-extrude-only-velocity.
-    retraction {
-        length 5                    // mm of filament (a bowden tube)
-        speed 35                    // mm/s
-        // unretract-speed 35       // mm/s, default: speed
-        // unretract-extra-length 0 // mm pushed on top of length
-        // z-hop 0.4                // mm, default 0 = no hop
+toolhead "t0" {
+    heater "hotend"
+    part-fan "part"
+    extruder {
+        stepper "extruder"
+        max-velocity 50                 // filament mm/s during printing moves
+        max-accel 3000
+        max-extrude-only-velocity 40    // retract / unretract
+        max-extrude-only-accel 3000
+        instantaneous-velocity 1        // filament speed step allowed at a corner
+        filament-diameter 1.75
+        nozzle-diameter 0.4
+        min-extrude-temp 170
+        // allow-cold-extrusion #true   // only with the filament unloaded (cold-extrusion guard: 170 °C)
+        // Pressure advance (off unless set; docs/config.md "Pressure advance"):
+        // seconds, i.e. mm of filament ahead per mm/s of filament speed. The
+        // value is found by a calibration print on the real printer (hardware
+        // test queue); 0.02..0.08 is typical for a direct drive, 0.3..1 for a
+        // bowden tube. Also at run time: SET_PRESSURE_ADVANCE ADVANCE=0.04.
+        // pressure-advance 0.04
+        // pressure-advance-smooth-time 0.04   // s, the default
+        // Firmware retraction: what G10 / G11 do (docs/config.md "Firmware
+        // retraction"). Only used when the slicer sends G10/G11; without this
+        // block they are refused. Speeds at most max-extrude-only-velocity.
+        retraction {
+            length 5                    // mm of filament (a bowden tube)
+            speed 35                    // mm/s
+            // unretract-speed 35       // mm/s, default: speed
+            // unretract-extra-length 0 // mm pushed on top of length
+            // z-hop 0.4                // mm, default 0 = no hop
+        }
     }
 }
 
@@ -231,7 +236,6 @@ heater "hotend" output="main:HE0" sensor="main:TH0" {
     max-temp 275                  // hard limit: the device shuts down at it
     max-target 260                // highest target the host accepts
     min-temp 0                    // colder reads as an open sensor
-    min-extrude-temp 170
     control "bang-bang" { hysteresis 2; }
     // control "model" { gain 600; time-constant 220; dead-time 2; fan-loss 0.5; fan "part"; }
 }

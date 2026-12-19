@@ -123,8 +123,8 @@ fn example_printers_load() {
         c.warnings
     );
     assert_eq!((c.heaters.len(), c.fans.len()), (2, 2));
-    let x = c.extruder.as_ref().unwrap();
-    assert_eq!(c.steppers[x.stepper].role, Role::E);
+    let x = c.extruder().unwrap();
+    assert_eq!(c.steppers[x.steppers[0]].role, Role::E);
     assert_eq!(
         (x.max_only_velocity, x.max_cross_section),
         (40.0, 4.0 * 0.4 * 0.4)
@@ -1039,7 +1039,7 @@ fn stepper_role_mapping() {
     );
     assert!(has(
         &e,
-        "stepper `stepper-x` is mapped twice (to `x` and to `y`)"
+        "stepper `stepper-x` is mapped twice (by kinematics role `x` and by kinematics role `y`)"
     ));
     let e = errors(
         "roles-missing",
@@ -1672,61 +1672,84 @@ fn heater_kind_is_explicit_or_from_the_name() {
         has(&e, "use \"bed\", \"hotend\", \"chamber\" or \"other\""),
         "{e:?}"
     );
-    // A heater that is evidently a hotend (`min-extrude-temp`, or the
-    // extruder's heater) whose kind from its name is bed-like: refused;
-    // an explicit kind is accepted (user decision 2026-12-14).
-    let hint = "name it `hotend` or set `kind \"hotend\"`";
-    for (name, kind) in [
-        ("nozzle", ""),
-        ("extruder", ""),
-        ("Hotend", ""),
-        ("bed", ""),
-    ] {
-        let text = heater(name, "HE0", "TH0", 300, kind)
-            .replace("    max-temp", "    min-extrude-temp 170\n    max-temp");
-        let e = errors(&format!("kind-mx-{name}"), &[("p.kdl", &with(&text))]);
-        let want = format!(
-            "heater `{name}` looks like a hotend (it has `min-extrude-temp`) but its kind from its name is \"{}\"",
-            if name == "bed" { "bed" } else { "other" }
-        );
-        assert!(has(&e, &want), "{e:?}");
-        assert!(has(&e, hint), "{e:?}");
-    }
-    for (kind, want) in [
-        ("kind \"other\"", HeaterKind::Other),
-        ("kind \"hotend\"", HeaterKind::Hotend),
-    ] {
-        let text = heater("nozzle", "HE0", "TH0", 300, kind)
-            .replace("    max-temp", "    min-extrude-temp 170\n    max-temp");
-        let c = load(
-            &format!("kind-mx-explicit-{}", want.as_str()),
-            &[("p.kdl", &with(&text))],
-        )
-        .unwrap();
-        assert_eq!(c.heaters[0].kind, want);
-    }
-    // The extruder's heater, by `extruder { heater ... }`.
+    // A toolhead's heater is a hotend whatever its name; a written kind
+    // other than `hotend` is refused (user decision 2026-12-19).
     let x = |kind: &str| {
-        MIN.replace(
-            "    z \"stepper-z\"\n",
-            "    z \"stepper-z\"\n    e \"ex\"\n",
-        ) + "stepper \"ex\" motor=\"main:E\" {\n    rotation-distance 7\n    run-current 0.5\n}\n"
-            + &heater("nozzle", "HE0", "TH0", 300, kind)
-            + "extruder {\n    heater \"nozzle\"\n}\n"
+        with(
+            &("stepper \"ex\" motor=\"main:E\" {\n    rotation-distance 7\n    run-current 0.5\n}\n"
+                .to_string()
+                + &heater("nozzle", "HE0", "TH0", 300, kind)
+                + "toolhead \"t0\" {\n    heater \"nozzle\"\n    extruder { stepper \"ex\"; }\n}\n"),
+        )
     };
-    let e = errors("kind-x-heater", &[("p.kdl", &x(""))]);
+    let c = load("kind-x-heater", &[("p.kdl", &x(""))]).unwrap();
+    assert_eq!(
+        (
+            c.heaters[0].kind,
+            c.tool_heater(),
+            c.heaters[0].runaway.heating_window
+        ),
+        (HeaterKind::Hotend, Some("nozzle"), hot)
+    );
+    load("kind-x-heater-hotend", &[("p.kdl", &x("kind \"hotend\""))]).unwrap();
+    let e = errors("kind-x-heater-bed", &[("p.kdl", &x("kind \"other\""))]);
     assert!(
         has(
             &e,
-            "heater `nozzle` looks like a hotend (it is the extruder's heater) but its kind from its name is \"other\""
+            "heater `nozzle` is toolhead `t0`'s heater, so a hotend, but its kind is \"other\""
         ),
         "{e:?}"
     );
-    assert!(has(&e, hint), "{e:?}");
-    let c = load("kind-x-heater-hotend", &[("p.kdl", &x("kind \"hotend\""))]).unwrap();
-    assert_eq!(
-        (c.heaters[0].kind, c.extruder.unwrap().heater.as_deref()),
-        (HeaterKind::Hotend, Some("nozzle"))
+    // A toolhead naming the heater whose name makes it the bed or the
+    // chamber is refused; with `kind "hotend"` written it loads.
+    for (name, k) in [("bed", "bed"), ("chamber", "chamber")] {
+        let named = |kind: &str| {
+            with(
+                &("stepper \"ex\" motor=\"main:E\" {\n    rotation-distance 7\n    run-current 0.5\n}\n"
+                    .to_string()
+                    + &heater(name, "HE0", "TH0", 120, kind)
+                    + &format!(
+                        "toolhead \"t0\" {{\n    heater \"{name}\"\n    extruder {{ stepper \"ex\"; }}\n}}\n"
+                    )),
+            )
+        };
+        let e = errors(&format!("kind-x-{name}"), &[("p.kdl", &named(""))]);
+        let d = e
+            .iter()
+            .find(|d| {
+                d.message
+                    == format!(
+                        "toolhead `t0`: heater `{name}` is the {k} heater (its kind from its name), and a toolhead's heater is a hotend"
+                    )
+            })
+            .unwrap_or_else(|| panic!("{e:?}"));
+        assert_eq!(
+            d.help.as_deref(),
+            Some(
+                format!(
+                    "name the hotend's heater here; if heater `{name}` really melts filament, write `kind \"hotend\"` in it"
+                )
+                .as_str()
+            )
+        );
+        let c = load(
+            &format!("kind-x-{name}-hotend"),
+            &[("p.kdl", &named("kind \"hotend\""))],
+        )
+        .unwrap();
+        assert_eq!(c.tool_heater(), Some(name));
+    }
+    // A hotend no toolhead names loads with a warning.
+    let c = load(
+        "kind-lone-hotend",
+        &[("p.kdl", &with(&heater("hotend", "HE0", "TH0", 300, "")))],
+    )
+    .unwrap();
+    assert!(
+        c.warnings.iter().any(|w| w.message
+            == "hotend `hotend` belongs to no toolhead: M104 cannot reach it; set it by name"),
+        "{:?}",
+        c.warnings
     );
     // The runaway "too strict" help names `kind "hotend"` for a bed-like
     // heater, not for a hotend.
@@ -1770,6 +1793,7 @@ heater "bed" output="main:HB" sensor="main:THB" {
 }
 fan "part" output="main:FAN0"
 fan "hs" output="main:FAN1" { heater "hotend"; on-above 50; on-duty 0.6; }
+toolhead "t0" { heater "hotend"; }
 "#,
     );
     let c = load("heaters_ok", &[("p.kdl", &text)]).unwrap();
@@ -2773,91 +2797,468 @@ fn every_runaway_key_has_its_own_field() {
     assert!(kiseki_config::thermal::runaway_slot(&mut r, "nope").is_none());
 }
 
+/// A heater `hotend` on the SKR Mini E3's hotend output.
+const HOTEND: &str = "heater \"hotend\" output=\"main:HE0\" sensor=\"main:TH0\" {\n    sensor-type \"pt1000\"\n    max-temp 280\n    max-target 270\n}\n";
+
+/// `MIN` with an extruder stepper `ex`, a heater `hotend` and a fan
+/// `part`, then `extra`.
+fn with_parts(extra: &str) -> String {
+    with(&format!(
+        "stepper \"ex\" motor=\"main:E\" {{\n    rotation-distance 7\n    run-current 0.5\n}}\n\
+         heater \"hotend\" output=\"main:HE0\" sensor=\"main:TH0\" {{\n    sensor-type \"pt1000\"\n    max-temp 280\n    max-target 270\n}}\n\
+         fan \"part\" output=\"main:FAN0\"\n{extra}"
+    ))
+}
+
+const TOOLHEAD: &str = "toolhead \"t0\" {\n    heater \"hotend\"\n    part-fan \"part\"\n    extruder {\n        stepper \"ex\"\n        max-velocity 30\n    }\n}\n";
+
 #[test]
-fn extruder_is_a_kinematics_role() {
-    let ok = MIN.replace(
-        "    z \"stepper-z\"\n",
-        "    z \"stepper-z\"\n    e \"ex\"\n",
-    ) + "stepper \"ex\" motor=\"main:E\" {\n    rotation-distance 7\n    run-current 0.5\n}\nextruder {\n    max-velocity 30\n}\n";
-    let c = load("extruder-ok", &[("p.kdl", &ok)]).unwrap();
-    let x = c.extruder.as_ref().unwrap();
+fn toolhead_owns_the_extruder() {
+    let c = load("th-ok", &[("p.kdl", &with_parts(TOOLHEAD))]).unwrap();
+    let t = c.toolhead().unwrap();
     assert_eq!(
         (
-            c.steppers[x.stepper].name.as_str(),
-            x.max_velocity,
-            x.max_only_velocity
+            t.name.as_str(),
+            t.tool,
+            t.heater.as_deref(),
+            t.part_fan.as_deref()
         ),
-        ("ex", 30.0, 30.0)
+        ("t0", 0, Some("hotend"), Some("part"))
     );
-    assert_eq!(c.steppers[x.stepper].role, Role::E);
-    // The role without the node: defaults.
-    let bare = MIN.replace(
+    let x = c.extruder().unwrap();
+    assert_eq!(
+        (
+            x.steppers
+                .iter()
+                .map(|&i| c.steppers[i].name.as_str())
+                .collect::<Vec<_>>(),
+            x.max_velocity,
+            x.max_only_velocity,
+            x.min_extrude_temp
+        ),
+        (vec!["ex"], 30.0, 30.0, 170.0)
+    );
+    assert_eq!(c.steppers[x.steppers[0]].role, Role::E);
+    // The heater carries its extruder's minimum.
+    assert_eq!(c.heaters[0].min_extrude_temp, Some(170.0));
+    assert!(c.warnings.is_empty(), "{:?}", c.warnings);
+    // `min-extrude-temp` on the extruder; a heater without an extruder.
+    let c = load(
+        "th-min",
+        &[(
+            "p.kdl",
+            &with_parts(&TOOLHEAD.replace("max-velocity 30", "min-extrude-temp 190")),
+        )],
+    )
+    .unwrap();
+    assert_eq!(c.extruder().unwrap().min_extrude_temp, 190.0);
+    let c = load(
+        "th-heater-only",
+        &[(
+            "p.kdl",
+            &with_parts("toolhead \"t0\" {\n    heater \"hotend\"\n}\nstepper \"spare\" motor=\"main:E\" { rotation-distance 7; }\n")
+                .replace("stepper \"ex\" motor=\"main:E\" {\n    rotation-distance 7\n    run-current 0.5\n}\n", ""),
+        )],
+    );
+    // The spare stepper drives nothing: refused as any unmapped stepper.
+    assert!(c.is_err());
+    let c = load(
+        "th-heater-only-ok",
+        &[(
+            "p.kdl",
+            &with_parts("toolhead \"t0\" {\n    heater \"hotend\"\n}\n").replace(
+                "stepper \"ex\" motor=\"main:E\" {\n    rotation-distance 7\n    run-current 0.5\n}\n",
+                "",
+            ),
+        )],
+    )
+    .unwrap();
+    assert!(c.extruder().is_none() && c.tool_heater() == Some("hotend"));
+    // Without a toolhead: no extruder, M104 and M106 address nothing.
+    let c = load("th-none", &[("p.kdl", MIN)]).unwrap();
+    assert!(c.toolhead().is_none() && c.extruder().is_none() && c.part_fan().is_none());
+}
+
+/// The old forms are refused, each at its line, all in one run, with the
+/// toolhead block to write from the config's own names.
+#[test]
+fn old_extruder_forms_are_refused() {
+    let old = MIN.replace(
         "    z \"stepper-z\"\n",
         "    z \"stepper-z\"\n    e \"ex\"\n",
-    ) + "stepper \"ex\" motor=\"main:E\" {\n    rotation-distance 7\n    run-current 0.5\n}\n";
+    ) + "stepper \"ex\" motor=\"main:E\" {\n    rotation-distance 7\n    run-current 0.5\n}\n\
+           heater \"nozzle\" output=\"main:HE0\" sensor=\"main:TH0\" {\n    sensor-type \"pt1000\"\n    max-temp 280\n    max-target 270\n    min-extrude-temp 185\n}\n\
+           extruder {\n    heater \"nozzle\"\n    max-velocity 30\n}\n";
+    let e = errors("th-old", &[("p.kdl", &old)]);
+    let msg = |m: &str| {
+        e.iter()
+            .find(|d| d.message == m)
+            .unwrap_or_else(|| panic!("{m}: {e:?}"))
+    };
+    let d = msg("kinematics: role `e` is gone: the extruder belongs to a toolhead");
     assert_eq!(
-        load("extruder-bare", &[("p.kdl", &bare)])
-            .unwrap()
-            .extruder
-            .unwrap()
-            .max_velocity,
-        50.0
+        d.help.as_deref(),
+        Some(
+            "write `toolhead \"t0\" { heater \"nozzle\"; extruder { stepper \"ex\" } }` and take `e` out of kinematics"
+        )
     );
-    // The node without the role; `stepper` inside the node; mapped twice.
-    let no_role = MIN.to_string() + "extruder {\n    max-velocity 30\n}\n";
-    assert!(has(
-        &errors("extruder-no-role", &[("p.kdl", &no_role)]),
-        "e \"<stepper>\""
-    ));
-    let inside = ok.replace("extruder {\n", "extruder {\n    stepper \"ex\"\n");
-    assert!(has(
-        &errors("extruder-inside", &[("p.kdl", &inside)]),
-        "mapped in `kinematics`"
-    ));
-    let twice = ok.replace("    e \"ex\"\n", "    e \"stepper-z\"\n");
-    assert!(has(
-        &errors("extruder-twice", &[("p.kdl", &twice)]),
-        "mapped twice"
-    ));
+    assert_eq!(d.location.map(|l| l.0), Some(14));
+    let d = msg("`extruder` belongs inside a `toolhead` now");
+    assert_eq!(
+        d.help.as_deref(),
+        Some(
+            "move this block into `toolhead \"t0\" { ... }`, add `stepper \"ex\"` to it, and move its `heater \"nozzle\"` up to the toolhead"
+        )
+    );
+    assert_eq!(d.location.map(|l| l.0), Some(56));
+    let d = msg("`min-extrude-temp` belongs to the extruder");
+    assert_eq!(
+        d.help.as_deref(),
+        Some("write it in `toolhead \"t0\" { extruder { min-extrude-temp 185 } }`")
+    );
+    assert_eq!(d.location.map(|l| l.0), Some(54));
+    assert_eq!(e.len(), 3, "{e:?}");
+    // Without a heater line the heater named `hotend` is suggested; a
+    // declared toolhead's name is used; a group=#false role is kept.
+    let old = with_parts(
+        "toolhead \"tool\" {\n    heater \"hotend\"\n}\nextruder {\n    max-velocity 30\n}\n",
+    )
+    .replace(
+        "    z \"stepper-z\"\n",
+        "    z \"stepper-z\"\n    e \"ex\" \"ex2\" group=#false\n",
+    );
+    let e = errors("th-old-2", &[("p.kdl", &old)]);
+    assert!(
+        has(
+            &e,
+            "write `toolhead \"tool\" { heater \"hotend\"; part-fan \"part\"; extruder { stepper \"ex\" \"ex2\" group=#false } }` and take `e` out of kinematics"
+        ),
+        "{e:?}"
+    );
+    assert!(
+        has(
+            &e,
+            "move this block into `toolhead \"tool\" { ... }`, add `stepper \"ex\" \"ex2\" group=#false` to it, and name the heater in the toolhead: `heater \"hotend\"`, and name the part fan in it: `part-fan \"part\"`"
+        ),
+        "{e:?}"
+    );
+    // The part fan suggested is the one M106 without `P` drove before:
+    // the manual fan named `part`, else the first manual fan (a
+    // heater-linked, `with-motors` or `cool` fan is not one); none is
+    // suggested when the declared toolhead names one already.
+    let fans = |fans: &str, toolhead: &str| {
+        let old = with_parts(&format!("{toolhead}extruder {{\n    max-velocity 30\n}}\n"))
+            .replace("fan \"part\" output=\"main:FAN0\"\n", fans)
+            .replace(
+                "    z \"stepper-z\"\n",
+                "    z \"stepper-z\"\n    e \"ex\"\n",
+            );
+        errors("th-old-fan", &[("p.kdl", &old)])
+            .into_iter()
+            .find(|d| d.message.starts_with("kinematics: role `e` is gone"))
+            .and_then(|d| d.help)
+            .unwrap()
+    };
+    let heat_sink = "fan \"hs\" output=\"main:FAN1\" {\n    heater \"hotend\"\n}\n";
+    let bay = "fan \"bay\" output=\"main:FAN2\" { with-motors; }\n";
+    let h = fans(
+        &format!("{heat_sink}{bay}fan \"f0\" output=\"main:FAN0\"\n"),
+        "",
+    );
+    assert!(
+        h.contains("heater \"hotend\"; part-fan \"f0\"; extruder"),
+        "{h}"
+    );
+    let h = fans(
+        "fan \"f0\" output=\"main:FAN0\"\nfan \"part\" output=\"main:FAN1\"\n",
+        "",
+    );
+    assert!(h.contains("part-fan \"part\";"), "{h}");
+    let h = fans(heat_sink, "");
+    assert!(!h.contains("part-fan"), "{h}");
+    let h = fans(
+        "fan \"part\" output=\"main:FAN0\"\n",
+        "toolhead \"t0\" {\n    heater \"hotend\"\n    part-fan \"part\"\n}\n",
+    );
+    assert!(!h.contains("part-fan"), "{h}");
+    // A heater's minimum where the extruder writes its own: the
+    // extruder's holds, the heater's line goes.
+    let e = errors(
+        "th-old-min",
+        &[(
+            "p.kdl",
+            &with_parts(&TOOLHEAD.replace(
+                "        max-velocity 30\n",
+                "        max-velocity 30\n        min-extrude-temp 200\n",
+            ))
+            .replace(
+                "    max-target 270\n",
+                "    max-target 270\n    min-extrude-temp 190\n",
+            ),
+        )],
+    );
+    assert!(
+        has(
+            &e,
+            "the extruder writes its own `min-extrude-temp 200`, which holds: remove this line"
+        ),
+        "{e:?}"
+    );
+    // `cargo fw` (the firmware-mode load) refuses the old forms too.
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("config-th-old-fw");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("p.kdl"), &old).unwrap();
+    let e = PrinterConfig::load_firmware(
+        dir.join("p.kdl"),
+        &LoadOptions {
+            board_dirs: vec![root().join("configs/boards")],
+            ..Default::default()
+        },
+    )
+    .unwrap_err()
+    .0;
+    assert!(
+        has(
+            &e,
+            "kinematics: role `e` is gone: the extruder belongs to a toolhead"
+        ) && has(&e, "`extruder` belongs inside a `toolhead` now"),
+        "{e:?}"
+    );
+    // `heater` inside a toolhead's extruder.
+    let e = errors(
+        "th-x-heater",
+        &[(
+            "p.kdl",
+            &with_parts(&TOOLHEAD.replace(
+                "        stepper \"ex\"\n",
+                "        stepper \"ex\"\n        heater \"hotend\"\n",
+            )),
+        )],
+    );
+    let d = e
+        .iter()
+        .find(|d| d.message == "the extruder's heater is the toolhead's")
+        .unwrap();
+    assert_eq!(
+        d.help.as_deref(),
+        Some("write `heater \"hotend\"` in the toolhead")
+    );
 }
 
 #[test]
-fn extruder_heater_and_min_extrude_temp() {
-    let base = MIN.replace(
-        "    z \"stepper-z\"\n",
-        "    z \"stepper-z\"\n    e \"ex\"\n",
-    ) + "stepper \"ex\" motor=\"main:E\" {\n    rotation-distance 7\n    run-current 0.5\n}\n"
-        + "heater \"hotend\" output=\"main:HE0\" sensor=\"main:TH0\" {\n    sensor-type \"pt1000\"\n    max-temp 280\n    max-target 270\n}\n";
-    // Defaults: the heater named `hotend`, 170 °C.
-    let c = load("x-heater-default", &[("p.kdl", &base)]).unwrap();
-    let x = c.extruder.unwrap();
-    assert_eq!(
-        (x.heater.as_deref(), x.min_extrude_temp),
-        (Some("hotend"), 170.0)
+fn toolhead_rules() {
+    let err = |test: &str, text: &str, want: &str| {
+        let e = errors(test, &[("p.kdl", text)]);
+        assert!(has(&e, want), "{test}: {want}: {e:?}");
+    };
+    // References, with did-you-mean.
+    err(
+        "th-ref-heater",
+        &with_parts(&TOOLHEAD.replace("heater \"hotend\"", "heater \"hotnd\"")),
+        "toolhead `t0`: no heater named `hotnd`",
     );
-    let set = base.clone() + "extruder {\n    heater \"hotend\"\n    min-extrude-temp 190\n}\n";
-    let x = load("x-heater-set", &[("p.kdl", &set)])
-        .unwrap()
-        .extruder
-        .unwrap();
-    assert_eq!(x.min_extrude_temp, 190.0);
-    let bad = base + "extruder {\n    heater \"nozzle\"\n}\n";
-    assert!(has(
-        &errors("x-heater-bad", &[("p.kdl", &bad)]),
-        "heater `nozzle` is not configured"
-    ));
-    // No heater at all: none (extrusion refused unless allowed).
-    let bare = MIN.replace(
-        "    z \"stepper-z\"\n",
-        "    z \"stepper-z\"\n    e \"ex\"\n",
-    ) + "stepper \"ex\" motor=\"main:E\" {\n    rotation-distance 7\n    run-current 0.5\n}\n";
+    err(
+        "th-ref-heater-dym",
+        &with_parts(&TOOLHEAD.replace("heater \"hotend\"", "heater \"hotnd\"")),
+        "did you mean `hotend`?",
+    );
+    err(
+        "th-ref-fan",
+        &with_parts(&TOOLHEAD.replace("part-fan \"part\"", "part-fan \"prt\"")),
+        "toolhead `t0`: no fan named `prt`",
+    );
+    err(
+        "th-ref-stepper",
+        &with_parts(&TOOLHEAD.replace("stepper \"ex\"", "stepper \"ex\" \"ey\"")),
+        "`toolhead \"t0\" extruder`: no stepper named `ey`",
+    );
+    // A bound fan as the part fan.
+    let bound = with_parts(TOOLHEAD).replace(
+        "fan \"part\" output=\"main:FAN0\"",
+        "fan \"part\" output=\"main:FAN0\" {\n    heater \"hotend\"\n    on-above 50\n}",
+    );
+    err(
+        "th-bound-fan",
+        &bound,
+        "toolhead `t0`: fan `part` is set by its `heater` link rule, so it cannot be the part fan",
+    );
+    // A heater only, no extruder: fine. Neither: refused. An extruder
+    // without heater or stepper: refused.
+    err(
+        "th-empty",
+        &with_parts("toolhead \"t0\" {\n    part-fan \"part\"\n}\n"),
+        "toolhead `t0` has neither a heater nor an extruder",
+    );
+    err(
+        "th-no-heater",
+        &with_parts(&TOOLHEAD.replace("    heater \"hotend\"\n", "")),
+        "toolhead `t0` has an extruder but no `heater`",
+    );
+    err(
+        "th-no-stepper",
+        &with_parts(&TOOLHEAD.replace("        stepper \"ex\"\n", "")),
+        "toolhead `t0`: its extruder has no `stepper`",
+    );
+    // A stepper in a role and in an extruder.
+    err(
+        "th-twice",
+        &with_parts(&TOOLHEAD.replace("stepper \"ex\"", "stepper \"stepper-z\"")),
+        "stepper `stepper-z` is mapped twice (by kinematics role `z` and by `toolhead \"t0\" extruder`)",
+    );
+    // The extruder stepper unmapped: the hint names the toolhead.
+    err(
+        "th-unmapped",
+        &with_parts(""),
+        "or in a toolhead's `extruder { stepper \"ex\" }`",
+    );
+    // tool= rules: range, the `t<n>` name.
+    err(
+        "th-tool-range",
+        &with_parts(&TOOLHEAD.replace("toolhead \"t0\"", "toolhead \"t0\" tool=100")),
+        "`tool=100`: a tool number is 0 to 99",
+    );
+    err(
+        "th-tool-name",
+        &with_parts(&TOOLHEAD.replace("toolhead \"t0\"", "toolhead \"t0\" tool=1")),
+        "toolhead `t0` is tool 1: its name reads as tool 0",
+    );
+    err(
+        "th-tool-name-2",
+        &with_parts(&TOOLHEAD.replace("toolhead \"t0\"", "toolhead \"t2\"")),
+        "toolhead `t2` is tool 0: its name reads as tool 2",
+    );
+    let c = load(
+        "th-tool-1",
+        &[(
+            "p.kdl",
+            &with_parts(&TOOLHEAD.replace("toolhead \"t0\"", "toolhead \"left\" tool=1")),
+        )],
+    )
+    .unwrap();
     assert_eq!(
-        load("x-no-heater", &[("p.kdl", &bare)])
-            .unwrap()
-            .extruder
-            .unwrap()
-            .heater,
-        None
+        (
+            c.toolhead().unwrap().name.as_str(),
+            c.toolhead().unwrap().tool
+        ),
+        ("left", 1)
+    );
+    // Unknown children.
+    err(
+        "th-unknown",
+        &with_parts(&TOOLHEAD.replace(
+            "    part-fan \"part\"\n",
+            "    part-fan \"part\"\n    nozzle 0.4\n",
+        )),
+        "unknown node `nozzle` in `toolhead`",
+    );
+}
+
+/// Two toolheads: every check runs on both, then the load is refused
+/// (tool changing is not built; user decision 2026-12-19).
+#[test]
+fn two_toolheads_are_checked_then_refused() {
+    let two = with_parts(
+        "fan \"part1\" output=\"main:FAN1\"\n\
+         toolhead \"left\" tool=0 {\n    heater \"hotend\"\n    part-fan \"part\"\n    extruder { stepper \"ex\"; }\n}\n\
+         toolhead \"right\" tool=1 {\n    heater \"hotend\"\n    part-fan \"part1\"\n}\n",
+    );
+    let e = errors("th-two", &[("p.kdl", &two)]);
+    assert!(
+        has(
+            &e,
+            "toolhead `right`: heater `hotend` is already toolhead `left`'s heater"
+        ),
+        "{e:?}"
+    );
+    let d = e
+        .iter()
+        .find(|d| d.message.starts_with("two toolheads"))
+        .unwrap();
+    assert_eq!(
+        d.message,
+        "two toolheads (`left`, tool 0; `right`, tool 1): tool changing is not built, so a config may declare one toolhead"
+    );
+    assert_eq!(
+        d.help.as_deref(),
+        Some(
+            "keep the toolhead you print with; `remove toolhead \"right\"` in a layer above takes the other out"
+        )
+    );
+    assert_eq!(e.len(), 2, "{e:?}");
+    // Each checked: tool= required, numbers once, a fan once.
+    let bad = with_parts(
+        "toolhead \"a\" {\n    heater \"hotend\"\n    part-fan \"part\"\n}\n\
+         toolhead \"b\" tool=0 {\n    part-fan \"part\"\n}\n\
+         toolhead \"c\" tool=0 {\n    heater \"hotend\"\n}\n",
+    );
+    let e = errors("th-two-bad", &[("p.kdl", &bad)]);
+    for want in [
+        "toolhead `a` needs `tool=`: the config has more than one toolhead",
+        "toolhead `c`: tool 0 is already toolhead `b`'s",
+        "toolhead `b`: fan `part` is already toolhead `a`'s part fan",
+        "toolhead `b` has neither a heater nor an extruder",
+        "toolhead `c`: heater `hotend` is already toolhead `a`'s heater",
+        "three toolheads (`a`; `b`, tool 0; `c`, tool 0)",
+    ] {
+        assert!(has(&e, want), "{want}: {e:?}");
+    }
+    // A layer above takes one out: loads.
+    let dir_files = [
+        (
+            "p.kdl",
+            "format-version 1\ninclude \"base.kdl\"\nremove toolhead \"right\"\n",
+        ),
+        ("base.kdl", two.as_str()),
+    ];
+    let c = load("th-two-removed", &dir_files).unwrap();
+    assert_eq!(c.toolheads.len(), 1);
+}
+
+/// Layering: a machine file changes the extruder's values and removes the
+/// part fan; the extruder and its retraction merge recursively.
+#[test]
+fn toolhead_layers() {
+    let base = with_parts(
+        "toolhead \"t0\" {\n    heater \"hotend\"\n    part-fan \"part\"\n    extruder {\n        stepper \"ex\"\n        max-velocity 30\n        retraction { length 1; speed 20; }\n    }\n}\n",
+    );
+    let top = "format-version 1\ninclude \"base.kdl\"\ntoolhead \"t0\" {\n    remove part-fan\n    extruder {\n        pressure-advance 0.035\n        retraction { speed 25; }\n    }\n}\n";
+    let c = load("th-layers", &[("p.kdl", top), ("base.kdl", &base)]).unwrap();
+    let x = c.extruder().unwrap();
+    assert_eq!(
+        (
+            x.max_velocity,
+            x.pressure_advance,
+            x.retraction.map(|r| (r.length, r.speed)),
+            c.part_fan()
+        ),
+        (30.0, 0.035, Some((1.0, 25.0)), None)
+    );
+    // `depends-on toolhead "t0" extruder` guards a block by the
+    // extruder's values.
+    let guarded = |v: &str| {
+        format!(
+            "format-version 1\ninclude \"base.kdl\"\naxis \"x\" {{\n    depends-on toolhead \"t0\" extruder {{ max-velocity {v}; }}\n    position-max 190\n}}\n"
+        )
+    };
+    let c = load(
+        "th-depends",
+        &[("p.kdl", &guarded("30")), ("base.kdl", &base)],
+    )
+    .unwrap();
+    assert_eq!(c.axis(Axis::X).max, 190.0);
+    let c = load(
+        "th-depends-no",
+        &[("p.kdl", &guarded("31")), ("base.kdl", &base)],
+    )
+    .unwrap();
+    assert_eq!(c.axis(Axis::X).max, 200.0);
+    assert!(
+        c.warnings
+            .iter()
+            .any(|w| w.message.contains("depends on `toolhead \"t0\" extruder`")),
+        "{:?}",
+        c.warnings
     );
 }
 
@@ -4793,23 +5194,19 @@ fn eddy_window_depth_is_per_procedure() {
 fn input_shaper_and_pressure_advance() {
     use kiseki_config::ShaperKind;
     let with_e = |x_axis: &str, extruder: &str| -> String {
-        MIN.replace(
-            "    z \"stepper-z\"\n}",
-            "    z \"stepper-z\"\n    e \"e\"\n}",
-        )
-        .replacen(
+        MIN.replacen(
             "axis \"x\" {\n",
             &format!("axis \"x\" {{\n    {x_axis}\n"),
             1,
         ) + &format!(
-            "stepper \"e\" motor=\"main:E\" {{ rotation-distance 8; run-current 0.5; }}\n\
-                 extruder {{ allow-cold-extrusion #true; {extruder} }}\n"
+            "stepper \"e\" motor=\"main:E\" {{ rotation-distance 8; run-current 0.5; }}\n{HOTEND}\
+                 toolhead \"t0\" {{ heater \"hotend\"; extruder {{ stepper \"e\"; allow-cold-extrusion #true; {extruder} }}; }}\n"
         )
     };
     // Off by default.
     let c = load("shp0", &[("p.kdl", &with_e("", ""))]).unwrap();
     assert!(c.axes.iter().all(|a| a.input_shaper.is_none()));
-    let x = c.extruder.unwrap();
+    let x = c.extruder().cloned().unwrap();
     assert_eq!(x.pressure_advance, 0.0);
     assert_eq!(
         x.pressure_advance_smooth_time,
@@ -4832,7 +5229,7 @@ fn input_shaper_and_pressure_advance() {
         (ShaperKind::Mzv, 42.5, 0.1)
     );
     assert!(c.axes[1].input_shaper.is_none());
-    let x = c.extruder.unwrap();
+    let x = c.extruder().cloned().unwrap();
     assert_eq!(
         (x.pressure_advance, x.pressure_advance_smooth_time),
         (0.045, 0.02)
@@ -5031,9 +5428,9 @@ fn sovol_zero_loads_with_its_structure() {
     // The extruder (K-639) is the toolhead's E, heated by the hotend.
     let e = st("extruder");
     assert_eq!((e.role, e.motor.device), (Role::E, 1));
-    let x = c.extruder.as_ref().unwrap();
-    assert_eq!(c.steppers[x.stepper].name, "extruder");
-    assert_eq!(x.heater.as_deref(), Some("hotend"));
+    let x = c.extruder().unwrap();
+    assert_eq!(c.steppers[x.steppers[0]].name, "extruder");
+    assert_eq!(c.tool_heater(), Some("hotend"));
     // X on the toolhead's switch, Y on the main board's.
     let e = c.axis(Axis::X).endstop.as_ref().unwrap();
     assert_eq!((e.device, e.name.as_str()), (1, "X-STOP"));
@@ -5326,17 +5723,15 @@ fn exclude_object_node() {
 fn firmware_retraction() {
     use kiseki_config::RetractionConfig;
     let with_e = |extruder: &str| -> String {
-        MIN.replace(
-            "    z \"stepper-z\"\n}",
-            "    z \"stepper-z\"\n    e \"e\"\n}",
-        ) + &format!(
-            "stepper \"e\" motor=\"main:E\" {{ rotation-distance 8; run-current 0.5; }}\n\
-                 extruder {{ max-extrude-only-velocity 40; {extruder} }}\n"
-        )
+        MIN.to_string()
+            + &format!(
+                "stepper \"e\" motor=\"main:E\" {{ rotation-distance 8; run-current 0.5; }}\n{HOTEND}\
+                 toolhead \"t0\" {{ heater \"hotend\"; extruder {{ stepper \"e\"; max-extrude-only-velocity 40; {extruder} }}; }}\n"
+            )
     };
     // Not configured by default.
     let c = load("rtr0", &[("p.kdl", &with_e(""))]).unwrap();
-    assert_eq!(c.extruder.unwrap().retraction, None);
+    assert_eq!(c.extruder().cloned().unwrap().retraction, None);
     // Defaults: unretract speed = speed, no extra, no hop.
     let c = load(
         "rtr1",
@@ -5344,7 +5739,7 @@ fn firmware_retraction() {
     )
     .unwrap();
     assert_eq!(
-        c.extruder.unwrap().retraction,
+        c.extruder().cloned().unwrap().retraction,
         Some(RetractionConfig {
             length: 0.8,
             speed: 40.0,
@@ -5364,7 +5759,7 @@ fn firmware_retraction() {
     )
     .unwrap();
     assert_eq!(
-        c.extruder.unwrap().retraction,
+        c.extruder().cloned().unwrap().retraction,
         Some(RetractionConfig {
             length: 6.0,
             speed: 30.0,

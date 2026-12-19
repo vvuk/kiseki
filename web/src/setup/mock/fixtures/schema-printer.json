@@ -652,11 +652,10 @@
         "y",
         "z",
         "a",
-        "b",
-        "e"
+        "b"
       ],
       "doc": "config.md#kinematics-and-steppers",
-      "example": "kinematics \"cartesian\" {\n    max-velocity 300\n    max-accel 3000\n    x \"stepper-x\"\n    y \"stepper-y\"\n    z \"stepper-z\"\n    e \"extruder\"\n}",
+      "example": "kinematics \"cartesian\" {\n    max-velocity 300\n    max-accel 3000\n    x \"stepper-x\"\n    y \"stepper-y\"\n    z \"stepper-z\"\n}",
       "help": "The machine's kinematics, its toolhead limits, and which steppers drive each role. Required.",
       "name": "kinematics",
       "open": false,
@@ -879,42 +878,6 @@
           "count": 1,
           "default": true,
           "help": "#false: several steppers run as independent motors, not a motor group (not on a role of one)",
-          "many": false,
-          "name": "group",
-          "repeat": "single",
-          "required": false,
-          "type": "bool"
-        }
-      ],
-      "repeat": "single",
-      "required": false,
-      "values": []
-    },
-    {
-      "args": [
-        {
-          "count": 1,
-          "help": "The extruder stepper names (two in parallel share one stream)",
-          "kind": "stepper",
-          "many": true,
-          "name": "stepper",
-          "repeat": "single",
-          "required": true,
-          "type": "ref"
-        }
-      ],
-      "children": [],
-      "doc": "config.md#kinematics-and-steppers",
-      "example": "e \"extruder\"",
-      "help": "The extruder role (optional): its stepper; the `extruder` node holds its limits.",
-      "name": "e",
-      "open": false,
-      "parent": "kinematics",
-      "props": [
-        {
-          "count": 1,
-          "default": true,
-          "help": "#false: several steppers run as independent motors (a dual-motor extruder with different gearing)",
           "many": false,
           "name": "group",
           "repeat": "single",
@@ -1165,16 +1128,78 @@
       "values": []
     },
     {
-      "args": [],
-      "children": [
-        "retraction"
+      "args": [
+        {
+          "count": 1,
+          "help": "Its name (`t0`; a name `t<n>` must match `tool=`)",
+          "many": false,
+          "name": "name",
+          "repeat": "single",
+          "required": true,
+          "type": "name"
+        }
       ],
-      "doc": "config.md#extruder",
-      "example": "extruder {\n    max-velocity 50\n    max-accel 5000\n    pressure-advance 0.04\n    nozzle-diameter 0.4\n}",
-      "help": "The extruder's limits, filament, pressure advance and firmware retraction; its stepper is role `e` in kinematics. Optional.",
-      "name": "extruder",
+      "children": [
+        "extruder"
+      ],
+      "doc": "config.md#toolhead",
+      "example": "toolhead \"t0\" {\n    heater \"hotend\"\n    part-fan \"part\"\n    extruder {\n        stepper \"extruder\"\n        max-velocity 50\n        pressure-advance 0.04\n    }\n}",
+      "help": "The assembly that lays down filament: its heater, part fan and extruder, named from the nodes that define them. One per config until tool changing exists.",
+      "name": "toolhead",
       "open": false,
       "parent": "",
+      "props": [
+        {
+          "count": 1,
+          "help": "The tool number G-code selects it by; default 0 with one toolhead, required on each with more",
+          "many": false,
+          "name": "tool",
+          "range": [
+            0.0,
+            99.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "u32"
+        }
+      ],
+      "repeat": "keyed",
+      "required": false,
+      "values": [
+        {
+          "count": 1,
+          "help": "The heater melting its filament (a hotend); M104/M109 address it. Required with an extruder",
+          "kind": "heater",
+          "many": false,
+          "name": "heater",
+          "repeat": "single",
+          "required": false,
+          "type": "ref"
+        },
+        {
+          "count": 1,
+          "help": "The part-cooling fan, a manual fan: M106/M107 without P set it",
+          "kind": "fan",
+          "many": false,
+          "name": "part-fan",
+          "repeat": "single",
+          "required": false,
+          "type": "ref"
+        }
+      ]
+    },
+    {
+      "args": [],
+      "children": [
+        "stepper",
+        "retraction"
+      ],
+      "doc": "config.md#toolhead",
+      "example": "extruder {\n    stepper \"extruder\"\n    max-velocity 50\n    max-accel 5000\n    pressure-advance 0.04\n    nozzle-diameter 0.4\n    min-extrude-temp 170\n}",
+      "help": "The toolhead's extruder: its stepper, limits, filament, pressure advance and firmware retraction. Optional.",
+      "name": "extruder",
+      "open": false,
+      "parent": "toolhead",
       "props": [],
       "repeat": "single",
       "required": false,
@@ -1338,17 +1363,8 @@
         },
         {
           "count": 1,
-          "help": "The heater melting its filament (default: the one named `hotend`)",
-          "kind": "heater",
-          "many": false,
-          "name": "heater",
-          "repeat": "single",
-          "required": false,
-          "type": "ref"
-        },
-        {
-          "count": 1,
-          "help": "E moves are refused below this (default: the heater's min-extrude-temp, else 170)",
+          "default": 170.0,
+          "help": "E moves are refused while the toolhead's heater reads below this",
           "many": false,
           "name": "min-extrude-temp",
           "range": [
@@ -1363,6 +1379,42 @@
       ]
     },
     {
+      "args": [
+        {
+          "count": 1,
+          "help": "The extruder stepper names (two in parallel share one stream)",
+          "kind": "stepper",
+          "many": true,
+          "name": "stepper",
+          "repeat": "single",
+          "required": true,
+          "type": "ref"
+        }
+      ],
+      "children": [],
+      "doc": "config.md#toolhead",
+      "example": "stepper \"extruder\"",
+      "help": "The stepper(s) that drive the filament. Two or more form a motor group, as a kinematics role.",
+      "name": "stepper",
+      "open": false,
+      "parent": "toolhead/extruder",
+      "props": [
+        {
+          "count": 1,
+          "default": true,
+          "help": "#false: several steppers run as independent motors (a dual-motor extruder with different gearing)",
+          "many": false,
+          "name": "group",
+          "repeat": "single",
+          "required": false,
+          "type": "bool"
+        }
+      ],
+      "repeat": "single",
+      "required": true,
+      "values": []
+    },
+    {
       "args": [],
       "children": [],
       "doc": "config.md#firmware-retraction",
@@ -1370,7 +1422,7 @@
       "help": "Firmware retraction: how G10 retracts and G11 unretracts. Without it G10/G11 stop the job.",
       "name": "retraction",
       "open": false,
-      "parent": "extruder",
+      "parent": "toolhead/extruder",
       "props": [],
       "repeat": "single",
       "required": false,
@@ -1882,7 +1934,7 @@
       "args": [
         {
           "count": 1,
-          "help": "Its name (`bed`, `hotend` and `chamber` also set the kind; M104/M109 address `hotend`)",
+          "help": "Its name (`bed`, `hotend` and `chamber` also set the kind; a toolhead's heater is a hotend)",
           "many": false,
           "name": "name",
           "repeat": "single",
@@ -1896,7 +1948,7 @@
         "runaway"
       ],
       "doc": "config.md#heaters-and-fans",
-      "example": "heater \"hotend\" output=\"main:HE0\" sensor=\"main:TH0\" {\n    kind \"hotend\"\n    sensor-type \"epcos-b57560g104f\"\n    max-temp 285\n    max-target 270\n    min-extrude-temp 170\n    control \"bang-bang\" { hysteresis 2; }\n}",
+      "example": "heater \"hotend\" output=\"main:HE0\" sensor=\"main:TH0\" {\n    kind \"hotend\"\n    sensor-type \"epcos-b57560g104f\"\n    max-temp 285\n    max-target 270\n    control \"bang-bang\" { hysteresis 2; }\n}",
       "help": "A heater: a board heater output with its thermistor, the limits the device enforces and how the host controls it.",
       "name": "heater",
       "open": false,
@@ -1934,7 +1986,7 @@
             "chamber",
             "other"
           ],
-          "help": "What it heats: `hotend` takes the hotend's safety defaults, the others the bed's. Default from the name, else `other`",
+          "help": "What it heats: `hotend` takes the hotend's safety defaults, the others the bed's. Default: `hotend` for a toolhead's heater, else from the name, else `other`",
           "many": false,
           "name": "kind",
           "repeat": "single",
@@ -2012,20 +2064,6 @@
           "required": false,
           "type": "f64",
           "unit": "ms"
-        },
-        {
-          "count": 1,
-          "help": "Cold-extrusion minimum of an extruder using this heater (the extruder's own wins)",
-          "many": false,
-          "name": "min-extrude-temp",
-          "range": [
-            0.0,
-            500.0
-          ],
-          "repeat": "single",
-          "required": false,
-          "type": "f64",
-          "unit": "C"
         }
       ]
     },

@@ -48,7 +48,7 @@ fn shipped() -> PrinterConfig {
 
 fn config(r: Option<RetractionConfig>) -> PrinterConfig {
     let mut cfg = shipped();
-    cfg.extruder.as_mut().unwrap().retraction = r;
+    cfg.extruder_mut().unwrap().retraction = r;
     cfg
 }
 
@@ -102,7 +102,7 @@ fn ze(m: &Machine) -> (f64, f64) {
 /// queued pose.
 fn physical(m: &Machine, sim: &SimPrinter) {
     let q = m.queued_pose().unwrap();
-    let ei = m.config().extruder.as_ref().unwrap().stepper;
+    let ei = m.config().extruder().unwrap().steppers[0];
     let espm = m.config().steppers[ei].steps_per_mm();
     assert_eq!(sim.motor_steps()[ei], (q[3] * espm).round() as i64, "{q:?}");
     assert!((sim.toolhead()[2] - q[2]).abs() < 1e-9, "{q:?}");
@@ -242,7 +242,7 @@ fn homing_and_release_clear_the_state() {
     let (z, e) = ze(&m);
     assert!(close(z, zh), "no lowering after homing: {z} vs {zh}");
     // Homing puts the queued E on the motor's step grid.
-    let ei = m.config().extruder.as_ref().unwrap().stepper;
+    let ei = m.config().extruder().unwrap().steppers[0];
     let step = 1.0 / m.config().steppers[ei].steps_per_mm();
     assert!((e - (e0 + 0.25)).abs() <= step, "{e}");
     // G28 X keeps the hop.
@@ -361,7 +361,7 @@ fn unconfigured_retraction_is_refused() {
 /// The shipped test-fixture config has a `retraction` block.
 #[test]
 fn shipped_fixture_config_has_retraction() {
-    let r = shipped().extruder.unwrap().retraction.unwrap();
+    let r = shipped().extruder().cloned().unwrap().retraction.unwrap();
     assert_eq!(
         r,
         RetractionConfig {
@@ -412,7 +412,7 @@ fn job_with_g10_g11_matches_explicit_retractions() {
 
 /// Extruder motor steps and toolhead Z of the simulated printer.
 fn motors(m: &Machine, sim: &SimPrinter) -> (i64, f64) {
-    let ei = m.config().extruder.as_ref().unwrap().stepper;
+    let ei = m.config().extruder().unwrap().steppers[0];
     (sim.motor_steps()[ei], sim.toolhead()[2])
 }
 
@@ -468,7 +468,7 @@ fn dropped_g10(seed: u64, via_interpreter: bool) {
     run(&mut it, &m, "G1 Z2 F600\nG10\nG11\nM400\n");
     let (e2, z2) = motors(&m, &sim);
     assert!((z2 - 2.0).abs() < 1e-9, "{z2}");
-    let ei = m.config().extruder.as_ref().unwrap().stepper;
+    let ei = m.config().extruder().unwrap().steppers[0];
     let espm = m.config().steppers[ei].steps_per_mm();
     assert_eq!(e2 - e1, (0.25 * espm).round() as i64);
     physical(&m, &sim);

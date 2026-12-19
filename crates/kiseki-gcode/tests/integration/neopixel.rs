@@ -213,16 +213,22 @@ fn chain_beyond_the_device_buffer_is_refused() {
     assert!(e.contains("300 bytes") && e.contains("85 LEDs"), "{e}");
 }
 
-/// The Ender 3 example without its heaters and fans, so the device that
-/// carries the chain has nothing else (review finding 1: the chain used
-/// to be dropped silently when the thermal bring-up skipped the device).
+/// The Ender 3 example without its heaters, fans and toolhead (and so
+/// without its extruder stepper), so the device that carries the chain
+/// has nothing else (review finding 1: the chain used to be dropped
+/// silently when the thermal bring-up skipped the device).
 fn load_chain_only(test: &str, extra: &str) -> PrinterConfig {
     let mut text =
         std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini-test-fixture.kdl"))
             .unwrap();
-    let a = text.find("heater \"hotend\"").unwrap();
+    let a = text.find("\nheater \"hotend\"").unwrap();
     let b = text.find("// An addressable LED strip").unwrap();
-    text.replace_range(a..b, "");
+    text.replace_range(a..b, "\n");
+    for start in ["\nstepper \"extruder\"", "\ntoolhead \"t0\""] {
+        let i = text.find(start).unwrap();
+        let end = text[i + 1..].find("\n}\n").unwrap() + i + 1 + 3;
+        text.replace_range(i..end, "\n");
+    }
     let marker = "\nneopixel ";
     if let Some(i) = text.find(marker) {
         let end = text[i + 1..]

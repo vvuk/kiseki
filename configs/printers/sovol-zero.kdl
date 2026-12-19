@@ -68,7 +68,6 @@ kinematics "corexy" {
     a "belt-x"
     b "belt-y"
     z "stepper-z"
-    e "extruder"
 }
 
 // X/Y: GT2 belt, 40 mm per rotation, 1.8 degree motors, 64 microsteps (320
@@ -129,14 +128,20 @@ stepper "extruder" motor="toolhead:E" {
 // Nozzle 0.4, filament 1.75, pressure advance 0.025 with a smooth time of
 // 0.025 s (stock). The stock cross-section limit of 60 mm^2 is kept (it
 // only catches E given in mm^3); the stock 150 mm limit on one extrude-only
-// move has no Kiseki setting. Cold extrusion: the hotend's 150 °C (stock),
-// below. Velocity and acceleration limits are Kiseki's defaults.
-extruder {
-    nozzle-diameter 0.4
-    filament-diameter 1.75
-    pressure-advance 0.025
-    pressure-advance-smooth-time 0.025
-    max-extrude-cross-section 60
+// move has no Kiseki setting. Cold extrusion: 150 °C (stock). Velocity
+// and acceleration limits are Kiseki's defaults.
+toolhead "t0" {
+    heater "hotend"
+    part-fan "part"
+    extruder {
+        stepper "extruder"
+        nozzle-diameter 0.4
+        filament-diameter 1.75
+        pressure-advance 0.025
+        pressure-advance-smooth-time 0.025
+        max-extrude-cross-section 60
+        min-extrude-temp 150        // stock
+    }
 }
 
 // X homes to min against the switch on the toolhead (PA10, MCU pull-up),
@@ -265,7 +270,6 @@ heater "hotend" output="toolhead:HE" sensor="toolhead:TH" {
     }
     max-temp 355
     max-target 340
-    min-extrude-temp 150            // stock
     control "bang-bang" { hysteresis 2; }
     // After calibration: control "model" { gain ...; time-constant ...; dead-time ...; fan "part"; }
 }

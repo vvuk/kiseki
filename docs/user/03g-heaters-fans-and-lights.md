@@ -17,7 +17,6 @@ heater "hotend" output="main:HE0" sensor="main:TH0" {
     max-temp 275
     max-target 260
     min-temp 0
-    min-extrude-temp 170
     control "bang-bang" { hysteresis 2; }
 }
 heater "bed" output="main:HB" sensor="main:THB" {
@@ -36,8 +35,8 @@ A heater joins a heater output and a thermistor input of one board.
 down. `max-target` is the highest target Kiseki accepts, and must be
 below `max-temp`. A reading below `min-temp` counts as a broken sensor.
 
-`min-extrude-temp` is the temperature below which an extruder that this
-heater melts the filament for refuses to extrude; see
+The temperature below which Kiseki refuses to extrude is the
+extruder's `min-extrude-temp`, in the toolhead; see
 [Cold extrusion](03f-motion.md#cold-extrusion).
 
 `max-power` caps the heater's duty, from 0 to 1. `pwm-period-ms` is the
@@ -67,11 +66,13 @@ heater. `ks heater calibrate` measures the model's parameters; see
 ### Which heater G-code sets
 
 G-code addresses heaters by their role. `M104` and `M109` set the heater
-named `hotend` or, without one, the first heater with a
-`min-extrude-temp`. `M140` and `M190` set the bed: the heater named `bed`,
-or the one marked `kind "bed"`. The `kind` node, `"hotend"`, `"bed"`,
-`"chamber"` or `"other"`, also picks the safety limits a heater gets; a
-heater named `hotend`, `bed` or `chamber` needs none.
+the toolhead names ([The toolhead](03f-motion.md#the-toolhead)), whatever
+its name. `M140` and `M190` set the bed: the heater named `bed`, or the
+one marked `kind "bed"`. The `kind` node, `"hotend"`, `"bed"`,
+`"chamber"` or `"other"`, also picks the safety limits a heater gets. The
+toolhead's heater is a hotend without it, and a heater named `bed` or
+`chamber` needs none. A hotend that no toolhead names loads with a
+warning: only its name reaches it, not `M104`.
 
 ### Runaway rules
 
@@ -124,8 +125,8 @@ fan "hotend-fan" output="main:FAN1" {
 ```
 
 A fan without a block is set by G-code, `M106` and `M107`. `M106`
-without `P` sets the fan named `part`, or without one the first fan that
-G-code may set. The second fan here follows the hotend: it runs whenever
+without `P` sets the toolhead's `part-fan`; without one, `M106` needs
+`P`. The second fan here follows the hotend: it runs whenever
 the hotend is above 50 °C, and the device enforces that by itself.
 
 A fan is one of four kinds, by what its block holds:

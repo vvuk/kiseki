@@ -22,7 +22,6 @@ kinematics "cartesian" {
     x "stepper-x"
     y "stepper-y"
     z "stepper-z"
-    e "extruder"
 }
 
 // Sense resistors 0.11 ohm come from the board file.
@@ -50,14 +49,20 @@ stepper "extruder" motor="main:E" {
     run-current 0.5
     max-current 0.8
 }
-extruder {
-    max-velocity 50
-    max-accel 3000
-    max-extrude-only-velocity 40
-    max-extrude-only-accel 3000
-    instantaneous-velocity 1
-    filament-diameter 1.75
-    nozzle-diameter 0.4
+toolhead "t0" {
+    heater "hotend"
+    part-fan "part"
+    extruder {
+        stepper "extruder"
+        max-velocity 50
+        max-accel 3000
+        max-extrude-only-velocity 40
+        max-extrude-only-accel 3000
+        instantaneous-velocity 1
+        filament-diameter 1.75
+        nozzle-diameter 0.4
+        min-extrude-temp 170
+    }
 }
 
 // The endstop inputs are buffered with 10K pull-ups on the board.
@@ -102,7 +107,6 @@ heater "hotend" output="main:HE" sensor="main:TH0" {
     max-temp 275
     max-target 260
     min-temp 0
-    min-extrude-temp 170
     control "bang-bang" { hysteresis 2; }
 }
 heater "bed" output="main:HB" sensor="main:THB" {

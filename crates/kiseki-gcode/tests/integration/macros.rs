@@ -1037,9 +1037,9 @@ fn the_pa_tower_at_the_largest_advance_is_slowed_not_refused() {
     .unwrap();
     let mut cfg = config("tower-max", "");
     cfg.macros = eddy.macros.clone();
-    cfg.extruder = eddy.extruder.clone().map(|mut x| {
+    cfg.toolheads[0].extruder = eddy.extruder().cloned().map(|mut x| {
         // The fixture's motor binding, the Ender's limits.
-        x.stepper = cfg.extruder.as_ref().unwrap().stepper;
+        x.steppers = cfg.extruder().unwrap().steppers.clone();
         x
     });
     cfg.kinematics.max_accel = eddy.kinematics.max_accel;

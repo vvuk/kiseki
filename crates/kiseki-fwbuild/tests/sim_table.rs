@@ -121,7 +121,6 @@ kinematics "corexy" {
     a "belt-a"
     b "belt-b"
     z "z0"
-    e "extruder"
 }
 stepper "belt-a" motor="main:MOTOR0" {
     rotation-distance 40
@@ -146,13 +145,22 @@ stepper "extruder" motor="main:MOTOR4" {
     driver "tmc2209" sense-ohm=0.11
     run-current 0.5
 }
-extruder {
-    max-velocity 30
-    max-accel 5000
-    max-extrude-only-velocity 60
-    max-extrude-only-accel 5000
-    filament-diameter 1.75
-    nozzle-diameter 0.4
+heater "hotend" output="main:HE0" sensor="main:T0" {
+    sensor-type "ntc-100k-3950"
+    max-temp 280
+    max-target 270
+}
+toolhead "t0" {
+    heater "hotend"
+    extruder {
+        stepper "extruder"
+        max-velocity 30
+        max-accel 5000
+        max-extrude-only-velocity 60
+        max-extrude-only-accel 5000
+        filament-diameter 1.75
+        nozzle-diameter 0.4
+    }
 }
 axis "x" {
     position-min 0

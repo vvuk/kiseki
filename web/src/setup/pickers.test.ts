@@ -67,7 +67,7 @@ describe('pickers', () => {
     const k = pickerFor(field(['kinematics', 'x'], 'stepper'), ['kinematics', 'x'], ctx(null))!;
     expect(k).toMatchObject({ kind: 'ref', multi: true });
     expect(k.options.map((o) => o.value)).toEqual(['sx', 'sy']);
-    expect(pickerFor(field(['extruder'], 'heater'), ['extruder'], ctx(null))!.options.map((o) => o.value)).toEqual(['hotend']);
+    expect(pickerFor(field(['toolhead'], 'heater'), ['toolhead'], ctx(null))!.options.map((o) => o.value)).toEqual(['hotend']);
     expect(pickerFor(field(['device'], 'board'), ['device'], ctx(null))!.options.map((o) => o.value)).toEqual(['btt-skr-mini-e3-v3.0', 'btt-ebb36-v1.2']);
     expect(pickerFor(field(['fan'], 'heater'), ['fan'], ctx(null))!.kind).toBe('ref');
     expect(pickerFor(field(['stepper'], 'rotation-distance'), ['stepper'], ctx(null))).toBeNull();

@@ -141,7 +141,7 @@ pub struct Shaping {
 impl Shaping {
     /// The config's settings.
     pub fn from_config(cfg: &PrinterConfig) -> Self {
-        let x = cfg.extruder.as_ref();
+        let x = cfg.extruder();
         Self {
             x: cfg.axes.first().and_then(|a| a.input_shaper),
             y: cfg.axes.get(1).and_then(|a| a.input_shaper),

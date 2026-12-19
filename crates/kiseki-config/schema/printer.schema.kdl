@@ -157,7 +157,6 @@ node "kinematics" parent="" {
             x "stepper-x"
             y "stepper-y"
             z "stepper-z"
-            e "extruder"
         }
         """#
 }
@@ -212,16 +211,6 @@ node "b" parent="kinematics" {
         """#
 }
 
-node "e" parent="kinematics" {
-    help "The extruder role (optional): its stepper; the `extruder` node holds its limits."
-    doc "config.md#kinematics-and-steppers"
-    arg "stepper" type="ref" kind="stepper" required=#true many=#true help="The extruder stepper names (two in parallel share one stream)"
-    prop "group" type="bool" default=#true help="#false: several steppers run as independent motors (a dual-motor extruder with different gearing)"
-    example #"""
-        e "extruder"
-        """#
-}
-
 // ------------------------------------------------------------ stepper
 
 node "stepper" parent="" repeat="keyed" {
@@ -260,11 +249,31 @@ node "driver" parent="stepper" {
         """#
 }
 
-// ------------------------------------------------------------ extruder
+// ------------------------------------------------------------ toolhead
 
-node "extruder" parent="" {
-    help "The extruder's limits, filament, pressure advance and firmware retraction; its stepper is role `e` in kinematics. Optional."
-    doc "config.md#extruder"
+node "toolhead" parent="" repeat="keyed" {
+    help "The assembly that lays down filament: its heater, part fan and extruder, named from the nodes that define them. One per config until tool changing exists."
+    doc "config.md#toolhead"
+    arg "name" type="name" required=#true help="Its name (`t0`; a name `t<n>` must match `tool=`)"
+    prop "tool" type="u32" range="0..99" help="The tool number G-code selects it by; default 0 with one toolhead, required on each with more"
+    value "heater" type="ref" kind="heater" help="The heater melting its filament (a hotend); M104/M109 address it. Required with an extruder"
+    value "part-fan" type="ref" kind="fan" help="The part-cooling fan, a manual fan: M106/M107 without P set it"
+    example #"""
+        toolhead "t0" {
+            heater "hotend"
+            part-fan "part"
+            extruder {
+                stepper "extruder"
+                max-velocity 50
+                pressure-advance 0.04
+            }
+        }
+        """#
+}
+
+node "extruder" parent="toolhead" {
+    help "The toolhead's extruder: its stepper, limits, filament, pressure advance and firmware retraction. Optional."
+    doc "config.md#toolhead"
     value "max-velocity" type="f64" unit="mm/s" default=50.0 range="0..10000" help="Filament speed limit in moves with X/Y/Z"
     value "max-accel" type="f64" unit="mm/s^2" default=5000.0 range="0..10000000" help="Filament acceleration limit in moves with X/Y/Z"
     value "max-extrude-only-velocity" type="f64" unit="mm/s" range="0..10000" help="Limit of retract, unretract and priming moves (default max-velocity)"
@@ -276,19 +285,30 @@ node "extruder" parent="" {
     value "nozzle-diameter" type="f64" unit="mm" default=0.4 range="0.01..10" help="Nozzle diameter"
     value "max-extrude-cross-section" type="f64" unit="mm^2" range="0..100" help="A move extruding more per mm of path is refused (default 4 x nozzle-diameter^2)"
     value "allow-cold-extrusion" type="bool" default=#false help="Bypass the cold-extrusion guard (filament unloaded only)"
-    value "heater" type="ref" kind="heater" help="The heater melting its filament (default: the one named `hotend`)"
-    value "min-extrude-temp" type="f64" unit="C" range="0..500" help="E moves are refused below this (default: the heater's min-extrude-temp, else 170)"
+    value "min-extrude-temp" type="f64" unit="C" default=170.0 range="0..500" help="E moves are refused while the toolhead's heater reads below this"
     example #"""
         extruder {
+            stepper "extruder"
             max-velocity 50
             max-accel 5000
             pressure-advance 0.04
             nozzle-diameter 0.4
+            min-extrude-temp 170
         }
         """#
 }
 
-node "retraction" parent="extruder" {
+node "stepper" parent="toolhead/extruder" required=#true {
+    help "The stepper(s) that drive the filament. Two or more form a motor group, as a kinematics role."
+    doc "config.md#toolhead"
+    arg "stepper" type="ref" kind="stepper" required=#true many=#true help="The extruder stepper names (two in parallel share one stream)"
+    prop "group" type="bool" default=#true help="#false: several steppers run as independent motors (a dual-motor extruder with different gearing)"
+    example #"""
+        stepper "extruder"
+        """#
+}
+
+node "retraction" parent="toolhead/extruder" {
     help "Firmware retraction: how G10 retracts and G11 unretracts. Without it G10/G11 stop the job."
     doc "config.md#firmware-retraction"
     value "length" type="f64" unit="mm" required=#true range="0..50" help="Filament retracted, above 0"

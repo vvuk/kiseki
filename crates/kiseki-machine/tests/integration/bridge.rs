@@ -538,7 +538,7 @@ fn the_sovol_zero_comes_up_through_its_main_board_homes_x_y_heats_and_extrudes()
         assert!(c.ifcnt() > 0 && c.enabled, "extruder TMC2209 not set up");
         assert_ne!((c.raw(0x10) >> 8) & 0x1F, 0, "extruder IRUN");
     }
-    let ei = cfg.extruder.as_ref().unwrap().stepper;
+    let ei = cfg.extruder().unwrap().steppers[0];
     let before = sim.motor_mm()[ei];
     m.queue_move([None, None, None], Some(10.0), 5.0).unwrap();
     m.wait_idle().unwrap();

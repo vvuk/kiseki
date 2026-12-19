@@ -203,7 +203,7 @@ fn hotend_target_off_stops_queued_extrusion_cleanly() {
     assert!(msg.contains("min-extrude-temp"), "{msg}");
     assert!(matches!(m.state(), State::Faulted(_)), "{}", m.state());
     assert!(targets(&m).iter().all(|&t| t == 0.0));
-    let xs = m.config().extruder.as_ref().unwrap().stepper;
+    let xs = m.config().extruder().unwrap().steppers[0];
     let e = sim.motor_steps()[xs] as f64 / m.config().steppers[xs].steps_per_mm();
     let ran = off.saturating_duration_since(t0).as_secs_f64();
     println!("extruded {e:.3} mm; target off after {ran:.3} s of the move");
@@ -251,7 +251,7 @@ fn turn_off_heaters_stops_queued_extrusion_cleanly() {
     assert!(msg.contains("min-extrude-temp"), "{msg}");
     assert!(matches!(m.state(), State::Faulted(_)), "{}", m.state());
     assert!(targets(&m).iter().all(|&t| t == 0.0));
-    let xs = m.config().extruder.as_ref().unwrap().stepper;
+    let xs = m.config().extruder().unwrap().steppers[0];
     let e = sim.motor_steps()[xs] as f64 / m.config().steppers[xs].steps_per_mm();
     let ran = off.saturating_duration_since(t0).as_secs_f64();
     assert!(e < ran + 1.6, "extruded {e} mm, {ran} s before the stop");
@@ -268,7 +268,7 @@ fn turn_off_heaters_stops_queued_extrusion_cleanly() {
 
 /// Extruder motor position, mm.
 fn e_mm(m: &Machine, sim: &SimPrinter) -> f64 {
-    let xs = m.config().extruder.as_ref().unwrap().stepper;
+    let xs = m.config().extruder().unwrap().steppers[0];
     sim.motor_steps()[xs] as f64 / m.config().steppers[xs].steps_per_mm()
 }
 
@@ -757,32 +757,113 @@ fn m140_addresses_the_heater_of_kind_bed() {
     end(m, sim);
 }
 
-/// K-792 (user decision 2026-12-14): the tool heater is found by the
-/// name `hotend` only; a heater named `extruder` (without
-/// `min-extrude-temp`) is not M104's.
+/// User decision 2026-12-19: M104 addresses the toolhead's heater,
+/// whatever its name (here `extruder`); without a toolhead heater it is
+/// refused.
 #[test]
-fn m104_does_not_find_a_heater_named_extruder() {
-    let (m, sim) = up_edited(34, |c| {
+fn m104_reaches_the_toolheads_heater_by_any_name() {
+    let rename = |c: &mut PrinterConfig| {
         let h = c.heaters.iter_mut().find(|h| h.name == "hotend").unwrap();
         h.name = "extruder".into();
-        h.min_extrude_temp = None;
-        if let Some(x) = c.extruder.as_mut() {
-            x.heater = Some("extruder".into());
-        }
+        c.toolheads[0].heater = Some("extruder".into());
         for f in &mut c.fans {
             if let Some((n, _)) = f.heater.as_mut() {
                 *n = "extruder".into();
             }
         }
+    };
+    let (m, sim) = up_edited(34, rename);
+    assert_eq!(m.tool_heater().as_deref(), Some("extruder"));
+    let mut it = Interpreter::default();
+    it.run_line(&m, "M104 S200", 1).unwrap();
+    m.wait_idle().unwrap();
+    assert_eq!(target_of(&m, "extruder"), 200.0);
+    end(m, sim);
+    let (m, sim) = up_edited(35, |c| {
+        rename(c);
+        c.toolheads[0].heater = None;
     });
     assert_eq!(m.tool_heater(), None);
-    let mut it = Interpreter::default();
     let e = it.run_line(&m, "M104 S200", 1).unwrap_err().to_string();
     assert!(
-        e.contains("no tool heater in the config (a heater named `hotend`"),
+        e.contains("no tool heater in the config (the toolhead's `heater`)"),
         "{e}"
     );
+    end(m, sim);
+}
+
+/// The cold-extrusion minimum is checked against the toolhead's heater,
+/// whatever its name: with the toolhead's heater `nozzle` cold, a heater
+/// named `hotend` (here of kind bed) above the minimum does not allow an
+/// extrusion; `nozzle` above it does.
+#[test]
+fn cold_extrusion_checks_the_toolheads_heater_by_any_name() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let text =
+        std::fs::read_to_string(root.join("configs/printers/ender3-skr-mini-test-fixture.kdl"))
+            .unwrap()
+            .replace("heater \"hotend\"", "heater \"nozzle\"")
+            .replace(
+                "heater \"bed\" output=\"main:HB\" sensor=\"main:THB\" {\n",
+                "heater \"hotend\" output=\"main:HB\" sensor=\"main:THB\" {\n    kind \"bed\"\n",
+            )
+            .replace("min-extrude-temp 170", "min-extrude-temp 60");
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("gsafety-cold-nozzle");
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = dir.join("p.kdl");
+    std::fs::write(&p, text).unwrap();
+    let cfg = kiseki_machine::sim::with_model_calibration(
+        PrinterConfig::load(
+            &p,
+            &LoadOptions {
+                board_dirs: vec![root.join("configs/boards")],
+                ..Default::default()
+            },
+        )
+        .unwrap(),
+    );
+    assert_eq!(cfg.tool_heater(), Some("nozzle"));
+    let (sim, links) = SimPrinter::spawn(
+        &cfg,
+        &SimOptions {
+            clock: Some(kiseki_time::World::new(36)),
+            start: Some([150.0, 150.0, 10.0]),
+            ..SimOptions::default()
+        },
+    )
+    .unwrap();
+    let m = Arc::new(Machine::start(cfg, links, MachineOptions::default()).unwrap());
+    m.enable().unwrap();
+    let mut it = Interpreter::default();
+    // `hotend` (the bed) at 80, above the minimum; `nozzle` cold.
+    lines(&m, &mut it, &["M83", "M190 S80"]);
+    let temp = |n: &str| {
+        m.temperatures()
+            .into_iter()
+            .find(|h| h.name == n)
+            .unwrap()
+            .temp
+            .unwrap()
+    };
+    assert!(temp("hotend") > 60.0 && temp("nozzle") < 60.0);
+    let cold = it
+        .run_line(&m, "G1 E2 F60", 3)
+        .map_err(|e| e.to_string())
+        .and_then(|_| m.wait_idle().map_err(|e| e.to_string()));
+    let why = cold.unwrap_err();
+    assert!(
+        why.contains("heater `nozzle`") && why.contains("below `min-extrude-temp` 60"),
+        "{why}"
+    );
+    m.recover().unwrap();
+    m.enable().unwrap();
+    // `nozzle` above the minimum: the extrusion runs.
+    lines(&m, &mut it, &["M83", "M109 S70"]);
+    it.run_line(&m, "G1 E2 F60", 3).unwrap();
     m.wait_idle().unwrap();
-    assert_eq!(target_of(&m, "extruder"), 0.0);
+    let xs = m.config().extruder().unwrap().steppers[0];
+    let e = sim.motor_steps()[xs] as f64 / m.config().steppers[xs].steps_per_mm();
+    assert!((e - 2.0).abs() < 0.01, "extruded {e} mm");
+    lines(&m, &mut it, &["M104 S0", "M140 S0"]);
     end(m, sim);
 }

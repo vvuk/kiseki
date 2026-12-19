@@ -61,12 +61,25 @@ describe('checklist rules', () => {
     expect(s).toMatchObject({ roles: 'ok', steppers: 'ok', stray: 'todo' });
   });
 
-  it('axes, homing without an endstop, an extruder without its stepper', () => {
-    const its = items(`${DEV}axis "x" { position-min 0; position-max 1; homing { direction "min"; speed 5; } }\nkinematics "cartesian" { max-velocity 1; max-accel 1; }\nextruder { }\n`);
+  it('axes, homing without an endstop, a toolhead extruder without its stepper', () => {
+    const its = items(`${DEV}axis "x" { position-min 0; position-max 1; homing { direction "min"; speed 5; } }\nkinematics "cartesian" { max-velocity 1; max-accel 1; }\ntoolhead "t0" { extruder { } }\n`);
     expect(its.find((i) => i.id === 'axes')!.detail).toBe('No axis y, z');
     expect(its.find((i) => i.id === 'homing')).toMatchObject({ level: 'required', state: 'todo', detail: 'axis x has homing but no endstop' });
-    expect(its.find((i) => i.id === 'extruder')).toMatchObject({ level: 'required', state: 'todo' });
+    expect(its.find((i) => i.id === 'toolhead')).toMatchObject({ level: 'required', state: 'todo', detail: 'toolhead t0: its extruder names no stepper' });
     expect(its.find((i) => i.id === 'hotend')).toMatchObject({ level: 'print', state: 'todo' });
+  });
+
+  it('no toolhead: one action adds the extruder stepper and the toolhead naming it', () => {
+    const its = items(`${DEV}kinematics "cartesian" { max-velocity 1; max-accel 1; }\nheater "hotend" output="main:HE0" sensor="main:TH0" { max-temp 1; }\nfan "part" output="main:FAN0"\n`);
+    const t = its.find((i) => i.id === 'toolhead')!;
+    expect(t).toMatchObject({ level: 'print', state: 'todo', detail: 'No toolhead: nothing extrudes' });
+    const texts = t.action?.kind === 'edit' ? t.action.edits.map((e) => (e.op === 'add-node' ? e.text : '')) : [];
+    expect(texts[0]).toMatch(/^stepper "extruder" motor="main:E"/);
+    expect(texts.at(-1)).toBe('toolhead "t0" {\n    heater "hotend"\n    part-fan "part"\n    extruder {\n        stepper "extruder"\n        min-extrude-temp 170\n    }\n}');
+    // The extruder's stepper is no stray once a toolhead names it.
+    const s = state(items(`${DEV}kinematics "cartesian" { max-velocity 1; max-accel 1; x "a"; y "b"; z "c"; }\nstepper "a" motor="main:X" { rotation-distance 1; }\nstepper "b" motor="main:Y" { rotation-distance 1; }\nstepper "c" motor="main:Z" { rotation-distance 1; }\nstepper "e" motor="main:E" { rotation-distance 1; }\ntoolhead "t0" { heater "hotend"; extruder { stepper "e"; } }\n`));
+    expect(s).toMatchObject({ steppers: 'ok', toolhead: 'ok', hotend: 'todo', 'part-fan': 'optional' });
+    expect(s.stray).toBeUndefined();
   });
 
   it('an error on a component turns its item red and opens it', () => {
@@ -181,6 +194,8 @@ describe('builder flow', () => {
         expect(v.loads).toBe(true);
         expect(v.diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
         expect(text).toContain('heater "hotend"');
+        expect(text).toContain('toolhead "t0"');
+        expect(text).not.toMatch(/^\s*e "/m);
         return;
       }
       if (next.action?.kind === 'edit') text = applyEdits(text, next.action.edits);

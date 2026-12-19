@@ -591,7 +591,7 @@ fn target_of(m: &Machine, name: &str) -> f64 {
 #[test]
 fn injected_heater_builtins_follow_the_extrusion_guard() {
     let (m, sim) = chamber_up(41);
-    let min = m.config().extruder.as_ref().unwrap().min_extrude_temp;
+    let min = m.config().extruder().unwrap().min_extrude_temp;
     assert!(min > 0.0);
     m.set_temperature("hotend", min + 20.0).unwrap();
     // Dwells keep the job printing for a while, a line at a time.
@@ -743,7 +743,7 @@ fn a_console_macro_reads_the_jobs_real_state() {
         },
     )
     .unwrap_or_else(|e| panic!("{e}"));
-    let nozzle = cfg.extruder.as_ref().unwrap().nozzle_diameter;
+    let nozzle = cfg.extruder().unwrap().nozzle_diameter;
     let (m, sim) = up(&cfg, 43);
     let text: String = (0..30).map(|_| "G4 S1\n").collect();
     let j = job(&text);

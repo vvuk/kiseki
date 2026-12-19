@@ -122,9 +122,9 @@ both. The settings are the extruder's `retraction` block
 
 The numbered commands address two heaters by role:
 
-* The *tool heater* is the heater named `hotend`. Without one, it is the
-  first heater with a `min-extrude-temp`. No other name counts, not even
-  `extruder`.
+* The *tool heater* is the heater the toolhead names (`heater` in
+  `toolhead`, [The toolhead](03f-motion.md#the-toolhead)), whatever its
+  name.
 * The *bed* is the heater of kind `bed`, whatever its name: one with
   `kind "bed"`, or one named `bed` with no `kind`
   ([config.md](../config.md), Heater).
@@ -137,7 +137,7 @@ is refused.
 | `M104`, `M140` | `S` (°C) | Set the tool or bed target and go on. |
 | `M109`, `M190` | `S` or `R` (°C) | Set the target and wait. `S` waits only when heating, `R` also when cooling. |
 | `M105` | | Report `T:<now> /<target> B:<now> /<target>`, then the other heaters. |
-| `M106` | `S` (0 to 255, default 255), `P` | Set a fan: with `P`, the n-th manually controlled fan counted from 0; without, the fan named `part` or the first manual one. |
+| `M106` | `S` (0 to 255, default 255), `P` | Set a fan: with `P`, the n-th manually controlled fan counted from 0; without, the toolhead's `part-fan` (refused when the toolhead names none). |
 | `M107` | `P` | Turn that fan off. |
 | `SET_FAN` | `FAN=<name> SPEED=<0..1>` | Set a manually controlled fan by name. |
 | `SET_HEATER_TEMPERATURE` | `HEATER=<name> TARGET=<°C>` | Set any heater's target and go on. |
@@ -172,7 +172,7 @@ everything.
 
 After `TURN_OFF_HEATERS` or `M104 S0` the hotend has no target, and an
 extruding move is refused even while the nozzle is hot; a retraction is
-not. Set a target at or above `min-extrude-temp` first. An `M104 S0`
+not. Set a target at or above the extruder's `min-extrude-temp` first. An `M104 S0`
 queued ahead of extruding moves stops them with a fault when they run.
 [Safety and limits](02-safety-and-limits.md) describes the cold
 extrusion rule.

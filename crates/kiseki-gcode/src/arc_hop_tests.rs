@@ -26,7 +26,7 @@ fn up(seed: u64) -> (Machine, SimPrinter) {
         )
         .unwrap(),
     );
-    cfg.extruder.as_mut().unwrap().retraction = Some(RetractionConfig {
+    cfg.extruder_mut().unwrap().retraction = Some(RetractionConfig {
         length: 2.0,
         speed: 30.0,
         unretract_speed: 20.0,

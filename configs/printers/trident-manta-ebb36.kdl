@@ -83,7 +83,6 @@ kinematics "corexy" {
     b "belt-a"
     // Three Z motors in parallel on one axis: they move and stop together.
     z "z-front-left" "z-rear" "z-front-right"
-    e "extruder"
 }
 
 // A/B: MOONS' MS17HD6P4201 (1.8 degree, 2 A), GT2 belt on 20-tooth pulleys
@@ -154,13 +153,19 @@ stepper "extruder" motor="tool:E" {
     driver-mode "spreadcycle"
     invert-direction #true          // VERIFY: + feeds filament in
 }
-extruder {
-    max-velocity 30
-    max-accel 5000
-    max-extrude-only-velocity 120
-    max-extrude-only-accel 5000
-    filament-diameter 1.75
-    nozzle-diameter 0.4
+toolhead "t0" {
+    heater "hotend"
+    part-fan "part"
+    extruder {
+        stepper "extruder"
+        max-velocity 30
+        max-accel 5000
+        max-extrude-only-velocity 120
+        max-extrude-only-accel 5000
+        filament-diameter 1.75
+        nozzle-diameter 0.4
+        min-extrude-temp 170
+    }
 }
 
 // X and Y home to max (rear right) without switches: sensorless homing
@@ -230,7 +235,6 @@ heater "hotend" output="tool:HE0" sensor="tool:TH0" {
     sensor-type "ntc-100k-3950"
     max-temp 300
     max-target 285
-    min-extrude-temp 170
     control "bang-bang" { hysteresis 2; }
     // After calibration: control "model" { gain ...; time-constant ...; dead-time ...; fan "part"; }
 }

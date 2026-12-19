@@ -465,8 +465,8 @@ pub fn motor_group_notes(cfg: &PrinterConfig) -> Vec<String> {
             for g in &groups {
                 let n = g.members().len();
                 let mut s = format!(
-                    "kinematics role `{}` ({}): motor group of {n} on device `{}` is not used by step-output \"{name}\"",
-                    g.role.name(),
+                    "{} ({}): motor group of {n} on device `{}` is not used by step-output \"{name}\"",
+                    g.label,
                     at(&g.origin),
                     d.name
                 );
@@ -511,8 +511,8 @@ pub fn motor_group_notes(cfg: &PrinterConfig) -> Vec<String> {
                     continue;
                 };
                 notes.push(format!(
-                    "kinematics role `{}` ({}): group=#false: {} independent schedules on device `{}`, limit {now} per tick ({} steps/s); as a group: {grouped} ({})",
-                    g.role.name(),
+                    "{} ({}): group=#false: {} independent schedules on device `{}`, limit {now} per tick ({} steps/s); as a group: {grouped} ({})",
+                    g.label,
                     at(&g.origin),
                     g.members().len(),
                     d.name,
@@ -1731,7 +1731,7 @@ pub const ELECTRONICS_PLANT: kiseki_thermal::plant::PlantParams =
 /// 100k NTC on its pull-up at ambient), every board `heater` an output
 /// heating the plant of the config heater on it, every board `fan` an
 /// output; a fan cools the plants of the heaters whose model names it, and
-/// a fan named `part` cools every plant of kind `hotend`.
+/// the toolhead's part fan cools its heater's plant.
 pub fn thermal_spec(
     cfg: &PrinterConfig,
     dev: usize,
@@ -1823,7 +1823,11 @@ pub fn thermal_spec(
                     .enumerate()
                     .filter(|(_, h)| {
                         let named = matches!(&h.control, kiseki_config::ControlConfig::Model { fan: Some(f), .. } if Some(f) == name.as_ref());
-                        named || (name.as_deref() == Some("part") && h.kind == kiseki_config::HeaterKind::Hotend)
+                        // The toolhead's part fan cools its hotend.
+                        named
+                            || (name.is_some()
+                                && name.as_deref() == cfg.part_fan()
+                                && Some(h.name.as_str()) == cfg.tool_heater())
                     })
                     .map(|(i, _)| i)
                     .chain(
@@ -2091,12 +2095,11 @@ mod tests {
         assert_eq!(group_digits(1_234_567), "1 234 567");
     }
 
-    /// K-792: the simulated fan named `part` cools exactly the plants of
-    /// kind `hotend`, whatever their `max-temp`: a cool `hotend` is
-    /// cooled, a hot heater of kind `other`, a chamber heater and the bed
-    /// are not.
+    /// The toolhead's part fan cools exactly its heater's plant, whatever
+    /// its `max-temp`: a cool hotend is cooled, a hot heater of kind
+    /// `other`, a chamber heater and the bed are not.
     #[test]
-    fn the_part_fan_cools_only_hotend_kind() {
+    fn the_part_fan_cools_only_the_toolheads_heater() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let o = kiseki_config::LoadOptions {
             board_dirs: vec![root.join("configs/boards")],
@@ -2110,7 +2113,7 @@ mod tests {
             )
         };
         let text = format!(
-            "{OCTOPUS_TMC5160}{}{}{}{}fan \"part\" output=\"main:FAN0\"\n",
+            "{OCTOPUS_TMC5160}{}{}{}{}fan \"part\" output=\"main:FAN0\"\ntoolhead \"t0\" {{\n    heater \"hotend\"\n    part-fan \"part\"\n}}\n",
             heater("plate", "HE1", "T1", 280),
             heater("hotend", "HE0", "T0", 120),
             heater("chamber", "HE2", "T2", 90),

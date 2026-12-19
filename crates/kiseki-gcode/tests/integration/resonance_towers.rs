@@ -160,7 +160,7 @@ fn table(r: &JobReport) -> Vec<f64> {
 /// retraction (extruder only) within the extruder's extrude-only limits.
 fn check_limits(cfg: &PrinterConfig, moves: &[CapturedMove]) {
     let k = &cfg.kinematics;
-    let x = cfg.extruder.as_ref().unwrap();
+    let x = cfg.extruder().unwrap();
     let mut from: Option<[f64; 4]> = None;
     for (i, mv) in moves.iter().enumerate() {
         for (a, axis) in cfg.axes.iter().enumerate().take(3) {

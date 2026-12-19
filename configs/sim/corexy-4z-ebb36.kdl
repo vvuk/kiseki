@@ -31,7 +31,6 @@ kinematics "corexy" {
     a "belt-a"
     b "belt-b"
     z "z-front-left" "z-rear-left" "z-rear-right" "z-front-right"
-    e "extruder"            // the extruder stepper (limits: `extruder` node)
 }
 
 stepper "belt-a" motor="main:X" {
@@ -82,13 +81,19 @@ stepper "extruder" motor="tool:E" {
     microsteps 16
     run-current 0.5
 }
-extruder {
-    max-velocity 30
-    max-accel 5000
-    max-extrude-only-velocity 60
-    max-extrude-only-accel 5000
-    filament-diameter 1.75
-    nozzle-diameter 0.4
+toolhead "t0" {
+    heater "hotend"
+    part-fan "part"
+    extruder {
+        stepper "extruder"
+        max-velocity 30
+        max-accel 5000
+        max-extrude-only-velocity 60
+        max-extrude-only-accel 5000
+        filament-diameter 1.75
+        nozzle-diameter 0.4
+        min-extrude-temp 170
+    }
 }
 
 axis "x" {
@@ -139,7 +144,6 @@ heater "hotend" output="tool:HE0" sensor="tool:TH0" {
     sensor-type "epcos-b57560g104f"   // VERIFY the thermistor part
     max-temp 285
     max-target 270
-    min-extrude-temp 170
     control "bang-bang" { hysteresis 2; }
 }
 heater "bed" output="main:HB" sensor="main:THB" {

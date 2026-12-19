@@ -266,3 +266,135 @@ fn m106_numbering_skips_bound_fans_and_job_end_leaves_them() {
     assert_eq!(duty_of(&m, "bay"), 1.0, "bound fan untouched");
     m.shutdown().unwrap();
 }
+
+/// `text` written as a config of its own and loaded.
+fn load_text(test: &str, text: &str) -> Result<PrinterConfig, kiseki_config::Error> {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("gperiph-{test}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = dir.join("p.kdl");
+    std::fs::write(&p, text).unwrap();
+    PrinterConfig::load(
+        &p,
+        &LoadOptions {
+            board_dirs: vec![root().join("configs/boards")],
+            ..Default::default()
+        },
+    )
+}
+
+fn fixture() -> String {
+    std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini-test-fixture.kdl"))
+        .unwrap()
+}
+
+/// The fixture's text with its `toolhead` node cut out.
+fn cut_toolhead(text: &str) -> String {
+    let at = text.find("toolhead \"t0\" {").unwrap();
+    let end = at + text[at..].find("\n}\n").unwrap() + 3;
+    format!("{}{}", &text[..at], &text[end..])
+}
+
+/// The toolhead block that `ks-printer check` suggests for a config of
+/// the old form (role `e`, a top-level `extruder`) names the fan M106
+/// without `P` drove before (the manual fan `part`, else the first manual
+/// fan): pasted in, the config loads without a part-fan warning and
+/// M106/M107 drive that fan.
+#[test]
+fn the_suggested_toolhead_block_keeps_the_part_fan() {
+    // The old form, with the manual fan not named `part` and a bound fan
+    // before it.
+    let text = cut_toolhead(&fixture());
+    let old =
+        text.replace(
+            "    z \"stepper-z\"\n",
+            "    z \"stepper-z\"\n    e \"extruder\"\n",
+        )
+        .replace(
+            "fan \"part\" output=\"main:FAN0\"",
+            "fan \"bay\" output=\"main:FAN2\" { with-motors }\nfan \"fan0\" output=\"main:FAN0\"",
+        ) + "extruder {\n    heater \"hotend\"\n}\n";
+    let e = load_text("migrate-old", &old).unwrap_err().0;
+    let help = e
+        .iter()
+        .find(|d| d.message == "kinematics: role `e` is gone: the extruder belongs to a toolhead")
+        .and_then(|d| d.help.clone())
+        .unwrap_or_else(|| panic!("{e:?}"));
+    let block = help
+        .strip_prefix("write `")
+        .and_then(|h| h.strip_suffix("` and take `e` out of kinematics"))
+        .unwrap_or_else(|| panic!("{help}"));
+    assert_eq!(
+        block,
+        "toolhead \"t0\" { heater \"hotend\"; part-fan \"fan0\"; extruder { stepper \"extruder\" } }"
+    );
+    let migrated = old
+        .replace("    e \"extruder\"\n", "")
+        .replace("extruder {\n    heater \"hotend\"\n}\n", "")
+        + block
+        + "\n";
+    let cfg = load_text("migrate-new", &migrated).unwrap();
+    assert!(
+        !cfg.warnings.iter().any(|w| w.message.contains("part-fan")),
+        "{:?}",
+        cfg.warnings
+    );
+    assert_eq!(cfg.part_fan(), Some("fan0"));
+    let (m, _sim) = spawn(&cfg);
+    let duty_of = |m: &Machine, n: &str| m.fans().into_iter().find(|f| f.name == n).unwrap().duty;
+    let mut it = Interpreter::default();
+    it.run_line(&m, "M106 S255", 1).unwrap();
+    m.wait_idle().unwrap();
+    assert_eq!(duty_of(&m, "fan0"), 1.0);
+    it.run_line(&m, "M107", 2).unwrap();
+    m.wait_idle().unwrap();
+    assert_eq!(duty_of(&m, "fan0"), 0.0);
+    m.shutdown().unwrap();
+}
+
+/// A toolhead with an extruder and no `part-fan` loads with a warning
+/// naming the fan to write.
+#[test]
+fn a_toolhead_without_a_part_fan_warns() {
+    let cfg = load_text(
+        "no-part-fan",
+        &fixture().replace("    part-fan \"part\"\n", ""),
+    )
+    .unwrap();
+    let w = cfg
+        .warnings
+        .iter()
+        .find(|w| {
+            w.message == "toolhead `t0` names no `part-fan`: M106/M107 without `P` are refused"
+        })
+        .unwrap_or_else(|| panic!("{:?}", cfg.warnings));
+    assert_eq!(
+        w.help.as_deref(),
+        Some("name its part-cooling fan: `part-fan \"part\"` in the toolhead (manual fans: part)")
+    );
+}
+
+/// M106/M107 without `P` drive the toolhead's `part-fan` even when it is
+/// neither the first manual fan nor named `part`; the others stay off.
+#[test]
+fn m106_without_p_drives_the_part_fan_not_the_first_manual_fan() {
+    let text = fixture()
+        .replace("    part-fan \"part\"\n", "    part-fan \"aux\"\n")
+        .replace(
+            "fan \"part\" output=\"main:FAN0\"",
+            "fan \"part\" output=\"main:FAN0\"\nfan \"aux\" output=\"main:FAN2\"",
+        );
+    let cfg = load_text("m106-aux", &text).unwrap();
+    assert_eq!(cfg.part_fan(), Some("aux"));
+    let (m, _sim) = spawn(&cfg);
+    let duty_of = |m: &Machine, n: &str| m.fans().into_iter().find(|f| f.name == n).unwrap().duty;
+    let mut it = Interpreter::default();
+    it.run_line(&m, "M106 S255", 1).unwrap();
+    m.wait_idle().unwrap();
+    assert_eq!((duty_of(&m, "aux"), duty_of(&m, "part")), (1.0, 0.0));
+    it.run_line(&m, "M106 P0 S255", 2).unwrap();
+    m.wait_idle().unwrap();
+    it.run_line(&m, "M107", 3).unwrap();
+    m.wait_idle().unwrap();
+    assert_eq!((duty_of(&m, "aux"), duty_of(&m, "part")), (0.0, 1.0));
+    m.shutdown().unwrap();
+}

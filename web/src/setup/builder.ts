@@ -11,11 +11,12 @@ import { Offsets } from './text';
 import { renameFirstArg, schemaNodeFor, showValue } from './tree';
 import type { BoardResources, KdlValue, NodePath, OutlineNode, Resource, Schema } from './types';
 
-export type GroupId = 'file' | 'machine' | 'motion' | 'thermal' | 'probing' | 'extras' | 'macros';
+export type GroupId = 'file' | 'machine' | 'motion' | 'toolhead' | 'thermal' | 'probing' | 'extras' | 'macros';
 
 export const GROUPS: { id: GroupId; title: string }[] = [
   { id: 'machine', title: 'Machine' },
   { id: 'motion', title: 'Motion' },
+  { id: 'toolhead', title: 'Toolhead' },
   { id: 'thermal', title: 'Thermal' },
   { id: 'probing', title: 'Probing' },
   { id: 'extras', title: 'Buses and extras' },
@@ -32,7 +33,7 @@ const GROUP_OF: Record<string, GroupId> = {
   kinematics: 'motion',
   stepper: 'motion',
   axis: 'motion',
-  extruder: 'motion',
+  toolhead: 'toolhead',
   'stepper-mirror': 'extras',
   heater: 'thermal',
   'temperature-sensor': 'thermal',
@@ -59,7 +60,7 @@ export function groupOf(name: string): GroupId {
 
 /** Components with a guided page (board-aware form with its parts);
  *  the others open in the tree. */
-export const GUIDED = new Set(['device', 'kinematics', 'stepper', 'axis', 'extruder', 'heater', 'fan', 'temperature-sensor', 'eddy-probe', 'led', 'neopixel', 'probing', 'bed-mesh', 'z-tilt', 'machine', 'i2c-bus', 'spi-bus', 'accelerometer']);
+export const GUIDED = new Set(['device', 'kinematics', 'stepper', 'axis', 'toolhead', 'heater', 'fan', 'temperature-sensor', 'eddy-probe', 'led', 'neopixel', 'probing', 'bed-mesh', 'z-tilt', 'machine', 'i2c-bus', 'spi-bus', 'accelerometer']);
 
 export const str = (v: KdlValue | undefined): string | null => (typeof v === 'string' ? v : null);
 export const argOf = (n: OutlineNode, i = 0): string | null => str(n.args[i]?.value);
@@ -170,7 +171,8 @@ export function namesOf(merged: Merged[]): Map<string, string[]> {
 
 export const fmt = (v: KdlValue | undefined): string => (v === undefined ? '' : typeof v === 'string' ? v : showValue(v));
 
-/** The roles a kinematics kind needs (its motion roles; `e` is optional). */
+/** The roles a kinematics kind needs (its motion roles; the extruder's
+ *  stepper is in a `toolhead`). */
 export function rolesOf(kind: string | null): string[] | null {
   if (kind === 'cartesian') return ['x', 'y', 'z'];
   if (kind === 'corexy') return ['a', 'b', 'z'];
@@ -196,7 +198,7 @@ export function summaryOf(n: OutlineNode): string {
       break;
     }
     case 'kinematics': {
-      const roles = (n.children ?? []).filter((c) => ['x', 'y', 'z', 'a', 'b', 'e'].includes(c.name));
+      const roles = (n.children ?? []).filter((c) => ['x', 'y', 'z', 'a', 'b'].includes(c.name));
       add(roles.length ? roles.map((c) => `${c.name} ${c.args.map((a) => fmt(a.value)).join('+')}`).join(', ') : 'no steppers named');
       const v = valueOf(n, 'max-velocity');
       const a = valueOf(n, 'max-accel');
@@ -219,12 +221,14 @@ export function summaryOf(n: OutlineNode): string {
       add(h ? `home ${fmt(valueOf(h, 'direction')) || '?'}` : 'no homing');
       break;
     }
-    case 'extruder':
-      add(valueOf(n, 'heater') !== undefined ? `heater ${fmt(valueOf(n, 'heater'))}` : null);
-      add(unit('filament-diameter', 'mm filament'));
-      add(unit('nozzle-diameter', 'mm nozzle'));
-      if (!parts.length) add('limits at their defaults');
+    case 'toolhead': {
+      add(valueOf(n, 'heater') !== undefined ? `heater ${fmt(valueOf(n, 'heater'))}` : 'no heater');
+      add(valueOf(n, 'part-fan') !== undefined ? `part fan ${fmt(valueOf(n, 'part-fan'))}` : null);
+      const x = childOf(n, 'extruder');
+      const st = x ? childOf(x, 'stepper') : undefined;
+      add(x ? (st?.args.length ? `extruder ${st.args.map((a) => fmt(a.value)).join('+')}` : 'extruder without a stepper') : 'no extruder');
       break;
+    }
     case 'heater':
       add(str(propOf(n, 'output')));
       add(str(propOf(n, 'sensor')));
@@ -331,7 +335,7 @@ const KEY: { id: string; name: string; label: string; help?: string }[] = [
   { id: 'kinematics', name: 'kinematics', label: 'Kinematics' },
   { id: 'stepper', name: 'stepper', label: 'Stepper motor' },
   { id: 'axis', name: 'axis', label: 'Axis (limits, endstop, homing)' },
-  { id: 'extruder', name: 'extruder', label: 'Extruder limits' },
+  { id: 'toolhead', name: 'toolhead', label: 'Toolhead (heater, part fan, extruder)' },
   { id: 'heater:hotend', name: 'heater', label: 'Hotend heater', help: 'The heater that melts the filament, with its thermistor and limits.' },
   { id: 'heater:bed', name: 'heater', label: 'Bed heater', help: 'The heated bed: its output, thermistor and limits.' },
   { id: 'fan', name: 'fan', label: 'Fan' },
@@ -592,8 +596,30 @@ export function heaterText(ctx: BuildContext, kind: 'hotend' | 'bed', name?: str
     `    sensor-type "epcos-b57560g104f" ${SETUP_CHECK} your thermistor: a wrong type reads low when hot`,
     `    max-temp ${hot ? 275 : 120} ${SETUP_CHECK} what your ${hot ? 'hotend (a PTFE-lined one: lower)' : 'bed'} takes`,
     `    max-target ${hot ? 220 : 70} ${SETUP_CHECK} the hottest you print at, below max-temp`,
-    ...(hot ? ['    min-extrude-temp 170'] : []),
     '    control "bang-bang" { hysteresis 2; }',
+    '}',
+  ].join('\n');
+}
+
+/** A toolhead from the config's parts: its hotend heater (a heater of
+ *  kind hotend, or named `hotend`), the fan named `part` if there is one,
+ *  and the extruder's stepper (a stepper in no kinematics role whose name
+ *  says extruder, else `extruder`). */
+export function toolheadText(ctx: BuildContext, name?: string): string {
+  const n = name ?? uniqueName(ctx.merged, 'toolhead', 't0');
+  const heater = ctx.merged.find((m) => m.name === 'heater' && (str(valueOf(m.node, 'kind')) === 'hotend' || m.arg === 'hotend'))?.arg ?? 'hotend';
+  const part = ctx.merged.find((m) => m.name === 'fan' && m.arg === 'part')?.arg;
+  const kin = ctx.merged.find((m) => m.name === 'kinematics');
+  const mapped = new Set((kin?.node.children ?? []).flatMap((c) => c.args.map((a) => a.value)));
+  const stepper = ctx.merged.find((m) => m.name === 'stepper' && m.arg && !mapped.has(m.arg) && /extru|^e\d*$/.test(m.arg))?.arg ?? 'extruder';
+  return [
+    `toolhead ${q(n)} {`,
+    `    heater ${q(heater)}`,
+    ...(part ? [`    part-fan ${q(part)}`] : []),
+    '    extruder {',
+    `        stepper ${q(stepper)}`,
+    '        min-extrude-temp 170',
+    '    }',
     '}',
   ].join('\n');
 }
@@ -622,6 +648,8 @@ export function newComponentText(schema: Schema | null, entry: CatalogueEntry, c
       return heaterText(ctx, 'hotend');
     case 'heater:bed':
       return heaterText(ctx, 'bed');
+    case 'toolhead':
+      return toolheadText(ctx);
     case 'fan': {
       const hasPart = ctx.merged.some((m) => m.name === 'fan' && m.arg === 'part');
       const out = freeSocket(ctx, 'pwm-output') ?? `${dev}:FAN0`;

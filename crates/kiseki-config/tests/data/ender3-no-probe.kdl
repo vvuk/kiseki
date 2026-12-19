@@ -13,7 +13,6 @@ kinematics "cartesian" {
     x "stepper-x"
     y "stepper-y"
     z "stepper-z"
-    e "extruder"
 }
 stepper "stepper-x" motor="main:X" {
     rotation-distance 40
@@ -35,22 +34,6 @@ stepper "stepper-z" motor="main:Z" {
     run-current 0.58
     max-current 0.8
     invert-direction #false
-}
-stepper "extruder" motor="main:E" {
-    rotation-distance 33.5
-    microsteps 16
-    run-current 0.65
-    max-current 0.8
-    invert-direction #true
-}
-extruder {
-    max-velocity 10
-    max-accel 500
-    max-extrude-only-velocity 10
-    max-extrude-only-accel 500
-    instantaneous-velocity 1
-    filament-diameter 1.75
-    nozzle-diameter 0.4
 }
 axis "x" {
     position-min 0

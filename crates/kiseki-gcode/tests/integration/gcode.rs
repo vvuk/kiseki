@@ -290,7 +290,7 @@ fn small_slicer_style_print_with_extrusion() {
     let m114 = out.iter().find(|s| s.starts_with("X:")).unwrap();
     // E (M83 from 5.0): 4 x 1.33 + 1.2 x 3 + 0.07 x 2 - 0.8 + 0.8 + 4 x 1.33 = 14.38.
     assert_eq!(m114, "X:20.0000 Y:20.0000 Z:0.4000 E:19.3800", "{out:?}");
-    let ei = m.config().extruder.as_ref().unwrap().stepper;
+    let ei = m.config().extruder().unwrap().steppers[0];
     let espm = m.config().steppers[ei].steps_per_mm();
     let q = m.queued_pose().unwrap();
     assert!((q[3] - 18.38).abs() <= 0.5 / espm, "{q:?}");

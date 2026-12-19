@@ -1467,7 +1467,7 @@ fn motor_groups_option_per_output_and_order() {
     let load = |test: &str, text: &str| {
         PrinterConfig::load_firmware(write(test, &[("p.kdl", text)]), &opts()).unwrap()
     };
-    let roles = "    a \"s6\" \"s2\"\n    b \"s1\"\n    z \"s5\" \"s3\" \"s4\"\n    e \"s7\" \"s8\" group=#false\n";
+    let roles = "    a \"s6\" \"s2\"\n    b \"s1\"\n    z \"s5\" \"s3\" \"s4\"\n}\ntoolhead \"t0\" {\n    extruder { stepper \"s7\" \"s8\" group=#false; }\n";
     for out in ["burst", "precise-dma"] {
         let v = load(&format!("mg-{out}"), &cfg(out, roles));
         assert_eq!(option_of(&v, 0, MotorGroups), None, "{out}");
@@ -1476,6 +1476,15 @@ fn motor_groups_option_per_output_and_order() {
     assert_eq!(
         option_of(&v, 0, MotorGroups).as_deref(),
         Some("M2+M6,M3+M4+M5")
+    );
+    // A toolhead extruder's two steppers are a group as a role's are.
+    let v = load(
+        "mg-ring-e",
+        &cfg("precise-ring", &roles.replace(" group=#false", "")),
+    );
+    assert_eq!(
+        option_of(&v, 0, MotorGroups).as_deref(),
+        Some("M2+M6,M3+M4+M5,M7+M8")
     );
 }
 

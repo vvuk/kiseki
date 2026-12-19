@@ -226,7 +226,7 @@ fn an_extruder_max_accel_caps_an_extrude_only_move() {
     let mut cfg = config("corexy-4z-ebb36.kdl");
     let e = cfg.steppers.iter().position(|s| s.role == Role::E).unwrap();
     cfg.steppers[e].max_accel = Some(7.0);
-    let x = cfg.extruder.as_ref().unwrap();
+    let x = cfg.extruder().unwrap();
     assert!(x.max_only_accel > 100.0);
     let (m, sim) = up_capture(&cfg, &sim_opts([150.0, 150.0, 20.0]));
     m.take_captured_moves();

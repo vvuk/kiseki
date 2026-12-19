@@ -127,10 +127,10 @@ fn heated_print_on_the_skr_pico() {
     assert_eq!(sim.motor_steps(), host);
     let q = m.queued_pose().unwrap();
     let mut want = m.motor_targets([q[0], q[1], q[2]]).unwrap();
-    let x = m.config().extruder.clone().unwrap();
-    let e = &m.config().steppers[x.stepper];
+    let x = m.config().extruder().cloned().unwrap();
+    let e = &m.config().steppers[x.steppers[0]];
     let sign = if e.invert { -1.0 } else { 1.0 };
-    want[x.stepper] = (sign * q[3] * e.steps_per_mm()).round() as i64;
+    want[x.steppers[0]] = (sign * q[3] * e.steps_per_mm()).round() as i64;
     assert_eq!(host, want);
 
     // Both heaters held their targets while printing; the hotend fan

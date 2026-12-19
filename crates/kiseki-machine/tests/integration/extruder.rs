@@ -80,8 +80,8 @@ fn print(m: &Machine, c: [f64; 2], r: f64, chords: usize, layers: usize) -> usiz
 }
 
 fn e_spm(m: &Machine) -> f64 {
-    let x = m.config().extruder.as_ref().unwrap();
-    m.config().steppers[x.stepper].steps_per_mm()
+    let x = m.config().extruder().unwrap();
+    m.config().steppers[x.steppers[0]].steps_per_mm()
 }
 
 fn check_all(m: &Machine, sim: &SimPrinter) {
@@ -90,7 +90,7 @@ fn check_all(m: &Machine, sim: &SimPrinter) {
     assert_eq!(sim.motor_steps(), host, "simulated motors vs host mirror");
     let q = m.queued_pose().unwrap();
     let mut want = m.motor_targets([q[0], q[1], q[2]]).unwrap();
-    let ei = m.config().extruder.as_ref().unwrap().stepper;
+    let ei = m.config().extruder().unwrap().steppers[0];
     want[ei] = (q[3] * e_spm(m)).round() as i64;
     assert_eq!(host, want, "motors vs kinematic targets (E included)");
 }

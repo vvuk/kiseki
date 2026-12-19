@@ -510,3 +510,48 @@ Still OPEN (none blocks slices 1 to 3): several filaments into one nozzle
 (section 5), a per-tool probe (2.5), naming another toolhead in
 `SET_PRESSURE_ADVANCE` (3.2), the active tool after a restart and the
 tool-changing keys (section 5), all for the tool-changing proposal.
+
+## 10. As built: slice 1 (K-1180)
+
+The config side is built as designed; `docs/config.md` "Toolhead" is its
+reference. Where the build settled what the proposal left open:
+
+* **Old forms** are refused in a pass over the parsed tree before the
+  config is assembled, so every old form in a file is reported in one
+  run, also by `ks-fw` (an old config builds no image). The help is a
+  toolhead block from the config's names: the toolhead's name is the
+  first declared toolhead, else `t0`; its `stepper` line the old `e`
+  role (with its `group=#false`); its heater the old extruder's
+  `heater`, else the heater named `hotend`, else the first heater with
+  `min-extrude-temp`, else a placeholder; its `part-fan` the fan M106
+  without `P` drove before (the manual fan named `part`, else the first
+  manual fan; none when a declared toolhead names one). `ks-fw` checks
+  the old forms but not the toolhead rules (two toolheads, an extruder
+  without a heater); the daemon's load refuses those.
+* **Extruder steppers** become role `e` inside `kiseki-config` (stepper
+  mapping, motor groups, the firmware view); messages about them name
+  `toolhead "<name>" extruder` instead of a role. `Role::E` stays until
+  slice 2 replaces it.
+* **`PrinterConfig::toolheads`** (sorted by tool) with the accessors
+  `toolhead()`, `extruder()`, `tool_heater()` and `part_fan()` for
+  toolhead 0. `HeaterConfig::min_extrude_temp` stays as a derived value:
+  the toolhead extruder's minimum on the toolhead's heater, none on any
+  other.
+* **Heater kind**: a toolhead's heater without `kind` is `hotend`; a
+  written other kind is refused, and so is one without `kind` whose name
+  makes it the bed or the chamber (as the extruder's heater was before
+  the toolhead): `kind "hotend"` written in it lets it be the hotend. A heater of kind `hotend` that no
+  toolhead names loads with a warning. The old "evidently a hotend but
+  named otherwise" refusal is gone with the name rules.
+* **Part fan**: must be a manual fan. `M106`/`M107` without `P` and with
+  no `part-fan` are refused (no fallback to the first manual fan), and
+  a toolhead with an extruder but no `part-fan` loads with a warning. In
+  the simulator the part fan cools only its toolhead's heater.
+* **Two toolheads**: the error is placed on the second toolhead and
+  names both with their tool numbers; it is reported with every other
+  error of the run.
+* **Unchanged**: firmware build options and build hashes of every
+  config (`cargo fw plan` before and after), the motion goldens, the
+  wire. The web setup builder has a Toolhead group, a guided toolhead
+  component and the checklist item "a toolhead with an extruder and a
+  heater"; its mock loader refuses the old forms.

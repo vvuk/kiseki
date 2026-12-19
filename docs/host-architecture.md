@@ -1035,8 +1035,9 @@ per-move density from the planned trapezoid or a deeper device queue.
 * **M109 / M190**: `wait_idle()`, set the target, then wait on the command
   thread while control runs on the machine threads.
 * **Cold-extrusion guard** (170 °C default): every E move is checked when
-  queued against the extruder's heater (`extruder { heater; min-extrude-temp
-  }`, default the heater named `hotend`); `allow-cold-extrusion #true`
+  queued against the toolhead's heater and its extruder's
+  `min-extrude-temp` (`toolhead { heater; extruder { min-extrude-temp } }`);
+  `allow-cold-extrusion #true`
   bypasses; a simulator without the heater allows. A feeding move is also
   refused when the target was turned down below the minimum with no queued
   target pending (`Peripherals::may_feed`, [thermal.md](thermal.md) "Cold
@@ -1197,7 +1198,8 @@ the reserve.
 ### Settings
 
 Config: `input-shaper` in an axis, `pressure-advance` and
-`pressure-advance-smooth-time` in `extruder` ([config.md](config.md)). Run
+`pressure-advance-smooth-time` in the toolhead's `extruder`
+([config.md](config.md)). Run
 time: `Machine::set_input_shaper`, `Machine::set_pressure_advance`
 (`SET_INPUT_SHAPER`, `SET_PRESSURE_ADVANCE`, `M900 K`). A setter checks
 its values first and does nothing when they are already in force (a

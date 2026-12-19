@@ -306,16 +306,13 @@ of the page (kept in `sessionStorage` keyed by file id and base hash).
 
 ### 6.3 Printer builder
 
-The toolhead proposal (`docs/proposals/toolhead-proposal.md` section
-3.3) replaces `extruder` in the Motion group by a Toolhead group and the
-`e` checklist item by "a toolhead with an extruder and a heater".
-
 A component view of the printer file:
 
 | group | components (top-level nodes) |
 |---|---|
 | Machine | `machine`, `device` (board, link, jumpers, firmware) |
-| Motion | `kinematics`, `stepper`, `axis` (limits, endstop, homing), `extruder` |
+| Motion | `kinematics`, `stepper`, `axis` (limits, endstop, homing) |
+| Toolhead | `toolhead` (heater, part fan, extruder) |
 | Thermal | `heater`, `temperature-sensor`, `fan` |
 | Probing | `eddy-probe`, `probing`, `z-tilt`, `bed-mesh`, `gcode-offset` |
 | Buses and extras | `i2c-bus`, `spi-bus`, `accelerometer`, `resonance-test`, `stepper-mirror`, `led`, `neopixel`, `exclude-object` |
@@ -327,7 +324,7 @@ A component view of the printer file:
 - **Guided forms** (S3) for: device, kinematics (picks the motion
   steppers), stepper (socket picker over the device's board, driver
   values from the board shown read-only: sense resistor, address),
-  axis (endstop picker over board inputs or a probe), extruder, heater
+  axis (endstop picker over board inputs or a probe), toolhead, heater
   (output and sensor pickers, sensor type from the thermal tables),
   fan, temperature sensor, eddy probe from a board. Everything else
   opens the generic schema form; the tree covers all.
@@ -335,7 +332,7 @@ A component view of the printer file:
   browser from the outline and the diagnostics: a device with a board
   and a link; kinematics with x, y, z; a stepper per kinematics name; an
   axis per motion axis with limits and an endstop or probe; homing for
-  each; an extruder and its stepper (if `e` is set); a hotend heater
+  each; a toolhead with an extruder and a heater; that hotend heater
   with a sensor; firmware matching on every device (from §7). Each item
   links to the component that fixes it. The loader's diagnostics stay
   the authority; the checklist is guidance.

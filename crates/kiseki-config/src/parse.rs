@@ -11,7 +11,8 @@
 
 use crate::{
     Bootloader, Chopper, Direction, KinematicsKind, Origin, RawAxis, RawDevice, RawEndstop,
-    RawExtruder, RawHoming, RawKinematics, RawLink, RawMachine, RawRole, RawStepper, Ref,
+    RawExtruder, RawHoming, RawKinematics, RawLink, RawMachine, RawRole, RawStepper, RawToolhead,
+    Ref,
 };
 use crate::{FirmwareConfig, HostLossTimeout, Setting};
 use kiseki_board::model::Pull;
@@ -31,7 +32,7 @@ pub(crate) enum Top {
     Sensor(crate::thermal::RawSensor),
     Led(crate::thermal::RawLed),
     Neopixel(crate::neopixel::RawNeopixel),
-    Extruder(RawExtruder),
+    Toolhead(RawToolhead),
     EddyProbe(crate::eddy_probe::RawEddyProbe),
     I2cBus(crate::i2c_bus::RawI2cBus),
     SpiBus(crate::spi_bus::RawSpiBus),
@@ -96,11 +97,12 @@ pub(crate) const NAMED_TYPES: &[&str] = &[
     "neopixel",
     "accelerometer",
     "load-cell",
+    "toolhead",
     crate::macros::NODE,
     crate::plugin::NODE,
 ];
 
-pub(crate) const TOP_TYPES: &str = "format-version, include, remove, machine, device, stepper, kinematics, axis, heater, temperature-sensor, fan, led, neopixel, extruder, i2c-bus, spi-bus, eddy-probe, probing, z-tilt, bed-mesh, gcode-offset, exclude-object, accelerometer, load-cell, resonance-test, stepper-mirror, gcode-macro, plugin";
+pub(crate) const TOP_TYPES: &str = "format-version, include, remove, machine, device, stepper, kinematics, axis, heater, temperature-sensor, fan, led, neopixel, toolhead, i2c-bus, spi-bus, eddy-probe, probing, z-tilt, bed-mesh, gcode-offset, exclude-object, accelerometer, load-cell, resonance-test, stepper-mirror, gcode-macro, plugin";
 
 /// Top-level node types of the planned vocabulary that this format version
 /// does not have yet (reported as such rather than as typos).
@@ -124,11 +126,12 @@ pub const DEVICE_CHILD_NAMES: &[&str] = &[
 const FIRMWARE_CHILDREN: &str = "watchdog, tick-in-ram, step-output, status-pin, spare-pins, unused-motors, hardware-pwm, log, socket-modules (board mode only), motor-groups (board mode only), comm-pin-idle";
 const STEPPER_CHILDREN: &str = "rotation-distance, full-steps-per-rotation, microsteps, \
      invert-direction, run-current, hold-fraction, max-current, driver-mode, interpolate, max-accel, driver";
-const KIN_CHILDREN: &str = "max-velocity, max-accel, square-corner-velocity, and the roles (cartesian: x, y, z; corexy: a, b, z; both: e for the extruder)";
-const EXTRUDER_CHILDREN: &str = "max-velocity, max-accel, max-extrude-only-velocity, \
+const KIN_CHILDREN: &str = "max-velocity, max-accel, square-corner-velocity, and the roles (cartesian: x, y, z; corexy: a, b, z)";
+const TOOLHEAD_CHILDREN: &str = "heater, part-fan, extruder";
+const EXTRUDER_CHILDREN: &str = "stepper, max-velocity, max-accel, max-extrude-only-velocity, \
      max-extrude-only-accel, instantaneous-velocity, pressure-advance, \
      pressure-advance-smooth-time, filament-diameter, nozzle-diameter, \
-     max-extrude-cross-section, allow-cold-extrusion, heater, min-extrude-temp, retraction";
+     max-extrude-cross-section, allow-cold-extrusion, min-extrude-temp, retraction";
 const RETRACTION_CHILDREN: &str = "length, speed, unretract-speed, unretract-extra-length, z-hop";
 const AXIS_CHILDREN: &str = "position-min, position-max, max-velocity, max-accel, endstop, homing, probe-offset, input-shaper";
 const HOMING_CHILDREN: &str =
@@ -148,13 +151,15 @@ pub(crate) enum Mode {
     Firmware,
 }
 
-/// Top-level node types a firmware build reads (`kinematics` for its
-/// roles: a role of two or more steppers is a motor group, build option
-/// `motor-groups` of a precise-ring device).
+/// Top-level node types a firmware build reads (`kinematics` and
+/// `toolhead` for their steppers: a role or an extruder of two or more
+/// steppers is a motor group, build option `motor-groups` of a
+/// precise-ring device).
 const FIRMWARE_TYPES: &[&str] = &[
     "device",
     "stepper",
     "kinematics",
+    "toolhead",
     "i2c-bus",
     "spi-bus",
     "eddy-probe",
@@ -242,6 +247,7 @@ pub(crate) fn file_head(
 /// The typed parse of the merged top-level nodes (every file's `include`
 /// and `format-version` taken out, every `remove` applied).
 pub(crate) fn parse_items(ctx: &mut Ctx<'_>, nodes: &[KdlNode], mode: Mode) -> Vec<Item> {
+    refuse_old_extruder(ctx, nodes);
     let mut out = Vec::new();
     for node in nodes {
         let off = node.span().offset();
@@ -278,6 +284,164 @@ pub(crate) fn parse_items(ctx: &mut Ctx<'_>, nodes: &[KdlNode], mode: Mode) -> V
         }
     }
     out
+}
+
+/// Refuse the forms of the extruder from before the toolhead
+/// (`docs/config.md` "Toolhead"): role `e` in `kinematics`, a top-level
+/// `extruder` node and `min-extrude-temp` on a heater, each at its line,
+/// all in one run. The help is the toolhead block to write, built from the
+/// names the config uses. (`heater` inside a toolhead's extruder is
+/// refused by its parse.)
+fn refuse_old_extruder(ctx: &mut Ctx<'_>, nodes: &[KdlNode]) {
+    let first_arg = |n: &KdlNode| -> Option<String> {
+        n.entries()
+            .iter()
+            .find(|e| e.name().is_none())
+            .and_then(|e| e.value().as_string())
+            .map(str::to_string)
+    };
+    let number = |n: &KdlNode| -> Option<String> {
+        n.entries()
+            .iter()
+            .find(|e| e.name().is_none())
+            .and_then(|e| {
+                let v = e.value();
+                v.as_integer()
+                    .map(|i| i.to_string())
+                    .or_else(|| v.as_float().map(show))
+            })
+    };
+    let of_type = |ty: &'static str| nodes.iter().filter(move |n| n.name().value() == ty);
+    let toolhead = of_type("toolhead")
+        .find_map(first_arg)
+        .unwrap_or_else(|| "t0".to_string());
+    // The `e` role's steppers, as a toolhead extruder's `stepper` line.
+    let e_role = of_type("kinematics")
+        .flat_map(children)
+        .find(|c| c.name().value() == "e");
+    let stepper_line = match e_role {
+        Some(r) => {
+            let names: Vec<String> = r
+                .entries()
+                .iter()
+                .filter(|e| e.name().is_none())
+                .filter_map(|e| e.value().as_string())
+                .map(|n| format!("{n:?}"))
+                .collect();
+            let group = prop(r, "group")
+                .and_then(|g| g.value().as_bool())
+                .filter(|g| !g)
+                .map_or("", |_| " group=#false");
+            if names.is_empty() {
+                "stepper \"<stepper>\"".to_string()
+            } else {
+                format!("stepper {}{group}", names.join(" "))
+            }
+        }
+        None => "stepper \"<stepper>\"".to_string(),
+    };
+    let old_extruder = of_type("extruder").next();
+    let old_heater = old_extruder
+        .and_then(|x| children(x).iter().find(|c| c.name().value() == "heater"))
+        .and_then(first_arg);
+    let heaters: Vec<&KdlNode> = of_type("heater").collect();
+    let heater = old_heater
+        .clone()
+        .or_else(|| {
+            heaters
+                .iter()
+                .find(|h| first_arg(h).as_deref() == Some("hotend"))
+                .and(Some("hotend".to_string()))
+        })
+        .or_else(|| {
+            heaters
+                .iter()
+                .find(|h| {
+                    children(h)
+                        .iter()
+                        .any(|c| c.name().value() == "min-extrude-temp")
+                })
+                .and_then(|h| first_arg(h))
+        })
+        .unwrap_or_else(|| "<heater>".to_string());
+    // The fan M106/M107 without `P` drove before the toolhead: the manual
+    // fan (no `heater`, `with-motors` or `cool`) named `part`, else the
+    // first manual fan. The toolhead names it as its `part-fan`.
+    let manual: Vec<String> = of_type("fan")
+        .filter(|f| {
+            !children(f)
+                .iter()
+                .any(|c| matches!(c.name().value(), "heater" | "with-motors" | "cool"))
+        })
+        .filter_map(first_arg)
+        .collect();
+    // (Not suggested when a declared toolhead already names one.)
+    let has_part_fan = of_type("toolhead")
+        .flat_map(children)
+        .any(|c| c.name().value() == "part-fan");
+    let old_part_fan = manual
+        .iter()
+        .find(|n| *n == "part")
+        .or(manual.first())
+        .filter(|_| !has_part_fan);
+    let part_fan = old_part_fan.map_or(String::new(), |f| format!(" part-fan {f:?};"));
+    if let Some(r) = e_role {
+        ctx.err_help(
+            r.span().offset(),
+            "kinematics: role `e` is gone: the extruder belongs to a toolhead",
+            Some(format!(
+                "write `toolhead {toolhead:?} {{ heater {heater:?};{part_fan} extruder {{ {stepper_line} }} }}` and take `e` out of kinematics"
+            )),
+        );
+    }
+    for x in of_type("extruder") {
+        let heater_part = match &old_heater {
+            Some(h) => format!("move its `heater {h:?}` up to the toolhead"),
+            None => format!("name the heater in the toolhead: `heater {heater:?}`"),
+        };
+        let fan_part = old_part_fan.map_or(String::new(), |f| {
+            format!(", and name the part fan in it: `part-fan {f:?}`")
+        });
+        ctx.err_help(
+            x.name().span().offset(),
+            "`extruder` belongs inside a `toolhead` now",
+            Some(format!(
+                "move this block into `toolhead {toolhead:?} {{ ... }}`, add `{stepper_line}` to it, and {heater_part}{fan_part}"
+            )),
+        );
+    }
+    // An extruder (old or in a toolhead) that writes its own minimum:
+    // that one held, so the heater's line goes.
+    let extruder_min = of_type("extruder")
+        .chain(
+            of_type("toolhead")
+                .flat_map(children)
+                .filter(|c| c.name().value() == "extruder"),
+        )
+        .flat_map(children)
+        .find(|c| c.name().value() == "min-extrude-temp")
+        .and_then(number);
+    for h in &heaters {
+        for c in children(h)
+            .iter()
+            .filter(|c| c.name().value() == "min-extrude-temp")
+        {
+            let v = number(c).unwrap_or_else(|| "170".to_string());
+            let help = match &extruder_min {
+                Some(x) => format!(
+                    "the extruder writes its own `min-extrude-temp {x}`, which holds: remove this line"
+                ),
+                None => format!(
+                    "write it in `toolhead {toolhead:?} {{ extruder {{ min-extrude-temp {v} }} }}`"
+                ),
+            };
+            ctx.err_help(
+                c.span().offset(),
+                "`min-extrude-temp` belongs to the extruder",
+                Some(help),
+            );
+        }
+    }
 }
 
 fn parse_top(ctx: &mut Ctx<'_>, node: &KdlNode, mode: Mode) -> Option<Item> {
@@ -341,9 +505,13 @@ fn parse_top(ctx: &mut Ctx<'_>, node: &KdlNode, mode: Mode) -> Option<Item> {
             let n = crate::neopixel::neopixel(ctx, node, name.clone())?;
             ("neopixel", Some(name), Top::Neopixel(n))
         }
-        "extruder" => {
-            shape(ctx, node, 0, &[], true);
-            ("extruder", None, Top::Extruder(extruder(ctx, node)?))
+        // The old forms of the extruder: reported by `refuse_old_extruder`.
+        "extruder" => return None,
+        "toolhead" => {
+            shape(ctx, node, 1, &["tool"], true);
+            let name = name_arg(ctx, node)?;
+            let t = toolhead(ctx, node, name.clone())?;
+            ("toolhead", Some(name), Top::Toolhead(t))
         }
         "eddy-probe" => {
             // `sensor=`, `scl=`, `sda=` are accepted by the shape only to be
@@ -458,7 +626,7 @@ fn parse_top(ctx: &mut Ctx<'_>, node: &KdlNode, mode: Mode) -> Option<Item> {
                 Some(if raw_ty == "input-shaper" {
                     "write it inside an axis: `axis \"x\" { input-shaper \"mzv\" frequency=40 }`"
                 } else {
-                    "write it inside the extruder: `extruder { pressure-advance 0.04 }`"
+                    "write it inside a toolhead's extruder: `toolhead \"t0\" { extruder { pressure-advance 0.04 } }`"
                 }),
             );
             return None;
@@ -469,7 +637,7 @@ fn parse_top(ctx: &mut Ctx<'_>, node: &KdlNode, mode: Mode) -> Option<Item> {
                 format!("`{t}` is not supported yet (printer config format-version 1)"),
                 Some(
                     "this format covers devices, steppers, endstops, kinematics, axes, homing, \
-                     heaters, temperature sensors, fans, LEDs, the extruder and an eddy-current probe; macros come later",
+                     heaters, temperature sensors, fans, LEDs, toolheads and an eddy-current probe; macros come later",
                 ),
             );
             return None;
@@ -1479,7 +1647,9 @@ fn kinematics(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawKinematics> {
                     None => ok = false,
                 }
             }
-            r @ ("x" | "y" | "z" | "a" | "b" | "e") => {
+            // Refused by `refuse_old_extruder`.
+            "e" => ok = false,
+            r @ ("x" | "y" | "z" | "a" | "b") => {
                 shape(ctx, c, usize::MAX, &["group"], false);
                 let mut names = Vec::new();
                 for (i, e) in c
@@ -1522,6 +1692,7 @@ fn kinematics(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawKinematics> {
                 }
                 k.roles.push(RawRole {
                     role: r.to_string(),
+                    label: format!("kinematics role `{r}`"),
                     steppers: names,
                     group,
                     origin: ctx.origin(c.span().offset()),
@@ -1533,7 +1704,7 @@ fn kinematics(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawKinematics> {
                 kiseki_kdl::recorder::unknown_child(
                     ctx,
                     c,
-                    "max-velocity, max-accel, square-corner-velocity, x, y, z, a, b, e",
+                    "max-velocity, max-accel, square-corner-velocity, x, y, z, a, b",
                 );
                 let name = c.name().value();
                 ctx.err_help(
@@ -1603,8 +1774,80 @@ fn input_shaper(ctx: &mut Ctx<'_>, c: &KdlNode) -> Option<(crate::ShaperConfig, 
     Some((s, ctx.origin(off)))
 }
 
+/// `toolhead "<name>" [tool=<n>] { heater ..; part-fan ..; extruder { .. } }`.
+fn toolhead(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawToolhead> {
+    let mut t = RawToolhead {
+        name,
+        tool: None,
+        heater: None,
+        part_fan: None,
+        extruder: None,
+        origin: ctx.origin(node.span().offset()),
+    };
+    let mut ok = true;
+    if let Some(e) = prop(node, "tool") {
+        match v_int::<i64>(ctx, e) {
+            Some(n) if (0..=99).contains(&n) => {
+                t.tool = u8::try_from(n)
+                    .ok()
+                    .map(|n| (n, ctx.origin(e.span().offset())));
+            }
+            Some(n) => {
+                ctx.err_help(
+                    e.span().offset(),
+                    format!("`tool={n}`: a tool number is 0 to 99"),
+                    Some("`tool=` is the number G-code selects the toolhead by (`T0`)"),
+                );
+                ok = false;
+            }
+            None => ok = false,
+        }
+    }
+    let mut seen = Vec::new();
+    for c in children(node) {
+        if !once(ctx, &mut seen, c) {
+            continue;
+        }
+        match c.name().value() {
+            n @ ("heater" | "part-fan") => {
+                shape(ctx, c, 1, &[], false);
+                let what = if n == "heater" {
+                    "the heater name"
+                } else {
+                    "the fan name"
+                };
+                match str_arg(ctx, c, 0, what) {
+                    Some(v) => {
+                        let r = Some((v, ctx.origin(c.span().offset())));
+                        if n == "heater" {
+                            t.heater = r;
+                        } else {
+                            t.part_fan = r;
+                        }
+                    }
+                    None => ok = false,
+                }
+            }
+            "extruder" => {
+                shape(ctx, c, 0, &[], true);
+                t.extruder = extruder(ctx, c);
+                ok &= t.extruder.is_some();
+            }
+            _ => {
+                unknown_child(ctx, "toolhead", c, TOOLHEAD_CHILDREN);
+                ok = false;
+            }
+        }
+    }
+    ok.then_some(t)
+}
+
+/// `extruder { stepper ..; ... }` in a toolhead.
 fn extruder(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawExtruder> {
-    let mut x = RawExtruder::default();
+    let mut x = RawExtruder {
+        group: true,
+        ..RawExtruder::default()
+    };
     let mut seen = Vec::new();
     let mut ok = true;
     for c in children(node) {
@@ -1614,10 +1857,51 @@ fn extruder(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawExtruder> {
         let n = c.name().value();
         match n {
             "stepper" => {
+                // As a kinematics role: two or more steppers are a motor
+                // group unless `group=#false`.
+                shape(ctx, c, usize::MAX, &["group"], false);
+                for e in c.entries().iter().filter(|e| e.name().is_none()) {
+                    let o = ctx.origin(e.span().offset());
+                    match v_str(ctx, e) {
+                        Some(n) => x.steppers.push((n, o)),
+                        None => ok = false,
+                    }
+                }
+                if let Some(g) = prop(c, "group") {
+                    match v_bool(ctx, g) {
+                        Some(_) if x.steppers.len() == 1 => {
+                            ctx.err_help(
+                                g.span().offset(),
+                                "the extruder's `stepper`: `group=` on one stepper",
+                                Some("a motor group is two or more steppers; remove `group=`"),
+                            );
+                            ok = false;
+                        }
+                        Some(b) => x.group = b,
+                        None => ok = false,
+                    }
+                }
+                if x.steppers.is_empty() {
+                    ctx.err_help(
+                        c.span().offset(),
+                        "the extruder's `stepper` names no stepper",
+                        Some("list the steppers that drive the filament, e.g. `stepper \"extruder\"`"),
+                    );
+                    ok = false;
+                }
+                x.stepper_origin = Some(ctx.origin(c.span().offset()));
+            }
+            "heater" => {
+                let h = c
+                    .entries()
+                    .iter()
+                    .find(|e| e.name().is_none())
+                    .and_then(|e| e.value().as_string())
+                    .unwrap_or("<heater>");
                 ctx.err_help(
                     c.span().offset(),
-                    "the extruder's stepper is mapped in `kinematics`",
-                    Some("write `e \"<stepper>\"` in the `kinematics` node; `extruder` holds the limits"),
+                    "the extruder's heater is the toolhead's",
+                    Some(format!("write `heater {h:?}` in the toolhead")),
                 );
                 ok = false;
             }
@@ -1625,11 +1909,6 @@ fn extruder(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawExtruder> {
                 Some(b) => x.allow_cold = Some(b),
                 None => ok = false,
             },
-            "heater" => {
-                shape(ctx, c, 1, &[], false);
-                x.heater = str_arg(ctx, c, 0, "the heater name");
-                ok &= x.heater.is_some();
-            }
             "min-extrude-temp" => match number(ctx, c) {
                 Some(v) if (0.0..=500.0).contains(&v) => x.min_extrude_temp = Some(v),
                 Some(v) => {
@@ -1709,7 +1988,7 @@ fn extruder(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawExtruder> {
     ok.then_some(x)
 }
 
-/// `retraction { length ..; speed ..; ... }` in `extruder`.
+/// `retraction { length ..; speed ..; ... }` in a toolhead's `extruder`.
 fn retraction(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<crate::RawRetraction> {
     let (mut length, mut speed, mut unretract_speed) = (None, None, None);
     let (mut extra, mut hop) = (0.0, 0.0);

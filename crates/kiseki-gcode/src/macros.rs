@@ -174,8 +174,7 @@ impl StateView<'_> {
                 let x = self
                     .m
                     .config()
-                    .extruder
-                    .as_ref()
+                    .extruder()
                     .ok_or_else(|| format!("{name}: this config has no extruder"))?;
                 num(if *f == "filament_diameter" {
                     x.filament_diameter

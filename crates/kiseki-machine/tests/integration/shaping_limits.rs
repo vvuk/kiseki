@@ -270,7 +270,7 @@ fn extruder_speeds(
     m.take_captured_segments();
     f(&m, e0);
     let _ = m.wait_idle();
-    let ei = m.config().extruder.as_ref().unwrap().stepper;
+    let ei = m.config().extruder().unwrap().steppers[0];
     let se = m.config().steppers[ei].steps_per_mm();
     let dt = tick_period(&m, ei);
     let segs = m.take_captured_segments();
@@ -290,7 +290,7 @@ fn extruder_speeds(
 fn advance_across_a_junction_stays_within_max_velocity() {
     let mut cfg = config("ender3-skr-mini-test-fixture.kdl");
     cfg.kinematics.max_accel = 200.0;
-    let x = cfg.extruder.as_mut().unwrap();
+    let x = cfg.extruder_mut().unwrap();
     x.max_velocity = 4.0;
     x.max_only_velocity = 4.0;
     x.pressure_advance = 0.04;
@@ -323,7 +323,7 @@ fn advance_across_a_junction_stays_within_max_velocity() {
 fn a_retraction_after_an_advanced_move_stays_within_its_limit() {
     for steps in [None, Some(2u8)] {
         let mut cfg = config("ender3-skr-mini-test-fixture.kdl");
-        let x = cfg.extruder.as_mut().unwrap();
+        let x = cfg.extruder_mut().unwrap();
         x.pressure_advance = 0.1;
         x.pressure_advance_smooth_time = 0.04;
         x.max_only_accel = 20000.0;
@@ -366,7 +366,7 @@ fn a_retraction_after_an_advanced_move_stays_within_its_limit() {
 fn advance_random_paths_stay_within_the_extruder_limit() {
     for (seed, k, w) in [(21u64, 0.05, 0.04), (22, 0.6, 0.02), (23, 0.02, 0.1)] {
         let mut cfg = config("ender3-skr-mini-test-fixture.kdl");
-        let x = cfg.extruder.as_mut().unwrap();
+        let x = cfg.extruder_mut().unwrap();
         x.max_velocity = 12.0;
         x.max_only_velocity = 12.0;
         x.e_jump = 2.0;
@@ -458,7 +458,7 @@ fn shaped_limits_of_the_example_printers() {
             let mut cfg = config(name);
             cfg.axes[0].input_shaper = x;
             cfg.axes[1].input_shaper = y;
-            let e = cfg.extruder.as_mut().unwrap();
+            let e = cfg.extruder_mut().unwrap();
             e.pressure_advance = if x.is_some() { 0.05 } else { 0.0 };
             let (sim, links) = SimPrinter::spawn(&cfg, &sim_opts([100.0, 100.0, 20.0])).unwrap();
             let m = Machine::start(cfg.clone(), links, MachineOptions::default()).unwrap();
@@ -497,7 +497,7 @@ fn shaped_limits_of_the_example_printers() {
             }
             assert_eq!(l.advance.is_some(), x.is_some());
             if let Some(a) = l.advance {
-                let e = cfg.extruder.as_ref().unwrap();
+                let e = cfg.extruder().unwrap();
                 assert!(a.reserve < 0.75 * a.e_lim.min(a.only_lim) + 1e-9);
                 assert!(a.reserve_only < a.only_lim && a.accel_reserve < e.max_only_accel);
                 assert!(a.jump <= e.e_jump);

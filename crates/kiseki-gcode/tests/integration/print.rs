@@ -153,10 +153,10 @@ fn heated_print_with(printer: &str, cfg: PrinterConfig, can_bus: bool, max_s: f6
     assert_eq!(sim.motor_steps(), host);
     let q = m.queued_pose().unwrap();
     let mut want = m.motor_targets([q[0], q[1], q[2]]).unwrap();
-    let x = m.config().extruder.clone().unwrap();
-    let e = &m.config().steppers[x.stepper];
+    let x = m.config().extruder().cloned().unwrap();
+    let e = &m.config().steppers[x.steppers[0]];
     let sign = if e.invert { -1.0 } else { 1.0 };
-    want[x.stepper] = (sign * q[3] * e.steps_per_mm()).round() as i64;
+    want[x.steppers[0]] = (sign * q[3] * e.steps_per_mm()).round() as i64;
     assert_eq!(host, want);
     // Heaters off on the device (the off commands are on the wire).
     m.clock().sleep(Duration::from_millis(300));
@@ -259,11 +259,8 @@ fn heated_print_at_finer_microsteps() {
 #[test]
 fn cold_extrusion_is_refused_unless_allowed() {
     let cfg = config("ender3-skr-mini-test-fixture.kdl");
-    assert_eq!(cfg.extruder.as_ref().unwrap().min_extrude_temp, 170.0);
-    assert_eq!(
-        cfg.extruder.as_ref().unwrap().heater.as_deref(),
-        Some("hotend")
-    );
+    assert_eq!(cfg.extruder().unwrap().min_extrude_temp, 170.0);
+    assert_eq!(cfg.tool_heater(), Some("hotend"));
     let prog = "G28\nG1 Z1 F600\nM83\nG1 X20 Y20 E1 F1200\n";
     let run = |cfg: &PrinterConfig| {
         let (m, sim) = up(cfg, 3, false);
@@ -279,10 +276,10 @@ fn cold_extrusion_is_refused_unless_allowed() {
     assert!(msg.contains("min-extrude-temp"), "{msg}");
     assert_eq!(e, 0.0);
     let mut allow = cfg.clone();
-    allow.extruder.as_mut().unwrap().allow_cold = true;
+    allow.extruder_mut().unwrap().allow_cold = true;
     assert_eq!(run(&allow).1, 1.0);
     let mut low = cfg.clone();
-    low.extruder.as_mut().unwrap().min_extrude_temp = 15.0;
+    low.extruder_mut().unwrap().min_extrude_temp = 15.0;
     assert_eq!(run(&low).1, 1.0);
 }
 
@@ -291,7 +288,7 @@ fn cold_extrusion_is_refused_unless_allowed() {
 #[test]
 fn thermal_gcode_takes_effect_at_print_time() {
     let mut cfg = config("ender3-skr-mini-test-fixture.kdl");
-    cfg.extruder.as_mut().unwrap().allow_cold = true;
+    cfg.extruder_mut().unwrap().allow_cold = true;
     let (m, sim) = up(&cfg, 4, false);
     let mut it = Interpreter::default();
     for (i, l) in [
@@ -459,7 +456,7 @@ fn shaped(name: &str) -> PrinterConfig {
         frequency: 38.0,
         damping: 0.08,
     });
-    let x = cfg.extruder.as_mut().unwrap();
+    let x = cfg.extruder_mut().unwrap();
     x.pressure_advance = 0.04;
     x.pressure_advance_smooth_time = 0.03;
     cfg

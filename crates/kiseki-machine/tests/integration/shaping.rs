@@ -56,14 +56,14 @@ fn shaped(name: &str, x: ShaperKind, y: ShaperKind, advance: f64) -> PrinterConf
     let mut cfg = config(name);
     cfg.axes[0].input_shaper = Some(shaper(x, 47.0));
     cfg.axes[1].input_shaper = Some(shaper(y, 38.0));
-    let e = cfg.extruder.as_mut().unwrap();
+    let e = cfg.extruder_mut().unwrap();
     e.pressure_advance = advance;
     e.pressure_advance_smooth_time = 0.02;
     cfg
 }
 
 fn e_index(m: &Machine) -> usize {
-    m.config().extruder.as_ref().unwrap().stepper
+    m.config().extruder().unwrap().steppers[0]
 }
 
 fn e_spm(m: &Machine) -> f64 {
@@ -555,7 +555,7 @@ fn advance_is_the_coefficient_times_the_filament_speed() {
     for x_shaper in [None, Some(shaper(ShaperKind::Mzv, 40.0))] {
         let mut cfg = config("ender3-skr-mini-test-fixture.kdl");
         cfg.axes[0].input_shaper = x_shaper;
-        let x = cfg.extruder.as_mut().unwrap();
+        let x = cfg.extruder_mut().unwrap();
         x.pressure_advance = k;
         x.pressure_advance_smooth_time = 0.02;
         let (m, sim) = up(&cfg, &sim_opts([60.0, 100.0, 20.0]));
@@ -620,7 +620,7 @@ fn advance_is_the_coefficient_times_the_filament_speed() {
 fn advance_across_junctions_and_retractions() {
     let k = 0.05;
     let mut cfg = config("ender3-skr-mini-test-fixture.kdl");
-    let x = cfg.extruder.as_mut().unwrap();
+    let x = cfg.extruder_mut().unwrap();
     x.pressure_advance = k;
     x.pressure_advance_smooth_time = 0.02;
     let (v_max, v_only) = (x.max_velocity, x.max_only_velocity);
@@ -697,7 +697,7 @@ fn a_large_advance_slows_the_moves_within_the_extruder_limits() {
     let mut times = Vec::new();
     for k in [0.0, 0.5] {
         let mut cfg = config("ender3-skr-mini-test-fixture.kdl");
-        let x = cfg.extruder.as_mut().unwrap();
+        let x = cfg.extruder_mut().unwrap();
         x.max_velocity = 8.0;
         x.pressure_advance = k;
         x.pressure_advance_smooth_time = 0.04;
@@ -949,7 +949,7 @@ fn random_operations_conserve_every_motor_position() {
                         frequency: 140.0,
                         damping: 0.5,
                     });
-                    let e = cfg.extruder.as_mut().unwrap();
+                    let e = cfg.extruder_mut().unwrap();
                     e.pressure_advance = 0.08;
                     e.pressure_advance_smooth_time = 0.005;
                 }
@@ -992,7 +992,7 @@ fn fitted_queue_under_random_operations_keeps_the_cap_and_the_final_positions() 
         let mut cfg = config("corexy-4z-ebb36.kdl");
         cfg.axes[0].input_shaper = Some(shaper(ShaperKind::Mzv, 47.0));
         cfg.axes[1].input_shaper = Some(shaper(ShaperKind::Zvd, 38.0));
-        let e = cfg.extruder.as_mut().unwrap();
+        let e = cfg.extruder_mut().unwrap();
         e.pressure_advance = 0.06;
         e.pressure_advance_smooth_time = 0.02;
         let queue = QueueOptions {

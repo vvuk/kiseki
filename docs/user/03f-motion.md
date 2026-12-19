@@ -2,7 +2,7 @@
 
 This page describes the nodes that make the printer move: `kinematics`,
 which names the machine's geometry; `stepper`, one for each motor;
-`extruder`; and `axis`, with its endstop, its homing and its input
+`toolhead`, with its extruder; and `axis`, with its endstop, its homing and its input
 shaper. Read
 [Boards and printers](03-printer-configuration.md#boards-and-printers)
 first. The snippets come from
@@ -29,14 +29,14 @@ kinematics "cartesian" {
     x "stepper-x"
     y "stepper-y"
     z "stepper-z"
-    e "extruder"
 }
 ```
 
 `kinematics` names the machine's geometry and gives the steppers their
 *roles*. A cartesian printer has the roles `x`, `y` and `z`. A CoreXY
-printer has `a`, `b` and `z`, where `a = x + y` and `b = x - y`. The role
-`e` is the extruder. Stepper names are free, but must differ from every
+printer has `a`, `b` and `z`, where `a = x + y` and `b = x - y`. The
+extruder's motor has no role here: the toolhead names it
+([The toolhead](#the-toolhead)). Stepper names are free, but must differ from every
 other name in the file, so the examples call them `stepper-x` and so on.
 Every stepper takes exactly one role.
 
@@ -109,8 +109,8 @@ is refused.
 
 To run the motors as independent motors instead, without those rules,
 write `group=#false` on the role: `z "z-left" "z-right" group=#false`.
-This holds for every role. Two extruder motors with different gearing on
-one `e` role need it too.
+This holds for every role, and for the extruder's `stepper` line in the
+toolhead: two extruder motors with different gearing need it too.
 
 Only the `precise-ring` step output sends a group as one stream of steps,
 and `ks-fw` builds the group into that device's image. On every other
@@ -118,35 +118,67 @@ step output the motors of a group run as independent motors, so nothing
 changes for them. `ks-printer check` notes a group that its device's step
 output does not use, and gives the step rates either way.
 
-## The extruder
+## The toolhead
 
 ```kdl
-extruder {
-    max-velocity 50
-    max-accel 3000
-    max-extrude-only-velocity 40
-    max-extrude-only-accel 3000
-    instantaneous-velocity 1
-    filament-diameter 1.75
-    nozzle-diameter 0.4
-    // pressure-advance 0.04
-    retraction {
-        length 5
-        speed 35
+toolhead "t0" {
+    heater "hotend"
+    part-fan "part"
+    extruder {
+        stepper "extruder"
+        max-velocity 50
+        max-accel 3000
+        max-extrude-only-velocity 40
+        max-extrude-only-accel 3000
+        instantaneous-velocity 1
+        filament-diameter 1.75
+        nozzle-diameter 0.4
+        min-extrude-temp 170
+        // pressure-advance 0.04
+        retraction {
+            length 5
+            speed 35
+        }
     }
 }
 ```
 
-The extruder's motor is the stepper with the `e` role. The `extruder`
-node holds its limits. `max-velocity` and `max-accel` apply while the
-extruder turns during a printing move, and the `max-extrude-only-` pair
-during a retraction or a purge.
+The toolhead is the part that lays down filament: its extruder, the
+heater that melts the filament and the fan that cools the print. It
+names the heater and the fan, which are written as their own nodes
+([Heaters, fans and lights](03g-heaters-fans-and-lights.md)), and holds
+the extruder.
+
+* `heater` is the hotend. `M104` and `M109` set it, whatever its name.
+  An extruder needs one.
+* `part-fan` is the fan that `M106` and `M107` set when they have no
+  `P`. It is optional; without it, `M106` needs `P`. It must be a fan you
+  set by hand, not one that a heater or the motors switch.
+* A toolhead may have a number, `tool=0`; with one toolhead it is 0 and
+  can be left out. Name it `t0`, or any name; a name like `t2` must match
+  its number.
+
+A config holds one toolhead. Kiseki does not change tools yet, so a
+config with a second toolhead is refused; `remove toolhead "name"` in
+your printer's file takes one out of a config you include.
+
+A role `e` in `kinematics`, or an `extruder` node of its own outside a
+toolhead, is refused, with the `toolhead` block to write instead built
+from your config's names (its heater, its extruder stepper and its part
+fan).
+
+### The extruder
+
+`stepper` names the extruder's motor (two names for an extruder driven
+by two motors). The other settings are its limits. `max-velocity` and
+`max-accel` apply while the extruder turns during a printing move, and
+the `max-extrude-only-` pair during a retraction or a purge.
 
 ### Cold extrusion
 
-Kiseki refuses to extrude while the hotend is below its
-`min-extrude-temp`, 170 °C unless the heater says otherwise, or once
-its target has been turned down below that temperature.
+Kiseki refuses to extrude while the toolhead's heater is below the
+extruder's `min-extrude-temp`, 170 °C unless you set it, or once the
+heater's target has been turned down below that temperature.
 [Safety and limits](02-safety-and-limits.md) describes the rule
 in full. `allow-cold-extrusion #true` on the extruder turns the check
 off, for running the extruder with no filament loaded.

@@ -79,11 +79,6 @@ impl Statics {
                 })
         };
         let k = &c.kinematics;
-        let part = c
-            .fans
-            .iter()
-            .find(|f| f.name == "part")
-            .map(|f| f.name.clone());
         Self {
             axes: Some(ConfigAxes {
                 x: range("x"),
@@ -137,10 +132,10 @@ impl Statics {
                 })
                 .collect(),
             toolheads: vec![ToolheadStatic {
-                filament_diameter: c.extruder.as_ref().map(|e| e.filament_diameter),
-                nozzle_diameter: c.extruder.as_ref().map(|e| e.nozzle_diameter),
-                heater: c.extruder.as_ref().and_then(|e| e.heater.clone()),
-                part_fan: part,
+                filament_diameter: c.extruder().map(|e| e.filament_diameter),
+                nozzle_diameter: c.extruder().map(|e| e.nozzle_diameter),
+                heater: c.tool_heater().map(String::from),
+                part_fan: c.part_fan().map(String::from),
             }],
             active: Some(0),
             eddy_probe: c.eddy_probe.as_ref().map(|p| p.name.clone()),

@@ -107,9 +107,9 @@ is `docs/proposals/toolhead-proposal.md`.
 Nothing multi-toolhead is built, and nothing multi-toolhead is built in
 these slices. Today every printer has one toolhead:
 
-* `kiseki-config` has a single, unnamed `extruder` node (filament and
-  nozzle diameters, `heater`);
-* `M106` defaults to the fan named `part`;
+* `kiseki-config` admits one `toolhead` node (its extruder, heater and
+  part fan; a second is refused);
+* `M106` defaults to the toolhead's `part-fan`;
 * `T<n>` is not supported;
 * the Trident config says "two toolheads (a tool changer); only toolhead
   0 is configured".
@@ -171,7 +171,7 @@ shared Y and Z).
 | limits in force (`SET_VELOCITY_LIMIT`), the last queued move | machine-wide, `motion` | one planner and one queue serve every toolhead |
 | extruder: filament and nozzle diameters | per toolhead (static) | each tool has its own extruder and nozzle; today's single `extruder` node is toolhead 0's |
 | the extruder's heater | per toolhead, relation `heater` -> `heaters.<n>` | today the extruder's `heater` (default `hotend`) |
-| part fan | per toolhead, relation `part_fan` -> `fans.<n>` | today the fan named `part`, if any (the `M106` default) |
+| part fan | per toolhead, relation `part_fan` -> `fans.<n>` | the toolhead's `part-fan` in the config (the `M106` default) |
 | tool offset | per toolhead `offset`, **reserved** (0 for every toolhead until tool changing exists) | only multi-toolhead machines fill it |
 | the G-code offset | machine-wide, `gcode_offset` | one interpreter |
 | input shaper | machine-wide, `shaper` (per axis) | the axes are shared; a per-carriage X shaper on IDEX is OPEN |

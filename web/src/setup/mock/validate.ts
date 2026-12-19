@@ -250,15 +250,27 @@ function semantic(own: OutlineNode[], merged: OutlineNode[], look: Lookup, d: Di
     const missing = want.filter((a) => !(kin.children ?? []).some((c) => c.name === a));
     if (missing.length && ownKin) d.at(ownKin.name_span.start, 'error', `kinematics needs ${missing.join(', ')}: the stepper of each axis`, 'add `x "<stepper>"` and so on');
     for (const c of kin.children ?? []) {
-      if (!['x', 'y', 'z', 'e', 'a', 'b'].includes(c.name)) continue;
+      if (!['x', 'y', 'z', 'a', 'b'].includes(c.name)) continue;
       const s = argStr(c);
       const at = ownKin?.children?.find((k) => k.name === c.name);
       if (s && !merged.some((x) => x.name === 'stepper' && argStr(x) === s) && at) d.at(at.args[0].span.start, 'error', `kinematics ${c.name}: no stepper \`${s}\``);
     }
-    const mapped = new Set((kin.children ?? []).filter((c) => ['x', 'y', 'z', 'e', 'a', 'b'].includes(c.name)).flatMap((c) => c.args.map((a) => a.value)));
-    for (const n of own) if (n.name === 'stepper' && !mapped.has(argStr(n))) d.at(n.name_span.start, 'error', `stepper \`${argStr(n)}\` drives no role`, 'name it in `kinematics`');
+    const ownE = ownKin?.children?.find((k) => k.name === 'e');
+    if (ownE) d.at(ownE.name_span.start, 'error', 'kinematics: role `e` is gone: the extruder belongs to a toolhead', 'write `toolhead "t0" { heater "hotend"; extruder { stepper "extruder" } }` and take `e` out of kinematics');
+    // A toolhead extruder's `stepper` line drives the extruder.
+    const extruderSteppers = merged
+      .filter((x) => x.name === 'toolhead')
+      .flatMap((t) => (t.children ?? []).filter((c) => c.name === 'extruder'))
+      .flatMap((x) => (x.children ?? []).filter((c) => c.name === 'stepper'))
+      .flatMap((c) => c.args.map((a) => a.value));
+    const mapped = new Set([...(kin.children ?? []).filter((c) => ['x', 'y', 'z', 'a', 'b'].includes(c.name)).flatMap((c) => c.args.map((a) => a.value)), ...extruderSteppers]);
+    for (const n of own) if (n.name === 'stepper' && !mapped.has(argStr(n))) d.at(n.name_span.start, 'error', `stepper \`${argStr(n)}\` drives no role`, 'name it in `kinematics`, or in a toolhead\'s `extruder { stepper "..." }`');
+    for (const t of own.filter((x) => x.name === 'toolhead')) {
+      const x = (t.children ?? []).find((c) => c.name === 'extruder');
+      if (x && !(t.children ?? []).some((c) => c.name === 'heater')) d.at(t.name_span.start, 'error', `toolhead \`${argStr(t)}\` has an extruder but no \`heater\``, 'name the heater that melts its filament: `heater "hotend"` in the toolhead');
+    }
     const ext = own.find((x) => x.name === 'extruder');
-    if (ext && !(kin.children ?? []).some((c) => c.name === 'e')) d.at(ext.name_span.start, 'error', '`extruder` but no extruder stepper', 'map the stepper that drives the filament in `kinematics`: `e "<stepper>"`');
+    if (ext) d.at(ext.name_span.start, 'error', '`extruder` belongs inside a `toolhead` now', 'move this block into `toolhead "t0" { ... }`, add `stepper "extruder"` to it, and name the heater in the toolhead');
   } else if (merged.some((x) => x.name === 'device')) d.at(null, 'error', 'no `kinematics`', 'add `kinematics "cartesian" { max-velocity 300; max-accel 3000 }` (or "corexy")');
   if (merged.some((x) => x.name === 'device')) {
     for (const a of ['x', 'y', 'z']) {

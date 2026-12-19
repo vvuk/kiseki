@@ -100,9 +100,7 @@ fn rp2040_options_accepted() {
     }
 }
 remove stepper "extruder"
-remove extruder
-kinematics "cartesian" { remove e; }
-heater "hotend" { remove min-extrude-temp; }
+toolhead "t0" { remove extruder; }
 "#,
     );
     let o = derived(&p);

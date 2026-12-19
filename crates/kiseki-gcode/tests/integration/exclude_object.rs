@@ -44,7 +44,7 @@ fn config(retraction: Option<RetractionConfig>) -> PrinterConfig {
         )
         .unwrap(),
     );
-    cfg.extruder.as_mut().unwrap().retraction = retraction;
+    cfg.extruder_mut().unwrap().retraction = retraction;
     cfg
 }
 
@@ -1165,7 +1165,7 @@ fn macro_moves_inside_an_excluded_object() {
         )
         .unwrap_or_else(|e| panic!("{e}")),
     );
-    cfg.extruder.as_mut().unwrap().retraction = None;
+    cfg.extruder_mut().unwrap().retraction = None;
     let text = "G28\nM83\nG1 Z1 F600\nEXCLUDE_OBJECT_DEFINE NAME=a\nEXCLUDE_OBJECT_DEFINE NAME=b\n\
                 EXCLUDE_OBJECT NAME=b\nG1 X60 Y60 F6000\nPART_B\nG1 X30 Y30 F6000\n";
     let x = trace(&cfg, text, &[]);

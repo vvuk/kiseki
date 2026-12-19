@@ -27,7 +27,7 @@ device "main" board="btt-skr-mini-e3-v3.0" { ... }   // the boards
 
 kinematics "cartesian" { ... }                       // motion
 stepper "stepper-x" motor="main:X" { ... }
-extruder { ... }
+toolhead "t0" { ... }
 axis "x" { ... }
 
 heater "hotend" output="main:HE0" sensor="main:TH0" { ... }   // heat
@@ -58,9 +58,9 @@ optional.
 | `stepper` | one or more for every role the kinematics names |
 | `axis "x"`, `axis "y"`, `axis "z"` | the travel limits of the three axes |
 
-A printer that prints also needs an `e` role in `kinematics` with its
-stepper, a `heater` for the hotend, and an endstop and a `homing` block
-in each axis.
+A printer that prints also needs a `toolhead` with an extruder and its
+stepper, a `heater` for the hotend that the toolhead names, and an
+endstop and a `homing` block in each axis.
 
 ### The file itself
 
@@ -85,7 +85,7 @@ in each axis.
 |---|---|---|
 | `kinematics "cartesian"` or `"corexy"` | The machine's geometry. Sets the toolhead's speed and acceleration limits, and gives each stepper its role. | [Kinematics](03f-motion.md#kinematics) |
 | `stepper "name" motor="..."` | One motor on one driver of a board: its rotation distance, microsteps, current and direction. | [Steppers](03f-motion.md#steppers) |
-| `extruder` | The limits of the extruder, and pressure advance, firmware retraction and the cold-extrusion check. The extruder's motor is the stepper with the `e` role. | [The extruder](03f-motion.md#the-extruder) |
+| `toolhead "t0"` | The toolhead: the hotend heater and the part fan it uses, and its extruder, with the extruder's stepper, limits, pressure advance, firmware retraction and the cold-extrusion check. | [The toolhead](03f-motion.md#the-toolhead) |
 | `axis "x"`, `"y"` or `"z"` | One axis of the toolhead: its travel limits, its endstop, how it homes, and on X and Y the input shaper. | [Axes](03f-motion.md#axes) |
 
 ### Heat, air and light
@@ -133,7 +133,7 @@ wrong place.
 | an endstop, or how an axis homes | `endstop` and `homing` inside the [`axis`](03f-motion.md#axes), not in the stepper |
 | sensorless homing | `endstop stall="..."` inside the [`axis`](03f-motion.md#sensorless-homing) |
 | input shaping | `input-shaper` inside [`axis "x"` and `axis "y"`](03f-motion.md#input-shaping) |
-| pressure advance, firmware retraction | inside [`extruder`](03f-motion.md#the-extruder) |
+| pressure advance, firmware retraction | inside the toolhead's [`extruder`](03f-motion.md#the-extruder) |
 | the driver module in a socket | `driver` inside the [`stepper`](03f-motion.md#driver-modules-in-sockets) |
 | the position of a switch probe | `probe-offset` inside [`axis "z"`](03h-probes-and-bed-levelling.md#a-switch-probe) |
 | a mainboard that carries the CAN bus | `bridge` inside the [`device`](03j-can-adapter.md) |

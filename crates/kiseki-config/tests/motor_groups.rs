@@ -16,6 +16,7 @@ fn root() -> PathBuf {
 fn opts() -> LoadOptions {
     LoadOptions {
         board_dirs: vec![root().join("configs/boards"), root().join("configs/sim")],
+        include_dirs: vec![root().join("configs")],
         ..Default::default()
     }
 }
@@ -366,4 +367,48 @@ fn shipped_multi_motor_configs_carry_their_groups() {
         let c = PrinterConfig::load(root().join(file), &opts()).unwrap();
         assert!(c.motor_groups.is_empty(), "{file}");
     }
+}
+
+/// A toolhead extruder's `stepper` line of two or more steppers is a motor
+/// group under the rules of a kinematics role, its messages naming the
+/// extruder (the Trident with a second extruder motor on the Manta).
+#[test]
+fn an_extruder_of_two_steppers_is_a_group() {
+    let two = |second: &str, line: &str| {
+        format!(
+            "format-version 1\ninclude \"printers/trident-manta-ebb36.kdl\"\n\
+             stepper \"e2\" motor=\"{second}\" {{\n    rotation-distance 4.232\n    run-current 0.5\n    driver \"tmc2209\" sense-ohm=0.11\n}}\n\
+             toolhead \"t0\" {{\n    extruder {{\n        {line}\n    }}\n}}\n"
+        )
+    };
+    // On one device: a group, role E, labelled by the toolhead.
+    let src = two("main:M6", "stepper \"e2\" \"e3\"")
+        + "stepper \"e3\" motor=\"main:M7\" {\n    rotation-distance 4.232\n    run-current 0.5\n    driver \"tmc2209\" sense-ohm=0.11\n}\nremove stepper \"extruder\"\n";
+    let c = load("extruder-group", &[("p.kdl", &src)]).unwrap();
+    let g = c.motor_groups.iter().find(|g| g.role == Role::E).unwrap();
+    assert_eq!(g.label, "`toolhead \"t0\" extruder`");
+    assert_eq!(g.members().len(), 2);
+    assert_eq!(c.extruder().unwrap().steppers.len(), 2);
+    // group=#false: independent motors, noted as an opted-out group.
+    let c = load(
+        "extruder-group-optout",
+        &[("p.kdl", &src.replace("\"e3\"\n", "\"e3\" group=#false\n"))],
+    )
+    .unwrap();
+    assert!(c.motor_groups.iter().all(|g| g.role != Role::E));
+    assert!(c.opted_out_groups.iter().any(|g| g.role == Role::E));
+    // On two devices: the role's error, naming the extruder and its line.
+    let e = errors(
+        "extruder-group-two-devices",
+        &two("main:M6", "stepper \"extruder\" \"e2\""),
+    );
+    let (m, h) = the(&e, "`toolhead \"t0\" extruder`");
+    assert_eq!(
+        m,
+        "`toolhead \"t0\" extruder`: its steppers form a motor group but are on devices `main` (e2) and `tool` (extruder)"
+    );
+    assert!(
+        h.contains("or add `group=#false` to the `stepper` line"),
+        "{h}"
+    );
 }

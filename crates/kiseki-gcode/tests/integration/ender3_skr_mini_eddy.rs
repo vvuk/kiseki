@@ -75,13 +75,57 @@ fn heats_guards_cold_extrusion_and_extrudes_when_hot() {
     m.wait_idle().unwrap();
     let hot = m.temperatures();
     assert!(hot.iter().any(|h| h.target == 180.0));
-    let xs = m.config().extruder.as_ref().unwrap().stepper;
+    let xs = m.config().extruder().unwrap().steppers[0];
     // The motor's raw count: this config inverts the extruder (measured
     // on the printer, 2026-12-02), so a feed counts down.
     let st = &m.config().steppers[xs];
     let sign = if st.invert { -1.0 } else { 1.0 };
     let e = sign * sim.motor_steps()[xs] as f64 / st.steps_per_mm();
     assert!((e - 2.0).abs() < 0.01, "extruded {e} mm");
+    let _ = m.shutdown();
+    drop(m);
+    sim.stop();
+}
+
+/// M106/M107 without `P` drive the toolhead's `part-fan` (`fan2` on this
+/// Ender, which has no fan named `part`); with no `part-fan` they are
+/// refused, naming the manual fans `P` can address.
+#[test]
+fn m106_drives_the_toolheads_part_fan() {
+    let run = |cfg: PrinterConfig, seed: u64| {
+        let (sim, links) = SimPrinter::spawn(
+            &cfg,
+            &SimOptions {
+                clock: Some(kiseki_time::World::new(seed)),
+                ..SimOptions::default()
+            },
+        )
+        .unwrap();
+        let m = Machine::start(cfg, links, MachineOptions::default()).unwrap();
+        (m, sim)
+    };
+    let duty = |m: &Machine, n: &str| m.fans().into_iter().find(|f| f.name == n).unwrap().duty;
+    let cfg = config();
+    assert_eq!(cfg.part_fan(), Some("fan2"));
+    let (m, sim) = run(cfg, 32);
+    let mut it = Interpreter::default();
+    it.run_line(&m, "M106 S255", 1).unwrap();
+    m.wait_idle().unwrap();
+    assert_eq!(duty(&m, "fan2"), 1.0);
+    it.run_line(&m, "M107", 2).unwrap();
+    m.wait_idle().unwrap();
+    assert_eq!(duty(&m, "fan2"), 0.0);
+    let _ = m.shutdown();
+    drop(m);
+    sim.stop();
+    let mut cfg = config();
+    cfg.toolheads[0].part_fan = None;
+    let (m, sim) = run(cfg, 33);
+    let e = it.run_line(&m, "M106 S255", 3).unwrap_err().to_string();
+    assert!(
+        e.contains("the toolhead names no `part-fan`") && e.contains("P<index> (fan2)"),
+        "{e}"
+    );
     let _ = m.shutdown();
     drop(m);
     sim.stop();

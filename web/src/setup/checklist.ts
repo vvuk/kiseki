@@ -5,11 +5,12 @@
 // "Before it can print" (pure, tested in checklist.test.ts): what a
 // minimal printer still lacks, from the merged config and the daemon's
 // diagnostics. The rules are the loader's (docs/config.md): the loader's
-// errors are `required`; what only warns but a print needs (homing, an
-// extruder with its hotend) is `print`; a bed heater and a part fan are
+// errors are `required`; what only warns but a print needs (homing, a
+// toolhead with an extruder and its hotend) is `print`; a bed heater and a
+// part fan are
 // `optional`. The loader's diagnostics stay the authority: the list is
 // guidance, and an item whose components carry an error shows it.
-import { argOf, axisText, childOf, clearVerify, componentKey, devicesOf, heaterText, propOf, rolesOf, stepperNodes, str, uniqueName, valueOf, verifyMarks, type BuildContext, type Merged } from './builder';
+import { argOf, axisText, childOf, clearVerify, componentKey, devicesOf, heaterText, propOf, rolesOf, stepperNodes, str, toolheadText, uniqueName, valueOf, verifyMarks, type BuildContext, type Merged } from './builder';
 import type { Edit, OutlineNode } from './types';
 
 export type ItemState = 'ok' | 'todo' | 'error' | 'optional';
@@ -132,8 +133,18 @@ export function checklist(ctx: BuildContext, marks: Map<number, Marks>, opts: { 
   );
   const roleOf = new Map<string, string>();
   const stepperNames = new Set(all('stepper').map((s) => s.arg));
+  // The toolhead and its extruder's steppers (role `e` for the checks
+  // below: they drive the extruder).
+  const th = one('toolhead');
+  const thX = th ? childOf(th.node, 'extruder') : undefined;
+  const thSteppers = thX ? childOf(thX, 'stepper') : undefined;
+  for (const t of all('toolhead')) {
+    const x = childOf(t.node, 'extruder');
+    const st = x ? childOf(x, 'stepper') : undefined;
+    for (const a of st?.args ?? []) if (typeof a.value === 'string') roleOf.set(a.value, 'e');
+  }
   if (kin && roles) {
-    const roleNodes = (kin.node.children ?? []).filter((c) => [...roles, 'e'].includes(c.name));
+    const roleNodes = (kin.node.children ?? []).filter((c) => roles.includes(c.name));
     for (const c of roleNodes) for (const a of c.args) if (typeof a.value === 'string') roleOf.set(a.value, c.name);
     const missing = roles.filter((r) => !roleNodes.some((c) => c.name === r && c.args.length));
     // Fix: name a stepper for each missing role (an unmapped stepper of
@@ -176,7 +187,7 @@ export function checklist(ctx: BuildContext, marks: Map<number, Marks>, opts: { 
       covered,
     );
     const stray = all('stepper').find((s) => s.arg && !roleOf.has(s.arg));
-    if (stray) push('stray', 'Every stepper drives a role', 'required', `stepper ${stray.arg} is in no kinematics role`, open('Open kinematics', kin));
+    if (stray) push('stray', 'Every stepper drives a role or an extruder', 'required', `stepper ${stray.arg} is in no kinematics role and no toolhead's extruder`, open('Open kinematics', kin));
   }
 
   // Axes with limits; homing with an endstop.
@@ -204,23 +215,42 @@ export function checklist(ctx: BuildContext, marks: Map<number, Marks>, opts: { 
     );
   }
 
-  // The extruder: its stepper (role `e`) and its hotend.
-  const ext = one('extruder');
-  const eRole = kin ? (kin.node.children ?? []).find((c) => c.name === 'e' && c.args.length) : undefined;
+  // The toolhead: an extruder with its stepper, and its hotend heater.
   if (kin && roles) {
-    let action: Action | null = null;
-    if (!eRole && kin.path) {
-      const have = all('stepper').find((s) => s.arg && !roleOf.has(s.arg) && /extru|^e$/.test(s.arg));
+    let action: Action;
+    if (!th) {
+      // Its extruder stepper: one in no role whose name says extruder,
+      // else a new one on the E socket; then the toolhead naming it.
+      const have = all('stepper').find((s) => s.arg && !roleOf.has(s.arg) && /extru|^e\d*$/.test(s.arg));
       const name = have?.arg ?? uniqueName(merged, 'stepper', 'extruder');
       const edits: Edit[] = [];
       if (!have) for (const text of stepperNodes(ctx, name, 'e')) edits.push({ op: 'add-node', parent: [], index: null, text });
-      edits.push({ op: 'add-node', parent: kin.path, index: null, text: `e ${q(name)}` });
-      action = { kind: 'edit', label: `Add the extruder stepper`, edits, open: null };
-    }
-    push('extruder', 'An extruder stepper (role e)', ext ? 'required' : 'print', eRole ? null : ext ? 'extruder is set but kinematics has no e role' : 'No extruder stepper', action, [ext]);
+      const text = toolheadText(ctx).replace(/stepper "[^"]*"/, `stepper ${q(name)}`);
+      edits.push({ op: 'add-node', parent: [], index: null, text });
+      action = { kind: 'edit', label: 'Add a toolhead with its extruder', edits, open: componentKey('toolhead', 't0') };
+    } else action = open(`Open toolhead ${th.arg}`, th);
+    const tName = th?.arg ?? '';
+    const broken = th && thX && (!thSteppers?.args.length || valueOf(th.node, 'heater') === undefined);
+    push(
+      'toolhead',
+      'A toolhead with an extruder and a heater',
+      broken ? 'required' : 'print',
+      !th
+        ? 'No toolhead: nothing extrudes'
+        : !thX
+          ? `toolhead ${tName} has no extruder`
+          : !thSteppers?.args.length
+            ? `toolhead ${tName}: its extruder names no stepper`
+            : valueOf(th.node, 'heater') === undefined
+              ? `toolhead ${tName} names no heater`
+              : null,
+      action,
+      [th],
+    );
   }
-  if (eRole || ext) {
-    const hName = (ext && str(valueOf(ext.node, 'heater'))) || 'hotend';
+  const thHeater = th ? str(valueOf(th.node, 'heater')) : null;
+  if (th) {
+    const hName = thHeater || 'hotend';
     const h = one('heater', hName);
     const missingKeys = h ? ['output', 'sensor'].filter((k) => !str(propOf(h.node, k))) : [];
     const missingKids = h ? ['sensor-type', 'max-temp', 'max-target'].filter((k) => !childOf(h.node, k)) : [];
@@ -228,19 +258,29 @@ export function checklist(ctx: BuildContext, marks: Map<number, Marks>, opts: { 
     push(
       'hotend',
       `A hotend heater with its sensor (${hName})`,
-      ext && str(valueOf(ext.node, 'heater')) ? 'required' : 'print',
-      !h ? `No heater ${hName}: the extruder's heater` : lack.length ? `heater ${hName} needs ${lack.join(', ')}` : null,
+      thHeater ? 'required' : 'print',
+      !h ? `No heater ${hName}: the toolhead's heater` : lack.length ? `heater ${hName} needs ${lack.join(', ')}` : null,
       !h ? add(`Add heater ${hName}`, heaterText(ctx, 'hotend', hName), componentKey('heater', hName)) : open(`Open heater ${hName}`, h),
-      [h, ext],
+      [h, th],
     );
   }
 
   // Optional parts.
   const bed = merged.find((m) => m.name === 'heater' && (m.arg === 'bed' || str(valueOf(m.node, 'kind')) === 'bed'));
   push('bed', 'A bed heater', 'optional', bed ? null : 'Optional', bed ? null : add('Add a bed heater', heaterText(ctx, 'bed'), componentKey('heater', uniqueName(merged, 'heater', 'bed'))), [bed]);
-  const part = one('fan', 'part');
-  if (eRole || ext) {
-    push('part-fan', 'A part-cooling fan (part)', 'optional', part ? null : 'Optional: M106 drives the fan named part', part ? null : add('Add a part fan', `fan "part" output=${q(firstFree(ctx))}`, componentKey('fan', 'part')), [part]);
+  if (th) {
+    const partName = str(valueOf(th.node, 'part-fan'));
+    const part = partName ? one('fan', partName) : undefined;
+    let action: Action | null = null;
+    if (!partName && th.path) {
+      const fan = one('fan', 'part');
+      const name = fan?.arg ?? uniqueName(merged, 'fan', 'part');
+      const edits: Edit[] = [];
+      if (!fan) edits.push({ op: 'add-node', parent: [], index: null, text: `fan ${q(name)} output=${q(firstFree(ctx))}` });
+      edits.push({ op: 'add-node', parent: th.path, index: null, text: `part-fan ${q(name)}` });
+      action = { kind: 'edit', label: fan ? `Name fan ${name} as the part fan` : 'Add a part fan', edits, open: componentKey('toolhead', th.arg) };
+    } else if (!partName) action = open(`Open toolhead ${th.arg}`, th);
+    push('part-fan', "A part-cooling fan (the toolhead's part-fan)", 'optional', partName ? null : "Optional: M106 without P drives the toolhead's part-fan", action, [part, th]);
   }
 
   // Values Setup's presets mark (`SETUP_CHECK`): generic until the user

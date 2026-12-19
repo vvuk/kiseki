@@ -938,12 +938,16 @@ impl Peripherals {
         Ok(())
     }
 
-    /// The cold-extrusion guard (queue time): the extruder's heater reads
-    /// at least its `min-extrude-temp` now.
-    pub fn may_extrude(&self, x: &kiseki_config::ExtruderConfig) -> Result<(), String> {
-        let Some(name) = &x.heater else {
+    /// The cold-extrusion guard (queue time): the extruder's heater
+    /// (`heater`, its toolhead's) reads at least its `min-extrude-temp` now.
+    pub fn may_extrude(
+        &self,
+        x: &kiseki_config::ExtruderConfig,
+        heater: Option<&str>,
+    ) -> Result<(), String> {
+        let Some(name) = heater else {
             return Err(
-                "the extruder has no heater (name it with `heater` in `extruder`, or set \
+                "the extruder has no heater (name it with `heater` in its toolhead, or set \
                  `allow-cold-extrusion #true` only with the filament unloaded)"
                     .into(),
             );
@@ -968,9 +972,13 @@ impl Peripherals {
     /// (M104 S0 included) stops queued extrusion once print time reaches
     /// it, before the reading falls (a heater never heated may sit at a
     /// low `min-extrude-temp` with target 0).
-    pub fn may_keep_extruding(&self, x: &kiseki_config::ExtruderConfig) -> Result<(), String> {
-        self.may_extrude(x)?;
-        match self.lowered(x) {
+    pub fn may_keep_extruding(
+        &self,
+        x: &kiseki_config::ExtruderConfig,
+        heater: Option<&str>,
+    ) -> Result<(), String> {
+        self.may_extrude(x, heater)?;
+        match self.lowered(x, heater) {
             Some(h) => Err(format!(
                 "heater `{}` target {:.1} °C is below `min-extrude-temp` {:.0} °C",
                 h.cfg.name, h.target, x.min_extrude_temp
@@ -987,9 +995,13 @@ impl Peripherals {
     /// a queued target ahead of the move leaves the rule to commit time).
     /// Turns the commit-time fault after `M104 S0`, `TURN_OFF_HEATERS` or
     /// a recover into a refusal before anything moves.
-    pub fn may_feed(&self, x: &kiseki_config::ExtruderConfig) -> Result<(), String> {
-        self.may_extrude(x)?;
-        match self.lowered(x) {
+    pub fn may_feed(
+        &self,
+        x: &kiseki_config::ExtruderConfig,
+        heater: Option<&str>,
+    ) -> Result<(), String> {
+        self.may_extrude(x, heater)?;
+        match self.lowered(x, heater) {
             Some(h) if !h.queued.any() => Err(format!(
                 "heater `{}` target is {:.0} °C, turned down below `min-extrude-temp` {:.0} °C \
                  (set a target again to extrude: M109 S<temp>)",
@@ -1002,8 +1014,12 @@ impl Peripherals {
     /// The extruder's heater when its target was lowered from at least
     /// `min-extrude-temp` to below it (a heater never heated may sit at a
     /// low `min-extrude-temp` with target 0: not lowered).
-    fn lowered(&self, x: &kiseki_config::ExtruderConfig) -> Option<&HeaterRt> {
-        let name = x.heater.as_deref()?;
+    fn lowered(
+        &self,
+        x: &kiseki_config::ExtruderConfig,
+        heater: Option<&str>,
+    ) -> Option<&HeaterRt> {
+        let name = heater?;
         self.heaters.iter().find(|h| {
             h.cfg.name == name
                 && h.target < x.min_extrude_temp

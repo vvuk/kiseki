@@ -681,9 +681,9 @@ fn abort_of_a_batch_dwell_drops_what_follows() {
 #[test]
 fn abort_of_a_dwell_forgets_a_dropped_g10() {
     let mut cfg = config();
-    let x = cfg.extruder.as_mut().unwrap();
+    let x = cfg.extruder_mut().unwrap();
     x.retraction.as_mut().unwrap().z_hop = 0.4;
-    let ei = x.stepper;
+    let ei = x.steppers[0];
     let r = Rig::with(45, Ok(cfg), &[]);
     let c = r.client();
     wait(&c, 30, |d| d.summary == Summary::Idle);

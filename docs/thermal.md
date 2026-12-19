@@ -925,8 +925,8 @@ about 5 %. Roadmap: K-37.
 * `set_temperature`, `wait_temperature(TempWait)` (hotend ± 2 °C for 3 s,
   timeout 10 min; the other kinds ± 1.5 °C for 5 s, 30 min; by the heater's `kind`), `temperatures`,
   `set_fan`, `fans`, `can_extrude` (`min-extrude-temp`, for the extruder
-  work), `calibrate_heater`, `tool_heater` (named `hotend`, else
-  the first with `min-extrude-temp`), `bed_heater`
+  work), `calibrate_heater`, `tool_heater` (the toolhead's `heater`),
+  `bed_heater`
   (the heater of kind `bed`). Heater commands work from Connected (motors released,
   "cold state"); refused while Faulted.
 * `turn_off_heaters`: every heater target 0 and zero duty sent at once,

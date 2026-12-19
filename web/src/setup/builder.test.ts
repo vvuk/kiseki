@@ -91,7 +91,7 @@ describe('catalogue', () => {
 
   it('lists the key components first, singles already there left out', () => {
     const c = catalogue(schema, merged);
-    expect(c.slice(0, 4).map((e) => e.id)).toEqual(['device', 'stepper', 'axis', 'extruder']);
+    expect(c.slice(0, 4).map((e) => e.id)).toEqual(['device', 'stepper', 'axis', 'toolhead']);
     expect(c.some((e) => e.id === 'kinematics')).toBe(false);
     expect(c.some((e) => e.id === 'heater:bed') && c.some((e) => e.id === 'heater:hotend')).toBe(true);
     // The rest of the schema's top-level nodes follow, not the format line.

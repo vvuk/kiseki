@@ -359,7 +359,7 @@ fn extrude_after_m104_s0_in_a_job_fails_the_job_without_a_fault() {
     assert_eq!(r.exit_code(), 1);
     assert_eq!(m.state(), State::Ready);
     assert_eq!(m.motion_stats().last_fault, None);
-    let xs = cfg.extruder.as_ref().unwrap().stepper;
+    let xs = cfg.extruder().unwrap().steppers[0];
     let e = sim.motor_steps()[xs] as f64 / cfg.steppers[xs].steps_per_mm();
     assert!((e - 1.0).abs() < 0.01, "{e}");
     down(m, sim);
@@ -636,7 +636,7 @@ fn bare_long_dwell_and_long_pause_hold_at_the_shortest_timeout() {
     cfg.leds.clear();
     cfg.neopixels.clear();
     // Extrusion needs a heater (cold-extrusion guard): XYZ moves only.
-    cfg.extruder = None;
+    cfg.toolheads[0].extruder = None;
     let (sim, links) = SimPrinter::spawn(
         &cfg,
         &SimOptions {

@@ -845,7 +845,7 @@ impl crate::PrinterConfig {
                         m.sort_unstable();
                         m
                     },
-                    what: format!("kinematics role `{}`", g.role.name()),
+                    what: g.label.clone(),
                     origin: g.origin.clone(),
                 })
                 .collect(),

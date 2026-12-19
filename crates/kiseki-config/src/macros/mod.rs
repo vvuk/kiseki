@@ -1285,7 +1285,7 @@ fn resolve_state(cfg: &PrinterConfig, p: &[&str]) -> Result<(Expr, Type), String
             let v = if *f == "min" { ax.min } else { ax.max };
             return Ok((Expr::Const(Value::Number(Num::from_f64(v)?)), Type::Number));
         }
-        (Kind::Toolhead, ["filament_diameter" | "nozzle_diameter"]) if cfg.extruder.is_none() => {
+        (Kind::Toolhead, ["filament_diameter" | "nozzle_diameter"]) if cfg.extruder().is_none() => {
             return Err(format!("`{full}`: this config has no extruder"));
         }
         _ => {}

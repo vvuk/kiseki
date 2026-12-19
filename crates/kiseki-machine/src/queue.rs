@@ -1053,7 +1053,7 @@ impl Inner {
         if m.kind != Kind::Move || m.end[3] - m.start[3] <= 1e-12 {
             return Ok(());
         }
-        let Some(x) = self.cfg.extruder.as_ref() else {
+        let Some(x) = self.cfg.extruder() else {
             return Ok(());
         };
         if x.allow_cold {
@@ -1061,7 +1061,8 @@ impl Inner {
         } else if let Some(g) = &self.guard {
             g.may_extrude()
         } else {
-            self.peripherals.may_keep_extruding(x)
+            self.peripherals
+                .may_keep_extruding(x, self.cfg.tool_heater())
         }
     }
 

@@ -21,7 +21,7 @@ pub const CHECK_OVERSAMPLE: u8 = 16;
 pub const RESOLUTION_WARN_C: f64 = 1.0;
 
 const HEATER_CHILDREN: &str = "kind, sensor-type, min-temp, max-temp, max-target, max-power, \
-     pwm-period-ms, min-extrude-temp, control, runaway";
+     pwm-period-ms, control, runaway";
 const FAN_CHILDREN: &str = "max-power, heater, on-above, on-duty, with-motors, cool";
 const COOL_CHILDREN: &str =
     "target, min-temp, min-duty, max-duty, hysteresis, kick, fault-duty, max-temp";
@@ -424,7 +424,9 @@ pub struct HeaterConfig {
     pub max_power: f64,
     /// Time-proportioning period, ms.
     pub pwm_period_ms: u16,
-    /// Extrusion allowed from this temperature (extruder heaters).
+    /// Extrusion allowed from this temperature: the `min-extrude-temp`
+    /// of the extruder whose toolhead names this heater (set by the
+    /// loader); `None` for every other heater.
     pub min_extrude_temp: Option<f64>,
     /// Control.
     pub control: ControlConfig,
@@ -685,7 +687,6 @@ pub(crate) struct RawHeater {
     max_target: Option<f64>,
     max_power: f64,
     pwm_period_ms: u16,
-    min_extrude_temp: Option<f64>,
     control: Option<ControlConfig>,
     runaway: Vec<(String, f64, Origin)>,
     origin: Origin,
@@ -1019,7 +1020,6 @@ pub(crate) fn heater(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<
         max_target: None,
         max_power: 1.0,
         pwm_period_ms: 100,
-        min_extrude_temp: None,
         control: None,
         runaway: Vec::new(),
         origin: ctx.origin(node.span().offset()),
@@ -1078,10 +1078,9 @@ pub(crate) fn heater(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<
                 Some(v) => h.pwm_period_ms = v.round() as u16,
                 None => ok = false,
             },
-            "min-extrude-temp" => {
-                h.min_extrude_temp = ranged(ctx, c, 0.0, 500.0);
-                ok &= h.min_extrude_temp.is_some();
-            }
+            // Moved to the toolhead's extruder: refused by the parse's
+            // `refuse_old_extruder`.
+            "min-extrude-temp" => ok = false,
             "control" => {
                 h.control = control(ctx, c);
                 ok &= h.control.is_some();
@@ -1487,39 +1486,79 @@ fn pullup_of(
 
 // ------------------------------------------------------------------ resolve
 
-/// Refuse a heater that is evidently a hotend (it has `min-extrude-temp`,
-/// or it is `extruder_heater`) but whose kind, inferred from its name, is
-/// bed-like: it would silently get the bed's runaway limits (user decision
-/// 2026-12-14, K-792). An explicit `kind` is accepted.
-pub(crate) fn check_hotend_kinds(
-    raw_heaters: &[RawHeater],
-    extruder_heater: Option<&str>,
+/// A toolhead's heater is of kind hotend (`docs/config.md`, "Toolhead"):
+/// each heater named by a toolhead's `heater` (`refs`: heater, where it is
+/// named, the toolhead) gets that kind unless it writes one, and a written
+/// kind other than `hotend` is refused. A heater named by two toolheads,
+/// or a name that is no heater, is refused.
+pub(crate) fn toolhead_heaters(
+    raw_heaters: &mut [RawHeater],
+    refs: &[(&str, &Origin, &str)],
     e: &mut Errs,
 ) {
-    for h in raw_heaters {
-        let kind = h.kind.unwrap_or_else(|| HeaterKind::from_name(&h.name));
-        if h.kind.is_some() || kind == HeaterKind::Hotend {
+    let names: Vec<String> = raw_heaters.iter().map(|h| h.name.clone()).collect();
+    for (i, &(name, at, toolhead)) in refs.iter().enumerate() {
+        if let Some(&(_, _, first)) = refs[..i].iter().find(|r| r.0 == name) {
+            e.at(
+                at,
+                format!(
+                    "toolhead `{toolhead}`: heater `{name}` is already toolhead `{first}`'s heater"
+                ),
+                Some("a heater belongs to one toolhead; name another heater here".into()),
+            );
             continue;
         }
-        let why = if h.min_extrude_temp.is_some() {
-            "it has `min-extrude-temp`"
-        } else if extruder_heater == Some(h.name.as_str()) {
-            "it is the extruder's heater"
-        } else {
+        let Some(h) = raw_heaters.iter_mut().find(|h| h.name == name) else {
+            e.at(
+                at,
+                format!(
+                    "toolhead `{toolhead}`: no heater named `{name}`{}",
+                    e.found(name, "heater")
+                ),
+                Some(format!(
+                    "{}heaters: {}",
+                    kiseki_kdl::did_you_mean(name, names.iter().map(String::as_str)),
+                    if names.is_empty() {
+                        "none".to_string()
+                    } else {
+                        names.join(", ")
+                    }
+                )),
+            );
             continue;
         };
-        e.at(
-            &h.origin,
-            format!(
-                "heater `{}` looks like a hotend ({why}) but its kind from its name is \"{}\", which takes the bed's runaway limits",
-                h.name,
-                kind.as_str()
+        match h.kind {
+            // A heater whose name gives it the kind bed or chamber is not
+            // made a hotend by a toolhead naming it: that is a slip.
+            None if matches!(
+                HeaterKind::from_name(name),
+                HeaterKind::Bed | HeaterKind::Chamber
+            ) =>
+            {
+                let k = HeaterKind::from_name(name).as_str();
+                e.at(
+                    at,
+                    format!(
+                        "toolhead `{toolhead}`: heater `{name}` is the {k} heater (its kind from its name), and a toolhead's heater is a hotend"
+                    ),
+                    Some(format!(
+                        "name the hotend's heater here; if heater `{name}` really melts filament, write `kind \"hotend\"` in it"
+                    )),
+                );
+            }
+            None | Some(HeaterKind::Hotend) => h.kind = Some(HeaterKind::Hotend),
+            Some(k) => e.at(
+                h.spots.at(&["kind"]),
+                format!(
+                    "heater `{name}` is toolhead `{toolhead}`'s heater, so a hotend, but its kind is \"{}\"",
+                    k.as_str()
+                ),
+                Some(format!(
+                    "remove `kind \"{}\"` (a toolhead's heater is a hotend), or name another heater in the toolhead",
+                    k.as_str()
+                )),
             ),
-            Some(
-                "name it `hotend` or set `kind \"hotend\"`; to accept the bed's limits, set the kind explicitly (e.g. `kind \"other\"`)"
-                    .into(),
-            ),
-        );
+        }
     }
 }
 
@@ -1857,7 +1896,7 @@ pub(crate) fn resolve(
             max_target,
             max_power: h.max_power,
             pwm_period_ms: h.pwm_period_ms,
-            min_extrude_temp: h.min_extrude_temp,
+            min_extrude_temp: None,
             control: h.control.clone().unwrap_or(ControlConfig::BangBang {
                 hysteresis: DEFAULT_HYSTERESIS,
                 lead: None,

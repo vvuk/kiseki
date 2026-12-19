@@ -202,10 +202,30 @@ pub(crate) struct RawKinematics {
     pub spots: kiseki_kdl::Spots,
 }
 
-/// `extruder { ... }` as written.
+/// `toolhead "<name>" [tool=<n>] { ... }` as written.
+#[derive(Clone, Debug)]
+pub(crate) struct RawToolhead {
+    pub name: String,
+    /// `tool=` and where it was written.
+    pub tool: Option<(u8, Origin)>,
+    /// `heater "<heater>"`.
+    pub heater: Option<(String, Origin)>,
+    /// `part-fan "<fan>"`.
+    pub part_fan: Option<(String, Origin)>,
+    pub extruder: Option<RawExtruder>,
+    pub origin: Origin,
+}
+
+/// `extruder { ... }` in a toolhead, as written.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct RawExtruder {
     pub origin: Option<Origin>,
+    /// `stepper "<s>" ...`: the steppers that drive the filament.
+    pub steppers: Vec<(String, Origin)>,
+    /// `false` with `group=#false` on the `stepper` line.
+    pub group: bool,
+    /// Where the `stepper` line was written.
+    pub stepper_origin: Option<Origin>,
     /// Where each value was written, `retraction`'s included.
     pub spots: kiseki_kdl::Spots,
     pub max_velocity: Option<f64>,
@@ -219,12 +239,11 @@ pub(crate) struct RawExtruder {
     pub nozzle_diameter: Option<f64>,
     pub max_cross_section: Option<f64>,
     pub allow_cold: Option<bool>,
-    pub heater: Option<String>,
     pub min_extrude_temp: Option<f64>,
     pub retraction: Option<RawRetraction>,
 }
 
-/// `retraction { ... }` in `extruder`, as written.
+/// `retraction { ... }` in a toolhead's `extruder`, as written.
 #[derive(Clone, Debug)]
 pub(crate) struct RawRetraction {
     pub length: f64,
@@ -234,10 +253,14 @@ pub(crate) struct RawRetraction {
     pub z_hop: f64,
 }
 
-/// `x "stepper" ...` in `kinematics`.
+/// `x "stepper" ...` in `kinematics`, or a toolhead extruder's
+/// `stepper` line (role `e`).
 #[derive(Clone, Debug)]
 pub(crate) struct RawRole {
     pub role: String,
+    /// What it is in messages: ``kinematics role `x` `` or
+    /// ``toolhead "t0" extruder`` (in backticks).
+    pub label: String,
     pub steppers: Vec<(String, Origin)>,
     /// `false` with `group=#false`: a role of several steppers runs them
     /// as independent motors, not as a motor group.
@@ -328,8 +351,8 @@ pub enum Role {
     A,
     /// CoreXY belt motor B (`x - y`).
     B,
-    /// The extruder (filament): role `e` in `kinematics` (optional, any
-    /// kinematics); its limits are in the `extruder` node.
+    /// The extruder (filament): a stepper of a toolhead's `extruder`
+    /// (`stepper "<s>"` there; never written in `kinematics`).
     E,
 }
 
@@ -1063,13 +1086,38 @@ pub struct KinematicsConfig {
 /// Default `square-corner-velocity`, mm/s (PROPOSED).
 pub const SQUARE_CORNER_VELOCITY_DEFAULT: f64 = 5.0;
 
-/// The extruder (`extruder { ... }`). Its stepper is a motion axis `e`
-/// (filament mm) synchronised with X, Y, Z by the planner.
+/// A toolhead (`toolhead "<name>" [tool=<n>] { ... }`): the assembly that
+/// lays down filament, put together from parts named elsewhere in the
+/// config (`docs/config.md`, "Toolhead").
+#[derive(Clone, Debug, PartialEq)]
+pub struct ToolheadConfig {
+    /// Its name.
+    pub name: String,
+    /// The tool number G-code selects it by (`tool=`, default 0 with one
+    /// toolhead), 0 to 99.
+    pub tool: u8,
+    /// The heater that melts its filament (`heater`, a key of
+    /// [`PrinterConfig::heaters`]; of kind hotend). Required with an
+    /// extruder. M104/M109 address it.
+    pub heater: Option<String>,
+    /// Its part-cooling fan (`part-fan`, a manual fan of
+    /// [`PrinterConfig::fans`]): M106/M107 without `P` set it.
+    pub part_fan: Option<String>,
+    /// Its extruder (`extruder { ... }`), if it has one.
+    pub extruder: Option<ExtruderConfig>,
+    /// Where it was written.
+    pub origin: Origin,
+}
+
+/// A toolhead's extruder (`extruder { ... }` in a `toolhead`). Its
+/// steppers move a motion axis `e` (filament mm) synchronised with X, Y,
+/// Z by the planner.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ExtruderConfig {
-    /// Index of its stepper in [`PrinterConfig::steppers`] (role
-    /// [`Role::E`]).
-    pub stepper: usize,
+    /// Indices of its steppers in [`PrinterConfig::steppers`] (role
+    /// [`Role::E`]), in the order of its `stepper` line: one, or the
+    /// members of a motor group or of independent motors.
+    pub steppers: Vec<usize>,
     /// Filament speed limit during moves with X/Y/Z motion, mm/s (default
     /// 50).
     pub max_velocity: f64,
@@ -1102,21 +1150,16 @@ pub struct ExtruderConfig {
     /// Extrude without a hotend temperature check (`allow-cold-extrusion`,
     /// default `#false`).
     pub allow_cold: bool,
-    /// The heater that melts this extruder's filament (`heater "name"`;
-    /// default the heater named `hotend` if there is one). Extrusion is
-    /// refused while it reads below `min_extrude_temp`, and without one
-    /// (unless `allow-cold-extrusion`; simulators without a hotend allow).
-    pub heater: Option<String>,
-    /// Lowest temperature that allows extrusion, °C (`min-extrude-temp`,
-    /// default the heater's own `min-extrude-temp`, else
-    /// [`MIN_EXTRUDE_TEMP_DEFAULT`]).
+    /// Lowest temperature of its toolhead's heater that allows extrusion,
+    /// °C (`min-extrude-temp`, default [`MIN_EXTRUDE_TEMP_DEFAULT`]).
     pub min_extrude_temp: f64,
     /// Firmware retraction for `G10`/`G11` (`retraction { ... }`; `None`:
     /// not configured, `G10`/`G11` are refused).
     pub retraction: Option<RetractionConfig>,
 }
 
-/// Firmware retraction (`retraction { ... }` in `extruder`): what `G10`
+/// Firmware retraction (`retraction { ... }` in a toolhead's
+/// `extruder`): what `G10`
 /// and `G11` do. Both are extrude-only moves (and a Z-only move for the
 /// hop) through the print-time queue (`docs/config.md`, "Firmware
 /// retraction").
@@ -1258,8 +1301,9 @@ pub struct PrinterConfig {
     pub leds: Vec<LedConfig>,
     /// Addressable LED chains (`neopixel`).
     pub neopixels: Vec<neopixel::NeopixelConfig>,
-    /// The extruder, if configured.
-    pub extruder: Option<ExtruderConfig>,
+    /// The toolheads, by tool number: at most one until tool changing
+    /// exists (a config with more is refused at load).
+    pub toolheads: Vec<ToolheadConfig>,
     /// The eddy-current probe, if configured (at most one).
     pub eddy_probe: Option<eddy_probe::EddyProbeConfig>,
     /// Z tilt levelling, if configured.
@@ -1380,6 +1424,33 @@ pub const EMPTY_CONFIG: &str = "no printer is configured yet";
 pub const MAX_INCLUDE_DEPTH: usize = 16;
 
 impl PrinterConfig {
+    /// The active toolhead: the one toolhead (tool 0 by default), `None`
+    /// without one. Until tool changing exists it is fixed.
+    pub fn toolhead(&self) -> Option<&ToolheadConfig> {
+        self.toolheads.first()
+    }
+
+    /// The active toolhead's extruder, if it has one.
+    pub fn extruder(&self) -> Option<&ExtruderConfig> {
+        self.toolhead().and_then(|t| t.extruder.as_ref())
+    }
+
+    /// [`PrinterConfig::extruder`], mutable (tests change its values).
+    pub fn extruder_mut(&mut self) -> Option<&mut ExtruderConfig> {
+        self.toolheads.first_mut().and_then(|t| t.extruder.as_mut())
+    }
+
+    /// The active toolhead's heater (M104/M109's), if it names one.
+    pub fn tool_heater(&self) -> Option<&str> {
+        self.toolhead().and_then(|t| t.heater.as_deref())
+    }
+
+    /// The active toolhead's part-cooling fan (M106/M107's without `P`),
+    /// if it names one.
+    pub fn part_fan(&self) -> Option<&str> {
+        self.toolhead().and_then(|t| t.part_fan.as_deref())
+    }
+
     /// The plugin command `name` (upper case) and its plugin: the
     /// dispatch table's plugin entries.
     pub fn plugin_command(
@@ -2431,10 +2502,12 @@ fn build_firmware(
     let mut raw_steppers = Vec::new();
     let mut raw_mirror = None;
     let mut raw_roles: Vec<RawRole> = Vec::new();
+    let mut raw_toolheads: Vec<RawToolhead> = Vec::new();
     for it in items {
         match it.top {
             Top::Device(d) => raw_devices.push((*d, it.origin)),
             Top::Kinematics(k) => raw_roles = k.roles,
+            Top::Toolhead(t) => raw_toolheads.push(t),
             Top::Stepper(s) => raw_steppers.push(s),
             Top::StepperMirror(m) => raw_mirror = Some(m),
             Top::SpiBus(b) => raw_spi.push(b),
@@ -2446,6 +2519,8 @@ fn build_firmware(
             _ => {}
         }
     }
+    // A toolhead extruder's `stepper` line is role `e`, as in the full load.
+    raw_roles.extend(extruder_roles(&raw_toolheads));
     let failed_devices: Vec<String> = raw_devices.iter().map(|(d, _)| d.name.clone()).collect();
     let devices = build_devices(
         raw_devices,
@@ -2716,7 +2791,7 @@ fn firmware_groups(
         out.push(FirmwareMotorGroup {
             device,
             motors,
-            what: format!("kinematics role `{}`", r.role),
+            what: r.label.clone(),
             origin: r.origin.clone(),
         });
     }
@@ -3662,6 +3737,230 @@ fn build_devices(
     devices
 }
 
+/// Each toolhead extruder's `stepper` line as role `e`, for the stepper
+/// mapping and the motor groups (as a kinematics role).
+fn extruder_roles(toolheads: &[RawToolhead]) -> Vec<RawRole> {
+    toolheads
+        .iter()
+        .filter_map(|t| {
+            let x = t.extruder.as_ref()?;
+            (!x.steppers.is_empty()).then(|| RawRole {
+                role: Role::E.name().to_string(),
+                label: format!("`toolhead {:?} extruder`", t.name),
+                steppers: x.steppers.clone(),
+                group: x.group,
+                origin: x.stepper_origin.clone().unwrap_or_else(|| t.origin.clone()),
+            })
+        })
+        .collect()
+}
+
+/// The toolheads' own rules (`docs/config.md`, "Toolhead"), after the
+/// heaters and fans are resolved: tool numbers, a heater with an
+/// extruder, the extruder's stepper, the part fan (a manual fan of one
+/// toolhead), the hotends no toolhead names (a warning), and, every other
+/// check made, more than one toolhead (tool changing is not built).
+fn check_toolheads(
+    toolheads: &[RawToolhead],
+    heaters: &[HeaterConfig],
+    fans: &[FanConfig],
+    e: &mut Errs,
+    warnings: &mut Vec<Diagnostic>,
+) {
+    let many = toolheads.len() > 1;
+    for (i, t) in toolheads.iter().enumerate() {
+        let name = &t.name;
+        match &t.tool {
+            None if many => e.at(
+                &t.origin,
+                format!("toolhead `{name}` needs `tool=`: the config has more than one toolhead"),
+                Some(format!(
+                    "number every toolhead, e.g. `toolhead {name:?} tool={i}`: the number G-code selects it by"
+                )),
+            ),
+            Some((n, o)) => {
+                if let Some(prev) = toolheads[..i]
+                    .iter()
+                    .find(|p| p.tool.as_ref().is_some_and(|(m, _)| m == n))
+                {
+                    e.at(
+                        o,
+                        format!(
+                            "toolhead `{name}`: tool {n} is already toolhead `{}`'s",
+                            prev.name
+                        ),
+                        Some("each toolhead has its own tool number".into()),
+                    );
+                }
+            }
+            None => {}
+        }
+        // A name of the form `t<n>` reads as tool n.
+        let tool = t.tool.as_ref().map_or(0, |(n, _)| *n);
+        if let Some(n) = name
+            .strip_prefix('t')
+            .filter(|d| !d.is_empty() && d.chars().all(|c| c.is_ascii_digit()))
+            .and_then(|d| d.parse::<u32>().ok())
+            && n != u32::from(tool)
+        {
+            e.at(
+                t.tool.as_ref().map_or(&t.origin, |(_, o)| o),
+                format!("toolhead `{name}` is tool {tool}: its name reads as tool {n}"),
+                Some(format!(
+                    "write `tool={n}`, or name it `t{tool}` or by what it is (`left`)"
+                )),
+            );
+        }
+        match (&t.heater, &t.extruder) {
+            (None, None) => e.at(
+                &t.origin,
+                format!("toolhead `{name}` has neither a heater nor an extruder"),
+                Some(format!(
+                    "write what it is made of: `toolhead {name:?} {{ heater \"hotend\"; extruder {{ stepper \"extruder\" }} }}`, or remove it"
+                )),
+            ),
+            (None, Some(_)) => e.at(
+                &t.origin,
+                format!("toolhead `{name}` has an extruder but no `heater`"),
+                Some(
+                    "name the heater that melts its filament: `heater \"hotend\"` in the toolhead"
+                        .into(),
+                ),
+            ),
+            _ => {}
+        }
+        if let Some(x) = &t.extruder
+            && x.steppers.is_empty()
+        {
+            e.at(
+                x.origin.as_ref().unwrap_or(&t.origin),
+                format!("toolhead `{name}`: its extruder has no `stepper`"),
+                Some(
+                    "name the stepper that drives the filament: `stepper \"extruder\"` in `extruder`"
+                        .into(),
+                ),
+            );
+        }
+        if let Some((f, o)) = &t.part_fan {
+            if let Some(prev) = toolheads[..i]
+                .iter()
+                .find(|p| p.part_fan.as_ref().is_some_and(|(g, _)| g == f))
+            {
+                e.at(
+                    o,
+                    format!(
+                        "toolhead `{name}`: fan `{f}` is already toolhead `{}`'s part fan",
+                        prev.name
+                    ),
+                    Some("a fan belongs to one toolhead; name another fan here".into()),
+                );
+            } else {
+                match fans.iter().find(|c| &c.name == f) {
+                    None => {
+                        let names: Vec<&str> = fans.iter().map(|c| c.name.as_str()).collect();
+                        e.at(
+                            o,
+                            format!("toolhead `{name}`: no fan named `{f}`{}", e.found(f, "fan")),
+                            Some(format!(
+                                "{}fans: {}",
+                                kiseki_kdl::did_you_mean(f, names.iter().copied()),
+                                if names.is_empty() {
+                                    "none".to_string()
+                                } else {
+                                    names.join(", ")
+                                }
+                            )),
+                        );
+                    }
+                    Some(c) => {
+                        let by = if c.heater.is_some() {
+                            Some("`heater` link")
+                        } else {
+                            c.bound()
+                        };
+                        if let Some(by) = by {
+                            e.at(
+                                o,
+                                format!(
+                                    "toolhead `{name}`: fan `{f}` is set by its {by} rule, so it cannot be the part fan"
+                                ),
+                                Some(
+                                    "a part fan is a manual fan (no `heater`, `with-motors` or `cool`): name such a fan"
+                                        .into(),
+                                ),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        // M106/M107 without `P` drive the part fan and are refused
+        // without one: a slicer's start G-code would fail the job.
+        if t.part_fan.is_none() && t.extruder.is_some() {
+            let manual: Vec<&str> = fans
+                .iter()
+                .filter(|c| c.heater.is_none() && c.bound().is_none())
+                .map(|c| c.name.as_str())
+                .collect();
+            warnings.push(t.origin.diag(
+                format!(
+                    "toolhead `{name}` names no `part-fan`: M106/M107 without `P` are refused"
+                ),
+                Some(match manual.iter().find(|f| **f == "part").or(manual.first()) {
+                    Some(f) => format!(
+                        "name its part-cooling fan: `part-fan {f:?}` in the toolhead (manual fans: {})",
+                        manual.join(", ")
+                    ),
+                    None => "declare the part-cooling fan and name it: `part-fan \"part\"` in the toolhead".into(),
+                }),
+            ));
+        }
+    }
+    for h in heaters.iter().filter(|h| h.kind == HeaterKind::Hotend) {
+        if !toolheads
+            .iter()
+            .any(|t| t.heater.as_ref().is_some_and(|(n, _)| n == &h.name))
+        {
+            warnings.push(h.origin.diag(
+                format!(
+                    "hotend `{}` belongs to no toolhead: M104 cannot reach it; set it by name",
+                    h.name
+                ),
+                Some(format!(
+                    "name it in its toolhead: `heater {:?}`, or give it another `kind`",
+                    h.name
+                )),
+            ));
+        }
+    }
+    if many {
+        let list: Vec<String> = toolheads
+            .iter()
+            .map(|t| match &t.tool {
+                Some((n, _)) => format!("`{}`, tool {n}", t.name),
+                None => format!("`{}`", t.name),
+            })
+            .collect();
+        let count = match toolheads.len() {
+            2 => "two".to_string(),
+            3 => "three".to_string(),
+            4 => "four".to_string(),
+            n => n.to_string(),
+        };
+        let other = &toolheads[1].name;
+        e.at(
+            &toolheads[1].origin,
+            format!(
+                "{count} toolheads ({}): tool changing is not built, so a config may declare one toolhead",
+                list.join("; ")
+            ),
+            Some(format!(
+                "keep the toolhead you print with; `remove toolhead {other:?}` in a layer above takes the other out"
+            )),
+        );
+    }
+}
+
 fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterConfig, Error> {
     if items.is_empty() {
         return Err(empty_config(path));
@@ -3679,7 +3978,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
     let mut raw_steppers = Vec::new();
     let mut raw_axes = Vec::new();
     let mut raw_kin = None;
-    let mut raw_extruder: Option<RawExtruder> = None;
+    let mut raw_toolheads: Vec<RawToolhead> = Vec::new();
     let mut machine = MachineConfig::default();
     let mut raw_heaters = Vec::new();
     let mut raw_fans = Vec::new();
@@ -3725,7 +4024,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             Top::Stepper(s) => raw_steppers.push(s),
             Top::Kinematics(k) => raw_kin = Some(k),
             Top::Axis(a) => raw_axes.push(a),
-            Top::Extruder(x) => raw_extruder = Some(x),
+            Top::Toolhead(t) => raw_toolheads.push(t),
             Top::EddyProbe(p) => raw_eddy_probes.push(p),
             Top::I2cBus(b) => raw_i2c_buses.push(b),
             Top::ZTilt(z) => raw_ztilt = Some(z),
@@ -3816,10 +4115,13 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             .unwrap_or(&kin_origin)
             .clone()
     };
-    let raw_roles = raw_kin
+    let mut raw_roles = raw_kin
         .as_ref()
         .map(|k| k.roles.clone())
         .unwrap_or_default();
+    // A toolhead extruder's `stepper` line is role `e` for the stepper
+    // mapping and the motor groups.
+    raw_roles.extend(extruder_roles(&raw_toolheads));
     let kin = match raw_kin {
         Some(k) => Some(KinematicsConfig {
             kind: k.kind,
@@ -3858,8 +4160,9 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             used_pins.push((dev, pin.to_string(), user));
         }
     };
-    // Role mapping: kinematics `x "a" "b"` -> stepper name -> role.
-    let mut role_of: BTreeMap<String, Role> = BTreeMap::new();
+    // Role mapping: kinematics `x "a" "b"` and a toolhead extruder's
+    // `stepper "e"` -> stepper name -> role (and the label of what maps it).
+    let mut role_of: BTreeMap<String, (Role, String)> = BTreeMap::new();
     let stepper_names: Vec<String> = raw_steppers.iter().map(|s| s.name.clone()).collect();
     if let Some(k) = &kin {
         let allowed = Role::of(k.kind);
@@ -3891,8 +4194,8 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
                     e.at(
                         o,
                         format!(
-                            "kinematics role `{}`: no stepper named `{n}`{}",
-                            r.role,
+                            "{}: no stepper named `{n}`{}",
+                            r.label,
                             e.found(n, "stepper")
                         ),
                         Some(format!(
@@ -3901,17 +4204,20 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
                             stepper_names.join(", ")
                         )),
                     );
-                } else if let Some(prev) = role_of.get(n) {
+                } else if let Some((_, prev)) = role_of.get(n) {
                     e.at(
                         o,
                         format!(
-                            "stepper `{n}` is mapped twice (to `{prev}` and to `{}`)",
-                            r.role
+                            "stepper `{n}` is mapped twice (by {prev} and by {})",
+                            r.label
                         ),
-                        Some("each stepper drives one role".into()),
+                        Some(
+                            "each stepper drives one kinematics role or one toolhead's extruder"
+                                .into(),
+                        ),
                     );
                 } else {
-                    role_of.insert(n.clone(), role);
+                    role_of.insert(n.clone(), (role, r.label.clone()));
                 }
             }
         }
@@ -3946,7 +4252,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         }
     }
     for s in raw_steppers {
-        let Some(&role) = role_of.get(&s.name) else {
+        let Some(role) = role_of.get(&s.name).map(|r| r.0) else {
             if kin.is_some() {
                 let roles: Vec<&str> = kin
                     .map(|k| Role::of(k.kind).iter().map(|r| r.name()).collect())
@@ -3963,18 +4269,20 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
                     .collect();
                 let hint = if missing.is_empty() {
                     format!(
-                        "name it in `kinematics` under one of {}, e.g. `{} \"{}\"` (several steppers per role are fine)",
+                        "name it in `kinematics` under one of {}, e.g. `{} \"{}\"` (several steppers per role are fine), or in a toolhead's `extruder {{ stepper \"{}\" }}`",
                         roles.join(", "),
                         roles.first().copied().unwrap_or("x"),
+                        s.name,
                         s.name
                     )
                 } else {
                     format!(
-                        "role{} {} {} no stepper yet: e.g. `{} \"{}\"` in `kinematics`",
+                        "role{} {} {} no stepper yet: e.g. `{} \"{}\"` in `kinematics`; an extruder stepper goes in a toolhead's `extruder {{ stepper \"{}\" }}`",
                         if missing.len() > 1 { "s" } else { "" },
                         missing.join(", "),
                         if missing.len() > 1 { "have" } else { "has" },
                         missing[0],
+                        s.name,
                         s.name
                     )
                 };
@@ -4812,9 +5120,17 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         }
     }
     let mut find = find_dev;
-    thermal::check_hotend_kinds(
-        &raw_heaters,
-        raw_extruder.as_ref().and_then(|x| x.heater.as_deref()),
+    // A toolhead's heater is a hotend.
+    thermal::toolhead_heaters(
+        &mut raw_heaters,
+        &raw_toolheads
+            .iter()
+            .filter_map(|t| {
+                t.heater
+                    .as_ref()
+                    .map(|(h, o)| (h.as_str(), o, t.name.as_str()))
+            })
+            .collect::<Vec<_>>(),
         &mut e,
     );
     let (heaters, sensors, fans) = thermal::resolve(
@@ -4826,6 +5142,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         &mut e,
         &mut warnings,
     );
+    check_toolheads(&raw_toolheads, &heaters, &fans, &mut e, &mut warnings);
     let leds = thermal::resolve_leds(&devices, &mut find, &mut claim, raw_leds, &mut e);
     let neopixels = neopixel::resolve(
         &devices,
@@ -5118,117 +5435,86 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             file_origin.diag("incomplete config".into(), None),
         ]));
     };
-    let e_stepper = steppers
-        .iter()
-        .position(|s: &StepperConfig| s.role == Role::E);
-    if let (Some(x), None) = (&raw_extruder, e_stepper) {
-        return Err(Error(vec![
-            x.origin.clone().unwrap_or(file_origin.clone()).diag(
-                "`extruder` but no extruder stepper".into(),
-                Some(
-                    "map the stepper that drives the filament in `kinematics`: `e \"<stepper>\"`"
-                        .into(),
-                ),
-            ),
-        ]));
-    }
-    let mut x_heater_err = None;
-    let raw_retraction_spots = raw_extruder
-        .as_ref()
-        .filter(|x| x.retraction.is_some())
-        .map(|x| x.spots.clone());
-    let extruder = e_stepper.map(|stepper| {
-        let x = raw_extruder.unwrap_or_default();
-        let heater = match &x.heater {
-            Some(n) if heaters.iter().any(|h: &HeaterConfig| h.name == *n) => Some(n.clone()),
-            Some(n) => {
-                x_heater_err = Some(x.spots.at(&["heater"]).diag(
-                    format!("the extruder's heater `{n}` is not configured"),
-                    Some(format!(
-                        "heaters: {}",
-                        heaters
-                            .iter()
-                            .map(|h| h.name.as_str())
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    )),
-                ));
-                None
-            }
-            None => heaters
-                .iter()
-                .any(|h| h.name == "hotend")
-                .then(|| "hotend".to_string()),
-        };
-        let min_extrude_temp = x
-            .min_extrude_temp
-            .or_else(|| {
-                heaters
+    let mut toolheads = Vec::new();
+    for t in raw_toolheads {
+        let extruder = t.extruder.map(|x| {
+            let max_velocity = x.max_velocity.unwrap_or(50.0);
+            let max_accel = x.max_accel.unwrap_or(5000.0);
+            let nozzle = x.nozzle_diameter.unwrap_or(0.4);
+            let ex = ExtruderConfig {
+                steppers: x
+                    .steppers
                     .iter()
-                    .find(|h| Some(&h.name) == heater.as_ref())
-                    .and_then(|h| h.min_extrude_temp)
-            })
-            .unwrap_or(MIN_EXTRUDE_TEMP_DEFAULT);
-        let max_velocity = x.max_velocity.unwrap_or(50.0);
-        let max_accel = x.max_accel.unwrap_or(5000.0);
-        let nozzle = x.nozzle_diameter.unwrap_or(0.4);
-        ExtruderConfig {
-            stepper,
-            max_velocity,
-            max_accel,
-            max_only_velocity: x.max_only_velocity.unwrap_or(max_velocity),
-            max_only_accel: x.max_only_accel.unwrap_or(max_accel),
-            e_jump: x.e_jump.unwrap_or(1.0),
-            pressure_advance: x.pressure_advance.unwrap_or(0.0),
-            pressure_advance_smooth_time: x
-                .pressure_advance_smooth_time
-                .unwrap_or(PRESSURE_ADVANCE_SMOOTH_DEFAULT),
-            filament_diameter: x.filament_diameter.unwrap_or(1.75),
-            nozzle_diameter: nozzle,
-            max_cross_section: x.max_cross_section.unwrap_or(4.0 * nozzle * nozzle),
-            allow_cold: x.allow_cold.unwrap_or(false),
-            heater,
-            min_extrude_temp,
-            retraction: x.retraction.as_ref().map(|r| RetractionConfig {
-                length: r.length,
-                speed: r.speed,
-                unretract_speed: r.unretract_speed.unwrap_or(r.speed),
-                unretract_extra_length: r.unretract_extra_length,
-                z_hop: r.z_hop,
-            }),
-        }
-    });
-    if let Some(d) = x_heater_err {
-        return Err(Error(vec![d]));
-    }
-    if let Some(e) = &extruder
-        && let Some(r) = e.retraction
-    {
-        for (key, v) in [("speed", r.speed), ("unretract-speed", r.unretract_speed)] {
-            if v > e.max_only_velocity {
-                // The value, or `speed` when `unretract-speed` is its
-                // default; the limit if that was written later.
-                let k = format!("retraction/{key}");
-                let o = raw_retraction_spots
-                    .as_ref()
-                    .map_or(file_origin.clone(), |sp| {
-                        let v = if sp.get(&k).is_some() {
-                            k.as_str()
-                        } else {
-                            "retraction/speed"
-                        };
-                        sp.at(&[v, "max-extrude-only-velocity"]).clone()
-                    });
-                return Err(Error(vec![o.diag(
-                    format!(
-                        "retraction `{key}` {v} mm/s is above the extruder's extrude-only velocity limit {} mm/s",
-                        e.max_only_velocity
-                    ),
-                    Some(
-                        "lower it, or raise `max-extrude-only-velocity` in `extruder`".into(),
-                    ),
-                )]));
+                    .filter_map(|(n, _)| steppers.iter().position(|s| &s.name == n))
+                    .collect(),
+                max_velocity,
+                max_accel,
+                max_only_velocity: x.max_only_velocity.unwrap_or(max_velocity),
+                max_only_accel: x.max_only_accel.unwrap_or(max_accel),
+                e_jump: x.e_jump.unwrap_or(1.0),
+                pressure_advance: x.pressure_advance.unwrap_or(0.0),
+                pressure_advance_smooth_time: x
+                    .pressure_advance_smooth_time
+                    .unwrap_or(PRESSURE_ADVANCE_SMOOTH_DEFAULT),
+                filament_diameter: x.filament_diameter.unwrap_or(1.75),
+                nozzle_diameter: nozzle,
+                max_cross_section: x.max_cross_section.unwrap_or(4.0 * nozzle * nozzle),
+                allow_cold: x.allow_cold.unwrap_or(false),
+                min_extrude_temp: x.min_extrude_temp.unwrap_or(MIN_EXTRUDE_TEMP_DEFAULT),
+                retraction: x.retraction.as_ref().map(|r| RetractionConfig {
+                    length: r.length,
+                    speed: r.speed,
+                    unretract_speed: r.unretract_speed.unwrap_or(r.speed),
+                    unretract_extra_length: r.unretract_extra_length,
+                    z_hop: r.z_hop,
+                }),
+            };
+            (ex, x.spots)
+        });
+        if let Some((x, spots)) = &extruder
+            && let Some(r) = x.retraction
+        {
+            for (key, v) in [("speed", r.speed), ("unretract-speed", r.unretract_speed)] {
+                if v > x.max_only_velocity {
+                    // The value, or `speed` when `unretract-speed` is its
+                    // default; the limit if that was written later.
+                    let k = format!("retraction/{key}");
+                    let v_at = if spots.get(&k).is_some() {
+                        k.as_str()
+                    } else {
+                        "retraction/speed"
+                    };
+                    return Err(Error(vec![spots.at(&[v_at, "max-extrude-only-velocity"]).diag(
+                        format!(
+                            "retraction `{key}` {v} mm/s is above the extruder's extrude-only velocity limit {} mm/s",
+                            x.max_only_velocity
+                        ),
+                        Some(
+                            "lower it, or raise `max-extrude-only-velocity` in the toolhead's `extruder`"
+                                .into(),
+                        ),
+                    )]));
+                }
             }
+        }
+        toolheads.push(ToolheadConfig {
+            name: t.name,
+            // Checked: with one toolhead `tool=` may be left out (0).
+            tool: t.tool.map_or(0, |(n, _)| n),
+            heater: t.heater.map(|(h, _)| h),
+            part_fan: t.part_fan.map(|(f, _)| f),
+            extruder: extruder.map(|(x, _)| x),
+            origin: t.origin,
+        });
+    }
+    toolheads.sort_by_key(|t| t.tool);
+    // The heater a toolhead's extruder melts for carries its minimum.
+    let mut heaters = heaters;
+    for t in &toolheads {
+        if let (Some(h), Some(x)) = (&t.heater, &t.extruder)
+            && let Some(h) = heaters.iter_mut().find(|c| &c.name == h)
+        {
+            h.min_extrude_temp = Some(x.min_extrude_temp);
         }
     }
     let mut cfg = PrinterConfig {
@@ -5246,7 +5532,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         fans,
         leds,
         neopixels,
-        extruder,
+        toolheads,
         eddy_probe,
         z_tilt,
         probing,

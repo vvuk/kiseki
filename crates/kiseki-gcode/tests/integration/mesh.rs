@@ -233,7 +233,7 @@ use kiseki_machine::{Machine, MachineOptions};
 /// allowed (no heating in these jobs), up and enabled.
 fn trident_up(seed: u64) -> (PrinterConfig, SimOptions, Machine, SimPrinter) {
     let mut cfg = load("trident-manta-ebb36.kdl");
-    cfg.extruder.as_mut().unwrap().allow_cold = true;
+    cfg.extruder_mut().unwrap().allow_cold = true;
     let so = SimOptions {
         clock: Some(kiseki_time::World::new(seed)),
         start: Some([150.0, 150.0, 30.0]),
@@ -488,7 +488,7 @@ fn a_start_macro_passes_the_region_through() {
     );
     let _ = std::fs::remove_dir_all(&dir);
     let mut cfg = cfg;
-    cfg.extruder.as_mut().unwrap().allow_cold = true;
+    cfg.extruder_mut().unwrap().allow_cold = true;
     let so = SimOptions {
         clock: Some(kiseki_time::World::new(13)),
         start: Some([150.0, 150.0, 30.0]),

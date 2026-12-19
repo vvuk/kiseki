@@ -572,9 +572,9 @@ A printer config opens in **Components**, the editor's first view
   limits; a stepper for each of its roles (x, y, z, or a, b, z for
   CoreXY), each on a board socket with its travel, and every stepper on
   a role; axes x, y and z with their limits; homing on an endstop for
-  each axis; then, to print, an extruder stepper (role `e`) and the
-  hotend heater with its sensor. A bed heater and the part-cooling fan
-  `part` are optional. An item with an error turns red with the
+  each axis; then, to print, a toolhead with an extruder (its stepper)
+  and a heater, and that hotend heater with its sensor. A bed heater and
+  the toolhead's part-cooling fan (`part-fan`) are optional. An item with an error turns red with the
   message. Each open item has a button that adds what it needs (on free
   sockets of the board) or opens the component to fix. A stepper whose
   driver the board puts on an SPI bus gets that bus declared

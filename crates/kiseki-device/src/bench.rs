@@ -349,9 +349,9 @@ pub fn record(o: &Opts, caps: &Capabilities) -> Res<Recording> {
     let text = std::fs::read_to_string(&o.gcode).map_err(|e| format!("{}: {e}", o.gcode))?;
     let lines: Vec<&str> = text.lines().collect();
     let extruder = cfg
-        .extruder
-        .as_ref()
-        .and_then(|e| cfg.steppers.get(e.stepper))
+        .extruder()
+        .and_then(|e| e.steppers.first())
+        .and_then(|&i| cfg.steppers.get(i))
         .filter(|s| s.motor.device == 0)
         .map(|s| s.motor.index);
     let want = (o.seconds * hz(caps)) as u64;

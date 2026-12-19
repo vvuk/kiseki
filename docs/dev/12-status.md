@@ -171,6 +171,7 @@ Image sizes and their budgets are in "Size" in
 | actions that do not wait for the queue (heater and fan targets, factors) | built | `docs/proposals/explicit-actions-proposal.md` |
 | password and API tokens | built | [chapter 9](09-host.md) |
 | saved data (`depends-on`, the eddy calibration) | built | `docs/config.md` "Saved data" |
+| the `toolhead` node: extruder, hotend heater and part fan of one toolhead | partly built: the config node, M104/M106 through it; `T0`, the drive objects and the API's toolhead names are designed | `docs/config.md` "Toolhead", `docs/proposals/toolhead-proposal.md` |
 | telemetry, the monitor feed, recordings and replay | built | `docs/monitor.md` |
 | plugins | partly built: manifests are read and checked at config load; nothing runs a plugin | `docs/proposals/plugin-interface-proposal.md` |
 | extensions in Python | designed | `docs/proposals/extensions-proposal.md` |
@@ -218,7 +219,6 @@ Image sizes and their budgets are in "Size" in
 | lighter USB traffic on a shared hub | `docs/proposals/usb-traffic-proposal.md` |
 | firmware backup and restore through Katapult (`ks-fw backup`, `restore`, the backup before a first flash) | `docs/proposals/firmware-backup-proposal.md` |
 | config overlays and conditionals | `docs/config.md` |
-| an explicit `toolhead` node in the printer config (extruder, hotend heater, part fan; the `e` role and the top-level `extruder` node refused) | `docs/proposals/toolhead-proposal.md` |
 
 ## Known problems
 
