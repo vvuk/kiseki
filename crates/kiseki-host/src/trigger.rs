@@ -273,6 +273,11 @@ pub struct MotorResult {
     pub motor: u8,
     /// Device tick of the stream start.
     pub start_tick: Tick,
+    /// The same, extended (non-wrapping): taken from the clock model when
+    /// the stream was queued, so it stays right however long the move ran
+    /// (a wire tick extended near "now" after a move longer than half the
+    /// tick wrap lands one wrap late).
+    pub start_tick_ext: u64,
     /// Position before the move.
     pub start_position: RawPosition,
     /// Planned end position (full travel).
@@ -431,6 +436,8 @@ struct Member {
     motor: u8,
     mirror: Mirror,
     start_tick: Tick,
+    /// `start_tick` extended, from the clock model at queue time.
+    start_ext: u64,
     start_position: RawPosition,
     /// The device's `stream_ticks` before the move (of its previous
     /// stream): a member whose stream never ran still reports it.
@@ -550,6 +557,7 @@ where
             motor: m.motor,
             mirror,
             start_tick: 0,
+            start_ext: 0,
             start_position: p.position,
             start_stream_ticks: p.stream_ticks,
             started: false,
@@ -871,9 +879,7 @@ fn late_steps<L>(
 /// Speed of member `m` at extended device tick `t`, microsteps per second.
 fn speed_at<L>(m: &Member, t: f64, d: &Device<L>) -> Option<f64> {
     let mt = f64::from(d.info.caps.motion_tick_ticks.max(1));
-    let start = d
-        .clock
-        .extend_near(m.start_tick, d.clock.host_clock().now()) as f64;
+    let start = m.start_ext as f64;
     if t < start {
         return Some(0.0);
     }
@@ -1163,7 +1169,8 @@ where
     for (m, spec) in members.iter_mut().zip(&mv.motors) {
         mv.aborted()?;
         let d = &mut devs[m.device];
-        m.start_tick = d.clock.tick_at(start_at) as u32;
+        m.start_ext = d.clock.tick_at(start_at);
+        m.start_tick = m.start_ext as u32;
         let mt = f64::from(d.info.caps.motion_tick_ticks.max(1));
         let dur = m.mirror.total_ticks() as f64 * mt / d.clock.rate.max(1.0);
         end_at = end_at.max(start_at + Duration::from_secs_f64(dur));
@@ -1364,10 +1371,14 @@ where
         // condition held at arm time, or the stop came before its start)
         // must be where it was; the device's sample count is its previous
         // stream's (K-798).
+        // The stop is recent (extended near now); the start is the
+        // extended tick from queue time, so a move longer than half the
+        // tick wrap compares right.
+        let now = d.clock.host_clock().now();
         let stopped_before_start = stops.iter().any(|s| {
             s.device == m.device
                 && s.cause != StopCause::Disarm
-                && tick_diff(m.start_tick, s.tick) >= 0
+                && d.clock.extend_near(s.tick, now) <= m.start_ext
         });
         let ran = check_member(m, &p, stopped_before_start)?;
         // Stopped at or before its start tick, a member would not have
@@ -1387,9 +1398,7 @@ where
             // Samples run at start + k * mt (k = 0, 1, ..); the position at
             // tick t is the one after every sample at or before t.
             let mt = f64::from(d.info.caps.motion_tick_ticks.max(1));
-            let start =
-                d.clock
-                    .extend_near(m.start_tick, d.clock.host_clock().now()) as f64;
+            let start = m.start_ext as f64;
             let n = if t < start {
                 0
             } else {
@@ -1401,6 +1410,7 @@ where
             device: m.device,
             motor: m.motor,
             start_tick: m.start_tick,
+            start_tick_ext: m.start_ext,
             start_position: m.start_position,
             planned_end: m.mirror.end_position(),
             trigger_tick,
@@ -1447,6 +1457,7 @@ mod tests {
             motor: 0,
             mirror,
             start_tick: 0,
+            start_ext: 0,
             start_position: start,
             start_stream_ticks: prev,
             started,

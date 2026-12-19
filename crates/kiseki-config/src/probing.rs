@@ -709,7 +709,9 @@ pub(crate) fn check_switch(p: &ProbingConfig, z: &AxisConfig, who: &str, o: &Ori
     let po = p.origin.clone().unwrap_or_else(|| o.clone());
     match &z.homing {
         Some(h) if h.direction == crate::Direction::Min && h.xy.is_some() => {
-            if z.probe_offset.is_none() {
+            // A load cell measures at the nozzle, at its own probe-speed.
+            let load_cell = z.load_cell.is_some();
+            if z.probe_offset.is_none() && !load_cell {
                 e.at(
                     o,
                     format!("{who}: the Z axis has no `probe-offset`: give the probe's X/Y offset from the nozzle in `axis \"z\" {{ probe-offset x=... y=... }}` (0 0 if the probe is at the nozzle, e.g. Tap)"),
@@ -727,7 +729,7 @@ pub(crate) fn check_switch(p: &ProbingConfig, z: &AxisConfig, who: &str, o: &Ori
                     None,
                 );
             }
-            if p.probe_speed > z.max_velocity || p.probe_speed > h.speed {
+            if !load_cell && (p.probe_speed > z.max_velocity || p.probe_speed > h.speed) {
                 e.at(
                     p.spots.get("probe-speed").unwrap_or(&po),
                     format!(

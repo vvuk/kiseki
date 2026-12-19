@@ -37,7 +37,11 @@ and the **overshoot** (travel after the trigger).
 - The host holds a bit-exact mirror of every segment each motor ran, so it
   computes each motor's exact position at that tick; no step history on
   the device. Position at tick t is the position after every sample at or
-  before t.
+  before t. Each stream's start is kept as the extended (non-wrapping)
+  tick the clock model gave when it was queued; the trigger and stop
+  ticks, which are recent, are extended near now. A move of any length
+  (longer than half the 32-bit tick wrap: 214 s at 10 MHz, 268 s at
+  8 MHz) is placed right.
 - The motors' stop position is read back; the difference is the overshoot,
   known exactly, and becomes part of the current position.
 

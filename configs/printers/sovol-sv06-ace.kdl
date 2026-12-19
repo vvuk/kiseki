@@ -168,9 +168,17 @@ axis "z" {
 
 // The toolhead's HX711 load cell (board `load-cell "HX711"`): the toolhead
 // image reads it, the host configures it at bring-up and can stream its raw
-// readings. Z homing and probing still use the PB6 trigger line above; the
-// values below are for homing and probing through the load cell, which is not
-// built yet. Kiseki choices, all UNVERIFIED:
+// readings. Z homing and probing still use the PB6 trigger line above until
+// the load cell has been measured on the machine (hardware test 469). To home
+// and probe through the load cell instead (each contact fitted from the force
+// samples, docs/load-cell.md), a machine config replaces the Z endstop:
+//   axis "z" {
+//       endstop load-cell="nozzle"
+//       remove probe-offset
+//       homing { remove second-speed; }
+//   }
+// (configs/sim/sovol-sv06-ace-load-cell.kdl runs exactly that on the
+// simulator). Kiseki choices, all UNVERIFIED:
 // * direction: the sign of a press is not known (hardware test 468 step 3),
 //   so either sign triggers until it is measured;
 // * threshold and limit, in counts from the tare: the stock setup's threshold
@@ -203,7 +211,7 @@ load-cell "nozzle" from="toolhead:HX711" {
 probing {
     speed 100                       // travel between points, mm/s
     lift 5                          // Z for travel and each descent start
-    probe-speed 3
+    probe-speed 3                   // PB6; through the load cell its own probe-speed
     samples 2
     sample-retract 2
     sample-tolerance 0.02           // UNVERIFIED: the trigger's repeatability
@@ -318,7 +326,6 @@ gcode-macro "END_PRINT" {
 // Not expressible yet, or out of scope here:
 //   * the bed mesh and input shaper values (stock has both; out of scope);
 //   * the filament switch (main:FIL-DET): no runout handling;
-//   * fan tachometers; Z homing and probing through the load cell (the
-//     probe uses only its trigger line); the toolhead's LIS2DW (bit-banged SPI, no firmware reader) and
+//   * fan tachometers; the toolhead's LIS2DW (bit-banged SPI, no firmware reader) and
 //     the bed's LIS2DW on the host's SPI (K-906);
 //   * the stock 100 mm limit on one extrude-only move.

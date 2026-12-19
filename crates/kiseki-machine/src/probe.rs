@@ -43,6 +43,9 @@ pub enum ProbeKind {
     Switch,
     /// The eddy-current probe as the Z endstop: stationary readings.
     Eddy,
+    /// The nozzle's load cell as the Z endstop: triggered descents, each
+    /// height the contact fitted from the force samples.
+    LoadCell,
 }
 
 impl ProbeKind {
@@ -51,6 +54,7 @@ impl ProbeKind {
         match self {
             ProbeKind::Switch => "switch",
             ProbeKind::Eddy => "eddy",
+            ProbeKind::LoadCell => "load-cell",
         }
     }
 }
@@ -93,6 +97,10 @@ pub(crate) enum BedProbe {
         offset: (f64, f64),
         /// `probing { lift }`: travel Z and the start of every descent.
         lift: f64,
+        /// The descents go through this load cell (index into the
+        /// machine's load cells) instead of the switch input: each height
+        /// the fitted contact ([`ProbeKind::LoadCell`]).
+        load_cell: Option<usize>,
     },
     /// Eddy probe as the Z endstop: stationary readings at the scan
     /// height.
@@ -107,6 +115,9 @@ pub(crate) enum BedProbe {
 impl BedProbe {
     pub(crate) fn kind(&self) -> ProbeKind {
         match self {
+            BedProbe::Switch {
+                load_cell: Some(_), ..
+            } => ProbeKind::LoadCell,
             BedProbe::Switch { .. } => ProbeKind::Switch,
             BedProbe::Eddy { .. } => ProbeKind::Eddy,
         }
@@ -253,6 +264,25 @@ impl Inner {
                 scan_height,
             });
         }
+        if let Some(n) = zc.load_cell.clone() {
+            self.load_cell_for_probing(&n)?;
+            let i = self
+                .load_cells
+                .iter()
+                .position(|l| l.cfg.name == n)
+                .ok_or_else(|| probe_err(format!("no load cell `{n}`")))?;
+            let ProbeHeight::Lift(lift) = self.cfg.probing.height else {
+                return Err(probe_err(
+                    "the Z endstop is the load cell but the probing height is an eddy `scan-height`: set `probing { lift }`",
+                ));
+            };
+            return Ok(BedProbe::Switch {
+                trigger: h.position,
+                offset: (0.0, 0.0),
+                lift,
+                load_cell: Some(i),
+            });
+        }
         if zc.stall.is_some() || zc.endstop.is_none() {
             return Err(probe_err(
                 "the Z axis has no probe as its endstop: probing needs a switch-type probe (`endstop \"<device>:<input>\"`, with `probe-offset` when it is not at the nozzle) or the eddy probe (`endstop eddy-probe=`)",
@@ -267,6 +297,7 @@ impl Inner {
             trigger: h.position,
             offset: zc.probe_offset.unwrap_or((0.0, 0.0)),
             lift,
+            load_cell: None,
         })
     }
 
@@ -315,7 +346,7 @@ impl Inner {
 
     /// Half the coarsest Z motor microstep, mm: a move to the travel height
     /// ends within it (the toolhead is computed from whole microsteps).
-    fn z_half_microstep(&self) -> f64 {
+    pub(crate) fn z_half_microstep(&self) -> f64 {
         self.kin
             .axis_motors(Axis::Z)
             .iter()
@@ -434,14 +465,20 @@ impl Inner {
         self.probe_travel(p, op, t, nozzle, depth, None)?;
         self.probe_abort_point(op)?;
         let samples = match *p {
-            BedProbe::Switch { trigger, lift, .. } => {
-                self.switch_samples(op, t, trigger, lift, depth)?
-            }
+            BedProbe::Switch {
+                trigger,
+                lift,
+                load_cell,
+                ..
+            } => self.switch_samples(op, t, trigger, lift, depth, load_cell)?,
             BedProbe::Eddy { .. } => self.eddy_samples(op, t)?,
         };
         let s = spread(&samples);
         if s > t.sample_tolerance {
             let what = match p {
+                BedProbe::Switch {
+                    load_cell: Some(_), ..
+                } => "contact not repeatable (debris on the nozzle or bed, a loose bed, noise)",
                 BedProbe::Switch { .. } => "probe not repeatable (loose mount, debris, noise)",
                 BedProbe::Eddy { .. } => "noise, a moving bed",
             };
@@ -569,6 +606,8 @@ impl Inner {
 
     /// `samples` triggered descents with `sample-retract` between, back to
     /// the lift height: each the bed surface Z (trigger Z - `trigger`).
+    /// With `load_cell` the descents go through that load cell (at its
+    /// `probe-speed`), each Z the fitted contact.
     fn switch_samples(
         &mut self,
         op: &str,
@@ -576,8 +615,9 @@ impl Inner {
         trigger: f64,
         lift: f64,
         depth: f64,
+        load_cell: Option<usize>,
     ) -> Result<Vec<f64>, MachineError> {
-        if self.endstop_state(Axis::Z)?.is_some_and(|e| e.2) {
+        if load_cell.is_none() && self.endstop_state(Axis::Z)?.is_some_and(|e| e.2) {
             return Err(probe_err(format!(
                 "the probe reads triggered at Z{lift} before the descent: check the probe (stuck, wiring, `trigger=`)"
             )));
@@ -592,7 +632,10 @@ impl Inner {
         let mut samples = Vec::new();
         for k in 0..t.samples {
             let from = self.toolhead()?[2];
-            let z = self.probe_descent(from - floor, t.probe_speed)?;
+            let z = match load_cell {
+                Some(i) => self.load_cell_descent(i, from - floor)?,
+                None => self.probe_descent(from - floor, t.probe_speed)?,
+            };
             samples.push(z - trigger);
             self.probe_abort_point(op)?;
             let up = if k + 1 < t.samples {

@@ -1,0 +1,546 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Z homing and probing through the SV06 ACE's load cell on the simulator
+//! (`configs/sim/sovol-sv06-ace-load-cell.kdl`), in virtual time, against
+//! the simulator's true contact (the nozzle's gap above the simulated bed):
+//! the fitted contact is the reference, not the trigger point; `direction
+//! "either"` with either sign of the cell; a probed point is the bed there.
+//! Every failure ends without a height: a cell that failed to configure,
+//! a failed tare, no trigger within the travel, a refused fit, a reading
+//! fault and the force limit.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
+
+use crate::common::*;
+use kiseki_config::{Axis, PrinterConfig};
+use kiseki_machine::sim::{SimOptions, SimPrinter};
+use kiseki_machine::*;
+use kiseki_proto::{EndpointId, LoadCellConfigEp, LoadCellError};
+use kiseki_sim::{RequestFate, SimLoadCellFault, SimLoadCellSpec};
+
+/// The contact the fit must find, mm of gap: a microstep of Z (1/800 mm)
+/// and the fit's placement between samples (2 mm/s at 80 SPS is 25 µm a
+/// sample).
+const CONTACT_TOL: f64 = 0.005;
+
+/// The load-cell SV06 ACE with `extra` nodes merged over it.
+fn lc_with(test: &str, extra: &str) -> PrinterConfig {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("lc-{test}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("printer.kdl");
+    std::fs::write(
+        &f,
+        format!("format-version 1\ninclude \"sovol-sv06-ace-load-cell.kdl\"\n{extra}\n"),
+    )
+    .unwrap();
+    let mut o = opts();
+    o.include_dirs.push(root().join("configs/sim"));
+    kiseki_machine::sim::with_model_calibration(PrinterConfig::load(&f, &o).unwrap())
+}
+
+fn sv06_lc() -> PrinterConfig {
+    kiseki_machine::sim::with_model_calibration(
+        PrinterConfig::load(
+            root().join("configs/sim/sovol-sv06-ace-load-cell.kdl"),
+            &opts(),
+        )
+        .unwrap(),
+    )
+}
+
+fn so(spec: SimLoadCellSpec) -> SimOptions {
+    SimOptions {
+        load_cell_spec: Some(spec),
+        ..sim_opts([60.0, 80.0, 6.0])
+    }
+}
+
+/// Home X and Y, then Z (the result of Z's homing).
+fn home(m: &Machine) -> Result<Vec<HomingReport>, MachineError> {
+    m.home(&[Axis::X, Axis::Y]).unwrap();
+    m.home(&[Axis::Z])
+}
+
+/// The true gap with the nozzle at Z `z` over the homing point.
+fn gap_at_z(m: &Machine, sim: &SimPrinter, z: f64) -> f64 {
+    m.move_to([Some(110.0), Some(110.0), Some(z)], 5.0).unwrap();
+    sim.bed_gap().unwrap()
+}
+
+fn homes_at_the_true_contact(spec: SimLoadCellSpec) {
+    let cfg = sv06_lc();
+    let (m, sim) = bring_up(&cfg, &so(spec));
+    let r = home(&m).unwrap();
+    let z = &r[0];
+    for n in &z.notes {
+        println!("{n}");
+    }
+    assert_eq!(z.approaches.len(), 2, "two approaches: {z:?}");
+    assert!(
+        z.notes
+            .iter()
+            .all(|n| n.contains("past the fitted contact"))
+    );
+    // Z ends at the homing position (0) plus the 2 mm retract.
+    let p = m.position().toolhead[2].unwrap();
+    assert!((p - 2.0).abs() < 1e-3, "Z {p}");
+    // Z 0 is the true contact: the gap there is 0.
+    let g = gap_at_z(&m, &sim, 0.0);
+    assert!(g.abs() <= CONTACT_TOL, "gap at Z0: {g}");
+    // The device fired past the contact (the threshold's compression and
+    // the samples), and the cell was pressed less than the limit allows.
+    let cell = sim.load_cells()[0].clone();
+    let pen = cell.lock().unwrap().max_penetration;
+    assert!(pen > 0.05 && pen < 0.4, "deepest press {pen} mm");
+    drop(m);
+    sim.stop();
+}
+
+#[test]
+fn z_homes_at_the_fitted_contact() {
+    homes_at_the_true_contact(SimLoadCellSpec::default());
+}
+
+#[test]
+fn either_direction_homes_with_a_negative_cell() {
+    homes_at_the_true_contact(SimLoadCellSpec {
+        sign: -1.0,
+        ..Default::default()
+    });
+}
+
+#[test]
+fn a_probed_point_is_the_bed_there() {
+    let cfg = sv06_lc();
+    let so = SimOptions {
+        // The bed 0.3 mm higher toward +X over the 200 mm between the
+        // z-tilt points.
+        bed_tilt: [0.0, 0.0015, 0.0],
+        ..so(SimLoadCellSpec::default())
+    };
+    let (m, sim) = bring_up(&cfg, &so);
+    home(&m).unwrap();
+    for x in [30.0, 190.0] {
+        let p = m.probe_point(x, 110.0).unwrap();
+        assert_eq!(p.kind, ProbeKind::LoadCell);
+        println!("X{x}: {p:?}");
+        m.move_to([Some(x), Some(110.0), Some(p.z)], 5.0).unwrap();
+        let g = sim.bed_gap().unwrap();
+        assert!(g.abs() <= CONTACT_TOL, "X{x}: probed {} gap {g}", p.z);
+        m.move_to([None, None, Some(5.0)], 5.0).unwrap();
+    }
+    drop(m);
+    sim.stop();
+}
+
+#[test]
+fn z_tilt_runs_through_the_load_cell() {
+    let cfg = sv06_lc();
+    let so = SimOptions {
+        bed_tilt: [0.0, 0.002, 0.0],
+        ..so(SimLoadCellSpec::default())
+    };
+    let (m, sim) = bring_up(&cfg, &so);
+    home(&m).unwrap();
+    let r = m.z_tilt_adjust(&mut |e| println!("{e:?}")).unwrap();
+    println!("{r:?}");
+    let t = cfg.z_tilt.clone().unwrap();
+    m.home(&[Axis::Z]).unwrap();
+    // The gantry follows the bed: the gap at Z0 is 0 at both ends.
+    for x in [10.0, 210.0] {
+        m.move_to([Some(x), Some(110.0), Some(0.0)], 50.0).unwrap();
+        let g = sim.bed_gap().unwrap();
+        assert!(g.abs() <= t.tolerance + CONTACT_TOL, "X{x}: gap {g}");
+        m.move_to([None, None, Some(5.0)], 5.0).unwrap();
+    }
+    drop(m);
+    sim.stop();
+}
+
+/// Homing must fail with Z not homed and the nozzle above the bed, or
+/// pressed by at most `max_press` mm.
+fn refuses(spec: SimLoadCellSpec, fault: SimLoadCellFault, max_press: f64) -> MachineError {
+    let cfg = sv06_lc();
+    let (m, sim) = bring_up(&cfg, &so(spec));
+    m.home(&[Axis::X, Axis::Y]).unwrap();
+    sim.load_cells()[0].lock().unwrap().fault = fault;
+    let e = m.home(&[Axis::Z]).unwrap_err();
+    println!("{e}");
+    assert!(m.position().toolhead[2].is_none() || !m.homed()[2]);
+    let pen = sim.load_cells()[0].lock().unwrap().max_penetration;
+    assert!(pen <= max_press, "pressed {pen} mm");
+    drop(m);
+    sim.stop();
+    e
+}
+
+#[test]
+fn a_missing_chip_fails_the_tare_before_anything_moves() {
+    // The nozzle went to the `xy-position` first: a homing error, not a
+    // refusal; Z did not move toward the bed.
+    let e = refuses(SimLoadCellSpec::default(), SimLoadCellFault::Missing, 0.0);
+    let s = e.to_string();
+    assert!(matches!(e, MachineError::Homing { .. }), "{e:?}");
+    assert!(s.contains("tare: a failed reading"), "{s}");
+}
+
+#[test]
+fn a_noisy_cell_fails_the_tare() {
+    let e = refuses(
+        SimLoadCellSpec {
+            noise: 3000.0,
+            ..Default::default()
+        },
+        SimLoadCellFault::None,
+        0.0,
+    );
+    assert!(e.to_string().contains("tare-spread"), "{e}");
+}
+
+#[test]
+fn a_frozen_reading_is_refused_at_the_arm() {
+    // Equal readings pass the tare's spread; the device's stuck detection
+    // leaves no good filtered value, so the arm is refused and nothing
+    // moves toward the bed.
+    let e = refuses(SimLoadCellSpec::default(), SimLoadCellFault::Stuck, 0.0);
+    assert!(matches!(e, MachineError::Homing { .. }), "{e:?}");
+    assert!(e.to_string().contains("trigger was refused"), "{e}");
+}
+
+#[test]
+fn a_wrong_direction_stops_at_the_force_limit() {
+    let cfg = lc_with(
+        "lc-positive",
+        "load-cell \"nozzle\" { direction \"positive\"; }",
+    );
+    let (m, sim) = bring_up(
+        &cfg,
+        &so(SimLoadCellSpec {
+            sign: -1.0,
+            ..Default::default()
+        }),
+    );
+    m.home(&[Axis::X, Axis::Y]).unwrap();
+    let e = m.home(&[Axis::Z]).unwrap_err();
+    println!("{e}");
+    assert!(matches!(e, MachineError::Faulted(_)), "{e:?}");
+    assert!(e.to_string().contains("LoadCellForceLimit"), "{e}");
+    // Stopped near the limit (150 000 counts at 340 000 counts/mm: 0.44
+    // mm) plus the relayed stop's travel, not driven on.
+    let pen = sim.load_cells()[0].lock().unwrap().max_penetration;
+    assert!(pen < 0.44 + 0.3, "pressed {pen} mm");
+    drop(m);
+    sim.stop();
+}
+
+#[test]
+fn no_trigger_within_the_probe_depth_is_an_error() {
+    // A cell too soft to reach the threshold within a probe descent
+    // (6.5 mm from the lift: 34 000 counts would need 7 mm at 5 000
+    // counts/mm). Homed with the default cell, then softened.
+    let cfg = sv06_lc();
+    let (m, sim) = bring_up(&cfg, &so(SimLoadCellSpec::default()));
+    home(&m).unwrap();
+    sim.load_cells()[0].lock().unwrap().spec.stiffness_per_mm = 4_000.0;
+    let e = m.probe_point(110.0, 110.0).unwrap_err();
+    println!("{e}");
+    assert!(matches!(e, MachineError::Probe(_)), "{e:?}");
+    assert!(e.to_string().contains("did not trigger"), "{e}");
+    assert_eq!(m.state(), State::Ready);
+    drop(m);
+    sim.stop();
+}
+
+#[test]
+fn a_scattered_press_is_refused_by_the_fit() {
+    // Noise that the (widened) tare spread lets through but that
+    // scatters the press about the hinge by more than 10 % of the rise:
+    // the fit refuses, homing ends without a reference.
+    let cfg = lc_with(
+        "lc-noisy-fit",
+        "load-cell \"nozzle\" { tare-spread 30000; }",
+    );
+    let (m, sim) = bring_up(
+        &cfg,
+        &so(SimLoadCellSpec {
+            noise: 12_000.0,
+            ..Default::default()
+        }),
+    );
+    m.home(&[Axis::X, Axis::Y]).unwrap();
+    let e = m.home(&[Axis::Z]).unwrap_err();
+    println!("{e}");
+    assert!(matches!(e, MachineError::Homing { .. }), "{e:?}");
+    assert!(e.to_string().contains("contact fit was refused"), "{e}");
+    assert!(!m.homed()[2]);
+    assert_eq!(m.state(), State::Ready);
+    drop(m);
+    sim.stop();
+}
+
+#[test]
+fn a_cell_that_failed_to_configure_cannot_home() {
+    let cfg = sv06_lc();
+    let tool = cfg.load_cells[0].device;
+    let (sim, links) = SimPrinter::spawn(&cfg, &so(SimLoadCellSpec::default())).unwrap();
+    sim.device(tool).hook_requests(Some(Box::new(move |key, _| {
+        if key == LoadCellConfigEp::REQ_ID {
+            RequestFate::answer(&Err::<(), _>(LoadCellError::BadParameter))
+        } else {
+            RequestFate::Pass
+        }
+    })));
+    let m = Machine::start(cfg, links, MachineOptions::default()).unwrap();
+    m.enable().unwrap();
+    m.home(&[Axis::X, Axis::Y]).unwrap();
+    let before = sim.toolhead();
+    let e = m.home(&[Axis::Z]).unwrap_err();
+    println!("{e}");
+    assert!(matches!(e, MachineError::Refused(_)), "{e:?}");
+    assert!(e.to_string().contains("not configured"), "{e}");
+    assert_eq!(sim.toolhead(), before, "nothing moved");
+    drop(m);
+    sim.stop();
+}
+
+/// Home Z from `z` with `extra` merged over the config; the gap at Z0, or
+/// the error (Z then not homed).
+fn homes_from(test: &str, extra: &str, spec: SimLoadCellSpec, z: f64) -> Result<f64, String> {
+    let cfg = lc_with(test, extra);
+    let (m, sim) = bring_up(
+        &cfg,
+        &SimOptions {
+            load_cell_spec: Some(spec),
+            ..sim_opts([60.0, 80.0, z])
+        },
+    );
+    m.home(&[Axis::X, Axis::Y]).unwrap();
+    let r = match m.home(&[Axis::Z]) {
+        Ok(r) => {
+            for n in &r[0].notes {
+                println!("{test}: {n}");
+            }
+            Ok(gap_at_z(&m, &sim, 0.0))
+        }
+        Err(e) => {
+            assert!(!m.homed()[2], "{test}: Z homed after {e}");
+            // Every refusal stops within the trigger's press past where
+            // the nozzle started (0.1 mm and the stop's travel).
+            let pen = sim.load_cells()[0].lock().unwrap().max_penetration;
+            assert!(pen <= (-z).max(0.0) + 0.2, "{test}: pressed {pen} mm");
+            Err(e.to_string())
+        }
+    };
+    drop(m);
+    sim.stop();
+    r
+}
+
+/// Home Z from `z` at probe-speed `v`, a first approach past half the
+/// simulator's tick wrap (10 MHz: 429 s, half 214 s); the gap at Z0 must
+/// be 0.
+fn homes_over_the_tick_wrap(v: f64, z: f64) {
+    let g = homes_from(
+        &format!("lc-wrap-{v}-{z}"),
+        &format!("load-cell \"nozzle\" {{ probe-speed {v}; }}"),
+        SimLoadCellSpec::default(),
+        z,
+    )
+    .unwrap();
+    assert!(g.abs() <= CONTACT_TOL, "v{v} from Z{z}: gap at Z0 {g}");
+}
+
+#[test]
+fn an_approach_longer_than_half_the_tick_wrap_homes() {
+    // 241 s.
+    homes_over_the_tick_wrap(1.0, 240.0);
+}
+
+#[test]
+fn a_slower_approach_longer_than_half_the_tick_wrap_homes() {
+    // 301 s.
+    homes_over_the_tick_wrap(0.5, 150.0);
+}
+
+/// Single-approach homing (`second-approach #false`) at `v` mm/s and `a`
+/// mm/s^2 from Z `z` with the chip filtering over `fp` periods (its delay
+/// longer than the configured one); the error or the gap at Z0.
+fn single_approach_from(v: f64, a: f64, fp: u32, z: f64) -> Result<f64, String> {
+    homes_from(
+        &format!("lc-single-{v}-{a}-{fp}-{z}"),
+        &format!(
+            "load-cell \"nozzle\" {{ probe-speed {v}; probe-accel {a}; }}\naxis \"z\" {{ homing {{ second-approach #false; }} }}"
+        ),
+        SimLoadCellSpec {
+            filter_periods: fp,
+            ..Default::default()
+        },
+        z,
+    )
+}
+
+#[test]
+fn a_start_pressed_into_the_bed_is_refused_by_the_free_travel() {
+    // Started pressed, the force rises from the start; slow acceleration
+    // and a lagging chip filter made the ramp's readings look like free
+    // air, and a contact 32 um deep passed. The contact must lie the
+    // acceleration and four readings at speed from the start.
+    for (v, a, fp, z) in [(0.5, 0.5, 4, -0.03), (1.0, 1.0, 4, -0.02)] {
+        let e = single_approach_from(v, a, fp, z).unwrap_err();
+        println!("v{v} a{a} filter {fp} from Z{z}: {e}");
+        assert!(
+            e.contains("from the start of the approach") || e.contains("free air"),
+            "{e}"
+        );
+    }
+    // The same settings from above the bed home at the contact (the
+    // chip's lag biases it by the delay error alone: (4/2 - 1/2) periods
+    // at 0.5 mm/s and 80 SPS, 9.4 um deep).
+    let g = single_approach_from(0.5, 0.5, 4, 3.0).unwrap();
+    assert!((g + 0.0094).abs() <= CONTACT_TOL, "gap at Z0 {g}");
+}
+
+#[test]
+fn a_nozzle_resting_on_the_bed_is_refused_before_it_is_pressed_further() {
+    // Homed (a free-air tare kept), then the nozzle lowered 0.3 mm into
+    // the bed with FORCE_MOVE: the tare reads the press, more than the
+    // threshold from the free-air one, so homing and probing refuse
+    // before they move: the press stays where FORCE_MOVE left it.
+    let cfg = sv06_lc();
+    let (m, sim) = bring_up(&cfg, &so(SimLoadCellSpec::default()));
+    home(&m).unwrap();
+    m.move_to([Some(110.0), Some(110.0), Some(0.0)], 5.0)
+        .unwrap();
+    m.force_move([None, None, Some(-0.3)], Some(1.0)).unwrap();
+    let cell = sim.load_cells()[0].clone();
+    cell.lock().unwrap().max_penetration = 0.0;
+    let pressed = -sim.bed_gap().unwrap();
+    assert!(pressed > 0.25, "pressed {pressed}");
+    let e = m.home(&[Axis::Z]).unwrap_err();
+    println!("{e}");
+    assert!(e.to_string().contains("last tare taken in free air"), "{e}");
+    assert!(!m.homed()[2]);
+    let pen = cell.lock().unwrap().max_penetration;
+    assert!(
+        pen <= pressed + 0.002,
+        "pressed further: {pen} mm (was {pressed})"
+    );
+    // Lifted as the message says, homing finds the contact again.
+    m.force_move([None, None, Some(2.0)], Some(5.0)).unwrap();
+    home(&m).unwrap();
+    let g = gap_at_z(&m, &sim, 0.0);
+    assert!(g.abs() <= CONTACT_TOL, "gap at Z0 {g}");
+    drop(m);
+    sim.stop();
+}
+
+#[test]
+fn a_first_approach_started_pressed_adds_at_most_the_trigger_press() {
+    // No free-air tare yet (just started), the nozzle resting 0.2 mm into
+    // the bed: the tare includes the press, the device stops at the
+    // threshold above it (34 000 counts at 340 000 counts/mm, 0.1 mm)
+    // plus the stop's travel, and the fit refuses. The residual case of
+    // the force limit counted from the tare.
+    let e = homes_from("lc-first-pressed", "", SimLoadCellSpec::default(), -0.2);
+    println!("{e:?}");
+    let e = e.unwrap_err();
+    assert!(
+        e.contains("from the start of the approach") || e.contains("contact fit was refused"),
+        "{e}"
+    );
+}
+
+#[test]
+fn retries_on_a_nozzle_started_pressed_do_not_press_further() {
+    // Unhomed with the nozzle 0.2 mm into the bed, G28 four times (a
+    // START_PRINT retry): each try is refused, and moves Z back up off
+    // the bed before it reports, so the next one tares where the first
+    // started and presses no deeper than the first did.
+    let cfg = sv06_lc();
+    let (m, sim) = bring_up(
+        &cfg,
+        &SimOptions {
+            load_cell_spec: Some(SimLoadCellSpec::default()),
+            ..sim_opts([60.0, 80.0, -0.2])
+        },
+    );
+    let cell = sim.load_cells()[0].clone();
+    let mut first = None;
+    for k in 1..=4 {
+        m.home(&[Axis::X, Axis::Y]).unwrap();
+        let e = m.home(&[Axis::Z]).unwrap_err();
+        let pen = cell.lock().unwrap().max_penetration;
+        let gap = sim.bed_gap().unwrap();
+        println!("try {k}: deepest press {pen:.3} mm, gap now {gap:.3}: {e}");
+        assert!(e.to_string().contains("Z moved back up"), "{e}");
+        // Back where it started (0.2 mm in), not left at the stop.
+        assert!((gap + 0.2).abs() < 0.01, "try {k}: gap {gap}");
+        // Each try stops within a reading's travel (25 um at 2 mm/s) of
+        // the first: the stop's timing, not a ratchet.
+        let f = *first.get_or_insert(pen);
+        assert!(pen <= f + 0.025, "try {k}: pressed {pen} mm, the first {f}");
+        assert!(pen <= 0.2 + 0.2, "try {k}: pressed {pen} mm");
+        assert_eq!(m.state(), State::Ready);
+    }
+    drop(m);
+    sim.stop();
+}
+
+#[test]
+fn an_approach_stopped_by_a_fault_refuses_the_next_until_z_is_back_up() {
+    // The wrong `direction`: the device stops at the force limit and
+    // faults; nothing can move back. After recover, the next approach is
+    // refused before it tares on that press, until Z has moved up by the
+    // travel the faulted approach made.
+    let cfg = lc_with(
+        "lc-fault-marker",
+        "load-cell \"nozzle\" { direction \"positive\"; }",
+    );
+    let (m, sim) = bring_up(
+        &cfg,
+        &so(SimLoadCellSpec {
+            sign: -1.0,
+            ..Default::default()
+        }),
+    );
+    m.home(&[Axis::X, Axis::Y]).unwrap();
+    let e = m.home(&[Axis::Z]).unwrap_err();
+    assert!(e.to_string().contains("LoadCellForceLimit"), "{e}");
+    let cell = sim.load_cells()[0].clone();
+    let pen = cell.lock().unwrap().max_penetration;
+    m.recover().unwrap();
+    m.enable().unwrap();
+    m.home(&[Axis::X, Axis::Y]).unwrap();
+    let e = m.home(&[Axis::Z]).unwrap_err();
+    println!("{e}");
+    assert!(e.to_string().contains("ended pressed into the bed"), "{e}");
+    assert!(cell.lock().unwrap().max_penetration <= pen + 0.002);
+    // Up by a little: still refused.
+    m.force_move([None, None, Some(0.05)], Some(1.0)).unwrap();
+    m.home(&[Axis::X, Axis::Y]).unwrap();
+    let e = m.home(&[Axis::Z]).unwrap_err();
+    assert!(e.to_string().contains("ended pressed into the bed"), "{e}");
+    // Up by what it asks: the approach runs again (and stops at the
+    // limit again: the direction is still wrong), no deeper than before.
+    let left: f64 = e
+        .to_string()
+        .split("FORCE_MOVE Z=")
+        .nth(1)
+        .and_then(|t| t.split(')').next())
+        .unwrap()
+        .parse()
+        .unwrap();
+    m.force_move([None, None, Some(left)], Some(1.0)).unwrap();
+    m.home(&[Axis::X, Axis::Y]).unwrap();
+    let e = m.home(&[Axis::Z]).unwrap_err();
+    println!("{e}");
+    assert!(!e.to_string().contains("ended pressed into the bed"), "{e}");
+    let pen2 = cell.lock().unwrap().max_penetration;
+    // Within a reading's travel (25 um at 2 mm/s): the stop's timing.
+    assert!(pen2 <= pen + 0.025, "pressed {pen2}, first {pen}");
+    drop(m);
+    sim.stop();
+}

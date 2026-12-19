@@ -276,6 +276,8 @@ pub(crate) struct RawAxis {
     pub endstop: Option<RawEndstop>,
     /// `endstop eddy-probe="<name>"`.
     pub eddy_probe: Option<(String, Origin)>,
+    /// `endstop load-cell="<name>"`.
+    pub load_cell: Option<(String, Origin)>,
     /// `endstop stall="<stepper>" threshold=N`.
     pub stall: Option<RawStall>,
     pub homing: Option<RawHoming>,
@@ -919,6 +921,11 @@ pub struct AxisConfig {
     /// Homes against the eddy probe of this name instead (`endstop
     /// eddy-probe="eddy"`; Z only, [`PrinterConfig::eddy_probe`]).
     pub eddy_probe: Option<String>,
+    /// Homes and probes through the load cell of this name instead
+    /// (`endstop load-cell="nozzle"`; Z only, [`PrinterConfig::load_cells`]):
+    /// each approach at the load cell's `probe-speed`, the contact fitted
+    /// from its force samples (`docs/load-cell.md` "Homing and probing").
+    pub load_cell: Option<String>,
     /// Homing.
     pub homing: Option<HomingConfig>,
     /// Z with a switch probe as its endstop: the probe's X/Y offset from
@@ -1723,17 +1730,38 @@ impl PrinterConfig {
                         " (board default)"
                     }
                 )),
-                a.homing.as_ref().map_or(String::new(), |h| format!(
-                    ", homes {:?} at {} ({} mm/s{}, retract {} mm)",
-                    h.direction,
-                    h.position,
-                    h.speed,
-                    h.second_speed
-                        .map_or(", single approach".to_string(), |s| format!(
-                            " then {s} mm/s"
-                        )),
-                    h.retract
-                ))
+                a.homing.as_ref().map_or(String::new(), |h| {
+                    let lc = a
+                        .load_cell
+                        .as_ref()
+                        .and_then(|n| self.load_cells.iter().find(|l| &l.name == n));
+                    match lc {
+                        Some(l) => format!(
+                            ", homes {:?} at {} through load cell {} ({} mm/s, {}, retract {} mm)",
+                            h.direction,
+                            h.position,
+                            l.name,
+                            l.probe_speed,
+                            if h.second_speed.is_some() {
+                                "two approaches"
+                            } else {
+                                "single approach"
+                            },
+                            h.retract
+                        ),
+                        None => format!(
+                            ", homes {:?} at {} ({} mm/s{}, retract {} mm)",
+                            h.direction,
+                            h.position,
+                            h.speed,
+                            h.second_speed
+                                .map_or(", single approach".to_string(), |s| format!(
+                                    " then {s} mm/s"
+                                )),
+                            h.retract
+                        ),
+                    }
+                })
             );
             if let Some(st) = &a.stall {
                 let _ = writeln!(
@@ -4284,6 +4312,8 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
     // Where axis Z's values were written (the X/Y check of its
     // `xy-position` below).
     let mut z_spots = None;
+    // `endstop load-cell=` on Z: checked against the load cells below.
+    let mut z_load_cell: Option<(String, Origin)> = None;
     for a in raw_axes {
         let Some(ax) = Axis::parse(&a.name) else {
             e.at(
@@ -4427,11 +4457,11 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         }
         let mut stall = None;
         if let Some(rs) = &a.stall {
-            if a.endstop.is_some() || a.eddy_probe.is_some() {
+            if a.endstop.is_some() || a.eddy_probe.is_some() || a.load_cell.is_some() {
                 e.at(
                     &rs.origin,
                     format!(
-                        "axis {ax}: one `endstop` per axis (a switch input, an eddy probe or `stall=`)"
+                        "axis {ax}: one `endstop` per axis (a switch input, an eddy probe, a load cell or `stall=`)"
                     ),
                     None,
                 );
@@ -4611,9 +4641,13 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             endstop,
             stall,
             eddy_probe: a.eddy_probe.as_ref().map(|p| p.0.clone()),
+            load_cell: a.load_cell.as_ref().map(|p| p.0.clone()),
             probe_offset: a.probe_offset.as_ref().map(|p| (p.0, p.1)),
             input_shaper: a.input_shaper.as_ref().map(|p| p.0),
             // Eddy-probe homing: one approach, the probe's reading sets Z.
+            // Load-cell homing: both approaches at the load cell's
+            // `probe-speed` (`second_speed` only says whether there is a
+            // second one).
             homing: homing.map(|mut h| {
                 if a.eddy_probe.is_some() {
                     h.second_speed = None;
@@ -4633,10 +4667,14 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         if let Some((.., oo)) = &a.probe_offset {
             if ax != Axis::Z {
                 e.at(oo, format!("axis {ax}: `probe-offset` is only for Z"), None);
-            } else if a.endstop.is_none() || a.stall.is_some() || a.eddy_probe.is_some() {
+            } else if a.endstop.is_none()
+                || a.stall.is_some()
+                || a.eddy_probe.is_some()
+                || a.load_cell.is_some()
+            {
                 e.at(
                     oo,
-                    "axis Z: `probe-offset` is for a switch-type probe as the Z endstop (`endstop \"<device>:<input>\"`); the eddy probe has its own `offset`",
+                    "axis Z: `probe-offset` is for a switch-type probe as the Z endstop (`endstop \"<device>:<input>\"`); the eddy probe has its own `offset`, and a load cell measures at the nozzle",
                     None,
                 );
             }
@@ -4676,6 +4714,45 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             }
             let _ = pn;
         }
+        if let Some((ln, lo)) = &a.load_cell {
+            if ax == Axis::Z {
+                z_load_cell = Some((ln.clone(), lo.clone()));
+            }
+            if a.endstop.is_some() || a.eddy_probe.is_some() {
+                e.at(
+                    lo,
+                    format!(
+                        "axis {ax}: one `endstop` per axis (a switch input, an eddy probe, a load cell or `stall=`)"
+                    ),
+                    None,
+                );
+            }
+            if ax != Axis::Z {
+                e.at(
+                    lo,
+                    format!("axis {ax}: only Z homes against a load cell"),
+                    None,
+                );
+            }
+            if let Some(h) = &a.homing {
+                if h.direction != Some(Direction::Min) {
+                    e.at(
+                        a.spots.at(&["homing/direction"]),
+                        format!(
+                            "axis {ax}: load-cell homing is toward the bed: `direction \"min\"`"
+                        ),
+                        None,
+                    );
+                }
+                if h.second_speed.is_some() {
+                    e.at(
+                        a.spots.at(&["homing/second-speed"]),
+                        format!("axis {ax}: `second-speed` does not apply to load-cell homing: every approach runs at the load cell's `probe-speed`"),
+                        Some("remove `second-speed`; `second-approach #false` makes one approach".into()),
+                    );
+                }
+            }
+        }
     }
     if let (Some(z), Some(x), Some(y)) = (&axes[2], &axes[0], &axes[1])
         && let Some(h) = &z.homing
@@ -4713,6 +4790,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
                 if a.homing.is_some()
                     && a.endstop.is_none()
                     && a.eddy_probe.is_none()
+                    && a.load_cell.is_none()
                     && !board_failed
                 {
                     e.at(
@@ -4776,6 +4854,40 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         .map(|s| s.motor.device)
         .collect();
     let load_cells = load_cell::resolve(&devices, &mut find, &z_devices, raw_load_cells, &mut e);
+    if let Some((name, at)) = &z_load_cell {
+        match load_cells.iter().find(|l| &l.name == name) {
+            Some(l) => {
+                let zmax = axes[2].as_ref().map_or(f64::INFINITY, |z| z.max_velocity);
+                if l.probe_speed > zmax {
+                    e.at(
+                        &l.origin,
+                        format!(
+                            "load-cell `{}`: probe-speed {} mm/s is above the Z axis limit {zmax} mm/s",
+                            l.name, l.probe_speed
+                        ),
+                        None,
+                    );
+                }
+            }
+            None if e.0.is_empty() => {
+                let names: Vec<&str> = load_cells.iter().map(|l| l.name.as_str()).collect();
+                e.at(
+                    at,
+                    format!("axis Z: no load-cell `{name}`"),
+                    Some(if names.is_empty() {
+                        "add a top-level `load-cell` node for the nozzle's load cell".into()
+                    } else {
+                        format!(
+                            "{}load cells: {}",
+                            kiseki_kdl::did_you_mean(name, names.iter().copied()),
+                            names.join(", ")
+                        )
+                    }),
+                );
+            }
+            None => {}
+        }
+    }
     let (accelerometers, resonance_test) = accelerometer::resolve(
         &devices,
         &mut find,
@@ -4881,6 +4993,68 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         axes[2].as_ref().is_some_and(|z| z.eddy_probe.is_some()),
         &mut e,
     );
+    // Load-cell Z: every approach's start must leave the free travel the
+    // contact fit needs (the acceleration and four readings at speed),
+    // with a quarter to spare: homing's second approach (`retract`), the
+    // probe descents (`lift` above the homing position) and the samples
+    // after the first (`sample-retract`). Checked again at run time.
+    if let (Some(z), Some((name, _))) = (&axes[2], &z_load_cell)
+        && let Some(l) = load_cells.iter().find(|l| &l.name == name)
+    {
+        let (kv, ka) = kin.as_ref().map_or((f64::INFINITY, f64::INFINITY), |k| {
+            (k.max_velocity, k.max_accel)
+        });
+        let need = load_cell::min_free_travel(
+            l,
+            l.probe_speed,
+            z.max_velocity.min(kv),
+            z.max_accel.min(ka),
+        );
+        let want = load_cell::FREE_TRAVEL_SPARE * need;
+        let help = || {
+            Some(format!(
+                "at probe-speed {} mm/s and probe-accel {} mm/s^2 the axis needs {need:.3} mm to reach speed and read {} readings in free air before the contact, which the fit needs to tell a contact from a nozzle already on the bed; this asks {want:.3} mm (a quarter to spare): raise the value, or raise `probe-accel`",
+                l.probe_speed,
+                l.probe_accel,
+                load_cell::FIT_MIN_FREE
+            ))
+        };
+        let short = |what: &str, v: f64| {
+            format!(
+                "load-cell `{}`: {what} {v} mm leaves less than the {want:.3} mm of free travel the load cell's approach needs",
+                l.name
+            )
+        };
+        if let Some(h) = &z.homing {
+            if h.second_speed.is_some() && h.retract < want {
+                e.at(
+                    &l.origin,
+                    short(
+                        "Z homing `retract`, where the second approach starts,",
+                        h.retract,
+                    ),
+                    help(),
+                );
+            }
+            if let probing::ProbeHeight::Lift(lift) = probing.height
+                && lift - h.position < want
+            {
+                let at = probing.height_origin.as_ref().unwrap_or(&l.origin);
+                e.at(at, short("`probing { lift }`, where each probe descent starts, above the homing position,", lift - h.position), help());
+            }
+        }
+        if probing.samples > 1 && probing.sample_retract < want {
+            let at = probing.origin.as_ref().unwrap_or(&l.origin);
+            e.at(
+                at,
+                short(
+                    "`probing { sample-retract }`, where each sample after the first starts,",
+                    probing.sample_retract,
+                ),
+                help(),
+            );
+        }
+    }
     let z_tilt = ztilt::resolve(
         raw_ztilt,
         &steppers,

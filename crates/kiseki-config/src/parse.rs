@@ -1788,6 +1788,7 @@ fn axis(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawAxis> {
         max_accel: None,
         endstop: None,
         eddy_probe: None,
+        load_cell: None,
         stall: None,
         homing: None,
         probe_offset: None,
@@ -1813,6 +1814,7 @@ fn axis(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawAxis> {
                     "pull",
                     "min-duration-us",
                     "eddy-probe",
+                    "load-cell",
                     "stall",
                     "threshold",
                     "current",
@@ -1856,6 +1858,15 @@ fn axis(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawAxis> {
                 let e = prop(c, "eddy-probe");
                 match e.and_then(|e| v_str(ctx, e)) {
                     Some(n) => a.eddy_probe = Some((n, ctx.origin(c.span().offset()))),
+                    None => ok = false,
+                }
+            }
+            "endstop" if prop(c, "load-cell").is_some() => {
+                // `endstop load-cell="<name>"`: home against the nozzle's
+                // load cell (contact fitted from the force samples).
+                shape(ctx, c, 0, &["load-cell"], false);
+                match prop(c, "load-cell").and_then(|e| v_str(ctx, e)) {
+                    Some(n) => a.load_cell = Some((n, ctx.origin(c.span().offset()))),
                     None => ok = false,
                 }
             }

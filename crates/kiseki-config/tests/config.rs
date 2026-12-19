@@ -6442,3 +6442,221 @@ fn load_cell_refusals_are_explained() {
     .to_string();
     assert!(!e.contains("needs `threshold`"), "{e}");
 }
+
+/// The SV06 ACE (its own board files) with `edit` applied to its text,
+/// and `saved` as its saved data when given.
+fn sv06_edited(
+    test: &str,
+    edit: impl Fn(String) -> String,
+    saved: Option<&str>,
+) -> Result<PrinterConfig, Error> {
+    let base = std::fs::read_to_string(root().join("configs/printers/sovol-sv06-ace.kdl")).unwrap();
+    let text = edit(base.clone());
+    assert_ne!(text, base, "the edit changed nothing");
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("config-{test}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("p.kdl"), text).unwrap();
+    if let Some(s) = saved {
+        std::fs::write(dir.join("p.saved-data.kdl"), s).unwrap();
+    }
+    PrinterConfig::load(dir.join("p.kdl"), &opts())
+}
+
+const PB6: &str = "endstop \"toolhead:PROBE\" trigger=\"low\" pull=\"down\"";
+
+/// Z through the load cell: the PB6 line replaced, the switch-only lines
+/// (`probe-offset`, `second-speed`) taken out.
+fn to_load_cell(t: String) -> String {
+    t.replace(PB6, "endstop load-cell=\"nozzle\"")
+        .replace("    probe-offset x=0 y=0\n", "")
+        .replace("        second-speed 1\n", "")
+}
+
+#[test]
+fn z_homes_through_the_load_cell() {
+    let c = PrinterConfig::load(
+        root().join("configs/sim/sovol-sv06-ace-load-cell.kdl"),
+        &opts(),
+    )
+    .unwrap();
+    let z = c.axis(Axis::Z);
+    assert_eq!(z.load_cell.as_deref(), Some("nozzle"));
+    assert!(z.endstop.is_none() && z.probe_offset.is_none());
+    // Two approaches (the second only says there is one).
+    assert!(z.homing.as_ref().unwrap().second_speed.is_some());
+    assert!(
+        c.summary()
+            .contains("through load cell nozzle (2 mm/s, two approaches"),
+        "{}",
+        c.summary()
+    );
+    // The representative config keeps the PB6 trigger line.
+    let p =
+        PrinterConfig::load(root().join("configs/printers/sovol-sv06-ace.kdl"), &opts()).unwrap();
+    assert!(p.axis(Axis::Z).load_cell.is_none() && p.axis(Axis::Z).endstop.is_some());
+    sv06_edited("lc-z-ok", to_load_cell, None).unwrap();
+}
+
+#[test]
+fn load_cell_endstop_refusals_are_explained() {
+    type Edit = Box<dyn Fn(String) -> String>;
+    let cases: Vec<(&str, Edit, &str)> = vec![
+        (
+            "unknown",
+            Box::new(|t| to_load_cell(t).replace("load-cell=\"nozzle\"", "load-cell=\"nozle\"")),
+            "axis Z: no load-cell `nozle`",
+        ),
+        (
+            "both",
+            Box::new(|t| {
+                to_load_cell(t).replace(
+                    "endstop load-cell=\"nozzle\"",
+                    "endstop load-cell=\"nozzle\"\n    endstop eddy-probe=\"p\"",
+                )
+            }),
+            "",
+        ),
+        (
+            "second-speed",
+            Box::new(|t| {
+                t.replace(PB6, "endstop load-cell=\"nozzle\"")
+                    .replace("    probe-offset x=0 y=0\n", "")
+            }),
+            "`second-speed` does not apply to load-cell homing",
+        ),
+        (
+            "probe-offset",
+            Box::new(|t| {
+                t.replace(PB6, "endstop load-cell=\"nozzle\"")
+                    .replace("        second-speed 1\n", "")
+            }),
+            "a load cell measures at the nozzle",
+        ),
+        (
+            "on-x",
+            Box::new(|t| {
+                to_load_cell(t).replace(
+                    "endstop stall=\"stepper-x\" threshold=95",
+                    "endstop load-cell=\"nozzle\"",
+                )
+            }),
+            "only Z homes against a load cell",
+        ),
+        (
+            "fast",
+            Box::new(|t| {
+                to_load_cell(t).replace(
+                    "max-velocity 10                 // stock 15",
+                    "max-velocity 1.5",
+                )
+            }),
+            "probe-speed 2 mm/s is above the Z axis limit 1.5 mm/s",
+        ),
+    ];
+    for (name, edit, want) in cases {
+        let e = sv06_edited(&format!("lc-z-{name}"), edit, None)
+            .expect_err(name)
+            .to_string();
+        assert!(e.contains(want), "{name}: {e}");
+    }
+}
+
+#[test]
+fn the_saved_sample_delay_is_what_the_speed_check_uses() {
+    // 50 ms: under the settling time (4 periods at 80 SPS, 50 ms), which
+    // the check takes as the worst case: loads, back-dated by 50 ms.
+    let c = sv06_edited(
+        "lc-saved-ok",
+        to_load_cell,
+        Some("format-version 1\nload-cell \"nozzle\" { sample-delay 0.05; }\n"),
+    )
+    .unwrap();
+    assert!((c.load_cells[0].sample_delay_s - 0.05).abs() < 1e-12);
+    // 100 ms: 3 periods + 100 ms + the 50 ms relay is 187.5 ms, 0.375 mm
+    // at 2 mm/s, over max-overtravel 0.3.
+    let e = sv06_edited(
+        "lc-saved-slow",
+        to_load_cell,
+        Some("format-version 1\nload-cell \"nozzle\" { sample-delay 0.1; }\n"),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(e.contains("can move 0.38 mm in the 188 ms"), "{e}");
+    // The error names the saved delay and where it was written.
+    assert!(e.contains("`sample-delay` 100.00 ms, written at"), "{e}");
+    assert!(e.contains("p.saved-data.kdl"), "{e}");
+}
+
+#[test]
+fn load_cell_approach_starts_must_leave_the_free_travel() {
+    // At 2 mm/s and 50 mm/s^2 the SV06 needs 0.04 + 4 x 0.025 = 0.14 mm,
+    // 0.175 with the spare: its own values (retract 2, lift 5,
+    // sample-retract 2) load.
+    sv06_edited("lc-free-ok", to_load_cell, None).unwrap();
+    for (test, from, to, says) in [
+        // 1 mm/s^2: 2 mm to reach 2 mm/s, over retract 2.
+        (
+            "lc-free-accel",
+            "    probe-accel 50\n",
+            "    probe-accel 1\n",
+            "Z homing `retract`",
+        ),
+        (
+            "lc-free-sample-retract",
+            "    sample-retract 2\n",
+            "    sample-retract 0.1\n",
+            "`probing { sample-retract }`",
+        ),
+        (
+            "lc-free-lift",
+            "    lift 5 ",
+            "    lift 0.15 ",
+            "`probing { lift }`",
+        ),
+    ] {
+        let e = sv06_edited(test, |t| to_load_cell(t).replacen(from, to, 1), None)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains(says), "{test}: {e}");
+        assert!(
+            e.contains("of free travel the load cell's approach needs"),
+            "{test}: {e}"
+        );
+    }
+}
+
+#[test]
+fn a_saved_sample_delay_of_a_renamed_load_cell_is_skipped() {
+    // The block the calibration writes, for a cell since renamed: skipped
+    // with a warning at its `depends-on`, the config loads.
+    let block = kiseki_config::load_cell::saved_block("nozzle", 0.02);
+    assert!(block.contains("depends-on load-cell \"nozzle\""), "{block}");
+    let c = sv06_edited(
+        "lc-saved-renamed",
+        |t| {
+            to_load_cell(t)
+                .replace("load-cell \"nozzle\" from=", "load-cell \"cell\" from=")
+                .replace("endstop load-cell=\"nozzle\"", "endstop load-cell=\"cell\"")
+        },
+        Some(&format!("format-version 1\n{block}")),
+    )
+    .unwrap();
+    assert_eq!(c.load_cells[0].name, "cell");
+    assert!((c.load_cells[0].sample_delay_s - 0.00625).abs() < 1e-12);
+    assert!(
+        c.warnings
+            .iter()
+            .any(|w| w.to_string().contains("depends on `load-cell \"nozzle\"`")),
+        "{:?}",
+        c.warnings
+    );
+    // And it applies while the cell is there.
+    let c = sv06_edited(
+        "lc-saved-block",
+        to_load_cell,
+        Some(&format!("format-version 1\n{block}")),
+    )
+    .unwrap();
+    assert!((c.load_cells[0].sample_delay_s - 0.02).abs() < 1e-12);
+}

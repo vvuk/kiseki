@@ -49,6 +49,7 @@ pub mod neopixel;
 pub use mesh::{BedMesh, MeshArea, MeshEvent, MeshReadout, MeshRegion, MeshStats, mesh_region};
 pub mod eddy_probe;
 pub mod load_cell;
+mod load_cell_probe;
 pub use load_cell::LoadCellReadReport;
 pub mod excite;
 pub mod heater;

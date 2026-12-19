@@ -328,7 +328,7 @@ node "axis" parent="" repeat="keyed" {
 }
 
 node "endstop" parent="axis" {
-    help "What the axis homes against: a switch input (`\"main:X-STOP\" trigger=`), a stepper's StallGuard (`stall= threshold=`) or, on Z, an eddy probe (`eddy-probe=`). One per axis."
+    help "What the axis homes against: a switch input (`\"main:X-STOP\" trigger=`), a stepper's StallGuard (`stall= threshold=`) or, on Z, an eddy probe (`eddy-probe=`) or the nozzle's load cell (`load-cell=`). One per axis."
     doc "config.md#axes-endstops-and-homing"
     arg "input" type="pin" help="Switch form: the input, `<device>:<input or header pin>` (`main:X-STOP`, `tool:Probe.1`, `main:@PC14`)"
     prop "trigger" type="enum" enum="low high" help="Switch form, required: the level when triggered"
@@ -338,6 +338,7 @@ node "endstop" parent="axis" {
     prop "threshold" type="u32" range="1..255" help="Sensorless form, required: SGTHRS (higher = more sensitive), tuned with STALLGUARD_TUNE"
     prop "current" type="f64" unit="A" range="0..10" help="Sensorless form: run current of the axis motors while homing (tune threshold at it)"
     prop "eddy-probe" type="ref" kind="eddy-probe" help="Probe form, Z only: home against this eddy probe"
+    prop "load-cell" type="ref" kind="load-cell" help="Load-cell form, Z only: home and probe through this load cell, each approach at its probe-speed, the contact fitted from its force samples"
     example #"""
         endstop "main:X-STOP" trigger="low" pull="up"
         """#

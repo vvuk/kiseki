@@ -2078,7 +2078,7 @@ pub struct ProbeAtResult {
     pub z: f64,
     /// Every sample (switch: descent, eddy: reading), as a bed surface Z, mm.
     pub samples: Vec<f64>,
-    /// The probe that measured: `"switch"` or `"eddy"`.
+    /// The probe that measured: `"switch"`, `"eddy"` or `"load-cell"`.
     pub kind: String,
     /// Max - min of the samples, mm.
     pub spread: f64,

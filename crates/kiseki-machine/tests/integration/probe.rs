@@ -84,7 +84,9 @@ fn switch_and_eddy_give_the_same_bed_height() {
                 config_text("probe-agree-switch", &text("trident-manta-ebb36.kdl")),
                 [150.0, 150.0, 30.0],
             ),
-            ProbeKind::Eddy => (ender("agree-eddy", |t| t), [30.0, 25.0, 12.0]),
+            ProbeKind::Eddy | ProbeKind::LoadCell => {
+                (ender("agree-eddy", |t| t), [30.0, 25.0, 12.0])
+            }
         };
         let o = so(start, TILT, BedSurface::default());
         let (m, sim) = bring_up(&cfg, &o);
@@ -96,7 +98,7 @@ fn switch_and_eddy_give_the_same_bed_height() {
         // (as the mesh's physical-zero bound).
         let tol = match kind {
             ProbeKind::Switch => 3.0 * zus(&cfg),
-            ProbeKind::Eddy => 0.01,
+            ProbeKind::Eddy | ProbeKind::LoadCell => 0.01,
         };
         let mut zs = Vec::new();
         for &(dx, dy) in &d {

@@ -32,7 +32,7 @@
       "args": [
         {
           "count": 1,
-          "help": "The base board's id (its file stem, no path), found beside this file",
+          "help": "The base board's id (its file stem, no path), looked for where boards are looked for (the shipped boards included), then beside this file",
           "many": false,
           "name": "id",
           "repeat": "single",
@@ -43,7 +43,7 @@
       "children": [],
       "doc": "board-definition.md#basing-one-board-on-another",
       "example": "based-on \"btt-octopus-v1.1\"",
-      "help": "Start from another board file: this file's nodes merge into the base's. At most once, before every node but format-version.",
+      "help": "Start from another board file: this file's nodes merge into the base's. At most once, before every node but format-version. A chain may have at most 16 bases.",
       "name": "based-on",
       "open": false,
       "parent": "",
@@ -534,6 +534,20 @@
           "repeat": "single",
           "required": false,
           "type": "enum"
+        },
+        {
+          "count": 1,
+          "default": "pull-up",
+          "enum": [
+            "pull-up",
+            "driven"
+          ],
+          "help": "Between datagrams: left to the pull-up, or driven high by the MCU and released only for a read's reply (a board whose line the MCU pull-up cannot hold high; a single-wire bus only, STM32F103 firmware only)",
+          "many": false,
+          "name": "idle",
+          "repeat": "single",
+          "required": false,
+          "type": "enum"
         }
       ]
     },
@@ -995,6 +1009,20 @@
           "required": false,
           "type": "u32",
           "unit": "ohm"
+        },
+        {
+          "count": 1,
+          "default": "pull-up",
+          "enum": [
+            "pull-up",
+            "driven"
+          ],
+          "help": "Between transfers: input with the MCU pull-up, or driven high by the MCU (a board whose lines the MCU pull-up cannot hold high; a soldered tmc2209 only, STM32F4 firmware only)",
+          "many": false,
+          "name": "idle",
+          "repeat": "single",
+          "required": false,
+          "type": "enum"
         }
       ],
       "repeat": "single",
@@ -1773,6 +1801,89 @@
           "repeat": "single",
           "required": false,
           "type": "ref"
+        }
+      ],
+      "repeat": "keyed",
+      "required": false,
+      "values": []
+    },
+    {
+      "args": [
+        {
+          "count": 1,
+          "help": "Resource name, e.g. \"HX711\"",
+          "many": false,
+          "name": "name",
+          "repeat": "single",
+          "required": true,
+          "type": "name"
+        }
+      ],
+      "children": [],
+      "doc": "board-definition.md#load-cell",
+      "example": "load-cell \"HX711\" chip=\"hx711\" sck=\"PB13\" dout=\"PB15\" dout-pull=\"down\" rate-sps=80",
+      "help": "A load-cell ADC on two GPIOs (an HX711): the firmware reads it when the printer config declares a load-cell on it.",
+      "name": "load-cell",
+      "open": false,
+      "parent": "",
+      "props": [
+        {
+          "count": 1,
+          "enum": [
+            "hx711"
+          ],
+          "help": "The ADC",
+          "many": false,
+          "name": "chip",
+          "repeat": "single",
+          "required": true,
+          "type": "enum"
+        },
+        {
+          "count": 1,
+          "help": "Clock and power-down output (HX711 PD_SCK)",
+          "many": false,
+          "name": "sck",
+          "repeat": "single",
+          "required": true,
+          "type": "pin"
+        },
+        {
+          "count": 1,
+          "help": "Data input (HX711 DOUT)",
+          "many": false,
+          "name": "dout",
+          "repeat": "single",
+          "required": true,
+          "type": "pin"
+        },
+        {
+          "count": 1,
+          "default": "none",
+          "enum": [
+            "none",
+            "up",
+            "down"
+          ],
+          "help": "MCU pull on the data input; down makes a missing chip read as stuck low",
+          "many": false,
+          "name": "dout-pull",
+          "repeat": "single",
+          "required": false,
+          "type": "enum"
+        },
+        {
+          "count": 1,
+          "enum": [
+            "10",
+            "80"
+          ],
+          "help": "Conversions per second the board wires (the HX711 RATE pin: low 10, high 80)",
+          "many": false,
+          "name": "rate-sps",
+          "repeat": "single",
+          "required": true,
+          "type": "u32"
         }
       ],
       "repeat": "keyed",

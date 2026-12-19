@@ -851,10 +851,10 @@ pub(crate) fn resolve(
                     None,
                 ),
             }
-        } else if z.stall.is_some() || z.endstop.is_none() {
+        } else if (z.stall.is_some() || z.endstop.is_none()) && z.load_cell.is_none() {
             e.at(
                 o,
-                "z-tilt needs a probe as the Z endstop: a switch-type probe (`axis \"z\" { endstop \"<device>:<input>\" ... }`) or the eddy probe (`endstop eddy-probe=`)",
+                "z-tilt needs a probe as the Z endstop: a switch-type probe (`axis \"z\" { endstop \"<device>:<input>\" ... }`) or the eddy probe (`endstop eddy-probe=`) or the load cell (`endstop load-cell=`)",
                 None,
             );
         } else {

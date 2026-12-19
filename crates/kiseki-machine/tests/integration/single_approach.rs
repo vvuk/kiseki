@@ -38,3 +38,35 @@ fn single_approach_homes_on_the_fast_trigger() {
     drop(m);
     sim.stop();
 }
+
+#[test]
+fn a_slow_switch_approach_longer_than_half_the_tick_wrap_homes() {
+    // X at 1 mm/s from X 225: the approach runs 225 s, past half the
+    // simulator's 10 MHz tick wrap (214 s). The position at the trigger is
+    // read from the stream start's tick, which must not be extended a wrap
+    // late.
+    let text =
+        std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini-test-fixture.kdl"))
+            .unwrap()
+            .replacen(
+                "speed 50\n        second-speed 5\n",
+                "speed 1\n        second-approach #false\n",
+                1,
+            );
+    let cfg = config_text("slow-switch-wrap", &text);
+    assert_eq!(cfg.axis(Axis::X).homing.as_ref().unwrap().speed, 1.0);
+    let (m, sim) = bring_up(&cfg, &sim_opts([225.0, 20.0, 3.0]));
+    let t0 = sim.clock().now();
+    let r = m.home(&[Axis::X]).unwrap();
+    let took = sim.clock().now().duration_since(t0);
+    assert!(took.as_secs() > 215, "the approach ran {took:?}");
+    let x = m.position().toolhead[0].unwrap();
+    let err = x - sim.toolhead()[0];
+    println!(
+        "X after {took:?}: {x}, error {err:+.4} mm, report {:?}",
+        r[0]
+    );
+    assert!(err.abs() < 0.02, "error {err}");
+    drop(m);
+    sim.stop();
+}

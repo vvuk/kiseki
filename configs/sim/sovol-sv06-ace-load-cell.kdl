@@ -1,0 +1,22 @@
+// TEST FIXTURE, simulator only: the SV06 ACE printer config with Z homing
+// and probing through the toolhead's load cell (contact fitted from the
+// force samples) instead of the PB6 probe trigger line. The printer config
+// keeps PB6 until the load cell has been measured on the machine (hardware
+// test 469); this file is what the end-to-end tests run, and the one line
+// below is what a machine config adds to switch.
+//
+// Run it on the simulator (the simulated HX711 presses against the
+// simulated bed):
+//   ks-printer serve --config configs/sim/sovol-sv06-ace-load-cell.kdl --sim
+format-version 1
+include "../printers/sovol-sv06-ace.kdl"
+
+axis "z" {
+    // Each approach at the load cell's probe-speed (2 mm/s); the second
+    // approach, 2 x retract from 2 mm above the bed, sets Z.
+    endstop load-cell="nozzle"
+    remove probe-offset
+    homing {
+        remove second-speed
+    }
+}

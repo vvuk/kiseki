@@ -544,9 +544,10 @@
             "burst",
             "precise-interrupt",
             "precise-dma",
-            "precise-ring"
+            "precise-ring",
+            "precise-pio"
           ],
-          "help": "How steps are put out; the precise outputs are chip-specific (precise-interrupt: STM32G0; precise-ring: G0 and H7; precise-dma: H7)",
+          "help": "How steps are put out; the precise outputs are chip-specific (precise-interrupt: STM32G0; precise-ring: G0 and H7; precise-dma: H7; precise-pio: RP2040, a board of at most four steppers, STEP active high)",
           "many": false,
           "name": "step-output",
           "repeat": "single",
@@ -1554,7 +1555,7 @@
       "children": [],
       "doc": "config.md#axes-endstops-and-homing",
       "example": "endstop \"main:X-STOP\" trigger=\"low\" pull=\"up\"",
-      "help": "What the axis homes against: a switch input (`\"main:X-STOP\" trigger=`), a stepper's StallGuard (`stall= threshold=`) or, on Z, an eddy probe (`eddy-probe=`). One per axis.",
+      "help": "What the axis homes against: a switch input (`\"main:X-STOP\" trigger=`), a stepper's StallGuard (`stall= threshold=`) or, on Z, an eddy probe (`eddy-probe=`) or the nozzle's load cell (`load-cell=`). One per axis.",
       "name": "endstop",
       "open": false,
       "parent": "axis",
@@ -1644,6 +1645,16 @@
           "kind": "eddy-probe",
           "many": false,
           "name": "eddy-probe",
+          "repeat": "single",
+          "required": false,
+          "type": "ref"
+        },
+        {
+          "count": 1,
+          "help": "Load-cell form, Z only: home and probe through this load cell, each approach at its probe-speed, the contact fitted from its force samples",
+          "kind": "load-cell",
+          "many": false,
+          "name": "load-cell",
           "repeat": "single",
           "required": false,
           "type": "ref"
@@ -4229,6 +4240,199 @@
           "required": false,
           "type": "f64",
           "unit": "mm"
+        }
+      ]
+    },
+    {
+      "args": [
+        {
+          "count": 1,
+          "help": "Name of the load cell",
+          "many": false,
+          "name": "name",
+          "repeat": "single",
+          "required": true,
+          "type": "name"
+        }
+      ],
+      "children": [],
+      "doc": "config.md#load-cell",
+      "example": "load-cell \"nozzle\" from=\"toolhead:HX711\" {\n    direction \"either\"\n    threshold 34000\n    limit 150000\n    tare-spread 2000\n    probe-speed 3\n}",
+      "help": "A board's load cell (HX711): the device reads it; the trigger, tare and probe settings. At most one per device.",
+      "name": "load-cell",
+      "open": false,
+      "parent": "",
+      "props": [
+        {
+          "count": 1,
+          "help": "The board's load-cell resource, `<device>:<resource>`",
+          "kind": "load-cell",
+          "many": false,
+          "name": "from",
+          "repeat": "single",
+          "required": true,
+          "type": "socket"
+        }
+      ],
+      "repeat": "keyed",
+      "required": false,
+      "values": [
+        {
+          "count": 1,
+          "default": "a128",
+          "enum": [
+            "a128",
+            "a64",
+            "b32"
+          ],
+          "help": "Channel and gain: channel A at 128 or 64, channel B at 32",
+          "many": false,
+          "name": "gain",
+          "repeat": "single",
+          "required": false,
+          "type": "enum"
+        },
+        {
+          "count": 1,
+          "enum": [
+            "positive",
+            "negative",
+            "either"
+          ],
+          "help": "The sign of the reading when the nozzle is pressed; either until measured",
+          "many": false,
+          "name": "direction",
+          "repeat": "single",
+          "required": true,
+          "type": "enum"
+        },
+        {
+          "count": 1,
+          "help": "Trigger force, counts from the tare",
+          "many": false,
+          "name": "threshold",
+          "range": [
+            1.0,
+            16777215.0
+          ],
+          "repeat": "single",
+          "required": true,
+          "type": "u32",
+          "unit": "counts"
+        },
+        {
+          "count": 1,
+          "help": "Force limit either way, counts from the tare; above threshold",
+          "many": false,
+          "name": "limit",
+          "range": [
+            1.0,
+            33554431.0
+          ],
+          "repeat": "single",
+          "required": true,
+          "type": "u32",
+          "unit": "counts"
+        },
+        {
+          "count": 1,
+          "default": 2,
+          "help": "Filtered samples past the threshold in a row that fire the trigger",
+          "many": false,
+          "name": "count",
+          "range": [
+            1.0,
+            16.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "u32"
+        },
+        {
+          "count": 1,
+          "default": 8,
+          "help": "Samples at rest averaged for the tare",
+          "many": false,
+          "name": "tare-samples",
+          "range": [
+            1.0,
+            64.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "u32"
+        },
+        {
+          "count": 1,
+          "help": "Largest spread of the tare samples; below threshold",
+          "many": false,
+          "name": "tare-spread",
+          "range": [
+            1.0,
+            16777215.0
+          ],
+          "repeat": "single",
+          "required": true,
+          "type": "u32",
+          "unit": "counts"
+        },
+        {
+          "count": 1,
+          "help": "Approach speed (not 0); the Z travel before the stop, host relay included, must stay within max-overtravel",
+          "many": false,
+          "name": "probe-speed",
+          "range": [
+            0.0,
+            50.0
+          ],
+          "repeat": "single",
+          "required": true,
+          "type": "f64",
+          "unit": "mm/s"
+        },
+        {
+          "count": 1,
+          "default": 50,
+          "help": "Approach acceleration (not 0)",
+          "many": false,
+          "name": "probe-accel",
+          "range": [
+            0.0,
+            10000.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "mm/s^2"
+        },
+        {
+          "count": 1,
+          "default": 0.3,
+          "help": "Allowed Z travel from an event at the nozzle to the stop (not 0)",
+          "many": false,
+          "name": "max-overtravel",
+          "range": [
+            0.0,
+            5.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "mm"
+        },
+        {
+          "count": 1,
+          "help": "Time from the force to a reading; default half a conversion period (assumed until measured)",
+          "many": false,
+          "name": "sample-delay",
+          "range": [
+            0.0,
+            1.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "s"
         }
       ]
     },

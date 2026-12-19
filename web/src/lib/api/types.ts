@@ -870,7 +870,7 @@ export interface ProbeAtResult {
   z: number;
   samples: number[];
   spread: number;
-  kind: 'switch' | 'eddy';
+  kind: 'switch' | 'eddy' | 'load-cell';
   output: string[];
   machine: string;
 }

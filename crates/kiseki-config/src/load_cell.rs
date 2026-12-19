@@ -101,7 +101,7 @@ pub(crate) struct RawLoadCell {
     probe_speed: Option<(f64, Origin)>,
     probe_accel: f64,
     max_overtravel: f64,
-    sample_delay_s: Option<f64>,
+    sample_delay_s: Option<(f64, Origin)>,
     origin: Origin,
 }
 
@@ -233,7 +233,10 @@ pub(crate) fn load_cell(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Opti
                 }
                 "probe-accel" => r.probe_accel = ranged_nonzero(ctx, c, 0.0, 10_000.0)?,
                 "max-overtravel" => r.max_overtravel = ranged_nonzero(ctx, c, 0.0, 5.0)?,
-                "sample-delay" => r.sample_delay_s = Some(ranged(ctx, c, 0.0, 1.0)?),
+                "sample-delay" => {
+                    r.sample_delay_s =
+                        Some((ranged(ctx, c, 0.0, 1.0)?, ctx.origin(c.span().offset())))
+                }
                 _ => {
                     unknown_child(ctx, "load-cell", c, CHILDREN);
                     return None;
@@ -282,6 +285,37 @@ pub(crate) fn load_cell(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Opti
         "the sign of the reading when the nozzle is pressed: `positive`, `negative`, or `either` until measured",
     );
     ok.then_some(r)
+}
+
+/// Free-air readings the contact fit needs before the contact (the
+/// host's `FitLimits::for_threshold` `min_free`).
+pub const FIT_MIN_FREE: u32 = 4;
+
+/// How much more than [`min_free_travel`] a load-cell approach's start
+/// must leave between it and the expected contact: a quarter to spare for
+/// the contact's scatter and the bed's height under the start.
+pub const FREE_TRAVEL_SPARE: f64 = 1.25;
+
+/// The least travel from the start of a load-cell approach of `c` to its
+/// contact, mm: the acceleration to `speed` (both within the limits
+/// `max_velocity` and `max_accel` of the move) plus [`FIT_MIN_FREE`]
+/// readings at that speed. Closer, the fit refuses the contact
+/// (`docs/load-cell.md` "Homing and probing").
+pub fn min_free_travel(c: &LoadCellConfig, speed: f64, max_velocity: f64, max_accel: f64) -> f64 {
+    let v = speed.min(max_velocity);
+    let a = c.probe_accel.min(max_accel).max(1e-9);
+    v * v / (2.0 * a) + f64::from(FIT_MIN_FREE) * v / f64::from(c.rate_sps.max(1))
+}
+
+/// The saved data block of a measured `sample-delay` for load cell `name`
+/// (`crate::saved_data::save`): the cell's node, guarded by `depends-on`
+/// it, so a block left behind by a renamed or removed cell is skipped
+/// with a warning instead of making a bare `load-cell` node.
+pub fn saved_block(name: &str, sample_delay_s: f64) -> String {
+    let mut node = KdlNode::new("load-cell");
+    node.push(kiseki_kdl::kdl::KdlEntry::new(name.to_string()));
+    let id = kiseki_kdl::effective::plain(&node);
+    format!("{id} {{\n    depends-on {id}\n    sample-delay {sample_delay_s:.6}\n}}\n")
 }
 
 /// Resolve the `load-cell` nodes against the boards: one per device, and
@@ -385,7 +419,10 @@ pub(crate) fn resolve(
             continue;
         }
         let rate = f64::from(lc.rate_sps);
-        let sample_delay_s = r.sample_delay_s.unwrap_or(assumed_sample_delay_s(rate));
+        let sample_delay_s = r
+            .sample_delay_s
+            .as_ref()
+            .map_or(assumed_sample_delay_s(rate), |d| d.0);
         let relayed = z_devices.iter().any(|&d| d != di);
         let delay = check_delay_s(rate, r.count, sample_delay_s, relayed);
         let travel = speed * delay;
@@ -399,8 +436,12 @@ pub(crate) fn resolve(
                     r.max_overtravel
                 ),
                 Some(format!(
-                    "set probe-speed to {:.2} or less, or raise max-overtravel",
-                    (r.max_overtravel / delay * 100.0 + 1e-9).floor() / 100.0
+                    "set probe-speed to {:.2} or less, or raise max-overtravel{}",
+                    (r.max_overtravel / delay * 100.0 + 1e-9).floor() / 100.0,
+                    r.sample_delay_s.as_ref().map_or(String::new(), |(d, o)| format!(
+                        "; the time counts `sample-delay` {:.2} ms, written at {o} (a calibration's when that is the saved data)",
+                        d * 1000.0
+                    ))
                 )),
             );
             continue;

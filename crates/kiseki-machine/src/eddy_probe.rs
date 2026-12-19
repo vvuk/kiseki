@@ -2001,6 +2001,7 @@ mod at_rest_tests {
             device: 0,
             motor: 0,
             start_tick: 0,
+            start_tick_ext: 0,
             start_position: 0,
             planned_end,
             trigger_tick: at_trigger.map(|_| 0.0),

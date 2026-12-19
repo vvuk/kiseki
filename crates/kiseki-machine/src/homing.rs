@@ -442,6 +442,11 @@ impl Inner {
         if axis == Axis::Z && self.cfg.axis(axis).eddy_probe.is_some() {
             return self.validate_eddy_probe_homing();
         }
+        if axis == Axis::Z
+            && let Some(n) = self.cfg.axis(axis).load_cell.clone()
+        {
+            return self.validate_load_cell_homing(&n);
+        }
         let cfg = self.cfg.clone();
         let ac = cfg.axis(axis);
         let h = ac
@@ -552,6 +557,11 @@ impl Inner {
     ) -> Result<HomingReport, MachineError> {
         if axis == Axis::Z && self.cfg.axis(axis).eddy_probe.is_some() {
             return self.home_eddy_probe_run(moved);
+        }
+        if axis == Axis::Z
+            && let Some(n) = self.cfg.axis(axis).load_cell.clone()
+        {
+            return self.home_load_cell_run(&n, moved);
         }
         if self.cfg.axis(axis).stall.is_some() {
             return self.home_stall_run(axis, moved);
@@ -715,7 +725,7 @@ impl Inner {
 
     /// The motors to `targets` along `axis` with the profile of a move of
     /// `d` mm of the axis (its constant shares give the limits).
-    fn axis_move_to(
+    pub(crate) fn axis_move_to(
         &mut self,
         axis: Axis,
         targets: &[(usize, i128)],
@@ -1248,6 +1258,7 @@ mod tests {
             device: 0,
             motor: 0,
             start_tick: 0,
+            start_tick_ext: 0,
             start_position: 0,
             planned_end: 100,
             trigger_tick: None,
