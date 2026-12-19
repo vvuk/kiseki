@@ -34,3 +34,26 @@ device "toolhead" {
     // The id the image presents as its USB serial.
     link "usb" id="clawcar-toolhead"
 }
+
+// A nozzle pushed up lowers the raw reading (measured: about -14 000
+// counts for a light press by hand, rest about 1 430 000, 80 SPS).
+// The cell is stiff (about 3.2 M counts/mm in the contact fits), so the
+// relayed stop's travel past the trigger (about 0.04 mm at 2 mm/s) builds
+// about 200 000 counts: at 2 mm/s with limit 150 000 the force limit won
+// that race and faulted. 1 mm/s halves the travel and doubles the pressed
+// samples of the fit; the limit is raised to leave room for the stop.
+load-cell "nozzle" {
+    direction "negative"
+    probe-speed 1
+    limit 400000
+}
+
+// Z homes and probes through the load cell (contact fitted from the force
+// samples) instead of the PB6 trigger line.
+axis "z" {
+    endstop load-cell="nozzle"
+    remove probe-offset
+    homing {
+        remove second-speed
+    }
+}
