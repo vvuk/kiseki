@@ -1,8 +1,8 @@
 # Toolhead in the printer config (proposal)
 
-Status: design decided (user, 2026-12-19), nothing built. Issue K-1179,
-plan K-PLAN-33; slices K-1180, K-1182, K-1183. Words:
-DECIDED (by the user, with the date), PROPOSED (this design's choice,
+Status: design decided (user, 2026-12-19); slices 1 and 2 built, slice
+3 not. Issue K-1179, plan K-PLAN-33; slices K-1180, K-1182, K-1183.
+Words: DECIDED (by the user, with the date), PROPOSED (this design's choice,
 open to change), OPEN (not settled).
 
 ## 1. What this is
@@ -302,10 +302,10 @@ are (pinned, section 4).
 | today | after |
 |---|---|
 | `Motor.e` = 1 for the `Role::E` stepper | 1 for the steppers of the **active toolhead's** extruder, 0 for every other stepper (with one toolhead: the same steppers) |
-| `cfg.extruder` read in the queue, lookahead, shaping (pressure advance), cold-extrusion guard, retraction | the active toolhead's extruder; pressure advance and retraction state are per toolhead (slice 2), so a later tool change swaps them instead of resetting them |
+| `cfg.extruder` read in the queue, lookahead, shaping (pressure advance), cold-extrusion guard, retraction | the active toolhead's extruder; pressure advance is per toolhead (slice 2), so a later tool change swaps it instead of resetting it; retraction state stays in the G-code interpreter, for the active toolhead, and tool changing has to deal with it (OPEN, section 11) |
 | `tool_heater()`: named `hotend`, else first with `min-extrude-temp` | the active toolhead's `heater` (slice 1) |
 | M106/M107 default: fan named `part` | the active toolhead's `part-fan`; `M106 P<n>` unchanged (slice 1) |
-| `M104 S.. T0` accepted, `T<n>` for n > 0 an error | `T<n>` addresses toolhead `n`'s heater; an unknown tool is refused naming the tools that exist (slice 2) |
+| `M104 S.. T0` accepted, `T<n>` for n > 0 an error | `M104`/`M109 T<n>` address the heater of the toolhead with `tool=n`; an unknown tool is refused naming the tools that exist; `M140`/`M190` ignore `T` (slice 2) |
 | `T0` an unknown command (stops a job by default) | `T0` selects tool 0, which is already active: accepted, no motion; `T<n>` refused "tool n is not configured" (slice 2; DECIDED, decision 6) |
 | `SET_PRESSURE_ADVANCE`, `M900` | act on the active toolhead and report its name (slice 2); naming another toolhead (`TOOLHEAD=`) comes with tool changing (OPEN) |
 
@@ -481,7 +481,7 @@ loader change and the migration land together.
 | slice | what | crates and files | size (rough) | gate |
 |---|---|---|---|---|
 | 1 (K-1180) | `toolhead` node and rules (section 2.4), refusals (2.6), `PrinterConfig::toolheads`, `Role::E` set by the extruder, motor groups and firmware view over extruders, heater kind from the toolhead, M104/M106 defaults through toolhead 0, schema files; every config and embedded test config migrated; web setup builder, checklist and guided form; docs (`config.md`, user guide 03c example printer, 03f motion, 03g heaters, 12 macros, 11 supported G-code, `host-architecture.md` where it names the extruder node) | `kiseki-config`, `kiseki-machine` (accessors, `tool_heater`, M106 default), `kiseki-gcode` (messages), `kiseki-printer` (model relations), `kiseki-fwbuild` tests, `web/src/setup`, `configs/**` (about 20 files), docs | Rust +900 / -600 with tests, TS +200 / -120, configs +250 / -200 | host, fw-config, web |
-| 2 (K-1182) | `Drives` replaces `Role::E`; per-toolhead extruder runtime state (pressure advance, retraction state) keyed by toolhead; `T0` accepted, `T<n>` refused; `M104 T<n>` by toolhead; `SET_PRESSURE_ADVANCE` names the toolhead; user guide 11 | `kiseki-config`, `kiseki-machine`, `kiseki-gcode` | +400 / -300 | host |
+| 2 (K-1182) | `Drives` replaces `Role::E`; per-toolhead pressure advance keyed by toolhead (retraction state stays in the interpreter, OPEN for tool changing); `T0` accepted, `T<n>` refused; `M104 T<n>` by toolhead; `SET_PRESSURE_ADVANCE` names the toolhead; user guide 11 | `kiseki-config`, `kiseki-machine`, `kiseki-gcode` | +400 / -300 | host |
 | 3 (K-1183) | API `name` static and relations, macros, `toolheads.t<n>` per toolhead; Moonraker `extruder<n>` mapping; TUI/GUI heater role from the relation; web Objects and Toolhead panel labels | `kiseki-api`, `kiseki-printer`, `kiseki-moonraker`, `kiseki-tui`, `kiseki-gui`, `web/` | +300 / -200 | host, web |
 | later | tool changing: own proposal | | | |
 
@@ -508,8 +508,9 @@ All DECIDED by the user on 2026-12-19, each as recommended. Migration
 
 Still OPEN (none blocks slices 1 to 3): several filaments into one nozzle
 (section 5), a per-tool probe (2.5), naming another toolhead in
-`SET_PRESSURE_ADVANCE` (3.2), the active tool after a restart and the
-tool-changing keys (section 5), all for the tool-changing proposal.
+`SET_PRESSURE_ADVANCE` (3.2), the active tool after a restart, the
+tool-changing keys (section 5) and retraction state across a tool change
+(section 11), all for the tool-changing proposal.
 
 ## 10. As built: slice 1 (K-1180)
 
@@ -555,3 +556,57 @@ reference. Where the build settled what the proposal left open:
   wire. The web setup builder has a Toolhead group, a guided toolhead
   component and the checklist item "a toolhead with an extruder and a
   heater"; its mock loader refuses the old forms.
+
+## 11. As built: slice 2 (K-1182)
+
+The machine and G-code side is built as designed;
+`docs/host-architecture.md` "The active toolhead" and user guide 11
+"Tools" are its reference. Where the build settled what the proposal left
+open:
+
+* **`Drives`** replaces `Role::E`: `StepperConfig::drives` is
+  `Drives::Axis(role)` or `Drives::Extruder { toolhead }`, the index into
+  the `toolheads` sorted by tool number; motor groups carry `drives`
+  instead of a role. The stepper mapping and the motor groups are built
+  with the declaration index; one renumbering after the sort
+  (`sort_toolheads`) rewrites steppers, groups and opted-out groups
+  together.
+  The short name `e` stays where a role name is shown (`ks-printer
+  check`'s stepper lines, the motor-group status), so no output changes.
+  The kinematics rows take `Drives` (an extruder stepper: the zero row).
+* **Active toolhead** in the machine (`toolhead.rs`): an index fixed at
+  bring-up (the first toolhead, none without one). `Motor.e`, the
+  cold-extrusion guard at queue and at commit, the advance limits, the
+  junction's `instantaneous-velocity` and `M104` without `T` read it.
+  `Machine::extrusion_minimum` answers for any toolhead's heater.
+* **Per-toolhead state**: pressure advance and its smoothing window per
+  toolhead (`ExtruderState`), written together with the setting in force.
+  Retraction state (`G10`/`G11`) stays one flag in the G-code
+  interpreter, the active toolhead's: a store for other toolheads would
+  hold nothing until a tool change can park one. OPEN for tool changing:
+  the flag and the Z hop would carry across a change, and a `G11` after
+  `T1` would unretract the new extruder by the old one's length; refuse a
+  tool change while retracted, or move the state into the per-toolhead
+  store then.
+* **`T<n>`**: parsed as a command (digits only: `T00` is `T0`; a sign,
+  a fraction or another word is a parse error). The tool number is the
+  toolhead's `tool=` (0 when left out), so a single toolhead with
+  `tool=2` answers to `T2` and refuses `T0`. The active tool is accepted
+  with no output and no motion; a number with no toolhead is refused
+  "tool n is not configured (configured: T0 (toolhead `t0`); a
+  toolhead's number is its `tool=`)", or "(the config has no toolhead)".
+  It is a known command: no unknown-command policy skips it (`warn`
+  neither), except a tool named in `ignore=`. A configured
+  tool that is not active (impossible until tool changing) is refused
+  "tool changing is not built". From the console during a print it is
+  refused like the other commands outside the console allow-list.
+* **`T` on heater commands**: `M104`/`M109 T<n>` set tool n's heater
+  (also from the console during a print; an unknown tool answers
+  `Failed`, as an `M106` whose fan does not exist does). `M140`/`M190`
+  accept `T` and ignore it, as before (the bed has no tool, also with no
+  toolhead). `M105 T` is accepted and ignored as before. `T` is digits
+  only, once per line (a parse error otherwise).
+* **Pressure advance report** (`SET_PRESSURE_ADVANCE`, `M900`, and
+  `SET_INPUT_SHAPER`, which share it) adds "of toolhead `<name>`" after
+  the advance when the active toolhead has an extruder.
+

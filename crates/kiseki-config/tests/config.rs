@@ -124,7 +124,10 @@ fn example_printers_load() {
     );
     assert_eq!((c.heaters.len(), c.fans.len()), (2, 2));
     let x = c.extruder().unwrap();
-    assert_eq!(c.steppers[x.steppers[0]].role, Role::E);
+    assert_eq!(
+        c.steppers[x.steppers[0]].drives,
+        Drives::Extruder { toolhead: 0 }
+    );
     assert_eq!(
         (x.max_only_velocity, x.max_cross_section),
         (40.0, 4.0 * 0.4 * 0.4)
@@ -140,7 +143,7 @@ fn example_printers_load() {
         (z.motor.index, z.invert, z.steps_per_mm()),
         (2, false, 400.0)
     );
-    assert_eq!(z.role, Role::Z);
+    assert_eq!(z.drives, Drives::Axis(Role::Z));
     // Z homes against the eddy probe (no endstop input).
     assert!(c.axis(Axis::Z).endstop.is_none());
     assert_eq!(c.axis(Axis::Z).eddy_probe.as_deref(), Some("eddy"));
@@ -211,14 +214,21 @@ fn example_printers_load() {
             id: "corexy-main".into()
         }
     );
-    let zs: Vec<&StepperConfig> = c.steppers.iter().filter(|s| s.role == Role::Z).collect();
-    assert_eq!(zs.len(), 4);
-    let roles: Vec<(&str, Role)> = c
+    let zs: Vec<&StepperConfig> = c
         .steppers
         .iter()
-        .map(|s| (s.name.as_str(), s.role))
+        .filter(|s| s.drives == Drives::Axis(Role::Z))
         .collect();
-    assert_eq!(&roles[..2], &[("belt-a", Role::A), ("belt-b", Role::B)]);
+    assert_eq!(zs.len(), 4);
+    let roles: Vec<(&str, Option<Role>)> = c
+        .steppers
+        .iter()
+        .map(|s| (s.name.as_str(), s.drives.role()))
+        .collect();
+    assert_eq!(
+        &roles[..2],
+        &[("belt-a", Some(Role::A)), ("belt-b", Some(Role::B))]
+    );
     // The Z probe on the EBB36 Probe header: index after the 3 inputs.
     let e = c.axis(Axis::Z).endstop.as_ref().unwrap();
     assert_eq!(
@@ -1004,7 +1014,7 @@ fn stepper_role_mapping() {
     let r: Vec<(&str, Role)> = c
         .steppers
         .iter()
-        .map(|s| (s.name.as_str(), s.role))
+        .filter_map(|s| Some((s.name.as_str(), s.drives.role()?)))
         .collect();
     assert_eq!(
         r,
@@ -2838,7 +2848,10 @@ fn toolhead_owns_the_extruder() {
         ),
         (vec!["ex"], 30.0, 30.0, 170.0)
     );
-    assert_eq!(c.steppers[x.steppers[0]].role, Role::E);
+    assert_eq!(
+        c.steppers[x.steppers[0]].drives,
+        Drives::Extruder { toolhead: 0 }
+    );
     // The heater carries its extruder's minimum.
     assert_eq!(c.heaters[0].min_extrude_temp, Some(170.0));
     assert!(c.warnings.is_empty(), "{:?}", c.warnings);
@@ -4316,7 +4329,11 @@ fn trident_z_tilt_loads() {
     .unwrap();
     let t = c.z_tilt.as_ref().unwrap();
     // One pivot per Z stepper, and enough points to fit a plane.
-    let z_motors = c.steppers.iter().filter(|s| s.role == Role::Z).count();
+    let z_motors = c
+        .steppers
+        .iter()
+        .filter(|s| s.drives == Drives::Axis(Role::Z))
+        .count();
     assert!(z_motors >= 3);
     assert_eq!(t.pivots.len(), z_motors);
     assert!(t.points.len() >= 3);
@@ -5424,10 +5441,13 @@ fn sovol_zero_loads_with_its_structure() {
     // Structure only: calibrated numbers (steps/mm, currents, offsets,
     // limits, sensor curves) change with the machine and are not pinned.
     let st = |n: &str| c.steppers.iter().find(|s| s.name == n).unwrap();
-    assert_eq!(st("stepper-z").role, Role::Z);
+    assert_eq!(st("stepper-z").drives, Drives::Axis(Role::Z));
     // The extruder (K-639) is the toolhead's E, heated by the hotend.
     let e = st("extruder");
-    assert_eq!((e.role, e.motor.device), (Role::E, 1));
+    assert_eq!(
+        (e.drives, e.motor.device),
+        (Drives::Extruder { toolhead: 0 }, 1)
+    );
     let x = c.extruder().unwrap();
     assert_eq!(c.steppers[x.steppers[0]].name, "extruder");
     assert_eq!(c.tool_heater(), Some("hotend"));

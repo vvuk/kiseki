@@ -118,24 +118,48 @@ both. The settings are the extruder's `retraction` block
 > **Warning:** `FORCE_MOVE` moves exactly as far as you say, with no
 > limit and no endstop. It exists to bring an unhomed Z down to the bed.
 
+## Tools
+
+A tool is a toolhead of the printer config, numbered by its `tool=`
+(0 when left out; [The toolhead](03f-motion.md#the-toolhead)). The
+active toolhead's extruder is the E axis, and its heater is the one
+`M104` and `M109` set and the cold-extrusion check reads. A config has
+at most one toolhead, so the active tool is always that one: there is no
+tool changing.
+
+| command | parameters | effect |
+|---|---|---|
+| `T<n>` | | Select tool n. The number of the one toolhead (its `tool=`, `T0` when left out) names the toolhead that is already active: it is accepted and nothing moves. Any other number is refused, and the message lists the tools that exist. |
+
+The number is a whole number written with digits only (`T00` is `T0`);
+a sign, a fraction or another word on the line is an error. Slicers
+write `T0` in their start G-code, so such files print as they are on a
+toolhead without `tool=`. A toolhead with `tool=2` answers to `T2`
+only, and a `T0` or `M104 T0` stops a print like any refused line.
+
+`T<n>` is a known command, so the unknown-command policy does not skip
+it: under `--unknown warn` a tool that is not configured still stops the
+print. A tool named in `ignore=` (`--unknown ignore=T1`) is skipped.
+
+```text
+T1: tool 1 is not configured (configured: T0 (toolhead `t0`); a toolhead's number is its `tool=`)
+```
+
 ## Heaters and fans
 
 The numbered commands address two heaters by role:
 
-* The *tool heater* is the heater the toolhead names (`heater` in
-  `toolhead`, [The toolhead](03f-motion.md#the-toolhead)), whatever its
-  name.
+* The *tool heater* is the heater the active toolhead names (`heater`
+  in `toolhead`, [The toolhead](03f-motion.md#the-toolhead)), whatever
+  its name. `T<n>` names tool n's heater instead.
 * The *bed* is the heater of kind `bed`, whatever its name: one with
   `kind "bed"`, or one named `bed` with no `kind`
   ([config.md](../config.md), Heater).
 
-There is one tool. `T0` is accepted on these commands, and any other `T`
-is refused.
-
 | command | parameters | effect |
 |---|---|---|
-| `M104`, `M140` | `S` (°C) | Set the tool or bed target and go on. |
-| `M109`, `M190` | `S` or `R` (°C) | Set the target and wait. `S` waits only when heating, `R` also when cooling. |
+| `M104`, `M140` | `S` (°C), `T` (tool number) | Set the tool or bed target and go on. |
+| `M109`, `M190` | `S` or `R` (°C), `T` (tool number) | Set the target and wait. `S` waits only when heating, `R` also when cooling. |
 | `M105` | | Report `T:<now> /<target> B:<now> /<target>`, then the other heaters. |
 | `M106` | `S` (0 to 255, default 255), `P` | Set a fan: with `P`, the n-th manually controlled fan counted from 0; without, the toolhead's `part-fan` (refused when the toolhead names none). |
 | `M107` | `P` | Turn that fan off. |
@@ -143,6 +167,10 @@ is refused.
 | `SET_HEATER_TEMPERATURE` | `HEATER=<name> TARGET=<°C>` | Set any heater's target and go on. |
 | `TEMPERATURE_WAIT` | `SENSOR=<name>` or `HEATER=<name>`, `MINIMUM=<°C>` (default 0), `MAXIMUM=<°C>` (default none) | Wait for queued moves, then until the reading is in the range. |
 | `TURN_OFF_HEATERS` | | Set every heater's target to 0 at once, ahead of queued moves. |
+
+On `M104` and `M109`, a `T` that names no configured tool is refused,
+and the message lists the tools that exist. `M140` and `M190` accept a
+`T` and ignore it: the bed has no tool. A line takes one `T`.
 
 A target of 0 turns a heater off, and a target above the heater's
 `max-target` is refused. In a print, heater and fan commands take effect
@@ -178,6 +206,7 @@ queued ahead of extruding moves stops them with a fault when they run.
 extrusion rule.
 
 ```text
+M104 S210 T1: tool 1 is not configured (configured: T0 (toolhead `t0`); a toolhead's number is its `tool=`)
 TEMPERATURE_WAIT SENSOR=bed: no sensor `bed` (sensors: chamber)
 SET_HEATER_TEMPERATURE HEATER=chamber_heat TARGET=90: heater `chamber_heat`: target 90 °C is above max-target 80 °C
 ```
@@ -199,7 +228,7 @@ on an `led`, is refused with a message naming the right form.
 | command | parameters | effect |
 |---|---|---|
 | `SET_VELOCITY_LIMIT` | `VELOCITY=` (mm/s), `ACCEL=` (mm/s²), `SQUARE_CORNER_VELOCITY=` (mm/s) | Toolhead limits for later moves. |
-| `SET_PRESSURE_ADVANCE` | `ADVANCE=` (s), `SMOOTH_TIME=` (s) | Pressure advance for later moves. `ADVANCE=0` turns it off. |
+| `SET_PRESSURE_ADVANCE` | `ADVANCE=` (s), `SMOOTH_TIME=` (s) | Pressure advance of the active toolhead's extruder for later moves. `ADVANCE=0` turns it off. The report names the toolhead. |
 | `M900` | `K` (s), required | The same as `SET_PRESSURE_ADVANCE ADVANCE=`. |
 | `SET_INPUT_SHAPER` | `AXIS=X\|Y`, `TYPE=zv\|mzv\|zvd\|none`, `FREQUENCY=` (Hz), `DAMPING=` | Set or remove the input shaper of one axis, or of both without `AXIS`. |
 
@@ -414,6 +443,10 @@ A command not in this chapter and not a macro is *unknown*. The
 | `error` | Every unknown command stops the print. |
 | `warn` | Every unknown command is skipped with a warning. |
 | `ignore=M201,M204,...` | The harmless list and the named commands are skipped silently; any other stops the print. |
+
+A tool change `T<n>` is a known command ([Tools](#tools)): no policy
+skips it, and a tool that is not configured stops the print. Only a
+tool named in `ignore=` is skipped.
 
 The harmless list: `M73`, `M117`, `M118` (messages), `M75`, `M77`, `M31`
 (timers), `M300` (beep), `M110`, `M115` and `SET_PRINT_STATS_INFO`.

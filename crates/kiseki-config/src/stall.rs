@@ -86,7 +86,7 @@ pub(crate) fn resolve_stall(
             format!(
                 "axis {ax}: stepper `{}` (role {}) does not move axis {ax}",
                 s.name,
-                s.role.name()
+                s.drives.name()
             ),
             None,
         );

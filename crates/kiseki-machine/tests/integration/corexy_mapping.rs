@@ -8,7 +8,7 @@
 
 use crate::common;
 use common::*;
-use kiseki_config::Role;
+use kiseki_config::{Drives, Role};
 
 #[test]
 fn corexy_belts_follow_the_sign_convention() {
@@ -26,8 +26,8 @@ fn corexy_belts_follow_the_sign_convention() {
         );
     let cfg = config_text("corexy-mapping", &text);
     assert_eq!(
-        (cfg.steppers[0].role, cfg.steppers[1].role),
-        (Role::A, Role::B)
+        (cfg.steppers[0].drives, cfg.steppers[1].drives),
+        (Drives::Axis(Role::A), Drives::Axis(Role::B))
     );
     let k = kiseki_machine::kinematics::Kinematics::from_config(&cfg).unwrap();
     use kiseki_machine::kinematics::KinematicsModel as _;

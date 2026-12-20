@@ -52,7 +52,7 @@
 
 use crate::extents::{ExtentsScan, PrintArea};
 use crate::objects::{Gate, ObjectBounds, ObjectCell, ObjectCommand, ObjectView};
-use crate::{Command, GcodeError, Interpreter, UnknownPolicy, fan_name, heater_name, parse_line};
+use crate::{Command, GcodeError, Interpreter, UnknownPolicy, fan_name, parse_line, temp_heater};
 use kiseki_machine::{
     Machine, MachineError, QueueHealth, RangeWait, State, TempWait, TemperatureSource,
 };
@@ -1060,8 +1060,10 @@ impl Runner<'_> {
                 bed,
                 target,
                 wait: Some(any),
+                tool,
             } => {
-                let waited = self.it.begin_wait(self.m, bed, target, any)?;
+                let name = temp_heater(self.m, bed, tool)?;
+                let waited = self.it.begin_wait_on(self.m, name, target, any)?;
                 // Motion flushed: everything read so far has executed.
                 self.done_set(self.read);
                 let Some((name, w)) = waited else {
@@ -1396,8 +1398,9 @@ impl Runner<'_> {
                 bed,
                 target,
                 wait: None,
+                tool,
             } => {
-                let name = heater_name(self.m, bed).map_err(failed)?;
+                let name = temp_heater(self.m, bed, tool).map_err(failed)?;
                 if printing && let Some(min) = self.extrusion_min(&name)
                     && target < min
                 {
@@ -1772,6 +1775,7 @@ fn command_name(c: &Command) -> String {
         Command::PressureAdvance { .. } => "SET_PRESSURE_ADVANCE/M900".into(),
         Command::InputShaper { .. } => "SET_INPUT_SHAPER".into(),
         Command::VelocityLimit { .. } => "SET_VELOCITY_LIMIT".into(),
+        Command::SelectTool(n) => format!("T{n}"),
         Command::Unknown(n) => format!("`{n}`"),
         Command::Object(_) => "an object label (EXCLUDE_OBJECT_DEFINE/_START/_END)".into(),
         _ => "this command".into(),

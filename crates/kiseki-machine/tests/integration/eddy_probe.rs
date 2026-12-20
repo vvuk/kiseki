@@ -760,7 +760,7 @@ fn eddy_probe_on_another_device_than_the_z_motors() {
     let zdev: Vec<usize> = cfg
         .steppers
         .iter()
-        .filter(|s| crate::common::role_moves(s.role, Axis::Z))
+        .filter(|s| crate::common::role_moves(s.drives, Axis::Z))
         .map(|s| s.motor.device)
         .collect();
     assert!(
@@ -1039,7 +1039,7 @@ fn eddy_probe_on_an_eddy_probe_only_usb_device() {
         assert!(
             cfg.steppers
                 .iter()
-                .filter(|s| crate::common::role_moves(s.role, Axis::Z))
+                .filter(|s| crate::common::role_moves(s.drives, Axis::Z))
                 .all(|s| s.motor.device != p.device)
         );
         let mut so = opts(BED_Z + 15.0);
@@ -1257,7 +1257,7 @@ fn steps_longer_than_believed_stop_the_approach() {
     for s in wrong
         .steppers
         .iter_mut()
-        .filter(|s| s.role == kiseki_config::Role::Z)
+        .filter(|s| s.drives == kiseki_config::Drives::Axis(kiseki_config::Role::Z))
     {
         s.rotation_distance /= 2.5;
     }
@@ -1550,7 +1550,7 @@ fn home_from_200_mm_at_1600_steps_per_mm() {
     let z = cfg
         .steppers
         .iter()
-        .find(|s| crate::common::role_moves(s.role, Axis::Z))
+        .find(|s| crate::common::role_moves(s.drives, Axis::Z))
         .unwrap();
     assert!(
         (z.steps_per_mm() - 1600.0).abs() < 1e-9,

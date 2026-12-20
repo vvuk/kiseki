@@ -1046,14 +1046,16 @@ impl Inner {
 
     /// The cold-extrusion guard at commit time (`docs/thermal.md`,
     /// "Cold extrusion"): a move that feeds filament (E increases) needs
-    /// the extruder's heater at or above `min-extrude-temp`, reading and
-    /// target. Retractions and moves without E pass (the queue-time guard
-    /// checked them).
+    /// the active toolhead's heater at or above its extruder's
+    /// `min-extrude-temp`, reading and target. Retractions and moves
+    /// without E pass (the queue-time guard checked them). The active
+    /// toolhead at commit is the one the move was queued for: it is fixed
+    /// (`crate::toolhead`).
     pub(crate) fn commit_guard(&self, m: &MoveSpec) -> Result<(), String> {
         if m.kind != Kind::Move || m.end[3] - m.start[3] <= 1e-12 {
             return Ok(());
         }
-        let Some(x) = self.cfg.extruder() else {
+        let Some(x) = self.active_extruder() else {
             return Ok(());
         };
         if x.allow_cold {
@@ -1061,8 +1063,7 @@ impl Inner {
         } else if let Some(g) = &self.guard {
             g.may_extrude()
         } else {
-            self.peripherals
-                .may_keep_extruding(x, self.cfg.tool_heater())
+            self.peripherals.may_keep_extruding(x, self.active_heater())
         }
     }
 

@@ -87,9 +87,9 @@ fn xy_motor_steps(cfg: &PrinterConfig, sim: &SimPrinter) -> Vec<i64> {
         .into_iter()
         .zip(&cfg.steppers)
         .filter(|(_, s)| {
-            !crate::common::role_moves(s.role, Axis::Z)
-                && (crate::common::role_moves(s.role, Axis::X)
-                    || crate::common::role_moves(s.role, Axis::Y))
+            !crate::common::role_moves(s.drives, Axis::Z)
+                && (crate::common::role_moves(s.drives, Axis::X)
+                    || crate::common::role_moves(s.drives, Axis::Y))
         })
         .map(|(v, _)| v)
         .collect()

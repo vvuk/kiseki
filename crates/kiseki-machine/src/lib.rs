@@ -72,6 +72,8 @@ pub use shaping::Shaping;
 pub mod sim;
 mod stall;
 pub mod telemetry;
+mod toolhead;
+pub use toolhead::ExtruderState;
 pub mod trajectory;
 pub mod ztilt;
 pub use ztilt::{ZTiltEvent, ZTiltReport};

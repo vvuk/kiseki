@@ -131,7 +131,7 @@ pub fn retracted(cfg: &PrinterConfig, axis: Axis) -> f64 {
 pub fn spm(cfg: &PrinterConfig, axis: Axis) -> f64 {
     cfg.steppers
         .iter()
-        .find(|s| role_moves(s.role, axis))
+        .find(|s| role_moves(s.drives, axis))
         .unwrap()
         .steps_per_mm()
 }
@@ -245,12 +245,12 @@ pub fn assert_lifeline_gap_within(
 
 /// Whether a stepper of `role` moves `axis` (test fixture: the linear
 /// kinds' row pattern, written out here; the machine asks the kinematics).
-pub fn role_moves(role: kiseki_config::Role, axis: Axis) -> bool {
+pub fn role_moves(d: kiseki_config::Drives, axis: Axis) -> bool {
     use kiseki_config::Role;
     matches!(
-        (role, axis),
-        (Role::X | Role::A | Role::B, Axis::X)
-            | (Role::Y | Role::A | Role::B, Axis::Y)
-            | (Role::Z, Axis::Z)
+        (d.role(), axis),
+        (Some(Role::X | Role::A | Role::B), Axis::X)
+            | (Some(Role::Y | Role::A | Role::B), Axis::Y)
+            | (Some(Role::Z), Axis::Z)
     )
 }

@@ -152,7 +152,7 @@ lists them.
 | `--sim-bed-surface BOWL,TWIST,BUMPS` | Shape the simulated bed, in mm. |
 | `--sim-firmware-mismatch DEVICE` | The simulated device `DEVICE` runs firmware that was not built for the config: it reports another build hash, and the bring-up refuses it as it would a real board. Repeatable. For trying the Setup page's Firmware tab. A name that is not a device of the config is refused at start, or, when the config does not load then, by each bring-up. |
 | `--sim-pty`, `--sim-scale S` | With `--sim-realtime`: put each simulated device on a pseudo-terminal; run simulated time at S times real time. |
-| `--unknown POLICY` | What to do with unknown G-code: `harmless` (the default: skip the harmless ones, refuse the rest), `error`, `warn` (skip all; unsafe on a real printer) or `ignore=M201,...`. See [Supported G-code](11-supported-gcode.md). |
+| `--unknown POLICY` | What to do with unknown G-code: `harmless` (the default: skip the harmless ones, refuse the rest), `error`, `warn` (skip all; unsafe on a real printer) or `ignore=M201,...`. A tool change `T<n>` is not skipped unless `ignore=` names it. See [Supported G-code](11-supported-gcode.md). |
 | `--stop-at-corners` | Stop at every junction: lookahead off. |
 | `--merge-tolerance U` | The segment merge tolerance of every motor, in microsteps, 0 to 1. Default: each device's `merge-tolerance` in the config. |
 | `--allow-firmware-mismatch` | Bring a device up although its firmware was not built for this config (other options, board, link or chip), with a warning for each. For development. |

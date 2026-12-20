@@ -6,7 +6,7 @@
 //! errors and their scope (`docs/config.md`, "Motor groups").
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
-use kiseki_config::{Diagnostic, Error, LoadOptions, PrinterConfig, Role};
+use kiseki_config::{Diagnostic, Drives, Error, LoadOptions, PrinterConfig, Role};
 use std::path::{Path, PathBuf};
 
 fn root() -> PathBuf {
@@ -108,7 +108,7 @@ fn a_role_of_several_steppers_is_a_group() {
     let c = load("infer", &[("p.kdl", &src)]).unwrap();
     assert_eq!(c.motor_groups.len(), 1);
     let g = &c.motor_groups[0];
-    assert_eq!((g.role, g.device), (Role::Z, 0));
+    assert_eq!((g.drives, g.device), (Drives::Axis(Role::Z), 0));
     let names: Vec<&str> = g
         .members()
         .iter()
@@ -131,7 +131,11 @@ fn a_role_of_several_steppers_is_a_group() {
     .unwrap();
     assert_eq!(c.motor_groups.len(), 1);
     // Roles of one stepper are no group.
-    assert!(c.motor_groups.iter().all(|g| g.role == Role::Z));
+    assert!(
+        c.motor_groups
+            .iter()
+            .all(|g| g.drives == Drives::Axis(Role::Z))
+    );
 }
 
 #[test]
@@ -351,7 +355,11 @@ fn shipped_multi_motor_configs_carry_their_groups() {
         let c = PrinterConfig::load(root().join(file), &opts()).unwrap();
         assert_eq!(c.motor_groups.len(), 1, "{file}");
         let g = &c.motor_groups[0];
-        assert_eq!((g.role, g.members().len()), (Role::Z, n), "{file}");
+        assert_eq!(
+            (g.drives, g.members().len()),
+            (Drives::Axis(Role::Z), n),
+            "{file}"
+        );
         let idx: Vec<u8> = g
             .members()
             .iter()
@@ -385,7 +393,11 @@ fn an_extruder_of_two_steppers_is_a_group() {
     let src = two("main:M6", "stepper \"e2\" \"e3\"")
         + "stepper \"e3\" motor=\"main:M7\" {\n    rotation-distance 4.232\n    run-current 0.5\n    driver \"tmc2209\" sense-ohm=0.11\n}\nremove stepper \"extruder\"\n";
     let c = load("extruder-group", &[("p.kdl", &src)]).unwrap();
-    let g = c.motor_groups.iter().find(|g| g.role == Role::E).unwrap();
+    let g = c
+        .motor_groups
+        .iter()
+        .find(|g| g.drives == Drives::Extruder { toolhead: 0 })
+        .unwrap();
     assert_eq!(g.label, "`toolhead \"t0\" extruder`");
     assert_eq!(g.members().len(), 2);
     assert_eq!(c.extruder().unwrap().steppers.len(), 2);
@@ -395,8 +407,16 @@ fn an_extruder_of_two_steppers_is_a_group() {
         &[("p.kdl", &src.replace("\"e3\"\n", "\"e3\" group=#false\n"))],
     )
     .unwrap();
-    assert!(c.motor_groups.iter().all(|g| g.role != Role::E));
-    assert!(c.opted_out_groups.iter().any(|g| g.role == Role::E));
+    assert!(
+        c.motor_groups
+            .iter()
+            .all(|g| g.drives != Drives::Extruder { toolhead: 0 })
+    );
+    assert!(
+        c.opted_out_groups
+            .iter()
+            .any(|g| g.drives == Drives::Extruder { toolhead: 0 })
+    );
     // On two devices: the role's error, naming the extruder and its line.
     let e = errors(
         "extruder-group-two-devices",

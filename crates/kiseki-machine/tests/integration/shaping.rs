@@ -354,7 +354,7 @@ fn unshaped_run_at(
     for s in cfg
         .steppers
         .iter_mut()
-        .filter(|s| crate::common::role_moves(s.role, Axis::Z))
+        .filter(|s| crate::common::role_moves(s.drives, Axis::Z))
     {
         s.invert = true;
         z_steppers += 1;

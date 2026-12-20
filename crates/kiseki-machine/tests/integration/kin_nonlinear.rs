@@ -349,7 +349,7 @@ fn guard_stop_without_a_position_faults() {
     let x = base
         .steppers
         .iter()
-        .position(|s| s.role == kiseki_config::Role::X)
+        .position(|s| s.drives == kiseki_config::Drives::Axis(kiseki_config::Role::X))
         .unwrap();
     // No position with the nozzle between X 55 and 150 (homing visits X 5
     // and the coil's X 117.5 + 40, the travel crosses the band).
@@ -395,7 +395,7 @@ fn guard_stop_without_a_position_faults() {
 fn switch_probe_trigger_without_a_position_faults() {
     let base = config("trident-manta-ebb36.kdl");
     let zs: Vec<usize> = (0..base.steppers.len())
-        .filter(|&i| base.steppers[i].role == kiseki_config::Role::Z)
+        .filter(|&i| base.steppers[i].drives == kiseki_config::Drives::Axis(kiseki_config::Role::Z))
         .collect();
     let cfg = nl(
         base,

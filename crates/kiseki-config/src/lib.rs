@@ -258,6 +258,9 @@ pub(crate) struct RawRetraction {
 #[derive(Clone, Debug)]
 pub(crate) struct RawRole {
     pub role: String,
+    /// A toolhead extruder's line: the toolhead's index among the raw
+    /// toolheads, in declaration order (`None`: a kinematics role).
+    pub toolhead: Option<usize>,
     /// What it is in messages: ``kinematics role `x` `` or
     /// ``toolhead "t0" extruder`` (in backticks).
     pub label: String,
@@ -351,9 +354,6 @@ pub enum Role {
     A,
     /// CoreXY belt motor B (`x - y`).
     B,
-    /// The extruder (filament): a stepper of a toolhead's `extruder`
-    /// (`stepper "<s>"` there; never written in `kinematics`).
-    E,
 }
 
 impl Role {
@@ -365,7 +365,6 @@ impl Role {
             Role::Z => "z",
             Role::A => "a",
             Role::B => "b",
-            Role::E => "e",
         }
     }
 
@@ -381,6 +380,55 @@ impl Role {
 }
 
 impl std::fmt::Display for Role {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+/// What a stepper drives: a kinematics role, or the filament of a
+/// toolhead's extruder (its `stepper` line there; never a role in
+/// `kinematics`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Drives {
+    /// A kinematics role (`x "stepper-x"` in `kinematics`).
+    Axis(Role),
+    /// The extruder of toolhead `toolhead` (an index into
+    /// [`PrinterConfig::toolheads`]).
+    Extruder {
+        /// Index into [`PrinterConfig::toolheads`].
+        toolhead: usize,
+    },
+}
+
+impl Drives {
+    /// The kinematics role, `None` for an extruder stepper.
+    pub fn role(self) -> Option<Role> {
+        match self {
+            Drives::Axis(r) => Some(r),
+            Drives::Extruder { .. } => None,
+        }
+    }
+
+    /// The toolhead whose extruder it drives, `None` for a kinematics
+    /// role.
+    pub fn toolhead(self) -> Option<usize> {
+        match self {
+            Drives::Axis(_) => None,
+            Drives::Extruder { toolhead } => Some(toolhead),
+        }
+    }
+
+    /// Short name: the role's (`x`, `a`, ...), `e` for an extruder (the
+    /// name `ks-printer check` and the motor-group status show).
+    pub fn name(self) -> &'static str {
+        match self {
+            Drives::Axis(r) => r.name(),
+            Drives::Extruder { .. } => "e",
+        }
+    }
+}
+
+impl std::fmt::Display for Drives {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.name())
     }
@@ -867,8 +915,9 @@ impl EndstopConfig {
 pub struct StepperConfig {
     /// Name (any; `"belt-a"`, `"z-left"`).
     pub name: String,
-    /// What it drives (mapped in `kinematics`).
-    pub role: Role,
+    /// What it drives: a role mapped in `kinematics`, or a toolhead's
+    /// extruder.
+    pub drives: Drives,
     /// Motor port.
     pub motor: MotorRef,
     /// mm per motor rotation.
@@ -1114,8 +1163,9 @@ pub struct ToolheadConfig {
 /// Z by the planner.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ExtruderConfig {
-    /// Indices of its steppers in [`PrinterConfig::steppers`] (role
-    /// [`Role::E`]), in the order of its `stepper` line: one, or the
+    /// Indices of its steppers in [`PrinterConfig::steppers`] (each
+    /// [`Drives::Extruder`] of this toolhead), in the order of its
+    /// `stepper` line: one, or the
     /// members of a motor group or of independent motors.
     pub steppers: Vec<usize>,
     /// Filament speed limit during moves with X/Y/Z motion, mm/s (default
@@ -1451,6 +1501,12 @@ impl PrinterConfig {
         self.toolhead().and_then(|t| t.part_fan.as_deref())
     }
 
+    /// The toolhead with tool number `tool` (`T<n>`, `M104 T<n>`), if
+    /// one is configured.
+    pub fn toolhead_of_tool(&self, tool: u32) -> Option<&ToolheadConfig> {
+        self.toolheads.iter().find(|t| u32::from(t.tool) == tool)
+    }
+
     /// The plugin command `name` (upper case) and its plugin: the
     /// dispatch table's plugin entries.
     pub fn plugin_command(
@@ -1766,7 +1822,7 @@ impl PrinterConfig {
                 s,
                 "  stepper {} ({}): {}:{} (motor {}), {:.3} usteps/mm{}{}",
                 st.name,
-                st.role,
+                st.drives,
                 self.devices[st.motor.device].name,
                 st.motor.name,
                 st.motor.index,
@@ -3737,15 +3793,55 @@ fn build_devices(
     devices
 }
 
-/// Each toolhead extruder's `stepper` line as role `e`, for the stepper
-/// mapping and the motor groups (as a kinematics role).
+/// Sorts the toolheads by tool number and renumbers every
+/// [`Drives::Extruder`] (steppers, motor groups, opted-out groups) from
+/// the declaration index the stepper mapping used to the index in the
+/// sorted list.
+pub(crate) fn sort_toolheads(
+    toolheads: &mut [ToolheadConfig],
+    steppers: &mut [StepperConfig],
+    groups: &mut [MotorGroupConfig],
+    opted_out: &mut [MotorGroupConfig],
+) {
+    // The same order as the stable sort below.
+    let mut order: Vec<(u8, usize)> = toolheads
+        .iter()
+        .enumerate()
+        .map(|(i, t)| (t.tool, i))
+        .collect();
+    order.sort_unstable();
+    let mut sorted_of = vec![0; toolheads.len()];
+    for (sorted, &(_, raw)) in order.iter().enumerate() {
+        if let Some(s) = sorted_of.get_mut(raw) {
+            *s = sorted;
+        }
+    }
+    toolheads.sort_by_key(|t| t.tool);
+    let drives = steppers
+        .iter_mut()
+        .map(|s| &mut s.drives)
+        .chain(groups.iter_mut().map(|g| &mut g.drives))
+        .chain(opted_out.iter_mut().map(|g| &mut g.drives));
+    for d in drives {
+        if let Drives::Extruder { toolhead } = d
+            && let Some(&n) = sorted_of.get(*toolhead)
+        {
+            *toolhead = n;
+        }
+    }
+}
+
+/// Each toolhead extruder's `stepper` line as role `e` of that toolhead,
+/// for the stepper mapping and the motor groups (as a kinematics role).
 fn extruder_roles(toolheads: &[RawToolhead]) -> Vec<RawRole> {
     toolheads
         .iter()
-        .filter_map(|t| {
+        .enumerate()
+        .filter_map(|(i, t)| {
             let x = t.extruder.as_ref()?;
             (!x.steppers.is_empty()).then(|| RawRole {
-                role: Role::E.name().to_string(),
+                role: "e".to_string(),
+                toolhead: Some(i),
                 label: format!("`toolhead {:?} extruder`", t.name),
                 steppers: x.steppers.clone(),
                 group: x.group,
@@ -4161,16 +4257,21 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         }
     };
     // Role mapping: kinematics `x "a" "b"` and a toolhead extruder's
-    // `stepper "e"` -> stepper name -> role (and the label of what maps it).
-    let mut role_of: BTreeMap<String, (Role, String)> = BTreeMap::new();
+    // `stepper "e"` -> stepper name -> what it drives (and the label of
+    // what maps it). An extruder's toolhead is its raw index here; it
+    // becomes the index into the sorted toolheads at the end.
+    let mut role_of: BTreeMap<String, (Drives, String)> = BTreeMap::new();
     let stepper_names: Vec<String> = raw_steppers.iter().map(|s| s.name.clone()).collect();
     if let Some(k) = &kin {
         let allowed = Role::of(k.kind);
         for r in &raw_roles {
-            let role = if r.role == "e" {
-                Some(Role::E)
-            } else {
-                allowed.iter().copied().find(|x| x.name() == r.role)
+            let role = match r.toolhead {
+                Some(t) => Some(Drives::Extruder { toolhead: t }),
+                None => allowed
+                    .iter()
+                    .copied()
+                    .find(|x| x.name() == r.role)
+                    .map(Drives::Axis),
             };
             let Some(role) = role else {
                 let names: Vec<&str> = allowed.iter().map(|x| x.name()).collect();
@@ -4252,7 +4353,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         }
     }
     for s in raw_steppers {
-        let Some(role) = role_of.get(&s.name).map(|r| r.0) else {
+        let Some(drives) = role_of.get(&s.name).map(|r| r.0) else {
             if kin.is_some() {
                 let roles: Vec<&str> = kin
                     .map(|k| Role::of(k.kind).iter().map(|r| r.name()).collect())
@@ -4538,7 +4639,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
 
         steppers.push(StepperConfig {
             name: s.name.clone(),
-            role,
+            drives,
             motor: MotorRef {
                 device: di,
                 name: res.name.clone(),
@@ -4574,7 +4675,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             .map(|s| (s.motor.device, s.motor.index, s.name.as_str()))
             .collect::<Vec<_>>(),
     );
-    let (motor_groups, opted_out_groups) =
+    let (mut motor_groups, mut opted_out_groups) =
         motor_group::resolve(&mut e, &raw_roles, &steppers, &dev_names);
     // `comm-pin-idle`: the idle state of module-less sockets' comm pins;
     // the pin is the entry's, so another user of it is an error.
@@ -4609,7 +4710,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
     // it are then skipped.
     let kin_model = kinematics::Kinematics::from_roles(
         kin.map_or(KinematicsKind::Cartesian, |k| k.kind),
-        steppers.iter().map(|s: &StepperConfig| s.role),
+        steppers.iter().map(|s: &StepperConfig| s.drives),
     )
     .ok();
 
@@ -5167,7 +5268,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
     let i2c_buses = i2c_bus::resolve(&devices, &mut find, raw_i2c_buses, &mut e);
     let z_devices: Vec<usize> = steppers
         .iter()
-        .filter(|s| s.role == Role::Z)
+        .filter(|s| s.drives == Drives::Axis(Role::Z))
         .map(|s| s.motor.device)
         .collect();
     let load_cells = load_cell::resolve(&devices, &mut find, &z_devices, raw_load_cells, &mut e);
@@ -5507,7 +5608,12 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             origin: t.origin,
         });
     }
-    toolheads.sort_by_key(|t| t.tool);
+    sort_toolheads(
+        &mut toolheads,
+        &mut steppers,
+        &mut motor_groups,
+        &mut opted_out_groups,
+    );
     // The heater a toolhead's extruder melts for carries its minimum.
     let mut heaters = heaters;
     for t in &toolheads {

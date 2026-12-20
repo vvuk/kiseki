@@ -274,7 +274,7 @@ fn z_steps(cfg: &kiseki_config::PrinterConfig, sim: &kiseki_machine::sim::SimPri
     cfg.steppers
         .iter()
         .zip(sim.motor_steps())
-        .filter(|(s, _)| s.role == kiseki_config::Role::Z)
+        .filter(|(s, _)| s.drives == kiseki_config::Drives::Axis(kiseki_config::Role::Z))
         .map(|(s, n)| if s.invert { -n } else { n })
         .collect()
 }

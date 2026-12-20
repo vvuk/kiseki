@@ -171,7 +171,7 @@ Image sizes and their budgets are in "Size" in
 | actions that do not wait for the queue (heater and fan targets, factors) | built | `docs/proposals/explicit-actions-proposal.md` |
 | password and API tokens | built | [chapter 9](09-host.md) |
 | saved data (`depends-on`, the eddy calibration) | built | `docs/config.md` "Saved data" |
-| the `toolhead` node: extruder, hotend heater and part fan of one toolhead | partly built: the config node, M104/M106 through it; `T0`, the drive objects and the API's toolhead names are designed | `docs/config.md` "Toolhead", `docs/proposals/toolhead-proposal.md` |
+| the `toolhead` node: extruder, hotend heater and part fan of one toolhead | partly built: the config node, the machine's active toolhead (E axis, cold-extrusion heater, per-toolhead pressure advance), `T<n>` of the one toolhead, `M104`/`M109 T<n>`, M106 through it; the API's toolhead names are designed | `docs/config.md` "Toolhead", `docs/host-architecture.md` "The active toolhead", `docs/proposals/toolhead-proposal.md` |
 | telemetry, the monitor feed, recordings and replay | built | `docs/monitor.md` |
 | plugins | partly built: manifests are read and checked at config load; nothing runs a plugin | `docs/proposals/plugin-interface-proposal.md` |
 | extensions in Python | designed | `docs/proposals/extensions-proposal.md` |

@@ -20,7 +20,7 @@
 
 use crate::common;
 use common::*;
-use kiseki_config::{Axis, PrinterConfig, Role, ShaperConfig, ShaperKind};
+use kiseki_config::{Axis, Drives, PrinterConfig, Role, ShaperConfig, ShaperKind};
 use kiseki_machine::sim::{SimOptions, SimPrinter};
 use kiseki_machine::*;
 use std::sync::Arc;
@@ -39,12 +39,12 @@ fn tick_rate(m: &Machine, i: usize) -> f64 {
 
 /// The share of each stepper along toolhead direction `u` (unit), from
 /// its role: `a` = x + y, `b` = x - y, `z` = z, the extruder none.
-fn share(role: Role, u: [f64; 3]) -> f64 {
-    match role {
-        Role::A => (u[0] + u[1]).abs(),
-        Role::B => (u[0] - u[1]).abs(),
-        Role::Z => u[2].abs(),
-        Role::E => 0.0,
+fn share(d: Drives, u: [f64; 3]) -> f64 {
+    match d {
+        Drives::Axis(Role::A) => (u[0] + u[1]).abs(),
+        Drives::Axis(Role::B) => (u[0] - u[1]).abs(),
+        Drives::Axis(Role::Z) => u[2].abs(),
+        Drives::Extruder { .. } => 0.0,
         r => panic!("not a CoreXY role: {r:?}"),
     }
 }
@@ -89,17 +89,21 @@ fn force_move_is_capped_by_the_constant_shares() {
         // `step_cap(1)` = 0.95 microsteps per tick, no planner margin.
         let mut binding = None;
         for (i, st) in cfg.steppers.iter().enumerate() {
-            let sh = share(st.role, u);
+            let sh = share(st.drives, u);
             if sh > 0.0 {
                 let cap = 0.95 * tick_rate(&m, i) / (st.steps_per_mm() * sh);
                 if cap < v {
                     v = cap;
-                    binding = Some(st.role);
+                    binding = Some(st.drives);
                 }
             }
         }
         let want_role = if d[0] * d[1] < 0.0 { Role::B } else { Role::A };
-        assert_eq!(binding, Some(want_role), "{d:?}: the step cap binds");
+        assert_eq!(
+            binding,
+            Some(Drives::Axis(want_role)),
+            "{d:?}: the step cap binds"
+        );
         assert!(v < 0.9 * axis_v, "{d:?}: {v} vs {axis_v}");
         let prof = planner::plan(dist, v, a).unwrap();
         assert_eq!(prof.peak, v, "{d:?}: the move cruises at the cap");
@@ -132,7 +136,7 @@ fn mixed_shaper_accel_caps_follow_the_belt_max_accel() {
     for s in cfg
         .steppers
         .iter_mut()
-        .filter(|s| crate::common::role_moves(s.role, Axis::X))
+        .filter(|s| crate::common::role_moves(s.drives, Axis::X))
     {
         s.max_accel = Some(ma);
     }
@@ -165,7 +169,7 @@ fn the_excitation_refuses_a_belt_max_accel_at_share_one() {
         for s in cfg
             .steppers
             .iter_mut()
-            .filter(|s| crate::common::role_moves(s.role, Axis::X))
+            .filter(|s| crate::common::role_moves(s.drives, Axis::X))
         {
             s.max_accel = Some(1000.0);
         }
@@ -224,7 +228,11 @@ fn up_capture(cfg: &PrinterConfig, so: &SimOptions) -> (Machine, SimPrinter) {
 #[test]
 fn an_extruder_max_accel_caps_an_extrude_only_move() {
     let mut cfg = config("corexy-4z-ebb36.kdl");
-    let e = cfg.steppers.iter().position(|s| s.role == Role::E).unwrap();
+    let e = cfg
+        .steppers
+        .iter()
+        .position(|s| s.drives == Drives::Extruder { toolhead: 0 })
+        .unwrap();
     cfg.steppers[e].max_accel = Some(7.0);
     let x = cfg.extruder().unwrap();
     assert!(x.max_only_accel > 100.0);

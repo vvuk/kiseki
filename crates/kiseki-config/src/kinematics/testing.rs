@@ -42,7 +42,7 @@
 //! maps are the warped ones and agree with each other.
 
 use super::{HomeKind, KinematicsModel, Linear, LinearMap, Point, Share, Unreachable};
-use crate::{Axis, KinematicsKind, Role};
+use crate::{Axis, Drives, KinematicsKind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -199,7 +199,7 @@ impl TestKin {
     /// From the steppers' roles (cartesian or CoreXY rows by role).
     pub fn from_roles(
         kind: KinematicsKind,
-        roles: impl IntoIterator<Item = Role>,
+        roles: impl IntoIterator<Item = Drives>,
         opts: TestOptions,
     ) -> Result<Self, String> {
         let lin = Linear::from_roles(kind, roles)?;

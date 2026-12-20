@@ -219,6 +219,10 @@ fn advance_change_mid_run_keeps_moving() {
         });
         if change {
             assert_eq!(m.shaping().advance, k1);
+            // The change inside the run (the setter did not wait, below)
+            // is the active toolhead's too.
+            let x = m.extruder_state(0).unwrap();
+            assert_eq!((x.pressure_advance, x.smooth_time), (k1, w));
         }
         assert_eq!(run.runs, 1);
         assert!(run.e_peak() <= v_lim * 1.001, "{}", run.e_peak());

@@ -897,8 +897,12 @@ pub(crate) struct Inner {
     /// rest: the next move then gets the floor at most once too often.
     pub last_dir: Option<[f64; 4]>,
     /// Input shaping and pressure advance in force (config, then the
-    /// run-time setters; changed only with the queue idle).
+    /// run-time setters; changed only with the queue idle). Its pressure
+    /// advance is the active toolhead's (`toolheads`).
     pub shaping: crate::shaping::Shaping,
+    /// The active toolhead and each toolhead's extruder state
+    /// (`crate::toolhead`).
+    pub(crate) toolheads: crate::toolhead::Toolheads,
     /// Periodic host tasks (`Machine::add_periodic`).
     pub periodic: Vec<crate::queue::Periodic>,
     /// Cold-extrusion guard override (`None`: thermal, see `may_extrude`).
@@ -1237,6 +1241,7 @@ impl Machine {
         // at load); this is the backstop for a machine built another way,
         // before any device is identified, configured or energised.
         let lin = exact_map(&kin)?.clone();
+        let toolheads = crate::toolhead::Toolheads::of_config(&cfg);
         // Never real-time priority for a simulated world (in-memory links).
         let simulated = links
             .iter()
@@ -1624,7 +1629,13 @@ impl Machine {
                     sign: if s.invert { -1.0 } else { 1.0 },
                     raw: p.position,
                     offset_mm: 0.0,
-                    e: if s.role == kiseki_config::Role::E {
+                    // E is the active toolhead's axis: its extruder's
+                    // steppers, no other.
+                    e: if s
+                        .drives
+                        .toolhead()
+                        .is_some_and(|t| Some(t) == toolheads.active())
+                    {
                         1.0
                     } else {
                         0.0
@@ -1690,7 +1701,10 @@ impl Machine {
             let mut c = Cornering::from_square_corner(
                 k.square_corner_velocity,
                 k.max_accel,
-                cfg.extruder().map_or(1.0, |x| x.e_jump),
+                toolheads
+                    .active_of(&cfg)
+                    .and_then(|t| t.extruder.as_ref())
+                    .map_or(1.0, |x| x.e_jump),
             );
             c.stop_at_corners = opts.queue.stop_at_corners;
             let az = cfg.axis(Axis::Z).max_accel;
@@ -1741,7 +1755,8 @@ impl Machine {
                 periodic: Vec::new(),
                 seg_density: vec![crate::queue::model::DENSITY_PRIOR; n_motors],
                 last_dir: None,
-                shaping: crate::shaping::Shaping::from_config(&cfg),
+                shaping: crate::shaping::Shaping::new(&cfg, toolheads.active_of(&cfg)),
+                toolheads,
                 // The thermal guard applies on the simulator as on
                 // hardware (a loaded config's extruder always has its
                 // toolhead's heater).
@@ -2996,9 +3011,14 @@ impl Machine {
         advance: Option<f64>,
         smooth_time: Option<f64>,
     ) -> Result<(), MachineError> {
-        if self.cfg.extruder().is_none() {
+        if self
+            .active_toolhead()
+            .and_then(|t| t.extruder.as_ref())
+            .is_none()
+        {
             return Err(MachineError::Refused(
-                "pressure advance needs an `extruder` in the printer config".into(),
+                "pressure advance needs an extruder (a toolhead's `extruder` in the printer config)"
+                    .into(),
             ));
         }
         self.set_shaping("pressure advance", |sh| {
@@ -3048,6 +3068,8 @@ impl Machine {
                             _ => None,
                         };
                         g.shaping = next;
+                        g.toolheads
+                            .set_active_advance(next.advance, next.smooth_time);
                         let e_jump = g.advance_junction();
                         s.e_jump = e_jump;
                         s.advance = (next.advance, next.smooth_time);
@@ -3071,6 +3093,8 @@ impl Machine {
         let mut next = g.shaping;
         change(&mut next)?;
         g.shaping = next;
+        g.toolheads
+            .set_active_advance(next.advance, next.smooth_time);
         let e_jump = g.advance_junction();
         let mut s = self.queue.lock();
         s.e_jump = e_jump;
@@ -4543,6 +4567,22 @@ struct Prepared {
 }
 
 impl Inner {
+    /// The active toolhead (`crate::toolhead`), if the config has one.
+    pub(crate) fn active_toolhead(&self) -> Option<&kiseki_config::ToolheadConfig> {
+        self.toolheads.active_of(&self.cfg)
+    }
+
+    /// The active toolhead's extruder: the E axis's limits and checks.
+    pub(crate) fn active_extruder(&self) -> Option<&kiseki_config::ExtruderConfig> {
+        self.active_toolhead().and_then(|t| t.extruder.as_ref())
+    }
+
+    /// The active toolhead's heater: the one the cold-extrusion guard
+    /// reads.
+    pub(crate) fn active_heater(&self) -> Option<&str> {
+        self.active_toolhead().and_then(|t| t.heater.as_deref())
+    }
+
     /// The machine's time source (its hub's, i.e. its links').
     pub(crate) fn clock(&self) -> Clock {
         self.hub.clock()
@@ -4768,7 +4808,7 @@ impl Inner {
 
     /// [`Inner::advance_limits`] under the settings `sh`.
     pub(crate) fn advance_limits_for(&self, sh: &crate::Shaping) -> Option<AdvanceLimits> {
-        let x = self.cfg.extruder()?;
+        let x = self.active_extruder()?;
         if !sh.advancing() {
             return None;
         }
@@ -4834,7 +4874,7 @@ impl Inner {
         old: crate::Shaping,
         next: crate::Shaping,
     ) -> ChangeCap {
-        let Some(x) = self.cfg.extruder() else {
+        let Some(x) = self.active_extruder() else {
             return ChangeCap::Free;
         };
         let (lo, ln) = (
@@ -4917,7 +4957,7 @@ impl Inner {
         let u = m.dir;
         let only = m.extrude_only();
         let de = to[3] - from[3];
-        let x = self.cfg.extruder();
+        let x = self.active_extruder();
         if de.abs() > 1e-12 {
             let Some(x) = x else {
                 return Err(MachineError::Refused(
@@ -4932,9 +4972,9 @@ impl Inner {
                 // Feeding: also a target turned down (`may_feed`).
                 // Retractions only need the reading (end G-code retracts
                 // after M104 S0).
-                self.peripherals.may_feed(x, self.cfg.tool_heater())
+                self.peripherals.may_feed(x, self.active_heater())
             } else {
-                self.peripherals.may_extrude(x, self.cfg.tool_heater())
+                self.peripherals.may_extrude(x, self.active_heater())
             };
             guard.map_err(|r| MachineError::Refused(format!("extrusion refused: {r}")))?;
             if !only && de > 0.0 {
@@ -6616,9 +6656,11 @@ impl Machine {
     /// lookup shared by the job runner's console rule and the daemon's
     /// output actions.
     pub fn extrusion_minimum(&self, heater: &str) -> Option<f64> {
-        let x = self.cfg.extruder()?;
-        let h = self.cfg.tool_heater()?;
-        (h == heater && !x.allow_cold).then_some(x.min_extrude_temp)
+        // Any toolhead's: a heater belongs to at most one.
+        self.cfg.toolheads.iter().find_map(|t| {
+            let x = t.extruder.as_ref()?;
+            (t.heater.as_deref() == Some(heater) && !x.allow_cold).then_some(x.min_extrude_temp)
+        })
     }
 
     /// An output action's heater target (`heater.set_target`,
@@ -7083,10 +7125,27 @@ impl Machine {
         lock(&self.inner).peripherals.notices.clone()
     }
 
-    /// The heater that G-code addresses as the tool (M104/M109): the
-    /// toolhead's `heater`, whatever its name (user decision 2026-12-19).
+    /// The heater that G-code addresses as the tool (M104/M109 without
+    /// `T`): the active toolhead's `heater`, whatever its name (user
+    /// decision 2026-12-19).
     pub fn tool_heater(&self) -> Option<String> {
-        self.cfg.tool_heater().map(str::to_string)
+        self.active_toolhead().and_then(|t| t.heater.clone())
+    }
+
+    /// The active toolhead (`docs/host-architecture.md`, "The active
+    /// toolhead"): its extruder is the E axis, its heater the tool heater.
+    /// `None` without a toolhead in the config. Until tool changing
+    /// exists it is the one toolhead.
+    pub fn active_toolhead(&self) -> Option<&kiseki_config::ToolheadConfig> {
+        let i = lock(&self.inner).toolheads.active()?;
+        self.cfg.toolheads.get(i)
+    }
+
+    /// The run-time state of toolhead `toolhead`'s extruder (an index into
+    /// the config's `toolheads`): its pressure advance. `None` for no
+    /// such toolhead or one without an extruder.
+    pub fn extruder_state(&self, toolhead: usize) -> Option<crate::ExtruderState> {
+        lock(&self.inner).toolheads.extruder(toolhead)
     }
 
     /// The heater G-code addresses as the bed (M140/M190): the one of

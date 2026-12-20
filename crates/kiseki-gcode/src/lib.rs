@@ -28,9 +28,10 @@
 //! | `M220 S<pct>` / `M221 S<pct>` | speed / flow factor for later moves (flow scales the filament of extruding X/Y/Z moves, not the G-code E); written when the line is read, used from the next planned move or arc chord | the shared [`MotionFactors`] |
 //! | `M400` | wait until queued motion has run (print-time hook) | `wait_idle` |
 //! | `M999` | recover from a fault | `recover` |
-//! | `M104 S<°C> [T0]` | tool heater target (no wait) | `set_temperature` |
-//! | `M109 S<°C>` / `M109 R<°C>` | set and wait: `S` waits only when heating, `R` heating or cooling | `set_temperature`, `wait_temperature` |
-//! | `M140 S<°C>` / `M190 S|R<°C>` | bed, as M104 / M109 | same |
+//! | `T<n>` | select tool n: the active toolhead's number is accepted (no motion), any other refused (no tool changing) | `active_toolhead` |
+//! | `M104 S<°C> [T<n>]` | tool heater target (no wait): the active toolhead's heater, with `T` tool n's | `set_temperature` |
+//! | `M109 S<°C>` / `M109 R<°C>` `[T<n>]` | set and wait: `S` waits only when heating, `R` heating or cooling | `set_temperature`, `wait_temperature` |
+//! | `M140 S<°C>` / `M190 S|R<°C>` | bed, as M104 / M109 (`T` accepted and ignored: the bed has no tool) | same |
 //! | `M105` | report temperatures (`T:<now> /<target> B:<now> /<target>`) | `temperatures` |
 //! | `M106 [S<0..255>] [P<n>]` / `M107 [P<n>]` | fan duty / off; `P` = n-th manual fan (not heater-linked, not bound by `with-motors` or `cool`), default the toolhead's `part-fan` (refused without one) | `set_fan` |
 //! | `SET_FAN FAN=<name> SPEED=<0..1>` | duty of a fan by name (a manual fan: not heater-linked, not bound by `with-motors` or `cool`); queued state | `queue_fan` |
@@ -48,14 +49,14 @@
 //! | `EXCLUDE_OBJECT_DEFINE NAME= [CENTER=] [POLYGON=]`, `EXCLUDE_OBJECT_START NAME=`, `EXCLUDE_OBJECT_END [NAME=]` | slicer object labels: fill the job's object table, name the current object (outside a job: skipped with a note; unreadable: skipped with a note) | none |
 //! | `EXCLUDE_OBJECT [NAME=<name>]` | exclude a labelled object of the running job: its moves are skipped from the next line read ([`objects`]); no parameters: list the objects | none |
 //!
-//! The tool heater is the toolhead's `heater`, the bed the heater of kind `bed` (`kind "bed"`,
+//! The tool heater is the active toolhead's `heater`, the bed the heater of kind `bed` (`kind "bed"`,
 //! or named `bed` without a `kind`), whatever its name. A temperature wait
 //! (`M109`, `M190`) follows the heater's kind. Heater commands work before
 //! motors are enabled (cold machine).
 //!
 //! Comments (`;` to end of line, `( ... )`), line numbers (`N12`) and a
 //! trailing checksum (`*71`, not verified) are accepted. Any other
-//! command (`M104`, `M117 text`, `T0`, `PRINT_START EXTRUDER=200`, ...)
+//! command (`M117 text`, `M600`, `PRINT_START EXTRUDER=200`, ...)
 //! is handled by the [`UnknownPolicy`]: by default the [`HARMLESS`] list
 //! is skipped with a note and anything else stops the job; `Error`, `Warn`
 //! (unsafe on a real printer) and an extra ignore list are selectable. Bad words of a known
@@ -158,7 +159,14 @@ pub enum Command {
         /// Wait: `None` no, `Some(false)` only when heating (S), `Some(true)`
         /// either direction (R).
         wait: Option<bool>,
+        /// `T<n>`: the heater of tool `n`'s toolhead (M104/M109; always
+        /// `None` on M140/M190, which accept `T` and ignore it).
+        /// `None`: the active toolhead's.
+        tool: Option<u32>,
     },
+    /// `T<n>`: select tool `n` (with one toolhead: the active one, no
+    /// motion; any other number is refused).
+    SelectTool(u32),
     /// M105.
     ReportTemps,
     /// SET_LED: an `led` of the config (the only one if not named),
@@ -536,7 +544,7 @@ pub fn format_ztilt_report(r: &kiseki_machine::ZTiltReport) -> String {
 /// (with one note per name) under the default policy. Progress and display
 /// text, print timers, beeps, firmware and line-number housekeeping. Never
 /// on it: heater, fan, limit and motion commands
-/// (M104/M109/M140/M190/M106/M107, M201-M205, G2/G3, M600, T<n>, ...), or
+/// (M104/M109/M140/M190/M106/M107, M201-M205, G2/G3, M600, ...), or
 /// `M486` (object cancelling). User decision 2026-11-27; the
 /// `EXCLUDE_OBJECT_*` labels left the list when they became built-ins
 /// (exclude object, user decision 2026-12-06).
@@ -668,6 +676,15 @@ fn finite(v: &str, what: impl FnOnce() -> String) -> Result<f64, String> {
 
 fn num(letter: char, v: &str) -> Result<f64, String> {
     finite(v, || format!("{letter} needs a number, found `{v}`"))
+}
+
+/// A tool number (`T<n>`, `M104 T<n>`): digits only (no sign).
+fn tool_number(cmd: &str, v: &str) -> Result<u32, String> {
+    v.bytes()
+        .all(|b| b.is_ascii_digit())
+        .then(|| v.parse::<u32>().ok())
+        .flatten()
+        .ok_or_else(|| format!("{cmd}: T is a tool number (0, 1, ...), found `{v}`"))
 }
 
 /// The command word of a classic line (one `line::classify` found
@@ -871,13 +888,57 @@ pub fn format_shaping(m: &Machine) -> String {
         ),
         None => format!("{a}: none"),
     };
+    // Pressure advance is the active toolhead's.
+    let of = m
+        .active_toolhead()
+        .filter(|t| t.extruder.is_some())
+        .map_or(String::new(), |t| format!(" of toolhead `{}`", t.name));
     format!(
-        "pressure advance {} s (smooth time {} s); input shaper {}, {}",
+        "pressure advance {} s (smooth time {} s){of}; input shaper {}, {}",
         s.advance,
         s.smooth_time,
         sh("X", s.x),
         sh("Y", s.y)
     )
+}
+
+/// The toolheads G-code can select, for messages: `configured: T0
+/// (toolhead `t0`); ...`, or that there are none.
+fn tools_text(m: &Machine) -> String {
+    let cfg = m.config();
+    if cfg.toolheads.is_empty() {
+        return "the config has no toolhead".into();
+    }
+    let l: Vec<String> = cfg
+        .toolheads
+        .iter()
+        .map(|t| format!("T{} (toolhead `{}`)", t.tool, t.name))
+        .collect();
+    format!(
+        "configured: {}; a toolhead's number is its `tool=`",
+        l.join(", ")
+    )
+}
+
+/// The toolhead with tool number `tool`, or the refusal naming the tools
+/// that exist (`T<n>`, `M104 T<n>`; user decision 2026-12-19).
+fn toolhead_of(m: &Machine, tool: u32) -> Result<&kiseki_config::ToolheadConfig, MachineError> {
+    m.config().toolhead_of_tool(tool).ok_or_else(|| {
+        MachineError::Refused(format!("tool {tool} is not configured ({})", tools_text(m)))
+    })
+}
+
+/// `T<n>`: select tool `n`. With one toolhead (tool changing is not
+/// built) only the active tool can be named: accepted, nothing moves.
+fn select_tool(m: &Machine, tool: u32) -> Result<(), MachineError> {
+    let t = toolhead_of(m, tool)?;
+    match m.active_toolhead() {
+        Some(a) if a.tool == t.tool => Ok(()),
+        a => Err(MachineError::Refused(format!(
+            "T{tool}: tool changing is not built{}",
+            a.map_or(String::new(), |a| format!("; T{} is active", a.tool))
+        ))),
+    }
 }
 
 /// `SET_LED [LED=<name>] BRIGHTNESS=<0..1>` for an `led`, or
@@ -1583,6 +1644,18 @@ fn parse_classic(body: &str) -> Result<Option<Command>, String> {
         }
     };
     let cname = canon(&name);
+    if let Some(n) = cname.strip_prefix('T')
+        && n.starts_with(|c: char| c.is_ascii_digit())
+    {
+        // `T<n>`: a tool number and nothing else (`canon` would read
+        // `T+5` as `T5`: the digits as written).
+        let tool = tool_number(&cname, name.get(1..).unwrap_or(n))?;
+        let w = words(body)?;
+        if let Some((l, _)) = w.get(1) {
+            return Err(format!("{cname}: unsupported word `{l}`"));
+        }
+        return Ok(Some(Command::SelectTool(tool)));
+    }
     if !KNOWN.contains(&cname.as_str()) {
         return Ok(Some(Command::Unknown(cname)));
     }
@@ -1796,23 +1869,26 @@ fn parse_classic(body: &str) -> Result<Option<Command>, String> {
             only(if waits { "SRT" } else { "ST" })?;
             let mut target = None;
             let mut any = false;
+            let mut tool = None;
             for (l, v) in rest {
-                let x = num(*l, v)?;
                 match l {
-                    'S' => target = Some(x),
-                    'R' => {
-                        target = Some(x);
+                    'T' if tool.is_some() => return Err(format!("{cmd}: T given twice")),
+                    'T' => tool = Some(tool_number(&cmd, v)?),
+                    'S' => target = Some(num(*l, v)?),
+                    _ => {
+                        target = Some(num(*l, v)?);
                         any = true;
                     }
-                    _ if x != 0.0 => return Err(format!("{cmd}: only tool T0 exists")),
-                    _ => {}
                 }
             }
             let target = target.ok_or_else(|| format!("{cmd}: needs S<°C>"))?;
+            let bed = cmd == "M140" || cmd == "M190";
             Command::SetTemp {
-                bed: cmd == "M140" || cmd == "M190",
+                bed,
                 target,
                 wait: waits.then_some(any),
+                // The bed has no tool: M140/M190 accept `T` and ignore it.
+                tool: if bed { None } else { tool },
             }
         }
         "M105" => {
@@ -2044,7 +2120,7 @@ impl Interpreter {
             }
         };
         let mut s = format!("X:{} Y:{} Z:{}", f(0), f(1), f(2));
-        if m.config().extruder().is_some() {
+        if m.active_toolhead().is_some_and(|t| t.extruder.is_some()) {
             s.push_str(&format!(" E:{}", f(3)));
         }
         if homed != [true; 3] {
@@ -2091,6 +2167,21 @@ pub(crate) fn heater_name(m: &Machine, bed: bool) -> Result<String, MachineError
         } else {
             "no tool heater in the config (the toolhead's `heater`)".to_string()
         })
+    })
+}
+
+/// The heater M104/M109 (`bed` false) or M140/M190 address, with their
+/// `T<n>` (`tool`): M104/M109 the heater of tool `n`'s toolhead, refused
+/// for a tool that is not configured or a toolhead without a heater;
+/// M140/M190 the bed, whatever `tool` says. Without `T`:
+/// [`heater_name`].
+pub fn temp_heater(m: &Machine, bed: bool, tool: Option<u32>) -> Result<String, MachineError> {
+    let (false, Some(n)) = (bed, tool) else {
+        return heater_name(m, bed);
+    };
+    let t = toolhead_of(m, n)?;
+    t.heater.clone().ok_or_else(|| {
+        MachineError::Refused(format!("toolhead `{}` (T{n}) names no `heater`", t.name))
     })
 }
 
@@ -2556,15 +2647,32 @@ impl Interpreter {
                     return Ok(Some(w.join("\n")));
                 }
             }
-            Command::SetTemp { bed, target, wait } => {
+            Command::SetTemp {
+                bed,
+                target,
+                wait,
+                tool,
+            } => {
+                let name = temp_heater(m, bed, tool)?;
                 if let Some(any) = wait {
-                    if let Some((name, w)) = self.begin_wait(m, bed, target, any)? {
+                    if let Some((name, w)) = self.begin_wait_on(m, name, target, any)? {
                         m.wait_temperature(&name, w)?;
                     }
                 } else {
                     // M104/M140: queued state, at the print time of this line.
-                    m.queue_temperature(&heater_name(m, bed)?, target)?;
+                    m.queue_temperature(&name, target)?;
                 }
+            }
+            Command::SelectTool(n) => {
+                // A known command: no policy skips it, but a tool named in
+                // `ignore=` is skipped as the user asked.
+                if let UnknownPolicy::Ignore(l) = &self.unknown
+                    && l.contains(&format!("T{n}"))
+                {
+                    self.skipped += 1;
+                    return Ok(None);
+                }
+                select_tool(m, n)?
             }
             Command::ReportTemps => return Ok(Some(format_temps(m))),
             Command::Led { name, brightness } => {
@@ -3025,10 +3133,10 @@ impl Interpreter {
         }
     }
 
-    /// The extruder's firmware retraction settings, or why there are none.
+    /// The active toolhead's extruder's firmware retraction settings, or
+    /// why there are none.
     fn retraction(m: &Machine, cmd: &str) -> Result<kiseki_config::RetractionConfig, MachineError> {
-        let cfg = m.config();
-        let Some(x) = cfg.extruder() else {
+        let Some(x) = m.active_toolhead().and_then(|t| t.extruder.as_ref()) else {
             return Err(MachineError::Refused(format!(
                 "{cmd}: no extruder in the printer config"
             )));
@@ -3238,6 +3346,18 @@ impl Interpreter {
         any: bool,
     ) -> Result<Option<(String, kiseki_machine::TempWait)>, MachineError> {
         let name = heater_name(m, bed)?;
+        self.begin_wait_on(m, name, target, any)
+    }
+
+    /// [`Interpreter::begin_wait`] on the heater `name` (the one
+    /// [`temp_heater`] chose).
+    pub fn begin_wait_on(
+        &mut self,
+        m: &Machine,
+        name: String,
+        target: f64,
+        any: bool,
+    ) -> Result<Option<(String, kiseki_machine::TempWait)>, MachineError> {
         m.wait_idle()?;
         m.set_temperature(&name, target)?;
         if target <= 0.0 {
@@ -4029,7 +4149,6 @@ mod tests {
         // Slicer lines this layer does not know parse as Unknown.
         for (l, n) in [
             ("M117 Printing layer 3 (of 40)", "M117"),
-            ("T0", "T0"),
             ("PRINT_START EXTRUDER=215 BED=60", "PRINT_START"),
             (
                 "SET_PRINT_STATS_INFO CURRENT_LAYER=2",
@@ -4064,7 +4183,8 @@ mod tests {
             Some(Command::SetTemp {
                 bed: false,
                 target: 200.0,
-                wait: None
+                wait: None,
+                tool: None
             })
         );
         assert_eq!(
@@ -4072,7 +4192,8 @@ mod tests {
             Some(Command::SetTemp {
                 bed: true,
                 target: 60.0,
-                wait: Some(true)
+                wait: Some(true),
+                tool: None
             })
         );
         assert_eq!(
@@ -4082,7 +4203,52 @@ mod tests {
                 duty: 0.5
             })
         );
-        assert!(parse_line("M104 S200 T1").unwrap_err().contains("T0"));
+        // Tool numbers: `T<n>`, and M104/M109 `T<n>` (which tools exist is
+        // checked when it runs).
+        assert_eq!(parse_line("T0").unwrap(), Some(Command::SelectTool(0)));
+        assert_eq!(parse_line("t01").unwrap(), Some(Command::SelectTool(1)));
+        assert!(parse_line("T1.5").unwrap_err().contains("tool number"));
+        assert!(
+            parse_line("T0 S1")
+                .unwrap_err()
+                .contains("unsupported word `S`")
+        );
+        assert_eq!(
+            parse_line("M104 S200 T1").unwrap(),
+            Some(Command::SetTemp {
+                bed: false,
+                target: 200.0,
+                wait: None,
+                tool: Some(1)
+            })
+        );
+        assert!(
+            parse_line("M109 S200 T-1")
+                .unwrap_err()
+                .contains("tool number")
+        );
+        assert!(
+            parse_line("M104 S200 T0.5")
+                .unwrap_err()
+                .contains("tool number")
+        );
+        // Digits only: no sign, on `T<n>` or as a word.
+        for l in ["T+5", "T+0", "M104 S200 T+1", "M104 S200 T-0"] {
+            let e = parse_line(l).unwrap_err();
+            assert!(e.contains("tool number"), "{l}: {e}");
+        }
+        // One `T` per line.
+        for l in ["M104 S200 T0 T1", "M109 T0 S200 T0", "M140 S60 T0 T0"] {
+            let e = parse_line(l).unwrap_err();
+            assert!(e.contains("T given twice"), "{l}: {e}");
+        }
+        // The bed has no tool: M140/M190 accept `T` and ignore it.
+        for l in ["M140 S60 T3", "M190 S60 T0"] {
+            let Some(Command::SetTemp { bed, tool, .. }) = parse_line(l).unwrap() else {
+                panic!("{l}")
+            };
+            assert!(bed && tool.is_none(), "{l}");
+        }
         assert!(parse_line("M106 S300").is_err());
         assert!(parse_line("M109").unwrap_err().contains("needs S"));
         assert!(

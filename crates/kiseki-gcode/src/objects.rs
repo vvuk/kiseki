@@ -841,7 +841,7 @@ impl Interpreter {
             Command::ReportPosition => match &self.stretch {
                 Some(s) => {
                     let mut out = format!("X:{:.4} Y:{:.4} Z:{:.4}", s.v[0], s.v[1], s.v[2]);
-                    if m.config().extruder().is_some() {
+                    if m.active_toolhead().is_some_and(|t| t.extruder.is_some()) {
                         out.push_str(&format!(" E:{:.4}", self.e));
                     }
                     Ok(Gate::Done(Some(out)))

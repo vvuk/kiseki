@@ -11,7 +11,7 @@
 //!
 //! All PROPOSED vocabulary (bean ksk-o3tw).
 
-use crate::{AxisConfig, Errs, Origin, Role, StepperConfig};
+use crate::{AxisConfig, Drives, Errs, Origin, Role, StepperConfig};
 use kiseki_kdl::kdl::KdlNode;
 use kiseki_kdl::*;
 
@@ -599,7 +599,7 @@ pub(crate) fn resolve(
     let o = &r.origin;
     let sp = &r.spots;
     let zs: Vec<usize> = (0..steppers.len())
-        .filter(|&i| steppers[i].role == Role::Z)
+        .filter(|&i| steppers[i].drives == Drives::Axis(Role::Z))
         .collect();
     let names = || {
         zs.iter()
@@ -622,7 +622,7 @@ pub(crate) fn resolve(
     let mut pivots: Vec<(usize, f64, f64)> = Vec::new();
     for (name, x, y, po) in &r.pivots {
         match steppers.iter().position(|s| s.name == *name) {
-            Some(i) if steppers[i].role == Role::Z => {
+            Some(i) if steppers[i].drives == Drives::Axis(Role::Z) => {
                 if pivots.iter().any(|p| p.0 == i) {
                     e.at(
                         po,

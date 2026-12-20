@@ -9,14 +9,22 @@
 //! `docs/motion.md` bound.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
-use kiseki_config::{KinematicsKind, Role};
+use kiseki_config::{Drives, KinematicsKind, Role};
 use kiseki_host::motion::Mirror;
 use kiseki_machine::kinematics::{Kinematics, KinematicsModel};
 use kiseki_machine::planner::{Phases, motor_segments, plan, rounding_bound};
 use kiseki_motion_eval::{END_D1_TOLERANCE, ONE, Segment, end_state, ends_at_rest};
 
 fn kin(kind: KinematicsKind) -> Kinematics {
-    Kinematics::from_roles(kind, Role::of(kind).iter().copied().chain([Role::Z])).unwrap()
+    Kinematics::from_roles(
+        kind,
+        Role::of(kind)
+            .iter()
+            .copied()
+            .chain([Role::Z])
+            .map(Drives::Axis),
+    )
+    .unwrap()
 }
 
 /// Returns (worst error, worst bound) in microsteps over all samples.

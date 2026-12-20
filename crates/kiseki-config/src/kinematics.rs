@@ -28,9 +28,10 @@
 //!   to exactly the same profile, scaled, on every motor (the machine's
 //!   `planner`), and the shaped motor the same mix of the shaped channels.
 //!
-//! Rows (from each stepper's [`crate::Role`] in the `kinematics` node):
-//! cartesian `x` = (1, 0, 0), `y` = (0, 1, 0), `z` = (0, 0, 1); CoreXY `a`
-//! = (1, 1, 0), `b` = (1, -1, 0), `z` = (0, 0, 1); the extruder `e` the zero
+//! Rows (from what each stepper drives, [`crate::Drives`]: its role in
+//! the `kinematics` node): cartesian `x` = (1, 0, 0), `y` = (0, 1, 0), `z`
+//! = (0, 0, 1); CoreXY `a` = (1, 1, 0), `b` = (1, -1, 0), `z` = (0, 0, 1);
+//! a toolhead's extruder stepper the zero
 //! row (the extruder is outside the kinematics: the machine adds it as the
 //! pose's fourth coordinate). The toolhead from motor positions is the
 //! least-squares solution `p = (MᵀM)⁻¹ Mᵀ m`, exact when the motors agree
@@ -87,7 +88,7 @@
 //!
 //! The machine crate re-exports this module as `kiseki_machine::kinematics`.
 
-use crate::{Axis, KinematicsKind, PrinterConfig, Role};
+use crate::{Axis, Drives, KinematicsKind, PrinterConfig, Role};
 
 #[cfg(any(test, feature = "test-kinematics"))]
 pub mod testing;
@@ -298,7 +299,7 @@ pub enum Kinematics {
 impl Kinematics {
     /// From the config's kind and steppers.
     pub fn from_config(cfg: &PrinterConfig) -> Result<Self, String> {
-        let roles = cfg.steppers.iter().map(|s| s.role);
+        let roles = cfg.steppers.iter().map(|s| s.drives);
         #[cfg(any(test, feature = "test-kinematics"))]
         if let KinematicsKind::Test(p) = cfg.kinematics.kind {
             let opts = cfg.test_kinematics.clone().unwrap_or_else(|| p.options());
@@ -307,11 +308,11 @@ impl Kinematics {
         Self::from_roles(cfg.kinematics.kind, roles)
     }
 
-    /// From a kind and each stepper's role, in config order (config
+    /// From a kind and what each stepper drives, in config order (config
     /// validation builds it before the [`PrinterConfig`] exists).
     pub fn from_roles(
         kind: KinematicsKind,
-        roles: impl IntoIterator<Item = Role>,
+        roles: impl IntoIterator<Item = Drives>,
     ) -> Result<Self, String> {
         // Exhaustive: a new kind must say here which implementation it is.
         match kind {
@@ -497,30 +498,31 @@ pub struct Linear {
 impl Linear {
     /// From the config's steppers (each stepper's role's row).
     pub fn from_config(cfg: &PrinterConfig) -> Result<Self, String> {
-        Self::from_roles(cfg.kinematics.kind, cfg.steppers.iter().map(|s| s.role))
+        Self::from_roles(cfg.kinematics.kind, cfg.steppers.iter().map(|s| s.drives))
     }
 
-    /// From each stepper's role, in config order: the one place the rows
-    /// of the linear kinds are written down.
+    /// From what each stepper drives, in config order: the one place the
+    /// rows of the linear kinds are written down.
     pub fn from_roles(
         kind: KinematicsKind,
-        roles: impl IntoIterator<Item = Role>,
+        roles: impl IntoIterator<Item = Drives>,
     ) -> Result<Self, String> {
         Self::new(kind, roles.into_iter().map(Self::row).collect())
     }
 
-    /// Motor travel (mm) per mm of toolhead X, Y, Z for a stepper of
-    /// `role` (the module docs' table). A role's meaning is per kind, but
-    /// validation only lets a kind's own roles (and `e`) through
-    /// ([`Role::of`]), so the role alone picks the row.
-    fn row(role: Role) -> [f64; 3] {
-        match role {
-            Role::X => [1.0, 0.0, 0.0],
-            Role::Y => [0.0, 1.0, 0.0],
-            Role::Z => [0.0, 0.0, 1.0],
-            Role::A => [1.0, 1.0, 0.0],
-            Role::B => [1.0, -1.0, 0.0],
-            Role::E => [0.0, 0.0, 0.0],
+    /// Motor travel (mm) per mm of toolhead X, Y, Z for a stepper that
+    /// drives `d` (the module docs' table; an extruder stepper: the zero
+    /// row). A role's meaning is per kind, but validation only lets a
+    /// kind's own roles through ([`Role::of`]), so the role alone picks
+    /// the row.
+    fn row(d: Drives) -> [f64; 3] {
+        match d {
+            Drives::Axis(Role::X) => [1.0, 0.0, 0.0],
+            Drives::Axis(Role::Y) => [0.0, 1.0, 0.0],
+            Drives::Axis(Role::Z) => [0.0, 0.0, 1.0],
+            Drives::Axis(Role::A) => [1.0, 1.0, 0.0],
+            Drives::Axis(Role::B) => [1.0, -1.0, 0.0],
+            Drives::Extruder { .. } => [0.0, 0.0, 0.0],
         }
     }
 
@@ -699,7 +701,7 @@ mod tests {
     fn corexy_round_trip() {
         let k = Kinematics::from_roles(
             KinematicsKind::CoreXy,
-            [Role::A, Role::B, Role::Z, Role::Z, Role::Z, Role::Z],
+            [Role::A, Role::B, Role::Z, Role::Z, Role::Z, Role::Z].map(Drives::Axis),
         )
         .unwrap();
         assert_eq!(k.jacobian(0, [0.0; 3]), [1.0, 1.0, 0.0]);

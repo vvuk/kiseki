@@ -1692,6 +1692,7 @@ fn kinematics(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawKinematics> {
                 }
                 k.roles.push(RawRole {
                     role: r.to_string(),
+                    toolhead: None,
                     label: format!("kinematics role `{r}`"),
                     steppers: names,
                     group,

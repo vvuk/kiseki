@@ -75,7 +75,7 @@ fn frame(m: &Machine, cfg: &PrinterConfig, sim: &SimPrinter) -> f64 {
     let i = cfg
         .steppers
         .iter()
-        .position(|s| crate::common::role_moves(s.role, Axis::Z))
+        .position(|s| crate::common::role_moves(s.drives, Axis::Z))
         .unwrap();
     m.position().motors[i].mm - sim.toolhead()[2]
 }

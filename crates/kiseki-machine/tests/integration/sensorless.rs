@@ -429,7 +429,7 @@ fn bring_up_refuses_an_axis_speed_above_the_device_step_rate() {
     for s in cfg
         .steppers
         .iter_mut()
-        .filter(|s| crate::common::role_moves(s.role, Axis::X))
+        .filter(|s| crate::common::role_moves(s.drives, Axis::X))
     {
         s.full_steps = 400;
         s.microsteps = 128;

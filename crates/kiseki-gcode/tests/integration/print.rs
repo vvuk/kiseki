@@ -207,7 +207,7 @@ fn heated_print_on_the_trident_example() {
         for s in cfg
             .steppers
             .iter()
-            .filter(|s| crate::role_moves(s.role, axis))
+            .filter(|s| crate::role_moves(s.drives, axis))
         {
             assert_ne!(es.device, s.motor.device, "{axis:?} endstop is local");
         }
@@ -242,11 +242,9 @@ fn heated_print_at_finer_microsteps() {
         ("corexy-4z-ebb36.kdl", true, 32),
     ] {
         let mut cfg = config(printer);
-        for s in cfg
-            .steppers
-            .iter_mut()
-            .filter(|s| crate::role_moves(s.role, Axis::X) || crate::role_moves(s.role, Axis::Y))
-        {
+        for s in cfg.steppers.iter_mut().filter(|s| {
+            crate::role_moves(s.drives, Axis::X) || crate::role_moves(s.drives, Axis::Y)
+        }) {
             s.microsteps = ms;
         }
         heated_print_with(printer, cfg, can_bus, f64::INFINITY);

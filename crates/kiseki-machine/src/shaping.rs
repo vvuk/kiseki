@@ -139,9 +139,10 @@ pub struct Shaping {
 }
 
 impl Shaping {
-    /// The config's settings.
-    pub fn from_config(cfg: &PrinterConfig) -> Self {
-        let x = cfg.extruder();
+    /// The config's settings, with the pressure advance of the active
+    /// toolhead `active`'s extruder (off without one).
+    pub fn new(cfg: &PrinterConfig, active: Option<&kiseki_config::ToolheadConfig>) -> Self {
+        let x = active.and_then(|t| t.extruder.as_ref());
         Self {
             x: cfg.axes.first().and_then(|a| a.input_shaper),
             y: cfg.axes.get(1).and_then(|a| a.input_shaper),

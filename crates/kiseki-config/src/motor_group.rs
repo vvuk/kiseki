@@ -12,7 +12,7 @@
 //! it at bring-up). Two members on one DIR pin cannot occur: the pin check
 //! refuses any MCU pin used by two steppers.
 
-use crate::{Errs, Origin, RawRole, Role, StepperConfig};
+use crate::{Drives, Errs, Origin, RawRole, StepperConfig};
 
 /// Highest motor index a group member may have: the wire's motor masks
 /// are `u8` (`kiseki_proto::MotorGroupState`).
@@ -21,9 +21,9 @@ pub const MAX_MEMBER_INDEX: u8 = 7;
 /// A motor group of the config: the steppers of one kinematics role.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MotorGroupConfig {
-    /// The role whose steppers form it ([`Role::E`]: a toolhead's
-    /// extruder).
-    pub role: Role,
+    /// What its steppers drive: a kinematics role, or a toolhead's
+    /// extruder.
+    pub drives: Drives,
     /// What it is in messages: ``kinematics role `z` `` or
     /// ``toolhead "t0" extruder`` (in backticks).
     pub label: String,
@@ -159,7 +159,7 @@ fn check(
     if members.len() != r.steppers.len() {
         return None;
     }
-    let optout = if r.role == Role::E.name() {
+    let optout = if r.toolhead.is_some() {
         "or add `group=#false` to the `stepper` line to run them as independent motors"
     } else {
         "or add `group=#false` to the role to run them as independent motors"
@@ -264,7 +264,7 @@ fn check(
     }
     members.sort_by_key(|&i| steppers[i].motor.index);
     Some(MotorGroupConfig {
-        role: first.role,
+        drives: first.drives,
         label: r.label.clone(),
         device: devs[0],
         members,
@@ -284,7 +284,10 @@ fn join_and(v: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::{cross, resolve};
-    use crate::{Errs, MotorRef, Origin, RawRole, Role, StepperConfig};
+    use crate::{
+        Drives, Errs, MotorRef, Origin, RawRole, Role, StepperConfig, ToolheadConfig,
+        sort_toolheads,
+    };
 
     fn origin() -> Origin {
         Origin {
@@ -297,7 +300,7 @@ mod tests {
     fn stepper(name: &str, index: u8, invert: bool) -> StepperConfig {
         StepperConfig {
             name: name.into(),
-            role: Role::Z,
+            drives: Drives::Axis(Role::Z),
             motor: MotorRef {
                 device: 0,
                 name: format!("M{index}"),
@@ -317,6 +320,7 @@ mod tests {
     fn role(names: &[&str]) -> RawRole {
         RawRole {
             role: "z".into(),
+            toolhead: None,
             label: "kinematics role `z`".into(),
             steppers: names.iter().map(|n| (n.to_string(), origin())).collect(),
             group: true,
@@ -349,6 +353,66 @@ mod tests {
         );
         let s = [stepper("z1", 2, false), stepper("z2", 7, false)];
         assert_eq!(run(&s), (1, vec![]));
+    }
+
+    /// Two toolheads declared out of tool order: the steppers, the group
+    /// and the opted-out group all name the toolhead by its index in the
+    /// list sorted by tool number. (The loader refuses a second toolhead
+    /// for now, so this is below it.)
+    #[test]
+    fn toolhead_indices_follow_the_tool_order() {
+        let extruder = |name: &str, motor: u8, toolhead: usize| StepperConfig {
+            drives: Drives::Extruder { toolhead },
+            ..stepper(name, motor, false)
+        };
+        // Declared first: "left" tool=1 (grouped); then "right" tool=0
+        // (`group=#false`).
+        let mut steppers = vec![
+            extruder("l1", 0, 0),
+            extruder("l2", 1, 0),
+            extruder("r1", 2, 1),
+            extruder("r2", 3, 1),
+            stepper("z", 4, false),
+        ];
+        let raw = |toolhead: usize, names: &[&str], group: bool| RawRole {
+            role: "e".into(),
+            toolhead: Some(toolhead),
+            label: format!("toolhead {toolhead} extruder"),
+            group,
+            ..role(names)
+        };
+        let mut e = Errs(Vec::new(), Vec::new());
+        let (mut groups, mut opted) = resolve(
+            &mut e,
+            &[raw(0, &["l1", "l2"], true), raw(1, &["r1", "r2"], false)],
+            &steppers,
+            &["main".into()],
+        );
+        assert!(e.0.is_empty());
+        assert_eq!((groups.len(), opted.len()), (1, 1));
+        let head = |name: &str, tool: u8| ToolheadConfig {
+            name: name.into(),
+            tool,
+            heater: None,
+            part_fan: None,
+            extruder: None,
+            origin: origin(),
+        };
+        let mut toolheads = vec![head("left", 1), head("right", 0)];
+        sort_toolheads(&mut toolheads, &mut steppers, &mut groups, &mut opted);
+        let names: Vec<&str> = toolheads.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, ["right", "left"]);
+        let left = Drives::Extruder { toolhead: 1 };
+        let right = Drives::Extruder { toolhead: 0 };
+        let drives: Vec<Drives> = steppers.iter().map(|s| s.drives).collect();
+        assert_eq!(drives, [left, left, right, right, Drives::Axis(Role::Z)]);
+        assert_eq!(groups[0].drives, left);
+        assert_eq!(groups[0].label, "toolhead 0 extruder");
+        assert_eq!(opted[0].drives, right);
+        // The leader's stepper and its group agree.
+        for g in groups.iter().chain(&opted) {
+            assert_eq!(steppers[g.members()[0]].drives, g.drives);
+        }
     }
 
     #[test]

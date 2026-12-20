@@ -367,6 +367,43 @@ bring-up leaves only the device timeout. Tests: `crates/kiseki-machine/tests/int
   microstep. Hence `enable` (and `recover`) aligns every motor to the
   middle of its microstep with a half-step move that emits no step.
 
+### The active toolhead
+
+Code: `crates/kiseki-machine/src/toolhead.rs`. A stepper of the config
+drives a kinematics role or one toolhead's extruder
+(`kiseki_config::Drives`). The machine has one *active toolhead*
+(`Machine::active_toolhead`), an index into the config's toolheads,
+which are sorted by tool number:
+
+* its extruder is the pose's fourth coordinate E: its steppers are the
+  motors with an E share (`Motor::e`), every other motor has none. Its
+  limits, `instantaneous-velocity`, cross-section limit and pressure
+  advance apply to the moves;
+* its heater is the one the cold-extrusion guard reads, at queue time
+  (`Inner::move_spec`) and at commit (`Inner::commit_guard`), and the one
+  `M104`/`M109` set without `T` (`Machine::tool_heater`);
+* `Machine::extrusion_minimum` answers for any toolhead's heater (the
+  job runner's and the output actions' rule against turning it down
+  mid-print).
+
+What run-time commands change about an extruder is kept per toolhead
+(`ExtruderState`, `Machine::extruder_state`): its pressure advance and
+smoothing window. The active toolhead's is also the setting in force in
+`Shaping`; `Machine::set_pressure_advance` writes both. G-code's
+retraction state (`G10`/`G11`) belongs to the interpreter and is the
+active toolhead's.
+
+The config loader refuses a second toolhead, so the active toolhead is
+the one toolhead, fixed from bring-up on (none without a toolhead). Tool
+changing would make it change at rest between moves (the queue drained,
+so the commit-time guard reads the heater the move was queued for),
+swap the motors' E share and the shaping's pressure advance with the
+toolheads' state, and set the junction limit `instantaneous-velocity`
+of the new extruder; none of it is built. In G-code the one toolhead's
+number (its `tool=`, `T0` when left out) is accepted with no motion and
+any other tool number is refused
+([Supported G-code](user/11-supported-gcode.md#tools)).
+
 ### Moves
 
 * `move_to` plans a straight toolhead move from rest to rest
@@ -1035,7 +1072,7 @@ per-move density from the planned trapezoid or a deeper device queue.
 * **M109 / M190**: `wait_idle()`, set the target, then wait on the command
   thread while control runs on the machine threads.
 * **Cold-extrusion guard** (170 °C default): every E move is checked when
-  queued against the toolhead's heater and its extruder's
+  queued against the active toolhead's heater and its extruder's
   `min-extrude-temp` (`toolhead { heater; extruder { min-extrude-temp } }`);
   `allow-cold-extrusion #true`
   bypasses; a simulator without the heater allows. A feeding move is also

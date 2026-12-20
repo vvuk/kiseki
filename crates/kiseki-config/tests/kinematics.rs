@@ -448,7 +448,11 @@ fn cartesian_from_config() {
     assert_eq!(k.motors(), cfg.steppers.len());
     both("ender3", &k, KinematicsKind::Cartesian);
     // The extruder stepper: no axis moves it, it determines none.
-    let e = cfg.steppers.iter().position(|s| s.role == Role::E).unwrap();
+    let e = cfg
+        .steppers
+        .iter()
+        .position(|s| s.drives == Drives::Extruder { toolhead: 0 })
+        .unwrap();
     assert_eq!(k.motor_axes(e), [false; 3]);
     assert_eq!(k.jacobian(e, [1.0, 2.0, 3.0]), [0.0; 3]);
 }
@@ -459,7 +463,11 @@ fn corexy_three_z_from_config() {
     let k = Kinematics::from_config(&cfg).unwrap();
     both("trident", &k, KinematicsKind::CoreXy);
     assert_eq!(k.axis_motors(Axis::X), k.axis_motors(Axis::Y));
-    let z = cfg.steppers.iter().filter(|s| s.role == Role::Z).count();
+    let z = cfg
+        .steppers
+        .iter()
+        .filter(|s| s.drives == Drives::Axis(Role::Z))
+        .count();
     assert_eq!(k.axis_motors(Axis::Z).len(), z);
 }
 
@@ -468,7 +476,11 @@ fn corexy_four_z_from_config() {
     let cfg = config("configs/sim/corexy-4z-ebb36.kdl");
     let k = Kinematics::from_config(&cfg).unwrap();
     both("corexy4z", &k, KinematicsKind::CoreXy);
-    let z = cfg.steppers.iter().filter(|s| s.role == Role::Z).count();
+    let z = cfg
+        .steppers
+        .iter()
+        .filter(|s| s.drives == Drives::Axis(Role::Z))
+        .count();
     assert_eq!(k.axis_motors(Axis::Z).len(), z);
 }
 

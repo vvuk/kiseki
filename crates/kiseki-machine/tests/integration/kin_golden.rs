@@ -422,7 +422,7 @@ fn trident_bind(perturb: Option<u64>) -> Rec {
     for s in cfg
         .steppers
         .iter_mut()
-        .filter(|s| crate::common::role_moves(s.role, Axis::X))
+        .filter(|s| crate::common::role_moves(s.drives, Axis::X))
     {
         s.max_accel = Some(1500.0);
     }

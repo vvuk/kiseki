@@ -164,7 +164,7 @@ pub(crate) fn resolve(
     for g in &cfg.motor_groups {
         let st = &states[g.device];
         let mask = g.mask(&cfg.steppers);
-        let role = cfg.steppers[g.leader()].role.name().to_string();
+        let role = cfg.steppers[g.leader()].drives.name().to_string();
         match st.groups.iter().position(|&m| m == mask) {
             Some(w) => used.push(UsedGroup {
                 role,
