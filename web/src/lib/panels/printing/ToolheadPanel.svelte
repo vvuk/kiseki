@@ -13,16 +13,19 @@
   // click while one runs sends nothing). Advanced: each axis's limits,
   // home per axis, enable and release the motors, the jog speed, the
   // extruder's length and speed with the hotend's rule, the endstops (read
-  // on demand), the motors' position and the mesh correction.
+  // on demand), the motors' position and the mesh correction. The first
+  // line names the active toolhead (its config name and tool number) with
+  // its heater's temperature, its part fan and its extruder's steppers,
+  // all from the toolhead's relations.
   import HouseIcon from '@lucide/svelte/icons/house';
   import LockIcon from '@lucide/svelte/icons/lock';
-  import { E_STEPS, JOG_STEPS, jogWhy, reasons, stateWhy } from '../../control/controls';
+  import { E_STEPS, JOG_STEPS, fanPercent, jogWhy, reasons, stateWhy } from '../../control/controls';
   import { EXTRUDE_MAX_MM, EXTRUDE_SPEED_MAX, JOG_SPEED_MAX, firstWhy, parseNum, rangeText, type NumSpec } from '../../control/numbers';
   import { Actions } from '../../control/actions';
   import { dash, fmt } from '../../monitor/format';
   import Aside from '../Aside.svelte';
   import type { PanelProps } from '../types';
-  import type { ConfigObj, DaemonObj, EndstopState, HeaterObj, MachineObj, Summary, ToolheadObj } from '../../api/types';
+  import type { ConfigObj, DaemonObj, EndstopState, FanObj, HeaterObj, MachineObj, Summary, ToolheadObj } from '../../api/types';
   import LockLine from './LockLine.svelte';
 
   let { app, objs, view }: PanelProps = $props();
@@ -38,6 +41,10 @@
   const machine = $derived(objs.get<MachineObj>('machine'));
   const axes = $derived(objs.get<ConfigObj>('config')?.axes ?? null);
   const hotend = $derived(toolhead?.heater ? objs.get<HeaterObj>(toolhead.heater) : null);
+  const partFan = $derived(toolhead?.part_fan ? objs.get<FanObj>(toolhead.part_fan) : null);
+  // A related object's config name (`heaters.melt` -> `melt`).
+  const member = (id: string | null | undefined) => (id ? id.slice(id.indexOf('.') + 1) : null);
+  const heaterName = $derived(member(toolhead?.heater));
   const jogging = $derived(app.isBusy('machine.jog'));
   const homing = $derived(app.isBusy('machine.home'));
 
@@ -101,6 +108,14 @@
 </Aside>
 
 <div class="pp head">
+  {#if toolhead?.name}
+    <p class="hint thline" data-testid="th-name">
+      <b>{toolhead.name}</b>{#if toolhead.tool != null}&nbsp;(T{toolhead.tool}){/if}
+      {#if heaterName}<span data-testid="th-heater"> · {heaterName} {hotend ? fmt(hotend.temp, 1, '°C') : dash}</span>{/if}
+      {#if toolhead.part_fan}<span data-testid="th-fan"> · fan {member(toolhead.part_fan)} {partFan ? `${fanPercent(partFan.duty)}%` : dash}</span>{/if}
+      {#if toolhead.extruder_steppers?.length}<span data-testid="th-extruder"> · extruder {toolhead.extruder_steppers.map(member).join(', ')}</span>{/if}
+    </p>
+  {/if}
   <LockLine reason={why.move} id={ids.lock} testid="th-lock" />
   {#if homedLine}<p class="pp-lockline" id={ids.homed} data-testid="th-homed">{homedLine}</p>{/if}
   <div class="pos">
@@ -209,7 +224,7 @@
       </div>
       {#if eFieldWhy}<p class="fielderr" id={ids.e} data-testid="e-err">{eFieldWhy}</p>{/if}
       <p class="hint">
-        Needs the hotend at its min-extrude-temp or hotter (the config's; the daemon refuses below it){#if hotend}: now {fmt(hotend.temp, 1, '°C')}{/if}.
+        Needs {heaterName ? `heater ${heaterName}` : 'the hotend'} at its min-extrude-temp or hotter (the config's; the daemon refuses below it){#if hotend}: now {fmt(hotend.temp, 1, '°C')}{/if}.
       </p>
     </div>
     <dl class="kv">
@@ -233,6 +248,12 @@
 </div>
 
 <style>
+  .thline {
+    margin: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
   .pos {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));

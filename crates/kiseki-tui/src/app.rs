@@ -2799,7 +2799,9 @@ impl<B: Backend> Front for AppFront<B> {
     }
 
     fn objects(&mut self, m: &kiseki_api::objects::Model, _t_s: f64) {
-        self.0.borrow_mut().screen.objs = Some(m.clone());
+        let mut a = self.0.borrow_mut();
+        a.screen.model.hotends = crate::panel::tool_heaters(Some(m));
+        a.screen.objs = Some(m.clone());
     }
 
     fn answer(&mut self, tag: u64, r: Result<serde_json::Value, AnswerError>) {

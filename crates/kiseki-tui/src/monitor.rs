@@ -1608,6 +1608,8 @@ impl Panel for HeatPanel {
         };
         let m = &cx.extra.mon;
         let th = cx.th;
+        // The live model's toolheads (none in a replay: series colours).
+        let hot = cx.tool_heaters();
         let h = m.hello();
         let win = m.window();
         let end = m.end_t();
@@ -1618,7 +1620,7 @@ impl Panel for HeatPanel {
         let mut bad = 0;
         let mut max: f64 = 50.0;
         for (i, name) in h.heaters.iter().enumerate() {
-            let tok = theme::heater_token(name, i);
+            let tok = theme::heater_token(name, i, &hot);
             let (t, b1) = series(&win, end, range::TEMP, |s| {
                 s.heaters.get(i).and_then(|x| x.temp_c)
             });
@@ -1664,11 +1666,11 @@ impl Panel for HeatPanel {
             let g = hs.map_or(Val::Missing, |x| Val::of(Some(x.target_c), range::TEMP));
             let d = hs.map_or(Val::Missing, |x| Val::of(Some(x.duty), range::SHARE));
             let mut sp = vec![
-                sq(th, theme::heater_token(name, i)),
+                sq(th, theme::heater_token(name, i, &hot)),
                 Span::styled(panel::pad(&panel::clean(name), nw + 1), th.fg(theme::TEXT)),
                 Span::styled(
                     format!("{:>7}", t.text(1)),
-                    th.bold(th.fg(theme::heater_token(name, i))),
+                    th.bold(th.fg(theme::heater_token(name, i, &hot))),
                 ),
                 Span::styled(
                     format!(
@@ -1685,7 +1687,7 @@ impl Panel for HeatPanel {
                 Val::Ok(x) => {
                     let bw = w.saturating_sub(nw + 30).clamp(0, 20);
                     if bw >= 4 {
-                        sp.extend(bar(th, bw, x, theme::heater_token(name, i)));
+                        sp.extend(bar(th, bw, x, theme::heater_token(name, i, &hot)));
                     }
                     sp.push(Span::raw(format!(" {:>3.0}%", x * 100.0)));
                 }

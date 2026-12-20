@@ -450,10 +450,13 @@ pub struct ToolheadObj {
     /// is active (`null`: none).
     #[schemars(extend("x-unit" = "none", "x-class" = "static"))]
     pub id: Option<String>,
-    /// A name from the config (reserved: `null` until toolhead nodes
-    /// exist).
-    #[schemars(extend("x-unit" = "none", "x-class" = "reserved"))]
+    /// The config's name for it (`toolhead "<name>"`); `null` for a
+    /// toolhead 0 the config does not declare.
+    #[schemars(extend("x-unit" = "none", "x-class" = "static"))]
     pub name: Option<String>,
+    /// Its tool number (`tool=`, what `T<n>` selects; the `n` of its id).
+    #[schemars(extend("x-unit" = "none", "x-class" = "static"))]
+    pub tool: Option<u32>,
     /// Selected by the last tool selection (true for `t0` on a printer
     /// without tool changing, also while faulted or released).
     #[schemars(extend("x-unit" = "none", "x-class" = "live"))]
@@ -474,12 +477,18 @@ pub struct ToolheadObj {
     /// The extruder's nozzle diameter (`null` without an extruder).
     #[schemars(extend("x-unit" = "mm", "x-class" = "static"))]
     pub nozzle_diameter: Option<f64>,
-    /// The extruder's heater, by object id (`heaters.hotend`).
+    /// The heater that melts its filament (the toolhead's `heater`), by
+    /// object id (`heaters.hotend`).
     #[schemars(extend("x-unit" = "none", "x-class" = "static"))]
     pub heater: Option<String>,
-    /// The part fan, by object id (`fans.part`).
+    /// The part-cooling fan (the toolhead's `part-fan`), by object id
+    /// (`fans.part`).
     #[schemars(extend("x-unit" = "none", "x-class" = "static"))]
     pub part_fan: Option<String>,
+    /// The steppers that drive its extruder's filament, by object id
+    /// (`steppers.extruder`); `null` without an extruder.
+    #[schemars(extend("x-unit" = "none", "x-class" = "static"))]
+    pub extruder_steppers: Option<Vec<String>>,
     /// Tool offset (reserved: 0 until tool changing exists).
     #[schemars(extend("x-unit" = "mm", "x-class" = "reserved"))]
     pub offset: Axes3,

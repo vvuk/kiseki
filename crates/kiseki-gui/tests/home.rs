@@ -54,7 +54,7 @@ fn draw(name: &str, w: u32, h: u32, format: PixelFormat) -> Gui {
     let (mut g, _) = gui(w, h, format);
     let doc = model::read_doc(&fixture(name)).unwrap();
     let p = g.app().global::<ui::Printer>();
-    model::apply(&doc, &p);
+    model::apply(&doc, Some("hotend"), &p);
     // The fixed defaults, and nothing from the objects (no factors, no
     // part fan: the tiles show "–").
     model::choices(&kiseki_gui::defaults::Choices::default(), &p);
@@ -153,7 +153,7 @@ fn only_what_changed_is_drawn() {
             Box::new(|| {
                 let mut d = doc.clone();
                 d.heaters[0].temp = Some(245.06);
-                model::apply(&d, &p);
+                model::apply(&d, Some("hotend"), &p);
             }),
         ),
         ("z offset", Box::new(|| p.set_z_offset("−0.060".into()))),
@@ -236,7 +236,7 @@ fn slint_runs_in_virtual_time_and_sleeps_between_changes() {
 fn a_touch_from_another_thread_wakes_the_loop() {
     let (mut g, clock) = gui(800, 480, PixelFormat::Xrgb8888);
     let doc = model::read_doc(&fixture("printing")).unwrap();
-    model::apply(&doc, &g.app().global::<ui::Printer>());
+    model::apply(&doc, Some("hotend"), &g.app().global::<ui::Printer>());
     let inbox = g.inbox();
     let joiner = clock
         .spawn("toucher", {
@@ -271,7 +271,7 @@ fn the_idle_title_is_words_for_every_summary() {
     ] {
         doc.summary = s;
         doc.machine = None;
-        model::apply(&doc, &g.app().global::<ui::Printer>());
+        model::apply(&doc, Some("hotend"), &g.app().global::<ui::Printer>());
         let t = g.app().global::<ui::Printer>().get_idle_title();
         assert_eq!(t.as_str(), want);
     }
@@ -291,6 +291,14 @@ fn shown(name: &str, w: u32, h: u32, format: PixelFormat, more: Vec<UiMsg>) -> G
     g.message(UiMsg::Session(SessionUi::Link(Link::Up {
         printer: "p".into(),
     })));
+    // As the session: the objects' extra first (the toolhead's heater),
+    // then the state.
+    g.message(UiMsg::Session(SessionUi::Extra(Box::new(
+        kiseki_gui::msg::Extra {
+            hotend: Some("hotend".into()),
+            ..Default::default()
+        },
+    ))));
     g.message(UiMsg::Session(SessionUi::State(Box::new(doc))));
     g.message(UiMsg::Stop(StopUi::Line {
         up: true,

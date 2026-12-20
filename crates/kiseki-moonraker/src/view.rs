@@ -10,11 +10,11 @@
 //!
 //! | Kiseki | Klipper |
 //! |---|---|
-//! | the toolhead's heater (`toolhead.heater`) | `extruder` |
+//! | a toolhead's heater (`toolheads.t<n>.heater`) | `extruder` for the lowest tool number, `extruder<n>` for any other |
 //! | `heaters.bed` | `heater_bed` |
 //! | any other heater | `heater_generic <name>` |
 //! | `sensors.<name>` | `temperature_sensor <name>` |
-//! | the toolhead's part fan (`toolhead.part_fan`) | `fan` |
+//! | the active toolhead's part fan (`toolhead.part_fan`) | `fan` |
 //! | a fan with a heater link or the `cool` rule | `heater_fan <name>` |
 //! | a fan with the `with-motors` rule | `controller_fan <name>` |
 //! | any other fan | `fan_generic <name>` |
@@ -114,6 +114,32 @@ pub struct Names {
     pub device_boards: Vec<String>,
     /// The probe, if the printer has one: object id and config name.
     pub probe: Option<(String, String)>,
+    /// The configured toolheads, by tool number, with their Klipper
+    /// extruder names.
+    pub extruders: Vec<Extruder>,
+}
+
+/// One configured toolhead as Klipper sees it: an extruder object named
+/// after its tool number, which carries its heater.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Extruder {
+    /// The toolhead's object id (`toolheads.t0`).
+    pub toolhead: String,
+    /// Its heater's object id, if it names one.
+    pub heater: Option<String>,
+    /// The Klipper name: `extruder` for the lowest tool number (tool 0 on
+    /// every printer that numbers its toolheads from 0), `extruder<n>`
+    /// for tool `n` otherwise.
+    pub name: String,
+}
+
+impl Names {
+    /// The extruder whose heater is `id`, if any.
+    pub fn extruder_of_heater(&self, id: &str) -> Option<&Extruder> {
+        self.extruders
+            .iter()
+            .find(|e| e.heater.as_deref() == Some(id))
+    }
 }
 
 impl Names {
@@ -138,14 +164,16 @@ fn member(id: &str) -> &str {
 /// Work out every Klipper name from the model.
 pub fn names(model: &Model) -> Names {
     let th = toolhead(model);
-    let hot = th.and_then(|t| t.heater.clone());
     let part = th.and_then(|t| t.part_fan.clone());
-    let mut n = Names::default();
+    let mut n = Names {
+        extruders: extruders(model),
+        ..Names::default()
+    };
     for (id, o) in &model.objects {
         match o {
             Object::Heater(_) => {
-                let name = if Some(id.as_str()) == hot.as_deref() {
-                    "extruder".to_string()
+                let name = if let Some(e) = n.extruder_of_heater(id) {
+                    e.name.clone()
                 } else if member(id) == "bed" {
                     "heater_bed".to_string()
                 } else {
@@ -187,6 +215,35 @@ pub fn names(model: &Model) -> Names {
         }
     }
     n
+}
+
+/// The configured toolheads (a member with a config name; toolhead 0
+/// of a config that declares none has none) by tool number, with their
+/// Klipper names.
+fn extruders(model: &Model) -> Vec<Extruder> {
+    let mut ths: Vec<(u32, &str, &ToolheadObj)> = model
+        .objects
+        .iter()
+        .filter_map(|(id, o)| match o {
+            Object::Toolhead(t) if id.starts_with("toolheads.") && t.name.is_some() => {
+                Some((t.tool?, id.as_str(), t))
+            }
+            _ => None,
+        })
+        .collect();
+    ths.sort_by_key(|(tool, _, _)| *tool);
+    let lowest = ths.first().map(|(tool, _, _)| *tool);
+    ths.into_iter()
+        .map(|(tool, id, t)| Extruder {
+            toolhead: id.to_string(),
+            heater: t.heater.clone(),
+            name: if Some(tool) == lowest {
+                "extruder".to_string()
+            } else {
+                format!("extruder{tool}")
+            },
+        })
+        .collect()
 }
 
 /// The active toolhead view.
@@ -421,7 +478,7 @@ fn virtual_sdcard(model: &Model, ctx: &ViewCtx) -> Value {
 }
 
 /// `toolhead`: axes, limits and the position.
-fn toolhead_obj(model: &Model, th: Option<&ToolheadObj>, ctx: &ViewCtx) -> Value {
+fn toolhead_obj(model: &Model, names: &Names, th: Option<&ToolheadObj>, ctx: &ViewCtx) -> Value {
     let homed: String = th
         .map(|t| {
             ["x", "y", "z"]
@@ -449,7 +506,12 @@ fn toolhead_obj(model: &Model, th: Option<&ToolheadObj>, ctx: &ViewCtx) -> Value
         // Placeholder: the commanded G-code position is macro-only in the
         // daemon, so the live position stands in for it (K-717).
         "position": coord4(th.map(|t| t.live_position).unwrap_or_default(), 0.0),
-        "extruder": if th.and_then(|t| t.heater.as_ref()).is_some() { "extruder" } else { "" },
+        // The active toolhead's extruder, when it has a heater to report.
+        "extruder": th
+            .and_then(|t| t.id.as_deref())
+            .and_then(|id| names.extruders.iter().find(|e| e.toolhead == id))
+            .filter(|e| e.heater.is_some())
+            .map_or("", |e| e.name.as_str()),
         "max_velocity": limit(
             motion.and_then(|m| m.velocity),
             cfg.and_then(|c| c.kinematics.max_velocity),
@@ -716,7 +778,7 @@ pub fn build(model: &Model, ctx: &ViewCtx) -> Objects {
     out.insert("exclude_object".into(), exclude_object(job, ctx));
     out.insert("gcode".into(), json!({"commands": gcode_commands(ctx)}));
     out.insert("virtual_sdcard".into(), virtual_sdcard(model, ctx));
-    out.insert("toolhead".into(), toolhead_obj(model, th, ctx));
+    out.insert("toolhead".into(), toolhead_obj(model, &names, th, ctx));
     out.insert("gcode_move".into(), gcode_move(model, th));
     out.insert("motion_report".into(), motion_report(model, th));
     out.insert(
@@ -745,7 +807,7 @@ pub fn build(model: &Model, ctx: &ViewCtx) -> Objects {
             continue;
         };
         let mut fields = heater_fields(h);
-        if name == "extruder" {
+        if names.extruder_of_heater(id).is_some() {
             fields.insert(
                 "can_extrude".into(),
                 Value::Bool(h.temp.is_some_and(|t| t >= ASSUMED_MIN_EXTRUDE_TEMP)),
@@ -874,7 +936,8 @@ pub(crate) mod tests {
         };
         let toolhead = ToolheadObj {
             id: Some("toolheads.t0".into()),
-            name: None,
+            name: Some("t0".into()),
+            tool: Some(0),
             active: true,
             position: Default::default(),
             live_position: Axes3Opt {
@@ -887,6 +950,7 @@ pub(crate) mod tests {
             nozzle_diameter: Some(0.4),
             heater: Some("heaters.hotend".into()),
             part_fan: Some("fans.part".into()),
+            extruder_steppers: Some(vec!["steppers.extruder".into()]),
             offset: Default::default(),
         };
         Model {
@@ -1068,6 +1132,120 @@ pub(crate) mod tests {
             }
         }
         m
+    }
+
+    /// [`model`] with its toolhead renamed `left` and numbered 2, its
+    /// heater `melt` (not `hotend`) and its part fan `blower` (not
+    /// `part`); a fan named `part` that is no toolhead's part fan and a
+    /// heater named `hotend` that is no toolhead's heater stay ordinary.
+    pub(crate) fn model_renamed() -> Model {
+        let mut m = model();
+        let rename = |id: &str| match id {
+            "heaters.hotend" => "heaters.melt".to_string(),
+            "fans.part" => "fans.blower".to_string(),
+            "fans.extra" => "fans.part".to_string(),
+            "heaters.chamber" => "heaters.hotend".to_string(),
+            "toolheads.t0" => "toolheads.t2".to_string(),
+            x => x.to_string(),
+        };
+        for (id, o) in &mut m.objects {
+            *id = rename(id);
+            match o {
+                Object::Toolhead(t) => {
+                    t.id = Some("toolheads.t2".into());
+                    t.name = Some("left".into());
+                    t.tool = Some(2);
+                    t.heater = Some("heaters.melt".into());
+                    t.part_fan = Some("fans.blower".into());
+                }
+                Object::Fan(f) if f.heater.is_some() => f.heater = Some("heaters.melt".into()),
+                _ => {}
+            }
+        }
+        // Toolhead 0 is in every model; with no such toolhead configured
+        // it has no name and links nothing.
+        m.objects.push((
+            "toolheads.t0".into(),
+            Object::Toolhead(ToolheadObj {
+                id: Some("toolheads.t0".into()),
+                name: None,
+                tool: Some(0),
+                active: false,
+                position: Default::default(),
+                live_position: Default::default(),
+                homed: AxesBool::default(),
+                filament_diameter: None,
+                nozzle_diameter: None,
+                heater: None,
+                part_fan: None,
+                extruder_steppers: None,
+                offset: Default::default(),
+            }),
+        ));
+        m
+    }
+
+    /// The hotend and the part fan come from the toolhead, whatever they
+    /// are called: a toolhead numbered 2 alone is still `extruder` (the
+    /// lowest tool number), so clients that expect one keep working.
+    #[test]
+    fn extruder_and_fan_come_from_the_toolhead_not_from_names() {
+        let m = model_renamed();
+        let n = names(&m);
+        assert_eq!(n.of("heaters.melt"), Some("extruder"));
+        assert_eq!(n.of("fans.blower"), Some("fan"));
+        assert_eq!(n.of("heaters.hotend"), Some("heater_generic hotend"));
+        assert_eq!(n.of("fans.part"), Some("fan_generic part"));
+        assert_eq!(n.of("fans.hotend-fan"), Some("heater_fan hotend-fan"));
+        let v = build(&m, &ViewCtx::default());
+        assert_eq!(v["extruder"]["temperature"], json!(205.0));
+        assert_eq!(v["extruder"]["can_extrude"], json!(true));
+        assert_eq!(v["toolhead"]["extruder"], json!("extruder"));
+        assert_eq!(v["fan"]["speed"], json!(0.5));
+        assert!(!v.contains_key("extruder2"));
+        assert!(v["heater_generic hotend"].get("can_extrude").is_none());
+        let c = &v["configfile"]["settings"];
+        assert_eq!(c["extruder"]["nozzle_diameter"], json!(0.4));
+        assert_eq!(c["heater_fan hotend-fan"]["heater"], json!("extruder"));
+    }
+
+    /// Two toolheads (synthetic: a config with two is refused until tool
+    /// changing exists): tool 0 is `extruder`, tool 1 `extruder1`, each
+    /// with its own heater and diameters; `toolhead.extruder` names the
+    /// active one.
+    #[test]
+    fn a_second_toolhead_is_extruder_n() {
+        let mut m = model();
+        let mut t1 = match m.get("toolheads.t0") {
+            Some(Object::Toolhead(t)) => t.clone(),
+            _ => unreachable!(),
+        };
+        t1.id = Some("toolheads.t1".into());
+        t1.name = Some("right".into());
+        t1.tool = Some(1);
+        t1.active = false;
+        t1.heater = Some("heaters.chamber".into());
+        t1.part_fan = Some("fans.extra".into());
+        t1.nozzle_diameter = Some(0.6);
+        m.objects
+            .push(("toolheads.t1".into(), Object::Toolhead(t1)));
+        let n = names(&m);
+        assert_eq!(n.of("heaters.hotend"), Some("extruder"));
+        assert_eq!(n.of("heaters.chamber"), Some("extruder1"));
+        // `fan` is the active toolhead's part fan only.
+        assert_eq!(n.of("fans.extra"), Some("fan_generic extra"));
+        let v = build(&m, &ViewCtx::default());
+        assert_eq!(v["toolhead"]["extruder"], json!("extruder"));
+        assert_eq!(v["extruder1"]["temperature"], json!(30.0));
+        assert_eq!(v["extruder1"]["can_extrude"], json!(false));
+        assert_eq!(
+            v["configfile"]["settings"]["extruder1"]["nozzle_diameter"],
+            json!(0.6)
+        );
+        assert_eq!(
+            v["heaters"]["available_heaters"],
+            json!(["extruder", "heater_bed", "extruder1"])
+        );
     }
 
     #[test]

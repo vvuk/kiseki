@@ -385,6 +385,7 @@ fn kinds() -> Vec<(&'static str, Object)> {
     let toolhead = ToolheadObj {
         id: Some("toolheads.t0".into()),
         name: Some("left".into()),
+        tool: Some(0),
         active: true,
         position: Axes4Opt {
             x: Some(1.0),
@@ -402,6 +403,7 @@ fn kinds() -> Vec<(&'static str, Object)> {
         nozzle_diameter: Some(0.4),
         heater: Some("heaters.hotend".into()),
         part_fan: Some("fans.part".into()),
+        extruder_steppers: Some(vec!["steppers.extruder".into()]),
         offset: Axes3::default(),
     };
     let st = diagnostics();

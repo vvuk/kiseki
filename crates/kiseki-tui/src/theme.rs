@@ -213,10 +213,10 @@ pub const WARN_BG_LIGHT: Color = Color::Rgb(0xf6, 0xec, 0xe0);
 /// Series colours in order (`--ser-0` .. `--ser-7`).
 const SERIES: [Token; 8] = [SER_0, SER_1, SER_2, SER_3, SER_4, SER_5, SER_6, SER_7];
 
-/// What a heater is by its name, as `heaterRole` in
-/// `web/src/lib/shell/status.ts`: `bed` or `plate` the bed, `chamber` or
-/// `enclosure` the chamber, `hotend`, `extruder`, `nozzle`, `tool` or
-/// `e<N>` an extruder.
+/// What a heater is, as `heaterRole` in `web/src/lib/shell/status.ts`:
+/// a toolhead's heater (in `hotends`, from the toolheads' `heater`
+/// relation; [`crate::panel::tool_heaters`]) an extruder; by its name,
+/// `bed` or `plate` the bed, `chamber` or `enclosure` the chamber.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HeaterRole {
     /// A hot end.
@@ -227,24 +227,17 @@ pub enum HeaterRole {
     Chamber,
 }
 
-/// The role of a heater by its name; `None`: none of the known ones.
-pub fn heater_role(name: &str) -> Option<HeaterRole> {
+/// The role of a heater; `None`: none of the known ones.
+pub fn heater_role(name: &str, hotends: &[String]) -> Option<HeaterRole> {
+    if hotends.iter().any(|h| h == name) {
+        return Some(HeaterRole::Extruder);
+    }
     let n = name.to_lowercase();
     if n.contains("bed") || n.contains("plate") {
         return Some(HeaterRole::Bed);
     }
     if n.contains("chamber") || n.contains("enclosure") {
         return Some(HeaterRole::Chamber);
-    }
-    let e_n = n
-        .strip_prefix('e')
-        .is_some_and(|r| r.chars().all(|c| c.is_ascii_digit()));
-    if ["hotend", "extruder", "nozzle", "tool"]
-        .iter()
-        .any(|w| n.contains(w))
-        || e_n
-    {
-        return Some(HeaterRole::Extruder);
     }
     None
 }
@@ -254,10 +247,11 @@ pub fn series(i: usize) -> Token {
     SERIES[i % SERIES.len()]
 }
 
-/// A heater's colour (the `index`-th heater in the daemon's order), as
-/// `heaterColor` in `web/src/lib/shell/status.ts`.
-pub fn heater_token(name: &str, index: usize) -> Token {
-    match heater_role(name) {
+/// A heater's colour (the `index`-th heater in the daemon's order;
+/// `hotends` as for [`heater_role`]), as `heaterColor` in
+/// `web/src/lib/shell/status.ts`.
+pub fn heater_token(name: &str, index: usize, hotends: &[String]) -> Token {
+    match heater_role(name, hotends) {
         Some(HeaterRole::Extruder) => HOT,
         Some(HeaterRole::Bed) => COOL,
         Some(HeaterRole::Chamber) => CHAMBER,
@@ -1139,14 +1133,18 @@ mod tests {
 
     #[test]
     fn heater_colours_follow_the_web() {
-        assert_eq!(heater_token("extruder", 0), HOT);
-        assert_eq!(heater_token("hotend", 0), HOT);
-        assert_eq!(heater_token("e1", 3), HOT);
-        assert_eq!(heater_token("heater_bed", 1), COOL);
-        assert_eq!(heater_token("chamber", 2), CHAMBER);
-        assert_eq!(heater_token("dryer", 0), SER_2);
-        assert_eq!(heater_token("dryer", 6), SER_0);
-        assert_eq!(heater_role("eddy"), None);
+        // The hotend is the toolhead's heater, whatever its name; a
+        // heater named `hotend` or `extruder` that is no toolhead's is
+        // an ordinary one.
+        let hot = ["melt".to_string()];
+        assert_eq!(heater_token("melt", 0, &hot), HOT);
+        assert_eq!(heater_token("hotend", 0, &hot), SER_2);
+        assert_eq!(heater_token("extruder", 3, &hot), SER_5);
+        assert_eq!(heater_token("heater_bed", 1, &[]), COOL);
+        assert_eq!(heater_token("chamber", 2, &[]), CHAMBER);
+        assert_eq!(heater_token("dryer", 0, &[]), SER_2);
+        assert_eq!(heater_token("dryer", 6, &[]), SER_0);
+        assert_eq!(heater_role("eddy", &hot), None);
     }
 
     #[test]

@@ -2085,3 +2085,28 @@ fn a_macro_reads_the_factors_cell() {
     assert_eq!(out.join("\n"), "s 100\ns 70 f 105");
     down(m, sim);
 }
+
+/// A toolhead's macro names follow its tool number: a toolhead `left`
+/// numbered 2 is `printer.toolheads.t2` and the view `printer.toolhead`;
+/// its name, its extruder's diameters and the homed flags read from it
+/// (without the daemon's object model).
+#[test]
+fn toolhead_names_follow_the_tool_number() {
+    let extra = "remove toolhead \"t0\"\n\
+        toolhead \"left\" tool=2 {\n\
+            heater \"hotend\"\n\
+            part-fan \"part\"\n\
+            extruder { stepper \"extruder\"; nozzle-diameter 0.6; min-extrude-temp 170; }\n\
+        }\n"
+    .to_string()
+        + &mac(
+            "TH",
+            "        ECHO {printer.toolhead.name} {printer.toolheads.t2.name} {printer.toolheads.t2.nozzle_diameter} {printer.toolheads.t2.homed.x} {printer.toolheads.t2.homed.all}",
+        );
+    let cfg = config("toolhead-t2", &extra);
+    let mut it = Interpreter::default();
+    let (out, err, m, sim) = run(&cfg, &mut it, &["TH"]);
+    assert_eq!(err, None);
+    assert_eq!(out, ["left left 0.6 false false"]);
+    down(m, sim);
+}

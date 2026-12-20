@@ -1,0 +1,39 @@
+// TEST FIXTURE, simulator only: the Ender 3 test config with its toolhead,
+// hotend heater and fans renamed, and the toolhead numbered 2. Nothing in
+// the daemon API, ks-moonraker or a front end may find the hotend or the
+// part fan by a name (`hotend`, `part`, `extruder`, `t0`): they come from
+// the toolhead. Tests of those layers load this file.
+//
+//   ks-printer serve --config configs/sim/ender3-toolhead-names.kdl --sim
+format-version 1
+include "../printers/ender3-skr-mini-test-fixture.kdl"
+
+remove toolhead "t0"
+remove heater "hotend"
+remove fan "part"
+remove fan "hotend-fan"
+
+heater "melt" output="main:HE0" sensor="main:TH0" {
+    sensor-type "ntc-100k-3950"
+    max-temp 275
+    max-target 260
+    control "bang-bang" { hysteresis 2; }
+}
+fan "blower" output="main:FAN0"
+fan "sink" output="main:FAN1" {
+    heater "melt"
+    on-above 50
+}
+
+toolhead "left" tool=2 {
+    heater "melt"
+    part-fan "blower"
+    extruder {
+        stepper "extruder"
+        max-velocity 50
+        max-accel 3000
+        max-extrude-only-velocity 40
+        max-extrude-only-accel 3000
+        min-extrude-temp 170
+    }
+}

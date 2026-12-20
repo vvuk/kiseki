@@ -30,21 +30,18 @@ pub fn printer_name(doc: &StateDoc) -> String {
         .to_string()
 }
 
-/// What a heater is, by its name, as the web decides it: `bed` or
-/// `plate` the bed, `chamber` or `enclosure` the chamber, `hotend`,
-/// `extruder`, `nozzle`, `tool` or `e<N>` an extruder.
-pub fn heater_role(name: &str) -> ui::HeaterRole {
+/// What a heater is, as the web decides it: the toolhead's heater
+/// (`hotend`, its config name, from the toolhead's relation) the hotend;
+/// by its name, `bed` or `plate` the bed, `chamber` or `enclosure` the
+/// chamber.
+pub fn heater_role(name: &str, hotend: Option<&str>) -> ui::HeaterRole {
     let n = name.to_lowercase();
-    if n.contains("bed") || n.contains("plate") {
+    if Some(name) == hotend {
+        ui::HeaterRole::Hotend
+    } else if n.contains("bed") || n.contains("plate") {
         ui::HeaterRole::Bed
     } else if n.contains("chamber") || n.contains("enclosure") {
         ui::HeaterRole::Chamber
-    } else if ["hotend", "extruder", "nozzle", "tool"]
-        .iter()
-        .any(|k| n.contains(k))
-        || (n.starts_with('e') && n[1..].chars().all(|c| c.is_ascii_digit()))
-    {
-        ui::HeaterRole::Hotend
     } else {
         ui::HeaterRole::Other
     }
@@ -84,7 +81,7 @@ fn target(t: f64) -> String {
     }
 }
 
-fn heater_view(h: &HeaterState, i: usize) -> ui::HeaterView {
+fn heater_view(h: &HeaterState, i: usize, hotend: Option<&str>) -> ui::HeaterView {
     ui::HeaterView {
         name: h.name.as_str().into(),
         temp: temp(h.temp).into(),
@@ -95,7 +92,7 @@ fn heater_view(h: &HeaterState, i: usize) -> ui::HeaterView {
         } else {
             "off".into()
         },
-        role: heater_role(&h.name),
+        role: heater_role(&h.name, hotend),
         index: i as i32,
         key: h.name.as_str().into(),
         power: format!("{:.0}%", (h.duty * 100.0).clamp(0.0, 100.0)).into(),
@@ -127,15 +124,16 @@ fn update<T: Clone + PartialEq + 'static>(current: ModelRc<T>, rows: Vec<T>) -> 
     Some(ModelRc::new(VecModel::from(rows)))
 }
 
-/// Fill the screens' model from a state document.
-pub fn apply(doc: &StateDoc, p: &ui::Printer<'_>) {
+/// Fill the screens' model from a state document; `hotend`: the active
+/// toolhead's heater (`Extra::hotend`), which takes the hotend's colour.
+pub fn apply(doc: &StateDoc, hotend: Option<&str>, p: &ui::Printer<'_>) {
     p.set_name(printer_name(doc).into());
 
     let mut heaters: Vec<ui::HeaterView> = doc
         .heaters
         .iter()
         .enumerate()
-        .map(|(i, h)| heater_view(h, i))
+        .map(|(i, h)| heater_view(h, i, hotend))
         .collect();
     let chips: Vec<ui::HeaterView> = heaters.iter().take(2).cloned().collect();
     let n = heaters.len();
@@ -145,7 +143,8 @@ pub fn apply(doc: &StateDoc, p: &ui::Printer<'_>) {
         temp_short: temp_short(s.temp).into(),
         target: "sensor".into(),
         target_short: "".into(),
-        role: heater_role(&s.name),
+        // A sensor is never a toolhead's heater.
+        role: heater_role(&s.name, None),
         index: (n + i) as i32,
         key: SharedString::new(),
         power: SharedString::new(),
@@ -344,12 +343,14 @@ mod tests {
 
     #[test]
     fn roles_as_the_web() {
-        assert_eq!(heater_role("hotend"), ui::HeaterRole::Hotend);
-        assert_eq!(heater_role("e1"), ui::HeaterRole::Hotend);
-        assert_eq!(heater_role("heater_bed"), ui::HeaterRole::Bed);
-        assert_eq!(heater_role("Chamber"), ui::HeaterRole::Chamber);
-        assert_eq!(heater_role("mcu"), ui::HeaterRole::Other);
-        assert_eq!(heater_role("e"), ui::HeaterRole::Hotend);
+        // The hotend is the toolhead's heater, whatever its name; a
+        // heater named `hotend` that is not the toolhead's is not.
+        assert_eq!(heater_role("melt", Some("melt")), ui::HeaterRole::Hotend);
+        assert_eq!(heater_role("hotend", Some("melt")), ui::HeaterRole::Other);
+        assert_eq!(heater_role("e1", None), ui::HeaterRole::Other);
+        assert_eq!(heater_role("heater_bed", None), ui::HeaterRole::Bed);
+        assert_eq!(heater_role("Chamber", None), ui::HeaterRole::Chamber);
+        assert_eq!(heater_role("mcu", None), ui::HeaterRole::Other);
     }
 
     #[test]

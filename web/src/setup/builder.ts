@@ -179,8 +179,9 @@ export function rolesOf(kind: string | null): string[] | null {
   return null;
 }
 
-/** One line on what a component is. */
-export function summaryOf(n: OutlineNode): string {
+/** One line on what a component is; `partFans`: the fans a toolhead
+ *  names as its `part-fan`. */
+export function summaryOf(n: OutlineNode, partFans: ReadonlySet<string> = new Set()): string {
   const parts: string[] = [];
   const add = (s: string | null | undefined) => {
     if (s) parts.push(s);
@@ -242,7 +243,7 @@ export function summaryOf(n: OutlineNode): string {
       add(str(propOf(n, 'output')));
       const h = valueOf(n, 'heater');
       if (h !== undefined) add(`follows ${fmt(h)}${valueOf(n, 'on-above') !== undefined ? ` above ${fmt(valueOf(n, 'on-above'))} °C` : ''}`);
-      else if (argOf(n) === 'part') add('part cooling (M106)');
+      else if (partFans.has(argOf(n) ?? '')) add('part cooling (M106)');
       else if (childOf(n, 'with-motors')) add('runs with the motors');
       else if (childOf(n, 'cool')) add('cools on a sensor');
       else add('manual');
@@ -296,6 +297,7 @@ export const componentKey = (name: string, arg: string | null) => (arg === null 
 /** The components of the merged config, with the diagnostics placed on
  *  this file's nodes (`marks`: per top-level index). */
 export function components(merged: Merged[], marks: Map<number, { errors: number; warnings: number; message: string | null }>): Component[] {
+  const partFans = new Set(merged.filter((m) => m.name === 'toolhead').map((m) => str(valueOf(m.node, 'part-fan')) ?? ''));
   return merged.map((m) => {
     const k = m.path ? marks.get(m.path[0]) : undefined;
     const showArg = m.arg !== null && m.name !== 'include' && m.name !== 'remove';
@@ -304,7 +306,7 @@ export function components(merged: Merged[], marks: Map<number, { errors: number
       name: m.name,
       arg: m.arg,
       title: showArg ? `${m.name} ${m.arg}` : m.name,
-      summary: summaryOf(m.node),
+      summary: summaryOf(m.node, partFans),
       group: groupOf(m.name),
       path: m.path,
       from: m.path ? null : m.from,

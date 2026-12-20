@@ -49,6 +49,8 @@ pub struct Model {
     pub scroll: usize,
     /// The running line.
     pub busy: Option<String>,
+    /// The toolheads' heaters (the hotend colour), from the objects.
+    pub hotends: Vec<String>,
 }
 
 impl Model {
@@ -363,13 +365,16 @@ fn job_lines(th: &Theme, d: &StateDoc, width: usize) -> Vec<Line<'static>> {
     v
 }
 
-fn thermal_lines(th: &Theme, d: &StateDoc) -> Vec<Line<'static>> {
+fn thermal_lines(th: &Theme, d: &StateDoc, hotends: &[String]) -> Vec<Line<'static>> {
     let mut v = Vec::new();
     let temp = |t: Option<f64>| t.map_or("   --".into(), |t| format!("{t:>5.1}"));
     for (i, h) in d.heaters.iter().enumerate() {
         let hot = h.target > 0.0;
         let mut s = vec![
-            Span::styled(temp(h.temp), th.fg(theme::heater_token(&h.name, i))),
+            Span::styled(
+                temp(h.temp),
+                th.fg(theme::heater_token(&h.name, i, hotends)),
+            ),
             Span::styled(
                 format!(" / {:>3.0} °C", h.target),
                 if hot { th.fg(theme::TEXT) } else { th.dim() },
@@ -470,7 +475,7 @@ fn panel(buf: &mut Buffer, m: &Model, th: &Theme, area: Rect, stale: Option<&str
         Paragraph::new(job_lines(th, d, cols[1].width as usize))
             .block(block("job"))
             .render(cols[1], buf);
-        Paragraph::new(thermal_lines(th, d))
+        Paragraph::new(thermal_lines(th, d, &m.hotends))
             .block(block("thermal"))
             .render(cols[2], buf);
     } else {
@@ -482,7 +487,7 @@ fn panel(buf: &mut Buffer, m: &Model, th: &Theme, area: Rect, stale: Option<&str
         Paragraph::new(left)
             .block(block(&first))
             .render(cols[0], buf);
-        Paragraph::new(thermal_lines(th, d))
+        Paragraph::new(thermal_lines(th, d, &m.hotends))
             .block(block("thermal"))
             .render(cols[1], buf);
     }
@@ -498,9 +503,10 @@ fn panel_height(m: &Model, th: &Theme, width: u16) -> u16 {
         printer_lines(m, th, d)
             .len()
             .max(job_lines(th, d, 30).len())
-            .max(thermal_lines(th, d).len())
+            .max(thermal_lines(th, d, &m.hotends).len())
     } else {
-        (printer_lines(m, th, d).len() + job_lines(th, d, 30).len()).max(thermal_lines(th, d).len())
+        (printer_lines(m, th, d).len() + job_lines(th, d, 30).len())
+            .max(thermal_lines(th, d, &m.hotends).len())
     };
     (n as u16 + 1).min(14)
 }

@@ -367,7 +367,7 @@ The table lists every readable name, without the `printer.` in front.
 
 | object | fields |
 |---|---|
-| `toolhead` | `position.x` `.y` `.z` `.e`: where the queued moves end, in G-code coordinates, mm. `live_position.x` `.y` `.z`: where the nozzle is now, in machine coordinates, mm. `homed.x` `.y` `.z`. `offset.x` `.y` `.z` (mm). `filament_diameter`, `nozzle_diameter` (mm), from the toolhead's `extruder` in the config. `active`, `heater`, `part_fan`, `id`, `name`. |
+| `toolhead` | `position.x` `.y` `.z` `.e`: where the queued moves end, in G-code coordinates, mm. `live_position.x` `.y` `.z`: where the nozzle is now, in machine coordinates, mm. `homed.x` `.y` `.z`. `offset.x` `.y` `.z` (mm). `filament_diameter`, `nozzle_diameter` (mm), from the toolhead's `extruder` in the config. `name`: the toolhead's name in the config (`toolhead "t0"`). `tool`: its tool number. `heater`, `part_fan`: the ids of its heater and part fan (`heaters.hotend`). `active`, `id`. |
 | `homed` | `x`, `y`, `z`, and `xy`, `xz`, `yz`, `all`: whether those axes are all homed. The same names work under `toolhead.homed`. |
 | `machine` | `state`: `ready`, `faulted`, `configured` and the other machine states. `reason`, `fault_released`, `release_in_s`, `idle_timeout_s`, `idle_release_in_s`, `age_s`, `clock_samples`, `lock_hold_max_s`. `motor_position.x` `.y` `.z` (mm). `mesh_correction.x`, `.y`, `.mesh`, `.logical_z`, `.motor_z` (mm), `.fade` (0 to 1). |
 | `motion` | `velocity`, `accel`, `square_corner_velocity`: the limits for moves queued from now on, the config's or lower ones set by `SET_VELOCITY_LIMIT`. `last_move.cruise`: the cruise speed of the last queued move after every limit and the `M220` factor, mm/s; a short move may not reach it. |
@@ -390,9 +390,13 @@ The table lists every readable name, without the `printer.` in front.
 | `calibration.eddy` | Only with an eddy probe. `probe`, `problem`, `closed`, `uncalibrated`. `calibrated.points`, `.rms_mm`, `.max_residual_mm`. `last_reading.at`, `.text`, `.freq_hz`, `.std_hz`, `.height_mm`, `.samples`, `.errors`, `.far`, and `last_reading_t_s`. `last_result.ok`, `.message`, `.calibration.points`, `.calibration.rms_mm`, `.calibration.max_residual_mm`. `session.id`, `.started_by`, `.step`. `sweep.index`, `.total`, `.z`. |
 | `sim` | `can_bus_frames`, `toolhead.x` `.y` `.z`. |
 
-`printer.toolhead` is the active toolhead, and `printer.toolheads.t0`
-is toolhead 0, with the same fields. They are the same, because toolhead
-0 is the only one.
+`printer.toolhead` is the active toolhead. `printer.toolheads.t<n>` is
+the toolhead with tool number `n` (its `tool=`, 0 when left out), with the
+same fields: on a printer with one toolhead, numbered 0, `printer.toolhead`
+and `printer.toolheads.t0` are the same. `toolheads.t0` exists on every
+printer; on one whose toolhead has another number, it is an empty toolhead
+that is not active: its `name` is a load error, its positions have no
+value and its `homed` flags are false.
 
 ### When a value is read
 
@@ -421,7 +425,8 @@ input shaper on X", "no value now". In particular:
 * `shaper.x.frequency` and `.damping` are an error while the axis has no
   shaper.
 * `toolhead.filament_diameter` and `.nozzle_diameter` are a load error in
-  a config whose toolhead has no `extruder`.
+  a config whose toolhead has no `extruder`, and `toolhead.name` in a
+  config with no toolhead.
 
 `toolhead.position.*` and `motion.last_move.cruise` are computed only for
 macros, and always read `null` in the API. `homed.all`, the pairs and

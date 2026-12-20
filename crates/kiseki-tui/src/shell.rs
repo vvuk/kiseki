@@ -894,7 +894,9 @@ struct Chip {
     tok: Token,
 }
 
-fn chips(d: Option<&StateDoc>) -> Vec<Chip> {
+/// The heater chips; `hot`: the toolheads' heaters
+/// ([`crate::panel::tool_heaters`]).
+fn chips(d: Option<&StateDoc>, hot: &[String]) -> Vec<Chip> {
     let Some(d) = d else { return Vec::new() };
     d.heaters
         .iter()
@@ -903,7 +905,7 @@ fn chips(d: Option<&StateDoc>) -> Vec<Chip> {
             name: h.name.clone(),
             now: h.temp.map_or("—".into(), |t| format!("{t:.0}")),
             target: format!("/{:.0}", h.target),
-            tok: theme::heater_token(&h.name, i),
+            tok: theme::heater_token(&h.name, i, hot),
         })
         .collect()
 }
@@ -947,7 +949,7 @@ fn top_bar(buf: &mut Buffer, s: &Screen, now: Instant, r: Rect) -> Rect {
     buf.set_style(r, th.bar());
     let doc = s.live_doc().or(s.model.doc.as_ref());
     let (ptext, pf, pb) = pill(s);
-    let chips = chips(doc);
+    let chips = chips(doc, &crate::panel::tool_heaters(s.objs.as_ref()));
     let devs = doc.and_then(|d| d.machine.as_ref()).map(|m| {
         let up = m.devices.iter().filter(|d| d.link_failed.is_none()).count();
         (up, m.devices.len())
@@ -1124,7 +1126,10 @@ fn status_line(buf: &mut Buffer, s: &Screen, now: Instant, r: Rect) -> Rect {
     let pill_text = crate::panel::fit(&format!(" {ptext} "), room);
     let pill_w = Line::from(pill_text.as_str()).width() as u16;
     let mut v = vec![Span::styled(pill_text, th.pill(pf, pb))];
-    for c in chips(s.model.doc.as_ref()) {
+    for c in chips(
+        s.model.doc.as_ref(),
+        &crate::panel::tool_heaters(s.objs.as_ref()),
+    ) {
         v.push(Span::styled(format!(" {} ", c.name), th.fg(theme::TEXT_3)));
         // A stale state is drawn dimmed.
         let st = if s.stale() { th.dim() } else { th.fg(c.tok) };

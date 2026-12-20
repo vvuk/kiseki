@@ -45,10 +45,24 @@ fn axis_of(t: Topic) -> usize {
     usize::from(matches!(t, Topic::ShaperY | Topic::ApplyY))
 }
 
+/// The bed when the settings file names none: the first heater named as
+/// a bed (`bed`, `plate`) that is no toolhead's heater, so a hotend
+/// called `hotplate` is never given the bed's target or fit.
+fn fallback_bed<'a, S: AsRef<str>>(
+    heaters: impl IntoIterator<Item = &'a str>,
+    tool_heaters: impl IntoIterator<Item = S> + Clone,
+) -> Option<String> {
+    heaters
+        .into_iter()
+        .filter(|h| !tool_heaters.clone().into_iter().any(|t| t.as_ref() == *h))
+        .find(|h| crate::model::heater_role(h, None) == ui::HeaterRole::Bed)
+        .map(str::to_string)
+}
+
 impl St {
-    /// The hotend's and the bed's config names (the toolhead's heater,
-    /// else the first hotend; the settings file's `bed-heater`, else the
-    /// first bed), as the presets and the fits use them.
+    /// The hotend's and the bed's config names (the toolhead's heater;
+    /// the settings file's `bed-heater`, else the first heater named as a
+    /// bed that is no toolhead's), as the presets and the fits use them.
     pub(super) fn hotend_and_bed(&self) -> [Option<String>; 2] {
         let hs = self
             .doc
@@ -59,21 +73,17 @@ impl St {
             .extra
             .hotend
             .clone()
-            .filter(|h| hs.iter().any(|x| &x.name == h))
-            .or_else(|| {
-                hs.iter()
-                    .find(|h| crate::model::heater_role(&h.name) == ui::HeaterRole::Hotend)
-                    .map(|h| h.name.clone())
-            });
+            .filter(|h| hs.iter().any(|x| &x.name == h));
         let bed = self
             .choices
             .bed
             .clone()
             .filter(|b| hs.iter().any(|x| &x.name == b))
             .or_else(|| {
-                hs.iter()
-                    .find(|h| crate::model::heater_role(&h.name) == ui::HeaterRole::Bed)
-                    .map(|h| h.name.clone())
+                fallback_bed(
+                    hs.iter().map(|h| h.name.as_str()),
+                    self.extra.hotend.iter().chain(&self.extra.tool_heaters),
+                )
             });
         [hotend, bed]
     }
@@ -827,5 +837,33 @@ fn set_if<T: Clone + PartialEq + 'static>(
         || (0..want.len()).any(|i| now.row_data(i).as_ref() != want.get(i))
     {
         set(ModelRc::new(VecModel::from(want)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fallback_bed;
+
+    /// Without `bed-heater` the bed is the first heater named as a bed
+    /// that no toolhead heats: a toolhead heater called `hotplate` (or
+    /// `bed`) listed first is skipped, and with no other bed-like heater
+    /// there is no bed.
+    #[test]
+    fn the_bed_fallback_skips_every_toolhead_heater() {
+        let tools = ["hotplate".to_string()];
+        assert_eq!(
+            fallback_bed(["hotplate", "chamber", "heater_bed"], &tools).as_deref(),
+            Some("heater_bed")
+        );
+        assert_eq!(fallback_bed(["hotplate", "chamber"], &tools), None);
+        let tools = ["melt".to_string(), "bed".to_string()];
+        assert_eq!(
+            fallback_bed(["bed", "melt", "plate"], &tools).as_deref(),
+            Some("plate")
+        );
+        assert_eq!(
+            fallback_bed(["hotplate", "heater_bed"], &[] as &[String]).as_deref(),
+            Some("hotplate")
+        );
     }
 }

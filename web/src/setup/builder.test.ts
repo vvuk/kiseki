@@ -82,7 +82,9 @@ describe('components', () => {
     expect(summaryOf(outline('device "m" board="b"')[0])).toBe('b · no link');
     expect(summaryOf(outline('kinematics "corexy" { a "p"; b "q"; max-velocity 300; max-accel 3000; }')[0])).toBe('a p, b q · 300 mm/s, 3000 mm/s²');
     expect(summaryOf(outline('fan "f" output="main:FAN1" { heater "hotend"; on-above 50; }')[0])).toBe('main:FAN1 · follows hotend above 50 °C');
-    expect(summaryOf(outline('fan "part" output="main:FAN0"')[0])).toBe('main:FAN0 · part cooling (M106)');
+    // A toolhead's part fan by the toolhead, not by the name `part`.
+    expect(summaryOf(outline('fan "blower" output="main:FAN0"')[0], new Set(['blower']))).toBe('main:FAN0 · part cooling (M106)');
+    expect(summaryOf(outline('fan "part" output="main:FAN0"')[0])).toBe('main:FAN0 · manual');
   });
 });
 

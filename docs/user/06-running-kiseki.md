@@ -860,7 +860,9 @@ echo '{"id":1,"method":"state.get"}' | nc -U "$XDG_RUNTIME_DIR/kiseki.sock"
 The state is published as a set of named *objects*: one for each
 configured thing (`heaters.bed`, `fans.part`, `toolheads.t0`) and a few
 single ones (`daemon`, `machine`, `motion`, `toolhead` for the active
-toolhead, `job`, and others). `objects.list` lists them, and
+toolhead, `job`, and others). A toolhead's id is its tool number
+(`toolheads.t0` for `tool=0`); it gives its config `name` and its
+`heater`, `part_fan` and `extruder_steppers` by id (`heaters.hotend`). `objects.list` lists them, and
 `objects.schema` describes every field with its type, unit and class.
 `objects.get` reads a selection: an object id with `null` for every
 field, or with a list of field paths. `objects.subscribe` answers with

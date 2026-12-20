@@ -38,6 +38,14 @@ letters shown in the footer. A key whose change cannot be undone
 (cancel a print, restart the firmware) asks first: the question takes
 `y` only, and any other key withdraws it.
 
+The Toolhead panel, zoomed, names the active toolhead from the config
+with its tool number, its heater's temperature and target, its part fan
+and its extruder's steppers (`left (T2) · melt 201/210 · fan blower
+50% · extruder feed`). On a live printer a toolhead's heater has the
+hotend's colour wherever heaters are shown, whatever it is called; a
+recording played back does not say which heater is the toolhead's, so
+there it gets a series colour.
+
 ## Terminal sizes
 
 | terminal | layout |

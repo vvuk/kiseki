@@ -657,10 +657,14 @@ example above) puts it together from nodes named elsewhere: heaters, fans
 and steppers stay top-level. A toolhead names no device: its parts may be
 on the main board, on a toolhead board, or split.
 
-* `tool=` is the number G-code selects the toolhead by (0 to 99). With
-  one toolhead it may be left out (0). A name of the form `t<n>` must
+* `tool=` is the number G-code selects the toolhead by (0 to 99), each
+  number on one toolhead only. With one toolhead it may be left out (0);
+  with two or more every toolhead needs it. A name of the form `t<n>` must
   match it (`toolhead "t2"` without `tool=2` is refused); the shipped
-  configs use `t0`.
+  configs use `t0`. The daemon API's id is `toolheads.t<n>` by this
+  number, with the toolhead's name and its parts by id
+  ([dev guide](dev/09-host.md#the-object-model)); `ks-moonraker` reports
+  its heater as `extruder` ([Moonraker shim](user/16-moonraker-shim.md)).
 * `heater "<heater>"`: required with an extruder. M104/M109 address it,
   whatever its name. The heater is of kind `hotend` unless it writes a
   kind; another written kind is refused, and so is a heater without

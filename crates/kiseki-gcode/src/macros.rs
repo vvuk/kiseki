@@ -141,9 +141,18 @@ impl StateView<'_> {
         let axis = |a: &str| ["x", "y", "z", "e"].iter().position(|x| *x == a);
         let named = |coll: &str| id.strip_prefix(coll).unwrap_or(id).to_string();
         let segs: Vec<&str> = path.split('.').collect();
-        // The active toolhead (`toolhead`) is toolhead 0 on every printer
-        // until tool changing exists (section 3.2).
-        let toolhead0 = id == "toolhead" || id == "toolheads.t0";
+        // The active toolhead: the view `toolhead`, or its id
+        // (`toolheads.t<n>`, `n` its tool number; toolhead 0 without a
+        // configured one). The machine's position and homed flags are
+        // its own.
+        let cfg = self.m.config();
+        let active_tool = self.m.active_toolhead().map_or(0, |t| t.tool);
+        let toolhead0 = id == "toolhead" || id == format!("toolheads.t{active_tool}");
+        let th = if id == "toolhead" {
+            self.m.active_toolhead()
+        } else {
+            cfg.toolhead_of_id(id)
+        };
         match (kind, segs.as_slice()) {
             (Kind::Toolhead, ["position", a]) if toolhead0 => {
                 let i = axis(a).unwrap_or(0);
@@ -170,11 +179,12 @@ impl StateView<'_> {
             {
                 Ok(Value::Bool(homed_flag(self.m.homed(), a)))
             }
-            (Kind::Toolhead, [f @ ("filament_diameter" | "nozzle_diameter")]) if toolhead0 => {
-                let x = self
-                    .m
-                    .config()
-                    .extruder()
+            (Kind::Toolhead, ["name"]) => th
+                .map(|t| Value::Str(t.name.clone()))
+                .ok_or_else(|| format!("{name}: this config declares no such toolhead")),
+            (Kind::Toolhead, [f @ ("filament_diameter" | "nozzle_diameter")]) => {
+                let x = th
+                    .and_then(|t| t.extruder.as_ref())
                     .ok_or_else(|| format!("{name}: this config has no extruder"))?;
                 num(if *f == "filament_diameter" {
                     x.filament_diameter

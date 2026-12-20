@@ -26,6 +26,27 @@ describe('Toolhead panel', () => {
     expect(p.q('pad-lock')).toBeNull();
   });
 
+  it('names the toolhead with its heater, part fan and extruder from its relations', async () => {
+    // Names a hard-coded lookup would miss: heater `melt`, fan `blower`.
+    const p = await panel('toolhead', {
+      ...idle,
+      toolhead: { ...ALL.toolhead, name: 'left', tool: 2, id: 'toolheads.t2', heater: 'heaters.melt', part_fan: 'fans.blower', extruder_steppers: ['steppers.feed'] },
+      'heaters.melt': { ...ALL['heaters.bed'], temp: 201.5 },
+      'heaters.hotend': { ...ALL['heaters.bed'], temp: 20 },
+      'fans.blower': { ...ALL['fans.part'], duty: 0.5 },
+    }, 'advanced');
+    expect(p.text('th-name')).toMatch(/^left\s*\(T2\)/);
+    expect(p.text('th-heater')).toMatch(/melt 201\.5/);
+    expect(p.text('th-fan')).toMatch(/fan blower 50%/);
+    expect(p.text('th-extruder')).toMatch(/extruder feed/);
+    expect(p.target.textContent).toMatch(/Needs heater melt at its min-extrude-temp.*now 201\.5/);
+  });
+
+  it('names no toolhead the config does not declare', async () => {
+    const p = await panel('toolhead', { ...idle, toolhead: { ...ALL.toolhead, name: null } });
+    expect(p.q('th-name')).toBeNull();
+  });
+
   it('renders with every object absent and before any snapshot', async () => {
     for (const view of ['basic', 'advanced'] as const) {
       const p = await panel('toolhead', {}, view, false);

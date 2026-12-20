@@ -165,6 +165,8 @@ pub struct Extra {
     pub part_fan: Option<PartFan>,
     /// The active toolhead's heater (its config name).
     pub hotend: Option<String>,
+    /// Every toolhead's heater (config names): never taken for the bed.
+    pub tool_heaters: Vec<String>,
     /// The print files, by name, as the daemon last listed them (`None`:
     /// not listed yet).
     pub files: Option<Vec<FileInfo>>,

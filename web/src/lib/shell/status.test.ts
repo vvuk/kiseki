@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest';
 import { Objects } from '../api/objects';
 import { ALL } from '../api/objects-testkit';
 import { SUMMARIES, type ObjectValue, type Summary } from '../api/types';
-import { devices, heaterChips, heaterColor, jobDetail, noPrinter, pill, timeLeft } from './status';
+import { devices, heaterChips, heaterColor, jobDetail, noPrinter, pill, timeLeft, toolheadHeaters } from './status';
 
 function objs(v: Record<string, ObjectValue>): Objects {
   return new Objects(1, 1, new Map(Object.entries(v)), Object.keys(v));
@@ -84,6 +84,7 @@ describe('no printer (a recording)', () => {
 describe('heaters and devices', () => {
   it('chips every heater with now and target', () => {
     const o = objs({
+      'toolheads.t0': { ...ALL['toolheads.t0'], heater: 'heaters.hotend' } as unknown as ObjectValue,
       'heaters.hotend': { ...ALL['heaters.bed'], temp: 244.83, target: 245 } as unknown as ObjectValue,
       'heaters.bed': { ...ALL['heaters.bed'], temp: 24.6, target: 0 } as unknown as ObjectValue,
       'heaters.chamber': { ...ALL['heaters.bed'], temp: null, target: null } as unknown as ObjectValue,
@@ -95,7 +96,24 @@ describe('heaters and devices', () => {
       { name: 'chamber', now: '–', target: null, color: 'var(--heater-chamber)' },
       { name: 'dryer', now: '40.0', target: '50°', color: 'var(--ser-5)' },
     ]);
-    expect(heaterColor('extruder1', 0)).toBe('var(--heater-extruder)');
+    expect(heaterColor('melt', 0, new Set(['melt']))).toBe('var(--heater-extruder)');
+  });
+
+  it('takes the extruder colour from the toolhead, not from a name', () => {
+    // The toolhead's heater is `melt`; a heater named `hotend` that no
+    // toolhead names is an ordinary heater.
+    const o = objs({
+      'toolheads.t0': { ...ALL['toolheads.t0'], heater: null, name: null } as unknown as ObjectValue,
+      'toolheads.t2': { ...ALL['toolheads.t0'], id: 'toolheads.t2', tool: 2, name: 'left', heater: 'heaters.melt' } as unknown as ObjectValue,
+      'heaters.melt': { ...ALL['heaters.bed'], temp: 200, target: 200 } as unknown as ObjectValue,
+      'heaters.hotend': { ...ALL['heaters.bed'], temp: 30, target: 0 } as unknown as ObjectValue,
+    });
+    expect([...toolheadHeaters(o)]).toEqual(['melt']);
+    expect(heaterChips(o).map((c) => [c.name, c.color])).toEqual([
+      ['melt', 'var(--heater-extruder)'],
+      ['hotend', 'var(--ser-3)'],
+    ]);
+    expect(heaterColor('nozzle', 0, new Set())).toBe('var(--ser-2)');
   });
 
   it('counts the devices whose link works', () => {

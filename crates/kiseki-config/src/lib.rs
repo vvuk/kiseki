@@ -1474,13 +1474,15 @@ pub const EMPTY_CONFIG: &str = "no printer is configured yet";
 pub const MAX_INCLUDE_DEPTH: usize = 16;
 
 impl PrinterConfig {
-    /// The active toolhead: the one toolhead (tool 0 by default), `None`
-    /// without one. Until tool changing exists it is fixed.
+    /// The first toolhead (lowest tool number), `None` without one. The
+    /// config does not know which toolhead is active; the machine takes
+    /// this one, and it stays active until tool changing exists
+    /// (`kiseki_machine` `Machine::active_toolhead`).
     pub fn toolhead(&self) -> Option<&ToolheadConfig> {
         self.toolheads.first()
     }
 
-    /// The active toolhead's extruder, if it has one.
+    /// The first toolhead's extruder, if it has one.
     pub fn extruder(&self) -> Option<&ExtruderConfig> {
         self.toolhead().and_then(|t| t.extruder.as_ref())
     }
@@ -1490,13 +1492,14 @@ impl PrinterConfig {
         self.toolheads.first_mut().and_then(|t| t.extruder.as_mut())
     }
 
-    /// The active toolhead's heater (M104/M109's), if it names one.
+    /// The first toolhead's heater, if it names one (M104/M109's while
+    /// that toolhead is active).
     pub fn tool_heater(&self) -> Option<&str> {
         self.toolhead().and_then(|t| t.heater.as_deref())
     }
 
-    /// The active toolhead's part-cooling fan (M106/M107's without `P`),
-    /// if it names one.
+    /// The first toolhead's part-cooling fan, if it names one
+    /// (M106/M107's without `P` while that toolhead is active).
     pub fn part_fan(&self) -> Option<&str> {
         self.toolhead().and_then(|t| t.part_fan.as_deref())
     }
@@ -1505,6 +1508,17 @@ impl PrinterConfig {
     /// one is configured.
     pub fn toolhead_of_tool(&self, tool: u32) -> Option<&ToolheadConfig> {
         self.toolheads.iter().find(|t| u32::from(t.tool) == tool)
+    }
+
+    /// The toolhead an API object id names: `toolheads.t<n>` the one with
+    /// tool number `n` (written without leading zeros), `toolhead` (the
+    /// active view) the first one. `None`: no such toolhead configured.
+    pub fn toolhead_of_id(&self, id: &str) -> Option<&ToolheadConfig> {
+        if id == "toolhead" {
+            return self.toolhead();
+        }
+        let n = id.strip_prefix("toolheads.t")?;
+        self.toolheads.iter().find(|t| t.tool.to_string() == n)
     }
 
     /// The plugin command `name` (upper case) and its plugin: the

@@ -38,6 +38,8 @@ export const SHELL_WANT: Want = {
   config: ['ok', 'file', 'errors'],
   machine: ['state', 'reason', 'release_in_s', 'fault_released'],
   'heaters.*': ['temp', 'target'],
+  // Which heaters are a toolhead's (the chips' extruder colour).
+  'toolheads.*': ['heater'],
   'devices.*': ['link_failed'],
   job: ['state', 'name', 'progress', 'remaining_s'],
 };

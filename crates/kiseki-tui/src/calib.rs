@@ -1863,6 +1863,7 @@ impl Panel for ModelsPanel {
         let area = draw_op(buf, area, cx, PanelId::Models, view);
         let w = area.width as usize;
         let hs = cx.heaters();
+        let hot = cx.tool_heaters();
         let nw = hs
             .iter()
             .map(|(n, _)| crate::panel::width(&clean(n)))
@@ -1895,7 +1896,7 @@ impl Panel for ModelsPanel {
                 Some(k) => (k, theme::TEXT_2),
                 None => ("—", theme::TEXT_3),
             };
-            let tokh = theme::heater_token(name, i);
+            let tokh = theme::heater_token(name, i, &hot);
             // While it calibrates the daemon drives the duty and its target
             // stays 0: the calibration's target is shown (ours; another
             // client's is not known here).

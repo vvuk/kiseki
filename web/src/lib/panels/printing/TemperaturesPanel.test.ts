@@ -127,17 +127,35 @@ describe('Temperatures panel', () => {
   });
 
   it('applies a preset: one set_target per heater it names that this printer has', async () => {
-    expect(shippedPresets(['hotend', 'bed', 'fan_heater']).map((x) => x.targets)).toEqual([
+    expect(shippedPresets(['hotend', 'bed', 'fan_heater'], new Set(['hotend'])).map((x) => x.targets)).toEqual([
       { hotend: 210, bed: 60 },
       { hotend: 240, bed: 80 },
       { hotend: 250, bed: 100 },
     ]);
+    // The hotend is the toolhead's heater, whatever its name; a heater
+    // called `hotend` that no toolhead names gets no hotend target.
+    expect(shippedPresets(['melt', 'hotend', 'bed'], new Set(['melt']))[0].targets).toEqual({ melt: 210, bed: 60 });
     const p = await panel('temperatures', idle);
     // The bed is at PLA's 60 already.
     expect(p.q('preset-PLA')!.getAttribute('aria-pressed')).toBe('true');
     expect(p.q('preset-PETG')!.getAttribute('aria-pressed')).toBe('false');
     p.click(p.q('preset-PETG'));
     expect(p.actions()).toEqual([{ method: 'heater.set_target', params: { heater: 'bed', target: 80 } }]);
+  });
+
+  it("aims the shipped presets' hotend target at the toolhead's heater, whatever its name", async () => {
+    const p = await panel('temperatures', {
+      ...idle,
+      'toolheads.t0': { ...ALL['toolheads.t0'], heater: 'heaters.melt' },
+      'heaters.bed': { ...ALL['heaters.bed'], temp: 20, target: 0 },
+      'heaters.melt': { ...ALL['heaters.bed'], temp: 20, target: 0, max_target: 260 },
+      'heaters.hotend': { ...ALL['heaters.bed'], temp: 20, target: 0, max_target: 260 },
+    });
+    p.click(p.q('preset-PLA'));
+    expect(p.actions()).toEqual([
+      { method: 'heater.set_target', params: { heater: 'bed', target: 60 } },
+      { method: 'heater.set_target', params: { heater: 'melt', target: 210 } },
+    ]);
   });
 
   it('edits the presets and keeps them in this browser; 0 is off', async () => {

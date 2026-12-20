@@ -48,7 +48,7 @@ fn printing(g: &Gui) {
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("../kiseki-tui/tests/fixtures/printing.json"),
     )
     .unwrap();
-    model::apply(&doc, &g.app().global::<ui::Printer>());
+    model::apply(&doc, Some("hotend"), &g.app().global::<ui::Printer>());
 }
 
 fn area(g: &Gui) -> Area {

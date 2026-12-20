@@ -444,7 +444,7 @@ impl St {
         let w = &self.why;
         match f {
             PadFor::Heater(h) => {
-                let role = model::heater_role(h);
+                let role = model::heater_role(h, self.extra.hotend.as_deref());
                 let presets = self
                     .choices
                     .presets
@@ -1365,8 +1365,8 @@ impl St {
         self.send(app, rs);
     }
 
-    /// The targets of preset `i`: the toolhead's heater (else the first
-    /// hotend) and the first bed, each checked against its limit.
+    /// The targets of preset `i`: the toolhead's heater and the bed
+    /// (`St::hotend_and_bed`), each checked against its limit.
     fn preheat(&self, i: i32) -> Result<Vec<Request>, (String, String)> {
         let p = usize::try_from(i)
             .ok()
@@ -2047,7 +2047,7 @@ impl St {
                 }
             }
             SessionUi::State(doc) => {
-                model::apply(&doc, &p);
+                model::apply(&doc, st.extra.hotend.as_deref(), &p);
                 let h = app.global::<ui::Halt>();
                 let halted = matches!(doc.summary, Summary::Faulted);
                 h.set_shown(halted);
@@ -2075,7 +2075,12 @@ impl St {
             }
             SessionUi::Extra(e) => {
                 st.set_files(app, e.files.clone());
+                // The heaters' roles follow the toolhead's heater.
+                let roles = st.extra.hotend != e.hotend;
                 st.extra = *e;
+                if roles && let Some(d) = &st.doc {
+                    model::apply(d, st.extra.hotend.as_deref(), &p);
+                }
                 st.refresh(app);
             }
             SessionUi::Macros(m) => st.set_macros(app, m),

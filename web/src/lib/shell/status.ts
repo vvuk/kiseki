@@ -5,7 +5,7 @@
 // What the shell's top bar shows, as pure functions of the daemon's
 // objects and the link: the state pill, the heater chips, the devices.
 import type { Objects } from '../api/objects';
-import type { DaemonObj, DeviceObj, HeaterObj, JobObj, MachineObj, Summary } from '../api/types';
+import type { DaemonObj, DeviceObj, HeaterObj, JobObj, MachineObj, Summary, ToolheadObj } from '../api/types';
 import type { Link } from '../socket';
 import { dash } from '../monitor/format';
 import type { MonitorStatus } from '../telemetry/types';
@@ -128,31 +128,43 @@ export interface HeaterChip {
   color: string;
 }
 
-/** The colour token of heater `name` (`index` in the daemon's order):
- *  the extruder, bed and chamber colours by name, others a series colour. */
-export function heaterColor(name: string, index: number): string {
-  const r = heaterRole(name);
+/** The heaters (config names) that melt a toolhead's filament: each
+ *  toolhead's `heater` relation. */
+export function toolheadHeaters(objs: Objects): Set<string> {
+  const out = new Set<string>();
+  for (const { value: t } of objs.members<ToolheadObj>('toolheads')) {
+    if (t.heater?.startsWith('heaters.')) out.add(t.heater.slice('heaters.'.length));
+  }
+  return out;
+}
+
+/** The colour token of heater `name` (`index` in the daemon's order;
+ *  `hotends` from `toolheadHeaters`): the extruder, bed and chamber
+ *  colours by role, others a series colour. */
+export function heaterColor(name: string, index: number, hotends: ReadonlySet<string>): string {
+  const r = heaterRole(name, hotends);
   return r ? `var(--heater-${r})` : `var(--ser-${(index + 2) % 8})`;
 }
 
-/** What a heater (or sensor) is by its name: `bed` or `plate` the bed,
- *  `chamber` or `enclosure` the chamber, `hotend`, `extruder`, `nozzle`,
- *  `tool` or `e<N>` an extruder; null: none of these. */
-export function heaterRole(name: string): 'extruder' | 'bed' | 'chamber' | null {
+/** What a heater (or sensor) is: a toolhead's heater (in `hotends`, from
+ *  `toolheadHeaters`) the extruder; by its name, `bed` or `plate` the
+ *  bed, `chamber` or `enclosure` the chamber; null: none of these. */
+export function heaterRole(name: string, hotends: ReadonlySet<string>): 'extruder' | 'bed' | 'chamber' | null {
+  if (hotends.has(name)) return 'extruder';
   const n = name.toLowerCase();
   if (/bed|plate/.test(n)) return 'bed';
   if (/chamber|enclosure/.test(n)) return 'chamber';
-  if (/hotend|extruder|nozzle|tool|^e\d*$/.test(n)) return 'extruder';
   return null;
 }
 
 /** Every heater, in the daemon's order. */
 export function heaterChips(objs: Objects): HeaterChip[] {
+  const hot = toolheadHeaters(objs);
   return objs.members<HeaterObj>('heaters').map(({ name, value: h }, i) => ({
     name,
     now: h.temp != null && Number.isFinite(h.temp) ? h.temp.toFixed(1) : dash,
     target: h.target != null && h.target > 0 ? `${Math.round(h.target)}°` : null,
-    color: heaterColor(name, i),
+    color: heaterColor(name, i, hot),
   }));
 }
 

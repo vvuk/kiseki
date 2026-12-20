@@ -271,11 +271,11 @@ comes up; the G-code store stays one flat folder.
 |---|---|
 | `webhooks`, `print_stats`, `virtual_sdcard`, `display_status`, `idle_timeout` | the daemon's state and the running print |
 | `toolhead`, `gcode_move`, `motion_report` | the toolhead, the motion limits, the G-code offset, the speed and flow factors |
-| `extruder` | the tool heater, with the pressure advance in force |
-| `heater_bed`, `heater_generic <name>` | the heater named `bed`, and any other heater |
+| `extruder`, `extruder<n>` | a toolhead's heater, whatever it is called: `extruder` for the toolhead with the lowest tool number (tool 0, or a single toolhead with another `tool=`), `extruder<n>` for tool `n` of the others |
+| `heater_bed`, `heater_generic <name>` | the heater named `bed`, and any other heater (a heater named `hotend` that no toolhead names too) |
 | `heaters` | the lists of heaters and sensors |
 | `temperature_sensor <name>` | a `temperature-sensor` |
-| `fan` | the part fan |
+| `fan` | the active toolhead's `part-fan`, whatever it is called |
 | `heater_fan <name>`, `controller_fan <name>`, `fan_generic <name>` | a fan tied to a heater or the cooling rule, a fan tied to the motors, any other fan |
 | `led <name>`, `neopixel <name>` | an `led` or a `neopixel` |
 | `mcu`, `mcu <name>` | the printer's boards |

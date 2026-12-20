@@ -568,6 +568,25 @@ The web app (`web/src/lib/api/objects.ts`) and `ks`
 (`kiseki_api::objects::Mirror`) keep a copy from the subscribe answer and
 the deltas. `ks status` prints the state document built from its copy.
 
+**Toolheads.** Each configured toolhead is `toolheads.t<n>`, `n` its
+tool number (`tool=`), and `toolheads.t0` exists on every printer. On a
+printer with no toolhead it is a member with nothing configured (`name`
+and every relation `null`) that is active and carries the machine's
+position and homed flags. On one whose toolhead has another number it is
+an empty member that is not active: `name`, every relation and
+`live_position` `null`, `homed` all false (`model.rs` `toolhead`). A
+toolhead carries its config `name`, its `tool`, and its parts by id:
+`heater`, `part_fan` and `extruder_steppers` (`steppers.<name>`), all
+from the config's `toolhead` node (`model.rs` `toolheads`), never from a
+heater or fan name. The view `toolhead` is the active one (the machine's
+`Machine::active_toolhead`, the first configured toolhead). Clients find
+the hotend and the part fan through these relations: `ks-moonraker`'s
+`extruder` objects (`view.rs`), the web's heater colours and presets
+(`toolheadHeaters` in `status.ts`), the TUI's (`panel::tool_heaters`)
+and the GUI's (`Extra::hotend`). Only the bed and the chamber are still
+told by name (`bed`, `plate`, `chamber`, `enclosure`): the model does not
+publish a heater's kind.
+
 The publisher never waits for the machine lock (`Machine::try_status`).
 During a long operation such as a homing approach the model still
 advances, and `machine.age_s` gives the age of its machine part.

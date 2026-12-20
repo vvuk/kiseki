@@ -142,7 +142,7 @@ describe('Shell', () => {
   it('follows what the top bar and the banner show, and nothing more', async () => {
     const { s } = await shell();
     const sub = s.last('objects.subscribe').params as { select: Record<string, unknown> };
-    expect(Object.keys(sub.select).sort()).toEqual(['config', 'daemon', 'devices.main', 'heaters.bed', 'job', 'machine']);
+    expect(Object.keys(sub.select).sort()).toEqual(['config', 'daemon', 'devices.main', 'heaters.bed', 'job', 'machine', 'toolheads.t0']);
     expect(Object.keys(SHELL_WANT)).toContain('heaters.*');
   });
 

@@ -31,13 +31,20 @@ export function pick(objects: Record<string, ObjectValue>, select: Selection): R
   return out;
 }
 
+/** The kind of a collection member the fixture does not list. */
+const MEMBER_KIND: Record<string, string> = { heaters: 'heater', fans: 'fan', sensors: 'sensor', toolheads: 'toolhead', steppers: 'stepper', leds: 'led', devices: 'device' };
+
 /** Answer the page's `objects.list`, then its `objects.subscribe` with the
- *  fixture's objects, `over` replacing whole objects. */
+ *  fixture's objects, `over` replacing whole objects. A collection member
+ *  of `over` the fixture does not have (`heaters.melt`) is listed too. */
 export async function serve(s: Sock, over: Record<string, ObjectValue> = {}, seq = 10): Promise<void> {
   await tick();
   const l = lastOf(s, 'objects.list');
   if (!l) throw new Error('the page did not list the objects');
-  s.push({ id: l.id, result: LIST });
+  const extra = Object.keys(over)
+    .filter((id) => !LIST.objects.some((o) => o.id === id) && MEMBER_KIND[id.split('.')[0]])
+    .map((id) => ({ id, kind: MEMBER_KIND[id.split('.')[0]] }));
+  s.push({ id: l.id, result: extra.length ? { ...LIST, objects: [...LIST.objects, ...extra] } : LIST });
   await tick();
   const sub = lastOf(s, 'objects.subscribe');
   if (!sub) throw new Error('the page did not subscribe');

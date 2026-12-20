@@ -587,6 +587,7 @@ fn more_display_800x480() {
     g.message(UiMsg::Session(SessionUi::Link(Link::Up {
         printer: "p".into(),
     })));
+    g.message(UiMsg::Session(SessionUi::Extra(Box::new(extra()))));
     g.message(UiMsg::Session(SessionUi::State(Box::new(fixture("idle")))));
     g.app().set_screen(5);
     g.app().global::<ui::More>().set_page(4);
@@ -903,6 +904,7 @@ fn rail_none_files_800x480() {
     g.message(UiMsg::Session(SessionUi::Link(Link::Up {
         printer: "p".into(),
     })));
+    g.message(UiMsg::Session(SessionUi::Extra(Box::new(extra()))));
     g.message(UiMsg::Session(SessionUi::State(Box::new(fixture("idle")))));
     g.app().set_screen(1);
     settle(&mut g);

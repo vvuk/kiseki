@@ -619,6 +619,7 @@ pub fn extra_of(model: &kiseki_api::objects::Model) -> Extra {
     let mut limits = Vec::new();
     let mut fans = Vec::new();
     let mut th = None;
+    let mut tool_heaters = Vec::new();
     for (id, o) in &model.objects {
         match o {
             Object::Heater(h) => {
@@ -628,6 +629,11 @@ pub fn extra_of(model: &kiseki_api::objects::Model) -> Extra {
             }
             Object::Fan(f) => fans.push((id.clone(), f.rule.clone())),
             Object::Toolhead(t) if id == "toolhead" => th = Some(t),
+            Object::Toolhead(t) => {
+                if let Some(h) = t.heater.as_deref().and_then(|h| name(h, "heaters.")) {
+                    tool_heaters.push(h);
+                }
+            }
             _ => {}
         }
     }
@@ -671,6 +677,7 @@ pub fn extra_of(model: &kiseki_api::objects::Model) -> Extra {
         hotend: th
             .and_then(|t| t.heater.as_deref())
             .and_then(|h| name(h, "heaters.")),
+        tool_heaters,
     }
 }
 
@@ -687,8 +694,48 @@ fn lost(e: Fail, up: bool) -> End {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    /// The hotend and the part fan come from the active toolhead's
+    /// relations, whatever they are called: a toolhead `left` numbered 2
+    /// whose heater is `melt` and part fan `blower`, beside a heater
+    /// named `hotend` and a fan named `part` that are no toolhead's.
+    #[test]
+    fn the_hotend_and_the_part_fan_come_from_the_toolhead() {
+        let cap = kiseki_tui::dump::capture_edit(
+            kiseki_tui::dump::fixture_dir(),
+            "dash-idle.json",
+            |v| {
+                let s = serde_json::to_string(&*v)
+                    .unwrap()
+                    .replace("\"heaters.hotend\"", "\"heaters.melt\"")
+                    .replace("\"fans.part\"", "\"fans.blower\"")
+                    .replace("\"toolheads.t0\"", "\"toolheads.t2\"");
+                *v = serde_json::from_str(&s).unwrap();
+                let o = &mut v["get"]["objects"];
+                o["heaters.hotend"] = o["heaters.melt"].clone();
+                o["fans.part"] = o["fans.blower"].clone();
+                let list = v["list"]["objects"].as_array_mut().unwrap();
+                list.push(serde_json::json!({"id": "heaters.hotend", "kind": "heater"}));
+                list.push(serde_json::json!({"id": "fans.part", "kind": "fan"}));
+            },
+        )
+        .unwrap();
+        let e = extra_of(&cap.model);
+        assert_eq!(e.hotend.as_deref(), Some("melt"));
+        assert_eq!(e.tool_heaters, ["melt"]);
+        assert_eq!(e.part_fan.map(|f| f.name).as_deref(), Some("blower"));
+        assert_eq!(
+            crate::model::heater_role("melt", e.hotend.as_deref()),
+            crate::ui::HeaterRole::Hotend
+        );
+        assert_eq!(
+            crate::model::heater_role("hotend", e.hotend.as_deref()),
+            crate::ui::HeaterRole::Other
+        );
+    }
 
     /// The pace of the objects: every 250 ms, and once a second while the
     /// backlight is dimmed or while `lite` sets `slow`; back to 250 ms

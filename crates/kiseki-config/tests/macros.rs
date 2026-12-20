@@ -1329,3 +1329,57 @@ fn a_one_line_body_reports_its_own_line_and_column() {
     );
     assert_eq!((l, c), (4, 12));
 }
+
+fn mac(name: &str, body: &str) -> String {
+    format!("gcode-macro \"{name}\" {{\n    gcode #\"\"\"\n{body}\n        \"\"\"#\n}}\n")
+}
+
+/// A toolhead's name is a macro value; toolhead 0 is an object on every
+/// printer, but a config that declares no toolhead with tool 0 has no name
+/// for it, which is a load error, as is a toolhead number no toolhead has.
+#[test]
+fn a_toolheads_name_needs_that_toolhead() {
+    let renamed = "remove toolhead \"t0\"\n\
+        toolhead \"left\" tool=2 { heater \"hotend\"; part-fan \"part\"; extruder { stepper \"extruder\"; } }\n";
+    let ok = |test: &str, extra: &str| {
+        load(test, extra, &[]).unwrap_or_else(|e| panic!("{e}"));
+    };
+    ok(
+        "th-name-0",
+        &mac(
+            "N",
+            "        ECHO {printer.toolheads.t0.name} {printer.toolhead.name}",
+        ),
+    );
+    ok(
+        "th-name-2",
+        &format!(
+            "{renamed}{}",
+            mac(
+                "N",
+                "        ECHO {printer.toolheads.t2.name} {printer.toolhead.name} {printer.toolheads.t2.homed.xy}"
+            )
+        ),
+    );
+    let (_, _, _, e) = error(
+        "th-name-no0",
+        &format!(
+            "{renamed}{}",
+            mac("N", "        ECHO {printer.toolheads.t0.name}")
+        ),
+    );
+    assert!(
+        e.contains("`printer.toolheads.t0.name`: this config declares no toolhead with tool 0"),
+        "{e}"
+    );
+    let (_, _, _, e) = error(
+        "th-name-1",
+        &mac("N", "        ECHO {printer.toolheads.t1.name}"),
+    );
+    assert!(e.contains("toolheads.t1"), "{e}");
+    let (_, _, _, e) = error(
+        "th-homed-1",
+        &mac("N", "        ECHO {printer.toolheads.t1.homed.all}"),
+    );
+    assert!(e.contains("toolheads.t1"), "{e}");
+}

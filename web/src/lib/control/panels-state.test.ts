@@ -75,6 +75,7 @@ describe('the control panels on the app connection', () => {
       'fans.part': null,
       'devices.main': null,
       'steppers.stepper_x': null,
+      'toolheads.t0': ['heater'],
       'leds.status': null,
       job: null,
       last_job: null,

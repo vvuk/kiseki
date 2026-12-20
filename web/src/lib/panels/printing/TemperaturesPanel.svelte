@@ -21,7 +21,7 @@
   import { prefs } from '../../shell/prefs.svelte';
   import { Actions } from '../../control/actions';
   import { dash } from '../../monitor/format';
-  import { heaterColor } from '../../shell/status';
+  import { heaterColor, toolheadHeaters } from '../../shell/status';
   import Aside from '../Aside.svelte';
   import type { PanelProps } from '../types';
   import type { DaemonObj, EddyCalibrationObj, HeaterObj, JobObj, SensorObj, Summary } from '../../api/types';
@@ -44,7 +44,10 @@
   const heaters = $derived(objs.members<HeaterObj>('heaters'));
   const sensors = $derived(objs.members<SensorObj>('sensors'));
   const names = $derived(heaters.map((h) => h.name));
-  const list = $derived(store.list(names));
+  // The toolheads' heaters: the extruder colour and the presets' hotend
+  // targets (by relation, never by name).
+  const hotends = $derived(toolheadHeaters(objs));
+  const list = $derived(store.list(names, hotends));
 
   // All off asks first unless the settings say not to (the shared
   // question: the button only arms it); withdrawn when it can no longer
@@ -161,7 +164,7 @@
     const seen: { kind: Track['kind']; name: string; color: string }[] = [];
     const add = (kind: Track['kind'], name: string) => {
       if (seen.some((s) => s.kind === kind && s.name === name)) return;
-      seen.push({ kind, name, color: heaterColor(name, seen.length) });
+      seen.push({ kind, name, color: heaterColor(name, seen.length, hotends) });
     };
     for (const h of heaters) add('heater', h.name);
     for (const s of sensors) add('sensor', s.name);
@@ -273,10 +276,10 @@
       {#each heaters as { name, value: h }, i (name)}
         {@const dirty = typed[name] !== undefined}
         <div class="tr" role="row" data-testid={`heater-${name}`}>
-          <span class="nm" role="cell"><i class="sw" style:background={heaterColor(name, i)}></i><span class="ell" title={name}>{name}</span></span>
+          <span class="nm" role="cell"><i class="sw" style:background={heaterColor(name, i, hotends)}></i><span class="ell" title={name}>{name}</span></span>
           <span class="now m r" role="cell" data-testid={`heater-${name}-now`}>{t1(h.temp)}°</span>
           <span class="power" role="cell" title={`Heater power ${Math.round((h.duty ?? 0) * 100)} %`}>
-            <span class="pbar"><span style:width={`${Math.round(Math.min(1, Math.max(0, h.duty ?? 0)) * 100)}%`} style:background={heaterColor(name, i)}></span></span>
+            <span class="pbar"><span style:width={`${Math.round(Math.min(1, Math.max(0, h.duty ?? 0)) * 100)}%`} style:background={heaterColor(name, i, hotends)}></span></span>
             <span class="m pv">{Math.round((h.duty ?? 0) * 100)}%</span>
           </span>
           <span role="cell">
@@ -326,7 +329,7 @@
       {/each}
       {#each sensors as { name, value: s }, i (name)}
         <div class="tr sensor" role="row" data-testid={`sensor-${name}`}>
-          <span class="nm" role="cell"><i class="sw" style:background={heaterColor(name, heaters.length + i)}></i><span class="ell" title={name}>{name}</span></span>
+          <span class="nm" role="cell"><i class="sw" style:background={heaterColor(name, heaters.length + i, hotends)}></i><span class="ell" title={name}>{name}</span></span>
           <span class="now m r" role="cell">{t1(s.temp)}°</span>
           <span class="kind" role="cell" class:fault={s.fault != null} title={s.fault ?? 'A temperature sensor without a heater'}>{s.fault ?? 'sensor'}</span>
         </div>

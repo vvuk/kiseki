@@ -293,7 +293,7 @@ copy it and change what you need. The file is never written by
 | `theme "…" accent="…"` | `graphite`, `paper`; `blue`, `violet`, `teal`, `magenta`, `slate` | `graphite`, `blue` |
 | `screens "…" …` | `home files move heat calibrate more` | all six |
 | `home { macro "NAME" label= ask= }` | up to 4 macro buttons on Home while idle (medium layouts and larger) | none |
-| `preheat "NAME" hotend= bed=` | up to 4 presets | PLA 215/60, PETG 240/80, ABS 245/100 |
+| `preheat "NAME" hotend= bed=` | up to 4 presets; `hotend=` sets the active toolhead's `heater`, whatever it is called | PLA 215/60, PETG 240/80, ABS 245/100 |
 | `jog-steps`, `extrude-steps` | 4 and 3 lengths in mm | 0.1 1 10 50; 1 5 10 |
 | `tune-steps z= speed= flow= fan=` | one step of the live tune | 0.01 mm, 5 %, 1 %, 10 % |
 | `bed-heater "NAME"` | the heater the presets' `bed=` sets | the first with `bed` or `plate` in its name |

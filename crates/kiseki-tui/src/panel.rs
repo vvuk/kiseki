@@ -367,6 +367,11 @@ impl Cx<'_> {
         }
     }
 
+    /// The toolheads' heaters ([`tool_heaters`]).
+    pub fn tool_heaters(&self) -> Vec<String> {
+        tool_heaters(self.m)
+    }
+
     /// The heaters, by name, in the daemon's order.
     pub fn heaters(&self) -> Vec<(&str, &HeaterObj)> {
         coll(self.m, "heaters.", |o| match o {
@@ -484,6 +489,18 @@ impl Cx<'_> {
 }
 
 /// The objects whose id starts with `prefix`, by the rest of their id.
+/// The heaters (config names) that melt a toolhead's filament: each
+/// `toolheads.t<n>`'s `heater` relation.
+pub fn tool_heaters(m: Option<&Model>) -> Vec<String> {
+    coll(m, "toolheads.", |o| match o {
+        Object::Toolhead(t) => t.heater.as_ref(),
+        _ => None,
+    })
+    .into_iter()
+    .filter_map(|(_, h)| Some(h.strip_prefix("heaters.")?.to_string()))
+    .collect()
+}
+
 fn coll<'a, T>(
     m: Option<&'a Model>,
     prefix: &str,

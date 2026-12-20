@@ -788,3 +788,66 @@ fn a_refused_request_is_named_in_its_panel() {
     let rows = dump::text(a.terminal().backend().buffer());
     assert!(!rows[2].contains("refused"), "{}", rows[2]);
 }
+
+/// The idle fixture with its toolhead renamed `left` and numbered 2, the
+/// toolhead's heater `melt` (was `hotend`) and part fan `blower` (was
+/// `part`), and a cold heater named `hotend` that no toolhead names.
+fn renamed_toolhead(a: &mut Tui) {
+    let dir = dump::fixture_dir();
+    let cap = dump::capture_edit(dir, "dash-idle.json", |v| {
+        let s = serde_json::to_string(&*v)
+            .unwrap()
+            .replace("\"heaters.hotend\"", "\"heaters.melt\"")
+            .replace("\"fans.part\"", "\"fans.blower\"")
+            .replace("\"toolheads.t0\"", "\"toolheads.t2\"");
+        *v = serde_json::from_str(&s).unwrap();
+        for id in ["toolheads.t2", "toolhead"] {
+            let t = &mut v["get"]["objects"][id];
+            t["name"] = serde_json::json!("left");
+            t["tool"] = serde_json::json!(2);
+            t["extruder_steppers"] = serde_json::json!(["steppers.feed"]);
+        }
+        let mut cold = v["get"]["objects"]["heaters.melt"].clone();
+        cold["temp"] = serde_json::json!(21.0);
+        cold["target"] = serde_json::json!(0.0);
+        v["get"]["objects"]["heaters.hotend"] = cold;
+        v["get"]["objects"]["fans.blower"]["duty"] = serde_json::json!(0.5);
+        let list = v["list"]["objects"].as_array_mut().unwrap();
+        list.push(serde_json::json!({"id": "heaters.hotend", "kind": "heater"}));
+    })
+    .unwrap();
+    a.screen.model.doc = Some(cap.model.state_doc(0.0));
+    a.screen.model.hotends = crate::panel::tool_heaters(Some(&cap.model));
+    a.screen.objs = Some(cap.model);
+}
+
+/// The hotend's colour and the Toolhead panel's toolhead line come from
+/// the toolhead's relations, not from names: `melt` is the hotend, a
+/// heater named `hotend` that no toolhead names is an ordinary heater.
+#[test]
+fn the_toolhead_is_found_by_its_relations_not_by_names() {
+    let (mut a, clock) = app(DashFixture::Idle, (140, 42));
+    renamed_toolhead(&mut a);
+    a.draw();
+    let b = a.terminal().backend().buffer().clone();
+    let rows = dump::text(&b);
+    let (y, top) = (0, &rows[0]);
+    let chip = |name: &str| {
+        let x = top
+            .find(&format!(" {name} "))
+            .unwrap_or_else(|| panic!("no {name} chip: {top}"));
+        let x = top[..x].chars().count() as u16 + name.chars().count() as u16 + 2;
+        b[(x, y)].fg
+    };
+    assert_eq!(chip("melt"), crate::theme::HOT.color(), "{top}");
+    assert_ne!(chip("hotend"), crate::theme::HOT.color(), "{top}");
+    // Zoomed, the Toolhead panel names the toolhead and its parts.
+    a.screen.dash.focus_on(PanelId::Toolhead);
+    a.handle(TermEvent::Key(Key::Char('z')), clock.now());
+    a.draw();
+    let all = dump::text(a.terminal().backend().buffer()).join("\n");
+    assert!(
+        all.contains("left (T2) · melt 61/60 · fan blower 50% · extruder feed"),
+        "{all}"
+    );
+}

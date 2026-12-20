@@ -39,9 +39,13 @@ pub(crate) struct Statics {
     pub devices: Vec<(String, String)>,
     /// (name, device name, motor index).
     pub steppers: Vec<(String, String, u8)>,
+    /// Every toolhead, sorted by tool number; toolhead 0 is always
+    /// there (a member with nothing configured when the config declares
+    /// no toolhead with tool 0).
     pub toolheads: Vec<ToolheadStatic>,
-    /// The tool selected (`None`: every tool docked). Always toolhead 0
-    /// until tool changing exists.
+    /// The selected one, an index into `toolheads` (`None`: every tool
+    /// docked). Until tool changing exists, the first configured
+    /// toolhead, else toolhead 0.
     pub active: Option<usize>,
     /// The eddy probe's name.
     pub eddy_probe: Option<String>,
@@ -50,6 +54,12 @@ pub(crate) struct Statics {
 /// The static fields of one toolhead.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct ToolheadStatic {
+    /// Tool number: the `n` of `toolheads.t<n>`.
+    pub tool: u32,
+    /// The config's name (`None`: toolhead 0 not declared).
+    pub name: Option<String>,
+    /// The extruder's stepper names (`None`: no extruder).
+    pub extruder_steppers: Option<Vec<String>>,
     pub filament_diameter: Option<f64>,
     pub nozzle_diameter: Option<f64>,
     /// Heater name.
@@ -79,6 +89,11 @@ impl Statics {
                 })
         };
         let k = &c.kinematics;
+        let toolheads = toolheads(c);
+        // The machine's active toolhead is the first configured one
+        // (`kiseki_machine` `Toolheads`), else toolhead 0.
+        let active_tool = c.toolheads.first().map_or(0, |t| u32::from(t.tool));
+        let active = toolheads.iter().position(|t| t.tool == active_tool);
         Self {
             axes: Some(ConfigAxes {
                 x: range("x"),
@@ -131,16 +146,41 @@ impl Statics {
                     (s.name.clone(), dev, s.motor.index)
                 })
                 .collect(),
-            toolheads: vec![ToolheadStatic {
-                filament_diameter: c.extruder().map(|e| e.filament_diameter),
-                nozzle_diameter: c.extruder().map(|e| e.nozzle_diameter),
-                heater: c.tool_heater().map(String::from),
-                part_fan: c.part_fan().map(String::from),
-            }],
-            active: Some(0),
+            toolheads,
+            active,
             eddy_probe: c.eddy_probe.as_ref().map(|p| p.name.clone()),
         }
     }
+}
+
+/// The toolheads of a config, sorted by tool number, with toolhead 0
+/// first even when the config declares none with that number.
+fn toolheads(c: &PrinterConfig) -> Vec<ToolheadStatic> {
+    let mut v: Vec<ToolheadStatic> = c
+        .toolheads
+        .iter()
+        .map(|t| {
+            let x = t.extruder.as_ref();
+            ToolheadStatic {
+                tool: u32::from(t.tool),
+                name: Some(t.name.clone()),
+                extruder_steppers: x.map(|x| {
+                    x.steppers
+                        .iter()
+                        .filter_map(|i| c.steppers.get(*i).map(|s| s.name.clone()))
+                        .collect()
+                }),
+                filament_diameter: x.map(|e| e.filament_diameter),
+                nozzle_diameter: x.map(|e| e.nozzle_diameter),
+                heater: t.heater.clone(),
+                part_fan: t.part_fan.clone(),
+            }
+        })
+        .collect();
+    if v.first().is_none_or(|t| t.tool != 0) {
+        v.insert(0, ToolheadStatic::default());
+    }
+    v
 }
 
 /// The publisher's look at the machine, as the model needs it.
@@ -246,13 +286,22 @@ pub(crate) fn motion(look: Option<&Look<'_>>) -> MotionObj {
     }
 }
 
-/// `toolheads.t<n>`.
+/// `toolheads.t<n>` of the `n`-th member (an index into
+/// `Statics::toolheads`, not a tool number).
 pub(crate) fn toolhead(s: &Statics, n: usize, look: Option<&Look<'_>>) -> ToolheadObj {
     let st = s.toolheads.get(n).cloned().unwrap_or_default();
-    let m = look.map(|l| convert::machine_state(l.status));
+    // Only a toolhead that exists carries the machine's position and
+    // homed flags: a configured one, or toolhead 0 when it is the active
+    // one (no toolhead configured). The empty toolhead 0 beside a
+    // toolhead with another number has a null position and is unhomed.
+    let carried = st.name.is_some() || s.active == Some(n);
+    let m = look
+        .filter(|_| carried)
+        .map(|l| convert::machine_state(l.status));
     ToolheadObj {
-        id: Some(format!("toolheads.t{n}")),
-        name: None,
+        id: Some(format!("toolheads.t{}", st.tool)),
+        name: st.name,
+        tool: Some(st.tool),
         active: s.active == Some(n),
         position: Axes4Opt::default(),
         live_position: m
@@ -265,6 +314,9 @@ pub(crate) fn toolhead(s: &Statics, n: usize, look: Option<&Look<'_>>) -> Toolhe
         nozzle_diameter: st.nozzle_diameter,
         heater: st.heater.map(|h| format!("heaters.{h}")),
         part_fan: st.part_fan.map(|f| format!("fans.{f}")),
+        extruder_steppers: st
+            .extruder_steppers
+            .map(|v| v.iter().map(|x| format!("steppers.{x}")).collect()),
         offset: Axes3::default(),
     }
 }
@@ -467,9 +519,9 @@ pub(crate) fn build(s: &Statics, d: &DaemonPart, look: Option<&Look<'_>>) -> Vec
         ("machine".into(), Object::Machine(machine(look))),
         ("motion".into(), Object::Motion(motion(look))),
     ];
-    for n in 0..s.toolheads.len() {
+    for (n, t) in s.toolheads.iter().enumerate() {
         v.push((
-            format!("toolheads.t{n}"),
+            format!("toolheads.t{}", t.tool),
             Object::Toolhead(toolhead(s, n, look)),
         ));
     }
@@ -618,11 +670,7 @@ pub(crate) fn live_object(s: &Statics, m: &Machine, id: &str) -> Option<Option<O
         ("toolhead", None) => Some(Object::Toolhead(view(s, l))),
         ("shaper", None) => Some(Object::Shaper(shaper(l))),
         ("mesh", None) => Some(Object::Mesh(mesh(l))),
-        ("toolheads", Some(t)) => t
-            .strip_prefix('t')
-            .and_then(|n| n.parse::<usize>().ok())
-            .filter(|n| *n < s.toolheads.len())
-            .map(|n| Object::Toolhead(toolhead(s, n, l))),
+        ("toolheads", Some(t)) => member_index(s, t).map(|n| Object::Toolhead(toolhead(s, n, l))),
         ("heaters", Some(n)) => known(s.heaters.iter().map(|h| h.0.as_str()).collect(), n)
             .then(|| Object::Heater(heater(s, n, l))),
         ("fans", Some(n)) => {
@@ -640,6 +688,13 @@ pub(crate) fn live_object(s: &Statics, m: &Machine, id: &str) -> Option<Option<O
     })
 }
 
+/// The index in `Statics::toolheads` of the member `t<n>` (`n` the tool
+/// number, as the id writes it).
+fn member_index(s: &Statics, member: &str) -> Option<usize> {
+    let n = member.strip_prefix('t')?;
+    s.toolheads.iter().position(|x| x.tool.to_string() == n)
+}
+
 /// `toolhead`: the active member of the collection (its `id` names it);
 /// with none active, every field `null` and `active` false.
 pub(crate) fn view(s: &Statics, look: Option<&Look<'_>>) -> ToolheadObj {
@@ -648,6 +703,7 @@ pub(crate) fn view(s: &Statics, look: Option<&Look<'_>>) -> ToolheadObj {
         None => ToolheadObj {
             id: None,
             name: None,
+            tool: None,
             active: false,
             position: Axes4Opt::default(),
             live_position: Axes3Opt::default(),
@@ -656,6 +712,7 @@ pub(crate) fn view(s: &Statics, look: Option<&Look<'_>>) -> ToolheadObj {
             nozzle_diameter: None,
             heater: None,
             part_fan: None,
+            extruder_steppers: None,
             offset: Axes3::default(),
         },
     }
@@ -731,12 +788,18 @@ mod tests {
         let mut s = Statics::of(None);
         s.toolheads = vec![
             ToolheadStatic {
+                tool: 0,
+                name: Some("left".into()),
+                extruder_steppers: Some(vec!["e0".into()]),
                 filament_diameter: Some(1.75),
                 nozzle_diameter: Some(0.4),
                 heater: Some("hotend".into()),
                 part_fan: Some("part".into()),
             },
             ToolheadStatic {
+                tool: 1,
+                name: Some("right".into()),
+                extruder_steppers: Some(vec!["e1".into()]),
                 filament_diameter: Some(1.75),
                 nozzle_diameter: Some(0.6),
                 heater: Some("hotend1".into()),
@@ -798,6 +861,104 @@ mod tests {
         let v = m.values();
         assert_eq!(v["toolheads.t0"]["active"], serde_json::json!(true));
         assert_eq!(v["toolhead"]["id"], serde_json::json!("toolheads.t0"));
+        assert_eq!(v["toolheads.t0"]["name"], serde_json::Value::Null);
+        assert_eq!(v["toolheads.t0"]["tool"], serde_json::json!(0));
         assert!(m.get("heaters.bed").is_none());
+    }
+
+    fn model_of(config: &str) -> Model {
+        let cfg = PrinterConfig::load(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(config),
+            &kiseki_config::LoadOptions::default(),
+        )
+        .unwrap();
+        let s = Statics::of(Some(&cfg));
+        Model {
+            seq: 1,
+            generation: 1,
+            objects: build(&s, &daemon_part(), None),
+        }
+    }
+
+    /// The toolhead object carries the config's name and tool number and
+    /// links to its heater, part fan and extruder steppers by id.
+    #[test]
+    fn the_toolhead_names_its_parts() {
+        let v = model_of("../../configs/printers/ender3-skr-mini-test-fixture.kdl").values();
+        let t = &v["toolheads.t0"];
+        assert_eq!(t["name"], serde_json::json!("t0"));
+        assert_eq!(t["tool"], serde_json::json!(0));
+        assert_eq!(t["active"], serde_json::json!(true));
+        assert_eq!(t["heater"], serde_json::json!("heaters.hotend"));
+        assert_eq!(t["part_fan"], serde_json::json!("fans.part"));
+        assert_eq!(
+            t["extruder_steppers"],
+            serde_json::json!(["steppers.extruder"])
+        );
+        assert_eq!(t["nozzle_diameter"], serde_json::json!(0.4));
+        assert_eq!(v["toolhead"], *t, "the view is toolhead 0");
+        // Every relation names an object of the model.
+        for rel in ["heater", "part_fan"] {
+            let id = t[rel].as_str().unwrap();
+            assert!(v.contains_key(id), "{id}");
+        }
+        assert!(v.contains_key("steppers.extruder"));
+    }
+
+    /// A toolhead numbered 2 whose heater and fans have other names: its id
+    /// follows the tool number and its links the config's names; toolhead
+    /// 0 stays, inactive and empty.
+    #[test]
+    fn the_toolhead_id_follows_its_tool_number() {
+        let m = model_of("../../configs/sim/ender3-toolhead-names.kdl");
+        let v = m.values();
+        let t = &v["toolheads.t2"];
+        assert_eq!(t["id"], serde_json::json!("toolheads.t2"));
+        assert_eq!(t["name"], serde_json::json!("left"));
+        assert_eq!(t["tool"], serde_json::json!(2));
+        assert_eq!(t["active"], serde_json::json!(true));
+        assert_eq!(t["heater"], serde_json::json!("heaters.melt"));
+        assert_eq!(t["part_fan"], serde_json::json!("fans.blower"));
+        assert_eq!(v["toolhead"]["id"], serde_json::json!("toolheads.t2"));
+        assert_eq!(v["toolhead"]["name"], serde_json::json!("left"));
+        let z = &v["toolheads.t0"];
+        assert_eq!(z["active"], serde_json::json!(false));
+        assert_eq!(z["name"], serde_json::Value::Null);
+        assert_eq!(z["heater"], serde_json::Value::Null);
+        assert_eq!(z["extruder_steppers"], serde_json::Value::Null);
+        // The model's ids are the ones the macro resolver knows.
+        let cfg = PrinterConfig::load(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../configs/sim/ender3-toolhead-names.kdl"),
+            &kiseki_config::LoadOptions::default(),
+        )
+        .unwrap();
+        let s = Statics::of(Some(&cfg));
+        let ids: Vec<&str> = m
+            .objects
+            .iter()
+            .map(|(id, _)| id.as_str())
+            .filter(|id| id.starts_with("toolhead"))
+            .collect();
+        assert_eq!(ids, ["toolheads.t0", "toolheads.t2", "toolhead"]);
+        let macro_ids: Vec<String> = kiseki_config::macros::object_ids(&cfg)
+            .into_iter()
+            .map(|(id, _)| id)
+            .filter(|id| id.starts_with("toolhead"))
+            .collect();
+        assert_eq!(macro_ids, ids);
+        // A macro's live read finds each toolhead by its tool number.
+        assert!(matches!(
+            live_object_static(&s, "toolheads.t2"),
+            Some(Object::Toolhead(t)) if t.name.as_deref() == Some("left")
+        ));
+        assert!(live_object_static(&s, "toolheads.t02").is_none());
+        assert!(live_object_static(&s, "toolheads.t1").is_none());
+    }
+
+    /// `live_object`'s toolhead lookup, without a machine.
+    fn live_object_static(s: &Statics, id: &str) -> Option<Object> {
+        let n = member_index(s, id.strip_prefix("toolheads.")?)?;
+        Some(Object::Toolhead(toolhead(s, n, None)))
     }
 }

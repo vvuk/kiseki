@@ -339,6 +339,7 @@ impl TempsPanel {
         let th = cx.th;
         let hs = cx.heaters();
         let ss = cx.sensors();
+        let hot = cx.tool_heaters();
         // The name column: wide enough for the longest name when the panel
         // is, at least 8; a name cut keeps its end, so that names alike
         // (`extruder-1`, `extruder-2`) stay apart.
@@ -357,7 +358,7 @@ impl TempsPanel {
         let sel = self.sel.min(hs.len().saturating_sub(1));
         let mut all: Vec<Line<'static>> = Vec::new();
         for (i, (name, h)) in hs.iter().enumerate() {
-            let tok = theme::heater_token(name, i);
+            let tok = theme::heater_token(name, i, &hot);
             let mark = if focused_marks && i == sel {
                 "▸"
             } else {
@@ -463,6 +464,7 @@ impl TempsPanel {
     /// Each heater's series over the last `secs` and the chart's top.
     fn chart_data(&self, cx: &Cx, secs: f64) -> (Vec<Series>, f64) {
         let now = cx.now;
+        let hot = cx.tool_heaters();
         let mut data: Vec<Series> = Vec::new();
         let mut hi: f64 = 50.0;
         for (i, (name, s)) in cx.hist.series.iter().enumerate() {
@@ -471,7 +473,7 @@ impl TempsPanel {
                 .iter()
                 .position(|(n, _)| n == name)
                 .unwrap_or(i);
-            let tok = theme::heater_token(name, idx);
+            let tok = theme::heater_token(name, idx, &hot);
             let mut t = Vec::new();
             let mut g = Vec::new();
             for x in s {
@@ -838,7 +840,7 @@ impl Panel for ToolheadPanel {
         "Toolhead"
     }
     fn reads(&self) -> &'static [&'static str] {
-        &["toolhead", "config", "machine"]
+        &["toolhead", "config", "machine", "heaters", "fans"]
     }
     fn note(&self, _cx: &Cx, _view: View) -> Option<String> {
         Some(format!("step {} mm", numbers::show(self.step)))
@@ -896,6 +898,9 @@ impl Panel for ToolheadPanel {
         v.push(Line::from(steps));
         if view == View::Zoomed {
             v.push(Line::raw(""));
+            if let Some(line) = t.and_then(|t| toolhead_line(cx, t)) {
+                v.push(kv(th, "tool", 8, vec![Span::raw(line)]));
+            }
             if let Some(m) = cx.m.and_then(|m| m.machine()) {
                 let mp = m.motor_position.to_array();
                 v.push(kv(
@@ -1117,6 +1122,45 @@ pub struct TunePanel {
     pub sel: usize,
     /// The Z step (index into [`Z_STEPS`]).
     pub zstep: usize,
+}
+
+/// The active toolhead by its config name and tool number, with its
+/// heater's temperature, its part fan and its extruder's steppers, all
+/// from its relations: `left (T2) · melt 201/210 · fan blower 50% ·
+/// extruder feed`. `None` for a toolhead the config does not declare.
+pub fn toolhead_line(cx: &Cx, t: &kiseki_api::objects::ToolheadObj) -> Option<String> {
+    let member = |id: &str| id.split_once('.').map_or(id, |(_, n)| n).to_string();
+    let mut s = t.name.clone()?;
+    if let Some(n) = t.tool {
+        s += &format!(" (T{n})");
+    }
+    if let Some(id) = t.heater.as_deref() {
+        let name = member(id);
+        let h = cx
+            .heaters()
+            .into_iter()
+            .find(|(n, _)| *n == name)
+            .map(|x| x.1);
+        let temp = h
+            .and_then(|h| h.temp)
+            .map_or("–".into(), |x| format!("{x:.0}"));
+        let target = h
+            .and_then(|h| h.target)
+            .map_or("–".into(), |x| format!("{x:.0}"));
+        s += &format!(" · {name} {temp}/{target}");
+    }
+    if let Some(id) = t.part_fan.as_deref() {
+        let duty = cx
+            .fan(id)
+            .and_then(|f| f.duty)
+            .map_or("–".into(), |d| format!("{:.0}%", d * 100.0));
+        s += &format!(" · fan {} {duty}", member(id));
+    }
+    if let Some(x) = t.extruder_steppers.as_ref().filter(|x| !x.is_empty()) {
+        let names: Vec<String> = x.iter().map(|i| member(i)).collect();
+        s += &format!(" · extruder {}", names.join(", "));
+    }
+    Some(s)
 }
 
 /// The active toolhead's part fan: its name and object.

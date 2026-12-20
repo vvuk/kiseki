@@ -971,7 +971,10 @@ export interface MotionObj {
 }
 export interface ToolheadObj {
   id: S;
+  /** The config's name (`toolhead "<name>"`); null for an undeclared toolhead 0. */
   name: S;
+  /** Its tool number (`T<n>`). */
+  tool: N;
   active: boolean;
   /** Macros only: `null` here. */
   position: Axes4Opt;
@@ -981,6 +984,8 @@ export interface ToolheadObj {
   nozzle_diameter: N;
   heater: S;
   part_fan: S;
+  /** The extruder's steppers by id; null without an extruder. */
+  extruder_steppers: string[] | null;
   offset: Axes3;
 }
 export interface ShaperAxis {

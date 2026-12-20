@@ -985,13 +985,22 @@ pub fn object_ids(cfg: &PrinterConfig) -> Vec<(String, Kind)> {
         ("config".into(), Kind::Config),
         ("machine".into(), Kind::Machine),
         ("motion".into(), Kind::Motion),
-        // One toolhead until tool changing exists (section 3.2).
-        ("toolheads.t0".into(), Kind::Toolhead),
+    ];
+    // Toolhead 0 on every printer (section 3.2), then every other
+    // configured toolhead by tool number.
+    v.push(("toolheads.t0".into(), Kind::Toolhead));
+    v.extend(
+        cfg.toolheads
+            .iter()
+            .filter(|t| t.tool != 0)
+            .map(|t| (format!("toolheads.t{}", t.tool), Kind::Toolhead)),
+    );
+    v.extend([
         (objects::TOOLHEAD_VIEW.into(), Kind::Toolhead),
         ("shaper".into(), Kind::Shaper),
         ("gcode_offset".into(), Kind::GcodeOffset),
         ("factors".into(), Kind::Factors),
-    ];
+    ]);
     let coll = |v: &mut Vec<(String, Kind)>, word: &str, kind: Kind, names: Vec<&str>| {
         v.extend(names.into_iter().map(|n| (format!("{word}.{n}"), kind)));
     };
@@ -1079,12 +1088,19 @@ pub fn macro_leaves(kind: Kind) -> Vec<&'static str> {
 /// leaves: `all`, and the pair shortcuts. `printer.homed.<leaf>` (every
 /// leaf: x, y, z, the pairs, all) is the short form of
 /// `printer.toolhead.homed.<leaf>`; the pair shortcuts also work under the
-/// toolhead.
-fn homed_derived(p: &[&str]) -> Option<(String, String)> {
+/// toolhead, and under each toolhead's id (`toolheads.t<n>`).
+fn homed_derived(cfg: &PrinterConfig, p: &[&str]) -> Option<(String, String)> {
     let (id, leaf) = match p {
-        ["toolhead", "homed", leaf] => ("toolhead", *leaf),
-        ["toolheads", "t0", "homed", leaf] => ("toolheads.t0", *leaf),
-        ["homed", leaf] => ("homed", *leaf),
+        ["toolhead", "homed", leaf] => ("toolhead".to_string(), *leaf),
+        ["toolheads", t, "homed", leaf] => {
+            let id = format!("toolheads.{t}");
+            object_ids(cfg)
+                .iter()
+                .any(|(i, _)| *i == id)
+                .then_some(())?;
+            (id, *leaf)
+        }
+        ["homed", leaf] => ("homed".to_string(), *leaf),
         _ => return None,
     };
     // The single axes are schema leaves under the toolhead; only the
@@ -1102,7 +1118,7 @@ fn homed_derived(p: &[&str]) -> Option<(String, String)> {
     } else {
         format!("homed.{leaf}")
     };
-    Some((id.to_string(), path))
+    Some((id, path))
 }
 
 /// `printer.job.objects` names, which the job's file supplies and which
@@ -1196,7 +1212,7 @@ fn resolve_state(cfg: &PrinterConfig, p: &[&str]) -> Result<(Expr, Type), String
             )),
         };
     }
-    if let Some((id, path)) = homed_derived(p) {
+    if let Some((id, path)) = homed_derived(cfg, p) {
         return Ok((
             Expr::State(StateRef::Field {
                 id,
@@ -1285,8 +1301,23 @@ fn resolve_state(cfg: &PrinterConfig, p: &[&str]) -> Result<(Expr, Type), String
             let v = if *f == "min" { ax.min } else { ax.max };
             return Ok((Expr::Const(Value::Number(Num::from_f64(v)?)), Type::Number));
         }
-        (Kind::Toolhead, ["filament_diameter" | "nozzle_diameter"]) if cfg.extruder().is_none() => {
-            return Err(format!("`{full}`: this config has no extruder"));
+        (Kind::Toolhead, ["filament_diameter" | "nozzle_diameter"])
+            if cfg
+                .toolhead_of_id(id)
+                .and_then(|t| t.extruder.as_ref())
+                .is_none() =>
+        {
+            return Err(match cfg.toolhead_of_id(id) {
+                Some(t) => format!("`{full}`: toolhead `{}` has no extruder", t.name),
+                None => format!("`{full}`: this config has no extruder"),
+            });
+        }
+        (Kind::Toolhead, ["name"]) if cfg.toolhead_of_id(id).is_none() => {
+            return Err(if id == objects::TOOLHEAD_VIEW {
+                format!("`{full}`: this config declares no toolhead")
+            } else {
+                format!("`{full}`: this config declares no toolhead with tool 0")
+            });
         }
         _ => {}
     }

@@ -187,14 +187,28 @@ pub fn configfile(model: &Model, names: &Names, ctx: &ViewCtx) -> Value {
         // Kiseki heater takes 0 (off) to its `max-target`.
         o.insert("min_temp".into(), num(MIN_TEMP));
         o.insert("max_temp".into(), onum(h.max_target));
-        if name == "extruder" {
+        if let Some(e) = names.extruder_of_heater(id) {
+            // The toolhead's own diameters; the active one's from the
+            // context, else the usual ones.
+            let th = match model.get(&e.toolhead) {
+                Some(Object::Toolhead(t)) => Some(t),
+                _ => None,
+            };
             o.insert(
                 "nozzle_diameter".into(),
-                onum(ctx.nozzle_diameter.or(Some(0.4))),
+                onum(
+                    th.and_then(|t| t.nozzle_diameter)
+                        .or(ctx.nozzle_diameter)
+                        .or(Some(0.4)),
+                ),
             );
             o.insert(
                 "filament_diameter".into(),
-                onum(ctx.filament_diameter.or(Some(1.75))),
+                onum(
+                    th.and_then(|t| t.filament_diameter)
+                        .or(ctx.filament_diameter)
+                        .or(Some(1.75)),
+                ),
             );
             // Placeholder: the configured `min-extrude-temp` is not
             // published (the same value `can_extrude` assumes).

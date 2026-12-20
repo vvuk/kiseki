@@ -101,8 +101,9 @@ An object has an **id**, a **kind** and a fixed set of **fields**.
 
 ### 3.2 Toolheads: a collection, the active one and toolhead 0
 
-The config side (a `toolhead` node that fills `name` and the relations)
-is `docs/proposals/toolhead-proposal.md`.
+The config side (the `toolhead` node that fills `name`, `tool` and the
+relations) is `docs/config.md` "Toolhead"; the model's toolheads as
+built are in `docs/dev/09-host.md` "The object model".
 
 Nothing multi-toolhead is built, and nothing multi-toolhead is built in
 these slices. Today every printer has one toolhead:
@@ -110,7 +111,7 @@ these slices. Today every printer has one toolhead:
 * `kiseki-config` admits one `toolhead` node (its extruder, heater and
   part fan; a second is refused);
 * `M106` defaults to the toolhead's `part-fan`;
-* `T<n>` is not supported;
+* `T<n>` selects only the one toolhead's number;
 * the Trident config says "two toolheads (a tool changer); only toolhead
   0 is configured".
 
@@ -123,21 +124,24 @@ user, 2026-12-06, choice 3 in section 7.7). The reasons:
 * G-code selects a tool by number (`T0`, `T1`), and slicers emit those
   numbers. The id maps one to one onto the G-code word.
 * `toolheads.t0` exists on every printer, whatever the config calls
-  things, so a client or a macro can always name toolhead 0.
+  things, so a client or a macro can always name toolhead 0. On a
+  printer whose toolheads have other numbers it is an empty member: not
+  active, `name`, every relation and the positions `null`, `homed` all
+  false (PROPOSED, as built).
 * `t0` is an identifier, so the macro language needs no brackets
   (`printer.toolheads.t0.homed.x`). A bare `0` would need
   `printer.toolheads["0"]`.
-* The config has no toolhead names today. A future toolhead node (a tool
-  changer's `tool0` device, an IDEX "left" and "right") can give one; it
-  goes into the reserved field `name`, not into the id, so ids stay
-  predictable.
+* The config's toolhead name (an IDEX "left" and "right") goes into the
+  field `name`, not into the id, so ids stay predictable.
 
 **The active toolhead** is the singleton `toolhead`: a view of one member
 of the collection, of the same kind, whose `id` field says which one it
 is (`"toolheads.t0"`).
 
 * **Which one:** the tool selected by the last tool selection. At start,
-  and on every printer without tool changing, that is `t0`. In IDEX copy
+  and on every printer without tool changing, that is the configured
+  toolhead with the lowest tool number, `t0` when there is none
+  (PROPOSED, as built); on the shipped configs that is `t0`. In IDEX copy
   or mirror mode both carriages are `active`; the active toolhead is the
   selected (primary) one, the carriage whose coordinates the G-code
   positions refer to. It is always one whose `active` is true.
@@ -145,8 +149,8 @@ is (`"toolheads.t0"`).
   docked. Then every `active` is false, `toolhead.id` is `null` and
   every field of `toolhead` is `null`. A macro reading
   `printer.toolhead.<field>` gets the error "no toolhead is active".
-  On a printer without tool changing, `t0` is always active: `active`
-  means selection, not readiness, so it stays true while the motors are
+  On a printer without tool changing, that one toolhead (`t0` on the
+  shipped configs) is always active: `active` means selection, not readiness, so it stays true while the motors are
   released or the machine is faulted.
 * **Subscribers when the active toolhead changes:** a subscriber to
   `toolhead` gets **one delta carrying every selected field of
@@ -202,7 +206,7 @@ Each field has a **class**:
 | `config` | config | `ok`, `file`, `errors` (live); `axes.<x/y/z>.min`, `.max` **M**; `kinematics.max_velocity`, `.max_accel`, `.square_corner_velocity` **M** (static) | `config`; the static parts are new to the API |
 | `machine` | machine | `state` **M** (`disconnected`, `connected`, `configured`, `ready`, `faulted`, `shutdown`), `reason`, `release_in_s`, `fault_released`, `age_s` (live); `lock_hold_max_s`, `motor_position.<x/y/z>`, `mesh_correction` (diagnostic) | `machine.*` minus position, homed, devices; `machine_age_s`; `diagnostics.motor_position`, `diagnostics.mesh` |
 | `motion` | motion | `velocity`, `accel`, `square_corner_velocity` **M** (the limits in force: the config's, or lower ones set by `SET_VELOCITY_LIMIT`) (live); `last_move.cruise` **M** (macro-only) | new (`Machine::toolhead_limits`) |
-| `toolheads.t<n>` | toolhead | `id` (static); `name` (reserved: `null`); `active` (live); `position.<x/y/z/e>` **M** (macro-only: queued end, G-code coordinates); `live_position.<x/y/z>` **M**, `homed.<x/y/z>` **M** (live); `filament_diameter`, `nozzle_diameter` **M** (`null` without an extruder), `heater`, `part_fan` (relations, `null` without one) (static); `offset.<x/y/z>` (reserved: 0) | `machine.position`, `machine.homed`; `config.extruder`; the rest new |
+| `toolheads.t<n>` | toolhead | `id`, `name` (the config's), `tool` (static); `active` (live); `position.<x/y/z/e>` **M** (macro-only: queued end, G-code coordinates); `live_position.<x/y/z>` **M**, `homed.<x/y/z>` **M** (live); `filament_diameter`, `nozzle_diameter` **M** (`null` without an extruder), `heater`, `part_fan`, `extruder_steppers` (relations, `null` without one) (static); `offset.<x/y/z>` (reserved: 0) | `machine.position`, `machine.homed`; `config.extruder`; the rest new |
 | `toolhead` | toolhead | the same fields as the active `toolheads.t<n>`; `id` names it (live) | view (section 3.2) |
 | `shaper` | shaper | `x.type`, `y.type` **M** (`zv`, `mzv`, `zvd`, `none`); `x.frequency`, `x.damping`, `y.frequency`, `y.damping` **M** (Hz, ratio; `null` without a shaper) (live) | new (`Machine::shapers`) |
 | `gcode_offset` | gcode_offset | `x`, `y`, `z` **M** (live) | `gcode_offset` |
@@ -524,7 +528,7 @@ Name resolution becomes generic:
 * At config load, the resolver checks `printer.<id>.<path>` against the
   schema of the object's kind (section 5) instead of the closed
   `StateRef` list. It knows a collection's ids from the config (the
-  toolheads: `t0` today).
+  toolheads: one per tool number, and `t0` always).
 * The type of the expression comes from the schema. Enums are strings;
   a nullable leaf can error at run time.
 * At evaluation, the macro reader calls the kind's builder (section 3.4)
@@ -912,8 +916,8 @@ readable. Where it differs from section 7.4, and why:
   types its fields at load (an undeclared field is a load error) and the
   read enforces that type (`docs/proposals/plugin-interface-proposal.md` "As
   built: P1a").
-* **`toolheads.t<n>` other than `t0`** exists on no config, so it is a
-  load error ("no toolhead named `t1` (toolheads: t0)").
+* **`toolheads.t<n>` for a tool number no toolhead has** (other than
+  `t0`, which always exists) is a load error.
 * **`Status.position` is live.** The publisher's look had been filling
   `Status.position` (and so `toolhead.live_position` and the state
   document's `machine.position`) with the whole-microstep position a run
