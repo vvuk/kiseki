@@ -1622,6 +1622,52 @@ impl Clock for BoardHal {
         self.clock.now()
     }
 
+    /// One line per expiry, from the motion interrupt (once per arming;
+    /// the motors have stopped): what the motion core saw of the arming
+    /// and the link's receive counters, as `kiseki/link/stats` reports
+    /// them (the receive gap is not taken).
+    #[cold]
+    fn keepalive_lost(&mut self, k: &kiseki_fw_core::KeepaliveLost) {
+        let c = crate::sites::link_counters(false);
+        defmt::warn!(
+            "keepalive lost: group {} seq {}: {} alives taken, last at tick {}, deadline {}, expired at {} ({} ticks after the last); link: line errors overrun {} framing {} noise {} parity {}, ring overruns {}, frames dropped {}, longest receive gap {} ticks",
+            k.group.group,
+            k.group.seq,
+            k.alives,
+            k.last_alive,
+            k.deadline,
+            k.expired,
+            k.expired.wrapping_sub(k.last_alive),
+            c.line_overrun,
+            c.line_framing,
+            c.line_noise,
+            c.line_parity,
+            c.rx_overruns,
+            c.frames_dropped,
+            c.rx_gap_max
+        );
+        // The UART receive task's wait in progress at the expiry and its
+        // longest completed one (the UART link only: its receive task is
+        // the one that marks its waits).
+        #[cfg(link_uart)]
+        {
+            let at = crate::sites::RX_AT.load(core::sync::atomic::Ordering::Acquire);
+            let start = crate::sites::RX_AT_START.load(core::sync::atomic::Ordering::Relaxed);
+            let key = crate::sites::RX_AT_KEY.load(core::sync::atomic::Ordering::Relaxed);
+            let [max, site, mkey] = &crate::sites::RX_STALL_MAX;
+            defmt::warn!(
+                "keepalive lost: receive task now {=str} since tick {} ({} ticks before the expiry), frame key {=u32:#x} (0x100: none); longest completed wait {} ticks at {=str}, key {=u32:#x}",
+                crate::sites::rx_at_name(at),
+                start,
+                k.expired.wrapping_sub(start),
+                key,
+                max.load(core::sync::atomic::Ordering::Relaxed),
+                crate::sites::rx_at_name(site.load(core::sync::atomic::Ordering::Relaxed)),
+                mkey.load(core::sync::atomic::Ordering::Relaxed)
+            );
+        }
+    }
+
     #[inline(always)]
     fn tick_time(&self) -> Tick {
         self.tick_at
@@ -2064,6 +2110,11 @@ fn driver(motor: u8) -> Option<DriverInfo> {
 impl Clock for BoardLink {
     fn now(&self) -> Tick {
         TickTimer::now_raw()
+    }
+
+    /// `kiseki/link/stats` (request handling, thread mode).
+    fn link_counters(&mut self) -> kiseki_proto::LinkStats {
+        crate::sites::link_counters(true)
     }
 
     /// `kiseki/system/timing`: the host window (request handling, thread

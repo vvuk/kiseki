@@ -25,9 +25,9 @@
 use crate::kinematics::KinematicsModel;
 use crate::machine::Machine;
 use kiseki_telemetry::{
-    ClockSnap, DeviceInfo, DeviceSnap, Event, FanSnap, HeaterSnap, Hello, LinkSnap, LoadCellInfo,
-    LoadCellMark, LoadCellRec, MotionSnap, MotorInfo, MotorSnap, Record, RelaySnap, Snapshot,
-    finite,
+    ClockSnap, DeviceInfo, DeviceLinkSnap, DeviceSnap, Event, FanSnap, HeaterSnap, Hello, LinkSnap,
+    LoadCellInfo, LoadCellMark, LoadCellRec, MotionSnap, MotorInfo, MotorSnap, Record, RelaySnap,
+    Snapshot, finite,
 };
 use kiseki_time::{Clock, Joiner};
 use std::collections::VecDeque;
@@ -815,6 +815,8 @@ impl Machine {
         let mut g = self.inner.lock();
         let held = Instant::now();
         let now = g.clock().now();
+        // The tap (and only the tap) turns the link-counter polling on.
+        g.link_stats_wanted |= lc;
         // The least queued motion since the previous snapshot (reset here).
         let interval_min: Vec<f64> = g
             .engine
@@ -898,6 +900,21 @@ impl Machine {
                             tx_timeouts: g.hub.link_tx_timeouts(i),
                             ..LinkSnap::default()
                         },
+                        device_link: g.link_stats.get(i).copied().flatten().map(|(at, c)| {
+                            DeviceLinkSnap {
+                                age_s: now.saturating_duration_since(at).as_secs_f64(),
+                                line_overrun: c.line_overrun.into(),
+                                line_framing: c.line_framing.into(),
+                                line_noise: c.line_noise.into(),
+                                line_parity: c.line_parity.into(),
+                                rx_overruns: c.rx_overruns.into(),
+                                frames_dropped: c.frames_dropped.into(),
+                                rx_bad: c.rx_bad.into(),
+                                alive_unmatched: c.alive_unmatched.into(),
+                                rx_gap_max_ms: f64::from(c.rx_gap_max) * 1e3
+                                    / d.clock.rate.max(1.0),
+                            }
+                        }),
                         inflight: g.engine.inflight_now(i).map(|n| n as u64),
                         inflight_max_interval: Some(inflight_max.get(i).map_or(0, |&n| n as u64)),
                         clock: ClockSnap {

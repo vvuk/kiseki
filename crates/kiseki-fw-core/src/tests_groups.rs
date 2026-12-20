@@ -21,6 +21,8 @@ struct Mock {
     lead: u32,
     /// `Clock::tick_time` when set (the scheduled tick time); `None`: `now`.
     tick_at: Option<Tick>,
+    /// `Clock::keepalive_lost` calls.
+    lost: Vec<KeepaliveLost>,
 }
 
 impl Clock for Mock {
@@ -29,6 +31,17 @@ impl Clock for Mock {
     }
     fn tick_time(&self) -> Tick {
         self.tick_at.unwrap_or(self.now)
+    }
+    fn keepalive_lost(&mut self, l: &KeepaliveLost) {
+        self.lost.push(*l);
+    }
+    fn link_counters(&mut self) -> LinkStats {
+        LinkStats {
+            line_framing: 3,
+            frames_dropped: 2,
+            rx_gap_max: 9,
+            ..LinkStats::default()
+        }
     }
 }
 impl Pins for Mock {
@@ -266,7 +279,10 @@ fn local_trigger_stops_all_members_on_the_same_tick() {
         [GroupStopped {
             group: G,
             tick: 1235,
-            cause: StopCause::LocalTrigger
+            cause: StopCause::LocalTrigger,
+            alives: 0,
+            last_alive: 0,
+            deadline: 0,
         }]
     );
     advance(&mut d, &mut o, 1400);
@@ -379,7 +395,10 @@ fn relayed_stop_is_idempotent_and_ignores_stale_seq() {
         [GroupStopped {
             group: G,
             tick: 1100,
-            cause: StopCause::StopMessage
+            cause: StopCause::StopMessage,
+            alives: 1,
+            last_alive: 1000,
+            deadline: 2000,
         }]
     );
     // Duplicate: no second report, no fault, no reply.
@@ -442,8 +461,46 @@ fn keepalive_expiry_stops_group_and_faults() {
         (FaultCode::KeepaliveLost, FaultSource::Group(1), 7)
     );
     let s: Vec<GroupStopped> = o.take(GroupStoppedTopic::TOPIC_ID);
-    assert_eq!(s[0].cause, StopCause::KeepaliveLost);
-    assert_eq!(o.take::<Fault>(FaultTopic::TOPIC_ID).len(), 1);
+    // The report says what the device saw: four alives taken (the stale
+    // seq is not this arming's), the last at 1240, the deadline 100 later,
+    // stopped at the first tick past it.
+    assert_eq!(
+        s,
+        [GroupStopped {
+            group: G,
+            tick: 1341,
+            cause: StopCause::KeepaliveLost,
+            alives: 4,
+            last_alive: 1240,
+            deadline: 1340,
+        }]
+    );
+    assert_eq!(
+        d.hal().lost,
+        [KeepaliveLost {
+            group: G,
+            alives: 4,
+            last_alive: 1240,
+            deadline: 1340,
+            expired: 1341,
+        }]
+    );
+    let f: Vec<Fault> = o.take(FaultTopic::TOPIC_ID);
+    assert_eq!(f.len(), 1);
+    assert_eq!(f[0].tick, 1341);
+    // The link counters: the board's, plus fw-core's three alives for an
+    // arming it does not hold.
+    let l: LinkStats = reply(&mut d, LinkStatsEp::REQ_ID, LinkStatsEp::RESP_ID, &());
+    assert_eq!(
+        l,
+        LinkStats {
+            line_framing: 3,
+            frames_dropped: 2,
+            rx_gap_max: 9,
+            alive_unmatched: 3,
+            ..LinkStats::default()
+        }
+    );
     // Faulted: no new arming until cleared, but disarm works.
     assert_eq!(join(&mut d, G, 1, 0), Err(GroupError::Faulted));
     assert_eq!(

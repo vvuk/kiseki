@@ -102,6 +102,7 @@ impl SchemaFile {
                 ep::<SystemInfoEp>(),
                 ep::<InputConfigEp>(),
                 ep::<TimingEp>(),
+                ep::<LinkStatsEp>(),
                 ep::<Describe>(),
                 ep::<ThermalInfoEp>(),
                 ep::<HeaterConfigEp>(),

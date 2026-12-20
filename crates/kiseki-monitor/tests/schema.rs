@@ -120,6 +120,18 @@ fn fixture() -> serde_json::Value {
                 send_max_us: Some(120.0),
                 tx_timeouts: Some(0),
             },
+            device_link: Some(DeviceLinkSnap {
+                age_s: 2.5,
+                line_overrun: 1,
+                line_framing: 2,
+                line_noise: 3,
+                line_parity: 0,
+                rx_overruns: 0,
+                frames_dropped: 4,
+                rx_bad: 0,
+                alive_unmatched: 0,
+                rx_gap_max_ms: 1.5,
+            }),
             clock: ClockSnap {
                 ppm: 12.5,
                 uncertainty_us: Some(3.0),

@@ -237,6 +237,7 @@ in "Host liveness" below.
 | 1f | `kiseki/system/info` | `()` | `SystemInfo { bootloader, reset_cause, watchdog, bench }` |
 | 20 | `kiseki/input/cfg` | `InputConfig { input, pull }` | `Result<Option<InputPull>, InputConfigError>` |
 | 21 | `kiseki/system/timing` | `TimingReq { page, reset }` | `Result<TimingPage, TimingError>` |
+| 22 | `kiseki/link/stats` | `()` | `LinkStats { line_overrun, line_framing, line_noise, line_parity, rx_overruns, frames_dropped, rx_bad, alive_unmatched, rx_gap_max }` |
 | 24 | `kiseki/motor-group/set` | `MotorGroupSet { group, joined, invert }` | `Result<MotorGroupState, MotorGroupError>` |
 | 25 | `kiseki/motor-group/get` | `()` | `MotorGroupState { groups, joined, invert, limit, limit_joined }` |
 | 28 | `kiseki/thermal/info` | `()` | `ThermalInfo` |
@@ -261,7 +262,7 @@ Topics (no reply; an undecodable topic body only counts in
 | 42 | `kiseki/sensor/batch` | `SensorBatch` (8 samples, simulated sensors) | device -> host |
 | 43 | `kiseki/trigger/fired` | `Triggered { group, tick }` | device -> host |
 | 44 | `kiseki/trigger/alive` | `GroupRef` | device -> host |
-| 45 | `kiseki/group/stopped` | `GroupStopped { group, tick, cause }` | device -> host |
+| 45 | `kiseki/group/stopped` | `GroupStopped { group, tick, cause, alives, last_alive, deadline }` | device -> host |
 | 48 | `kiseki/thermal/report` | `ThermalReport` | device -> host |
 | 4c | `kiseki/eddy-probe/batch` | `EddyProbeBatch` (4 samples) | device -> host |
 | 4d | `kiseki/load-cell/batch` | `LoadCellBatch` (4 samples) | device -> host |
@@ -335,6 +336,19 @@ The stop-group relay uses topics so it is fire-and-forget; semantics,
   built with fw-core's `bench` feature answer; a simulated device answers
   `NotMeasured`; `NoSuchPage` beyond the last page. Which fields are filled:
   [fw/README.md](../fw/README.md) "Tick code guard and bench variants".
+- `kiseki/link/stats` (every image; a read, never counts for host
+  liveness): the device's receive counters, since boot and wrapping:
+  UART line errors by kind (`line_overrun`, `line_framing`, `line_noise`,
+  `line_parity`), UART receive ring overruns and stream restarts
+  (`rx_overruns`), frames the framing dropped (`frames_dropped`: COBS or
+  CRC), frames refused after it (`rx_bad`: no message, a body that does
+  not decode, a topic the motion core had no room for), `group/alive`
+  messages for an arming the device does not hold (`alive_unmatched`);
+  and `rx_gap_max`, the longest the UART receive task went without
+  reading the line since the previous request (device ticks; the request
+  starts a new window). The UART fields are 0 on other links and on a
+  simulated device. The daemon reads it on a keepalive fault, and every
+  10 s while its telemetry tap runs (the first read when the tap starts) ([triggered-stops.md](triggered-stops.md) "Device (fw-core)").
 
 ### Inputs
 

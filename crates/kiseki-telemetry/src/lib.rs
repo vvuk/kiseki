@@ -333,6 +333,10 @@ pub struct DeviceSnap {
     pub segments_per_s: Option<f64>,
     /// Link counters.
     pub link: LinkSnap,
+    /// The device's own receive counters, as last read from it (absent:
+    /// not read yet, or an older stream).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device_link: Option<DeviceLinkSnap>,
     /// Clock model.
     pub clock: ClockSnap,
     /// Motors (hello order).
@@ -386,6 +390,35 @@ pub struct LinkSnap {
     /// Serial writes that timed out since the link opened (`null`: the link
     /// does not count them).
     pub tx_timeouts: Option<u64>,
+}
+
+/// The device side of one device's link (`kiseki/link/stats`): counters
+/// since the device booted; the UART ones are 0 on other links.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DeviceLinkSnap {
+    /// Seconds since the counters were read.
+    pub age_s: f64,
+    /// UART line errors: overrun.
+    pub line_overrun: u64,
+    /// UART line errors: framing.
+    pub line_framing: u64,
+    /// UART line errors: noise.
+    pub line_noise: u64,
+    /// UART line errors: parity.
+    pub line_parity: u64,
+    /// UART receive ring overruns and receive restarts.
+    pub rx_overruns: u64,
+    /// Frames the framing dropped (COBS or CRC).
+    pub frames_dropped: u64,
+    /// Frames refused after the framing (no message, undecodable body, no
+    /// room for the motion core).
+    pub rx_bad: u64,
+    /// `group/alive` messages for an arming the device does not hold.
+    pub alive_unmatched: u64,
+    /// UART: longest time the receive task did not read the line in the
+    /// read's window (about 10 s), ms.
+    pub rx_gap_max_ms: f64,
 }
 
 /// Clock model of one device.

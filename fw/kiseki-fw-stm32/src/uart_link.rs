@@ -39,12 +39,18 @@
 //!   flight, so the ring holds the most it can have sent
 //!   (`kiseki_fw_support::uart_link::RX_RING`, tested against that sum and
 //!   the receiver).
-//! * Line errors (framing, noise, overrun, parity) are counted
-//!   ([`LINE_ERRORS`], logged) and nothing else: the DMA keeps receiving,
+//! * Line errors (framing, noise, overrun, parity) are counted by kind
+//!   (`sites::LINE_ERRORS`, logged, reported by `kiseki/link/stats`) and
+//!   nothing else: the DMA keeps receiving,
 //!   the framing's CRC drops the one frame a bad byte lands in and the
 //!   next delimiter resynchronises. A ring overrun (the receive task more
 //!   than a ring behind) skips the lost bytes, drops the frame in progress
-//!   and the tail up to the next delimiter ([`RX_OVERRUNS`]). A stream
+//!   and the tail up to the next delimiter (`sites::RX_OVERRUNS`). The
+//!   longest time between two reads of the ring is kept for
+//!   `kiseki/link/stats` (`sites::RX_GAP_MAX`): a receive task held off
+//!   for tens of milliseconds shows there. A frame that decoded but that
+//!   fw-core refused (no message, a body that does not decode, a topic
+//!   the motion core had no room for) is logged with its key. A stream
 //!   that stopped (a transfer error) is restarted from a clean state. In
 //!   no case is a byte delivered twice (`uart_rx`'s tests run every case
 //!   against a model DMA). No input can stall the loop or panic it.
@@ -90,10 +96,7 @@ const _: () = assert!(
 /// How often the receive task looks at the ring while the line is quiet.
 pub const POLL: embassy_time::Duration = embassy_time::Duration::from_millis(1);
 
-/// Line errors since boot (logged).
-pub static LINE_ERRORS: AtomicU32 = AtomicU32::new(0);
-/// Ring overruns and receive stream restarts since boot (logged).
-pub static RX_OVERRUNS: AtomicU32 = AtomicU32::new(0);
+use crate::sites::{LINE_ERRORS, RX_GAP_MAX, RX_OVERRUNS};
 
 /// The receive ring. The DMA writes it, [`rx_loop`] reads it; atomics,
 /// since the DMA is a writer the compiler cannot see. A static in main
@@ -300,6 +303,8 @@ async fn rx_loop(mut port: Stream, _rx: RxParts, ch: &'static TxChannel) -> ! {
     let mut prep = motion::Prep::new();
     let mut ring = RxRing::new(RX_RING);
     let mut watch = LineWatch::new();
+    // When the ring was last read: the receive gap (`sites::RX_GAP_MAX`).
+    let mut last_read = crate::hal::TickTimer::now_raw();
     if ring.begin(&mut port) {
         // Requests to the stream only once it runs.
         port.usart.cr3().modify(|w| w.set_dmar(true));
@@ -309,6 +314,13 @@ async fn rx_loop(mut port: Stream, _rx: RxParts, ch: &'static TxChannel) -> ! {
     loop {
         // Status register first, then the count (`LineWatch::observe`).
         let flags = port.line_flags();
+        let t = crate::hal::TickTimer::now_raw();
+        let gap = t.wrapping_sub(last_read);
+        last_read = t;
+        // Thread mode is the only writer (this task and the stats request).
+        if gap > RX_GAP_MAX.load(Ordering::Relaxed) {
+            RX_GAP_MAX.store(gap, Ordering::Relaxed);
+        }
         let rd = ring.read(&mut port, &RING, &mut chunk);
         match rd.event {
             Event::None => {}
@@ -355,7 +367,9 @@ async fn rx_loop(mut port: Stream, _rx: RxParts, ch: &'static TxChannel) -> ! {
             line_error(&watch, new);
         }
         if rd.n == 0 {
+            let w = crate::sites::rx_wait(crate::sites::RX_AT_POLL, crate::sites::NO_KEY);
             embassy_time::Timer::after(POLL).await;
+            crate::sites::rx_wait_end(w, 0);
             continue;
         }
         for &b in chunk.get(..rd.n).unwrap_or(&[]) {
@@ -367,24 +381,51 @@ async fn rx_loop(mut port: Stream, _rx: RxParts, ch: &'static TxChannel) -> ! {
                     // wait short here (`outbox::end_session` is never
                     // called on this link), so it always ends with room.
                     let arrived = crate::hal::TickTimer::now_raw();
+                    let key = kiseki_proto::split(msg)
+                        .map_or(crate::sites::NO_KEY, |(h, _)| u32::from(h.key.0));
+                    let w = crate::sites::rx_wait(crate::sites::RX_AT_ROOM, key);
+                    let mut room = 0u32;
                     loop {
+                        crate::sites::rx_wait_site(crate::sites::RX_AT_ROOM);
+                        let r0 = crate::hal::TickTimer::now_raw();
                         let _ = crate::outbox::wait_room(ch).await;
+                        room = room.wrapping_add(crate::hal::TickTimer::now_raw().wrapping_sub(r0));
+                        crate::sites::rx_wait_site(crate::sites::RX_AT_READY);
                         if motion::link_ready(crate::sites::Site::UsbHandle) && !ch.is_full() {
                             break;
                         }
                         embassy_futures::yield_now().await;
                     }
+                    crate::sites::rx_wait_end(w, room);
+                    let w = crate::sites::rx_wait(crate::sites::RX_AT_PREP, key);
                     let t0 = crate::hal::TickTimer::now_raw();
                     let work = prep.work(msg);
                     let t1 = crate::hal::TickTimer::now_raw();
-                    let held = motion::with_link_at(crate::sites::Site::UsbHandle, |l| {
+                    crate::sites::rx_wait_site(crate::sites::RX_AT_HANDLE);
+                    let r = motion::with_link_at(crate::sites::Site::UsbHandle, |l| {
+                        let bad = l.ctx.bad_messages();
                         let h0 = crate::hal::TickTimer::now_raw();
                         l.ctx
                             .handle_prepared(&mut l.hal, msg, arrived, work, &mut prep, &mut out);
-                        crate::hal::TickTimer::now_raw().wrapping_sub(h0)
+                        let held = crate::hal::TickTimer::now_raw().wrapping_sub(h0);
+                        (held, l.ctx.bad_messages() != bad)
                     });
+                    crate::sites::rx_wait_end(w, 0);
+                    let head = msg.get(..msg.len().min(4)).unwrap_or(&[]);
+                    match r {
+                        None => warn!(
+                            "UART link: a received frame was dropped, the link context is not installed (header {=[u8]:02x})",
+                            head
+                        ),
+                        Some((_, true)) => warn!(
+                            "UART link: a received frame was refused by the link core: no message, a body that does not decode, or no room for the motion core ({} bytes, header {=[u8]:02x})",
+                            msg.len(),
+                            head
+                        ),
+                        Some(_) => {}
+                    }
                     if work.is_some() {
-                        crate::sites::note_segment(held.unwrap_or(0), t1.wrapping_sub(t0));
+                        crate::sites::note_segment(r.map_or(0, |r| r.0), t1.wrapping_sub(t0));
                     }
                 }
                 Some(Err(e)) => {
@@ -419,12 +460,24 @@ fn note_reset<const N: usize>(dec: &Decoder<N>) {
 /// New line errors: counted and logged; the receiver goes on (the CRC
 /// drops the frame a bad byte landed in).
 fn line_error(watch: &LineWatch, new: LineFlags) {
-    let n = LINE_ERRORS.load(Ordering::Relaxed).wrapping_add(1);
-    LINE_ERRORS.store(n, Ordering::Relaxed);
-    if logs(n) {
+    // `sites::LINE_ERRORS` order: overrun, framing, noise, parity.
+    for (a, v) in LINE_ERRORS
+        .iter()
+        .zip([watch.overrun, watch.framing, watch.noise, watch.parity])
+    {
+        a.store(v, Ordering::Relaxed);
+    }
+    if logs(watch.total()) {
         warn!(
-            "UART link line error (framing {}, noise {}, overrun {}): {} framing, {} noise, {} overrun so far",
-            new.framing, new.noise, new.overrun, watch.framing, watch.noise, watch.overrun
+            "UART link line error (overrun {}, framing {}, noise {}, parity {}): so far {} overrun, {} framing, {} noise, {} parity",
+            new.overrun,
+            new.framing,
+            new.noise,
+            new.parity,
+            watch.overrun,
+            watch.framing,
+            watch.noise,
+            watch.parity
         );
     }
 }

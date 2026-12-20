@@ -708,6 +708,56 @@ pub(crate) const EXTRUDE_PIECE: Duration = Duration::from_secs(1);
 
 const RELEASE_RETRY: Duration = Duration::from_secs(1);
 
+/// How often the service pass asks each device for its link counters
+/// (`kiseki/link/stats`; the receive gap is the longest of this window).
+pub const LINK_STATS_INTERVAL: Duration = Duration::from_secs(10);
+
+/// The keepalive-lost line of device `name`: what its `group/stopped`
+/// said of the arming and its link counters (`stats`: `None` when they
+/// could not be read), times from ticks at `rate` ticks per second.
+pub(crate) fn keepalive_lost_text(
+    name: &str,
+    s: &GroupStopped,
+    stats: Option<&LinkStats>,
+    rate: f64,
+) -> String {
+    let ms = |t: i32| f64::from(t) * 1e3 / rate.max(1.0);
+    let since = |a: Tick, b: Tick| a.wrapping_sub(b) as i32;
+    let mut m = format!(
+        "device `{name}`: keepalive lost on group {} seq {}: {} alives taken this arming",
+        s.group.group, s.group.seq, s.alives
+    );
+    if s.alives > 0 {
+        m += &format!(
+            ", the last {:.1} ms before the stop, deadline {:.1} ms after it",
+            ms(since(s.tick, s.last_alive)),
+            ms(since(s.deadline, s.last_alive))
+        );
+    }
+    match stats {
+        Some(c) => {
+            m += &format!(
+                "; link: line errors {} (overrun {}, framing {}, noise {}, parity {}), receive ring overruns {}, frames dropped {}, frames refused {}, alives for no arming {}, longest receive gap {:.1} ms",
+                c.line_overrun
+                    .wrapping_add(c.line_framing)
+                    .wrapping_add(c.line_noise)
+                    .wrapping_add(c.line_parity),
+                c.line_overrun,
+                c.line_framing,
+                c.line_noise,
+                c.line_parity,
+                c.rx_overruns,
+                c.frames_dropped,
+                c.rx_bad,
+                c.alive_unmatched,
+                ms(c.rx_gap_max.min(i32::MAX as u32) as i32)
+            );
+        }
+        None => m += "; link counters not read",
+    }
+    m
+}
+
 /// A motor's position.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MotorPosition {
@@ -877,6 +927,15 @@ pub(crate) struct Inner {
     pub req_cost: Duration,
     /// Per device: last liveness message sent while Faulted.
     pub last_alive: Vec<Instant>,
+    /// Per device: the newest `kiseki/link/stats` read, when it was asked
+    /// for ([`LINK_STATS_INTERVAL`]; the telemetry tap shows it).
+    pub link_stats: Vec<Option<(Instant, LinkStats)>>,
+    /// When each device was last asked (`None`: due at once).
+    pub link_stats_at: Vec<Option<Instant>>,
+    /// The telemetry tap runs: poll the link counters. Without a tap they
+    /// are read only at a keepalive fault, so a run without one sends the
+    /// same traffic as before the counters existed.
+    pub link_stats_wanted: bool,
     /// When the machine entered Faulted (cleared when it leaves it).
     pub faulted_at: Option<Instant>,
     /// The faulted-release timeout fired for this fault (release started).
@@ -1750,6 +1809,9 @@ impl Machine {
                 halt_gate: halt_gate.clone(),
                 req_cost: Duration::from_millis(2),
                 last_alive: vec![clock.now(); n],
+                link_stats: vec![None; n],
+                link_stats_at: vec![None; n],
+                link_stats_wanted: false,
                 faulted_at: None,
                 release_started_at: None,
                 release: vec![DevRelease::Idle; n],
@@ -5249,6 +5311,8 @@ impl Inner {
             if self.clock().elapsed(self.last_sample[i]) >= self.lifeline_interval() {
                 self.sample(i)?;
             }
+            self.take_link_stats(i);
+            self.ask_link_stats(i);
         }
         // Periodic host tasks: every wait loop of the machine runs this pass.
         self.run_periodic()
@@ -5432,13 +5496,15 @@ impl Inner {
             let c = &mut self.devs[i].client;
             let _ = c.pump(Duration::ZERO);
             for ev in c.drain_events() {
-                if let Event::Response { key, seq, body, .. } = ev
-                    && key == MotorEnableEp::RESP_ID
-                    && let Ok(r) = decode::<EnableResult>(&body)
+                if let Event::Response { key, seq, body, .. } = &ev
+                    && *key == MotorEnableEp::RESP_ID
+                    && let Ok(r) = decode::<EnableResult>(body)
                 {
-                    replies.push((i, seq, r));
+                    replies.push((i, *seq, r));
                 }
             }
+            self.take_link_stats(i);
+            let c = &mut self.devs[i].client;
             if clk.elapsed(self.last_alive[i]) >= kiseki_host::HOST_ALIVE_INTERVAL {
                 let _ = c.send_alive();
                 self.last_alive[i] = clk.now();
@@ -5531,6 +5597,7 @@ impl Inner {
             // Heaters off on ANY machine fault, before the halts.
             self.heaters_off();
             self.halt_all(l.device);
+            self.note_keepalive_lost();
             self.homed = [false; 3];
             if let Some(p) = self.eddy_probe.as_mut() {
                 p.session = None;
@@ -5561,6 +5628,56 @@ impl Inner {
             self.queue.notify_all();
         }
         MachineError::Faulted(l.reason)
+    }
+
+    /// A device that stopped a group on a lost keepalive (its
+    /// `group/stopped` said so): one line with what it saw of the arming
+    /// and its link's receive counters (read now), on stderr and as a
+    /// warning event (`docs/triggered-stops.md` "Keepalive").
+    fn note_keepalive_lost(&mut self) {
+        for i in 0..self.devs.len() {
+            let Some(s) = self.devs[i].client.take_keepalive_lost() else {
+                continue;
+            };
+            let stats = if self.hub.link_failed(i).is_none() {
+                self.devs[i].client.request::<LinkStatsEp>(&()).ok()
+            } else {
+                None
+            };
+            let now = self.clock().now();
+            if let Some(st) = stats {
+                self.link_stats[i] = Some((now, st));
+            }
+            let msg =
+                keepalive_lost_text(&self.dname(i), &s, stats.as_ref(), self.devs[i].clock.rate);
+            note!("machine: {msg}");
+            self.late_warnings.push(msg);
+        }
+    }
+
+    /// While the telemetry tap runs, ask device `i` for its link counters
+    /// every [`LINK_STATS_INTERVAL`] (fire and forget: the reply is taken
+    /// from the events, [`Inner::take_link_stats`]).
+    fn ask_link_stats(&mut self, i: usize) {
+        let now = self.clock().now();
+        if !self.link_stats_wanted
+            || self.link_stats_at[i]
+                .is_some_and(|t| now.saturating_duration_since(t) < LINK_STATS_INTERVAL)
+            || self.hub.link_failed(i).is_some()
+        {
+            return;
+        }
+        self.link_stats_at[i] = Some(now);
+        let _ = self.devs[i].client.send_request::<LinkStatsEp>(&());
+    }
+
+    /// Keep device `i`'s newest `kiseki/link/stats` reply, if one came
+    /// (the client holds it whichever loop drained the link).
+    fn take_link_stats(&mut self, i: usize) {
+        if let Some(st) = self.devs[i].client.take_link_stats() {
+            let now = self.clock().now();
+            self.link_stats[i] = Some((now, st));
+        }
     }
 
     /// Halt: post the request to every device whose link works (the

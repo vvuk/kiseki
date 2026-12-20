@@ -72,6 +72,10 @@ pub(crate) struct Group {
     /// The first keepalive arrived; the deadline runs from then.
     pub alive_seen: bool,
     pub deadline: Tick,
+    /// Keepalives taken (saturating) and the arrival tick of the newest,
+    /// for the stop report (`GroupStopped`).
+    pub alives: u16,
+    pub last_alive: Tick,
     pub stopped: Option<(Tick, StopCause)>,
     pub trigger: Option<Trigger>,
     pub report_triggered: bool,
@@ -91,6 +95,8 @@ impl Group {
             keepalive_ticks: 0,
             alive_seen: false,
             deadline: 0,
+            alives: 0,
+            last_alive: 0,
             stopped: None,
             trigger: None,
             report_triggered: false,

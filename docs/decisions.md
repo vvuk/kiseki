@@ -225,7 +225,7 @@ representative and machine configs, `PROTOCOL_VERSION`).
   (user, 2026-12-05). The motion tick runs from SRAM by default on the G0
   (`tick-in-ram`, user, 2026-11-29).
 - Flash budgets: the link fails above 85 % (user, 2026-11-28), except the
-  EBB36 at 95 % (user, 2026-12-06) and the STM32F103 at 92 % (user,
+  EBB36 at 96 % (user, 2026-12-20; 95 % from 2026-12-06) and the STM32F103 at 92 % (user,
   2026-12-11, K-639). Budgets and the writable window are measured against
   the chip's actual flash after the bootloader offset; Kiseki assumes a
   Katapult built for the whole flash (user, 2026-12-05).

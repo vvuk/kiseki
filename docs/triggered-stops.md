@@ -140,7 +140,7 @@ sensor wired to a mainboard input so the stop is local.
 | `kiseki/group/alive` | topic host -> device | `GroupRef` | 5 B |
 | `kiseki/trigger/fired` | topic device -> host | `Triggered { group, tick }` | 10 B |
 | `kiseki/trigger/alive` | topic device -> host | `GroupRef` | 5 B |
-| `kiseki/group/stopped` | topic device -> host | `GroupStopped { group, tick, cause }` | 11 B |
+| `kiseki/group/stopped` | topic device -> host | `GroupStopped { group, tick, cause, alives: u16, last_alive, deadline }` | 24 B |
 
 - `TriggerCondition::Digital { input, level, min_ticks }`: the trigger
   tick is the first tick of the run at `level` that lasted `min_ticks`, so
@@ -218,9 +218,33 @@ sensor wired to a mainboard input so the stop is local.
   reported in `group/stopped`. Not a fault; motors outside the group are
   untouched. A member of a stopped group refuses new streams with
   `GroupStopped` until disarm.
-- **Keepalive**: every `group/alive` for (G, S) renews the deadline.
-  Expiry stops the group with cause `KeepaliveLost` and latches a
-  `KeepaliveLost` `StopMotion` fault (stops every motor of the device).
+- **Keepalive**: every `group/alive` for (G, S) renews the deadline to
+  its arrival tick (stamped by the link before decoding) plus the
+  keepalive. Expiry stops the group with cause `KeepaliveLost` and latches
+  a `KeepaliveLost` `StopMotion` fault (stops every motor of the device).
+- **What the device saw** (for diagnosing an expiry): `group/stopped`
+  carries the alives the arming took (saturating), the arrival tick of the
+  newest and the deadline in force when the motors stopped (both 0 with
+  none). It leaves before the fault record (M's datagrams before the fault
+  records in L's transmit path). An alive for an arming the device does
+  not hold is counted (`alive_unmatched` of `kiseki/link/stats`,
+  [protocol.md](protocol.md)). At an expiry the motion core calls the
+  board's `Clock::keepalive_lost` hook; the STM32 firmware logs one
+  warning with the arming's numbers, the expiry tick and the link's
+  receive counters ([fw/README.md](../fw/README.md) "UART link").
+- **The host's account**: the client keeps the newest `group/stopped`
+  with cause `KeepaliveLost`; when the machine faults it reads that
+  device's `kiseki/link/stats` and writes one line to stderr and as a
+  warning event: `device `main`: keepalive lost on group 1 seq 9: 44
+  alives taken this arming, the last 50.0 ms before the stop, deadline
+  50.0 ms after it; link: line errors 0 (overrun 0, framing 0, noise 0,
+  parity 0), receive ring overruns 0, frames dropped 0, frames refused 0,
+  alives for no arming 0, longest receive gap 0.0 ms`. A last alive one
+  keepalive before the stop with clean counters means no alive for this
+  arming reached the motion core in that time: lost before the device,
+  or the receive task did not run (the gap); alives for another (G, S)
+  show as alives for no arming, frames lost on the line or in the framing
+  in their counters.
 - **After firing the sensor stops sending alive** and repeats `Triggered`
   at the alive interval until disarm, so a motor device hears nothing but
   stops from a fired group: if every stop is lost, its keepalive expires.

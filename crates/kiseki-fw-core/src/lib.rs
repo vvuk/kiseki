@@ -181,6 +181,37 @@ pub trait Clock {
     fn timing(&mut self, _page: u8, _reset: bool) -> Option<TickTiming> {
         None
     }
+
+    /// Diagnostic hook: a stop group's keepalive expired (called by the
+    /// motion core in the motion tick, once per expiry, after the group's
+    /// motors stopped). Board code may log it; the default does nothing.
+    #[inline(always)]
+    fn keepalive_lost(&mut self, _lost: &KeepaliveLost) {}
+
+    /// The board's receive counters for `kiseki/link/stats`: the link's
+    /// line errors, ring overruns, framing drops and the receive gap
+    /// (`rx_bad` and `alive_unmatched` are fw-core's and filled in by it).
+    /// Called from request handling only; may reset the windowed maxima.
+    /// Default: all 0.
+    fn link_counters(&mut self) -> LinkStats {
+        LinkStats::default()
+    }
+}
+
+/// What the motion core saw of an arming whose keepalive expired
+/// ([`Clock::keepalive_lost`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeepaliveLost {
+    /// The arming.
+    pub group: GroupRef,
+    /// `group/alive` messages it took (saturating).
+    pub alives: u16,
+    /// Arrival tick of the newest of them.
+    pub last_alive: Tick,
+    /// The deadline that passed (`last_alive` plus the keepalive).
+    pub deadline: Tick,
+    /// The tick at which the motion core found it passed.
+    pub expired: Tick,
 }
 
 /// The phases of a motion tick ([`MotionCtx::tick`]), in order, for

@@ -102,6 +102,18 @@
           "samples": 40,
           "uncertainty_us": 3.0
         },
+        "device_link": {
+          "age_s": 2.5,
+          "alive_unmatched": 0,
+          "frames_dropped": 4,
+          "line_framing": 2,
+          "line_noise": 3,
+          "line_overrun": 1,
+          "line_parity": 0,
+          "rx_bad": 0,
+          "rx_gap_max_ms": 1.5,
+          "rx_overruns": 0
+        },
         "inflight": 12,
         "inflight_max_interval": 20,
         "link": {

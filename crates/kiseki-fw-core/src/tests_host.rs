@@ -181,6 +181,7 @@ fn read_poll(d: &mut Dev) {
             reset: false,
         },
     );
+    send(d, &mut o, LinkStatsEp::REQ_ID, &());
     send(d, &mut o, ThermalInfoEp::REQ_ID, &());
     send(d, &mut o, EddyProbeStatsEp::REQ_ID, &0u8);
     send(d, &mut o, LedInfoEp::REQ_ID, &());
@@ -200,7 +201,7 @@ fn reads_never_keep_it_alive() {
         .iter()
         .filter(|e| e.liveness == Liveness::Never)
         .count();
-    assert_eq!(reads, 14, "add the new read endpoint to read_poll");
+    assert_eq!(reads, 15, "add the new read endpoint to read_poll");
     let mut d = dev_at(0xFFFF_0000);
     enable(&mut d, 0);
     let mut released_at = None;

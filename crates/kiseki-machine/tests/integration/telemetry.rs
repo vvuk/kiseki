@@ -199,6 +199,18 @@ fn tap_streams_and_stays_deterministic() {
             .any(|s| s.devices[0].inflight_max_interval.unwrap_or(0) > 0),
         "no request was ever seen in flight"
     );
+    // The tap turns on the reads of the devices' link counters: every
+    // device's appear (clean on the in-memory link) once one is due.
+    let dl = snaps
+        .iter()
+        .rev()
+        .find(|s| s.devices.iter().all(|d| d.device_link.is_some()))
+        .expect("no snapshot with every device's link counters");
+    for d in &dl.devices {
+        let l = d.device_link.as_ref().unwrap();
+        assert!(l.age_s >= 0.0 && l.age_s <= 11.0, "{l:?}");
+        assert_eq!((l.frames_dropped, l.rx_bad, l.alive_unmatched), (0, 0, 0));
+    }
     let b = scenario(true);
     assert_eq!(
         a.fine, b.fine,

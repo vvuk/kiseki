@@ -370,6 +370,8 @@ pub(crate) struct MotionWords<const M: usize> {
     news: AtomicU32,
     pub(crate) stop: StopWord,
     tx_dropped: AtomicU32,
+    /// `group/alive` messages for an arming M does not hold (saturating).
+    alive_unmatched: AtomicU32,
     /// Members of joined motor groups other than their leader (motor
     /// mask): L refuses their streams. Stored before the epochs a join or
     /// split bumps (`MotionCore::motor_group_set`).
@@ -401,6 +403,7 @@ impl<const M: usize> MotionWords<M> {
             lockout_at: AtomicU32::new(0),
             stop: StopWord::new(),
             tx_dropped: AtomicU32::new(0),
+            alive_unmatched: AtomicU32::new(0),
         }
     }
     pub(crate) fn kicks(&self) -> u32 {
@@ -461,6 +464,9 @@ impl<const M: usize> MotionWords<M> {
     }
     pub(crate) fn tx_dropped(&self) -> u32 {
         self.tx_dropped.load(Ordering::Relaxed)
+    }
+    pub(crate) fn alive_unmatched(&self) -> u32 {
+        self.alive_unmatched.load(Ordering::Relaxed)
     }
     /// Joined members other than their leader (see `followers`).
     pub(crate) fn followers(&self) -> u8 {
@@ -581,6 +587,11 @@ impl<const M: usize> MotionWords<M> {
     pub(crate) fn count_dropped(&self, _: MW<'_>) {
         let v = self.tx_dropped.load(Ordering::Relaxed);
         self.tx_dropped
+            .store(v.saturating_add(1), Ordering::Relaxed);
+    }
+    pub(crate) fn count_alive_unmatched(&self, _: MW<'_>) {
+        let v = self.alive_unmatched.load(Ordering::Relaxed);
+        self.alive_unmatched
             .store(v.saturating_add(1), Ordering::Relaxed);
     }
 }

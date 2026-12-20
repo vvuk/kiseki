@@ -1635,6 +1635,78 @@ pub struct GroupStopped {
     pub tick: Tick,
     /// Cause.
     pub cause: StopCause,
+    /// [`GroupAliveTopic`]s this arming took (saturating; 0 for a group
+    /// without a keepalive).
+    pub alives: u16,
+    /// Arrival tick of the newest of them (the link read it); 0 when none.
+    pub last_alive: Tick,
+    /// The keepalive deadline when the motors stopped: `last_alive` plus
+    /// the arming's keepalive; 0 when none.
+    pub deadline: Tick,
+}
+
+/// Response of [`LinkStatsEp`]: the device's receive counters, for
+/// diagnosing a link that loses messages. Counters are since boot
+/// (wrapping) unless said otherwise; the UART ones are 0 on other links.
+///
+/// Serialized by hand as its nine fields in order, the bytes the derive
+/// would give (`link_stats_encodes_as_the_derive_would`), through one loop:
+/// a device image then carries one varint encoder for it instead of nine
+/// (about 0.45 KB on a Cortex-M0+, where the small boards' flash budgets
+/// are tight).
+#[derive(Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct LinkStats {
+    /// UART line errors: overrun (a byte arrived before the last was
+    /// taken).
+    pub line_overrun: u32,
+    /// UART line errors: framing (no stop bit where one was due).
+    pub line_framing: u32,
+    /// UART line errors: noise on a sample of a bit.
+    pub line_noise: u32,
+    /// UART line errors: parity.
+    pub line_parity: u32,
+    /// UART receive ring overruns and receive stream restarts: bytes lost
+    /// before the frame decoder.
+    pub rx_overruns: u32,
+    /// Received frames the link's framing dropped (COBS or CRC error).
+    pub frames_dropped: u32,
+    /// Frames that passed the framing but were refused: no message, a body
+    /// that does not decode, or a topic the motion core had no room for.
+    pub rx_bad: u32,
+    /// [`GroupAliveTopic`]s for an arming this device does not hold.
+    pub alive_unmatched: u32,
+    /// UART: the longest the receive task went without reading the line,
+    /// device ticks, since the previous [`LinkStatsEp`] request.
+    pub rx_gap_max: u32,
+}
+
+impl LinkStats {
+    /// The fields in declaration order (the wire order).
+    const fn fields(&self) -> [u32; 9] {
+        [
+            self.line_overrun,
+            self.line_framing,
+            self.line_noise,
+            self.line_parity,
+            self.rx_overruns,
+            self.frames_dropped,
+            self.rx_bad,
+            self.alive_unmatched,
+            self.rx_gap_max,
+        ]
+    }
+}
+
+impl Serialize for LinkStats {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeTuple;
+        let v = self.fields();
+        let mut t = s.serialize_tuple(v.len())?;
+        for x in &v {
+            t.serialize_element(x)?;
+        }
+        t.end()
+    }
 }
 
 /// Most armings a [`GroupList`] can carry (devices hold at most this many).
@@ -3456,6 +3528,8 @@ kiseki_endpoints! {
     0x20 InputConfigEp: InputConfig => InputConfigResult, "kiseki/input/cfg", Counts;
     // 0x21: motion tick statistics (bench measurements, ksk-7h4j).
     0x21 TimingEp: TimingReq => TimingResult, "kiseki/system/timing", Never;
+    // 0x22: receive counters of the link (K-1193).
+    0x22 LinkStatsEp: () => LinkStats, "kiseki/link/stats", Never;
     0x15 Describe: () => DeviceInfo, "kiseki/describe", Never;
     // Thermal (0x28..; other ranges are taken by work in flight).
     0x28 ThermalInfoEp: () => ThermalInfo, "kiseki/thermal/info", Never;
@@ -3794,6 +3868,7 @@ mod tests {
             ("kiseki/heater/set", Counts),
             ("kiseki/pwm/set", Counts),
             ("kiseki/led/write", Counts),
+            ("kiseki/link/stats", Never),
             ("kiseki/load-cell/cfg", Counts),
             ("kiseki/load-cell/stream", Counts),
         ];
@@ -4107,6 +4182,72 @@ mod tests {
     }
 
     #[test]
+    fn link_stats_encodes_as_the_derive_would() {
+        // The derive's shape: the same fields, in the declared order,
+        // each taken by name from the value (not from `fields()`).
+        #[derive(Serialize)]
+        struct Derived {
+            line_overrun: u32,
+            line_framing: u32,
+            line_noise: u32,
+            line_parity: u32,
+            rx_overruns: u32,
+            frames_dropped: u32,
+            rx_bad: u32,
+            alive_unmatched: u32,
+            rx_gap_max: u32,
+        }
+        // Nine different values each time, so no two fields can swap
+        // unseen.
+        for k in [0u32, 1, 127, 128, 300, 1 << 20, u32::MAX - 20] {
+            let l = LinkStats {
+                line_overrun: k,
+                line_framing: k + 1,
+                line_noise: k + 2,
+                line_parity: k + 3,
+                rx_overruns: k + 4,
+                frames_dropped: k + 5,
+                rx_bad: k + 6,
+                alive_unmatched: k + 7,
+                rx_gap_max: k + 8,
+            };
+            let d = Derived {
+                line_overrun: l.line_overrun,
+                line_framing: l.line_framing,
+                line_noise: l.line_noise,
+                line_parity: l.line_parity,
+                rx_overruns: l.rx_overruns,
+                frames_dropped: l.frames_dropped,
+                rx_bad: l.rx_bad,
+                alive_unmatched: l.alive_unmatched,
+                rx_gap_max: l.rx_gap_max,
+            };
+            let mut x = [0u8; 64];
+            let mut y = [0u8; 64];
+            let want = postcard::to_slice(&d, &mut x).unwrap();
+            assert_eq!(postcard::to_slice(&l, &mut y).unwrap(), &*want);
+            assert_eq!(postcard::from_bytes::<LinkStats>(want).unwrap(), l);
+        }
+        // A known vector: nine one-byte varints in the declared order.
+        let l = LinkStats {
+            line_overrun: 1,
+            line_framing: 2,
+            line_noise: 3,
+            line_parity: 4,
+            rx_overruns: 5,
+            frames_dropped: 6,
+            rx_bad: 7,
+            alive_unmatched: 8,
+            rx_gap_max: 9,
+        };
+        let mut y = [0u8; 16];
+        assert_eq!(
+            postcard::to_slice(&l, &mut y).unwrap(),
+            &[1, 2, 3, 4, 5, 6, 7, 8, 9]
+        );
+    }
+
+    #[test]
     fn group_messages_are_small() {
         // Stop and keepalive are one classic CAN single frame (6 bytes).
         let mut buf = [0u8; MIN_LINK_MESSAGE];
@@ -4129,11 +4270,26 @@ mod tests {
             group: r,
             tick: u32::MAX,
             cause: StopCause::KeepaliveLost,
+            alives: u16::MAX,
+            last_alive: u32::MAX,
+            deadline: u32::MAX,
         };
         assert_eq!(
             encode(&mut buf, GroupStoppedTopic::TOPIC_ID, 0, &s).unwrap(),
-            11
+            24
         );
+        let l = LinkStats {
+            line_overrun: u32::MAX,
+            line_framing: u32::MAX,
+            line_noise: u32::MAX,
+            line_parity: u32::MAX,
+            rx_overruns: u32::MAX,
+            frames_dropped: u32::MAX,
+            rx_bad: u32::MAX,
+            alive_unmatched: u32::MAX,
+            rx_gap_max: u32::MAX,
+        };
+        assert!(encode(&mut buf, LinkStatsEp::RESP_ID, 255, &l).unwrap() <= MIN_LINK_MESSAGE);
         let j = GroupJoin {
             group: r,
             motors: 255,

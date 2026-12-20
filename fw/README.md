@@ -1023,9 +1023,12 @@ nothing and does not check the file. Why and what it checks: "Sovol Zero toolhea
 (STM32F103)" below.
 
 **Size budget.** The link fails when an image uses more than 85 % of its
-FLASH region, 95 % on the EBB36 (every EBB36 image, with or without the
-eddy probe; user decision 2026-12-06: 116 736 of its 122 880 bytes, in
-place of the 85 % of 2026-12-05 and of the switched-off budget of the
+FLASH region, 96 % on the EBB36 (every EBB36 image, with or without the
+eddy probe; user decision 2026-12-20, when the keepalive-lost
+diagnostics took the image with the eddy probe and the accelerometer to
+117 828 bytes, 95.9 %, 117 184 once the `LinkStats` encoder was written
+by hand: 117 964 of its 122 880 bytes; 95 % from
+2026-12-06, in place of the 85 % of 2026-12-05 and of the switched-off budget of the
 eddy probe image described below) (the chip's flash after the bootloader offset,
 `kiseki_board::model::Mcu::window_kib`, on every board; user decision
 2026-12-05: Katapult's own default size is not modelled) (text + rodata + the `.data` load image; an `ASSERT` in the
@@ -1040,7 +1043,7 @@ decision yet). Debt exceptions, each with a bean that removes it: EBB36 with the
 after contexts step 3; user decision: sort its size out later, bean ksk-01vg). Before that 92 % (raised from 90 % on 2026-11-29,
 PROPOSED: 112 848 bytes, 91.8 %, after the transmit fix, the tick
 from SRAM and the session-bounded wait; bean ksk-01vg). Since 2026-12-06
-that image is held to the EBB36's 95 % like the others (it is at about
+that image is held to the EBB36's budget like the others (it is at about
 85 % with logging off). The Sovol Zero toolhead (STM32F103xB, 128 KiB)
 builds at opt-level s like any board of 128 KiB or less and is held to
 92 % since its extruder line (user decision 2026-12-11, K-639; "Sovol
@@ -4318,6 +4321,26 @@ identify (`Uart`).
   stream's transfer-complete flag, RM0090 10.3.14, cannot be taken for a
   wrap). The tests run each case against a model of the DMA that follows
   RM0090 and the GD32F4xx manual, uncounted flags included.
+* **Counters and warnings**: `kiseki/link/stats` reports the line errors
+  by kind, the ring overruns and stream restarts, the frames the framing
+  dropped, fw-core's refused frames and alives for no arming, and the
+  longest time the receive task went without reading the ring since the
+  previous request (normally the 1 ms poll; tens of milliseconds means
+  the task was held off). The line-error warning names the kinds of the
+  new error and the totals per kind. A frame that decoded but that fw-core
+  refused (no message, an undecodable body, no room for the motion core)
+  is logged with its length and first bytes. A keepalive expiry logs one
+  warning from the motion interrupt (every STM32 link): the arming, the
+  alives it took, the last one's tick, the deadline, the expiry tick and
+  the same receive counters
+  ([docs/triggered-stops.md](../docs/triggered-stops.md) "Device (fw-core)"),
+  then a second one naming where the receive task was waiting at the
+  expiry and the longest wait it has completed. The receive task marks
+  each place it can wait (the timer while the ring is empty, a free
+  transmit slot, the link core ready, segment preparation, the request's
+  handling) with the frame's key and the start tick, and logs a wait over
+  5 ms when it ends, with its place, the key and the part spent waiting
+  for a transmit slot.
 * **Transmit**: each datagram is framed and written by DMA. The line
   drains at its own rate whatever the host does, so a host that stops
   reading never blocks the device; what it does not read is lost on its

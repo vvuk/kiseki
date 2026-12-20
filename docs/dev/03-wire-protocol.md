@@ -105,7 +105,7 @@ The endpoints by area, as declared in `ENDPOINTS`:
 
 | area | endpoints |
 |---|---|
-| identity and system | `kiseki/identify`, `kiseki/describe`, `kiseki/chip-id`, `kiseki/clock`, `kiseki/host/alive`, `kiseki/host/timeout`, `kiseki/system/info`, `kiseki/system/timing`, `kiseki/bootloader/enter` |
+| identity and system | `kiseki/identify`, `kiseki/describe`, `kiseki/chip-id`, `kiseki/clock`, `kiseki/host/alive`, `kiseki/host/timeout`, `kiseki/system/info`, `kiseki/system/timing`, `kiseki/link/stats`, `kiseki/bootloader/enter` |
 | motion | `kiseki/motion/start`, `kiseki/motion/enq`, `kiseki/motion/end`, `kiseki/motion/pos`, `kiseki/halt`, `kiseki/fault/clear` |
 | motors and drivers | `kiseki/motor/enable`, `kiseki/motor-group/set`, `kiseki/motor-group/get`, `kiseki/driver/info`, `kiseki/driver/reg`, `kiseki/driver/configured` |
 | stop groups and inputs | `kiseki/group/join`, `kiseki/trigger/arm`, `kiseki/group/disarm`, `kiseki/group/list`, `kiseki/input/levels`, `kiseki/input/cfg` |

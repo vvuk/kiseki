@@ -102,6 +102,139 @@ pub static RX_DROPPED: AtomicU32 = AtomicU32::new(0);
 #[cfg_attr(link_can, allow(dead_code))]
 pub static RX_RESET: AtomicU32 = AtomicU32::new(0);
 
+/// UART line errors since boot by kind (`kiseki/link/stats`), wrapping:
+/// overrun, framing, noise, parity. 0 on the other links.
+#[cfg_attr(not(link_uart), allow(dead_code))]
+pub static LINE_ERRORS: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
+/// UART receive ring overruns and receive stream restarts since boot
+/// (wrapping).
+#[cfg_attr(not(link_uart), allow(dead_code))]
+pub static RX_OVERRUNS: AtomicU32 = AtomicU32::new(0);
+/// UART: the longest the receive task went without reading the line
+/// since the last `kiseki/link/stats` (device ticks).
+#[cfg_attr(not(link_uart), allow(dead_code))]
+pub static RX_GAP_MAX: AtomicU32 = AtomicU32::new(0);
+
+/// Where the UART receive task waits: one of the `RX_AT_*` values, the
+/// key of the frame it waits with ([`NO_KEY`]: none) and the tick the
+/// wait began. Thread mode writes them; the keepalive-lost warning (motion
+/// interrupt) reads them, so a loss names what the task was doing. The
+/// three are separate words: a reader that preempts a change can pair one
+/// wait's place with the other's key or start, which only a log line
+/// shows.
+#[cfg_attr(not(link_uart), allow(dead_code))]
+pub static RX_AT: AtomicU32 = AtomicU32::new(RX_AT_RUNNING);
+/// The key of the frame the receive task waits with ([`RX_AT`]).
+#[cfg_attr(not(link_uart), allow(dead_code))]
+pub static RX_AT_KEY: AtomicU32 = AtomicU32::new(NO_KEY);
+/// The tick the receive task's wait began ([`RX_AT`]).
+#[cfg_attr(not(link_uart), allow(dead_code))]
+pub static RX_AT_START: AtomicU32 = AtomicU32::new(0);
+/// The longest completed wait since boot: ticks, site, key.
+#[cfg_attr(not(link_uart), allow(dead_code))]
+pub static RX_STALL_MAX: [AtomicU32; 3] =
+    [AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(NO_KEY)];
+
+/// Not in a wait.
+pub const RX_AT_RUNNING: u32 = 0;
+/// The 1 ms poll timer (the ring was empty).
+pub const RX_AT_POLL: u32 = 1;
+/// A frame waits for a free transmit slot (`outbox::wait_room`).
+pub const RX_AT_ROOM: u32 = 2;
+/// A frame waits for L: M and H to take what L forwarded and their
+/// replies to be pumped (`motion::link_ready`), or TX full after the pump.
+pub const RX_AT_READY: u32 = 3;
+/// `prep.work`: a segment's precomputation (synchronous).
+pub const RX_AT_PREP: u32 = 4;
+/// `handle_prepared` under the link lock (synchronous).
+pub const RX_AT_HANDLE: u32 = 5;
+/// No frame (the poll).
+pub const NO_KEY: u32 = 0x100;
+
+/// A wait over this is logged when it ends (5 ms).
+#[cfg_attr(not(link_uart), allow(dead_code))]
+const RX_STALL_LOG: u32 = crate::hal::TICK_HZ / 200;
+
+/// Name of an `RX_AT_*` value.
+#[cfg_attr(not(link_uart), allow(dead_code))]
+pub fn rx_at_name(at: u32) -> &'static str {
+    match at {
+        RX_AT_RUNNING => "running",
+        RX_AT_POLL => "poll timer (ring empty)",
+        RX_AT_ROOM => "transmit slot",
+        RX_AT_READY => "link core ready (M/H intake, replies pumped)",
+        RX_AT_PREP => "segment prep",
+        RX_AT_HANDLE => "handle",
+        _ => "?",
+    }
+}
+
+/// The receive task enters wait `at` for the frame with `key` (thread
+/// mode only).
+#[cfg_attr(not(link_uart), allow(dead_code))]
+pub fn rx_wait(at: u32, key: u32) -> u32 {
+    let now = crate::hal::TickTimer::now_raw();
+    RX_AT_START.store(now, Ordering::Relaxed);
+    RX_AT_KEY.store(key, Ordering::Relaxed);
+    RX_AT.store(at, Ordering::Release);
+    now
+}
+
+/// Change the site of the wait in progress (its start stays).
+#[cfg_attr(not(link_uart), allow(dead_code))]
+pub fn rx_wait_site(at: u32) {
+    RX_AT.store(at, Ordering::Release);
+}
+
+/// The wait that began at `start` ended: kept if the longest, logged if
+/// over 5 ms (`room`: ticks of it spent waiting for a transmit slot).
+#[cfg_attr(not(link_uart), allow(dead_code))]
+pub fn rx_wait_end(start: u32, room: u32) {
+    let at = RX_AT.load(Ordering::Relaxed);
+    let key = RX_AT_KEY.load(Ordering::Relaxed);
+    RX_AT.store(RX_AT_RUNNING, Ordering::Release);
+    let d = crate::hal::TickTimer::now_raw().wrapping_sub(start);
+    let [max, site, k] = &RX_STALL_MAX;
+    if d > max.load(Ordering::Relaxed) {
+        site.store(at, Ordering::Relaxed);
+        k.store(key, Ordering::Relaxed);
+        max.store(d, Ordering::Relaxed);
+    }
+    if d > RX_STALL_LOG {
+        defmt::warn!(
+            "UART receive task stalled {} ticks from tick {}: {=str}, frame key {=u32:#x} (0x100: none), {} ticks of it for a transmit slot",
+            d,
+            start,
+            rx_at_name(at),
+            key,
+            room
+        );
+    }
+}
+
+/// The board's part of `kiseki/link/stats` (fw-core adds its own); takes
+/// the receive gap's maximum when `take` (the request does, the
+/// keepalive-lost log line does not).
+pub fn link_counters(take: bool) -> kiseki_proto::LinkStats {
+    let l = |i: usize| LINE_ERRORS.get(i).map_or(0, |a| a.load(Ordering::Relaxed));
+    // Thread mode is the only writer of the maximum, and the request runs
+    // in thread mode: the load and store cannot lose an update.
+    let gap = RX_GAP_MAX.load(Ordering::Relaxed);
+    if take {
+        RX_GAP_MAX.store(0, Ordering::Relaxed);
+    }
+    kiseki_proto::LinkStats {
+        line_overrun: l(0),
+        line_framing: l(1),
+        line_noise: l(2),
+        line_parity: l(3),
+        rx_overruns: RX_OVERRUNS.load(Ordering::Relaxed),
+        frames_dropped: RX_DROPPED.load(Ordering::Relaxed),
+        rx_gap_max: gap,
+        ..Default::default()
+    }
+}
+
 /// The site thread mode is in now.
 pub static SITE: AtomicU8 = AtomicU8::new(0);
 

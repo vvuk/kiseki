@@ -388,6 +388,14 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCtx<'_, M, Q, P> {
         self.l.handle(msg, now, hal, &mut self.p, out);
     }
 
+    /// Received frames refused since boot (wrapping): no message, a body
+    /// that does not decode, a topic the motion core had no room for.
+    /// Board code compares it around a [`LinkCtx::handle`] to log a frame
+    /// that went nowhere.
+    pub fn bad_messages(&self) -> u32 {
+        self.l.bad_messages()
+    }
+
     /// [`LinkCtx::handle`] with the segment arithmetic done before
     /// (`prep.work(msg)`, see `handle_prepared`).
     pub fn handle_prepared<H: LinkHal>(

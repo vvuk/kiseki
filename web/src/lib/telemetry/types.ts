@@ -143,6 +143,20 @@ export interface LinkSnap {
   tx_timeouts?: N;
 }
 
+/** The device's own receive counters (`kiseki/link/stats`), as last read. */
+export interface DeviceLinkSnap {
+  age_s: number;
+  line_overrun: number;
+  line_framing: number;
+  line_noise: number;
+  line_parity: number;
+  rx_overruns: number;
+  frames_dropped: number;
+  rx_bad: number;
+  alive_unmatched: number;
+  rx_gap_max_ms: number;
+}
+
 export interface ClockSnap {
   ppm: number;
   uncertainty_us: N;
@@ -167,6 +181,7 @@ export interface DeviceSnap {
   segments: number;
   segments_per_s: N;
   link: LinkSnap;
+  device_link?: DeviceLinkSnap | null;
   clock: ClockSnap;
   motors: MotorSnap[];
   inflight?: N;

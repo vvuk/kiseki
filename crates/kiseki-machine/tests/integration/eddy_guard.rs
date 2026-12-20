@@ -547,6 +547,37 @@ fn probe_device_lost_mid_travel() {
     let a = sim.motor_steps();
     m.clock().sleep(Duration::from_millis(200));
     assert_eq!(a, sim.motor_steps(), "still moving");
+    // The motor device's account of it: one warning with what it
+    // saw of the arming and its link counters, which the telemetry shows.
+    let w = m.take_warnings();
+    let k: Vec<&String> = w.iter().filter(|l| l.contains("keepalive lost")).collect();
+    assert_eq!(k.len(), 1, "{w:?}");
+    let line = k[0];
+    let main = cfg.devices.iter().position(|d| d.name != "tool").unwrap();
+    assert!(
+        line.contains(&format!("device `{}`", cfg.devices[main].name)),
+        "{line}"
+    );
+    assert!(line.contains("alives taken this arming"), "{line}");
+    assert!(
+        line.contains("frames dropped 0, frames refused 0, alives for no arming 0"),
+        "{line}"
+    );
+    // The last alive came one keepalive timeout (50 ms) and at most a
+    // motion tick or two before the stop.
+    let last: f64 = line
+        .split("the last ")
+        .nth(1)
+        .and_then(|t| t.split(" ms").next())
+        .and_then(|t| t.parse().ok())
+        .unwrap();
+    assert!((50.0..52.0).contains(&last), "{line}");
+    let (snap, _) = m.telemetry_snapshot();
+    let dl = snap.devices[main].device_link.clone().unwrap();
+    assert_eq!(
+        (dl.frames_dropped, dl.rx_bad, dl.alive_unmatched),
+        (0, 0, 0)
+    );
     sim.device(tool).mute(false);
     drop(m);
     sim.stop();

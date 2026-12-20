@@ -332,6 +332,14 @@ pub struct Client<L> {
     /// A session: clock samples go out as `kiseki/host/alive` and restart
     /// the device's host-loss timer ([`Client::set_session`]).
     session: bool,
+    /// The newest `group/stopped` whose cause was a lost keepalive, until
+    /// taken ([`Client::take_keepalive_lost`]): kept apart from the events,
+    /// which the operation that ends on the fault does not read to the end.
+    keepalive_lost: Option<GroupStopped>,
+    /// The newest `kiseki/link/stats` reply nobody waited for (a
+    /// fire-and-forget read), until taken ([`Client::take_link_stats`]):
+    /// kept apart from the events, which many loops drain and discard.
+    link_stats: Option<LinkStats>,
     /// Timeout for single requests.
     pub timeout: Duration,
 }
@@ -356,6 +364,8 @@ where
             events_dropped: 0,
             identity: None,
             session: false,
+            keepalive_lost: None,
+            link_stats: None,
             thermal: VecDeque::new(),
             eddy_probe: VecDeque::new(),
             load_cell: VecDeque::new(),
@@ -366,6 +376,20 @@ where
             accel_stream: 0,
             timeout: Duration::from_millis(500),
         }
+    }
+
+    /// The newest `group/stopped` with cause `KeepaliveLost` received since
+    /// the last call (what the device saw of the arming: the alives it
+    /// took, the last one's tick, the deadline).
+    pub fn take_keepalive_lost(&mut self) -> Option<GroupStopped> {
+        self.keepalive_lost.take()
+    }
+
+    /// The newest `kiseki/link/stats` reply received for a request sent
+    /// with [`Client::send_request`] and not waited for, since the last
+    /// call.
+    pub fn take_link_stats(&mut self) -> Option<LinkStats> {
+        self.link_stats.take()
     }
 
     /// Take the link back (e.g. after reading the identity).
@@ -490,7 +514,10 @@ where
             let t = decode(body).map_err(|_| HostError::Decode("Triggered"))?;
             self.push_event(Event::Triggered(t));
         } else if hdr.key == GroupStoppedTopic::TOPIC_ID {
-            let t = decode(body).map_err(|_| HostError::Decode("GroupStopped"))?;
+            let t: GroupStopped = decode(body).map_err(|_| HostError::Decode("GroupStopped"))?;
+            if t.cause == StopCause::KeepaliveLost {
+                self.keepalive_lost = Some(t);
+            }
             self.push_event(Event::GroupStopped(t));
         } else if hdr.key == ThermalTopic::TOPIC_ID {
             let r = decode(body).map_err(|_| HostError::Decode("ThermalReport"))?;
@@ -715,6 +742,13 @@ where
     }
 
     fn push_event(&mut self, e: Event) {
+        if let Event::Response { key, body, .. } = &e
+            && *key == LinkStatsEp::RESP_ID
+            && let Ok(s) = decode::<LinkStats>(body)
+        {
+            self.link_stats = Some(s);
+            return;
+        }
         if self.events.len() >= MAX_EVENTS {
             self.events.pop_front();
             self.events_dropped += 1;

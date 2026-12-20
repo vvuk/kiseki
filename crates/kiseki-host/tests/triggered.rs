@@ -566,6 +566,22 @@ fn sensor_device_vanishing_stops_group_via_keepalive() {
     assert_eq!(rep.unreachable, [1]);
     let m = rep.motors[0];
     assert!(m.final_position < m.planned_end);
+    // What the motor device saw: the relayed alives it took, the
+    // last one a keepalive timeout before the deadline, the stop at the
+    // first motion tick past it; kept by the client for the fault's log.
+    let s = r.devs[0].client.take_keepalive_lost().unwrap();
+    let rate = r.devs[0].clock.rate;
+    let keepalive = (mv.keepalive.timeout.as_secs_f64() * rate).ceil() as u32;
+    let mt = r.devs[0].info.caps.motion_tick_ticks;
+    assert_eq!(s.group, mv.group);
+    assert!(s.alives >= 2, "{s:?}");
+    assert_eq!(s.deadline.wrapping_sub(s.last_alive), keepalive);
+    let late = s.tick.wrapping_sub(s.deadline) as i32;
+    assert!(late > 0 && late <= mt as i32 * 2, "{s:?}");
+    assert!(r.devs[0].client.take_keepalive_lost().is_none());
+    // A clean link: nothing lost on the way, every alive for its arming.
+    let l = r.devs[0].client.request::<LinkStatsEp>(&()).unwrap();
+    assert_eq!(l, LinkStats::default(), "{l:?}");
     let f = r.devs[0].client.clear_fault().unwrap().unwrap();
     assert_eq!(f.code, FaultCode::KeepaliveLost);
 }

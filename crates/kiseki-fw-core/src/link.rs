@@ -1161,6 +1161,11 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
                 bench: cfg!(feature = "bench") && self.cfg.bench,
             };
             self.reply(out, &hdr, SystemInfoEp::RESP_ID, &info);
+        } else if *k == LinkStatsEp::REQ_ID {
+            let mut s = hal.link_counters();
+            s.rx_bad = self.bad_messages();
+            s.alive_unmatched = p.mw().alive_unmatched();
+            self.reply(out, &hdr, LinkStatsEp::RESP_ID, &s);
         } else if cfg!(feature = "bench") && *k == TimingEp::REQ_ID {
             req!(TimingReq, |r| {
                 // The reset applies after the last page.

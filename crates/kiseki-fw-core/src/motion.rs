@@ -643,11 +643,21 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
                 self.stop_group::<H>(p, r, StopCause::StopMessage, now);
             }
             MotionCmd::GroupAlive(r, at) => {
+                let mut held = false;
                 for g in self.groups.iter_mut().flatten() {
-                    if g.id == r && g.keepalive_ticks > 0 && g.stopped.is_none() {
+                    if g.id != r {
+                        continue;
+                    }
+                    held = true;
+                    if g.keepalive_ticks > 0 && g.stopped.is_none() {
                         g.alive_seen = true;
                         g.deadline = at.wrapping_add(g.keepalive_ticks);
+                        g.alives = g.alives.saturating_add(1);
+                        g.last_alive = at;
                     }
+                }
+                if !held {
+                    p.mw().count_alive_unmatched(p.tok());
                 }
             }
             MotionCmd::Join(hdr, r) => {
@@ -1882,6 +1892,8 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
                         detail: u32::from(g.id.seq),
                     },
                 );
+                // After the fault: stop everything first, then talk.
+                keepalive_lost(hal, &g, now);
             }
         }
         if changed {
@@ -1909,6 +1921,30 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
         earliest
     }
 
+    /// The `GroupStopped` of arming `g`. Not inlined: once per arming, and
+    /// its encoder would otherwise sit in the motion tick, whose code size
+    /// the firmware bounds (`check-tick-code.sh`).
+    #[cold]
+    #[inline(never)]
+    fn publish_stopped(
+        &mut self,
+        p: &MotionPort<'_, M, Q>,
+        out: &mut impl Outbox,
+        g: &Group,
+        tick: Tick,
+        cause: StopCause,
+    ) -> bool {
+        let m = GroupStopped {
+            group: g.id,
+            tick,
+            cause,
+            alives: g.alives,
+            last_alive: g.last_alive,
+            deadline: if g.alive_seen { g.deadline } else { 0 },
+        };
+        self.publish(p, out, GroupStoppedTopic::TOPIC_ID, &m)
+    }
+
     /// `Triggered`, `GroupStopped`, `TriggerAlive`: M's own path.
     pub(crate) fn flush_group_reports(&mut self, p: &MotionPort<'_, M, Q>, out: &mut impl Outbox) {
         for i in 0..MAX_GROUPS {
@@ -1931,15 +1967,9 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
             }
             if g.report_stopped
                 && let Some((tick, cause)) = g.stopped
+                && self.publish_stopped(p, out, &g, tick, cause)
             {
-                let m = GroupStopped {
-                    group: g.id,
-                    tick,
-                    cause,
-                };
-                if self.publish(p, out, GroupStoppedTopic::TOPIC_ID, &m) {
-                    g2.report_stopped = false;
-                }
+                g2.report_stopped = false;
             }
             if g.alive_due && self.publish(p, out, TriggerAliveTopic::TOPIC_ID, &g.id) {
                 g2.alive_due = false;
@@ -1949,6 +1979,21 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
             }
         }
     }
+}
+
+/// The board's keepalive-lost hook for arming `g`, expired at `now`. Not
+/// inlined, as [`MotionCore::publish_stopped`]: once per arming, in the
+/// motion tick.
+#[cold]
+#[inline(never)]
+fn keepalive_lost<H: MotionHal>(hal: &mut H, g: &Group, now: Tick) {
+    hal.keepalive_lost(&crate::KeepaliveLost {
+        group: g.id,
+        alives: g.alives,
+        last_alive: g.last_alive,
+        deadline: g.deadline,
+        expired: now,
+    });
 }
 
 /// Result of [`start_segment`].

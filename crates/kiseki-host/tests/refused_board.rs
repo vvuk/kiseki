@@ -244,7 +244,7 @@ fn an_accepted_session_after_a_refusal_sees_host_lost_and_works() {
 /// second for 60 s (identify, describe, the chip id, the plain clock exchange,
 /// position, stop groups, inputs, driver info and a register read, the
 /// host-timeout query, system info, timing, thermal info, probe stats,
-/// LED info): none of them restarts the timer (`docs/protocol.md` "Host
+/// LED info, link counters): none of them restarts the timer (`docs/protocol.md` "Host
 /// liveness"), so the dead host's drivers release at its timeout and the
 /// heater command lapses at its deadline.
 #[test]
@@ -294,6 +294,8 @@ fn a_debug_tool_polling_every_read_does_not_keep_outputs_on() {
                     c.send_request::<LedInfoEp>(&()).unwrap();
                 } else if id == MotorGroupGetEp::REQ_ID {
                     c.send_request::<MotorGroupGetEp>(&()).unwrap();
+                } else if id == LinkStatsEp::REQ_ID {
+                    c.send_request::<LinkStatsEp>(&()).unwrap();
                 } else {
                     panic!("read endpoint {} not polled", e.path);
                 }
