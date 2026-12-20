@@ -176,6 +176,7 @@ Image sizes and their budgets are in "Size" in
 | the `toolhead` node: extruder, hotend heater and part fan of one toolhead | built: the config node, the machine's active toolhead (E axis, cold-extrusion heater, per-toolhead pressure advance), `T<n>` of the one toolhead, `M104`/`M109 T<n>`, M106 through it; the API's `toolheads.t<n>` with name, tool number and relations, Moonraker's `extruder`/`extruder<n>`, the web, `ks-tui` and `ks-gui` find the hotend and part fan through the toolhead. Tool changing is not built | `docs/config.md` "Toolhead", `docs/host-architecture.md` "The active toolhead", `docs/dev/09-host.md` "The object model" |
 | telemetry, the monitor feed, recordings and replay | built | `docs/monitor.md` |
 | plugins | partly built: manifests are read and checked at config load; nothing runs a plugin | `docs/proposals/plugin-interface-proposal.md` |
+| what the printer can do, reported in the API (the `capabilities` object, probe kinds, accelerometers, how each axis homes) | designed | `docs/proposals/capabilities-proposal.md` |
 | extensions in Python | designed | `docs/proposals/extensions-proposal.md` |
 
 ## Front ends
