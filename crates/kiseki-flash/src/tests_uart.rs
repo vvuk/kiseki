@@ -80,6 +80,8 @@ struct Shared {
     interrupted: bool,
     /// The port is open (an exclusive open each).
     open: bool,
+    /// After COMPLETE the board runs Klipper again (a restore of it).
+    klipper_back: Option<crate::klipper_sim::Shared>,
 }
 
 type S = Rc<RefCell<Shared>>;
@@ -131,6 +133,7 @@ impl UFake {
                 port: Some(SimPort::new(sv06_katapult(), clock)),
                 interrupted: false,
                 open: false,
+                klipper_back: None,
             })),
             state: Ok(BoardState::default()),
             schema: SCHEMA_HASH,
@@ -252,6 +255,10 @@ impl Port for FPort {
         p.send(b, wait)?;
         if p.dev.completed {
             s.phase = Phase::New;
+            if let Some(k) = &s.klipper_back {
+                k.borrow_mut().rebooted = false;
+                s.phase = Phase::Klipper;
+            }
         }
         Ok(())
     }
@@ -1463,4 +1470,99 @@ fn kiseki_and_katapult_on_a_uart_are_not_asked_klippers_identify() {
     .unwrap();
     assert!(!f.logged("open klipper"));
     assert!(f.klipper_sent.borrow().is_empty());
+}
+
+/// S2 on a UART: a Klipper board backed up, then restored from that pair:
+/// Klipper's request, every block written and read back, and the board
+/// answers Klipper's identify again (only identify reached it).
+#[test]
+fn restore_of_a_klipper_uart_board() {
+    let dir = crate::backup::test_dir("uart-klipper-restore");
+    let mut f = klipper_fake();
+    let r = Request {
+        yes: true,
+        accept_unknown_state: true,
+        ..crate::backup::test_request(&dir, "main")
+    };
+    run_backup(&mut f, r).unwrap();
+    let kept = std::fs::read(dir.join("main.bin")).unwrap();
+    // something else on the board since, Klipper running it again
+    {
+        let mut sh = f.s.borrow_mut();
+        let dev = &mut sh.port.as_mut().unwrap().dev;
+        dev.flash[..64].fill(0x99);
+        // a Katapult session of its own again
+        dev.completed = false;
+    }
+    f.klipper.borrow_mut().rebooted = false;
+    f.s.borrow_mut().phase = Phase::Klipper;
+    let back = f.klipper.clone();
+    f.s.borrow_mut().klipper_back = Some(back);
+    let spec = crate::restore::load(&dir.join("main.backup.kdl")).unwrap();
+    let p = plan_of(
+        target(),
+        Request {
+            restore: Some(spec),
+            ..klipper_req()
+        },
+    );
+    let ok = crate::restore(&p, &mut f).unwrap();
+    assert!(ok.contains("Restored"), "{ok}");
+    assert!(ok.contains("answers Klipper's identify on"), "{ok}");
+    let dev = f.dev();
+    assert!(dev.completed);
+    assert_eq!(&dev.flash[..kept.len()], kept.as_slice());
+    assert_only_identify(&f);
+}
+
+/// A Klipper board's backup pair in `dir` (`main.bin`), the board running
+/// Klipper again afterwards with something else on its flash.
+fn klipper_pair(dir: &std::path::Path) -> UFake {
+    let mut f = klipper_fake();
+    let r = Request {
+        yes: true,
+        accept_unknown_state: true,
+        ..crate::backup::test_request(dir, "main")
+    };
+    run_backup(&mut f, r).unwrap();
+    {
+        let mut sh = f.s.borrow_mut();
+        let dev = &mut sh.port.as_mut().unwrap().dev;
+        dev.flash[..64].fill(0x99);
+        dev.completed = false;
+    }
+    f.klipper.borrow_mut().rebooted = false;
+    f.s.borrow_mut().phase = Phase::Klipper;
+    let back = f.klipper.clone();
+    f.s.borrow_mut().klipper_back = Some(back);
+    f
+}
+
+/// Over a UART nothing of the identity is compared: a record of another
+/// device is refused before anything is sent, whatever the flags (review
+/// finding 2).
+#[test]
+fn a_uart_restore_of_another_device_is_refused_before_anything() {
+    let dir = crate::backup::test_dir("uart-restore-other");
+    let mut f = klipper_pair(&dir);
+    let mut spec = crate::restore::load(&dir.join("main.bin")).unwrap();
+    spec.record.device = Some("toolhead".into());
+    let sent = f.klipper.borrow().ids.len();
+    let p = plan_of(
+        target(),
+        Request {
+            restore: Some(spec),
+            ..klipper_req()
+        },
+    );
+    let e = crate::restore(&p, &mut f).unwrap_err();
+    assert_eq!(e.nothing, Some(crate::NOTHING_TOUCHED));
+    let m = e.message.to_string();
+    assert!(
+        m.contains("device `toolhead`, this is device `main`"),
+        "{m}"
+    );
+    assert!(m.contains("over a UART"), "{m}");
+    assert_eq!(f.klipper.borrow().ids.len(), sent, "something was sent");
+    assert!(!f.dev().completed);
 }

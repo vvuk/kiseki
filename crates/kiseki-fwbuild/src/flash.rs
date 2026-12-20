@@ -60,6 +60,7 @@ pub fn request(a: &FlashArgs) -> Request {
         auto_backup: a.auto_backup.clone(),
         no_backup: a.no_backup,
         klipper_baud: a.klipper_baud,
+        restore: None,
     }
 }
 
@@ -144,7 +145,7 @@ pub fn auto_backup(
     taken: String,
 ) -> Option<kiseki_flash::AutoBackup> {
     let f = a.flash.as_ref()?;
-    if a.backup.is_some() || f.run || f.no_backup {
+    if a.backup.is_some() || a.restore.is_some() || f.run || f.no_backup {
         return None;
     }
     let config = (!a.board_mode && !a.test_mode).then(|| std::path::Path::new(&a.input));

@@ -1,6 +1,6 @@
 # Firmware backup and restore through Katapult
 
-Status: DECIDED design, not built (design pass 2026-12-19; slice 4
+Status: DECIDED design; slices 1 to 4 built (design pass 2026-12-19; slice 4
 designed on the Klipper facts the same day). The direction (points 1 to 6
 under "Decided") and decisions 1 to 9 under "Decisions" were decided by
 the user on 2026-12-19 (decision 2 amended); what neither covers is
@@ -214,7 +214,22 @@ PROPOSED structure:
 | board running Kiseki, CAN | uid_hash -> UUID, matched as flash does | uid_hash's low 6 bytes == the record's `katapult-uuid`, **before the reset**; mismatch: refused, nothing touched |
 | board running Kiseki, USB | Kiseki id and port path | the record's `uid-hash` when it has one, before the reset; otherwise the Katapult device's serial == the record's `katapult-serial` after the reset, before CONNECT's checks pass (mismatch: COMPLETE, nothing written). Whether Katapult's USB serial can be computed from the chip id before the reset is OPEN for slice 2 (read Katapult's serial-number derivation, interface fact) |
 | CAN, already waiting | GET_CANBUS_ID | GET_CANBUS_ID == the record's `katapult-uuid` |
-| UART | none (the port is named) | none beyond CONNECT; the confirmation says so |
+| UART | none (the port is named) | the record's `uid-hash` against a board running Kiseki, before the reset; nothing else beyond CONNECT |
+| board id, device name | recorded | see the rule below the table |
+
+The rule for a record of another board id or device name (decision 10
+below): a notice is enough only when a serial number, a Katapult UUID
+or a chip id's hash actually matched the record. When the record holds
+nothing to compare by (a UART record without `uid-hash`; a USB record
+without `serial`, `katapult-serial` and `uid-hash`), another board id or
+device name is refused before anything is touched, naming both. With the
+same board id and device name such a restore has its identity unchecked:
+asked on a terminal, `--yes --accept-unknown-state` without one, naming
+what could not be compared. A record that holds something to compare but
+whose values the board did not show this time (nothing matched after
+CONNECT) is refused for another board id or device name, and asked the
+same way otherwise; both after the reset, with COMPLETE and nothing
+written.
 
 ## Come-back checks
 
@@ -557,6 +572,50 @@ Slice 4 as designed, on the client of decision 9's issue
 - The record is `ran "klipper" evidence=... version=... mcu=...`.
 - `--klipper-baud` exists on `flash` and `backup`.
 
+### As built: S2
+
+`ks-fw restore FILE` (`kiseki-flash` `restore.rs`; the CLI in
+`kiseki-fwbuild`) as designed above, with these choices:
+
+- The pair is read and checked first (`restore::load`): the partner, the
+  strict record, no `.partial` name and no `stopped-at`, the length and
+  sha256, and a length that is a whole number of the record's blocks.
+  Then, still before anything is touched, against the board file: the
+  chip family (and Katapult's recorded MCU string through
+  `katflow::mcu_matches`), the application start, the same link kind,
+  and `katflow::check_extent` with the record's block size. Another board
+  id or device name follows the rule under "Identity checks": a notice
+  only when something of the identity matched (`restore::check_session`
+  decides after CONNECT), refused before anything is touched when the
+  record holds nothing to compare, and with nothing to compare and the
+  same names the unchecked-identity question (`restore::unchecked_identity`).
+- Identity before the reset: the chip id's hash of a board running
+  Kiseki against the record's `uid-hash` (both known, USB and UART); over USB the
+  running firmware's serial number against the record's `serial`, only
+  when the device has the record's `usb-id` (the same firmware: a Kiseki
+  image has another serial number than the Klipper that was read); over
+  CAN the Katapult UUID the board will answer under (from its chip id or
+  `--katapult-uuid`). After CONNECT: the block size and application start
+  against the record's, Katapult's USB serial number and the CAN UUID
+  against the record's; a mismatch sends COMPLETE, nothing written.
+  Katapult's USB serial number is not computed before the reset (the
+  OPEN point of the identity table): it is compared after the reset only.
+- The write is the flash's (`client::transfer_verified`): every block of
+  the record's length, all-0xFF ones included, each read back and
+  compared, then the sha256 of the read-back against the record before
+  COMPLETE. A sha256 difference is `VERIFY FAILED` like a block
+  difference (no COMPLETE, exit 3).
+- The come-back check uses what the record says ran. Over USB a restore
+  waits for a non-Katapult device on the port path with the recorded
+  serial number (when there is one; a device with another one is named
+  in the failure), then asks it Klipper's `identify` (only identify) and
+  prints its app and version; not answering is no failure. Over a UART a
+  record of Klipper needs Katapult gone and Klipper's `identify` to
+  answer at `--klipper-baud` (default the link's `baud=`) within the
+  come-back time. Over CAN, as a backup's.
+- A restore takes no automatic backup of what the board runs.
+- `--dry-run` prints the restore plan (the file, the checks, the blocks).
+
 ## Where older text disagrees
 
 - `docs/katapult-interface.md` "UART": "a device running something other
@@ -615,3 +674,17 @@ All nine were decided as recommended, decision 2 amended.
    chip checks and confirmation as the UART; anything else refused as
    today; the switch-off message when Katapult does not answer, on USB
    and CAN.
+
+Decided by the user on 2026-12-20, as built: a USB board that does not
+answer Klipper's `identify` still gets the 1200-baud touch after the
+confirmation; `--klipper-baud` is ignored without a notice on USB and CAN
+devices.
+
+10. **Restore identity** (2026-12-20, set by the coordinator in the S2
+    review's fix round; PROPOSED to the user): another board id or device
+    name in the record is a notice only when a serial number, Katapult
+    UUID or chip id's hash matched. With nothing to compare it is refused,
+    naming both; with nothing to compare and the same names, the restore
+    is an unchecked identity, asked on a terminal or answered by `--yes
+    --accept-unknown-state`. A whole printer's one question answers
+    neither.

@@ -114,6 +114,11 @@ pub fn flash(p: &FlashPlan, env: &mut dyn Env) -> Result<String, Failure> {
             "a backup request runs through `backup()`, not `flash()`",
         ));
     }
+    if p.request.restore.is_some() {
+        return Err(Failure::refused(
+            "a restore request runs through `restore()`, not `flash()`",
+        ));
+    }
     run(p, env, false)
 }
 
@@ -182,8 +187,17 @@ pub(crate) fn run(p: &FlashPlan, env: &mut dyn Env, check: bool) -> Result<Strin
     // output itself, but on an STM32H750 the image is read here too, for
     // where it ends (K-646).
     let h750_probe = p.method == Method::ProbeRs && crate::probe_rs_map_limited(t);
-    // A backup (`ks-fw backup`) writes no image: none is read.
-    let backup = req.backup.is_some();
+    // A backup (`ks-fw backup`) writes no image, a restore the backup's
+    // bytes: none is read. What either refuses from the plan alone comes
+    // first, in the pre-check too (a whole printer's run refuses it before
+    // the first device is touched).
+    if req.backup.is_some() {
+        crate::backup::check_plan(p)?;
+    }
+    if let Some(spec) = &req.restore {
+        crate::restore::check_plan(p, env, spec, check)?;
+    }
+    let backup = req.no_image();
     let read = !backup
         && (t.prebuilt || h750_probe || matches!(p.method, Method::Katapult | Method::Rp2040Rom));
     let elf = if read {
@@ -269,7 +283,12 @@ pub(crate) fn run(p: &FlashPlan, env: &mut dyn Env, check: bool) -> Result<Strin
     // Katapult: the image is checked before anything is touched.
     let image = match (p.method, elf) {
         (Method::Katapult, Some(b)) => Some(crate::katflow::load_image(p, b)?),
-        (Method::Katapult, None) if backup => Some(Vec::new()),
+        (Method::Katapult, None) if backup => Some(
+            req.restore
+                .as_ref()
+                .map(|s| s.data.clone())
+                .unwrap_or_default(),
+        ),
         _ => None,
     };
     // RP2040: the flash pages (and the UF2 file) before anything is touched.

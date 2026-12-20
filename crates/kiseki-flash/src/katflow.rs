@@ -14,7 +14,7 @@
 use crate::env::{EnterError, Env};
 use crate::flow::{Pre, come_back};
 use crate::katapult::assumed::Assumption;
-use crate::katapult::client::{Client, KError, Port, Stage, transfer};
+use crate::katapult::client::{Client, KError, Port, Stage, transfer_verified};
 use crate::katapult::proto::ConnectInfo;
 use crate::{ExitKind, Failure, FlashPlan};
 use kiseki_term::Message;
@@ -268,6 +268,17 @@ pub(crate) fn run(
     } else {
         None
     };
+    // A restore: the board is the record's, as far as it shows before the
+    // reset.
+    crate::restore::check_before(
+        p,
+        match &known {
+            crate::flow::Known::State(st) => st.uid_hash,
+            crate::flow::Known::Unknown(_) => None,
+        },
+        usb_id.as_deref(),
+        serial.as_deref(),
+    )?;
     if check {
         unconfirmable(env, &name, &reasons)?;
     } else {
@@ -458,7 +469,7 @@ pub(crate) fn run(
         })?;
         let origin = with_katapult_serial(env, &origin, &node);
         write(p, env, &name, port, img, &node, &usb, &origin)?;
-        if p.request.backup.is_some() {
+        if p.request.no_image() {
             return come_back_backup(p, env, &name, Some(&usb), &origin);
         }
         come_back(p, env, &name, &new_id, Some(&usb), answered_id.as_deref())
@@ -477,7 +488,7 @@ pub(crate) fn already_in(
     let name = p.name();
     let new_id = match p.new_id.clone() {
         Some(i) => i,
-        None if p.request.backup.is_some() => String::new(),
+        None if p.request.no_image() => String::new(),
         None => {
             return Err(Failure::refused(format!(
                 "{name}: {port} is a Katapult bootloader and the image has no device id: nothing could be checked after the flash"
@@ -493,13 +504,13 @@ pub(crate) fn already_in(
             .map(|u| format!(" on USB {u}"))
             .unwrap_or_default()
     ));
-    if p.target.chip_suffix && p.request.backup.is_none() {
+    if p.target.chip_suffix && !p.request.no_image() {
         env.notice(&format!(
             "Chip suffix not checked: whether it gives `{new_id}` is seen only when it comes back"
         ));
     }
     env.gap();
-    env.notice(crate::backup::directly(p));
+    env.notice(&crate::backup::directly(p));
     crate::backup::before_reset(p, env)?;
     // The identity is not checked: the shared rule (confirm.rs), --port
     // being the naming flag.
@@ -541,7 +552,7 @@ pub(crate) fn already_in(
         };
         let origin = with_katapult_serial(env, &origin, &node);
         write(p, env, &name, kp, img, &node, &usb_shown, &origin)?;
-        if p.request.backup.is_some() {
+        if p.request.no_image() {
             return come_back_backup(p, env, &name, usb.as_deref(), &origin);
         }
         come_back(p, env, &name, &new_id, usb.as_deref(), None)
@@ -757,6 +768,8 @@ fn come_back_backup(
     usb: Option<&str>,
     origin: &crate::backup::Origin,
 ) -> Result<String, Failure> {
+    // A restore: what the record says ran.
+    let origin = &crate::restore::expected(p, origin);
     let r = match &origin.ran {
         crate::backup::Ran::Kiseki {
             device_id,
@@ -834,6 +847,34 @@ pub(crate) fn write_session(
     if p.request.backup.is_some() {
         return crate::backup::session(p, env, name, &mut c, &info, at, again, origin);
     }
+    // A restore: the Katapult the backup was read from, as far as it shows.
+    match crate::restore::check_session(p, &info, origin) {
+        Ok(None) => {}
+        Ok(Some(why)) => {
+            // Nothing of the identity could be compared: the board's own
+            // question (or --yes --accept-unknown-state), asked here.
+            let spec = p
+                .request
+                .restore
+                .as_ref()
+                .ok_or_else(|| Failure::failed("not a restore"))?;
+            if let Err(f) = crate::restore::unchecked_identity(p, env, spec, &why, false) {
+                let r = abort(&mut c);
+                return Err(Failure::failed(
+                    (*f.message)
+                        .clone()
+                        .detail(format!("nothing was written; {r}")),
+                ));
+            }
+        }
+        Err(why) => {
+            let r = abort(&mut c);
+            return Err(Failure::failed(
+                Message::error(format!("refused before writing: {why}"))
+                    .detail(format!("nothing was written; {r}")),
+            ));
+        }
+    }
     // The automatic backup of a board that did not answer as Kiseki, before
     // anything is written (a failure has sent COMPLETE).
     crate::backup::auto_session(p, env, name, &mut c, &info, at, again, origin)?;
@@ -869,13 +910,17 @@ pub(crate) fn write_session(
         kiseki_term::bold(format!("{:#010x}", info.app_start))
     );
     env.line(&l);
+    // A restore: the read-back's sha256 must be the record's before
+    // COMPLETE.
+    let digest = p.request.restore.as_ref().map(|s| s.record.sha256.as_str());
     let r = {
         let env_ro: &dyn Env = env;
-        transfer(
+        transfer_verified(
             &mut c,
             info.app_start,
             block,
             img,
+            digest,
             &mut || env_ro.interrupted(),
             &mut |ph, d, t| env_ro.progress(ph, d, t),
         )
@@ -885,8 +930,14 @@ pub(crate) fn write_session(
         Ok(()) => {
             env.gap();
             env.line(&format!(
-                "Done: verified {total} blocks ({} resends, {} NACKs)",
-                st.resends, st.nacks
+                "Done: verified {total} blocks ({} resends, {} NACKs){}",
+                st.resends,
+                st.nacks,
+                if digest.is_some() {
+                    "; the read-back's sha256 is the record's"
+                } else {
+                    ""
+                }
             ));
             Ok(())
         }
@@ -944,10 +995,8 @@ pub(crate) fn write_session(
                     .detail_opt(note)
                     .detail(again),
                 ),
-                Stage::Mismatch { addr } => in_bootloader(
-                    Message::error(format!(
-                        "VERIFY FAILED: the block at {addr:#010x} reads back different from the image"
-                    ))
+                Stage::Mismatch { .. } => in_bootloader(
+                    Message::error(format!("VERIFY FAILED: {}", e.why))
                     .detail(format!(
                         "{name} holds a damaged image and waits in Katapult, not started"
                     ))

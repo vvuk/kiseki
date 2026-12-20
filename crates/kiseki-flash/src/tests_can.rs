@@ -2219,3 +2219,63 @@ fn flash_backs_up_a_klipper_can_node_first() {
     );
     assert!(matches!(rec.link, crate::backup::LinkRec::Can { .. }));
 }
+
+// ---------------------------------------------------------------- restore
+
+fn run_restore(e: &mut CanEnv, file: &std::path::Path, r: Request) -> Result<String, Failure> {
+    kiseki_link::owner::private_lock_dir_for_tests();
+    let spec = crate::restore::load(file)?;
+    let mut p = plan(
+        target("vcan-test90"),
+        Request {
+            restore: Some(spec),
+            ..r
+        },
+    )?;
+    p.timeouts.come_back = Duration::from_secs(3);
+    p.timeouts.bootloader = Duration::from_secs(3);
+    crate::restore(&p, e)
+}
+
+/// S2 on CAN: a Klipper node backed up, then restored from that pair (the
+/// reboot request again, every block written and read back, the node
+/// answering as another firmware); a record of another UUID is refused
+/// before anything is sent.
+#[test]
+fn restore_of_a_klipper_can_node() {
+    let dir = crate::backup::test_dir("can-restore");
+    let (b, o) = bench_klipper(None, true);
+    o.lock().unwrap().returns = true;
+    let mut e = CanEnv::new(b);
+    let r = Request {
+        backup: crate::backup::test_request(&dir, "tool").backup,
+        ..by_uuid_all(uuid())
+    };
+    run_backup(&mut e, r).unwrap();
+    let kept = std::fs::read(dir.join("tool.bin")).unwrap();
+    e.b.node.lock().unwrap().dev.flash[..64].fill(0x99);
+    let file = dir.join("tool.bin");
+    let ok = run_restore(&mut e, &file, by_uuid_all(uuid())).unwrap();
+    assert!(ok.contains("Restored"), "{ok}");
+    assert!(ok.contains("as another firmware's node again"), "{ok}");
+    assert_eq!(o.lock().unwrap().rebooted, 2);
+    let n = e.b.node.lock().unwrap();
+    assert!(n.dev.completed);
+    assert_eq!(&n.dev.flash[..kept.len()], kept.as_slice());
+    drop(n);
+    // the record names another node: refused, nothing sent
+    let rec = dir.join("tool.backup.kdl");
+    let text = std::fs::read_to_string(&rec).unwrap();
+    let hex = crate::katapult::can::uuid_hex(&uuid());
+    std::fs::write(&rec, text.replace(&hex, "0a1b2c3d4e5f")).unwrap();
+    let commands = e.b.node.lock().unwrap().dev.commands.len();
+    let f = run_restore(&mut e, &file, by_uuid_all(uuid())).unwrap_err();
+    assert_eq!(f.kind, ExitKind::Refused);
+    assert!(
+        f.message.to_string().contains("Katapult CAN UUID"),
+        "{}",
+        f.message
+    );
+    assert_eq!(o.lock().unwrap().rebooted, 2);
+    assert_eq!(e.b.node.lock().unwrap().dev.commands.len(), commands);
+}

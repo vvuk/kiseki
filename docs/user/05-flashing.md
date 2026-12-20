@@ -943,6 +943,77 @@ as Kiseki is not backed up: its image can be built again.
 The backup adds the read's time to the flash, an estimated 8 to 16 s for
 an SKR Mini E3 V3 over USB.
 
+## Restoring a backup
+
+`ks-fw restore` writes a backup back to its board through Katapult, for
+example to return a board from Kiseki to the Klipper it ran. Nothing is
+built, and what the board runs before the restore is not backed up.
+
+```sh
+ks-fw restore main.bin --config printer.kdl --device main
+# the backup taken automatically before the first flash
+ks-fw restore configs/machines/bigfoot/backups/toolhead-20261219T102231Z.backup.kdl --config configs/machines/bigfoot.kdl --device toolhead
+# a board left waiting in Katapult (after a failed restore, say)
+ks-fw restore main.bin --config printer.kdl --device main --port /dev/serial/by-id/usb-katapult_<...> --yes
+```
+
+The file is either half of the pair; the other must be beside it. Before
+anything is touched the tool refuses:
+
+- a missing partner, a partial backup (`.partial`, or a record that says
+  where the read stopped), a record it cannot read, or a raw file whose
+  length or sha256 differs from the record;
+- a board of another chip family, a Katapult application start other
+  than the board file's, a backup read over another kind of link, or a
+  backup that does not fit the board file's flash.
+
+The board is then found and put into Katapult as `ks-fw flash` does it,
+with the same refusals, locks and questions; the question names the file
+and what it holds. Where the link shows who the board is, it must be the
+board the backup was read from:
+
+| when | what must match the record |
+|---|---|
+| before the reset | the chip id of a board running Kiseki (when both are known, over USB or a UART); over USB, the serial number of a board that runs the same firmware as the record (the same USB vendor and product id); over CAN, the Katapult UUID the board answers under |
+| after Katapult's CONNECT | its block size and application start, its USB serial number (when both are known), its CAN UUID |
+
+A mismatch before the reset is refused with nothing touched; after
+CONNECT, COMPLETE is sent and nothing is written.
+
+A backup read from another board id or device name (a renamed device,
+another board file for the same board) is written only when one of the
+above (a serial number, the Katapult UUID or the chip id) matched; a
+notice names both. When nothing matched it is refused. A record that
+holds nothing to compare (a backup read over a UART from a board that did
+not run Kiseki, or over USB where neither serial number was visible) is
+refused at once with another board id or device name: restore it with the
+config and `--device` of the board it was read from. With the same names
+its identity is not checked, and the tool says so and asks on a
+terminal; without one it needs `--yes --accept-unknown-state`.
+`--dry-run` shows whether the identity will be checked.
+
+Every block of the backup is written, a block of all `0xFF` included
+(Katapult erases a page only when the block at its start arrives), then
+every block is read back and compared, and the sha256 of what was read
+back must be the record's before COMPLETE. Flash past the end of the
+backup is left as it is: stale bytes there do not keep the restored
+firmware from starting, and a later backup of the board includes them.
+
+After COMPLETE the board must come back as what the backup holds:
+
+| the backup holds | what is checked |
+|---|---|
+| Kiseki | It answers under the recorded device id with the recorded build hash and image id. |
+| other firmware, over USB | A USB serial device that is not Katapult appears on the same USB port, with the recorded serial number when there is one; it is asked Klipper's `identify` (nothing else), and its app and version are printed when it answers. |
+| other firmware, over CAN | Its UUID answers Katapult's query as another firmware again. |
+| Klipper, over a UART | Katapult no longer answers, and the board answers Klipper's `identify` at `--klipper-baud` (default the link's `baud=`). |
+| nothing known (it waited in Katapult when it was read) | As for a backup of such a board. |
+
+A failure after the write (the board not seen to come back) exits with
+status 1; the bytes on the board were read back and matched. A failure
+during the write leaves the board waiting in Katapult (exit status 3), as
+a flash does: restore again with `--port` or `--katapult-uuid`.
+
 ## Changing what a board runs
 
 When the board's running image answers on its link, the tool compares

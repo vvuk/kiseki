@@ -332,6 +332,10 @@ pub(crate) fn flash(
         .to_string();
     // 4.2: the interface and the identity locks, for the whole run.
     let _locks = owner::claim_all(&identity_claims(p)).map_err(|e| owned(&name, &e))?;
+    // A restore: the record's UUID, before anything is sent.
+    if let Finding::KatapultUuid { uuid, .. } = &p.finding {
+        crate::restore::check_uuid(p, uuid)?;
+    }
     match &p.finding {
         Finding::KatapultUuid { .. } if check => Err(Failure::refused(format!(
             "{name} is named by --katapult-uuid: a board already in its bootloader is flashed alone (--device)"
@@ -418,7 +422,7 @@ fn running(
         "the board runs",
         &p.request,
     ) {
-        _ if p.request.backup.is_some() => {}
+        _ if p.request.no_image() => {}
         Ok(Some(n)) => env.notice(&n),
         Ok(None) => {}
         Err(why) => {
@@ -464,6 +468,10 @@ fn running(
         (Known::State(st), NodeIs::Uuid(katapult_can_uuid(h)))
     };
     let (reasons, _) = check_known(p, env, name, &known)?;
+    // A restore: the record's UUID, before anything is sent.
+    if let NodeIs::Uuid(uuid) = &node_is {
+        crate::restore::check_uuid(p, uuid)?;
+    }
 
     let qport = env
         .can_port(iface, &[(can::ADMIN_REPLY_ID, 0x7ff)])
@@ -574,7 +582,7 @@ fn running(
         };
         drop(qport);
         session_write(p, env, name, iface, &uuid, img, &ran, uid_hash)?;
-        if p.request.backup.is_some() {
+        if p.request.no_image() {
             return come_back_backup(p, env, name, iface, &uuid, &ran);
         }
         come_back(p, env, name, iface, Some(&answered_id))
@@ -1140,6 +1148,8 @@ fn come_back_backup(
     uuid: &Uuid,
     ran: &Ran,
 ) -> Result<String, Failure> {
+    // A restore: what the record says ran.
+    let ran = &crate::restore::expected_ran(p, ran);
     let r = match ran {
         Ran::Kiseki {
             device_id,
@@ -1306,7 +1316,7 @@ fn already_in(
         return from_other_firmware(p, env, name, iface, uuid, img);
     }
     env.gap();
-    env.notice(crate::backup::directly(p));
+    env.notice(&crate::backup::directly(p));
     crate::backup::before_reset(p, env)?;
     confirm::ask(
         env,
@@ -1350,7 +1360,7 @@ fn already_in(
             }
             f
         })?;
-        if p.request.backup.is_some() {
+        if p.request.no_image() {
             return come_back_backup(p, env, name, iface, &uuid, &ran);
         }
         come_back(p, env, name, iface, None)
@@ -1460,7 +1470,7 @@ fn from_other_firmware(
             mcu: None,
         };
         session_write(p, env, name, iface, &uuid, img, &ran, None)?;
-        if p.request.backup.is_some() {
+        if p.request.no_image() {
             return come_back_backup(p, env, name, iface, &uuid, &ran);
         }
         come_back(p, env, name, iface, None)

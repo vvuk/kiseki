@@ -1057,6 +1057,9 @@ pub(crate) fn finish(
     name: &str,
     r: Result<String, Failure>,
 ) -> Result<String, Failure> {
+    if let Some(spec) = &p.request.restore {
+        return crate::restore::finish(spec, name, r);
+    }
     let bin = p
         .request
         .backup
@@ -1094,42 +1097,106 @@ pub(crate) fn come_back_usb_other(
         ));
         return Ok("Its firmware should start (not checked)".into());
     };
-    let was = match &origin.link {
-        LinkRec::Usb { usb_id, .. } => usb_id.clone(),
-        _ => None,
+    let (was, serial) = match &origin.link {
+        LinkRec::Usb { usb_id, serial, .. } => (usb_id.clone(), serial.clone()),
+        _ => (None, None),
     };
+    // A restore: the recorded firmware's serial number must come back (a
+    // backup's come-back check names a difference only).
+    let restore = p.request.restore.is_some();
     let clock = env.clock();
     let end = clock.now() + p.timeouts.come_back;
+    let mut other: Option<String> = None;
     loop {
         let ttys = env.usb_ttys();
-        if let Some(t) = ttys.iter().find(|t| t.usb_path == usb && !t.is_katapult()) {
+        for t in ttys
+            .iter()
+            .filter(|t| t.usb_path == usb && !t.is_katapult())
+        {
+            let same = serial.is_none() || t.serial == serial;
+            if restore && !same {
+                other = Some(format!(
+                    "{} ({}, serial number {})",
+                    t.node.display(),
+                    t.usb_id,
+                    t.serial.as_deref().unwrap_or("none")
+                ));
+                continue;
+            }
             if let Some(w) = was.as_deref().filter(|w| *w != t.usb_id) {
                 env.notice(&format!(
-                    "{} on USB {usb} is {}, not {w} as before the backup",
+                    "{} on USB {usb} is {}, not {w} as {}",
                     t.node.display(),
-                    t.usb_id
+                    t.usb_id,
+                    if restore {
+                        "the backup recorded"
+                    } else {
+                        "before the backup"
+                    }
                 ));
             }
-            return Ok(format!(
-                "{name} is back on USB {usb} as {} ({}); what it runs is not checked further",
+            let mut line = format!(
+                "{name} is back on USB {usb} as {}{} ({})",
                 t.usb_id,
+                t.serial
+                    .as_deref()
+                    .filter(|_| serial.is_some())
+                    .map(|s| format!(", serial number {s}"))
+                    .unwrap_or_default(),
                 t.node.display()
-            ));
+            );
+            if restore && matches!(origin.ran, Ran::Klipper { .. } | Ran::Other { .. }) {
+                line.push_str(&klipper_answer(p, env, &t.node.display().to_string()));
+            } else {
+                line.push_str("; what it runs is not checked further");
+            }
+            return Ok(line);
         }
         if clock.now() >= end || env.interrupted() {
+            let what = match (&serial, restore) {
+                (Some(s), true) => format!("with the recorded serial number {s}"),
+                _ => "other than Katapult".to_string(),
+            };
             return Err(Failure::failed(
                 Message::error(format!(
-                    "no USB serial device other than Katapult appeared on USB {usb}, where {name} was, {}",
+                    "no USB serial device {what} appeared on USB {usb}, where {name} was, {}",
                     if env.interrupted() {
                         "before the wait was interrupted".to_string()
                     } else {
                         format!("within {} s", p.timeouts.come_back.as_secs())
                     }
                 ))
-                .detail("nothing was written to it; it may wait in Katapult (power-cycle it to start its firmware)"),
+                .detail_opt(other.map(|o| format!("seen there instead: {o}")))
+                .detail(if restore {
+                    "it may wait in Katapult (power-cycle it to start what was written)"
+                } else {
+                    "nothing was written to it; it may wait in Katapult (power-cycle it to start its firmware)"
+                }),
             ));
         }
         clock.sleep(p.timeouts.poll);
+    }
+}
+
+/// After a restore of another firmware: what the device on `node` answers
+/// to Klipper's `identify` (only identify is sent), as the end of the
+/// come-back line. Not answering is no failure: the device is there.
+fn klipper_answer(p: &FlashPlan, env: &mut dyn Env, node: &str) -> String {
+    let Ok(mut port) = env.open_klipper(node, 250_000) else {
+        return "; it could not be opened for Klipper's identify".into();
+    };
+    let clock = env.clock();
+    let r = crate::klipper::identify(&mut port, &clock, p.timeouts.come_back);
+    drop(port);
+    match r {
+        Ok(d) => format!(
+            "; it answers Klipper's identify: app {}, version {}",
+            d.app.as_deref().unwrap_or("(none)"),
+            d.version.as_deref().unwrap_or("(none)")
+        ),
+        Err(e) => format!(
+            "; it does not answer Klipper's identify ({e}): what it runs is not checked further"
+        ),
     }
 }
 
@@ -1138,7 +1205,7 @@ pub(crate) fn come_back_usb_other(
 /// backup (not asked for, or a `ks-fw backup` run).
 pub(crate) fn auto_files(p: &FlashPlan) -> Option<(Files, &AutoBackup)> {
     let a = p.request.auto_backup.as_ref()?;
-    if p.request.backup.is_some() || p.method != Method::Katapult {
+    if p.request.no_image() || p.method != Method::Katapult {
         return None;
     }
     let stamp: String = a.taken.chars().filter(|c| *c != '-' && *c != ':').collect();
@@ -1153,7 +1220,7 @@ pub(crate) fn auto_files(p: &FlashPlan) -> Option<(Files, &AutoBackup)> {
 /// automatic backup for this plan (`--no-backup`, a `ks-fw backup` run,
 /// another method).
 pub(crate) fn check_dir(p: &FlashPlan) -> Result<Option<Files>, Failure> {
-    if p.request.backup.is_some() || p.method != Method::Katapult || p.request.no_backup {
+    if p.request.no_image() || p.method != Method::Katapult || p.request.no_backup {
         return Ok(None);
     }
     let Some((files, _)) = auto_files(p) else {
@@ -1191,7 +1258,7 @@ pub(crate) fn check_dir(p: &FlashPlan) -> Result<Option<Files>, Failure> {
 /// that `--no-backup` turned it off. Nothing for a `ks-fw backup` run or a
 /// flash without the backup.
 pub(crate) fn before_reset(p: &FlashPlan, env: &mut dyn Env) -> Result<(), Failure> {
-    if p.request.backup.is_some() || p.method != Method::Katapult {
+    if p.request.no_image() || p.method != Method::Katapult {
         return Ok(());
     }
     if p.request.no_backup {
@@ -1345,7 +1412,7 @@ pub(crate) fn auto_session(
 /// The `--dry-run` line of a flash's automatic backup, `None` when there is
 /// none to describe.
 pub(crate) fn describe_auto(p: &FlashPlan) -> Option<String> {
-    if p.request.backup.is_some() || p.method != Method::Katapult {
+    if p.request.no_image() || p.method != Method::Katapult {
         return None;
     }
     if p.request.no_backup {
@@ -1433,17 +1500,21 @@ pub(crate) fn describe(p: &FlashPlan) -> String {
 pub(crate) fn purpose(p: &FlashPlan, img: &[u8]) -> String {
     if p.request.backup.is_some() {
         "to back up its firmware (nothing is written to it)".into()
+    } else if let Some(spec) = &p.request.restore {
+        crate::restore::purpose(spec)
     } else {
         format!("to write {} bytes", img.len())
     }
 }
 
 /// The notice for a board already waiting in Katapult.
-pub(crate) fn directly(p: &FlashPlan) -> &'static str {
+pub(crate) fn directly(p: &FlashPlan) -> String {
     if p.request.backup.is_some() {
-        "Reading its firmware directly"
+        "Reading its firmware directly".into()
+    } else if let Some(spec) = &p.request.restore {
+        format!("Writing directly {}", crate::restore::purpose(spec))
     } else {
-        "Writing image directly"
+        "Writing image directly".into()
     }
 }
 
@@ -1455,6 +1526,16 @@ pub fn backup(p: &FlashPlan, env: &mut dyn Env) -> Result<String, Failure> {
     let Some(spec) = &p.request.backup else {
         return Err(Failure::refused("not a backup plan"));
     };
+    check_plan(p)?;
+    prepare(p, env, spec)?;
+    crate::flow::run(p, env, false)
+}
+
+/// What a backup refuses from the plan alone, before anything is touched:
+/// a board not flashed through Katapult. [`backup`] and the pre-check
+/// (`flow::run`, so also a whole printer's check of every device) both
+/// call it.
+pub(crate) fn check_plan(p: &FlashPlan) -> Result<(), Failure> {
     if p.method != Method::Katapult {
         return Err(Failure::refused(
             Message::error(format!(
@@ -1466,8 +1547,7 @@ pub fn backup(p: &FlashPlan, env: &mut dyn Env) -> Result<String, Failure> {
             .help("only a board with Katapult (`bootloader \"katapult\"` in its board file) can be backed up"),
         ));
     }
-    prepare(p, env, spec)?;
-    crate::flow::run(p, env, false)
+    Ok(())
 }
 
 /// A fresh directory for one test's backup files.

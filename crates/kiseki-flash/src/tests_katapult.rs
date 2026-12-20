@@ -127,6 +127,8 @@ struct KFake {
     /// After a touch that does not reach Katapult, the ROM loader shows on
     /// USB.
     rom_after_touch: bool,
+    /// The USB serial number of the device `other_back` shows.
+    back_serial: Option<String>,
 }
 
 impl KFake {
@@ -178,6 +180,7 @@ impl KFake {
             },
             klipper_sent: Rc::default(),
             rom_after_touch: false,
+            back_serial: None,
         }
     }
     fn log(&self) -> Vec<String> {
@@ -185,6 +188,9 @@ impl KFake {
     }
     fn logged(&self, p: &str) -> bool {
         self.log().iter().any(|l| l.starts_with(p))
+    }
+    fn said(&self, p: &str) -> bool {
+        self.log().iter().any(|l| l.contains(p))
     }
     fn faults(&self, f: Vec<Fault>) {
         self.s.borrow_mut().port.as_mut().unwrap().faults = f;
@@ -342,7 +348,7 @@ impl Env for KFake {
                 node: "/dev/ttyACM2".into(),
                 usb_path: self.kat_path.clone(),
                 usb_id: "1d50:614e".into(),
-                serial: None,
+                serial: self.back_serial.clone(),
             });
         }
         if let Some(p) = &self.extra {
@@ -2893,4 +2899,506 @@ fn a_kiseki_board_is_not_asked_klippers_identify() {
     run(&mut f).unwrap();
     assert!(!f.logged("open klipper"));
     assert!(f.klipper_sent.borrow().is_empty());
+}
+
+// ---------------------------------------------------------------- restore
+
+/// A backup pair of `data` in `dir` as `mcu.bin`, recorded as read from
+/// the simulated SKR over USB from Klipper (serial numbers `KLIPPER1` and
+/// Katapult's `KATAPULT0123`), changed by `tweak`.
+pub(crate) fn restore_pair(
+    dir: &Path,
+    info: crate::katapult::proto::ConnectInfo,
+    data: &[u8],
+    tweak: impl FnOnce(&mut crate::backup::BackupRecord),
+) -> PathBuf {
+    let mut rec = crate::backup::BackupRecord {
+        taken: "2026-12-19T10:22:31Z".into(),
+        tool: "ks-fw test".into(),
+        device: Some("mcu".into()),
+        config: Some("printer.kdl".into()),
+        board: "btt-skr-mini-e3-v3.0".into(),
+        chip: "STM32G0B1RE".into(),
+        family: "stm32g0b1".into(),
+        katapult: info,
+        link: crate::backup::LinkRec::Usb {
+            usb_path: Some("1-1.3".into()),
+            usb_id: Some("1d50:614e".into()),
+            serial: Some("KLIPPER1".into()),
+            katapult_serial: Some("KATAPULT0123".into()),
+        },
+        uid_hash: None,
+        ran: crate::backup::Ran::Klipper {
+            evidence: "test".into(),
+            version: Some("v0.13.0".into()),
+            mcu: Some("stm32g0b1xx".into()),
+        },
+        length: data.len() as u64,
+        sha256: crate::backup::sha256_hex(data),
+        window_end: 0x0808_0000,
+        stopped: None,
+    };
+    tweak(&mut rec);
+    let bin = dir.join("mcu.bin");
+    crate::backup::store_pair(&bin, &dir.join("mcu.backup.kdl"), data, &rec.to_kdl(), true)
+        .unwrap();
+    bin
+}
+
+fn run_restore(f: &mut KFake, t: Target, file: &Path, r: Request) -> Result<String, Failure> {
+    kiseki_link::owner::private_lock_dir_for_tests();
+    let spec = crate::restore::load(file)?;
+    let mut p = plan(
+        t,
+        Request {
+            restore: Some(spec),
+            ..r
+        },
+    )?;
+    p.timeouts.come_back = Duration::from_secs(2);
+    p.timeouts.bootloader = Duration::from_secs(3);
+    crate::restore(&p, f)
+}
+
+/// Three pages of Klipper: the second page starts with an all-0xFF block.
+fn klipper_image() -> Vec<u8> {
+    let mut d = vec![0x5A; 6144];
+    d[2048..2048 + 64].fill(0xFF);
+    d[4096..].fill(0x7C);
+    d
+}
+
+/// A board running Kiseki, restored to the Klipper it ran: every block is
+/// sent (the all-0xFF block at a page start too, over stale bytes there),
+/// each read back and the sha256 compared before COMPLETE; the board comes
+/// back as a USB device with the recorded serial number and answers
+/// Klipper's identify; flash past the backup is left as it was.
+#[test]
+fn restore_writes_every_block_and_comes_back_as_klipper() {
+    let dir = backup_dir("restore-ok");
+    let mut f = KFake::new();
+    // stale bytes where the blank block at the second page's start goes,
+    // and past the restored length
+    set_flash(&f, 2048, &[0x33; 64]);
+    set_flash(&f, 6144, &[0x44; 128]);
+    f.comes_back = false;
+    f.other_back = true;
+    f.back_serial = Some("KLIPPER1".into());
+    f.klipper =
+        crate::klipper_sim::KlipperBoard::new(crate::klipper_sim::usb_dict("stm32g0b1xx"), 0);
+    let data = klipper_image();
+    let file = restore_pair(&dir, f.dev().info.clone(), &data, |_| {});
+    let ok = run_restore(&mut f, target(), &file, Request::default()).unwrap();
+    assert!(ok.contains("Restored"), "{ok}");
+    assert!(ok.contains("serial number KLIPPER1"), "{ok}");
+    assert!(
+        ok.contains("answers Klipper's identify: app Klipper"),
+        "{ok}"
+    );
+    let dev = f.dev();
+    assert!(dev.completed);
+    assert_eq!(&dev.flash[..6144], data.as_slice());
+    assert_eq!(&dev.flash[6144..6144 + 128], &[0x44; 128]);
+    assert!(dev.block_addrs.contains(&(START + 2048)));
+    assert_eq!(dev.block_addrs.len(), 6144 / 64);
+    assert_eq!(dev.reerased, 0);
+    let n = |k| dev.commands.iter().filter(|&&c| c == k).count();
+    assert_eq!(n(0x14), 2 + 96);
+    assert!(f.said("the read-back's sha256 is the record's"));
+    // the image's build hash is not compared: nothing is refused for it
+    assert!(!f.said("--force-firmware-change"));
+    let b = f.klipper.borrow();
+    assert!(!b.shut_down && b.ids.iter().all(|&i| i == 1));
+}
+
+/// A pair that is not whole or not intact is refused before anything is
+/// touched.
+#[test]
+fn a_damaged_pair_is_refused_before_anything() {
+    let info = SimKatapult::skr(&[]).info;
+    let data = klipper_image();
+    type Spoil = fn(&Path);
+    let cases: [(&str, Spoil); 4] = [
+        ("partner", |d| {
+            std::fs::remove_file(d.join("mcu.backup.kdl")).unwrap()
+        }),
+        ("sha256", |d| {
+            let mut b = std::fs::read(d.join("mcu.bin")).unwrap();
+            b[10] ^= 1;
+            std::fs::write(d.join("mcu.bin"), b).unwrap();
+        }),
+        ("bytes", |d| {
+            std::fs::write(d.join("mcu.bin"), [0u8; 64]).unwrap()
+        }),
+        ("unknown", |d| {
+            let t = std::fs::read_to_string(d.join("mcu.backup.kdl")).unwrap();
+            let t = t.replacen("{\n", "{\n    extra 1\n", 1);
+            std::fs::write(d.join("mcu.backup.kdl"), t).unwrap();
+        }),
+    ];
+    for (name, spoil) in cases {
+        let dir = backup_dir(&format!("restore-bad-{name}"));
+        let file = restore_pair(&dir, info.clone(), &data, |_| {});
+        spoil(&dir);
+        let mut f = KFake::new();
+        let e = run_restore(&mut f, target(), &file, Request::default()).unwrap_err();
+        assert_eq!(e.kind, ExitKind::Refused, "{name}");
+        assert_eq!(e.nothing, Some(crate::NOTHING_TOUCHED), "{name}");
+        assert!(
+            e.message.to_string().contains(name),
+            "{name}: {}",
+            e.message
+        );
+        assert!(f.log().is_empty(), "{name}: {:?}", f.log());
+    }
+    // a partial read, by its record or its name
+    let dir = backup_dir("restore-partial");
+    let file = restore_pair(&dir, info.clone(), &data, |r| {
+        r.stopped = Some((0x0800_4000, "no reply".into()));
+    });
+    let e = crate::restore::load(&file).unwrap_err();
+    assert!(
+        e.message.to_string().contains("partial read"),
+        "{}",
+        e.message
+    );
+    let p = dir.join("mcu.partial.bin");
+    std::fs::rename(&file, &p).unwrap();
+    let e = crate::restore::load(&p).unwrap_err();
+    assert!(
+        e.message.to_string().contains("partial backup"),
+        "{}",
+        e.message
+    );
+    // either file of the pair names it
+    let dir = backup_dir("restore-either");
+    let file = restore_pair(&dir, info, &data, |_| {});
+    let a = crate::restore::load(&file).unwrap();
+    let b = crate::restore::load(&dir.join("mcu.backup.kdl")).unwrap();
+    assert_eq!(a, b);
+}
+
+/// A board that is not the record's is refused before any block is
+/// written: another chip, application start or link before anything is
+/// touched; another chip id before the reset; another Katapult (serial
+/// number, block size) after CONNECT, with COMPLETE and no SEND_BLOCK.
+#[test]
+fn a_mismatched_identity_is_refused_before_any_write() {
+    let data = klipper_image();
+    type Tweak = fn(&mut crate::backup::BackupRecord);
+    let before: [(&str, Tweak); 4] = [
+        ("another chip family", |r| {
+            r.chip = "STM32H723ZG".into();
+            r.family = "stm32h723".into();
+            r.katapult.mcu = "stm32h723xx".into();
+        }),
+        ("application", |r| r.katapult.app_start = 0x0800_4000),
+        ("over CAN", |r| {
+            r.link = crate::backup::LinkRec::Can {
+                interface: "can0".into(),
+                katapult_uuid: "0a1b2c3d4e5f".into(),
+            };
+        }),
+        ("chip id's hash", |r| r.uid_hash = Some(2)),
+    ];
+    for (want, tweak) in before {
+        let dir = backup_dir(&format!("restore-id-{}", want.len()));
+        let mut f = KFake::new();
+        f.state = Ok(BoardState {
+            uid_hash: Some(1),
+            ..BoardState::default()
+        });
+        let file = restore_pair(&dir, f.dev().info.clone(), &data, tweak);
+        let e = run_restore(&mut f, target(), &file, Request::default()).unwrap_err();
+        assert_eq!(e.kind, ExitKind::Refused, "{want}");
+        assert!(
+            e.message.to_string().contains(want),
+            "{want}: {}",
+            e.message
+        );
+        assert!(!f.logged("enter") && !f.logged("touch"), "{want}");
+        assert!(f.dev().commands.is_empty(), "{want}");
+    }
+    let after: [(&str, Tweak); 2] = [
+        ("USB serial number is KATAPULT0123", |r| {
+            if let crate::backup::LinkRec::Usb {
+                katapult_serial, ..
+            } = &mut r.link
+            {
+                *katapult_serial = Some("OTHER".into());
+            }
+        }),
+        ("block size", |r| r.katapult.block_size = 128),
+    ];
+    for (want, tweak) in after {
+        let dir = backup_dir(&format!("restore-after-{}", want.len()));
+        let mut f = KFake::new();
+        let file = restore_pair(&dir, f.dev().info.clone(), &data, tweak);
+        let e = run_restore(&mut f, target(), &file, Request::default()).unwrap_err();
+        assert_eq!(e.kind, ExitKind::Failed, "{want}");
+        assert!(
+            e.message.to_string().contains(want),
+            "{want}: {}",
+            e.message
+        );
+        let dev = f.dev();
+        assert!(!dev.commands.contains(&0x12), "{want}: a block was written");
+        assert!(dev.completed, "{want}");
+    }
+}
+
+/// A block that reads back different: VERIFY FAILED, the board left in
+/// Katapult without COMPLETE.
+#[test]
+fn a_read_back_that_differs_does_not_complete() {
+    let dir = backup_dir("restore-verify");
+    let mut f = KFake::new();
+    f.s.borrow_mut().port.as_mut().unwrap().dev.wrong_read_back = Some(START + 64 * 40);
+    let data = klipper_image();
+    let file = restore_pair(&dir, f.dev().info.clone(), &data, |_| {});
+    let e = run_restore(&mut f, target(), &file, Request::default()).unwrap_err();
+    assert_eq!(e.kind, ExitKind::InBootloader);
+    assert!(
+        e.message.to_string().contains("VERIFY FAILED"),
+        "{}",
+        e.message
+    );
+    assert!(!f.dev().completed);
+}
+
+/// The recovery path: a board left waiting in Katapult is restored when
+/// named by --port; its come-back looks for the recorded serial number.
+#[test]
+fn a_waiting_katapult_is_restored_by_port() {
+    let dir = backup_dir("restore-waiting");
+    let mut f = KFake::new();
+    f.s.borrow_mut().phase = Phase::Boot;
+    f.comes_back = false;
+    f.other_back = true;
+    let data = klipper_image();
+    let file = restore_pair(&dir, f.dev().info.clone(), &data, |_| {});
+    let r = Request {
+        port: Some("/dev/ttyACM1".into()),
+        yes: true,
+        ..Request::default()
+    };
+    // the device that appears has another serial number: not the board
+    let e = run_restore(&mut f, target(), &file, r.clone()).unwrap_err();
+    assert_eq!(e.kind, ExitKind::Failed);
+    let m = e.message.to_string();
+    assert!(m.contains("recorded serial number KLIPPER1"), "{m}");
+    assert!(
+        m.contains("read back (its sha256 matched the record)"),
+        "{m}"
+    );
+    assert_eq!(&f.dev().flash[..6144], data.as_slice());
+    // with the serial number it is back
+    let mut f = KFake::new();
+    f.s.borrow_mut().phase = Phase::Boot;
+    f.comes_back = false;
+    f.other_back = true;
+    f.back_serial = Some("KLIPPER1".into());
+    let ok = run_restore(&mut f, target(), &file, r).unwrap();
+    assert!(ok.contains("Restored"), "{ok}");
+    assert!(ok.contains("does not answer Klipper's identify"), "{ok}");
+}
+
+/// `--dry-run` names the file, the checks and what is written.
+#[test]
+fn the_restore_plan_names_the_file_and_the_checks() {
+    let dir = backup_dir("restore-plan");
+    let data = klipper_image();
+    let file = restore_pair(&dir, SimKatapult::skr(&[]).info, &data, |_| {});
+    let spec = crate::restore::load(&file).unwrap();
+    let p = plan(
+        target(),
+        Request {
+            restore: Some(spec),
+            ..Request::default()
+        },
+    )
+    .unwrap();
+    let d = p.describe();
+    for want in [
+        "restore plan for mcu",
+        "mcu.bin",
+        "6144 bytes",
+        "Klipper v0.13.0",
+        "USB serial number KLIPPER1",
+        "Katapult's USB serial number KATAPULT0123",
+        "all-0xFF ones too",
+        "nothing is touched",
+    ] {
+        assert!(d.contains(want), "{want}: {d}");
+    }
+}
+
+/// The record with nothing to compare the identity by (USB, no serial
+/// numbers, no chip id's hash).
+fn no_identity(r: &mut crate::backup::BackupRecord) {
+    r.link = crate::backup::LinkRec::Usb {
+        usb_path: Some("1-1.3".into()),
+        usb_id: Some("1d50:614e".into()),
+        serial: None,
+        katapult_serial: None,
+    };
+    r.uid_hash = None;
+}
+
+/// A record of another board id and device whose identity cannot be
+/// compared at all is refused before anything is touched, naming both, as
+/// Klipper and as Kiseki (review finding 2).
+#[test]
+fn another_board_without_identity_is_refused_before_anything() {
+    for kiseki in [false, true] {
+        let dir = backup_dir(&format!("restore-other-board-{kiseki}"));
+        let mut f = KFake::new();
+        let file = restore_pair(&dir, f.dev().info.clone(), &klipper_image(), |r| {
+            no_identity(r);
+            r.board = "some-other-g0b1-board".into();
+            r.device = Some("toolhead".into());
+            if kiseki {
+                r.ran = crate::backup::Ran::Kiseki {
+                    device_id: "toolhead".into(),
+                    build_hash: 7,
+                    image_id: kiseki_proto::ImageId::NONE,
+                };
+            }
+        });
+        let r = Request {
+            yes: true,
+            accept_unknown_state: true,
+            ..Request::default()
+        };
+        let e = run_restore(&mut f, target(), &file, r).unwrap_err();
+        assert_eq!(e.kind, ExitKind::Refused, "kiseki={kiseki}");
+        assert_eq!(e.nothing, Some(crate::NOTHING_TOUCHED));
+        let m = e.message.to_string();
+        assert!(
+            m.contains("board some-other-g0b1-board, this is board btt-skr-mini-e3-v3.0"),
+            "{m}"
+        );
+        assert!(m.contains("device `toolhead`, this is device `mcu`"), "{m}");
+        assert!(m.contains("cannot be checked"), "{m}");
+        assert!(!f.logged("enter") && !f.logged("touch"), "{:?}", f.log());
+        assert!(f.dev().commands.is_empty());
+    }
+}
+
+/// The same board id and device, nothing to compare: asked on a terminal,
+/// `--yes --accept-unknown-state` without one; `--yes` alone answers
+/// nothing, and the plan says the identity is not checked.
+#[test]
+fn a_restore_without_identity_is_asked() {
+    let data = klipper_image();
+    let pair = |name: &str, f: &KFake| {
+        let dir = backup_dir(name);
+        restore_pair(&dir, f.dev().info.clone(), &data, no_identity)
+    };
+    // no terminal, --yes alone: refused before anything
+    let mut f = KFake::new();
+    let file = pair("restore-noid-yes", &f);
+    let r = Request {
+        yes: true,
+        ..Request::default()
+    };
+    let e = run_restore(&mut f, target(), &file, r).unwrap_err();
+    assert_eq!(e.nothing, Some(crate::NOTHING_TOUCHED));
+    let m = e.message.to_string();
+    assert!(m.contains("identity not checked"), "{m}");
+    assert!(m.contains("--yes --accept-unknown-state"), "{m}");
+    assert!(f.dev().commands.is_empty());
+    // a terminal that says no: asked, nothing touched
+    let mut f = KFake::new();
+    let file = pair("restore-noid-no", &f);
+    f.interactive = true;
+    f.answer = false;
+    let e = run_restore(&mut f, target(), &file, Request::default()).unwrap_err();
+    assert!(e.message.to_string().contains("not confirmed"), "{e}");
+    assert!(f.said("is not checked against"), "{:?}", f.log());
+    assert!(f.logged("ask Continue?"));
+    assert!(!f.logged("enter") && f.dev().commands.is_empty());
+    // --yes --accept-unknown-state: written
+    let mut f = KFake::new();
+    let file = pair("restore-noid-accept", &f);
+    f.comes_back = false;
+    f.other_back = true;
+    let r = Request {
+        yes: true,
+        accept_unknown_state: true,
+        ..Request::default()
+    };
+    run_restore(&mut f, target(), &file, r).unwrap();
+    assert!(f.said("is not checked against"));
+    assert!(f.dev().commands.contains(&0x12));
+    // the plan says so
+    let spec = crate::restore::load(&file).unwrap();
+    let p = plan(
+        target(),
+        Request {
+            restore: Some(spec),
+            ..Request::default()
+        },
+    )
+    .unwrap();
+    assert!(
+        p.describe().contains("identity      NOT checked"),
+        "{}",
+        p.describe()
+    );
+}
+
+/// A record of another board id that holds a chip id's hash only, of a
+/// board that shows none now: nothing matched, so it is not written
+/// (COMPLETE, no block); with Katapult's serial number matching it is
+/// written, after the notice.
+#[test]
+fn another_board_is_written_only_when_something_matched() {
+    let data = klipper_image();
+    let dir = backup_dir("restore-other-nomatch");
+    let mut f = KFake::new();
+    let file = restore_pair(&dir, f.dev().info.clone(), &data, |r| {
+        no_identity(r);
+        r.uid_hash = Some(5);
+        r.board = "some-other-g0b1-board".into();
+    });
+    let e = run_restore(&mut f, target(), &file, Request::default()).unwrap_err();
+    assert_eq!(e.kind, ExitKind::Failed);
+    let m = e.message.to_string();
+    assert!(m.contains("matched its record"), "{m}");
+    let dev = f.dev();
+    assert!(!dev.commands.contains(&0x12) && dev.completed);
+    // the same board id, nothing matched: the question, here refused
+    // without a terminal (COMPLETE, nothing written)
+    let dir = backup_dir("restore-same-nomatch");
+    let mut f = KFake::new();
+    let file = restore_pair(&dir, f.dev().info.clone(), &data, |r| {
+        no_identity(r);
+        r.uid_hash = Some(5);
+    });
+    let e = run_restore(&mut f, target(), &file, Request::default()).unwrap_err();
+    assert!(
+        e.message.to_string().contains("identity not checked"),
+        "{e}"
+    );
+    let dev = f.dev();
+    assert!(!dev.commands.contains(&0x12) && dev.completed);
+    // Katapult's serial number matches: written
+    let dir = backup_dir("restore-other-match");
+    let mut f = KFake::new();
+    f.comes_back = false;
+    f.other_back = true;
+    let file = restore_pair(&dir, f.dev().info.clone(), &data, |r| {
+        no_identity(r);
+        if let crate::backup::LinkRec::Usb {
+            katapult_serial, ..
+        } = &mut r.link
+        {
+            *katapult_serial = Some("KATAPULT0123".into());
+        }
+        r.board = "some-other-g0b1-board".into();
+    });
+    run_restore(&mut f, target(), &file, Request::default()).unwrap();
+    assert!(f.said("read from board some-other-g0b1-board"));
+    assert!(f.dev().commands.contains(&0x12));
 }

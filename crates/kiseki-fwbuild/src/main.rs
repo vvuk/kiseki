@@ -68,6 +68,8 @@ fn go(argv: &[String]) -> Result<(), Exit> {
         let mut env = kiseki_flash::SystemEnv::new(kiseki_time::Clock::real());
         let r = if fp.request.backup.is_some() {
             kiseki_flash::backup(&fp, &mut env)
+        } else if fp.request.restore.is_some() {
+            kiseki_flash::restore(&fp, &mut env)
         } else {
             kiseki_flash::flash(&fp, &mut env)
         };
@@ -183,6 +185,9 @@ fn build_inner(argv: &[String]) -> Result<Option<kiseki_flash::FlashPlan>, Stop>
     }
     if let Some(out) = a.backup.clone() {
         return backup_plan(&a, &cwd, &out);
+    }
+    if let Some(file) = a.restore.clone() {
+        return restore_plan(&a, &cwd, &file);
     }
     // `flash`: the automatic backup of a board that does not run Kiseki.
     let auto = flash::auto_backup(&a, &cwd, &data_dir(), remote::utc_now());
@@ -400,6 +405,55 @@ fn backup_plan(
         config,
         overwrite_approved: Default::default(),
     });
+    let fp = kiseki_flash::plan(flash::target(&p), r).map_err(Stop::Flash)?;
+    if a.print {
+        let _ = write!(kiseki_term::stdout(), "{}", fp.describe());
+        return Ok(None);
+    }
+    let _ = writeln!(
+        kiseki_term::stdout(),
+        "{}",
+        kiseki_term::banner("Firmware Tool")
+    );
+    Ok(Some(fp))
+}
+
+/// `restore FILE`: the backup pair read and checked, then the board's flash
+/// plan with the restore asked for (no image is built), printed with
+/// `--dry-run`. A printer config without `--device` must have exactly one
+/// device.
+fn restore_plan(
+    a: &args::Args,
+    cwd: &std::path::Path,
+    file: &str,
+) -> Result<Option<kiseki_flash::FlashPlan>, Stop> {
+    let spec = kiseki_flash::restore::load(&cwd.join(file)).map_err(Stop::Flash)?;
+    let (repo, _) = tree()?;
+    let at = plan::Where {
+        repo,
+        cwd: cwd.to_path_buf(),
+        target_dir: None,
+    };
+    let mut a = a.clone();
+    if let Some(names) = flash_devices(&a, &at)? {
+        match names.as_slice() {
+            [one] => a.device = Some(one.clone()),
+            _ => {
+                return Err(Stop::Build(format!(
+                    "`restore {file}` writes one board: give --device NAME ({} has {})",
+                    a.input,
+                    names.join(", ")
+                )));
+            }
+        }
+    }
+    let p = plan::plan(&a, &at)?;
+    let Some(f) = &a.flash else {
+        return Err(Stop::Build("restore: no board selection".into()));
+    };
+    let mut r = flash::request(f);
+    r.auto_backup = None;
+    r.restore = Some(spec);
     let fp = kiseki_flash::plan(flash::target(&p), r).map_err(Stop::Flash)?;
     if a.print {
         let _ = write!(kiseki_term::stdout(), "{}", fp.describe());

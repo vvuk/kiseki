@@ -93,6 +93,10 @@ pub struct Args {
     /// into NAME.bin and NAME.backup.kdl (relative to the caller's
     /// directory); the board selection is in `flash`.
     pub backup: Option<String>,
+    /// `restore FILE`: write the backup pair FILE names (NAME.bin or
+    /// NAME.backup.kdl, relative to the caller's directory) through
+    /// Katapult; the board selection is in `flash`.
+    pub restore: Option<String>,
 }
 
 /// The commands of a firmware built on another machine.
@@ -258,6 +262,25 @@ pub enum Command {
     /// NAME.partial.backup.kdl. An existing file is overwritten only after
     /// a question on a terminal, or with --yes. Nothing is built.
     Backup(BackupCmd),
+    /// Write a backup (NAME.bin and NAME.backup.kdl) back to its board
+    /// through Katapult.
+    ///
+    /// FILE is either file of the pair; the other must be beside it. A
+    /// missing partner, a partial backup, or a raw file whose length or
+    /// sha256 differs from its record is refused before anything is
+    /// touched, and so is a board of another chip family, application start
+    /// or link kind, or an image that does not fit its flash. The board is
+    /// selected and entered into Katapult as `flash` does it (--config and
+    /// --device, or --board; --port for a board already waiting in Katapult
+    /// or running other firmware on its own USB, --katapult-uuid on CAN),
+    /// with the same refusals, locks and confirmations. The board's identity
+    /// is checked against the record where its link shows it (the chip id
+    /// of a board running Kiseki, the USB serial numbers, the Katapult CAN
+    /// UUID). Every block of the backup is written, all-0xFF ones included,
+    /// read back, and its sha256 compared with the record before COMPLETE;
+    /// flash past it is left as it is. Then the board is checked to run
+    /// what the backup holds. Nothing is built.
+    Restore(RestoreCmd),
     /// Build (or take --elf, or a saved image), run the probe-rs checks of
     /// `flash`, then `probe-rs run` in the foreground (defmt log until
     /// stopped).
@@ -700,6 +723,49 @@ pub struct BackupCmd {
     pub yes: bool,
 }
 
+/// `restore`.
+#[derive(clap::Args, Debug)]
+pub struct RestoreCmd {
+    /// What the board is, mode and config flags.
+    #[command(flatten)]
+    pub input: InputArgs,
+    /// The backup to write: NAME.bin or NAME.backup.kdl.
+    #[arg(value_name = "FILE", value_parser = non_empty(), required = true)]
+    pub file: String,
+    /// Print the restore plan; touch nothing.
+    #[arg(long = "dry-run", help_heading = "Restore")]
+    pub dry_run: bool,
+    /// The board's serial device: a Katapult waiting there, a board
+    /// running other firmware on its own USB (the 1200-baud touch), or the
+    /// Kiseki device (instead of finding it by its id).
+    #[arg(long, value_name = "TTY", value_parser = non_empty(), help_heading = "Restore")]
+    pub port: Option<String>,
+    /// On CAN: a board waiting in Katapult, or running Klipper with no
+    /// host attached, named by its CAN UUID (12 hex digits, wire order).
+    #[arg(long = "katapult-uuid", value_name = "UUID", value_parser = kiseki_flash::katapult::can::parse_uuid, help_heading = "Restore")]
+    pub katapult_uuid: Option<[u8; 6]>,
+    /// On CAN: the interface (a board without a printer config; with one
+    /// it must be the config's).
+    #[arg(long = "can-interface", value_name = "IF", value_parser = non_empty(), help_heading = "Restore")]
+    pub can_interface: Option<String>,
+    /// Reset even though a driver is enabled (drivers release: an unbraked
+    /// Z drops; support it first).
+    #[arg(long = "force-release", help_heading = "Restore")]
+    pub force_release: bool,
+    /// Go on although the board's state could not be read (drivers
+    /// release; an unbraked Z drops).
+    #[arg(long = "accept-unknown-state", help_heading = "Restore")]
+    pub accept_unknown_state: bool,
+    /// On a UART: the rate of a board running Klipper there, and of the
+    /// restored Klipper's identify (default: the link's baud=).
+    #[arg(long = "klipper-baud", value_name = "BAUD", value_parser = clap::value_parser!(u32).range(1..), help_heading = "Restore")]
+    pub klipper_baud: Option<u32>,
+    /// Answer the confirmation before the reset (with --port or
+    /// --katapult-uuid when the identity is not checked).
+    #[arg(long, help_heading = "Restore")]
+    pub yes: bool,
+}
+
 /// `flash`.
 #[derive(clap::Args, Debug)]
 pub struct FlashCmd {
@@ -1083,6 +1149,22 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
                 ));
             }
             a.backup = Some(b.out);
+            a.flash = Some(FlashArgs {
+                port: b.port,
+                katapult_uuid: b.katapult_uuid,
+                can_interface: b.can_interface,
+                force_release: b.force_release,
+                accept_unknown_state: b.accept_unknown_state,
+                klipper_baud: b.klipper_baud,
+                yes: b.yes,
+                ..FlashArgs::default()
+            });
+            b.input
+        }
+        Command::Restore(b) => {
+            command = "restore";
+            a.print = b.dry_run;
+            a.restore = Some(b.file);
             a.flash = Some(FlashArgs {
                 port: b.port,
                 katapult_uuid: b.katapult_uuid,
@@ -1485,6 +1567,31 @@ mod tests {
             .err()
             .unwrap_or_default();
         assert!(e.contains("--out"), "{e}");
+    }
+
+    /// `restore FILE`: the file goes to `restore`, the board selection to
+    /// the flash flags; no automatic backup.
+    #[test]
+    fn restore_takes_the_file_and_the_board_selection() {
+        let a = |s: &str| {
+            let v: Vec<String> = s.split_whitespace().map(String::from).collect();
+            super::parse(&v)
+        };
+        let ok = a("restore x/main.backup.kdl --config p.kdl --device main --katapult-uuid 0a1b2c3d4e5f --yes")
+            .unwrap_or_default();
+        assert_eq!(ok.restore.as_deref(), Some("x/main.backup.kdl"));
+        assert!(!ok.print);
+        let f = ok.flash.clone().unwrap_or_default();
+        assert_eq!(f.katapult_uuid, Some([0x0a, 0x1b, 0x2c, 0x3d, 0x4e, 0x5f]));
+        assert!(f.yes && !f.run);
+        let cwd = std::path::Path::new("/w");
+        let data = std::path::Path::new("/d");
+        assert_eq!(
+            crate::flash::auto_backup(&ok, cwd, data, String::new()),
+            None
+        );
+        let ok = a("restore m.bin --config p.kdl --dry-run").unwrap_or_default();
+        assert!(ok.print);
     }
 
     #[test]

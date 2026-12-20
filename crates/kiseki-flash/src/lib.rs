@@ -45,6 +45,7 @@ mod klipper_sim;
 pub mod picoboot;
 mod private;
 pub mod probe;
+pub mod restore;
 mod rpflow;
 mod uartflow;
 pub mod usb;
@@ -54,6 +55,7 @@ pub use env::{BoardState, Env, ExtCommand, Session, SystemEnv};
 pub use every::{ONE_BOARD_FLAGS, flash_every, flash_order};
 pub use flow::{flash, precheck};
 pub use katflow::{check_connect, mcu_matches};
+pub use restore::{RestoreSpec, restore};
 
 use kiseki_term::Message;
 use std::path::PathBuf;
@@ -309,6 +311,18 @@ pub struct Request {
     /// `--klipper-baud`: the rate Klipper's `identify` and bootloader
     /// request use on a UART (default: the link's `baud=`).
     pub klipper_baud: Option<u32>,
+    /// `ks-fw restore`: write this backup pair through Katapult instead of
+    /// an image ([`restore()`]); the board is selected and entered as for a
+    /// flash.
+    pub restore: Option<RestoreSpec>,
+}
+
+impl Request {
+    /// A backup or a restore: no image is built or read, and the image's
+    /// build hash is not compared with the board's.
+    pub(crate) fn no_image(&self) -> bool {
+        self.backup.is_some() || self.restore.is_some()
+    }
 }
 
 /// The longest `probe-rs run` (`debug-run`): until the user stops it; a bound
@@ -677,6 +691,9 @@ impl FlashPlan {
     pub fn describe(&self) -> String {
         if self.request.backup.is_some() {
             return backup::describe(self);
+        }
+        if let Some(spec) = &self.request.restore {
+            return restore::describe(self, spec);
         }
         let mut s = self.describe_method();
         if let Some(l) = chip_suffix_line(&self.target, self.request.katapult_uuid.as_ref()) {

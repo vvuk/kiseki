@@ -394,7 +394,7 @@ fn already_in(
 ) -> Result<String, Failure> {
     let new_id = match p.new_id.clone() {
         Some(i) => i,
-        None if p.request.backup.is_some() => String::new(),
+        None if p.request.no_image() => String::new(),
         None => {
             return Err(Failure::refused(format!(
                 "{name}: a Katapult bootloader waits on {path} and the image has no device id: nothing could be checked after the flash"
@@ -402,13 +402,13 @@ fn already_in(
         }
     };
     env.notice(&format!("Found a waiting Katapult bootloader on {path}"));
-    if p.target.chip_suffix && p.request.backup.is_none() {
+    if p.target.chip_suffix && !p.request.no_image() {
         env.notice(&format!(
             "Chip suffix not checked: whether it gives `{new_id}` is seen only when it comes back"
         ));
     }
     env.gap();
-    env.notice(crate::backup::directly(p));
+    env.notice(&crate::backup::directly(p));
     crate::backup::before_reset(p, env)?;
     // The identity is not checked: the shared rule (confirm.rs), --port
     // being the naming flag.
@@ -440,7 +440,7 @@ fn already_in(
         &origin,
     )
     .and_then(|()| {
-        if p.request.backup.is_some() {
+        if p.request.no_image() {
             come_back_backup(p, env, name, path, r, &origin.ran)
         } else {
             come_back(p, env, name, path, r, &new_id)
@@ -474,6 +474,8 @@ fn come_back_backup(
     r: Rates,
     ran: &Ran,
 ) -> Result<String, Failure> {
+    // A restore: what the record says ran.
+    let ran = &crate::restore::expected_ran(p, ran);
     let res = match ran {
         Ran::Kiseki {
             device_id,
@@ -489,6 +491,11 @@ fn come_back_backup(
             loop {
                 clock.sleep(p.timeouts.poll);
                 match probe(env, name, path, r.katapult) {
+                    Ok(None)
+                        if p.request.restore.is_some() && matches!(ran, Ran::Klipper { .. }) =>
+                    {
+                        break klipper_back(p, env, name, path, r, end);
+                    }
                     Ok(None) => {
                         env.notice(&format!(
                             "Katapult no longer answers on {path}: nothing else is checked of what {name} runs"
@@ -520,6 +527,59 @@ fn come_back_backup(
         }
     };
     crate::backup::finish(p, name, res)
+}
+
+/// The come-back check of a restored Klipper image on a UART, once
+/// Katapult no longer answers: Klipper's `identify` (nothing else is sent)
+/// at `--klipper-baud` (default the link's rate) until it answers, until
+/// `end`.
+fn klipper_back(
+    p: &FlashPlan,
+    env: &mut dyn Env,
+    name: &str,
+    path: &str,
+    r: Rates,
+    end: std::time::Instant,
+) -> Result<String, Failure> {
+    let kb = p.request.klipper_baud.unwrap_or(r.link);
+    let clock = env.clock();
+    loop {
+        let last = match env.open_klipper(path, kb) {
+            Ok(mut port) => {
+                let left = end
+                    .saturating_duration_since(clock.now())
+                    .max(p.timeouts.poll);
+                let res = crate::klipper::identify(&mut port, &clock, left);
+                drop(port);
+                match res {
+                    Ok(d) => {
+                        return Ok(format!(
+                            "{name} answers Klipper's identify on {path} at {kb} baud: app {}, version {}",
+                            d.app.as_deref().unwrap_or("(none)"),
+                            d.version.as_deref().unwrap_or("(none)")
+                        ));
+                    }
+                    Err(e) => e.to_string(),
+                }
+            }
+            Err(e) => e,
+        };
+        if clock.now() >= end || env.interrupted() {
+            return Err(Failure::failed(
+                Message::error(format!(
+                    "{name} did not answer Klipper's identify on {path} at {kb} baud {} ({last})",
+                    if env.interrupted() {
+                        "before the wait was interrupted".to_string()
+                    } else {
+                        format!("within {} s of COMPLETE", p.timeouts.come_back.as_secs())
+                    }
+                ))
+                .detail("Katapult no longer answers there; the restored image may run at another rate (--klipper-baud), or not have started")
+                .help("power-cycle it and check it with its Klipper host"),
+            ));
+        }
+        clock.sleep(p.timeouts.poll);
+    }
 }
 
 /// A board that does not answer as Katapult: the Kiseki image on it is
@@ -578,7 +638,7 @@ fn running(
         req,
     ) {
         // A backup writes no image.
-        _ if req.backup.is_some() => {}
+        _ if req.no_image() => {}
         Ok(Some(n)) => env.notice(&n),
         Ok(None) => {}
         Err(why) => return Err(Failure::refused((*why).prefixed(name))),
@@ -596,6 +656,16 @@ fn running(
     };
     let new_id = p.new_id.clone().unwrap_or_else(|| got.clone());
     let (reasons, _) = check_known(p, env, name, &known)?;
+    // A restore: the chip id's hash against the record's.
+    crate::restore::check_before(
+        p,
+        match &known {
+            Known::State(st) => st.uid_hash,
+            Known::Unknown(_) => None,
+        },
+        None,
+        None,
+    )?;
     if check {
         unconfirmable(env, name, &reasons)?;
         return Ok(prechecked(name));
@@ -749,7 +819,7 @@ fn from_klipper(
             &recover(path),
             &origin,
         )?;
-        if p.request.backup.is_some() {
+        if p.request.no_image() {
             return come_back_backup(p, env, name, path, r, &origin.ran);
         }
         come_back(p, env, name, path, r, &new_id)
@@ -857,7 +927,7 @@ fn reset_and_write(
         &recover(path),
         origin,
     )?;
-    if p.request.backup.is_some() {
+    if p.request.no_image() {
         return come_back_backup(p, env, name, path, r, &origin.ran);
     }
     come_back(p, env, name, path, r, new_id)

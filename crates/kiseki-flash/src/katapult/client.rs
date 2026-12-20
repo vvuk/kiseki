@@ -682,6 +682,24 @@ pub fn transfer<P: Port>(
     stop: &mut dyn FnMut() -> bool,
     progress: &mut dyn FnMut(Phase, usize, usize),
 ) -> Result<(), TransferError> {
+    transfer_verified(c, start, block, image, None, stop, progress)
+}
+
+/// [`transfer`], and with `digest` (lower-case hex) the sha256 of the bytes
+/// read back, over the image's length, must equal it before COMPLETE
+/// (a restore: the backup record's); otherwise [`Stage::Mismatch`] at the
+/// first block, nothing completed. Every block of the image is sent, an
+/// all-0xFF one too: Katapult erases a page only when the block at its
+/// start arrives.
+pub fn transfer_verified<P: Port>(
+    c: &mut Client<P>,
+    start: u32,
+    block: usize,
+    image: &[u8],
+    digest: Option<&str>,
+    stop: &mut dyn FnMut() -> bool,
+    progress: &mut dyn FnMut(Phase, usize, usize),
+) -> Result<(), TransferError> {
     let total = image.len().div_ceil(block);
     let padded = |i: usize| {
         let mut b = image[i * block..((i + 1) * block).min(image.len())].to_vec();
@@ -715,6 +733,7 @@ pub fn transfer<P: Port>(
         progress(Phase::Writing, i + 1, total);
     }
     c.eof().map_err(|e| fail(Stage::Verifying, e))?;
+    let mut back: Vec<u8> = Vec::new();
     for i in 0..total {
         if stop() {
             return Err(interrupted(Stage::Verifying));
@@ -725,11 +744,28 @@ pub fn transfer<P: Port>(
         if got != padded(i) {
             return Err(TransferError {
                 stage: Stage::Mismatch { addr: addr_of(i) },
-                why: format!("block at {:#010x} reads back different", addr_of(i)),
+                why: format!(
+                    "the block at {:#010x} reads back different from the image",
+                    addr_of(i)
+                ),
                 error: None,
             });
         }
+        if digest.is_some() {
+            back.extend_from_slice(&got);
+        }
         progress(Phase::Verifying, i + 1, total);
+    }
+    if let Some(want) = digest {
+        back.truncate(image.len());
+        let got = crate::backup::sha256_hex(&back);
+        if got != want {
+            return Err(TransferError {
+                stage: Stage::Mismatch { addr: start },
+                why: format!("the read-back has sha256 {got}, the record {want}"),
+                error: None,
+            });
+        }
     }
     c.complete().map_err(|e| fail(Stage::Completing, e))
 }
