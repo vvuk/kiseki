@@ -344,9 +344,12 @@ The stop-group relay uses topics so it is fire-and-forget; semantics,
   CRC), frames refused after it (`rx_bad`: no message, a body that does
   not decode, a topic the motion core had no room for), `group/alive`
   messages for an arming the device does not hold (`alive_unmatched`);
-  and `rx_gap_max`, the longest the UART receive task went without
-  reading the line since the previous request (device ticks; the request
-  starts a new window). The UART fields are 0 on other links and on a
+  and `rx_gap_max`, the longest the UART receive task went between two
+  reads of its receive ring since the previous request (device ticks; the
+  request starts a new window). An idle line does not count (the task
+  reads the ring every millisecond with or without bytes); time spent
+  blocked on one frame (waiting for transmit room or for the link core
+  to take a command) does. The UART fields are 0 on other links and on a
   simulated device. The daemon reads it on a keepalive fault, and every
   10 s while its telemetry tap runs (the first read when the tap starts) ([triggered-stops.md](triggered-stops.md) "Device (fw-core)").
 

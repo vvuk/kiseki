@@ -1481,9 +1481,39 @@ fn the_budget_parts_hold() {
     use crate::monitor::{EVENT_MAX, EVENTS_BYTES, FEED_BUDGET, IN_FLIGHT};
     assert_eq!(FEED_BUDGET, 42 << 20);
     const { assert!(2 * kiseki_monitor::history::EVENTS_CAP * EVENT_MAX <= EVENTS_BYTES) };
-    // The largest real snapshot, 20 times, fits a message.
-    let big = sample().iter().map(|r| r.to_line().len()).max().unwrap();
-    assert!(big * 20 <= feed::MAX_MESSAGE, "{big}");
+    // The largest real snapshot, 16 times, fits a message: the recorded
+    // one with every optional field of a live daemon set (the relay's
+    // five maxima and the device side of the link, at 17 digits each).
+    let mut live = sample()
+        .iter()
+        .filter_map(|r| match r {
+            Record::Snap(s) => Some(s.clone()),
+            _ => None,
+        })
+        .max_by_key(|s| Record::Snap(s.clone()).to_line().len())
+        .unwrap();
+    let f = 1_234_567.891_234_567_8;
+    for d in &mut live.devices {
+        d.link.rx_gap_max_us = Some(f);
+        d.link.prio_write_max_us = Some(f);
+        d.link.alive_in_gap_max_us = Some(f);
+        d.link.alive_write_gap_max_us = Some(f);
+        d.link.alive_latency_max_us = Some(f);
+        d.device_link = Some(kiseki_telemetry::DeviceLinkSnap {
+            age_s: f,
+            line_overrun: u64::from(u32::MAX),
+            line_framing: u64::from(u32::MAX),
+            line_noise: u64::from(u32::MAX),
+            line_parity: u64::from(u32::MAX),
+            rx_overruns: u64::from(u32::MAX),
+            frames_dropped: u64::from(u32::MAX),
+            rx_bad: u64::from(u32::MAX),
+            alive_unmatched: u64::from(u32::MAX),
+            rx_gap_max_ms: f,
+        });
+    }
+    let big = Record::Snap(live).to_line().len();
+    assert!(big * 16 <= feed::MAX_MESSAGE, "{big}");
     // The worst event: every field at its cut, every byte escaped.
     let ctl = |n| "\u{1}".repeat(n);
     let e = kiseki_telemetry::Event {

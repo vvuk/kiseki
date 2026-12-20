@@ -83,9 +83,11 @@ impl std::fmt::Debug for FeedConfig {
 pub const QUERY: &str = "?full_s=60&every_s=1&cap=1800";
 
 /// The largest message taken, bytes; a longer one ends the connection.
-/// The largest real record measured is a snapshot of 3.0 KB (two devices,
-/// six motors, two heaters, four fans: the recorded Trident print); a
-/// hello is under 1 KB. This is 21 times that.
+/// The largest real record is a snapshot (two devices, six motors, two
+/// heaters, four fans: the recorded Trident print): 3.0 KB as recorded,
+/// 4.0 KB with the relay maxima and the device's link counters set on
+/// both devices at full digits (a live daemon sends them); a hello is
+/// under 1 KB. This is 16 times the 4.0 KB.
 pub const MAX_MESSAGE: usize = 64 * 1024;
 
 /// JSON objects and arrays one message may hold, counted before it is

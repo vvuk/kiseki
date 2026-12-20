@@ -558,20 +558,31 @@ fn probe_device_lost_mid_travel() {
         line.contains(&format!("device `{}`", cfg.devices[main].name)),
         "{line}"
     );
-    assert!(line.contains("alives taken this arming"), "{line}");
+    assert!(line.contains("alives taken this arming: "), "{line}");
     assert!(
-        line.contains("frames dropped 0, frames refused 0, alives for no arming 0"),
+        line.contains("device frames: dropped 0, refused 0, alives for no arming 0"),
         "{line}"
     );
     // The last alive came one keepalive timeout (50 ms) and at most a
     // motion tick or two before the stop.
     let last: f64 = line
-        .split("the last ")
+        .split("last alive: ")
         .nth(1)
         .and_then(|t| t.split(" ms").next())
         .and_then(|t| t.parse().ok())
         .unwrap();
     assert!((50.0..52.0).contains(&last), "{line}");
+    // The host relay's account, captured when the report was read.
+    assert!(line.contains("\n  relay in from `tool`: "), "{line}");
+    assert!(line.contains("\n  relay out to `main`: "), "{line}");
+    // A short first line, one indented fact per further line.
+    let mut lines = line.lines();
+    let first = lines.next().unwrap();
+    assert!(first.len() < 80 && !first.contains('('), "{first}");
+    assert!(
+        lines.all(|l| l.starts_with("  ") && !l.contains('(')),
+        "{line}"
+    );
     let (snap, _) = m.telemetry_snapshot();
     let dl = snap.devices[main].device_link.clone().unwrap();
     assert_eq!(

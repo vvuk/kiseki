@@ -390,6 +390,26 @@ pub struct LinkSnap {
     /// Serial writes that timed out since the link opened (`null`: the link
     /// does not count them).
     pub tx_timeouts: Option<u64>,
+    /// Host relay timing since the previous snapshot, µs (absent: an older
+    /// stream, or no relay timing; each field below likewise). The longest the link's reader went between
+    /// two reads that returned data (an idle device counts too).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rx_gap_max_us: Option<f64>,
+    /// Longest single priority (stop, keepalive) write, inside the write.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prio_write_max_us: Option<f64>,
+    /// As a trigger's device: longest gap between two `trigger/alive` of
+    /// one arming.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alive_in_gap_max_us: Option<f64>,
+    /// As a motor device: longest gap between two writes of one arming's
+    /// `group/alive`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alive_write_gap_max_us: Option<f64>,
+    /// As a motor device: longest time from a `trigger/alive` read to the
+    /// end of the `group/alive` write it caused.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alive_latency_max_us: Option<f64>,
 }
 
 /// The device side of one device's link (`kiseki/link/stats`): counters

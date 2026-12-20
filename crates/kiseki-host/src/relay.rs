@@ -68,7 +68,119 @@ struct RouteState {
     last_stop: Option<Instant>,
     stops_sent: u32,
     alive_forwarded: u32,
+    /// `trigger/alive` arrivals from the source (every one, fired or not):
+    /// count, the newest's read instant, the longest gap between two.
+    alives_in: u32,
+    last_alive_in: Option<Instant>,
+    alive_in_gap_max: Duration,
+    /// Per target (in [`Route::targets`] order): this route's alive writes.
+    writes: Vec<AliveWrites>,
 }
+
+/// One target's writes of one route's alive.
+#[derive(Debug, Default, Clone, Copy)]
+struct AliveWrites {
+    count: u32,
+    last: Option<Instant>,
+    gap_max: Duration,
+    latency_max: Duration,
+}
+
+/// Relay timing of one arming, from [`Hub::route_timing`], or captured by
+/// a target's reader when it read that target's `group/stopped` with cause
+/// `KeepaliveLost` ([`Hub::take_keepalive_lost`]). Host instants, so the
+/// values are host time; the link maxima are since the route's install.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RouteTiming {
+    /// The arming.
+    pub group: GroupRef,
+    /// Source link (the trigger's device).
+    pub source: usize,
+    /// When this was taken.
+    pub at: Instant,
+    /// `trigger/alive` messages read from the source for this arming.
+    pub alives_in: u32,
+    /// Longest gap between two consecutive ones (read instants).
+    pub alive_in_gap_max: Duration,
+    /// Read instant of the newest one.
+    pub last_alive_in: Option<Instant>,
+    /// Longest the source link's reader went between two reads that
+    /// returned data (an idle device counts too).
+    pub source_rx_gap_max: Duration,
+    /// Per target link.
+    pub targets: Vec<TargetTiming>,
+}
+
+/// One target link of a [`RouteTiming`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TargetTiming {
+    /// Hub link index.
+    pub link: usize,
+    /// This route's alives written to it.
+    pub alives_written: u32,
+    /// Longest gap between two consecutive such writes (write ends).
+    pub write_gap_max: Duration,
+    /// End of the newest such write.
+    pub last_write: Option<Instant>,
+    /// Longest time from an alive's read (source reader) to the end of its
+    /// write to this link.
+    pub latency_max: Duration,
+    /// Longest single priority write on this link (time inside the write
+    /// call, any route's stop or alive).
+    pub prio_write_max: Duration,
+    /// Longest the link's reader went between two reads that returned
+    /// data.
+    pub rx_gap_max: Duration,
+}
+
+/// Per-link timing maxima since the previous [`Hub::take_relay_interval`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RelayInterval {
+    /// Longest the reader went between two reads that returned data.
+    pub rx_gap_max: Duration,
+    /// Longest single priority write (inside the write call).
+    pub prio_write_max: Duration,
+    /// As a source: longest gap between two `trigger/alive` of one route.
+    pub alive_in_gap_max: Duration,
+    /// As a target: longest gap between two writes of one route's alive.
+    pub alive_write_gap_max: Duration,
+    /// As a target: longest time from an alive's read to its write's end.
+    pub alive_latency_max: Duration,
+}
+
+fn as_nanos(d: Duration) -> u64 {
+    u64::try_from(d.as_nanos()).unwrap_or(u64::MAX)
+}
+
+/// Raise a maximum kept as nanoseconds.
+fn raise(a: &AtomicU64, d: Duration) {
+    a.fetch_max(as_nanos(d), Ordering::Relaxed);
+}
+
+/// Read a maximum kept as nanoseconds, resetting it if `take`.
+fn read_max(a: &AtomicU64, take: bool) -> Duration {
+    Duration::from_nanos(if take {
+        a.swap(0, Ordering::Relaxed)
+    } else {
+        a.load(Ordering::Relaxed)
+    })
+}
+
+/// A link's timing maxima: since the last route install that involved it
+/// (`arm_*`) and since the last telemetry take (`iv_*`).
+#[derive(Default)]
+struct LinkTiming {
+    arm_rx_gap: AtomicU64,
+    arm_prio_write: AtomicU64,
+    iv_rx_gap: AtomicU64,
+    iv_prio_write: AtomicU64,
+    iv_alive_in_gap: AtomicU64,
+    iv_alive_write_gap: AtomicU64,
+    iv_alive_latency: AtomicU64,
+}
+
+/// Captured [`RouteTiming`]s kept until taken (oldest dropped).
+const LOST_KEPT: usize = 8;
 
 /// Minimum spacing of repeated stop messages to one route's targets.
 pub const STOP_RESEND: Duration = Duration::from_millis(5);
@@ -82,6 +194,7 @@ impl Route {
         let n =
             encode(&mut buf, GroupAliveTopic::TOPIC_ID, 0, &group).map_err(HostError::Encode)?;
         let confirmed = vec![false; targets.len()];
+        let writes = vec![AliveWrites::default(); targets.len()];
         Ok(Self {
             source,
             group,
@@ -90,6 +203,7 @@ impl Route {
             alive_msg: buf[..n].to_vec().into(),
             state: Mutex::new(RouteState {
                 confirmed,
+                writes,
                 ..RouteState::default()
             }),
         })
@@ -157,6 +271,10 @@ struct Prio {
     msg: Arc<[u8]>,
     stop: bool,
     posted: Instant,
+    /// When the reader read what caused it (an alive's `trigger/alive`).
+    received: Instant,
+    /// An alive: its route and this link's position in its targets.
+    alive_of: Option<(Arc<Route>, usize)>,
     /// (relay record id, target position) to stamp when written; the id is
     /// the record's index in the relay log (absolute, still valid when
     /// older records are dropped).
@@ -274,6 +392,8 @@ struct Port {
     /// before the stop relay sees a datagram.
     rx_messages: AtomicU64,
     rx_bytes: AtomicU64,
+    /// Relay timing maxima (atomics, as the receive counters).
+    relay: LinkTiming,
     inbox: Arc<Inbox>,
     /// Why the link is unusable (link error, or a link thread died).
     failed: Mutex<Option<String>>,
@@ -335,6 +455,8 @@ impl Port {
                 msg: msg.clone(),
                 stop: true,
                 posted: now,
+                received: now,
+                alive_of: None,
                 record,
             },
         );
@@ -345,8 +467,10 @@ impl Port {
         self.prio.notify_all();
     }
 
-    /// Queue an alive (at most one copy per message, i.e. per route).
-    fn post_alive(&self, msg: &Arc<[u8]>) {
+    /// Queue an alive (at most one copy per message, i.e. per route), read
+    /// by the source's reader at `received`; `route` and this link's
+    /// position in its targets, for its write timing.
+    fn post_alive(&self, msg: &Arc<[u8]>, received: Instant, route: (Arc<Route>, usize)) {
         let now = self.prio.clock().now();
         let mut q = self.prio.lock();
         if q.iter().any(|p| Arc::ptr_eq(&p.msg, msg)) {
@@ -361,6 +485,8 @@ impl Port {
             msg: msg.clone(),
             stop: false,
             posted: now,
+            received,
+            alive_of: Some(route),
             record: None,
         });
         drop(q);
@@ -375,8 +501,32 @@ impl Port {
             };
             // A lost or failed write is covered by the resend until the
             // target confirms, and by the device keepalive.
+            let t0 = self.prio.clock().now();
             let ok = f(&p.msg).is_ok();
             let done = self.prio.clock().now();
+            let took = done.saturating_duration_since(t0);
+            raise(&self.relay.arm_prio_write, took);
+            raise(&self.relay.iv_prio_write, took);
+            if ok && let Some((route, pos)) = &p.alive_of {
+                let latency = done.saturating_duration_since(p.received);
+                let mut gap = None;
+                if let Ok(mut st) = route.state.lock()
+                    && let Some(w) = st.writes.get_mut(*pos)
+                {
+                    w.count = w.count.saturating_add(1);
+                    if let Some(last) = w.last {
+                        let g = done.saturating_duration_since(last);
+                        w.gap_max = w.gap_max.max(g);
+                        gap = Some(g);
+                    }
+                    w.last = Some(done);
+                    w.latency_max = w.latency_max.max(latency);
+                }
+                raise(&self.relay.iv_alive_latency, latency);
+                if let Some(g) = gap {
+                    raise(&self.relay.iv_alive_write_gap, g);
+                }
+            }
             {
                 let mut s = lock(&self.stats);
                 if ok {
@@ -488,11 +638,54 @@ struct Shared {
     stop: AtomicBool,
     log: Mutex<RelayLog>,
     alive_forwarded: AtomicU64,
+    /// Route timing captured when a target reported `KeepaliveLost`, with
+    /// that target's link index ([`Hub::take_keepalive_lost`]).
+    lost: Mutex<VecDeque<(usize, RouteTiming)>>,
     /// Time source, from the first attached link.
     clock: OnceLock<Clock>,
 }
 
 impl Shared {
+    /// `route`'s timing now.
+    fn timing(&self, route: &Route) -> RouteTiming {
+        let st = lock(&route.state);
+        let link = |i: usize| self.port(i);
+        RouteTiming {
+            group: route.group,
+            source: route.source,
+            at: self.clock().now(),
+            alives_in: st.alives_in,
+            alive_in_gap_max: st.alive_in_gap_max,
+            last_alive_in: st.last_alive_in,
+            source_rx_gap_max: link(route.source)
+                .map(|p| read_max(&p.relay.arm_rx_gap, false))
+                .unwrap_or_default(),
+            targets: route
+                .targets
+                .iter()
+                .zip(&st.writes)
+                .map(|(&t, w)| {
+                    let p = link(t);
+                    TargetTiming {
+                        link: t,
+                        alives_written: w.count,
+                        write_gap_max: w.gap_max,
+                        last_write: w.last,
+                        latency_max: w.latency_max,
+                        prio_write_max: p
+                            .as_ref()
+                            .map(|p| read_max(&p.relay.arm_prio_write, false))
+                            .unwrap_or_default(),
+                        rx_gap_max: p
+                            .as_ref()
+                            .map(|p| read_max(&p.relay.arm_rx_gap, false))
+                            .unwrap_or_default(),
+                    }
+                })
+                .collect(),
+        }
+    }
+
     fn clock(&self) -> Clock {
         self.clock.get().cloned().unwrap_or_default()
     }
@@ -586,6 +779,16 @@ impl Shared {
                         *c = true;
                     }
                 }
+                // What the relay did for this arming, as of the moment the
+                // target said its keepalive ran out (K-1193).
+                if s.cause == StopCause::KeepaliveLost && r.targets.contains(&source) {
+                    let t = self.timing(&r);
+                    let mut l = lock(&self.lost);
+                    if l.len() >= LOST_KEPT {
+                        l.pop_front();
+                    }
+                    l.push_back((source, t));
+                }
             }
             return true;
         }
@@ -646,11 +849,24 @@ impl Shared {
                 // Never keep a fired group alive: once the trigger was seen
                 // the motor devices only hear stops, and their keepalive
                 // timeout is the backstop if every stop is lost.
-                let fired = route.state.lock().map_or(true, |s| s.fired.is_some());
+                let (fired, gap) = route.state.lock().map_or((true, None), |mut s| {
+                    s.alives_in = s.alives_in.saturating_add(1);
+                    let gap = s
+                        .last_alive_in
+                        .map(|l| received.saturating_duration_since(l));
+                    if let Some(g) = gap {
+                        s.alive_in_gap_max = s.alive_in_gap_max.max(g);
+                    }
+                    s.last_alive_in = Some(received);
+                    (s.fired.is_some(), gap)
+                });
+                if let (Some(g), Some(p)) = (gap, self.port(source)) {
+                    raise(&p.relay.iv_alive_in_gap, g);
+                }
                 if !fired {
-                    for &t in &route.targets {
+                    for (pos, &t) in route.targets.iter().enumerate() {
                         if let Some(p) = self.port(t) {
-                            p.post_alive(&route.alive_msg);
+                            p.post_alive(&route.alive_msg, received, (route.clone(), pos));
                         }
                     }
                     if let Ok(mut s) = route.state.lock() {
@@ -752,6 +968,7 @@ impl Hub {
                 stop: AtomicBool::new(false),
                 log: Mutex::new(RelayLog::new()),
                 alive_forwarded: AtomicU64::new(0),
+                lost: Mutex::default(),
                 clock: OnceLock::new(),
             }),
             cfg,
@@ -838,6 +1055,7 @@ impl Hub {
             stats: Mutex::default(),
             rx_messages: AtomicU64::new(0),
             rx_bytes: AtomicU64::new(0),
+            relay: LinkTiming::default(),
             inbox: inbox.clone(),
             failed: Mutex::new(None),
         });
@@ -858,6 +1076,8 @@ impl Hub {
         self.spawn(format!("kiseki-rx{idx}"), move || {
             let _watch = watch;
             let mut buf = vec![0u8; mtu];
+            // The previous read that returned data (the reader's gap).
+            let mut last_data: Option<Instant> = None;
             while !shared.stop.load(Ordering::Relaxed) {
                 shared.resend_due();
                 match rx.recv_timeout(&mut buf, READER_WAIT) {
@@ -867,6 +1087,11 @@ impl Hub {
                         let at = clock.now();
                         let m = buf.get(..n).unwrap_or_default();
                         let relayed = shared.inspect(idx, m, at);
+                        if let Some(l) = last_data.replace(at) {
+                            let gap = at.saturating_duration_since(l);
+                            raise(&watch_port.relay.arm_rx_gap, gap);
+                            raise(&watch_port.relay.iv_rx_gap, gap);
+                        }
                         // Counted after the stop relay has seen it (atomics:
                         // nothing in front of the relay).
                         watch_port.rx_messages.fetch_add(1, Ordering::Relaxed);
@@ -978,7 +1203,14 @@ impl Hub {
     }
 
     /// Install a route (replacing one for the same source and group id).
+    /// The arming maxima of the route's links ([`RouteTiming`]) restart.
     pub fn install(&self, route: Route) {
+        for &i in route.targets.iter().chain([&route.source]) {
+            if let Some(p) = self.shared.port(i) {
+                p.relay.arm_rx_gap.store(0, Ordering::Relaxed);
+                p.relay.arm_prio_write.store(0, Ordering::Relaxed);
+            }
+        }
         if let Ok(mut r) = self.shared.routes.lock() {
             r.retain(|x| !(x.source == route.source && x.group.group == route.group.group));
             r.push(Arc::new(route));
@@ -1000,6 +1232,37 @@ impl Hub {
                 .collect(),
             stops_sent: s.stops_sent,
             alive_forwarded: s.alive_forwarded,
+        })
+    }
+
+    /// Relay timing of the route for `group` now, if installed.
+    pub fn route_timing(&self, group: GroupRef) -> Option<RouteTiming> {
+        let r = self.shared.find_one(|r| r.group == group)?;
+        Some(self.shared.timing(&r))
+    }
+
+    /// The route timing captured when target link `target` reported
+    /// `KeepaliveLost` for `group` (taken: removed).
+    pub fn take_keepalive_lost(&self, target: usize, group: GroupRef) -> Option<RouteTiming> {
+        let mut l = lock(&self.shared.lost);
+        let i = l
+            .iter()
+            .rposition(|(t, r)| *t == target && r.group == group)?;
+        l.remove(i).map(|(_, r)| r)
+    }
+
+    /// Link `idx`'s relay timing maxima since the previous call (reset
+    /// here).
+    pub fn take_relay_interval(&self, idx: usize) -> Option<RelayInterval> {
+        self.shared.port(idx).map(|p| {
+            let t = &p.relay;
+            RelayInterval {
+                rx_gap_max: read_max(&t.iv_rx_gap, true),
+                prio_write_max: read_max(&t.iv_prio_write, true),
+                alive_in_gap_max: read_max(&t.iv_alive_in_gap, true),
+                alive_write_gap_max: read_max(&t.iv_alive_write_gap, true),
+                alive_latency_max: read_max(&t.iv_alive_latency, true),
+            }
         })
     }
 

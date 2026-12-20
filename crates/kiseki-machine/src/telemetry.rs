@@ -876,6 +876,8 @@ impl Machine {
                     let d = &g.devs[i];
                     let ls = g.hub.link_stats(i).unwrap_or_default();
                     let send = g.hub.take_send_interval(i).unwrap_or_default();
+                    let relay = g.hub.take_relay_interval(i).unwrap_or_default();
+                    let us = |d: Duration| d.as_secs_f64() * 1e6;
                     DeviceSnap {
                         queued_s: health.buffered.get(i).copied().flatten().and_then(finite),
                         min_queued_s: st.min_buffered.get(i).copied().and_then(finite),
@@ -898,6 +900,11 @@ impl Machine {
                             send_us: Some(send.total.as_secs_f64() * 1e6),
                             send_max_us: Some(send.max.as_secs_f64() * 1e6),
                             tx_timeouts: g.hub.link_tx_timeouts(i),
+                            rx_gap_max_us: Some(us(relay.rx_gap_max)),
+                            prio_write_max_us: Some(us(relay.prio_write_max)),
+                            alive_in_gap_max_us: Some(us(relay.alive_in_gap_max)),
+                            alive_write_gap_max_us: Some(us(relay.alive_write_gap_max)),
+                            alive_latency_max_us: Some(us(relay.alive_latency_max)),
                             ..LinkSnap::default()
                         },
                         device_link: g.link_stats.get(i).copied().flatten().map(|(at, c)| {

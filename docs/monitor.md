@@ -52,8 +52,8 @@ Everything taken from the server is bounded, in bytes of what is held
 (the parsed form included):
 
 - the handshake's answer: 64 KiB within the 2 s connect wait;
-- a message: 64 KiB (21 times the largest real snapshot, 3.0 KB with
-  two devices; a longer one ends the connection) and 2,048 JSON objects
+- a message: 64 KiB (16 times the largest real snapshot, 4.0 KB with
+  two devices and every field set; a longer one ends the connection) and 2,048 JSON objects
   and arrays, counted before it is parsed; a snapshot or hello names at
   most 32 devices of 32 motors, 64 heaters, 64 fans and 16 load cells, a
   snapshot no more than its hello, and a `load_cell` record at most 1,024
@@ -225,10 +225,10 @@ with `public, max-age=31536000, immutable`; the feed and the range with
 `no-store`.
 
 Memory: the daemon's history holds lines only (no parsed snapshots; the
-line is about 2.5 KB on the sample recording's Trident), bounded by a byte
+line is about 3.5 KB on a live Trident, 4.0 KB at most), bounded by a byte
 budget (below); `ks monitor` keeps its own parsed copy, bounded by
 the history's counts (up to 6000 full-rate entries and 14400 decimated
-ones, `2 x OLD_CAP`, about 52 MB of lines alone at the Trident's line
+ones, `2 x OLD_CAP`, about 80 MB of lines alone at the Trident's largest line
 size, more with the parsed structs) in its own process. The history lock is
 held only to copy pointers, so a new client cannot stall the feed.
 
@@ -505,7 +505,7 @@ After the hello a new client gets the last 64 events (see `event`).
 | `devices[].queued_min_interval_s` | least queued motion over **every** feed measurement since the previous snapshot (reset by the tap; `null`: none in the interval): sampling `queued_s` at 20 Hz misses dips between samples, this does not |
 | `devices[].below_guarantee_s` | time below the guarantee since machine bring-up |
 | `devices[].segments`, `segments_per_s` | sent |
-| `devices[].link` | host side of the link: `tx_msgs`, `tx_bytes`, `rx_msgs`, `rx_bytes` (datagrams, before link framing) and their `_per_s`; `prio_written`, `prio_failed`, `alive_dropped`, `stop_dropped`, `prio_max_wait_s` (stop/keepalive writer), `inbox_dropped` (received datagrams the client did not read), `failed`; per interval `send_us` (total time inside the link's `send` calls, priority writes too) and `send_max_us` (longest single send), and `tx_timeouts` (serial writes that timed out since the link opened; `null` for links that do not count them) |
+| `devices[].link` | host side of the link: `tx_msgs`, `tx_bytes`, `rx_msgs`, `rx_bytes` (datagrams, before link framing) and their `_per_s`; `prio_written`, `prio_failed`, `alive_dropped`, `stop_dropped`, `prio_max_wait_s` (stop/keepalive writer), `inbox_dropped` (received datagrams the client did not read), `failed`; per interval `send_us` (total time inside the link's `send` calls, priority writes too) and `send_max_us` (longest single send), and `tx_timeouts` (serial writes that timed out since the link opened; `null` for links that do not count them); per interval, the stop relay's maxima in µs: `rx_gap_max_us` (the link's reader between two reads that returned data; an idle device counts too), `prio_write_max_us` (one stop or keepalive write, inside the write call), `alive_in_gap_max_us` (a trigger's device: between two `trigger/alive` of one arming), `alive_write_gap_max_us` and `alive_latency_max_us` (a motor device: between two writes of one arming's `group/alive`, and from the `trigger/alive` read to the end of its write); each of these five is left out when it has no value (a daemon sets all five for every device whose link has a hub port) |
 | `devices[].device_link` | the device side of the link, as last read from it (`kiseki/link/stats`, read when the tap starts, then every 10 s, and at a keepalive fault; left out until then): `age_s` (since the read), UART line errors `line_overrun`, `line_framing`, `line_noise`, `line_parity`, `rx_overruns` (UART receive ring), `frames_dropped` (COBS or CRC), `rx_bad` (refused after the framing), `alive_unmatched` (`group/alive` for an arming the device does not hold), all since the device booted; `rx_gap_max_ms` (UART: the longest the receive task did not read the line in the read's 10 s window). A recording made before it existed has none |
 | `devices[].inflight`, `devices[].inflight_max_interval` | requests in flight (limit 128) at the snapshot (`null`: no run streams) and the most seen right after the sends of a motion pass during the interval |
 | `devices[].clock` | `ppm` (rate error), `uncertainty_us` (`null` until the model has two samples), `samples`, `rtt_us` (newest clock exchange), `min_rtt_us` (window) |

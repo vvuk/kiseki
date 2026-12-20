@@ -119,6 +119,11 @@ fn fixture() -> serde_json::Value {
                 send_us: Some(300.0),
                 send_max_us: Some(120.0),
                 tx_timeouts: Some(0),
+                rx_gap_max_us: Some(1200.0),
+                prio_write_max_us: Some(90.0),
+                alive_in_gap_max_us: Some(11_000.0),
+                alive_write_gap_max_us: Some(11_500.0),
+                alive_latency_max_us: Some(550.0),
             },
             device_link: Some(DeviceLinkSnap {
                 age_s: 2.5,

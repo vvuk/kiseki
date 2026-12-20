@@ -15,7 +15,7 @@ use crate::queue::{
 };
 use kiseki_config::{Axis, DeviceConfig, HostLossTimeout, LinkClass, PrinterConfig, Transport};
 use kiseki_host::motion::Mirror;
-use kiseki_host::relay::{Hub, HubConfig, HubLink};
+use kiseki_host::relay::{Hub, HubConfig, HubLink, RouteTiming};
 use kiseki_host::trigger::Device;
 use kiseki_host::{Client, Event, HostError};
 use kiseki_motion_eval::{ONE, RawPosition};
@@ -712,9 +712,10 @@ const RELEASE_RETRY: Duration = Duration::from_secs(1);
 /// (`kiseki/link/stats`; the receive gap is the longest of this window).
 pub const LINK_STATS_INTERVAL: Duration = Duration::from_secs(10);
 
-/// The keepalive-lost line of device `name`: what its `group/stopped`
-/// said of the arming and its link counters (`stats`: `None` when they
-/// could not be read), times from ticks at `rate` ticks per second.
+/// The keepalive-lost message of device `name`: a short first line, then
+/// one indented line per fact about what its `group/stopped` said of the
+/// arming and its link counters (`stats`: `None` when they could not be
+/// read), times from ticks at `rate` ticks per second.
 pub(crate) fn keepalive_lost_text(
     name: &str,
     s: &GroupStopped,
@@ -724,12 +725,12 @@ pub(crate) fn keepalive_lost_text(
     let ms = |t: i32| f64::from(t) * 1e3 / rate.max(1.0);
     let since = |a: Tick, b: Tick| a.wrapping_sub(b) as i32;
     let mut m = format!(
-        "device `{name}`: keepalive lost on group {} seq {}: {} alives taken this arming",
+        "device `{name}`: keepalive lost on group {} seq {}\n  alives taken this arming: {}",
         s.group.group, s.group.seq, s.alives
     );
     if s.alives > 0 {
         m += &format!(
-            ", the last {:.1} ms before the stop, deadline {:.1} ms after it",
+            "\n  last alive: {:.1} ms before the stop, deadline {:.1} ms after it",
             ms(since(s.tick, s.last_alive)),
             ms(since(s.deadline, s.last_alive))
         );
@@ -737,11 +738,7 @@ pub(crate) fn keepalive_lost_text(
     match stats {
         Some(c) => {
             m += &format!(
-                "; link: line errors {} (overrun {}, framing {}, noise {}, parity {}), receive ring overruns {}, frames dropped {}, frames refused {}, alives for no arming {}, longest receive gap {:.1} ms",
-                c.line_overrun
-                    .wrapping_add(c.line_framing)
-                    .wrapping_add(c.line_noise)
-                    .wrapping_add(c.line_parity),
+                "\n  device line errors: overrun {}, framing {}, noise {}, parity {}\n  device receive ring overruns: {}\n  device frames: dropped {}, refused {}, alives for no arming {}\n  device receive task longest stall: {:.1} ms since the previous counter read",
                 c.line_overrun,
                 c.line_framing,
                 c.line_noise,
@@ -753,7 +750,39 @@ pub(crate) fn keepalive_lost_text(
                 ms(c.rx_gap_max.min(i32::MAX as u32) as i32)
             );
         }
-        None => m += "; link counters not read",
+        None => m += "\n  device link counters: not read",
+    }
+    m
+}
+
+/// The host relay's lines of a keepalive-lost message: `t` as the
+/// target's reader captured it when it read the `group/stopped`, link
+/// names from `name`.
+pub(crate) fn relay_timing_text(t: &RouteTiming, name: impl Fn(usize) -> String) -> String {
+    let ms = |d: Duration| d.as_secs_f64() * 1e3;
+    let ago = |i: Option<Instant>| match i {
+        Some(i) => format!("{:.1} ms", ms(t.at.saturating_duration_since(i))),
+        None => "never".into(),
+    };
+    let mut m = format!(
+        "\n  relay in from `{src}`: {} alives, longest gap {:.1} ms, last {} before the report\n  relay reader of `{src}`: longest gap {:.1} ms",
+        t.alives_in,
+        ms(t.alive_in_gap_max),
+        ago(t.last_alive_in),
+        ms(t.source_rx_gap_max),
+        src = name(t.source),
+    );
+    for x in &t.targets {
+        let n = name(x.link);
+        m += &format!(
+            "\n  relay out to `{n}`: {} alives, longest gap {:.1} ms, last {} before the report\n  relay out to `{n}`: longest read-to-written {:.1} ms, longest priority write {:.1} ms\n  relay reader of `{n}`: longest gap {:.1} ms",
+            x.alives_written,
+            ms(x.write_gap_max),
+            ago(x.last_write),
+            ms(x.latency_max),
+            ms(x.prio_write_max),
+            ms(x.rx_gap_max)
+        );
     }
     m
 }
@@ -932,9 +961,10 @@ pub(crate) struct Inner {
     pub link_stats: Vec<Option<(Instant, LinkStats)>>,
     /// When each device was last asked (`None`: due at once).
     pub link_stats_at: Vec<Option<Instant>>,
-    /// The telemetry tap runs: poll the link counters. Without a tap they
-    /// are read only at a keepalive fault, so a run without one sends the
-    /// same traffic as before the counters existed.
+    /// The telemetry tap runs: poll the link counters. The tap is bound in
+    /// every `ks-printer serve` with a TCP port, so there each device gets
+    /// one small read every 10 s; `run`, `exec` and `--no-telemetry` read
+    /// the counters only at a keepalive fault.
     pub link_stats_wanted: bool,
     /// When the machine entered Faulted (cleared when it leaves it).
     pub faulted_at: Option<Instant>,
@@ -5631,9 +5661,9 @@ impl Inner {
     }
 
     /// A device that stopped a group on a lost keepalive (its
-    /// `group/stopped` said so): one line with what it saw of the arming
-    /// and its link's receive counters (read now), on stderr and as a
-    /// warning event (`docs/triggered-stops.md` "Keepalive").
+    /// `group/stopped` said so): a short line and one indented line per
+    /// fact (what it saw of the arming, its link's receive counters read
+    /// now, the relay), on stderr and as one warning event (`docs/triggered-stops.md` "Keepalive").
     fn note_keepalive_lost(&mut self) {
         for i in 0..self.devs.len() {
             let Some(s) = self.devs[i].client.take_keepalive_lost() else {
@@ -5648,8 +5678,12 @@ impl Inner {
             if let Some(st) = stats {
                 self.link_stats[i] = Some((now, st));
             }
-            let msg =
+            let mut msg =
                 keepalive_lost_text(&self.dname(i), &s, stats.as_ref(), self.devs[i].clock.rate);
+            match self.hub.take_keepalive_lost(i, s.group) {
+                Some(t) => msg += &relay_timing_text(&t, |d| self.dname(d)),
+                None => msg += "\n  relay: no route for this arming",
+            }
             note!("machine: {msg}");
             self.late_warnings.push(msg);
         }

@@ -141,6 +141,11 @@ export interface LinkSnap {
   send_us?: N;
   send_max_us?: N;
   tx_timeouts?: N;
+  rx_gap_max_us?: N;
+  prio_write_max_us?: N;
+  alive_in_gap_max_us?: N;
+  alive_write_gap_max_us?: N;
+  alive_latency_max_us?: N;
 }
 
 /** The device's own receive counters (`kiseki/link/stats`), as last read. */

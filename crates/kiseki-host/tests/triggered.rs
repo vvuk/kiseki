@@ -579,6 +579,20 @@ fn sensor_device_vanishing_stops_group_via_keepalive() {
     let late = s.tick.wrapping_sub(s.deadline) as i32;
     assert!(late > 0 && late <= mt as i32 * 2, "{s:?}");
     assert!(r.devs[0].client.take_keepalive_lost().is_none());
+    // The relay's side, captured when the motor device's report was read:
+    // every alive read from the sensor was written to it, the last ones
+    // a keepalive timeout or more before the report, none late.
+    let t = r.hub.take_keepalive_lost(0, mv.group).unwrap();
+    println!("{t:?}");
+    assert_eq!((t.source, t.targets.len(), t.targets[0].link), (1, 1, 0));
+    let w = t.targets[0];
+    assert!(t.alives_in >= 2 && w.alives_written == t.alives_in, "{t:?}");
+    let ago = |i: Option<std::time::Instant>| t.at.saturating_duration_since(i.unwrap());
+    assert!(ago(t.last_alive_in) >= mv.keepalive.timeout, "{t:?}");
+    assert!(ago(w.last_write) >= mv.keepalive.timeout, "{t:?}");
+    assert!(w.latency_max < Duration::from_millis(5), "{t:?}");
+    assert!(t.alive_in_gap_max < mv.keepalive.timeout, "{t:?}");
+    assert!(r.hub.take_keepalive_lost(0, mv.group).is_none());
     // A clean link: nothing lost on the way, every alive for its arming.
     let l = r.devs[0].client.request::<LinkStatsEp>(&()).unwrap();
     assert_eq!(l, LinkStats::default(), "{l:?}");

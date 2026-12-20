@@ -234,17 +234,46 @@ sensor wired to a mainboard input so the stop is local.
   receive counters ([fw/README.md](../fw/README.md) "UART link").
 - **The host's account**: the client keeps the newest `group/stopped`
   with cause `KeepaliveLost`; when the machine faults it reads that
-  device's `kiseki/link/stats` and writes one line to stderr and as a
-  warning event: `device `main`: keepalive lost on group 1 seq 9: 44
-  alives taken this arming, the last 50.0 ms before the stop, deadline
-  50.0 ms after it; link: line errors 0 (overrun 0, framing 0, noise 0,
-  parity 0), receive ring overruns 0, frames dropped 0, frames refused 0,
-  alives for no arming 0, longest receive gap 0.0 ms`. A last alive one
-  keepalive before the stop with clean counters means no alive for this
-  arming reached the motion core in that time: lost before the device,
-  or the receive task did not run (the gap); alives for another (G, S)
-  show as alives for no arming, frames lost on the line or in the framing
-  in their counters.
+  device's `kiseki/link/stats` and writes one message to stderr and as
+  one warning event: a short first line and one indented line per fact
+  (`docs/development.md` "CLI messages"):
+
+  ```text
+  device `main`: keepalive lost on group 1 seq 9
+    alives taken this arming: 44
+    last alive: 50.0 ms before the stop, deadline 50.0 ms after it
+    device line errors: overrun 0, framing 0, noise 0, parity 0
+    device receive ring overruns: 0
+    device frames: dropped 0, refused 0, alives for no arming 0
+    device receive task longest stall: 0.0 ms since the previous counter read
+    relay in from `tool`: 44 alives, longest gap 10.1 ms, last 50.6 ms before the report
+    relay reader of `tool`: longest gap 10.1 ms
+    relay out to `main`: 44 alives, longest gap 10.1 ms, last 50.6 ms before the report
+    relay out to `main`: longest read-to-written 0.0 ms, longest priority write 0.0 ms
+    relay reader of `main`: longest gap 223.0 ms
+  ```
+
+  A last alive one keepalive before
+  the stop with clean counters means no alive for this arming reached the
+  motion core in that time: lost before the device, or the receive task
+  did not run (the stall); alives for another (G, S) show as alives for
+  no arming, frames lost on the line or in the framing in their counters.
+  The stall is the device's `rx_gap_max` (time between two reads of its
+  receive ring; an idle line does not count), read when the line is
+  written, so it can include the fault's own traffic.
+- **The relay's part** is captured by the motor device's reader thread
+  when it reads that `group/stopped` (before the fault is handled), per
+  arming: the `trigger/alive` messages read from the trigger's device
+  (count, longest gap between two, how long before the capture the last
+  one was read); per motor device the alives written (count, longest gap
+  between two write ends, the last one), the longest time from a
+  `trigger/alive` read to the end of the `group/alive` write it caused,
+  and the longest single priority write (time inside the write call, any
+  stop or alive on that link); and each link reader's longest gap between
+  two reads that returned data (an idle device counts too). The link
+  maxima start at the route's install. The telemetry shows the same
+  maxima per snapshot interval ([monitor.md](monitor.md)
+  `devices[].link`).
 - **After firing the sensor stops sending alive** and repeats `Triggered`
   at the alive interval until disarm, so a motor device hears nothing but
   stops from a fired group: if every stop is lost, its keepalive expires.
