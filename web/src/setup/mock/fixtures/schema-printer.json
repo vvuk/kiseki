@@ -1832,6 +1832,35 @@
           "required": false,
           "type": "f64",
           "unit": "mm"
+        },
+        {
+          "count": 1,
+          "help": "Z only, with xy-position: speed of the move there (default: the slower of X's and Y's homing speed)",
+          "many": false,
+          "name": "xy-speed",
+          "range": [
+            0.0,
+            10000.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "mm/s"
+        },
+        {
+          "count": 1,
+          "default": 0.0,
+          "help": "Move the axis by this much (positive toward position-max) before a homing that includes it; blind when the axis is not homed",
+          "many": false,
+          "name": "hop",
+          "range": [
+            -100000.0,
+            100000.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "mm"
         }
       ]
     },
