@@ -46,7 +46,7 @@ mod rpflow;
 mod uartflow;
 pub mod usb;
 
-pub use backup::{BackupSpec, backup};
+pub use backup::{AutoBackup, BackupSpec, backup};
 pub use env::{BoardState, Env, ExtCommand, Session, SystemEnv};
 pub use every::{ONE_BOARD_FLAGS, flash_every, flash_order};
 pub use flow::{flash, precheck};
@@ -295,6 +295,14 @@ pub struct Request {
     /// board is selected and entered as for a flash. Nothing is written to
     /// the board.
     pub backup: Option<BackupSpec>,
+    /// `ks-fw flash`: before the first block is written to a board that
+    /// did not answer as Kiseki, read its firmware through the same
+    /// Katapult session into a backup pair in this directory
+    /// ([`backup::AutoBackup`]). `None`: no backup.
+    pub auto_backup: Option<AutoBackup>,
+    /// `--no-backup`: the backup was turned off; a notice says so before
+    /// the confirmation of a board that would have been backed up.
+    pub no_backup: bool,
 }
 
 /// The longest `probe-rs run` (`debug-run`): until the user stops it; a bound
@@ -667,6 +675,10 @@ impl FlashPlan {
         let mut s = self.describe_method();
         if let Some(l) = chip_suffix_line(&self.target, self.request.katapult_uuid.as_ref()) {
             // Before the closing "nothing is touched" line, where there is one.
+            let at = s.rfind("  nothing is touched").unwrap_or(s.len());
+            s.insert_str(at, &format!("{l}\n"));
+        }
+        if let Some(l) = backup::describe_auto(self) {
             let at = s.rfind("  nothing is touched").unwrap_or(s.len());
             s.insert_str(at, &format!("{l}\n"));
         }

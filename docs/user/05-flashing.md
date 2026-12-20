@@ -700,8 +700,9 @@ CAN, each entered by hand from the stock firmware.
 A CAN board that runs Klipper and has Katapult installed can be moved to
 Kiseki in one run. Name it by its Katapult UUID, and `ks-fw flash` sends
 the CAN reboot request that Katapult's `flashtool.py` sends, which makes
-Klipper reboot the board into Katapult. It then writes the board as one
-waiting in Katapult.
+Klipper reboot the board into Katapult. It then backs up the board's
+firmware ([The backup before a flash](#the-backup-before-a-flash)) and
+writes the board as one waiting in Katapult.
 
 1. Stop the Klipper host (`sudo systemctl disable --now klipper`) and
    power-cycle the board. Making sure that no Klipper host runs for the
@@ -773,9 +774,10 @@ Katapult board over USB.
    script, with no terminal, add `--yes`; `--yes` without
    `--accept-unknown-state` is refused.
 
-The tool then waits for Katapult on the same USB port, writes the image
-and reads it back, and waits for the board to come back under the
-config's device id.
+The tool then waits for Katapult on the same USB port, backs up the
+board's firmware ([The backup before a flash](#the-backup-before-a-flash)),
+writes the image and reads it back, and waits for the board to come back
+under the config's device id.
 
 What the tool refuses, and what it cannot detect:
 
@@ -857,6 +859,28 @@ A read that ends early leaves the board's firmware as it was:
 The read takes about one block per round trip: an estimated 8 to 16 s for
 the 504 KiB of an SKR Mini E3 V3 over USB and about 4 s for an EBB36 over
 CAN. These are estimates; it has not yet been run on a board.
+
+### The backup before a flash
+
+`ks-fw flash` backs up a board's firmware by itself before it first
+writes Kiseki over it. When the board does not answer as Kiseki (it runs
+Klipper or other firmware, or it already waits in Katapult), the tool
+reads its flash as `ks-fw backup` does, in the same Katapult session,
+after CONNECT and before the first block is written. A board that answers
+as Kiseki is not backed up: its image can be built again.
+
+| | |
+|---|---|
+| where | `--backup-dir DIR`; else, with a printer config `C`, the directory `<dir of C>/<name of C without .kdl>/backups/` (for `configs/machines/bigfoot.kdl`: `configs/machines/bigfoot/backups/`, which git ignores); else `$KISEKI_DATA/firmware-backups/` (`$XDG_DATA_HOME/kiseki`, else `~/.local/share/kiseki`, when `KISEKI_DATA` is not set) |
+| names | `<device>-<UTC time>.bin` and `.backup.kdl`, such as `toolhead-20261219T102231Z.bin`; the board's id when no config names a device |
+| before the reset | The directory is created if missing and must take a file, and neither file of the pair may exist; otherwise the run is refused with nothing touched. `--check`, and the check of every device before a run of all of them, check this too. A notice names the file. Free space is not checked. |
+| a first block that reads erased | Nothing to keep: no file, a notice, and the flash goes on. |
+| the backup fails | A read that ends early, Ctrl-C, or a pair that cannot be written: COMPLETE is sent, the board's firmware starts again, and the flash is refused with nothing written (exit status 1). A read that ends early or is interrupted leaves no file, not even a partial one. When a file of the pair's name appeared during the read, it is kept as it is, and the data read stays in the temporary files the message names (`.tmp`). Run again, or flash with `--no-backup`. |
+| `--no-backup` | No backup; a notice says so before the question. |
+| `--dry-run` | Names the files a backup would go to. |
+
+The backup adds the read's time to the flash, an estimated 8 to 16 s for
+an SKR Mini E3 V3 over USB.
 
 ## Changing what a board runs
 
@@ -1518,6 +1542,8 @@ The flags of `ks-fw flash`, beside those of `ks-fw build`:
 | `--uf2-dir DIR` | an RP2040 boot drive that you mounted at `DIR` |
 | `--katapult-uuid U` | a CAN board already waiting in Katapult, or running Klipper with no Klipper host for it; 12 hex digits |
 | `--can-interface IF` | the CAN interface, for a board without a printer config |
+| `--no-backup` | write a board that does not run Kiseki without first backing up its firmware ([The backup before a flash](#the-backup-before-a-flash)) |
+| `--backup-dir DIR` | where that backup goes |
 | `--force-release` | reset the board although a driver is enabled |
 | `--accept-unknown-state` | flash although the board's state could not be read |
 | `--dead-board` | do not expect the board to answer on its link: a blank or crashed image |

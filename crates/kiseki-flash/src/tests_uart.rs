@@ -1020,3 +1020,36 @@ fn backup_of_a_waiting_uart_katapult() {
         r.ran
     );
 }
+
+/// S3: a board already waiting in Katapult on a UART, flashed with the
+/// automatic backup: read into the pair before the first SEND_BLOCK.
+#[test]
+fn flash_backs_up_a_waiting_uart_katapult_first() {
+    let dir = crate::backup::test_dir("uart-auto-waiting");
+    let mut f = UFake::new();
+    f.s.borrow_mut().phase = Phase::Boot;
+    let r = Request {
+        port: Some(TTY.into()),
+        yes: true,
+        auto_backup: crate::tests_katapult::auto_req(&dir).auto_backup,
+        ..Request::default()
+    };
+    let r = run_with(&mut f, r);
+    assert!(r.is_ok(), "{:?}", r.err().map(|e| e.message.to_string()));
+    let dev = f.dev();
+    let first_send = dev.commands.iter().position(|&k| k == 0x12).unwrap();
+    assert!(
+        dev.commands[..first_send]
+            .iter()
+            .filter(|&&k| k == 0x14)
+            .count()
+            > 1000
+    );
+    let rec = crate::backup::test_record(&dir.join("main-20261219T102231Z.backup.kdl"));
+    assert!(
+        matches!(rec.ran, crate::backup::Ran::Unknown { .. }),
+        "{:?}",
+        rec.ran
+    );
+    assert!(matches!(rec.link, crate::backup::LinkRec::Uart { .. }));
+}

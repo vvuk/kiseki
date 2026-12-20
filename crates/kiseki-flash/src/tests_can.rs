@@ -2125,3 +2125,38 @@ fn backup_of_a_waiting_can_node() {
         r.ran
     );
 }
+
+/// S3: a CAN node running Klipper, flashed with the automatic backup: the
+/// window is read into the pair after the reboot and CONNECT, before the
+/// first SEND_BLOCK, and recorded as Klipper; then the node is written.
+#[test]
+fn flash_backs_up_a_klipper_can_node_first() {
+    let dir = crate::backup::test_dir("can-auto-klipper");
+    let (b, _o) = bench_klipper(Some(NEW), true);
+    let mut e = CanEnv::new(b);
+    let r = Request {
+        auto_backup: crate::tests_katapult::auto_req(&dir).auto_backup,
+        ..by_uuid_all(uuid())
+    };
+    let r = run_req(&mut e, "vcan-test-auto1", r);
+    assert!(
+        r.as_ref().is_ok_and(|m| m.contains("ready as 'tool'")),
+        "{r:?}"
+    );
+    assert!(written(&e));
+    let n = e.b.node.lock().unwrap();
+    let first_send = n.dev.commands.iter().position(|&k| k == 0x12).unwrap();
+    let reads = n.dev.commands[..first_send]
+        .iter()
+        .filter(|&&k| k == 0x14)
+        .count();
+    assert_eq!(reads, 1 + (EBB_WINDOW - START) as usize / 64 + 2);
+    drop(n);
+    let rec = crate::backup::test_record(&dir.join("tool-20261219T102231Z.backup.kdl"));
+    assert!(
+        matches!(rec.ran, crate::backup::Ran::Klipper { .. }),
+        "{:?}",
+        rec.ran
+    );
+    assert!(matches!(rec.link, crate::backup::LinkRec::Can { .. }));
+}

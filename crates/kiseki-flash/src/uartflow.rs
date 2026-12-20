@@ -407,6 +407,7 @@ fn already_in(
     }
     env.gap();
     env.notice(crate::backup::directly(p));
+    crate::backup::before_reset(p, env)?;
     // The identity is not checked: the shared rule (confirm.rs), --port
     // being the naming flag.
     crate::confirm::ask(

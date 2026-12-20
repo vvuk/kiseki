@@ -57,6 +57,8 @@ pub fn request(a: &FlashArgs) -> Request {
         run: a.run,
         staged: false,
         backup: None,
+        auto_backup: a.auto_backup.clone(),
+        no_backup: a.no_backup,
     }
 }
 
@@ -105,4 +107,89 @@ pub fn check_elf(p: &Plan, a: &FlashArgs, full: bool) -> Result<String, Failure>
             Some(n) => format!("elf hash: {hash}\n{}\n", kiseki_term::notice(&n)),
         }
     })
+}
+
+/// The automatic backup's directory: `--backup-dir` (relative to `cwd`);
+/// with a printer config `C`, `<dir of C>/<stem of C>/backups/`; else
+/// `<data>/firmware-backups/`.
+pub fn backup_dir(
+    given: Option<&str>,
+    config: Option<&std::path::Path>,
+    cwd: &std::path::Path,
+    data: &std::path::Path,
+) -> std::path::PathBuf {
+    if let Some(d) = given {
+        return cwd.join(d);
+    }
+    match config {
+        Some(c) => {
+            let c = cwd.join(c);
+            let stem = c.file_stem().map(|s| s.to_os_string()).unwrap_or_default();
+            c.parent()
+                .unwrap_or(std::path::Path::new("."))
+                .join(stem)
+                .join("backups")
+        }
+        None => data.join("firmware-backups"),
+    }
+}
+
+/// `flash`'s automatic backup ([`kiseki_flash::AutoBackup`]), unless
+/// `--no-backup`, `debug-run` or `backup`.
+pub fn auto_backup(
+    a: &crate::args::Args,
+    cwd: &std::path::Path,
+    data: &std::path::Path,
+    taken: String,
+) -> Option<kiseki_flash::AutoBackup> {
+    let f = a.flash.as_ref()?;
+    if a.backup.is_some() || f.run || f.no_backup {
+        return None;
+    }
+    let config = (!a.board_mode && !a.test_mode).then(|| std::path::Path::new(&a.input));
+    Some(kiseki_flash::AutoBackup {
+        dir: backup_dir(f.backup_dir.as_deref(), config, cwd, data),
+        taken,
+        tool: format!("ks-fw {}", env!("CARGO_PKG_VERSION")),
+        config: config
+            .and_then(std::path::Path::file_name)
+            .map(|n| n.to_string_lossy().into_owned()),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::backup_dir;
+    use std::path::Path;
+
+    #[test]
+    fn the_backup_directory() {
+        let cwd = Path::new("/work");
+        let data = Path::new("/data/kiseki");
+        // beside the config, under its stem
+        assert_eq!(
+            backup_dir(
+                None,
+                Some(Path::new("configs/machines/bigfoot.kdl")),
+                cwd,
+                data
+            ),
+            Path::new("/work/configs/machines/bigfoot/backups")
+        );
+        assert_eq!(
+            backup_dir(None, Some(Path::new("/etc/kiseki/printer.kdl")), cwd, data),
+            Path::new("/etc/kiseki/printer/backups")
+        );
+        // no config: the data directory
+        assert_eq!(
+            backup_dir(None, None, cwd, data),
+            Path::new("/data/kiseki/firmware-backups")
+        );
+        // --backup-dir wins, relative to the caller
+        assert_eq!(
+            backup_dir(Some("b"), Some(Path::new("p.kdl")), cwd, data),
+            Path::new("/work/b")
+        );
+        assert_eq!(backup_dir(Some("/abs"), None, cwd, data), Path::new("/abs"));
+    }
 }

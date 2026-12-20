@@ -184,6 +184,11 @@ fn build_inner(argv: &[String]) -> Result<Option<kiseki_flash::FlashPlan>, Stop>
     if let Some(out) = a.backup.clone() {
         return backup_plan(&a, &cwd, &out);
     }
+    // `flash`: the automatic backup of a board that does not run Kiseki.
+    let auto = flash::auto_backup(&a, &cwd, &data_dir(), remote::utc_now());
+    if let Some(f) = a.flash.as_mut() {
+        f.auto_backup = auto;
+    }
     if let Some(elf) = &a.elf {
         return flash_only(&a, &cwd, elf);
     }

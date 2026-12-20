@@ -1272,6 +1272,7 @@ fn already_in(
     }
     env.gap();
     env.notice(crate::backup::directly(p));
+    crate::backup::before_reset(p, env)?;
     confirm::ask(
         env,
         p.request.yes,
@@ -1349,6 +1350,7 @@ fn from_other_firmware(
          answer the query is assumed, not verified)",
         if p.request.backup.is_some() { "read" } else { "written" }
     ));
+    crate::backup::before_reset(p, env)?;
     let req = &p.request;
     if !env.interactive() && !(req.yes && req.accept_unknown_state) {
         return Err(Failure::refused(

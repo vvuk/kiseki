@@ -171,6 +171,14 @@ pub struct FlashArgs {
     pub can_interface: Option<String>,
     /// The `debug-run` subcommand: the probe-rs pre-flight, then `probe-rs run`.
     pub run: bool,
+    /// `--no-backup`: no backup of a board that does not run Kiseki.
+    pub no_backup: bool,
+    /// `--backup-dir DIR` (as given).
+    pub backup_dir: Option<String>,
+    /// Where the automatic backup goes, resolved from `--backup-dir`, the
+    /// config's directory or the data directory (`None` for `--no-backup`,
+    /// `debug-run` and `backup`).
+    pub auto_backup: Option<kiseki_flash::AutoBackup>,
 }
 
 /// The command line as clap sees it (`cargo fw --help`); [`parse`] turns it
@@ -728,6 +736,25 @@ pub struct FlashCmd {
     /// one it must be the config's).
     #[arg(long = "can-interface", value_name = "IF", value_parser = non_empty(), help_heading = "Flash")]
     pub can_interface: Option<String>,
+    /// katapult: do not back up a board that does not run Kiseki before
+    /// writing it.
+    ///
+    /// By default a board that does not answer as Kiseki (other firmware,
+    /// or waiting in Katapult) is read through Katapult into
+    /// <device>-<UTC time>.bin and .backup.kdl before the first block is
+    /// written, unless its first block is erased; a backup that fails
+    /// refuses the flash with nothing written.
+    #[arg(
+        long = "no-backup",
+        conflicts_with = "backup_dir",
+        help_heading = "Flash"
+    )]
+    pub no_backup: bool,
+    /// katapult: the directory of that backup (default: <config dir>/<config
+    /// name>/backups/ with a printer config, else
+    /// $KISEKI_DATA/firmware-backups/).
+    #[arg(long = "backup-dir", value_name = "DIR", value_parser = non_empty(), help_heading = "Flash")]
+    pub backup_dir: Option<String>,
 }
 
 fn non_empty() -> clap::builder::NonEmptyStringValueParser {
@@ -1023,6 +1050,8 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
                 uf2_dir: f.uf2_dir,
                 katapult_uuid: f.katapult_uuid,
                 can_interface: f.can_interface,
+                no_backup: f.no_backup,
+                backup_dir: f.backup_dir,
                 ..flash_args(f.device, false)
             });
             f.input
@@ -1365,6 +1394,49 @@ mod tests {
         }
         let e = a("--features bench-stream").err().unwrap_or_default();
         assert!(!e.contains("is empty"), "{e}");
+    }
+
+    /// `flash --no-backup` and `--backup-dir` reach the flash flags, and do
+    /// not go together; the automatic backup is on by default, off with
+    /// `--no-backup` and for `debug-run`.
+    #[test]
+    fn flash_backup_flags() {
+        let a = |s: &str| {
+            let v: Vec<String> = s.split_whitespace().map(String::from).collect();
+            super::parse(&v)
+        };
+        let cwd = std::path::Path::new("/w");
+        let data = std::path::Path::new("/d");
+        let ok = a("flash --config p.kdl --device main").unwrap_or_default();
+        let auto = crate::flash::auto_backup(&ok, cwd, data, "2026-12-19T10:22:31Z".into());
+        assert_eq!(
+            auto.as_ref().map(|b| b.dir.clone()),
+            Some(std::path::PathBuf::from("/w/p/backups"))
+        );
+        assert_eq!(auto.and_then(|b| b.config).as_deref(), Some("p.kdl"));
+        let ok = a("flash --config p.kdl --device main --backup-dir bk").unwrap_or_default();
+        assert_eq!(
+            ok.flash.as_ref().and_then(|f| f.backup_dir.as_deref()),
+            Some("bk")
+        );
+        let ok = a("flash --config p.kdl --device main --no-backup").unwrap_or_default();
+        assert!(ok.flash.as_ref().is_some_and(|f| f.no_backup));
+        assert_eq!(
+            crate::flash::auto_backup(&ok, cwd, data, String::new()),
+            None
+        );
+        let e = a("flash --config p.kdl --no-backup --backup-dir bk")
+            .err()
+            .unwrap_or_default();
+        assert!(
+            e.contains("--no-backup") || e.contains("--backup-dir"),
+            "{e}"
+        );
+        let ok = a("debug-run --config p.kdl --device main").unwrap_or_default();
+        assert_eq!(
+            crate::flash::auto_backup(&ok, cwd, data, String::new()),
+            None
+        );
     }
 
     /// `backup`: `--out NAME.bin` is required and must end in `.bin`; the

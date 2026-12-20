@@ -46,6 +46,22 @@ pub struct BackupSpec {
     pub overwrite_approved: std::cell::Cell<bool>,
 }
 
+/// The automatic backup of `ks-fw flash`: where the pair goes and what the
+/// record says of the run. The files are
+/// `<dir>/<device>-<YYYYMMDDTHHMMSSZ>.bin` and `.backup.kdl`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AutoBackup {
+    /// The directory (created when missing).
+    pub dir: PathBuf,
+    /// When the run started (UTC, `YYYY-MM-DDTHH:MM:SSZ`): the record's
+    /// `taken` and, without `-` and `:`, the files' time stamp.
+    pub taken: String,
+    /// The tool (`ks-fw <version>`), for the record.
+    pub tool: String,
+    /// The printer config's file name, when one named the device.
+    pub config: Option<String>,
+}
+
 /// The suffix of the record beside `NAME.bin`.
 pub const RECORD_SUFFIX: &str = ".backup.kdl";
 
@@ -1088,6 +1104,238 @@ pub(crate) fn come_back_usb_other(
         }
         clock.sleep(p.timeouts.poll);
     }
+}
+
+/// The automatic backup's files for this plan: `<dir>/<device>-<stamp>.bin`
+/// (the board id without a config's device name). `None`: no automatic
+/// backup (not asked for, or a `ks-fw backup` run).
+pub(crate) fn auto_files(p: &FlashPlan) -> Option<(Files, &AutoBackup)> {
+    let a = p.request.auto_backup.as_ref()?;
+    if p.request.backup.is_some() || p.method != Method::Katapult {
+        return None;
+    }
+    let stamp: String = a.taken.chars().filter(|c| *c != '-' && *c != ':').collect();
+    let who = p.target.device.as_deref().unwrap_or(&p.target.board);
+    let out = a.dir.join(format!("{who}-{stamp}.bin"));
+    Files::of(&out).ok().map(|f| (f, a))
+}
+
+/// The automatic backup's directory, checked before anything is sent to
+/// the board (also by a pre-check): created if missing, it must take a
+/// file, and neither file of the pair may exist yet. `Ok(None)`: no
+/// automatic backup for this plan (`--no-backup`, a `ks-fw backup` run,
+/// another method).
+pub(crate) fn check_dir(p: &FlashPlan) -> Result<Option<Files>, Failure> {
+    if p.request.backup.is_some() || p.method != Method::Katapult || p.request.no_backup {
+        return Ok(None);
+    }
+    let Some((files, _)) = auto_files(p) else {
+        return Ok(None);
+    };
+    let dir = files.bin.parent().unwrap_or(Path::new("."));
+    let refuse = |e: String| {
+        Failure::refused(
+            Message::error(format!(
+                "the backup of its firmware cannot be written to {} ({e}): nothing was sent to it",
+                dir.display()
+            ))
+            .help("name a directory that can be written with --backup-dir DIR, or flash without the backup (--no-backup)"),
+        )
+    };
+    std::fs::create_dir_all(dir).map_err(|e| refuse(e.to_string()))?;
+    let probe = tmp_of(&files.bin, "probe");
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+        .and_then(|_| std::fs::remove_file(&probe))
+        .map_err(|e| refuse(e.to_string()))?;
+    for f in [&files.bin, &files.record] {
+        if f.symlink_metadata().is_ok() {
+            return Err(refuse(format!("{} exists already", f.display())));
+        }
+    }
+    Ok(Some(files))
+}
+
+/// Before a board that did not answer as Kiseki is reset into (or
+/// entered in) Katapult for a flash: [`check_dir`], else the flash is
+/// refused with nothing touched; a notice says where the backup goes, or
+/// that `--no-backup` turned it off. Nothing for a `ks-fw backup` run or a
+/// flash without the backup.
+pub(crate) fn before_reset(p: &FlashPlan, env: &mut dyn Env) -> Result<(), Failure> {
+    if p.request.backup.is_some() || p.method != Method::Katapult {
+        return Ok(());
+    }
+    if p.request.no_backup {
+        env.notice("No backup of its firmware is taken before the write (--no-backup)");
+        return Ok(());
+    }
+    let Some(files) = check_dir(p)? else {
+        return Ok(());
+    };
+    env.notice(&format!(
+        "Its firmware is read into {} before the write (unless its first block is erased; --no-backup skips it)",
+        files.bin.display()
+    ));
+    Ok(())
+}
+
+/// The automatic backup inside a flash's Katapult session, after CONNECT
+/// and its checks, before the first block is written: a board that did not
+/// answer as Kiseki has its window read into the backup pair. The block at
+/// the application start read erased: nothing to keep, a note says so. Any
+/// failure (a read that ends early, an interrupt, the pair not written)
+/// sends COMPLETE and refuses the flash: nothing was written to the board.
+/// A read that ends early leaves no file; a pair name taken meanwhile
+/// keeps the data read in its temporary files.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn auto_session(
+    p: &FlashPlan,
+    env: &mut dyn Env,
+    name: &str,
+    c: &mut Client<Box<dyn Port>>,
+    info: &ConnectInfo,
+    at: &str,
+    again: &str,
+    origin: &Origin,
+) -> Result<(), Failure> {
+    if matches!(origin.ran, Ran::Kiseki { .. }) {
+        return Ok(());
+    }
+    let Some((files, auto)) = auto_files(p) else {
+        return Ok(());
+    };
+    let refuse = |c: &mut Client<Box<dyn Port>>, m: Message| {
+        let r = match c.complete() {
+            Ok(()) => "COMPLETE was sent: its firmware should start again".to_string(),
+            Err(e) => format!(
+                "COMPLETE failed ({e}): it waits in Katapult, or hangs there (power-cycle it to start its firmware)"
+            ),
+        };
+        failed_nothing_written(
+            m.detail(format!(
+                "the flash is refused: nothing was written to {name}; {r}"
+            ))
+            .help("run again (a board left in Katapult is found waiting), or flash without the backup (--no-backup)"),
+        )
+    };
+    let start = info.app_start;
+    let end = p.target.flash_end;
+    let block = info.block_size as usize;
+    let span = end.saturating_sub(start) as usize;
+    if span == 0 || !span.is_multiple_of(block) {
+        return Err(refuse(
+            c,
+            Message::error(format!(
+                "the backup before the write cannot read the window {start:#010x}..{end:#010x}: it is not a whole \
+                 number of Katapult's {block}-byte blocks"
+            )),
+        ));
+    }
+    let read = |c: &mut Client<Box<dyn Port>>, env: &dyn Env, to: u32| {
+        client::read_window(
+            c,
+            start,
+            to,
+            block,
+            &mut || env.interrupted(),
+            &mut |ph, d, t| env.progress(ph, d, t),
+        )
+    };
+    let stop_message = |addr: u32, why: &ReadStop| match why {
+        ReadStop::Interrupted => Message::error(format!(
+            "interrupted during the backup before the write, at {addr:#010x}: no backup file was written"
+        )),
+        ReadStop::Failed(e) => {
+            let silent = matches!(e, KError::Silent { .. } | KError::NoReply { .. });
+            Message::error(format!(
+                "the backup read of {name} on {at} ended at {addr:#010x} ({e}): no backup file was written"
+            ))
+            .detail_opt(silent.then(|| {
+                format!(
+                    "if {addr:#010x} is past {}'s real flash (the board file states it ends at {end:#010x}), Katapult \
+                     hangs until a reset ({}): power-cycle {name}",
+                    p.target.chip,
+                    Assumption::WindowMapped
+                )
+            }))
+            .detail(again)
+        }
+    };
+    let first = read(c, env, start + block as u32);
+    if let Some((addr, why)) = &first.stopped {
+        let m = stop_message(*addr, why);
+        return Err(refuse(c, m));
+    }
+    if first.data.iter().all(|&b| b == 0xFF) {
+        env.gap();
+        env.notice(&format!(
+            "No backup: the first block at {start:#010x} is erased (no firmware to keep)"
+        ));
+        return Ok(());
+    }
+    env.gap();
+    let total = span / block;
+    let l = format!(
+        "backing up its firmware first: reading {span} bytes ({total} blocks of {block}) from {} to {end:#010x}:",
+        kiseki_term::bold(format!("{start:#010x}"))
+    );
+    env.line(&l);
+    let wr = read(c, env, end);
+    if let Some((addr, why)) = &wr.stopped {
+        let m = stop_message(*addr, why);
+        return Err(refuse(c, m));
+    }
+    let data = trimmed(&wr.data, block);
+    let spec = BackupSpec {
+        out: files.bin.clone(),
+        taken: auto.taken.clone(),
+        tool: auto.tool.clone(),
+        config: auto.config.clone(),
+        overwrite_approved: Default::default(),
+    };
+    let rec = record(p, &spec, info, origin, data, None);
+    if let Err(e) = store_pair(&files.bin, &files.record, data, &rec.to_kdl(), false) {
+        return Err(refuse(
+            c,
+            Message::error(format!(
+                "the backup before the write was read but could not be written: {e}"
+            )),
+        ));
+    }
+    env.gap();
+    env.line(&format!(
+        "Backed up {} bytes to {} (sha256 {}) and {}",
+        data.len(),
+        kiseki_term::bold(files.bin.display()),
+        rec.sha256,
+        files.record.display()
+    ));
+    Ok(())
+}
+
+/// The `--dry-run` line of a flash's automatic backup, `None` when there is
+/// none to describe.
+pub(crate) fn describe_auto(p: &FlashPlan) -> Option<String> {
+    if p.request.backup.is_some() || p.method != Method::Katapult {
+        return None;
+    }
+    if p.request.no_backup {
+        return Some(
+            "  backup        none (--no-backup): a board that does not answer as Kiseki is written without a backup"
+                .into(),
+        );
+    }
+    let (f, _) = auto_files(p)?;
+    Some(format!(
+        "  backup        a board that does not answer as Kiseki (other firmware, or waiting in Katapult) is first read \
+         from the application start to {:#010x} into {} and {}, in the same Katapult session before the first block is \
+         written (skipped when its first block is erased); a backup that fails refuses the flash, nothing written",
+        p.target.flash_end,
+        f.bin.display(),
+        f.record.display()
+    ))
 }
 
 /// The `--dry-run` text of a backup.

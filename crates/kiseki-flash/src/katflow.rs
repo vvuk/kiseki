@@ -270,6 +270,10 @@ pub(crate) fn run(
     };
     if check {
         unconfirmable(env, &name, &reasons)?;
+        if no_identify {
+            // The backup's directory, as before the reset below.
+            crate::backup::check_dir(p)?;
+        }
         return Ok(crate::flow::prechecked(&name));
     }
     // Before the notice that says the reset is about to happen (K-776).
@@ -286,6 +290,7 @@ pub(crate) fn run(
         env.notice(
             "No other host (Klipper or another) may be using this board: the touch resets it under that host",
         );
+        crate::backup::before_reset(p, env)?;
     } else {
         env.notice(&format!(
             "Resetting into Katapult {}",
@@ -468,6 +473,7 @@ pub(crate) fn already_in(
     }
     env.gap();
     env.notice(crate::backup::directly(p));
+    crate::backup::before_reset(p, env)?;
     // The identity is not checked: the shared rule (confirm.rs), --port
     // being the naming flag.
     crate::confirm::ask(
@@ -776,6 +782,9 @@ pub(crate) fn write_session(
     if p.request.backup.is_some() {
         return crate::backup::session(p, env, name, &mut c, &info, at, again, origin);
     }
+    // The automatic backup of a board that did not answer as Kiseki, before
+    // anything is written (a failure has sent COMPLETE).
+    crate::backup::auto_session(p, env, name, &mut c, &info, at, again, origin)?;
     let block = info.block_size as usize;
     let total = img.len().div_ceil(block);
     let last = info.app_start + ((total.max(1) - 1) * block) as u32;

@@ -472,6 +472,34 @@ decision 2 and these differences:
   Katapult still waiting cannot be seen that way); over a UART that
   Katapult no longer answers CONNECT.
 
+### As built: S3
+
+The automatic backup in `ks-fw flash` as designed above (decisions 4
+and 5), with these choices:
+
+- The hook is in `katflow::write_session`, after CONNECT and its checks
+  and before the read-back check: a board whose entry path recorded
+  anything but `ran "kiseki"` is read. It reads the first block first;
+  erased, it notes so and reads nothing more. Every REQUEST_BLOCK of the
+  backup precedes the first SEND_BLOCK.
+- The directory is made and probed with a file on the entry paths of
+  boards that did not answer as Kiseki (the USB touch, a waiting
+  Katapult on USB, CAN or a UART, a CAN node running Klipper), before
+  their question, and by the pre-check of the USB touch and the UART
+  Klipper paths; a pair name already taken is refused there too. Free
+  space is not checked (K-1188). A board that answers as Kiseki gets no
+  directory.
+- Inside a flash a read that ends early, an interrupt or a pair that
+  cannot be put in place sends COMPLETE and refuses the flash (exit 1,
+  nothing written). A read that ends early leaves no file, not a partial
+  pair; a pair name taken during the read keeps the data in the `.tmp`
+  files; the pair is never put over an existing file.
+- The time stamp is the run's start (`ks-fw` takes it once), so every
+  device of one `flash` run shares it.
+- `--backup-dir` is relative to the caller's directory; `--no-backup`
+  and `--backup-dir` do not go together. `debug-run` and the daemon's
+  Setup flashing take no backup.
+
 ## Where older text disagrees
 
 - `docs/katapult-interface.md` "UART": "a device running something other

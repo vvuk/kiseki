@@ -7,6 +7,8 @@
 /configs/*/*.saved-data.kdl
 # The eddy probe calibration files before K-864 (no longer read).
 /configs/*/*.eddy-probe.kdl
+# Firmware backups `ks-fw flash` takes beside a config (docs/user/05-flashing.md).
+/configs/*/*/backups/
 # Flashable firmware binaries (objcopy output, see fw/README.md):
 /fw/*.bin
 /fw/target-*/

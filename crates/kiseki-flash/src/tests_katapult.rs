@@ -92,6 +92,8 @@ struct KFake {
     touch: Result<Option<String>, String>,
     /// Whether the touch resets the board into Katapult.
     touch_resets: bool,
+    /// The touch also writes this file (one that appears after the checks).
+    touch_writes: Option<PathBuf>,
     /// The running image's answer to the bootloader request.
     entry: Result<BootloaderKind, EnterError>,
     /// open_katapult fails this many times with Permission denied first.
@@ -146,6 +148,7 @@ impl KFake {
             back_id: "a".into(),
             touch: Ok(None),
             touch_resets: true,
+            touch_writes: None,
             entry: Ok(BootloaderKind::Katapult),
             kat_open_failures: 0,
             kat_open_error: "Permission denied".into(),
@@ -341,6 +344,9 @@ impl Env for KFake {
     fn touch_1200(&mut self, path: &str) -> Result<Option<String>, String> {
         let mut s = self.s.borrow_mut();
         s.log.push(format!("touch {path}"));
+        if let Some(w) = &self.touch_writes {
+            std::fs::write(w, "theirs").unwrap();
+        }
         if self.touch.is_ok() && self.touch_resets {
             s.phase = Phase::Boot;
         }
@@ -2355,4 +2361,298 @@ fn a_dangling_symlink_counts_as_an_existing_file() {
     assert_eq!(e.kind, ExitKind::Refused);
     assert!(e.message.to_string().contains("mcu.bin"), "{}", e.message);
     assert!(!dir.join("nowhere").exists());
+}
+
+// ----------------------------------------------------- automatic backup (S3)
+
+/// A flash request with the automatic backup into `dir`.
+pub(crate) fn auto_req(dir: &Path) -> Request {
+    Request {
+        auto_backup: Some(crate::AutoBackup {
+            dir: dir.to_path_buf(),
+            taken: "2026-12-19T10:22:31Z".into(),
+            tool: "ks-fw test".into(),
+            config: Some("printer.kdl".into()),
+        }),
+        ..Request::default()
+    }
+}
+
+/// `other_fw()` with the automatic backup into `dir`.
+fn other_auto(dir: &Path) -> Request {
+    Request {
+        auto_backup: auto_req(dir).auto_backup,
+        ..other_fw()
+    }
+}
+
+/// The automatic backup's files in `dir`.
+const AUTO_BIN: &str = "mcu-20261219T102231Z.bin";
+const AUTO_REC: &str = "mcu-20261219T102231Z.backup.kdl";
+
+/// The position of the first SEND_BLOCK among the commands, and the
+/// position of the last REQUEST_BLOCK before it.
+fn sends_after_reads(dev: &SimKatapult) -> (usize, usize) {
+    let c = &dev.commands;
+    let first_send = c.iter().position(|&k| k == 0x12).unwrap();
+    (first_send, c.len())
+}
+
+/// A board running other firmware (USB, the touch): its whole window is
+/// read into the backup pair before the first block is written, in the
+/// same Katapult session (one CONNECT); the pair holds the old firmware
+/// and is complete before the first SEND_BLOCK; then the flash goes on.
+#[test]
+fn flash_backs_up_other_firmware_before_the_first_write() {
+    let dir = backup_dir("auto-other").join("backups");
+    let mut f = KFake::new();
+    f.silent = true;
+    let old = f.dev().flash.clone();
+    let ok = run_with(&mut f, other_auto(&dir)).unwrap();
+    assert!(ok.contains("ready as 'a'"), "{ok}");
+    let dev = f.dev();
+    assert_eq!(dev.image(3000), image().as_slice());
+    // one session: one CONNECT; every read of the window before the first
+    // SEND_BLOCK
+    let n = |k| dev.commands.iter().filter(|&&c| c == k).count();
+    assert_eq!(n(0x11), 1);
+    let (first_send, _) = sends_after_reads(&dev);
+    let reads_before = dev.commands[..first_send]
+        .iter()
+        .filter(|&&c| c == 0x14)
+        .count();
+    // the first block, the window, then the read-back check's two blocks
+    assert_eq!(reads_before, 1 + WINDOW / 64 + 2);
+    assert!(
+        dev.read_addrs
+            .iter()
+            .all(|&a| (START..0x0808_0000).contains(&a))
+    );
+    let bin = std::fs::read(dir.join(AUTO_BIN)).unwrap();
+    assert_eq!(bin, old[..4096].to_vec());
+    let r = record_of(&dir.join(AUTO_REC));
+    assert_eq!(r.sha256, crate::backup::sha256_hex(&bin));
+    assert_eq!(r.device.as_deref(), Some("mcu"));
+    assert_eq!(r.config.as_deref(), Some("printer.kdl"));
+    assert!(
+        matches!(r.ran, crate::backup::Ran::Other { .. }),
+        "{:?}",
+        r.ran
+    );
+    // the notice before the confirmation names the file
+    let log = f.log();
+    let pos = |p: &str| log.iter().position(|l| l.contains(p)).unwrap();
+    assert!(pos("before the write (unless its first block is erased") < pos("touch /dev/ttyACM0"));
+    assert!(
+        log.iter().any(|l| l.contains("Backed up 4096 bytes")),
+        "{log:?}"
+    );
+}
+
+/// A board that answers as Kiseki is not backed up: its image is
+/// rebuildable. Nothing is read beyond the read-back check, no directory is
+/// made.
+#[test]
+fn flash_does_not_back_up_a_kiseki_board() {
+    let dir = backup_dir("auto-kiseki").join("backups");
+    let mut f = KFake::new();
+    run_with(&mut f, auto_req(&dir)).unwrap();
+    assert!(!dir.exists());
+    let dev = f.dev();
+    let (first_send, _) = sends_after_reads(&dev);
+    assert_eq!(&dev.commands[..first_send], &[0x11, 0x14, 0x14]);
+}
+
+/// A board already waiting in Katapult is backed up (decision 4).
+#[test]
+fn flash_backs_up_a_waiting_katapult() {
+    let dir = backup_dir("auto-waiting");
+    let mut f = KFake::new();
+    f.s.borrow_mut().phase = Phase::Boot;
+    let r = Request {
+        port: Some("/dev/ttyACM1".into()),
+        yes: true,
+        ..auto_req(&dir)
+    };
+    run_with(&mut f, r).unwrap();
+    assert_eq!(std::fs::read(dir.join(AUTO_BIN)).unwrap(), vec![0x11; 4096]);
+    let r = record_of(&dir.join(AUTO_REC));
+    assert!(
+        matches!(r.ran, crate::backup::Ran::Unknown { .. }),
+        "{:?}",
+        r.ran
+    );
+}
+
+/// A board whose first block reads erased has nothing to keep: no file, a
+/// note, and the flash goes on.
+#[test]
+fn flash_skips_the_backup_of_an_erased_board() {
+    let dir = backup_dir("auto-erased");
+    let mut f = KFake::new();
+    f.silent = true;
+    set_flash(&f, 0, &[0xFF; 64]);
+    run_with(&mut f, other_auto(&dir)).unwrap();
+    assert!(!dir.join(AUTO_BIN).exists());
+    assert!(
+        f.log()
+            .iter()
+            .any(|l| l.contains("No backup: the first block"))
+    );
+    let dev = f.dev();
+    let (first_send, _) = sends_after_reads(&dev);
+    // only the first block was read for the backup
+    assert_eq!(&dev.commands[..first_send], &[0x11, 0x14, 0x14, 0x14]);
+}
+
+/// The link lost during the backup's read: COMPLETE, the flash refused,
+/// no SEND_BLOCK, no file (not even a partial one).
+#[test]
+fn a_backup_that_fails_refuses_the_flash_with_nothing_written() {
+    let dir = backup_dir("auto-cut");
+    let mut f = KFake::new();
+    f.silent = true;
+    f.faults(vec![Fault::CutOff(60)]);
+    let e = run_with(&mut f, other_auto(&dir)).unwrap_err();
+    assert_eq!(e.kind, ExitKind::Failed);
+    assert_eq!(e.nothing, Some(crate::NOTHING_WRITTEN));
+    let m = e.message.to_string();
+    assert!(m.contains("no backup file was written"), "{m}");
+    assert!(m.contains("--no-backup"), "{m}");
+    let dev = f.dev();
+    assert!(!dev.commands.contains(&0x12));
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+}
+
+/// The pair cannot be put in place (a file of that name appeared after the
+/// checks, during the reset): COMPLETE is sent, no SEND_BLOCK, the file
+/// there is kept, and the data read stays in the temporary files.
+#[test]
+fn a_backup_that_cannot_be_stored_refuses_the_flash() {
+    let dir = backup_dir("auto-store");
+    let mut f = KFake::new();
+    f.silent = true;
+    f.touch_writes = Some(dir.join(AUTO_BIN));
+    let e = run_with(&mut f, other_auto(&dir)).unwrap_err();
+    assert_eq!(e.kind, ExitKind::Failed);
+    assert_eq!(e.nothing, Some(crate::NOTHING_WRITTEN));
+    let dev = f.dev();
+    assert!(dev.completed);
+    assert!(!dev.commands.contains(&0x12));
+    assert_eq!(std::fs::read(dir.join(AUTO_BIN)).unwrap(), b"theirs");
+    let tmp: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(".tmp"))
+        .collect();
+    assert!(!tmp.is_empty(), "the data read is kept");
+}
+
+/// A backup name taken before the run (either file of the pair): refused
+/// before the board is touched.
+#[test]
+fn a_taken_backup_name_refuses_before_the_reset() {
+    for (i, name) in [AUTO_BIN, AUTO_REC].into_iter().enumerate() {
+        let dir = backup_dir(&format!("auto-taken-{i}"));
+        std::fs::write(dir.join(name), "theirs").unwrap();
+        let mut f = KFake::new();
+        f.silent = true;
+        let e = run_with(&mut f, other_auto(&dir)).unwrap_err();
+        assert_eq!(e.kind, ExitKind::Refused, "{e}");
+        let m = e.message.to_string();
+        assert!(m.contains("exists already") && m.contains(name), "{m}");
+        assert!(!f.logged("touch"));
+        assert!(f.dev().commands.is_empty());
+        assert_eq!(std::fs::read(dir.join(name)).unwrap(), b"theirs");
+    }
+}
+
+/// The pre-check (`--check`, and the pass of a run of every device)
+/// checks the backup directory too: an unwritable one is found before any
+/// board is touched.
+#[test]
+fn the_precheck_checks_the_backup_directory() {
+    let d = backup_dir("auto-precheck");
+    let file = d.join("a-file");
+    std::fs::write(&file, "x").unwrap();
+    let mut f = KFake::new();
+    f.silent = true;
+    kiseki_link::owner::private_lock_dir_for_tests();
+    let p = plan(target(), other_auto(&file.join("backups"))).unwrap();
+    let e = crate::precheck(&p, &mut f).unwrap_err();
+    assert_eq!(e.kind, ExitKind::Refused);
+    assert!(e.message.to_string().contains("--backup-dir"), "{e}");
+    assert!(!f.logged("touch"));
+    let p = plan(target(), other_auto(&d.join("ok"))).unwrap();
+    crate::precheck(&p, &mut f).unwrap();
+    assert!(!f.logged("touch"));
+}
+
+/// An interrupt during the backup's read: COMPLETE, refused, nothing
+/// written, no file.
+#[test]
+fn a_backup_interrupted_refuses_the_flash() {
+    let dir = backup_dir("auto-intr");
+    let mut f = KFake::new();
+    f.silent = true;
+    f.s.borrow_mut().interrupt_after = Some(40);
+    let e = run_with(&mut f, other_auto(&dir)).unwrap_err();
+    assert_eq!(e.kind, ExitKind::Failed);
+    assert!(e.message.to_string().contains("interrupted"), "{e}");
+    let dev = f.dev();
+    assert!(dev.completed);
+    assert!(!dev.commands.contains(&0x12));
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+}
+
+/// A backup directory that cannot be made: refused before the board is
+/// touched (no touch, no Katapult).
+#[test]
+fn an_unwritable_backup_directory_refuses_before_the_reset() {
+    let d = backup_dir("auto-unwritable");
+    let file = d.join("a-file");
+    std::fs::write(&file, "x").unwrap();
+    let mut f = KFake::new();
+    f.silent = true;
+    let e = run_with(&mut f, other_auto(&file.join("backups"))).unwrap_err();
+    assert_eq!(e.kind, ExitKind::Refused);
+    assert!(e.message.to_string().contains("--backup-dir"), "{e}");
+    assert!(!f.logged("touch"));
+    assert!(f.dev().commands.is_empty());
+}
+
+/// `--no-backup`: a notice before the confirmation, no read, no file.
+#[test]
+fn no_backup_writes_without_reading() {
+    let mut f = KFake::new();
+    f.silent = true;
+    let r = Request {
+        no_backup: true,
+        ..other_fw()
+    };
+    run_with(&mut f, r).unwrap();
+    assert!(f.log().iter().any(|l| l.contains("(--no-backup)")));
+    let dev = f.dev();
+    let (first_send, _) = sends_after_reads(&dev);
+    assert_eq!(&dev.commands[..first_send], &[0x11, 0x14, 0x14]);
+}
+
+/// `--dry-run` names the backup files, or says there is none.
+#[test]
+fn dry_run_names_the_backup() {
+    let dir = PathBuf::from("/b");
+    let p = plan(target(), auto_req(&dir)).unwrap();
+    let d = p.describe();
+    assert!(d.contains("/b/mcu-20261219T102231Z.bin"), "{d}");
+    let p = plan(
+        target(),
+        Request {
+            no_backup: true,
+            ..Request::default()
+        },
+    )
+    .unwrap();
+    assert!(p.describe().contains("none (--no-backup)"));
+    let p = plan(target(), Request::default()).unwrap();
+    assert!(!p.describe().contains("  backup "));
 }
