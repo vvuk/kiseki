@@ -1,0 +1,49 @@
+// Board definition: STM32F103VE USB build check behind Katapult (NOT A REAL BOARD).
+// Format: Kiseki board definition (docs/board-definition.md). KDL v2.
+//
+// A build-check fixture for the STM32F103VE (LQFP-100), the chip of the
+// Sovol SV08 main board, whose own image does not build yet (six driver
+// lines; fw/README.md "Sovol SV08 boards"). The VE has its own chip
+// feature (`stm32f103ve`): the RE's LQFP-64 pin set lacks most of ports D
+// and E. This file uses pins of ports D and E for a motor, an output
+// and an input, so that the feature, its interrupt table and the F1 GPIO
+// code for those ports compile. Everything here is the chip's, not a
+// board's: the USB device's only pins (D+ PA12, D- PA11; DS5792 Rev 13,
+// Table 5), an 8 MHz crystal, Katapult at 8 KiB; the other pins are free
+// GPIOs of the LQFP-100 package, chosen for their ports. Never flash such
+// an image; it exists to compile, link and size the VE.
+//
+// The USB D+ pull-up is assumed a fixed 1.5 kOhm resistor (the F103 has
+// none inside; only a fixed pull-up is supported).
+
+format-version 1
+
+board {
+    name "STM32F103VE USB build check behind Katapult (no real board)"
+    vendor "none"
+    revision "none"
+}
+
+mcu "STM32F103VE" {
+    hse-hz 8_000_000
+    bootloader "katapult" offset=0x2000
+    flash-kib 512
+    swd swdio="PA13" swclk="PA14"
+}
+
+link "usb" {
+    usb dp="PA12" dm="PA11"
+}
+
+// One motor without a driver line, on ports D and E. Two motors give a
+// stack frame over the F103's budget (fw/README.md "Sovol SV08 boards").
+stepper "X" connector="X" {
+    step "PD3"
+    dir "PE1"
+    enable "PE4" active-low=#true
+}
+
+heater "BED" pin="PA0" active-low=#false
+pwm-output "FAN" pin="PE5" active-low=#false
+thermistor "TB" pin="PC5" pullup-ohm=4700
+input "IN-PE9" pin="PE9" external-pull="none"

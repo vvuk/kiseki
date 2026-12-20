@@ -96,6 +96,18 @@ bfw --test-config fw/test-configs/sv06-ace-toolhead.kdl
 bfw --test-config fw/test-configs/full/sv06-ace-toolhead-driver-bus-probe.kdl
 # The high-density STM32F103RE (no board uses it; a fixture).
 bfw --test-config fw/test-configs/full/f1-xe-usb-katapult.kdl
+# The STM32F103VE (LQFP-100; fixture board, the SV08 main board's chip):
+# its own chip feature, a motor and outputs on ports D and E.
+bfw --test-config fw/test-configs/f1-ve-usb-katapult.kdl
+# The SV08 toolhead (STM32F103CB) on USB, its extruder driver on the
+# USART3 single wire. The SV08 main board (STM32F103VE: six driver lines,
+# the F103 image builds one) and the Mellow Fly SHT36 V3 (RP2040: its
+# driver line is not a UART pin) are board files without firmware. The
+# main board's plan refusal is checked below; the SHT36 plans, and its
+# build's refusal is covered by kiseki-fw-support's test of the RP2040
+# motor table (`rp2040_motors`), not here.
+bfw --board sovol-sv08-toolhead
+bfw --test-config fw/test-configs/sv08-toolhead.kdl
 
 # Every device of the representative printer configs.
 bfw --config configs/printers/ender3-skr-mini-test-fixture.kdl --device main
@@ -281,6 +293,12 @@ expect_out 'load-cell "HX711"' \
     cargo fw plan --config configs/printers/sovol-sv06-ace.kdl --device toolhead
 expect_no_out 'load-cell "' \
     cargo fw plan --board sovol-sv06-ace-toolhead
+
+# The SV08 main board: six driver lines, which the STM32F103 image does
+# not build (one, on PA12). The SHT36 V3 plans; its RP2040 build refuses
+# the driver line (not a UART pin), which only a build shows.
+expect_refusal 'on the STM32F103 the image builds one, on PA12' \
+    cargo fw plan --board sovol-sv08-main
 
 # The LIS2DW12 accelerometer (ksk-bthe; build-check fixture board, no real
 # board): the chip from the board resource's kind.

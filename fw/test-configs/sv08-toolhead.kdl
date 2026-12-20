@@ -1,0 +1,11 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// The Sovol SV08 toolhead (STM32F103CB) from its board file: the USB
+// link, the extruder's TMC2209 on the USART3 single wire (PB10), the
+// hotend heater, thermistor, four fans, and the SPI2 bus.
+test-build board="sovol-sv08-toolhead" {
+    clippy
+}
+spi-bus "s" from="main:SPI2-BUS"

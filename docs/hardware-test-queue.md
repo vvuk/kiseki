@@ -53,6 +53,17 @@ extruder, its TMC2209 on the PA12 line. Debug image: add `log #true` to
 the `firmware` node; with both sensors and logging on, add
 `unused-motors "E"` too (no room for the extruder).
 
+**Sovol SV08 and Mellow Fly SHT36 V3**: board files
+`configs/boards/sovol-sv08-main.board.kdl` (STM32F103VE),
+`sovol-sv08-toolhead.board.kdl` (STM32F103CB) and
+`mellow-fly-sht36-v3.board.kdl` (RP2040), no printer config. Only the
+toolhead's image builds (`cargo fw build --board sovol-sv08-toolhead`);
+the main board's and the SHT36's tests are inspection and bootloader
+reads with the stock firmware or Katapult in place, never a Kiseki image
+(`fw/README.md` "Sovol SV08 boards", `docs/rp2040.md` "What the image
+drives"). The facts to read are the ones the board files mark
+UNVERIFIED.
+
 **SKR Pico V1.0 bench (RP2040, USB)**: the owner's bare board on the
 machine `garage` by USB, no printer; nothing on the motor, heater or fan
 outputs unless a test says so. Config `configs/machines/skr-pico-bench.kdl`

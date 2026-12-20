@@ -3554,6 +3554,58 @@ cargo fw build --board sovol-sv06-ace-toolhead
   input); hardware PWM is not built for the F1.
 * Hardware tests: under "Hardware tests" in the SV06 ACE bring-up plan.
 
+## Sovol SV08 boards (STM32F103CB toolhead, STM32F103VE main board) -- not run on hardware
+
+Board files `configs/boards/sovol-sv08-toolhead.board.kdl` and
+`configs/boards/sovol-sv08-main.board.kdl`; the chip module is
+`src/chip/f1.rs` (above). No printer config uses them yet.
+
+```sh
+cargo fw build --board sovol-sv08-toolhead
+cargo fw plan --board sovol-sv08-main      # refused (below)
+```
+
+* **Toolhead.** An STM32F103CB (LQFP48, by its schematic sheet) behind
+  Katapult, USB on PA12/PA11, the extruder's TMC2209 on the USART3 single
+  wire (PB10), the heater, the thermistor, four fan outputs and the SPI2
+  bus. Its most complete image is `fw/test-configs/sv08-toolhead.kdl`.
+  The owner's stock configuration for the board has not been read, so
+  the crystal, the Katapult offset, the output polarities, the driver's
+  address and sense resistor and the thermistor's pull-up are
+  placeholders in the board file, not evidence.
+* **The STM32F103VE.** The main board's part: the high-density die of
+  the STM32F103RE (512 KiB flash, 64 KiB SRAM) in LQFP100, built with its
+  own chip feature `stm32f103ve` (embassy's pin set for the package, which
+  has ports D and E in full; the RE's LQFP64 has PD0..PD2 only). The
+  rest is the RE's: 60 NVIC lines, the same timers, Katapult's 20 KiB of
+  RAM with the split layout ("RAM and the Katapult request slot" above).
+  The firmware maps ports A to E (`chip::gpio_block`) and clocks D and E
+  at boot.
+* **STM32F103 limits.** The main board's image is refused, for two
+  limits of the F103 image:
+  - *One driver line.* The F103 image builds one `comm-pin` line, on
+    PA12 (TIM1_ETR re-synchronises its receiver; `socket_bus_f1.rs`).
+    The SV08 main board has six TMC2209s, each on a line of its own (PE1,
+    PB7, PD2, PD6, PE6, PD10), none a USART pin: `cargo fw plan` refuses
+    them by name (`tables::socket_lines`). Leaving the motors unused does
+    not help (the next limit), and the refusal says so instead of
+    suggesting `unused-motors`, as it does on other chips.
+  - *Stack frames above one motor.* Built with all six motors unused, the
+    image links but fails the stack frame check (`check-stack-frames.sh`,
+    budget 1 536 bytes): `motion::install` takes a 19 672-byte frame,
+    `motion::store` for `MotionCtx<6, ...>` 2 080 bytes and `boot_step`
+    1 720 bytes. The motion context is built on the stack, and an unused
+    motor still has its slot, so the frame grows with the board's motor
+    count. On the VE fixture board (`fw/test-configs/f1-ve-usb-katapult.kdl`)
+    one motor fits at optimisation level `s` but not at level 2, the
+    default for 512 KiB of flash (`motion::install` 4 712 bytes), and two
+    motors fail even at `s` (13 048 bytes). The one-motor toolheads (the
+    CB, built at `s`) stay within the budget.
+* **The VE build check.** `fw/test-configs/f1-ve-usb-katapult.kdl` on
+  the fixture board `fw/test-configs/boards/stm32f103ve-usb-check.board.kdl`
+  (no real board) compiles the `stm32f103ve` feature with one motor, a
+  heater, a fan and an input on ports D and E, at optimisation level `s`.
+
 ## RP2040 (`kiseki-fw-rp`, BTT SKR Pico, BTT Eddy USB) -- the SKR Pico image not run on hardware
 
 Design, board facts and latency: `docs/rp2040.md`. Build (board mode

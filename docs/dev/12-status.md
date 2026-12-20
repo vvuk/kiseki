@@ -49,6 +49,9 @@ the next target. Its config runs on the simulator and its images build.
 | Sovol SV06 ACE main board | GD32F425 | UART | built |
 | Sovol SV06 ACE toolhead | STM32F103CB | USB | built |
 | BTT SKR Pico V1.0 | RP2040 | USB | built |
+| Sovol SV08 main board | STM32F103VE | USB | partly built: the board file only; no image builds (six drivers on single-wire lines of their own, and the STM32F103 image builds one such line) |
+| Sovol SV08 toolhead | STM32F103CB | USB | partly built: the image builds; its board facts (heater polarity, thermistor pull-up, crystal, Katapult offset, driver values) are placeholders |
+| Mellow Fly SHT36 V3, Plus, Max | RP2040 | USB | partly built: the board file only; no image builds (its driver's line is a GPIO that is not a UART pin, which the RP2040 image cannot drive) |
 
 The two SV06 ACE boards have board files and a printer config that runs
 on the simulator. The main board's image builds from that config: its
@@ -66,6 +69,16 @@ output on core 1;
 a `motors-only` bench image drives the motors only. What is not built on
 the RP2040 is listed in [`docs/rp2040.md`](../rp2040.md) "What the image
 drives".
+
+The SV08 and SHT36 V3 boards have board files and no printer config.
+The SV08 toolhead's image builds from its board file (the STM32F103CB on
+USB, its extruder's driver on the USART3 single wire). The SV08 main
+board's STM32F103VE is a build target, but its image is refused: the
+F103 image builds one driver line, on PA12, and with six motors the F103
+image's motion setup also exceeds its stack frame budget
+([`fw/README.md`](../../fw/README.md) "STM32F103 limits"). The SHT36
+V3's RP2040 image is refused for its driver line; it has no SPI and no
+CAN either ([`docs/rp2040.md`](../rp2040.md) "What the image drives").
 
 Image sizes and their budgets are in "Size" in
 [`fw/README.md`](../../fw/README.md).

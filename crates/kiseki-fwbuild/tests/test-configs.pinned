@@ -86,6 +86,13 @@
     neopixel "off"
     log "off"
 
+[f1-ve-usb-katapult] kiseki-fw-stm32 thumbv7m-none-eabi release features=stm32f103ve hash=0x010c05442e1668f3
+    board "fw/test-configs/boards/stm32f103ve-usb-check.board.kdl"
+    link "usb"
+    neopixel "off"
+    log "on"
+    opt-level "s"
+
 [f1-xe-usb-katapult] kiseki-fw-stm32 thumbv7m-none-eabi release features=stm32f103re hash=0x01d40544288b7d22
     board "fw/test-configs/boards/stm32f103re-usb-check.board.kdl"
     link "usb"
@@ -430,6 +437,13 @@
     link "usb"
     device-id "sv06-toolhead"
     load-cell "HX711"
+    neopixel "off"
+    log "off"
+
+[sv08-toolhead] kiseki-fw-stm32 thumbv7m-none-eabi release-small features=stm32f103cb hash=0x0310048437d69d05
+    board "sovol-sv08-toolhead"
+    link "usb"
+    spi-bus "SPI2-BUS"
     neopixel "off"
     log "off"
 
