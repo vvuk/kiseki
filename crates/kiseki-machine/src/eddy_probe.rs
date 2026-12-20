@@ -616,6 +616,9 @@ pub(crate) fn hold_settle(p: &kiseki_config::eddy_probe::EddyProbeConfig) -> Dur
 
 impl Inner {
     fn eddy_probe_ref(&self) -> Result<&EddyProbeRt, MachineError> {
+        // The config's rule, the one the API's `capabilities.eddy_calibration`
+        // reports.
+        kiseki_config::capabilities::eddy_calibration(&self.cfg).map_err(MachineError::Refused)?;
         self.eddy_probe
             .as_ref()
             .ok_or_else(|| MachineError::Refused("the config has no `eddy probe`".into()))

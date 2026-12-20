@@ -723,7 +723,8 @@ fn selection_is_normalised_and_bounded() {
     assert!(g.objects["toolhead"]["homed"].get("z").is_some());
     // More field paths than the kind's fields is refused, whatever they
     // are, so the per-pass work is bounded by the model's size.
-    let fields: Vec<String> = std::iter::repeat_n("temp".into(), 7).collect();
+    let fields: Vec<String> =
+        std::iter::repeat_n("temp".into(), kind_schema(Kind::Heater).fields.len() + 1).collect();
     let select: Selection = [("heaters.hotend".to_string(), Some(fields))].into();
     let e = conn
         .call(Call::ObjectsGet(ObjectsGetParams { select }))

@@ -5720,6 +5720,17 @@ fn namespace_clash_names_both_nodes_and_lines() {
     assert!(has(&e, "name `x` is used twice: stepper \"x\" at"));
 }
 
+/// The switch probe's id is `probes.z`: no other node may be named `z`
+/// (`capabilities::probes` relies on it).
+#[test]
+fn an_eddy_probe_cannot_be_named_like_the_z_axis() {
+    let src = format!(
+        "{MIN}i2c-bus \"b\" scl=\"main:EXP1.4\" sda=\"main:EXP1.5\"\neddy-probe \"z\" bus=\"b\" {{ {CHIP} }}\n"
+    );
+    let e = errors("ns-eddy-z", &[("p.kdl", &src)]);
+    assert!(has(&e, "name `z` is used twice: axis \"z\" at"));
+}
+
 #[test]
 fn namespace_follows_include_replace_remove() {
     // A replace of the same type and name is one node.

@@ -776,11 +776,11 @@ impl Inner {
         area: Option<MeshArea>,
         progress: &mut dyn FnMut(&MeshEvent),
     ) -> Result<BedMesh, MachineError> {
-        let mc = self.cfg.bed_mesh.clone().ok_or_else(|| {
-            MachineError::Refused(
-                "no `bed-mesh` in the printer config (docs/config.md \"Bed mesh\")".into(),
-            )
-        })?;
+        // The config's rule, the one the API's `capabilities.bed_mesh`
+        // reports (a `bed-mesh` node and a probe).
+        let mc = kiseki_config::capabilities::bed_mesh(&self.cfg)
+            .cloned()
+            .map_err(MachineError::Refused)?;
         if self.homed != [true, true, true] {
             let axes: String = ["X", "Y", "Z"]
                 .iter()

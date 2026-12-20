@@ -195,6 +195,20 @@ impl Inner {
             }
         };
         let ai = axis.index();
+        // The accelerometer; without a named one, by the config's rule the
+        // API's `capabilities.resonance_<axis>` reports.
+        let acc = match &req.accel {
+            Some(n) => self
+                .cfg
+                .accelerometers
+                .iter()
+                .position(|a| &a.name == n)
+                .ok_or_else(|| {
+                    MachineError::Refused(format!("no accelerometer `{n}` in the config"))
+                })?,
+            None => kiseki_config::capabilities::resonance(&self.cfg, axis)
+                .map_err(MachineError::Refused)?,
+        };
         if !self.homed[ai] {
             return Err(MachineError::NotHomed {
                 axes: axis.name().to_uppercase(),
@@ -203,27 +217,6 @@ impl Inner {
         self.eddy_probe_refuse_xy("measure resonances", true)?;
         let cfg = self.cfg.clone();
         let rt = &cfg.resonance_test;
-        let acc = match &req.accel {
-            Some(n) => cfg
-                .accelerometers
-                .iter()
-                .position(|a| &a.name == n)
-                .ok_or_else(|| {
-                    MachineError::Refused(format!("no accelerometer `{n}` in the config"))
-                })?,
-            None => rt
-                .accels
-                .iter()
-                .find(|r| r.axes.contains(&axis))
-                .map(|r| r.accel)
-                .ok_or_else(|| {
-                    MachineError::Refused(format!(
-                        "no accelerometer measures {}: name one in resonance-test (`accel \"NAME\" axes=\"{}\"`)",
-                        axis.name().to_uppercase(),
-                        axis.name()
-                    ))
-                })?,
-        };
         let ac = &cfg.accelerometers[acc];
         let (cf0, cf1) = rt.frequency_range;
         let f0 = req.f_min.unwrap_or(cf0);

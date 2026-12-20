@@ -367,26 +367,28 @@ The table lists every readable name, without the `printer.` in front.
 
 | object | fields |
 |---|---|
-| `toolhead` | `position.x` `.y` `.z` `.e`: where the queued moves end, in G-code coordinates, mm. `live_position.x` `.y` `.z`: where the nozzle is now, in machine coordinates, mm. `homed.x` `.y` `.z`. `offset.x` `.y` `.z` (mm). `filament_diameter`, `nozzle_diameter` (mm), from the toolhead's `extruder` in the config. `name`: the toolhead's name in the config (`toolhead "t0"`). `tool`: its tool number. `heater`, `part_fan`: the ids of its heater and part fan (`heaters.hotend`). `active`, `id`. |
+| `toolhead` | `position.x` `.y` `.z` `.e`: where the queued moves end, in G-code coordinates, mm. `live_position.x` `.y` `.z`: where the nozzle is now, in machine coordinates, mm. `homed.x` `.y` `.z`. `offset.x` `.y` `.z` (mm). `filament_diameter`, `nozzle_diameter` (mm), from the toolhead's `extruder` in the config. `name`: the toolhead's name in the config (`toolhead "t0"`). `tool`: its tool number. `heater`, `part_fan`: the ids of its heater and part fan (`heaters.hotend`). `firmware_retraction`: its extruder has `retraction` (`G10`, `G11`). `active`, `id`. |
 | `homed` | `x`, `y`, `z`, and `xy`, `xz`, `yz`, `all`: whether those axes are all homed. The same names work under `toolhead.homed`. |
 | `machine` | `state`: `ready`, `faulted`, `configured` and the other machine states. `reason`, `fault_released`, `release_in_s`, `idle_timeout_s`, `idle_release_in_s`, `age_s`, `clock_samples`, `lock_hold_max_s`. `motor_position.x` `.y` `.z` (mm). `mesh_correction.x`, `.y`, `.mesh`, `.logical_z`, `.motor_z` (mm), `.fade` (0 to 1). |
 | `motion` | `velocity`, `accel`, `square_corner_velocity`: the limits for moves queued from now on, the config's or lower ones set by `SET_VELOCITY_LIMIT`. `last_move.cruise`: the cruise speed of the last queued move after every limit and the `M220` factor, mm/s; a short move may not reach it. |
 | `shaper` | `x.type`, `y.type`: `zv`, `mzv`, `zvd` or `none`. `x.frequency` (Hz), `x.damping`, and the same for `y`. |
 | `gcode_offset` | `x`, `y`, `z`: the live G-code offset, mm. |
 | `factors` | `speed`, `flow`: the `M220` and `M221` factors in percent, including an `M220` earlier in the same macro. |
-| `config` | `axes.x.min`, `.max` and the same for `y` and `z` (mm). `kinematics.max_velocity`, `.max_accel`, `.square_corner_velocity`. `file`, `ok`. |
-| `heaters.<name>` | `temp`, `target`, `max_target` (°C). `duty`: the heater's output, 0 to 1. `control`, `c_per_code`. |
+| `config` | `axes.x.min`, `.max` and the same for `y` and `z` (mm). `axes.x.homing` and the same for `y` and `z`: what the axis homes against, `switch`, `sensorless`, `eddy` or `load_cell`; no value without homing. `kinematics.max_velocity`, `.max_accel`, `.square_corner_velocity`. `file`, `ok`. |
+| `capabilities` | `probe`, `bed_mesh`, `z_tilt`, `eddy_calibration`, `resonance_x`, `resonance_y`, each with `.available` (whether the config allows that procedure) and `.reason` (why not; no value when it does). A start macro can level only where the printer can: `IF {printer.capabilities.z_tilt.available}`, `Z_TILT_ADJUST`, `END`. |
+| `heaters.<name>` | `temp`, `target`, `max_target` (°C). `duty`: the heater's output, 0 to 1. `kind`: `bed`, `hotend`, `chamber` or `other`. `control`, `c_per_code`. |
 | `fans.<name>` | `duty`: the speed the fan runs at, 0 to 1 of its `max-power`; while its heater or the cooling rule holds it on, at least the held speed. `set_duty`: the speed set by `M106`, `SET_FAN` or a rule. `forced`, `heater`, `rule`. |
 | `sensors.<name>` | `temp` (°C), `fault`. |
 | `leds.<name>` | `brightness` (0 to 1), `kind`. |
 | `devices.<name>` | `board`, `image_id`, `clock_ppm`, `clock_samples`, `clock_uncertainty_us`, `drivers_unreleased`, `link_failed`, `link.sent_bytes`, `link.received_bytes`, `link.sent_messages`, `link.received_messages`. |
-| `steppers.<name>` | `device`, `index`, `mm`, `usteps`. |
+| `steppers.<name>` | `device`, `index`, `mm`, `usteps`. `driver`: `tmc2209` or `tmc5160`, no value for a driver Kiseki does not set up. |
 | `job` | `state`: `running` during a print; for a macro typed on the console during a pause, `pausing` while the pause takes effect and then `paused`; `none` outside a print. `name`, `id`, `progress`, `layer`, `z_mm`, `line`, `read_line`, `total_lines`, `bytes`, `total_bytes`, `elapsed_s`, `paused_s`, `remaining_s`, `waiting`, `reason`, `current_object`, `object_count`. `objects.*`: see below. |
 | `last_job` | `status.` followed by any field of `job` except `objects`. |
 | `daemon` | `summary`: what the daemon is doing, `idle`, `printing` and so on. `estop_latched`, `queue_pending`, `queue_running`, `last_error`, `session`, `instance`, `started_wall`, `version`. |
 | `mesh` | `mesh.active`, `mesh.shift`, `mesh.stats.min`, `.max`, `.mean`, `.range`, `.rms_from_plane` (mm), `age_s`. |
 | `files` | `dir`. |
-| `probes.<name>` | `kind`. |
+| `probes.<name>` | The bed probes: the eddy probe, the load cell Z homes against, and `probes.z` for a switch Z homes against when it can probe. `kind`: `eddy`, `switch` or `load_cell`. `offset.x`, `.y`: the probe minus the nozzle (mm). `z_endstop`: Z homes against it. |
+| `accelerometers.<name>` | `device` (`devices.toolhead`), `chip`: `adxl345` or `lis2dw12`. |
 | `calibration.eddy` | Only with an eddy probe. `probe`, `problem`, `closed`, `uncalibrated`. `calibrated.points`, `.rms_mm`, `.max_residual_mm`. `last_reading.at`, `.text`, `.freq_hz`, `.std_hz`, `.height_mm`, `.samples`, `.errors`, `.far`, and `last_reading_t_s`. `last_result.ok`, `.message`, `.calibration.points`, `.calibration.rms_mm`, `.calibration.max_residual_mm`. `session.id`, `.started_by`, `.step`. `sweep.index`, `.total`, `.z`. |
 | `sim` | `can_bus_frames`, `toolhead.x` `.y` `.z`. |
 

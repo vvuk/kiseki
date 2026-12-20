@@ -241,9 +241,8 @@ pub fn configfile(model: &Model, names: &Names, ctx: &ViewCtx) -> Value {
         }
     }
     if names.probe.is_some() {
-        // Placeholder: the probe's configured offsets are not published
-        // (K-717). A front end shows `z_offset` beside the live G-code
-        // offset.
+        // Placeholder: the probe's Z offset is not published (K-717); a
+        // front end shows `z_offset` beside the live G-code offset.
         s.put("probe", json!({"z_offset": 0.0}));
     }
     if let Some(section) = bed_mesh_section(model) {

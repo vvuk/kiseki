@@ -45,6 +45,8 @@ pub enum Kind {
     Daemon,
     /// `config`: [`ConfigObj`].
     Config,
+    /// `capabilities`: [`CapabilitiesObj`].
+    Capabilities,
     /// `machine`: [`MachineObj`].
     Machine,
     /// `motion`: [`MotionObj`].
@@ -81,14 +83,17 @@ pub enum Kind {
     EddyCalibration,
     /// `probes.<name>`: [`ProbeObj`].
     Probe,
+    /// `accelerometers.<name>`: [`AccelerometerObj`].
+    Accelerometer,
     /// `sim`: [`SimObj`].
     Sim,
 }
 
 /// Every kind.
-pub const KINDS: [Kind; 21] = [
+pub const KINDS: [Kind; 23] = [
     Kind::Daemon,
     Kind::Config,
+    Kind::Capabilities,
     Kind::Machine,
     Kind::Motion,
     Kind::Toolhead,
@@ -107,6 +112,7 @@ pub const KINDS: [Kind; 21] = [
     Kind::Mesh,
     Kind::EddyCalibration,
     Kind::Probe,
+    Kind::Accelerometer,
     Kind::Sim,
 ];
 
@@ -116,6 +122,7 @@ impl Kind {
         match self {
             Kind::Daemon => "daemon",
             Kind::Config => "config",
+            Kind::Capabilities => "capabilities",
             Kind::Machine => "machine",
             Kind::Motion => "motion",
             Kind::Toolhead => "toolhead",
@@ -134,6 +141,7 @@ impl Kind {
             Kind::Mesh => "mesh",
             Kind::EddyCalibration => "eddy_calibration",
             Kind::Probe => "probe",
+            Kind::Accelerometer => "accelerometer",
             Kind::Sim => "sim",
         }
     }
@@ -141,9 +149,10 @@ impl Kind {
 
 /// Singleton ids (a bare word); the collection words are in
 /// [`COLLECTIONS`]. The two sets are disjoint.
-pub const SINGLETONS: [&str; 14] = [
+pub const SINGLETONS: [&str; 15] = [
     "daemon",
     "config",
+    "capabilities",
     "machine",
     "motion",
     "toolhead",
@@ -160,7 +169,7 @@ pub const SINGLETONS: [&str; 14] = [
 
 /// Collection words: an object id is the word, `.`, and the config name
 /// (the tool number `t<n>` for toolheads).
-pub const COLLECTIONS: [&str; 8] = [
+pub const COLLECTIONS: [&str; 9] = [
     "toolheads",
     "heaters",
     "fans",
@@ -169,6 +178,7 @@ pub const COLLECTIONS: [&str; 8] = [
     "devices",
     "steppers",
     "probes",
+    "accelerometers",
 ];
 
 /// The id of the active-toolhead view.
@@ -305,17 +315,26 @@ pub struct DaemonObj {
     pub started_wall: Option<f64>,
 }
 
-/// The `min` and `max` of one axis.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+/// The `min` and `max` of one axis, and what it homes against.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct AxisRange {
     /// Lowest position.
     pub min: Option<f64>,
     /// Highest position.
     pub max: Option<f64>,
+    /// What the axis homes against: `switch`, `sensorless` (a driver's
+    /// stall detection), `eddy` (the eddy probe), `load_cell`; `null`: the
+    /// axis has no homing.
+    #[serde(default)]
+    #[schemars(extend(
+        "x-unit" = "none",
+        "enum" = ["switch", "sensorless", "eddy", "load_cell", null]
+    ))]
+    pub homing: Option<String>,
 }
 
 /// The configured axes.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ConfigAxes {
     /// X.
     pub x: AxisRange,
@@ -360,12 +379,71 @@ pub struct ConfigObj {
     #[schemars(extend("x-unit" = "none", "x-class" = "live"))]
     #[serde(default)]
     pub diagnostics: Vec<crate::setup::Diagnostic>,
-    /// Axis limits.
+    /// Axis limits, and what each axis homes against.
     #[schemars(extend("x-unit" = "mm", "x-class" = "static"))]
     pub axes: ConfigAxes,
     /// Kinematics limits (the ceiling of `motion`).
     #[schemars(extend("x-unit" = "mixed", "x-class" = "static"))]
     pub kinematics: KinematicsLimits,
+}
+
+/// Whether the config allows a procedure (a field of `capabilities`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Capability {
+    /// The config allows the procedure.
+    pub available: bool,
+    /// Why not (`null` when available): the text the daemon refuses the
+    /// procedure with.
+    pub reason: Option<String>,
+}
+
+impl Capability {
+    /// From a rule's result: `Err` holds the reason.
+    pub fn of(r: &Result<(), String>) -> Self {
+        match r {
+            Ok(()) => Capability {
+                available: true,
+                reason: None,
+            },
+            Err(why) => Capability {
+                available: false,
+                reason: Some(why.clone()),
+            },
+        }
+    }
+}
+
+/// `capabilities`: the machine-wide procedures the loaded config allows
+/// (`docs/proposals/capabilities-proposal.md`). Not readiness: homed,
+/// calibrated and faulted are elsewhere. Every field `null` while the
+/// config does not load.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CapabilitiesObj {
+    /// Probing the bed (`probe.at`, and every procedure that probes): Z
+    /// homes toward min at an `xy-position` against an eddy probe, a load
+    /// cell or a switch.
+    #[schemars(extend("x-unit" = "none", "x-class" = "static"))]
+    pub probe: Option<Capability>,
+    /// The bed mesh (`BED_MESH_CALIBRATE`): `bed-mesh` in the config, and
+    /// `probe`.
+    #[schemars(extend("x-unit" = "none", "x-class" = "static"))]
+    pub bed_mesh: Option<Capability>,
+    /// Z tilt (`Z_TILT_ADJUST`): `z-tilt` in the config, and `probe`.
+    #[schemars(extend("x-unit" = "none", "x-class" = "static"))]
+    pub z_tilt: Option<Capability>,
+    /// The eddy probe's calibration (`eddy.start`, `eddy.accept`,
+    /// `eddy.abort`): the config has an eddy probe.
+    #[schemars(extend("x-unit" = "none", "x-class" = "static"))]
+    pub eddy_calibration: Option<Capability>,
+    /// The resonance measurement on X (`resonance.check`,
+    /// `resonance.measure`): an accelerometer measures X in
+    /// `resonance-test`.
+    #[schemars(extend("x-unit" = "none", "x-class" = "static"))]
+    pub resonance_x: Option<Capability>,
+    /// The resonance measurement on Y: an accelerometer measures Y in
+    /// `resonance-test`.
+    #[schemars(extend("x-unit" = "none", "x-class" = "static"))]
+    pub resonance_y: Option<Capability>,
 }
 
 /// `machine`: the machine of the session, as last looked at.
@@ -492,6 +570,11 @@ pub struct ToolheadObj {
     /// Tool offset (reserved: 0 until tool changing exists).
     #[schemars(extend("x-unit" = "mm", "x-class" = "reserved"))]
     pub offset: Axes3,
+    /// Its extruder has firmware retraction (`retraction`: `G10`, `G11`);
+    /// false without an extruder.
+    #[serde(default)]
+    #[schemars(extend("x-unit" = "none", "x-class" = "static"))]
+    pub firmware_retraction: bool,
 }
 
 /// One axis' input shaper.
@@ -568,6 +651,15 @@ pub struct HeaterObj {
     /// The highest target accepted.
     #[schemars(extend("x-unit" = "degC", "x-class" = "static"))]
     pub max_target: Option<f64>,
+    /// What it heats (the config's `kind`): `bed`, `hotend`, `chamber`,
+    /// `other` (`null`: not in the loaded config).
+    #[serde(default)]
+    #[schemars(extend(
+        "x-unit" = "none",
+        "x-class" = "static",
+        "enum" = ["bed", "hotend", "chamber", "other", null]
+    ))]
+    pub kind: Option<String>,
     /// °C per ADC code at the current temperature.
     #[schemars(extend("x-unit" = "degC", "x-class" = "diagnostic"))]
     pub c_per_code: Option<f64>,
@@ -664,6 +756,15 @@ pub struct StepperObj {
     /// Motor index on the device.
     #[schemars(extend("x-unit" = "none", "x-class" = "static"))]
     pub index: Option<u8>,
+    /// The driver Kiseki sets up over its register interface: `tmc2209`,
+    /// `tmc5160`; `null`: none (a driver in STEP/DIR mode only).
+    #[serde(default)]
+    #[schemars(extend(
+        "x-unit" = "none",
+        "x-class" = "static",
+        "enum" = ["tmc2209", "tmc5160", null]
+    ))]
+    pub driver: Option<String>,
     /// Whole microsteps.
     #[schemars(extend("x-unit" = "usteps", "x-class" = "diagnostic"))]
     pub usteps: Option<i64>,
@@ -812,12 +913,54 @@ pub struct EddyCalibrationObj {
     pub closed: Option<String>,
 }
 
-/// `probes.<name>`: a bed probe of the config.
+/// X and Y.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Axes2 {
+    /// X.
+    pub x: f64,
+    /// Y.
+    pub y: f64,
+}
+
+/// `probes.<name>`: a bed probe of the config. The eddy probe (when the
+/// config has one), the load cell Z homes against, and a switch Z homes
+/// against when it can probe (`capabilities.probe`; id `probes.z`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ProbeObj {
-    /// `eddy`.
-    #[schemars(extend("x-unit" = "none", "x-class" = "static", "enum" = ["eddy"]))]
+    /// `eddy`, `switch` or `load_cell`.
+    #[schemars(extend(
+        "x-unit" = "none",
+        "x-class" = "static",
+        "enum" = ["eddy", "switch", "load_cell"]
+    ))]
     pub kind: String,
+    /// Where it measures, the probe minus the nozzle (0 for a load cell).
+    #[serde(default)]
+    #[schemars(extend("x-unit" = "mm", "x-class" = "static"))]
+    pub offset: Axes2,
+    /// Z homes against it (false only for an eddy probe that is
+    /// configured and not used for homing).
+    #[serde(default)]
+    #[schemars(extend("x-unit" = "none", "x-class" = "static"))]
+    pub z_endstop: bool,
+}
+
+/// `accelerometers.<name>`: an accelerometer of the config.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AccelerometerObj {
+    /// Its device, by object id (`devices.toolhead`).
+    #[schemars(extend("x-unit" = "none", "x-class" = "static"))]
+    pub device: String,
+    /// The sensor: `adxl345` or `lis2dw12`.
+    #[schemars(extend(
+        "x-unit" = "none",
+        "x-class" = "static",
+        "enum" = ["adxl345", "lis2dw12"]
+    ))]
+    pub chip: String,
+    /// The axes `resonance-test` measures with it (`x`, `y`); empty: none.
+    #[schemars(extend("x-unit" = "none", "x-class" = "static"))]
+    pub axes: Vec<String>,
 }
 
 /// `sim`: the simulator's own figures (every field `null` without
@@ -839,6 +982,7 @@ pub struct SimObj {
 pub enum Object {
     Daemon(DaemonObj),
     Config(ConfigObj),
+    Capabilities(CapabilitiesObj),
     Machine(MachineObj),
     Motion(MotionObj),
     Toolhead(ToolheadObj),
@@ -857,6 +1001,7 @@ pub enum Object {
     Mesh(MeshObj),
     EddyCalibration(Box<EddyCalibrationObj>),
     Probe(ProbeObj),
+    Accelerometer(AccelerometerObj),
     Sim(SimObj),
 }
 
@@ -866,6 +1011,7 @@ impl Object {
         match self {
             Object::Daemon(_) => Kind::Daemon,
             Object::Config(_) => Kind::Config,
+            Object::Capabilities(_) => Kind::Capabilities,
             Object::Machine(_) => Kind::Machine,
             Object::Motion(_) => Kind::Motion,
             Object::Toolhead(_) => Kind::Toolhead,
@@ -884,6 +1030,7 @@ impl Object {
             Object::Mesh(_) => Kind::Mesh,
             Object::EddyCalibration(_) => Kind::EddyCalibration,
             Object::Probe(_) => Kind::Probe,
+            Object::Accelerometer(_) => Kind::Accelerometer,
             Object::Sim(_) => Kind::Sim,
         }
     }
@@ -953,6 +1100,7 @@ impl Model {
 
     getter!(daemon, Daemon, DaemonObj);
     getter!(config, Config, ConfigObj);
+    getter!(capabilities, Capabilities, CapabilitiesObj);
     getter!(machine, Machine, MachineObj);
     getter!(job, Job, JobObj);
     getter!(last_job, JobReport, JobReportObj);
@@ -1410,6 +1558,7 @@ impl Kind {
         Some(match id {
             "daemon" => Kind::Daemon,
             "config" => Kind::Config,
+            "capabilities" => Kind::Capabilities,
             "machine" => Kind::Machine,
             "motion" => Kind::Motion,
             TOOLHEAD_VIEW => Kind::Toolhead,
@@ -1436,6 +1585,7 @@ impl Kind {
                     "devices" => Kind::Device,
                     "steppers" => Kind::Stepper,
                     "probes" => Kind::Probe,
+                    "accelerometers" => Kind::Accelerometer,
                     _ => return None,
                 }
             }
@@ -1450,6 +1600,7 @@ impl Object {
         Ok(match kind {
             Kind::Daemon => Object::Daemon(f(v)?),
             Kind::Config => Object::Config(f(v)?),
+            Kind::Capabilities => Object::Capabilities(f(v)?),
             Kind::Machine => Object::Machine(f(v)?),
             Kind::Motion => Object::Motion(f(v)?),
             Kind::Toolhead => Object::Toolhead(f(v)?),
@@ -1468,6 +1619,7 @@ impl Object {
             Kind::Mesh => Object::Mesh(f(v)?),
             Kind::EddyCalibration => Object::EddyCalibration(Box::new(f(v)?)),
             Kind::Probe => Object::Probe(f(v)?),
+            Kind::Accelerometer => Object::Accelerometer(f(v)?),
             Kind::Sim => Object::Sim(f(v)?),
         })
     }
@@ -2005,6 +2157,7 @@ fn methods_of(kind: Kind) -> Vec<MethodRef> {
             m("eddy.abort", None),
         ],
         Kind::Probe => vec![m("probe.at", None)],
+        Kind::Accelerometer => vec![m("accel.record", Some("accel"))],
         _ => Vec::new(),
     }
 }
@@ -2022,6 +2175,7 @@ fn root_schema(kind: Kind) -> Value {
     match kind {
         Kind::Daemon => gen_for::<DaemonObj>(),
         Kind::Config => gen_for::<ConfigObj>(),
+        Kind::Capabilities => gen_for::<CapabilitiesObj>(),
         Kind::Machine => gen_for::<MachineObj>(),
         Kind::Motion => gen_for::<MotionObj>(),
         Kind::Toolhead => gen_for::<ToolheadObj>(),
@@ -2040,6 +2194,7 @@ fn root_schema(kind: Kind) -> Value {
         Kind::Mesh => gen_for::<MeshObj>(),
         Kind::EddyCalibration => gen_for::<EddyCalibrationObj>(),
         Kind::Probe => gen_for::<ProbeObj>(),
+        Kind::Accelerometer => gen_for::<AccelerometerObj>(),
         Kind::Sim => gen_for::<SimObj>(),
     }
 }
@@ -2391,6 +2546,82 @@ mod tests {
         assert_eq!(
             schema(Kind::Device).class_of("link.sent_bytes"),
             FieldClass::Diagnostic
+        );
+    }
+
+    /// The capabilities and the static facts of
+    /// `docs/proposals/capabilities-proposal.md`: every capability is a
+    /// nullable `{available, reason}`, static, unit none; the new enums
+    /// carry their words.
+    #[test]
+    fn capabilities_and_facts_have_their_schema() {
+        let c = schema(Kind::Capabilities);
+        for name in [
+            "probe",
+            "bed_mesh",
+            "z_tilt",
+            "eddy_calibration",
+            "resonance_x",
+            "resonance_y",
+        ] {
+            let f = |p: &str| c.fields.iter().find(|f| f.path == p).unwrap().clone();
+            let top = f(name);
+            assert_eq!(
+                (top.ty.as_str(), top.nullable, top.unit.as_str(), top.class),
+                ("object", true, "none", FieldClass::Static),
+                "{name}"
+            );
+            let a = f(&format!("{name}.available"));
+            assert_eq!((a.ty.as_str(), a.nullable), ("boolean", false), "{name}");
+            assert_eq!(a.class, FieldClass::Static);
+            let r = f(&format!("{name}.reason"));
+            assert_eq!((r.ty.as_str(), r.nullable), ("string", true), "{name}");
+        }
+        assert_eq!(c.fields.len(), 18);
+        let values = |k: Kind, p: &str| {
+            kind_schema(k)
+                .fields
+                .iter()
+                .find(|f| f.path == p)
+                .unwrap()
+                .values
+                .clone()
+                .unwrap()
+        };
+        assert_eq!(values(Kind::Probe, "kind"), ["eddy", "switch", "load_cell"]);
+        assert_eq!(
+            values(Kind::Config, "axes.z.homing"),
+            ["switch", "sensorless", "eddy", "load_cell"]
+        );
+        assert_eq!(
+            values(Kind::Heater, "kind"),
+            ["bed", "hotend", "chamber", "other"]
+        );
+        assert_eq!(values(Kind::Stepper, "driver"), ["tmc2209", "tmc5160"]);
+        assert_eq!(values(Kind::Accelerometer, "chip"), ["adxl345", "lis2dw12"]);
+        let cfg = kind_schema(Kind::Config);
+        let homing = cfg
+            .fields
+            .iter()
+            .find(|f| f.path == "axes.x.homing")
+            .unwrap();
+        assert_eq!(
+            (homing.unit.as_str(), homing.class),
+            ("none", FieldClass::Static)
+        );
+        assert_eq!(
+            kind_schema(Kind::Probe)
+                .fields
+                .iter()
+                .find(|f| f.path == "offset.y")
+                .unwrap()
+                .unit,
+            "mm"
+        );
+        assert_eq!(Kind::of_id("capabilities"), Some(Kind::Capabilities));
+        assert_eq!(
+            Kind::of_id("accelerometers.toolhead"),
+            Some(Kind::Accelerometer)
         );
     }
 }

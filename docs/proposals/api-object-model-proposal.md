@@ -203,26 +203,28 @@ Each field has a **class**:
 | id | kind | fields (class) | from today |
 |---|---|---|---|
 | `daemon` | daemon | `summary`, `session`, `last_error`, `queue_running`, `queue_pending`, `estop_latched` (live); `instance`, `version`, `started_wall` (static) | `summary`, `session`, `last_error`, `queue`. New: `estop_latched` and `started_wall` (UNIX seconds) |
-| `config` | config | `ok`, `file`, `errors` (live); `axes.<x/y/z>.min`, `.max` **M**; `kinematics.max_velocity`, `.max_accel`, `.square_corner_velocity` **M** (static) | `config`; the static parts are new to the API |
+| `config` | config | `ok`, `file`, `errors` (live); `axes.<x/y/z>.min`, `.max` **M**; `axes.<x/y/z>.homing` (`switch`, `sensorless`, `eddy`, `load_cell`, `null`: no homing); `kinematics.max_velocity`, `.max_accel`, `.square_corner_velocity` **M** (static) | `config`; the static parts are new to the API |
+| `capabilities` | capabilities | `probe`, `bed_mesh`, `z_tilt`, `eddy_calibration`, `resonance_x`, `resonance_y`, each `{available, reason}` (static; `null` while the config does not load; `docs/proposals/capabilities-proposal.md`) | new |
 | `machine` | machine | `state` **M** (`disconnected`, `connected`, `configured`, `ready`, `faulted`, `shutdown`), `reason`, `release_in_s`, `fault_released`, `age_s` (live); `lock_hold_max_s`, `motor_position.<x/y/z>`, `mesh_correction` (diagnostic) | `machine.*` minus position, homed, devices; `machine_age_s`; `diagnostics.motor_position`, `diagnostics.mesh` |
 | `motion` | motion | `velocity`, `accel`, `square_corner_velocity` **M** (the limits in force: the config's, or lower ones set by `SET_VELOCITY_LIMIT`) (live); `last_move.cruise` **M** (macro-only) | new (`Machine::toolhead_limits`) |
-| `toolheads.t<n>` | toolhead | `id`, `name` (the config's), `tool` (static); `active` (live); `position.<x/y/z/e>` **M** (macro-only: queued end, G-code coordinates); `live_position.<x/y/z>` **M**, `homed.<x/y/z>` **M** (live); `filament_diameter`, `nozzle_diameter` **M** (`null` without an extruder), `heater`, `part_fan`, `extruder_steppers` (relations, `null` without one) (static); `offset.<x/y/z>` (reserved: 0) | `machine.position`, `machine.homed`; `config.extruder`; the rest new |
+| `toolheads.t<n>` | toolhead | `id`, `name` (the config's), `tool` (static); `active` (live); `position.<x/y/z/e>` **M** (macro-only: queued end, G-code coordinates); `live_position.<x/y/z>` **M**, `homed.<x/y/z>` **M** (live); `filament_diameter`, `nozzle_diameter` **M** (`null` without an extruder), `heater`, `part_fan`, `extruder_steppers` (relations, `null` without one), `firmware_retraction` (its extruder has `retraction`) (static); `offset.<x/y/z>` (reserved: 0) | `machine.position`, `machine.homed`; `config.extruder`; the rest new |
 | `toolhead` | toolhead | the same fields as the active `toolheads.t<n>`; `id` names it (live) | view (section 3.2) |
 | `shaper` | shaper | `x.type`, `y.type` **M** (`zv`, `mzv`, `zvd`, `none`); `x.frequency`, `x.damping`, `y.frequency`, `y.damping` **M** (Hz, ratio; `null` without a shaper) (live) | new (`Machine::shapers`) |
 | `gcode_offset` | gcode_offset | `x`, `y`, `z` **M** (live) | `gcode_offset` |
 | `factors` | factors | `speed`, `flow` **M** (percent; live) | new (K-685, `docs/proposals/explicit-actions-proposal.md` section 5) |
-| `heaters.<name>` | heater | `temp` **M**, `target` **M**, `duty`, `control` (live); `max_target` (static); `c_per_code` (diagnostic) | `heaters[]`, `diagnostics.heaters[]` |
+| `heaters.<name>` | heater | `temp` **M**, `target` **M**, `duty`, `control` (live); `max_target`, `kind` (`bed`, `hotend`, `chamber`, `other`) (static); `c_per_code` (diagnostic) | `heaters[]`, `diagnostics.heaters[]` |
 | `fans.<name>` | fan | `duty` **M** (the duty the fan runs at), `set_duty`, `heater` (static), `forced` (live) | `fans[]` |
 | `sensors.<name>` | sensor | `temp` **M**, `fault` (live) | `sensors[]` |
 | `leds.<name>` | led | `kind` (static); `brightness`, `colors` (live) | `leds[]` |
 | `devices.<name>` | device | `board` (static); `link_failed`, `drivers_unreleased` (live); `clock_ppm`, `clock_uncertainty_us`, `clock_samples`, `link` (diagnostic) | `machine.devices[]`, `diagnostics.devices[]` |
-| `steppers.<name>` | stepper | `device`, `index` (static); `usteps`, `mm` (diagnostic) | `diagnostics.motors[]` |
+| `steppers.<name>` | stepper | `device`, `index`, `driver` (`tmc2209`, `tmc5160`, `null`) (static); `usteps`, `mm` (diagnostic) | `diagnostics.motors[]` |
 | `job` | job | `state` **M** (`none` without a job, else `idle`, `running`, `pausing`, `paused`, `cancelling`, `done`, `cancelled`, `failed`), then the other `JobStatus` fields, `null` without a job (live) | `job` |
 | `last_job` | job_report | `status`, `output`, `heaters` (live) | `last_job` |
 | `files` | files | `dir` (static); `files` (live: the list as of the daemon's last look; refreshed on its own upload or delete and on `files.list`) | `files.list` result |
 | `mesh` | mesh | `mesh`, `age_s` (live) | `mesh.get` |
 | `calibration.eddy` | eddy_calibration | the `EddyState` fields (live) | `eddy` |
-| `probes.<name>` | probe | `kind` (static); readings later (OPEN) | new |
+| `probes.<name>` | probe | `kind` (`eddy`, `switch`, `load_cell`), `offset.x`, `.y` (mm), `z_endstop` (static); readings later (OPEN). The eddy probe, the load cell Z homes against, and `probes.z` for a switch Z homes against when it can probe | new |
+| `accelerometers.<name>` | accelerometer | `device` (relation), `chip` (`adxl345`, `lis2dw12`), `axes` (array of `x`, `y`: what `resonance-test` measures with it) (static) | new |
 | `sim` | sim | `toolhead.<x/y/z>`, `can_bus_frames` (diagnostic; only with `--sim`) | `diagnostics.sim_toolhead`, `diagnostics.can_bus` |
 | `ext.<extension>` | ext | whatever the extension declares (section 7.6) | `ext` map |
 
@@ -731,9 +733,10 @@ the design above, and why:
   control characters. `name_arg` now refuses those too; it is shared by
   printer configs and board files, so a board name follows the same rule.
 * **Which objects.** Every kind of section 3.3 except `ext.<name>` (no
-  extensions yet). `probes.<name>` exists for the eddy probe only (the
-  switch probe has no config name). `calibration.eddy` exists when the
-  config has an eddy probe. **`sim` always exists**, every field `null`
+  extensions yet). `probes.<name>` exists for each bed probe of the
+  config (`docs/proposals/capabilities-proposal.md` section 4.1; the
+  switch probe, which has no config name, is `probes.z`).
+  `calibration.eddy` exists when the config has an eddy probe. **`sim` always exists**, every field `null`
   without `--sim`: a set that changed with the session would change the
   generation on every bring-up, which section 3.1 rules out.
 * **Nullability.** Values that come from the machine are `null` while no

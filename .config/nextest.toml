@@ -78,7 +78,8 @@ default-filter = """
           | test(=resonance_towers::towers_stay_on_the_bed)))
     | (package(kiseki-printer) & binary(integration) & (
             test(=exclude_object::the_api_request_prints_what_the_gcode_command_prints)
-          | test(=daemon::the_same_seed_gives_the_same_event_log)))
+          | test(=daemon::the_same_seed_gives_the_same_event_log)
+          | test(=capabilities::capabilities_agree_with_the_refusals_on_every_config)))
     | (package(kiseki-tui) & kind(lib) & (
             test(=tests_e2e::check_measure_and_apply_a_resonance_result)
           | test(=tests_s5::every_look_at_the_thresholds)))

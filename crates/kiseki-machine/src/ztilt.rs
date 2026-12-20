@@ -342,13 +342,13 @@ impl Inner {
         Ok(())
     }
 
+    /// The config's Z tilt, refused as the API's `capabilities.z_tilt`
+    /// reports it (`kiseki_config::capabilities::z_tilt`: a `z-tilt` node
+    /// and a probe).
     fn z_tilt_cfg(&self) -> Result<kiseki_config::ztilt::ZTiltConfig, MachineError> {
-        self.cfg.z_tilt.clone().ok_or_else(|| {
-            MachineError::Refused(
-                "no `z-tilt` in the printer config (pivots and probe points, docs/config.md \"Z tilt\")"
-                    .into(),
-            )
-        })
+        kiseki_config::capabilities::z_tilt(&self.cfg)
+            .cloned()
+            .map_err(MachineError::Refused)
     }
 
     /// Move each Z motor in `corr` (machine motor index, mm) by its

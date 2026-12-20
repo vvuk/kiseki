@@ -984,6 +984,7 @@ pub fn object_ids(cfg: &PrinterConfig) -> Vec<(String, Kind)> {
     let mut v: Vec<(String, Kind)> = vec![
         ("daemon".into(), Kind::Daemon),
         ("config".into(), Kind::Config),
+        ("capabilities".into(), Kind::Capabilities),
         ("machine".into(), Kind::Machine),
         ("motion".into(), Kind::Motion),
     ];
@@ -1045,11 +1046,18 @@ pub fn object_ids(cfg: &PrinterConfig) -> Vec<(String, Kind)> {
         Kind::Stepper,
         cfg.steppers.iter().map(|s| s.name.as_str()).collect(),
     );
+    let probes = crate::capabilities::probes(cfg);
     coll(
         &mut v,
         "probes",
         Kind::Probe,
-        cfg.eddy_probe.iter().map(|p| p.name.as_str()).collect(),
+        probes.iter().map(|p| p.name.as_str()).collect(),
+    );
+    coll(
+        &mut v,
+        "accelerometers",
+        Kind::Accelerometer,
+        cfg.accelerometers.iter().map(|a| a.name.as_str()).collect(),
     );
     v.push(("job".into(), Kind::Job));
     v.push(("last_job".into(), Kind::JobReport));

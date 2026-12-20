@@ -18,6 +18,7 @@
 mod actions;
 mod batch;
 mod can_bridge;
+mod capabilities;
 mod control;
 mod control_page;
 mod daemon;

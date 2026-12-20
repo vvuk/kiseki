@@ -114,6 +114,8 @@ pub struct Names {
     pub device_boards: Vec<String>,
     /// The probe, if the printer has one: object id and config name.
     pub probe: Option<(String, String)>,
+    /// `probe` is the one Z homes against.
+    pub probe_z_endstop: bool,
     /// The configured toolheads, by tool number, with their Klipper
     /// extruder names.
     pub extruders: Vec<Extruder>,
@@ -208,8 +210,11 @@ pub fn names(model: &Model) -> Names {
                 n.devices.push((id.clone(), format!("mcu {}", member(id))));
                 n.device_boards.push(d.board.clone());
             }
-            Object::Probe(_) if n.probe.is_none() => {
+            // The bed probe: the one Z homes against, else the first (an
+            // eddy probe that is configured and not the Z endstop).
+            Object::Probe(p) if n.probe.is_none() || (p.z_endstop && !n.probe_z_endstop) => {
                 n.probe = Some((id.clone(), member(id).to_string()));
+                n.probe_z_endstop = p.z_endstop;
             }
             _ => {}
         }
@@ -702,7 +707,8 @@ fn exclude_object(job: Option<&JobObj>, ctx: &ViewCtx) -> Value {
     })
 }
 
-/// `probe`: Kiseki publishes the probe's kind and nothing else, so the
+/// `probe`: the object carries the probe's kind and name. The model also
+/// publishes its offset and `z_endstop`, but not a live query, so the
 /// query figures are placeholders (K-717).
 fn probe(kind: &str, name: &str) -> Value {
     json!({
@@ -922,6 +928,7 @@ pub(crate) mod tests {
                 duty: Some(0.25),
                 control: Some("model".into()),
                 max_target: Some(300.0),
+                kind: None,
                 c_per_code: None,
             })
         };
@@ -952,6 +959,7 @@ pub(crate) mod tests {
             part_fan: Some("fans.part".into()),
             extruder_steppers: Some(vec!["steppers.extruder".into()]),
             offset: Default::default(),
+            firmware_retraction: false,
         };
         Model {
             seq: 1,
@@ -983,14 +991,17 @@ pub(crate) mod tests {
                             x: kiseki_api::objects::AxisRange {
                                 min: Some(0.0),
                                 max: Some(235.0),
+                                homing: None,
                             },
                             y: kiseki_api::objects::AxisRange {
                                 min: Some(0.0),
                                 max: Some(235.0),
+                                homing: None,
                             },
                             z: kiseki_api::objects::AxisRange {
                                 min: Some(0.0),
                                 max: Some(250.0),
+                                homing: None,
                             },
                         },
                         kinematics: KinematicsLimits {
@@ -1081,6 +1092,8 @@ pub(crate) mod tests {
                     "probes.eddy".into(),
                     Object::Probe(ProbeObj {
                         kind: "eddy".into(),
+                        offset: Default::default(),
+                        z_endstop: true,
                     }),
                 ),
                 (
@@ -1180,6 +1193,7 @@ pub(crate) mod tests {
                 part_fan: None,
                 extruder_steppers: None,
                 offset: Default::default(),
+                firmware_retraction: false,
             }),
         ));
         m
@@ -1266,6 +1280,35 @@ pub(crate) mod tests {
             n.probe.as_ref().map(|(i, p)| (i.as_str(), p.as_str())),
             Some(("probes.eddy", "eddy"))
         );
+    }
+
+    /// With an eddy probe that Z does not home against listed first, the
+    /// `probe` object is the probe Z homes against (`probes.z`, a switch).
+    #[test]
+    fn the_probe_is_the_one_z_homes_against() {
+        let mut m = model();
+        for (id, o) in &mut m.objects {
+            if id == "probes.eddy"
+                && let Object::Probe(p) = o
+            {
+                p.z_endstop = false;
+            }
+        }
+        m.objects.push((
+            "probes.z".into(),
+            Object::Probe(ProbeObj {
+                kind: "switch".into(),
+                offset: Default::default(),
+                z_endstop: true,
+            }),
+        ));
+        let n = names(&m);
+        assert_eq!(
+            n.probe.as_ref().map(|(i, p)| (i.as_str(), p.as_str())),
+            Some(("probes.z", "z"))
+        );
+        let v = build(&m, &ViewCtx::default());
+        assert_eq!(v["probe"]["name"], json!("switch z"));
     }
 
     #[test]

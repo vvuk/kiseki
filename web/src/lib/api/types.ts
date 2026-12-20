@@ -71,6 +71,7 @@ export type AbortEffect = (typeof ABORT_EFFECTS)[number];
 export const KINDS = [
   'daemon',
   'config',
+  'capabilities',
   'machine',
   'motion',
   'toolhead',
@@ -89,6 +90,7 @@ export const KINDS = [
   'mesh',
   'eddy_calibration',
   'probe',
+  'accelerometer',
   'sim',
 ] as const;
 export type Kind = (typeof KINDS)[number];
@@ -939,6 +941,8 @@ export interface DaemonObj {
 export interface AxisRange {
   min: N;
   max: N;
+  /** What the axis homes against (`switch`, `sensorless`, `eddy`, `load_cell`); null: no homing. */
+  homing: S;
 }
 export interface ConfigObj {
   ok: boolean;
@@ -948,6 +952,20 @@ export interface ConfigObj {
   diagnostics: ConfigDiagnostic[];
   axes: { x: AxisRange; y: AxisRange; z: AxisRange };
   kinematics: { max_velocity: N; max_accel: N; square_corner_velocity: N };
+}
+/** Whether the config allows a procedure; `reason` is the daemon's refusal text when not. */
+export interface Capability {
+  available: boolean;
+  reason: S;
+}
+/** The machine-wide procedures the loaded config allows; every field null while it does not load. */
+export interface CapabilitiesObj {
+  probe: Capability | null;
+  bed_mesh: Capability | null;
+  z_tilt: Capability | null;
+  eddy_calibration: Capability | null;
+  resonance_x: Capability | null;
+  resonance_y: Capability | null;
 }
 export interface MachineObj {
   state: S;
@@ -987,6 +1005,8 @@ export interface ToolheadObj {
   /** The extruder's steppers by id; null without an extruder. */
   extruder_steppers: string[] | null;
   offset: Axes3;
+  /** Its extruder has firmware retraction (G10, G11). */
+  firmware_retraction: boolean;
 }
 export interface ShaperAxis {
   type: S;
@@ -1009,6 +1029,8 @@ export interface HeaterObj {
   duty: N;
   control: S;
   max_target: N;
+  /** What it heats: `bed`, `hotend`, `chamber`, `other`. */
+  kind: S;
   c_per_code: N;
 }
 export interface FanObj {
@@ -1045,6 +1067,8 @@ export interface DeviceObj {
 export interface StepperObj {
   device: S;
   index: N;
+  /** Its register-bus driver (`tmc2209`, `tmc5160`); null: none. */
+  driver: S;
   usteps: N;
   mm: N;
 }
@@ -1096,7 +1120,20 @@ export interface EddyCalibrationObj {
   closed: S;
 }
 export interface ProbeObj {
+  /** `eddy`, `switch` or `load_cell`. */
   kind: string;
+  /** Probe minus nozzle, mm. */
+  offset: { x: number; y: number };
+  /** Z homes against it. */
+  z_endstop: boolean;
+}
+export interface AccelerometerObj {
+  /** Its device by id (`devices.toolhead`). */
+  device: string;
+  /** `adxl345` or `lis2dw12`. */
+  chip: string;
+  /** The axes `resonance-test` measures with it (`x`, `y`). */
+  axes: string[];
 }
 export interface SimObj {
   toolhead: Axes3 | null;
@@ -1106,6 +1143,7 @@ export interface SimObj {
 export interface ObjectKinds {
   daemon: DaemonObj;
   config: ConfigObj;
+  capabilities: CapabilitiesObj;
   machine: MachineObj;
   motion: MotionObj;
   toolhead: ToolheadObj;
@@ -1124,6 +1162,7 @@ export interface ObjectKinds {
   mesh: MeshObj;
   eddy_calibration: EddyCalibrationObj;
   probe: ProbeObj;
+  accelerometer: AccelerometerObj;
   sim: SimObj;
 }
 /** One field or member of a kind (`objects.schema`). */

@@ -9,13 +9,15 @@
 
 use crate::convert;
 use kiseki_api::objects::{
-    Axes3, Axes3Opt, Axes4Opt, AxesBool, AxisRange, ConfigAxes, ConfigObj, DaemonObj, DeviceObj,
-    EddyCalibrationObj, FactorsObj, FanObj, FilesObj, GcodeOffsetObj, HeaterObj, JobObj,
-    JobReportObj, KinematicsLimits, LastMove, LedObj, MachineObj, MeshObj, MotionObj, Object,
-    ProbeObj, SensorObj, ShaperAxis, ShaperObj, SimObj, StepperObj, TOOLHEAD_VIEW, ToolheadObj,
+    AccelerometerObj, Axes2, Axes3, Axes3Opt, Axes4Opt, AxesBool, AxisRange, CapabilitiesObj,
+    Capability, ConfigAxes, ConfigObj, DaemonObj, DeviceObj, EddyCalibrationObj, FactorsObj,
+    FanObj, FilesObj, GcodeOffsetObj, HeaterObj, JobObj, JobReportObj, KinematicsLimits, LastMove,
+    LedObj, MachineObj, MeshObj, MotionObj, Object, ProbeObj, SensorObj, ShaperAxis, ShaperObj,
+    SimObj, StepperObj, TOOLHEAD_VIEW, ToolheadObj,
 };
 use kiseki_api::{ConfigState, EddyState, FileInfo, JobReport, JobStatus};
 use kiseki_config::PrinterConfig;
+use kiseki_config::capabilities as caps;
 use kiseki_machine::{FanStatus, Machine, Status};
 use std::time::Duration;
 
@@ -49,6 +51,16 @@ pub(crate) struct Statics {
     pub active: Option<usize>,
     /// The eddy probe's name.
     pub eddy_probe: Option<String>,
+    /// What the config allows (`None`: the config did not load).
+    pub capabilities: Option<CapabilitiesObj>,
+    /// (heater name, what it heats: `bed`, `hotend`, ...).
+    pub heater_kinds: Vec<(String, &'static str)>,
+    /// (stepper name, its register-bus driver: `tmc2209`, `tmc5160`).
+    pub stepper_drivers: Vec<(String, &'static str)>,
+    /// The bed probes (`kiseki_config::capabilities::probes`), by name.
+    pub probes: Vec<(String, ProbeObj)>,
+    /// The accelerometers, by name.
+    pub accelerometers: Vec<(String, AccelerometerObj)>,
 }
 
 /// The static fields of one toolhead.
@@ -66,6 +78,8 @@ pub(crate) struct ToolheadStatic {
     pub heater: Option<String>,
     /// Part fan name.
     pub part_fan: Option<String>,
+    /// Its extruder has `retraction`.
+    pub firmware_retraction: bool,
 }
 
 impl Statics {
@@ -86,6 +100,7 @@ impl Statics {
                 .map_or(AxisRange::default(), |a| AxisRange {
                     min: Some(a.min),
                     max: Some(a.max),
+                    homing: caps::homing_kind(a).map(|k| k.name().to_string()),
                 })
         };
         let k = &c.kinematics;
@@ -149,7 +164,76 @@ impl Statics {
             toolheads,
             active,
             eddy_probe: c.eddy_probe.as_ref().map(|p| p.name.clone()),
+            capabilities: Some(capabilities(c)),
+            heater_kinds: c
+                .heaters
+                .iter()
+                .map(|h| (h.name.clone(), h.kind.as_str()))
+                .collect(),
+            stepper_drivers: c
+                .steppers
+                .iter()
+                .filter_map(|s| {
+                    let d = match s.driver.as_ref()?.kind {
+                        kiseki_config::ModuleKind::Tmc2209 => "tmc2209",
+                        kiseki_config::ModuleKind::Tmc5160 => "tmc5160",
+                        kiseki_config::ModuleKind::Plain => return None,
+                    };
+                    Some((s.name.clone(), d))
+                })
+                .collect(),
+            probes: caps::probes(c)
+                .into_iter()
+                .map(|p| {
+                    (
+                        p.name,
+                        ProbeObj {
+                            kind: p.kind.name().into(),
+                            offset: Axes2 {
+                                x: p.offset.0,
+                                y: p.offset.1,
+                            },
+                            z_endstop: p.z_endstop,
+                        },
+                    )
+                })
+                .collect(),
+            accelerometers: c
+                .accelerometers
+                .iter()
+                .map(|a| {
+                    let device = c
+                        .devices
+                        .get(a.device)
+                        .map_or_else(String::new, |d| format!("devices.{}", d.name));
+                    let axes = caps::accelerometer_axes(c, a)
+                        .into_iter()
+                        .map(|x| x.name().to_string())
+                        .collect();
+                    (
+                        a.name.clone(),
+                        AccelerometerObj {
+                            device,
+                            chip: a.kind.board_kind().into(),
+                            axes,
+                        },
+                    )
+                })
+                .collect(),
         }
+    }
+}
+
+/// `capabilities` of a loaded config (`kiseki_config::capabilities`).
+fn capabilities(c: &PrinterConfig) -> CapabilitiesObj {
+    let k = c.capabilities();
+    CapabilitiesObj {
+        probe: Some(Capability::of(&k.probe)),
+        bed_mesh: Some(Capability::of(&k.bed_mesh)),
+        z_tilt: Some(Capability::of(&k.z_tilt)),
+        eddy_calibration: Some(Capability::of(&k.eddy_calibration)),
+        resonance_x: Some(Capability::of(&k.resonance_x)),
+        resonance_y: Some(Capability::of(&k.resonance_y)),
     }
 }
 
@@ -174,6 +258,7 @@ fn toolheads(c: &PrinterConfig) -> Vec<ToolheadStatic> {
                 nozzle_diameter: x.map(|e| e.nozzle_diameter),
                 heater: t.heater.clone(),
                 part_fan: t.part_fan.clone(),
+                firmware_retraction: x.is_some_and(|e| e.retraction.is_some()),
             }
         })
         .collect();
@@ -236,7 +321,7 @@ pub(crate) fn config(s: &Statics, d: &DaemonPart) -> ConfigObj {
         errors: d.config.errors.clone(),
         kind: d.config.kind,
         diagnostics: d.config.diagnostics.clone(),
-        axes: s.axes.unwrap_or_default(),
+        axes: s.axes.clone().unwrap_or_default(),
         kinematics: s.kinematics.unwrap_or_default(),
     }
 }
@@ -318,6 +403,7 @@ pub(crate) fn toolhead(s: &Statics, n: usize, look: Option<&Look<'_>>) -> Toolhe
             .extruder_steppers
             .map(|v| v.iter().map(|x| format!("steppers.{x}")).collect()),
         offset: Axes3::default(),
+        firmware_retraction: st.firmware_retraction,
     }
 }
 
@@ -360,6 +446,11 @@ pub(crate) fn heater(s: &Statics, name: &str, look: Option<&Look<'_>>) -> Heater
         duty: w.as_ref().map(|w| w.duty),
         control: w.and_then(|w| w.control),
         max_target: s.heaters.iter().find(|(n, _)| n == name).map(|(_, m)| *m),
+        kind: s
+            .heater_kinds
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, k)| (*k).to_string()),
         c_per_code,
     }
 }
@@ -454,6 +545,11 @@ pub(crate) fn stepper(s: &Statics, name: &str, look: Option<&Look<'_>>) -> Stepp
             .or_else(|| cfg.map(|c| c.1.clone()))
             .map(|d| format!("devices.{d}")),
         index: m.map(|m| m.index).or_else(|| cfg.map(|c| c.2)),
+        driver: s
+            .stepper_drivers
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, d)| (*d).to_string()),
         usteps: m.map(|m| m.usteps),
         mm: m.map(|m| m.mm),
     }
@@ -516,6 +612,10 @@ pub(crate) fn build(s: &Statics, d: &DaemonPart, look: Option<&Look<'_>>) -> Vec
     let mut v: Vec<(String, Object)> = vec![
         ("daemon".into(), Object::Daemon(daemon(d))),
         ("config".into(), Object::Config(config(s, d))),
+        (
+            "capabilities".into(),
+            Object::Capabilities(s.capabilities.clone().unwrap_or_default()),
+        ),
         ("machine".into(), Object::Machine(machine(look))),
         ("motion".into(), Object::Motion(motion(look))),
     ];
@@ -598,12 +698,13 @@ pub(crate) fn build(s: &Statics, d: &DaemonPart, look: Option<&Look<'_>>) -> Vec
         let o = Object::Stepper(stepper(s, &n, look));
         v.push((format!("steppers.{n}"), o));
     }
-    if let Some(p) = &s.eddy_probe {
+    for (n, p) in &s.probes {
+        v.push((format!("probes.{n}"), Object::Probe(p.clone())));
+    }
+    for (n, a) in &s.accelerometers {
         v.push((
-            format!("probes.{p}"),
-            Object::Probe(ProbeObj {
-                kind: "eddy".into(),
-            }),
+            format!("accelerometers.{n}"),
+            Object::Accelerometer(a.clone()),
         ));
     }
     v.push((
@@ -714,6 +815,7 @@ pub(crate) fn view(s: &Statics, look: Option<&Look<'_>>) -> ToolheadObj {
             part_fan: None,
             extruder_steppers: None,
             offset: Axes3::default(),
+            firmware_retraction: false,
         },
     }
 }
@@ -795,6 +897,7 @@ mod tests {
                 nozzle_diameter: Some(0.4),
                 heater: Some("hotend".into()),
                 part_fan: Some("part".into()),
+                firmware_retraction: true,
             },
             ToolheadStatic {
                 tool: 1,
@@ -804,6 +907,7 @@ mod tests {
                 nozzle_diameter: Some(0.6),
                 heater: Some("hotend1".into()),
                 part_fan: None,
+                firmware_retraction: false,
             },
         ];
         let d = daemon_part();
@@ -954,6 +1058,75 @@ mod tests {
         ));
         assert!(live_object_static(&s, "toolheads.t02").is_none());
         assert!(live_object_static(&s, "toolheads.t1").is_none());
+    }
+
+    /// The static facts of `docs/proposals/capabilities-proposal.md`
+    /// section 4 come from the config: what each axis homes against, what
+    /// each heater heats, each stepper's driver, the toolhead's firmware
+    /// retraction, the probes (a switch Z homes against is `probes.z`) and
+    /// the accelerometers with their axes; `capabilities` is the config's.
+    #[test]
+    fn the_static_facts_come_from_the_config() {
+        use serde_json::json;
+        let v = model_of("../../configs/printers/trident-manta-ebb36.kdl").values();
+        let axes = &v["config"]["axes"];
+        assert_eq!(axes["x"]["homing"], json!("sensorless"));
+        assert_eq!(axes["z"]["homing"], json!("switch"));
+        assert_eq!(v["heaters.bed"]["kind"], json!("bed"));
+        assert_eq!(v["heaters.hotend"]["kind"], json!("hotend"));
+        assert_eq!(v["steppers.belt-a"]["driver"], json!("tmc2209"));
+        assert_eq!(v["toolheads.t0"]["firmware_retraction"], json!(false));
+        assert_eq!(
+            v["probes.z"],
+            json!({"kind": "switch", "offset": {"x": 0.0, "y": 0.0}, "z_endstop": true})
+        );
+        assert_eq!(
+            v["capabilities"]["z_tilt"],
+            json!({"available": true, "reason": null})
+        );
+        assert_eq!(
+            v["capabilities"]["eddy_calibration"]["available"],
+            json!(false)
+        );
+        assert!(!v.keys().any(|k| k.starts_with("accelerometers.")));
+        // The eddy Ender: its probe, Z homing on it, firmware retraction.
+        let v = model_of("../../configs/printers/ender3-skr-mini-test-fixture.kdl").values();
+        assert_eq!(v["config"]["axes"]["z"]["homing"], json!("eddy"));
+        assert_eq!(v["probes.eddy"]["kind"], json!("eddy"));
+        assert_eq!(v["probes.eddy"]["z_endstop"], json!(true));
+        assert!(!v.contains_key("probes.z"));
+        assert_eq!(v["toolheads.t0"]["firmware_retraction"], json!(true));
+        assert_eq!(v["toolhead"]["firmware_retraction"], json!(true));
+        // An accelerometer measuring both axes.
+        let v = model_of("../../configs/sim/corexy-accel-ebb36.kdl").values();
+        assert_eq!(
+            v["accelerometers.toolhead"],
+            json!({"device": "devices.tool", "chip": "adxl345", "axes": ["x", "y"]})
+        );
+        assert_eq!(v["capabilities"]["resonance_y"]["available"], json!(true));
+        // The load cell Z homes against is a probe.
+        let v = model_of("../../configs/sim/sovol-sv06-ace-load-cell.kdl").values();
+        assert_eq!(v["config"]["axes"]["z"]["homing"], json!("load_cell"));
+        let cell: Vec<&String> = v.keys().filter(|k| k.starts_with("probes.")).collect();
+        assert_eq!(cell.len(), 1, "{cell:?}");
+        assert_eq!(v[cell[0]]["kind"], json!("load_cell"));
+        // Without a config every capability is null.
+        let m = Model {
+            seq: 1,
+            generation: 1,
+            objects: build(&Statics::of(None), &daemon_part(), None),
+        };
+        let caps = &m.values()["capabilities"];
+        for f in [
+            "probe",
+            "bed_mesh",
+            "z_tilt",
+            "eddy_calibration",
+            "resonance_x",
+            "resonance_y",
+        ] {
+            assert_eq!(caps[f], serde_json::Value::Null, "{f}");
+        }
     }
 
     /// `live_object`'s toolhead lookup, without a machine.

@@ -2,7 +2,8 @@
 
 Status: design decided 2026-12-19 (user: the two-part shape, a fixed
 struct with reasons, every field of section 4, `probes.z`, the object
-model only). Nothing is built.
+model only). Slice 1 (daemon and API) is built; slices 2 to 4 are not
+(section 8).
 
 Read `docs/proposals/api-object-model-proposal.md` first: this proposal
 adds one kind, one collection and some fields to that model, and follows
@@ -191,3 +192,54 @@ touchscreen are checked for this in slice 1.
 4. **Terminal interface.** The same for its calibration tab.
 
 Slices 2 to 4 depend on slice 1 only.
+
+## 8. As built
+
+Slice 1, as section 7 describes it, with these details:
+
+* **The rules.** `kiseki_config::capabilities` has one function per
+  capability (`probe`, `bed_mesh`, `z_tilt`, `eddy_calibration`,
+  `resonance`), each `Result<_, String>` whose error is the refusal
+  text, and `PrinterConfig::capabilities` gathers them. `probes` lists
+  the bed probes, `homing_kind` gives `config.axes.<axis>.homing` and
+  `accelerometer_axes` gives an accelerometer's `axes`. The reason texts
+  are the refusal texts the machine already had.
+* **`bed_mesh` and `z_tilt` without a probe** carry the probe's reason:
+  that is what the procedure is refused with.
+* **Refusal order.** The machine's config checks now come before its
+  checks of the moment. Z tilt and the bed mesh are refused for a missing
+  probe before "not homed"; the resonance measurement is refused for a
+  missing accelerometer after the machine-state and axis checks and
+  before "not homed".
+* **A named accelerometer.** `resonance.check` and `resonance.measure`
+  with `accel` measure with that sensor whatever `resonance-test` says;
+  the capability covers the call without it.
+* **`probes.z` cannot be taken.** Config load refuses the name `z` for
+  any node but the axis (every named node shares one namespace), so an
+  eddy probe or load cell cannot hide the switch probe's id.
+* **No probe, no prefix.** The bed mesh and Z tilt refusal for a missing
+  probe lost its `bed-mesh:` / `z-tilt:` prefix and comes before "not
+  homed". Only a config built in code can reach it: config load refuses
+  both without a usable probe.
+* **Available is not "will run".** Some refusals depend on the config
+  but sit outside the capabilities, such as the resonance sweep's
+  frequency band, travel and stream limits, and the saved-data check of
+  `eddy.start`. A front end reads `available` as "the config allows it".
+* **A listed probe can still not probe.** An eddy probe is listed
+  whenever it is configured, also when Z homing keeps it from probing
+  (`capabilities.probe` is then unavailable). Gate probing on
+  `capabilities.probe`, never on the listing.
+* **Nullable facts.** `heaters.<name>.kind` and `steppers.<name>.driver`
+  are `null` for a heater or stepper that the loaded config does not
+  name. `firmware_retraction` is false without an extruder, and false in
+  the `toolhead` view with no toolhead active.
+* **Macros.** Every new leaf is a macro name, such as
+  `printer.capabilities.z_tilt.available`. `accelerometers.<name>.axes`
+  is an array and, like every array, not a macro value.
+* **Methods.** The `accelerometer` kind lists `accel.record` (parameter
+  `accel`); `capabilities` lists none.
+* **Section 5 check.** The web interface, `ks-gui`, `ks-tui` and `ks`
+  read the eddy probe from `calibration.eddy` (the state document's
+  `eddy`), never from a `probes` object, so nothing there changed.
+  `ks-moonraker` published its `probe` object for the first `probes`
+  member; it now prefers the probe Z homes against.

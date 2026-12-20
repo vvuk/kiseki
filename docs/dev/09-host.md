@@ -583,9 +583,40 @@ heater or fan name. The view `toolhead` is the active one (the machine's
 the hotend and the part fan through these relations: `ks-moonraker`'s
 `extruder` objects (`view.rs`), the web's heater colours and presets
 (`toolheadHeaters` in `status.ts`), the TUI's (`panel::tool_heaters`)
-and the GUI's (`Extra::hotend`). Only the bed and the chamber are still
-told by name (`bed`, `plate`, `chamber`, `enclosure`): the model does not
-publish a heater's kind.
+and the GUI's (`Extra::hotend`). The model publishes each heater's
+`kind` (`heaters.<name>.kind`), but the clients still tell the bed and
+the chamber by name (`bed`, `plate`, `chamber`, `enclosure`).
+
+**What the printer can do.** The singleton `capabilities` has one field
+per machine-wide procedure that a valid config can lack: `probe`,
+`bed_mesh`, `z_tilt`, `eddy_calibration`, `resonance_x` and
+`resonance_y`. Each is `{available, reason}`, and `null` while the config
+does not load. Readiness (homed, calibrated, faulted) is not a
+capability.
+
+Each capability comes from one function of `kiseki_config::capabilities`
+(`PrinterConfig::capabilities` calls them all). The machine's refusal of
+the procedure calls the same function for its config check
+(`Inner::bed_probe`, `z_tilt_cfg`, `mesh_calibrate`, `resonance_plan`,
+`eddy_probe_ref`), so `reason` is the text of the refusal. Each such
+check comes before the procedure's check that the axes are homed.
+
+The facts beside it are static fields of the objects:
+
+| field | values |
+|---|---|
+| `config.axes.<x/y/z>.homing` | `switch`, `sensorless`, `eddy`, `load_cell`; `null` without homing |
+| `heaters.<name>.kind` | `bed`, `hotend`, `chamber`, `other` |
+| `steppers.<name>.driver` | `tmc2209`, `tmc5160`; `null` for a driver Kiseki does not set up |
+| `toolheads.t<n>.firmware_retraction` | its extruder has `retraction` |
+| `probes.<name>` | `kind`, `offset.x`, `offset.y`, `z_endstop` |
+| `accelerometers.<name>` | `device`, `chip`, and the `axes` that `resonance-test` measures with it |
+
+The bed probes are listed by `capabilities::probes`: the eddy probe, the
+load cell Z homes against, and a switch Z homes against when it can
+probe. The switch has no name in the config, so its id is `probes.z`.
+The design is in
+[`docs/proposals/capabilities-proposal.md`](../proposals/capabilities-proposal.md).
 
 The publisher never waits for the machine lock (`Machine::try_status`).
 During a long operation such as a homing approach the model still

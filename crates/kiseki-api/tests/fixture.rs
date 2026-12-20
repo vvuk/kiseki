@@ -300,6 +300,7 @@ fn enums() -> Value {
         match v {
             Kind::Daemon
             | Kind::Config
+            | Kind::Capabilities
             | Kind::Machine
             | Kind::Motion
             | Kind::Toolhead
@@ -318,6 +319,7 @@ fn enums() -> Value {
             | Kind::Mesh
             | Kind::EddyCalibration
             | Kind::Probe
+            | Kind::Accelerometer
             | Kind::Sim => {}
         }
     }
@@ -405,6 +407,7 @@ fn kinds() -> Vec<(&'static str, Object)> {
         part_fan: Some("fans.part".into()),
         extruder_steppers: Some(vec!["steppers.extruder".into()]),
         offset: Axes3::default(),
+        firmware_retraction: true,
     };
     let st = diagnostics();
     vec![
@@ -434,14 +437,17 @@ fn kinds() -> Vec<(&'static str, Object)> {
                     x: AxisRange {
                         min: Some(0.0),
                         max: Some(250.0),
+                        homing: Some("sensorless".into()),
                     },
                     y: AxisRange {
                         min: Some(0.0),
                         max: Some(250.0),
+                        homing: Some("switch".into()),
                     },
                     z: AxisRange {
                         min: Some(-2.0),
                         max: Some(250.0),
+                        homing: Some("eddy".into()),
                     },
                 },
                 kinematics: KinematicsLimits {
@@ -449,6 +455,42 @@ fn kinds() -> Vec<(&'static str, Object)> {
                     max_accel: Some(3000.0),
                     square_corner_velocity: Some(5.0),
                 },
+            }),
+        ),
+        (
+            "capabilities",
+            // Every reason set (the fixture has every `Option` filled).
+            Object::Capabilities(CapabilitiesObj {
+                probe: Some(Capability {
+                    available: false,
+                    reason: Some("the Z axis has no homing".into()),
+                }),
+                bed_mesh: Some(Capability {
+                    available: false,
+                    reason: Some("the Z axis has no homing".into()),
+                }),
+                z_tilt: Some(Capability {
+                    available: false,
+                    reason: Some(
+                        "no `z-tilt` in the printer config (pivots and probe points, docs/config.md \"Z tilt\")"
+                            .into(),
+                    ),
+                }),
+                eddy_calibration: Some(Capability {
+                    available: false,
+                    reason: Some("the config has no `eddy probe`".into()),
+                }),
+                resonance_x: Some(Capability {
+                    available: false,
+                    reason: Some("no accelerometer measures X: name one in resonance-test (`accel \"NAME\" axes=\"x\"`)".into()),
+                }),
+                resonance_y: Some(Capability {
+                    available: false,
+                    reason: Some(
+                        "no accelerometer measures Y: name one in resonance-test (`accel \"NAME\" axes=\"y\"`)"
+                            .into(),
+                    ),
+                }),
             }),
         ),
         (
@@ -518,6 +560,7 @@ fn kinds() -> Vec<(&'static str, Object)> {
                 duty: Some(0.41),
                 control: Some("model".into()),
                 max_target: Some(120.0),
+                kind: Some("bed".into()),
                 c_per_code: Some(0.05),
             }),
         ),
@@ -564,6 +607,7 @@ fn kinds() -> Vec<(&'static str, Object)> {
             Object::Stepper(StepperObj {
                 device: Some("devices.main".into()),
                 index: Some(0),
+                driver: Some("tmc2209".into()),
                 usteps: Some(12800),
                 mm: Some(40.0),
             }),
@@ -572,6 +616,16 @@ fn kinds() -> Vec<(&'static str, Object)> {
             "probes.eddy",
             Object::Probe(ProbeObj {
                 kind: "eddy".into(),
+                offset: Axes2 { x: 0.0, y: 25.0 },
+                z_endstop: true,
+            }),
+        ),
+        (
+            "accelerometers.toolhead",
+            Object::Accelerometer(AccelerometerObj {
+                device: "devices.toolhead".into(),
+                chip: "adxl345".into(),
+                axes: vec!["x".into(), "y".into()],
             }),
         ),
         ("job", Object::Job(JobObj::from_status(Some(&job_status())))),

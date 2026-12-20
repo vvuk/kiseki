@@ -35,7 +35,8 @@ fn root() -> PathBuf {
 }
 
 /// The Trident with its simulator-only extras (bound fans, standalone
-/// sensors, an LED), flattened, plus a neopixel chain.
+/// sensors, an LED), flattened, plus a neopixel chain and the EBB36's
+/// accelerometer measuring X.
 fn trident_text() -> String {
     let printer =
         std::fs::read_to_string(root().join("configs/printers/trident-manta-ebb36.kdl")).unwrap();
@@ -50,6 +51,7 @@ fn trident_text() -> String {
         + "\n"
         + &extras
         + "\nneopixel \"strip\" output=\"tool:RGB\" {\n    count 3\n    default 0 0 0.2\n}\n"
+        + "\nspi-bus \"accel\" from=\"tool:SPI2-BUS\"\naccelerometer \"toolhead\" from=\"tool:ADXL345\" bus=\"accel\"\nresonance-test {\n    accel \"toolhead\" axes=\"x\"\n}\n"
 }
 
 fn ender_text() -> String {

@@ -27,9 +27,9 @@ use crate::homing::TrigErr;
 use crate::kinematics::KinematicsModel;
 use crate::machine::Inner;
 use kiseki_config::Axis;
+use kiseki_config::capabilities::ZProbe;
 use kiseki_config::eddy_probe::MapHeight;
 use kiseki_config::probing::GuardNeed;
-use kiseki_config::probing::ProbeHeight;
 use kiseki_config::ztilt::PROBE_DEPTH_MARGIN;
 use kiseki_host::HostError;
 use kiseki_host::trigger::Outcome;
@@ -191,114 +191,94 @@ impl Inner {
     ) -> Result<BedProbe, MachineError> {
         // A new procedure: the travel guard's record of an earlier one goes.
         self.guard_stop = None;
-        let zc = self.cfg.axis(Axis::Z);
-        let h = zc
+        // The config's rule, the one the API's `capabilities.probe` reports
+        // (`kiseki_config::capabilities::probe`); then what the moment
+        // allows.
+        let zp = kiseki_config::capabilities::probe(&self.cfg).map_err(probe_err)?;
+        let trigger = self
+            .cfg
+            .axis(Axis::Z)
             .homing
             .as_ref()
-            .ok_or_else(|| probe_err("the Z axis has no homing"))?;
-        if h.direction != kiseki_config::Direction::Min || h.xy.is_none() {
-            return Err(probe_err(
-                "probing needs Z homing toward min on the probe at an `xy-position` (the measured heights are relative to the bed there)",
-            ));
-        }
-        if zc.eddy_probe.is_some() {
-            let p = self
-                .eddy_probe
-                .as_ref()
-                .ok_or_else(|| probe_err("the config has no `probe`"))?;
-            if let Err(e) = &p.ready {
-                return Err(probe_err(format!(
-                    "probe `{}` is not working ({e})",
-                    p.cfg.name
-                )));
-            }
-            if p.map.is_none() {
-                return Err(probe_err(format!(
-                    "probe `{}` is not calibrated: {}",
-                    p.cfg.name,
-                    p.problem.clone().unwrap_or_default()
-                )));
-            }
-            if p.session.is_some() {
-                return Err(probe_err(
-                    "a probe calibration session is open (`ks eddy accept` or `abort`)",
-                ));
-            }
-            // Config load resolves `scan-height` for an eddy Z endstop; a
-            // config built in code with the switch `lift` is refused rather
-            // than read as the scan height.
-            let ProbeHeight::ScanHeight(scan_height) = self.cfg.probing.height else {
-                return Err(probe_err(
-                    "the Z endstop is the eddy probe but the probing height is a switch `lift`: set `probing { scan-height }`",
-                ));
-            };
-            // The reading window of the caller's depth (config load
-            // checks the same for the bed mesh and Z tilt; `probe.at`,
-            // and a config built in code, are checked only here).
-            if let Some((depth, name)) = window
-                && let Some(m) = kiseki_config::probing::eddy_window_problem(
+            .map_or(0.0, |h| h.position);
+        match zp {
+            ZProbe::Eddy { scan_height } => {
+                let p = self
+                    .eddy_probe
+                    .as_ref()
+                    .ok_or_else(|| probe_err("the config has no `probe`"))?;
+                if let Err(e) = &p.ready {
+                    return Err(probe_err(format!(
+                        "probe `{}` is not working ({e})",
+                        p.cfg.name
+                    )));
+                }
+                if p.map.is_none() {
+                    return Err(probe_err(format!(
+                        "probe `{}` is not calibrated: {}",
+                        p.cfg.name,
+                        p.problem.clone().unwrap_or_default()
+                    )));
+                }
+                if p.session.is_some() {
+                    return Err(probe_err(
+                        "a probe calibration session is open (`ks eddy accept` or `abort`)",
+                    ));
+                }
+                // The reading window of the caller's depth (config load
+                // checks the same for the bed mesh and Z tilt; `probe.at`,
+                // and a config built in code, are checked only here).
+                if let Some((depth, name)) = window
+                    && let Some(m) = kiseki_config::probing::eddy_window_problem(
+                        scan_height,
+                        depth,
+                        name,
+                        p.cfg.calibrate.height,
+                    )
+                {
+                    return Err(probe_err(m));
+                }
+                // The travel guard's rule for the same depth (config load
+                // checks it for the bed mesh and Z tilt, and for `probe.at`
+                // when neither is configured).
+                if let Some((depth, name)) = window
+                    && let Some((m, help)) = kiseki_config::probing::guard_problem(
+                        &self.cfg.probing,
+                        p.cfg.offset,
+                        self.guard_speeds(),
+                        (depth, name),
+                        p.cfg.calibrate.height,
+                    )
+                {
+                    return Err(probe_err(format!("{m}: {help}")));
+                }
+                Ok(BedProbe::Eddy {
+                    offset: self.cfg.probe_xy_offset(),
                     scan_height,
-                    depth,
-                    name,
-                    p.cfg.calibrate.height,
-                )
-            {
-                return Err(probe_err(m));
+                })
             }
-            // The travel guard's rule for the same depth (config load
-            // checks it for the bed mesh and Z tilt, and for `probe.at`
-            // when neither is configured).
-            if let Some((depth, name)) = window
-                && let Some((m, help)) = kiseki_config::probing::guard_problem(
-                    &self.cfg.probing,
-                    p.cfg.offset,
-                    self.guard_speeds(),
-                    (depth, name),
-                    p.cfg.calibrate.height,
-                )
-            {
-                return Err(probe_err(format!("{m}: {help}")));
+            ZProbe::LoadCell { index, lift } => {
+                let n = self.cfg.load_cells[index].name.clone();
+                self.load_cell_for_probing(&n)?;
+                let i = self
+                    .load_cells
+                    .iter()
+                    .position(|l| l.cfg.name == n)
+                    .ok_or_else(|| probe_err(format!("no load cell `{n}`")))?;
+                Ok(BedProbe::Switch {
+                    trigger,
+                    offset: (0.0, 0.0),
+                    lift,
+                    load_cell: Some(i),
+                })
             }
-            return Ok(BedProbe::Eddy {
-                offset: self.cfg.probe_xy_offset(),
-                scan_height,
-            });
-        }
-        if let Some(n) = zc.load_cell.clone() {
-            self.load_cell_for_probing(&n)?;
-            let i = self
-                .load_cells
-                .iter()
-                .position(|l| l.cfg.name == n)
-                .ok_or_else(|| probe_err(format!("no load cell `{n}`")))?;
-            let ProbeHeight::Lift(lift) = self.cfg.probing.height else {
-                return Err(probe_err(
-                    "the Z endstop is the load cell but the probing height is an eddy `scan-height`: set `probing { lift }`",
-                ));
-            };
-            return Ok(BedProbe::Switch {
-                trigger: h.position,
-                offset: (0.0, 0.0),
+            ZProbe::Switch { offset, lift } => Ok(BedProbe::Switch {
+                trigger,
+                offset,
                 lift,
-                load_cell: Some(i),
-            });
+                load_cell: None,
+            }),
         }
-        if zc.stall.is_some() || zc.endstop.is_none() {
-            return Err(probe_err(
-                "the Z axis has no probe as its endstop: probing needs a switch-type probe (`endstop \"<device>:<input>\"`, with `probe-offset` when it is not at the nozzle) or the eddy probe (`endstop eddy-probe=`)",
-            ));
-        }
-        let ProbeHeight::Lift(lift) = self.cfg.probing.height else {
-            return Err(probe_err(
-                "the Z endstop is a switch probe but the probing height is an eddy `scan-height`: set `probing { lift }`",
-            ));
-        };
-        Ok(BedProbe::Switch {
-            trigger: h.position,
-            offset: zc.probe_offset.unwrap_or((0.0, 0.0)),
-            lift,
-            load_cell: None,
-        })
     }
 
     /// How far below the homing trigger position a switch descent of

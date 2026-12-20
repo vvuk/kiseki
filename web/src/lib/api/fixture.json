@@ -36,6 +36,7 @@
     "kind": [
       "daemon",
       "config",
+      "capabilities",
       "machine",
       "motion",
       "toolhead",
@@ -54,6 +55,7 @@
       "mesh",
       "eddy_calibration",
       "probe",
+      "accelerometer",
       "sim"
     ],
     "level": [
@@ -151,17 +153,54 @@
     "type": "hello"
   },
   "kinds": {
+    "accelerometer": {
+      "axes": [
+        "x",
+        "y"
+      ],
+      "chip": "adxl345",
+      "device": "devices.toolhead"
+    },
+    "capabilities": {
+      "bed_mesh": {
+        "available": false,
+        "reason": "the Z axis has no homing"
+      },
+      "eddy_calibration": {
+        "available": false,
+        "reason": "the config has no `eddy probe`"
+      },
+      "probe": {
+        "available": false,
+        "reason": "the Z axis has no homing"
+      },
+      "resonance_x": {
+        "available": false,
+        "reason": "no accelerometer measures X: name one in resonance-test (`accel \"NAME\" axes=\"x\"`)"
+      },
+      "resonance_y": {
+        "available": false,
+        "reason": "no accelerometer measures Y: name one in resonance-test (`accel \"NAME\" axes=\"y\"`)"
+      },
+      "z_tilt": {
+        "available": false,
+        "reason": "no `z-tilt` in the printer config (pivots and probe points, docs/config.md \"Z tilt\")"
+      }
+    },
     "config": {
       "axes": {
         "x": {
+          "homing": "sensorless",
           "max": 250.0,
           "min": 0.0
         },
         "y": {
+          "homing": "switch",
           "max": 250.0,
           "min": 0.0
         },
         "z": {
+          "homing": "eddy",
           "max": 250.0,
           "min": -2.0
         }
@@ -301,6 +340,7 @@
       "c_per_code": 0.05,
       "control": "model",
       "duty": 0.41,
+      "kind": "bed",
       "max_target": 120.0,
       "target": 60.0,
       "temp": 59.8
@@ -461,7 +501,12 @@
       "velocity": 200.0
     },
     "probe": {
-      "kind": "eddy"
+      "kind": "eddy",
+      "offset": {
+        "x": 0.0,
+        "y": 25.0
+      },
+      "z_endstop": true
     },
     "sensor": {
       "fault": "open circuit",
@@ -489,6 +534,7 @@
     },
     "stepper": {
       "device": "devices.main",
+      "driver": "tmc2209",
       "index": 0,
       "mm": 40.0,
       "usteps": 12800
@@ -499,6 +545,7 @@
         "steppers.extruder"
       ],
       "filament_diameter": 1.75,
+      "firmware_retraction": true,
       "heater": "heaters.hotend",
       "homed": {
         "x": true,
@@ -1622,6 +1669,14 @@
     "objects.get": {
       "generation": 2,
       "objects": {
+        "accelerometers.toolhead": {
+          "axes": [
+            "x",
+            "y"
+          ],
+          "chip": "adxl345",
+          "device": "devices.toolhead"
+        },
         "calibration.eddy": {
           "calibrated": {
             "freq_hz": [
@@ -1679,17 +1734,46 @@
           },
           "uncalibrated": "not calibrated"
         },
+        "capabilities": {
+          "bed_mesh": {
+            "available": false,
+            "reason": "the Z axis has no homing"
+          },
+          "eddy_calibration": {
+            "available": false,
+            "reason": "the config has no `eddy probe`"
+          },
+          "probe": {
+            "available": false,
+            "reason": "the Z axis has no homing"
+          },
+          "resonance_x": {
+            "available": false,
+            "reason": "no accelerometer measures X: name one in resonance-test (`accel \"NAME\" axes=\"x\"`)"
+          },
+          "resonance_y": {
+            "available": false,
+            "reason": "no accelerometer measures Y: name one in resonance-test (`accel \"NAME\" axes=\"y\"`)"
+          },
+          "z_tilt": {
+            "available": false,
+            "reason": "no `z-tilt` in the printer config (pivots and probe points, docs/config.md \"Z tilt\")"
+          }
+        },
         "config": {
           "axes": {
             "x": {
+              "homing": "sensorless",
               "max": 250.0,
               "min": 0.0
             },
             "y": {
+              "homing": "switch",
               "max": 250.0,
               "min": 0.0
             },
             "z": {
+              "homing": "eddy",
               "max": 250.0,
               "min": -2.0
             }
@@ -1772,6 +1856,7 @@
           "c_per_code": 0.05,
           "control": "model",
           "duty": 0.41,
+          "kind": "bed",
           "max_target": 120.0,
           "target": 60.0,
           "temp": 59.8
@@ -1932,7 +2017,12 @@
           "velocity": 200.0
         },
         "probes.eddy": {
-          "kind": "eddy"
+          "kind": "eddy",
+          "offset": {
+            "x": 0.0,
+            "y": 25.0
+          },
+          "z_endstop": true
         },
         "sensors.chamber": {
           "fault": "open circuit",
@@ -1960,6 +2050,7 @@
         },
         "steppers.stepper_x": {
           "device": "devices.main",
+          "driver": "tmc2209",
           "index": 0,
           "mm": 40.0,
           "usteps": 12800
@@ -1970,6 +2061,7 @@
             "steppers.extruder"
           ],
           "filament_diameter": 1.75,
+          "firmware_retraction": true,
           "heater": "heaters.hotend",
           "homed": {
             "x": true,
@@ -2004,6 +2096,7 @@
             "steppers.extruder"
           ],
           "filament_diameter": 1.75,
+          "firmware_retraction": true,
           "heater": "heaters.hotend",
           "homed": {
             "x": true,
@@ -2045,6 +2138,10 @@
         {
           "id": "config",
           "kind": "config"
+        },
+        {
+          "id": "capabilities",
+          "kind": "capabilities"
         },
         {
           "id": "machine",
@@ -2103,6 +2200,10 @@
           "kind": "probe"
         },
         {
+          "id": "accelerometers.toolhead",
+          "kind": "accelerometer"
+        },
+        {
           "id": "job",
           "kind": "job"
         },
@@ -2130,11 +2231,239 @@
     },
     "objects.schema": {
       "kinds": {
+        "accelerometer": {
+          "fields": [
+            {
+              "class": "static",
+              "doc": "The axes `resonance-test` measures with it (`x`, `y`); empty: none.",
+              "enum": null,
+              "items": "string",
+              "nullable": false,
+              "path": "axes",
+              "type": "array",
+              "unit": "none"
+            },
+            {
+              "class": "static",
+              "doc": "The sensor: `adxl345` or `lis2dw12`.",
+              "enum": [
+                "adxl345",
+                "lis2dw12"
+              ],
+              "items": null,
+              "nullable": false,
+              "path": "chip",
+              "type": "string",
+              "unit": "none"
+            },
+            {
+              "class": "static",
+              "doc": "Its device, by object id (`devices.toolhead`).",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "device",
+              "type": "string",
+              "unit": "none"
+            }
+          ],
+          "methods": [
+            {
+              "method": "accel.record",
+              "param": "accel"
+            }
+          ]
+        },
+        "capabilities": {
+          "fields": [
+            {
+              "class": "static",
+              "doc": "The bed mesh (`BED_MESH_CALIBRATE`): `bed-mesh` in the config, and `probe`.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "bed_mesh",
+              "type": "object",
+              "unit": "none"
+            },
+            {
+              "class": "static",
+              "doc": "The config allows the procedure.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "bed_mesh.available",
+              "type": "boolean",
+              "unit": "none"
+            },
+            {
+              "class": "static",
+              "doc": "Why not (`null` when available): the text the daemon refuses the procedure with.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "bed_mesh.reason",
+              "type": "string",
+              "unit": "none"
+            },
+            {
+              "class": "static",
+              "doc": "The eddy probe's calibration (`eddy.start`, `eddy.accept`, `eddy.abort`): the config has an eddy probe.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "eddy_calibration",
+              "type": "object",
+              "unit": "none"
+            },
+            {
+              "class": "static",
+              "doc": "The config allows the procedure.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "eddy_calibration.available",
+              "type": "boolean",
+              "unit": "none"
+            },
+            {
+              "class": "static",
+              "doc": "Why not (`null` when available): the text the daemon refuses the procedure with.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "eddy_calibration.reason",
+              "type": "string",
+              "unit": "none"
+            },
+            {
+              "class": "static",
+              "doc": "Probing the bed (`probe.at`, and every procedure that probes): Z homes toward min at an `xy-position` against an eddy probe, a load cell or a switch.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "probe",
+              "type": "object",
+              "unit": "none"
+            },
+            {
+              "class": "static",
+              "doc": "The config allows the procedure.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "probe.available",
+              "type": "boolean",
+              "unit": "none"
+            },
+            {
+              "class": "static",
+              "doc": "Why not (`null` when available): the text the daemon refuses the procedure with.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "probe.reason",
+              "type": "string",
+              "unit": "none"
+            },
+            {
+              "class": "static",
+              "doc": "The resonance measurement on X (`resonance.check`, `resonance.measure`): an accelerometer measures X in `resonance-test`.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "resonance_x",
+              "type": "object",
+              "unit": "none"
+            },
+            {
+              "class": "static",
+              "doc": "The config allows the procedure.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "resonance_x.available",
+              "type": "boolean",
+              "unit": "none"
+            },
+            {
+              "class": "static",
+              "doc": "Why not (`null` when available): the text the daemon refuses the procedure with.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "resonance_x.reason",
+              "type": "string",
+              "unit": "none"
+            },
+            {
+              "class": "static",
+              "doc": "The resonance measurement on Y: an accelerometer measures Y in `resonance-test`.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "resonance_y",
+              "type": "object",
+              "unit": "none"
+            },
+            {
+              "class": "static",
+              "doc": "The config allows the procedure.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "resonance_y.available",
+              "type": "boolean",
+              "unit": "none"
+            },
+            {
+              "class": "static",
+              "doc": "Why not (`null` when available): the text the daemon refuses the procedure with.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "resonance_y.reason",
+              "type": "string",
+              "unit": "none"
+            },
+            {
+              "class": "static",
+              "doc": "Z tilt (`Z_TILT_ADJUST`): `z-tilt` in the config, and `probe`.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "z_tilt",
+              "type": "object",
+              "unit": "none"
+            },
+            {
+              "class": "static",
+              "doc": "The config allows the procedure.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "z_tilt.available",
+              "type": "boolean",
+              "unit": "none"
+            },
+            {
+              "class": "static",
+              "doc": "Why not (`null` when available): the text the daemon refuses the procedure with.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "z_tilt.reason",
+              "type": "string",
+              "unit": "none"
+            }
+          ],
+          "methods": []
+        },
         "config": {
           "fields": [
             {
               "class": "static",
-              "doc": "Axis limits.",
+              "doc": "Axis limits, and what each axis homes against.",
               "enum": null,
               "items": null,
               "nullable": false,
@@ -2151,6 +2480,21 @@
               "path": "axes.x",
               "type": "object",
               "unit": "mm"
+            },
+            {
+              "class": "static",
+              "doc": "What the axis homes against: `switch`, `sensorless` (a driver's stall detection), `eddy` (the eddy probe), `load_cell`; `null`: the axis has no homing.",
+              "enum": [
+                "switch",
+                "sensorless",
+                "eddy",
+                "load_cell"
+              ],
+              "items": null,
+              "nullable": true,
+              "path": "axes.x.homing",
+              "type": "string",
+              "unit": "none"
             },
             {
               "class": "static",
@@ -2184,6 +2528,21 @@
             },
             {
               "class": "static",
+              "doc": "What the axis homes against: `switch`, `sensorless` (a driver's stall detection), `eddy` (the eddy probe), `load_cell`; `null`: the axis has no homing.",
+              "enum": [
+                "switch",
+                "sensorless",
+                "eddy",
+                "load_cell"
+              ],
+              "items": null,
+              "nullable": true,
+              "path": "axes.y.homing",
+              "type": "string",
+              "unit": "none"
+            },
+            {
+              "class": "static",
               "doc": "Highest position.",
               "enum": null,
               "items": null,
@@ -2211,6 +2570,21 @@
               "path": "axes.z",
               "type": "object",
               "unit": "mm"
+            },
+            {
+              "class": "static",
+              "doc": "What the axis homes against: `switch`, `sensorless` (a driver's stall detection), `eddy` (the eddy probe), `load_cell`; `null`: the axis has no homing.",
+              "enum": [
+                "switch",
+                "sensorless",
+                "eddy",
+                "load_cell"
+              ],
+              "items": null,
+              "nullable": true,
+              "path": "axes.z.homing",
+              "type": "string",
+              "unit": "none"
             },
             {
               "class": "static",
@@ -3185,6 +3559,21 @@
               "path": "duty",
               "type": "number",
               "unit": "fraction"
+            },
+            {
+              "class": "static",
+              "doc": "What it heats (the config's `kind`): `bed`, `hotend`, `chamber`, `other` (`null`: not in the loaded config).",
+              "enum": [
+                "bed",
+                "hotend",
+                "chamber",
+                "other"
+              ],
+              "items": null,
+              "nullable": true,
+              "path": "kind",
+              "type": "string",
+              "unit": "none"
             },
             {
               "class": "static",
@@ -4223,14 +4612,56 @@
           "fields": [
             {
               "class": "static",
-              "doc": "`eddy`.",
+              "doc": "`eddy`, `switch` or `load_cell`.",
               "enum": [
-                "eddy"
+                "eddy",
+                "switch",
+                "load_cell"
               ],
               "items": null,
               "nullable": false,
               "path": "kind",
               "type": "string",
+              "unit": "none"
+            },
+            {
+              "class": "static",
+              "doc": "Where it measures, the probe minus the nozzle (0 for a load cell).",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "offset",
+              "type": "object",
+              "unit": "mm"
+            },
+            {
+              "class": "static",
+              "doc": "X.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "offset.x",
+              "type": "number",
+              "unit": "mm"
+            },
+            {
+              "class": "static",
+              "doc": "Y.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "offset.y",
+              "type": "number",
+              "unit": "mm"
+            },
+            {
+              "class": "static",
+              "doc": "Z homes against it (false only for an eddy probe that is configured and not used for homing).",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "z_endstop",
+              "type": "boolean",
               "unit": "none"
             }
           ],
@@ -4430,6 +4861,19 @@
             },
             {
               "class": "static",
+              "doc": "The driver Kiseki sets up over its register interface: `tmc2209`, `tmc5160`; `null`: none (a driver in STEP/DIR mode only).",
+              "enum": [
+                "tmc2209",
+                "tmc5160"
+              ],
+              "items": null,
+              "nullable": true,
+              "path": "driver",
+              "type": "string",
+              "unit": "none"
+            },
+            {
+              "class": "static",
               "doc": "Motor index on the device.",
               "enum": null,
               "items": null,
@@ -4492,6 +4936,16 @@
               "path": "filament_diameter",
               "type": "number",
               "unit": "mm"
+            },
+            {
+              "class": "static",
+              "doc": "Its extruder has firmware retraction (`retraction`: `G10`, `G11`); false without an extruder.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "firmware_retraction",
+              "type": "boolean",
+              "unit": "none"
             },
             {
               "class": "static",
@@ -4731,6 +5185,14 @@
     "objects.subscribe": {
       "generation": 2,
       "objects": {
+        "accelerometers.toolhead": {
+          "axes": [
+            "x",
+            "y"
+          ],
+          "chip": "adxl345",
+          "device": "devices.toolhead"
+        },
         "calibration.eddy": {
           "calibrated": {
             "freq_hz": [
@@ -4788,17 +5250,46 @@
           },
           "uncalibrated": "not calibrated"
         },
+        "capabilities": {
+          "bed_mesh": {
+            "available": false,
+            "reason": "the Z axis has no homing"
+          },
+          "eddy_calibration": {
+            "available": false,
+            "reason": "the config has no `eddy probe`"
+          },
+          "probe": {
+            "available": false,
+            "reason": "the Z axis has no homing"
+          },
+          "resonance_x": {
+            "available": false,
+            "reason": "no accelerometer measures X: name one in resonance-test (`accel \"NAME\" axes=\"x\"`)"
+          },
+          "resonance_y": {
+            "available": false,
+            "reason": "no accelerometer measures Y: name one in resonance-test (`accel \"NAME\" axes=\"y\"`)"
+          },
+          "z_tilt": {
+            "available": false,
+            "reason": "no `z-tilt` in the printer config (pivots and probe points, docs/config.md \"Z tilt\")"
+          }
+        },
         "config": {
           "axes": {
             "x": {
+              "homing": "sensorless",
               "max": 250.0,
               "min": 0.0
             },
             "y": {
+              "homing": "switch",
               "max": 250.0,
               "min": 0.0
             },
             "z": {
+              "homing": "eddy",
               "max": 250.0,
               "min": -2.0
             }
@@ -4881,6 +5372,7 @@
           "c_per_code": 0.05,
           "control": "model",
           "duty": 0.41,
+          "kind": "bed",
           "max_target": 120.0,
           "target": 60.0,
           "temp": 59.8
@@ -5041,7 +5533,12 @@
           "velocity": 200.0
         },
         "probes.eddy": {
-          "kind": "eddy"
+          "kind": "eddy",
+          "offset": {
+            "x": 0.0,
+            "y": 25.0
+          },
+          "z_endstop": true
         },
         "sensors.chamber": {
           "fault": "open circuit",
@@ -5069,6 +5566,7 @@
         },
         "steppers.stepper_x": {
           "device": "devices.main",
+          "driver": "tmc2209",
           "index": 0,
           "mm": 40.0,
           "usteps": 12800
@@ -5079,6 +5577,7 @@
             "steppers.extruder"
           ],
           "filament_diameter": 1.75,
+          "firmware_retraction": true,
           "heater": "heaters.hotend",
           "homed": {
             "x": true,
@@ -5113,6 +5612,7 @@
             "steppers.extruder"
           ],
           "filament_diameter": 1.75,
+          "firmware_retraction": true,
           "heater": "heaters.hotend",
           "homed": {
             "x": true,
