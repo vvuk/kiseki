@@ -2482,7 +2482,9 @@ pub fn f1_swd_bus_pins(what: &str, pins: &[String]) -> Result<(), String> {
 /// * Others (the G0, whose DMA does not reach its GPIO ports): none.
 ///
 /// The message names the motors and the way to build without them
-/// (`unused-motors`).
+/// (`unused-motors`), except on an STM32F103 board with more than one
+/// motor, where that way fails too (its stack frame check) and the message
+/// says so.
 pub fn socket_lines(r: &Resources, family: crate::chip::Family) -> Result<(), String> {
     use crate::chip::Family;
     if family == Family::F4 {
@@ -2528,6 +2530,16 @@ pub fn socket_lines(r: &Resources, family: crate::chip::Family) -> Result<(), St
     } else {
         "they are built for the STM32H7, the STM32F4 and, one on PA12, the STM32F103"
     };
+    // An F103 image with more than one motor, used or not, fails its
+    // stack frame check (fw/README.md "Sovol SV08 boards"): leaving
+    // motors unused would only trade this refusal for that failure.
+    if family == Family::F1 && r.motors.len() > 1 {
+        return Err(format!(
+            "driver socket lines (`comm-pin`) of stepper {}: {why}; leaving motors unused does not help: an STM32F103 image with {} motors (used or not) is over its stack frame budget (fw/README.md \"Sovol SV08 boards\")",
+            on.join(", "),
+            r.motors.len()
+        ));
+    }
     Err(format!(
         "driver socket lines (`comm-pin`) of stepper {}: {why}; to build without them leave the motor unused (`firmware {{ unused-motors {}; }}`, unused-motors \"{}\")",
         on.join(", "),
@@ -6804,6 +6816,22 @@ mod tests {
             e.contains("E (PB5)")
                 && e.contains("one, on PA12")
                 && e.contains("unused-motors \"E\""),
+            "{e}"
+        );
+        // With more than one motor the F1 does not suggest `unused-motors`:
+        // such an image fails its stack frame check whether or not the
+        // motors are used.
+        let mut r3 = resources(&d2, &[], Some("PC13")).unwrap();
+        let mut second = r3.motors[0].clone();
+        second.name = "E2".into();
+        second.comm_pin = Some("PB6".into());
+        r3.motors.push(second);
+        let e = socket_lines(&r3, Family::F1).unwrap_err();
+        assert!(
+            e.contains("E (PB5), E2 (PB6)")
+                && e.contains("one, on PA12")
+                && e.contains("does not help")
+                && !e.contains("unused-motors"),
             "{e}"
         );
         // Nothing on the SWD pins.

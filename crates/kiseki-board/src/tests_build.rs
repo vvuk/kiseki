@@ -165,6 +165,13 @@ fn family_is_by_prefix_and_agrees_with_the_rows() {
     assert_eq!(xe.build_feature(), "stm32f103re");
     assert_eq!(xe.profile.profile(512), "release");
     assert_eq!(xe.target(), "thumbv7m-none-eabi");
+    // The SV08 main board, the same die in LQFP100: its own feature (the
+    // RE's pin set lacks most of ports D and E).
+    let ve = build_target("STM32F103VE").unwrap();
+    assert_eq!(ve.family, ChipFamily::F1);
+    assert_eq!(ve.build_feature(), "stm32f103ve");
+    assert_eq!(ve.profile.profile(512), "release");
+    assert!(!feature_fits("stm32f103re", "stm32f103ve"));
 }
 
 #[test]
@@ -180,6 +187,7 @@ fn chip_features_per_crate_and_fits() {
             "stm32h750vb",
             "stm32f103cb",
             "stm32f103re",
+            "stm32f103ve",
             "stm32f407ze",
             "stm32f446ze",
             "stm32f429zg",

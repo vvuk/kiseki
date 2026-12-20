@@ -116,4 +116,4 @@ export function boardIdProblem(id: string, files: FileInfo[]): string | null {
 
 /** Chips of the shipped boards, offered for a blank board (the field
  *  takes any name; the board parser checks it). */
-export const CHIPS = ['GD32F425RE', 'RP2040', 'STM32F103CB', 'STM32F103RE', 'STM32F407ZE', 'STM32F429ZG', 'STM32F446ZE', 'STM32G0B1CB', 'STM32G0B1RE', 'STM32H723ZE', 'STM32H750VB'];
+export const CHIPS = ['GD32F425RE', 'RP2040', 'STM32F103CB', 'STM32F103RE', 'STM32F103VE', 'STM32F407ZE', 'STM32F429ZG', 'STM32F446ZE', 'STM32G0B1CB', 'STM32G0B1RE', 'STM32H723ZE', 'STM32H750VB'];

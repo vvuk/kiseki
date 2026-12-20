@@ -299,6 +299,16 @@ pub const BUILD_TARGETS: &[BuildTarget] = &[
         feature: "stm32f103re",
         profile: ProfileRule::SmallAtMost128Kib,
     },
+    // STM32F103VE (512 KiB flash, 64 KiB RAM, LQFP100): the Sovol SV08
+    // main board. The RE's die; its own embassy chip feature because the
+    // LQFP100 bonds ports D and E in full (the RE's LQFP64 has PD0..PD2
+    // only), which embassy's pin set follows.
+    BuildTarget {
+        chip: "STM32F103VE",
+        family: ChipFamily::F1,
+        feature: "stm32f103ve",
+        profile: ProfileRule::SmallAtMost128Kib,
+    },
     // The STM32F4 (`chip/f4.rs`): the Octopus V1.1 variants. Each its own
     // die and its own embassy chip feature.
     BuildTarget {

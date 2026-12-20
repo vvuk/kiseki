@@ -39,6 +39,9 @@ stm32f103cb = ["dep:embassy-stm32", "embassy-stm32/stm32f103cb", "embassy-stm32/
 # the high-density die; the same family code (`src/chip/f1.rs`) and the
 # same timers as the CB.
 stm32f103re = ["dep:embassy-stm32", "embassy-stm32/stm32f103re", "embassy-stm32/time-driver-tim4"]
+# STM32F103VE (Sovol SV08 main board): the RE's die in LQFP100, so ports
+# D and E bonded in full; the same code and timers as the RE.
+stm32f103ve = ["dep:embassy-stm32", "embassy-stm32/stm32f103ve", "embassy-stm32/time-driver-tim4"]
 # STM32F4 (Octopus V1.1 F407/F446/F429), thumbv7em-none-eabihf, `src/chip/f4.rs`.
 # TIM2 (32-bit) is the device tick; the time driver is on TIM3 as on the
 # H723. Fans run software PWM on the F4: kiseki-board has no F4

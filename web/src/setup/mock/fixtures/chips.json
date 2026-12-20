@@ -85,6 +85,18 @@
       "usb_and_can": "STM32F103RE: an STM32F103 image runs USB or CAN, never both: the USB device and the bxCAN share one 512-byte packet SRAM and cannot be used at the same time (RM0008 Rev 21, section 23.2, p. 622), so there is no USB link with a CAN bridge or a second CAN link on an F1; choose one link"
     },
     {
+      "build_feature": "stm32f103ve",
+      "can_bridge": "STM32F103VE: an STM32F103 image runs USB or CAN, never both: the USB device and the bxCAN share one 512-byte packet SRAM and cannot be used at the same time (RM0008 Rev 21, section 23.2, p. 622), so there is no USB link with a CAN bridge or a second CAN link on an F1; choose one link",
+      "chip": "STM32F103VE",
+      "crate_name": "kiseki-fw-stm32",
+      "family": "f1",
+      "feature": "stm32f103ve",
+      "pins_exact": false,
+      "profile": "release-small at 128 KiB of flash or less, else release",
+      "rust_target": "thumbv7m-none-eabi",
+      "usb_and_can": "STM32F103VE: an STM32F103 image runs USB or CAN, never both: the USB device and the bxCAN share one 512-byte packet SRAM and cannot be used at the same time (RM0008 Rev 21, section 23.2, p. 622), so there is no USB link with a CAN bridge or a second CAN link on an F1; choose one link"
+    },
+    {
       "build_feature": "stm32f407ze",
       "can_bridge": "the USB-to-CAN bridge is built for the STM32H723 and STM32H750 only (STM32F407ZE is an STM32F4: no CAN in its firmware yet)",
       "chip": "STM32F407ZE",
@@ -1040,6 +1052,55 @@
         "profile": "release-small at 128 KiB of flash or less, else release",
         "rust_target": "thumbv7m-none-eabi",
         "usb_and_can": "STM32F103RE: an STM32F103 image runs USB or CAN, never both: the USB device and the bxCAN share one 512-byte packet SRAM and cannot be used at the same time (RM0008 Rev 21, section 23.2, p. 622), so there is no USB link with a CAN bridge or a second CAN link on an F1; choose one link"
+      },
+      "known": true,
+      "notation": "P<port><n>, port A to K and n 0 to 15: the names Kiseki accepts for an STM32; which of them this chip has is not in Kiseki's tables",
+      "pins": [],
+      "pins_exact": false,
+      "sources": [],
+      "unknown": [
+        "timer channels (no hardware PWM table)",
+        "the chip's pin list",
+        "ADC inputs",
+        "UART, SPI, I2C, CAN and USB pins",
+        "debug (SWD) pins"
+      ]
+    },
+    {
+      "chip": "STM32F103VE",
+      "firmware_timers": [
+        {
+          "timer": 1,
+          "what": "driver line on PA12 (TIM1_ETR resync, `socket_bus_f1`)",
+          "when": null
+        },
+        {
+          "timer": 2,
+          "what": "device tick, low 16 bits",
+          "when": null
+        },
+        {
+          "timer": 3,
+          "what": "device tick, high 16 bits (slave of TIM2)",
+          "when": null
+        },
+        {
+          "timer": 4,
+          "what": "Embassy time driver (`time-driver-tim4` from the chip feature)",
+          "when": null
+        }
+      ],
+      "info": {
+        "build_feature": "stm32f103ve",
+        "can_bridge": "STM32F103VE: an STM32F103 image runs USB or CAN, never both: the USB device and the bxCAN share one 512-byte packet SRAM and cannot be used at the same time (RM0008 Rev 21, section 23.2, p. 622), so there is no USB link with a CAN bridge or a second CAN link on an F1; choose one link",
+        "chip": "STM32F103VE",
+        "crate_name": "kiseki-fw-stm32",
+        "family": "f1",
+        "feature": "stm32f103ve",
+        "pins_exact": false,
+        "profile": "release-small at 128 KiB of flash or less, else release",
+        "rust_target": "thumbv7m-none-eabi",
+        "usb_and_can": "STM32F103VE: an STM32F103 image runs USB or CAN, never both: the USB device and the bxCAN share one 512-byte packet SRAM and cannot be used at the same time (RM0008 Rev 21, section 23.2, p. 622), so there is no USB link with a CAN bridge or a second CAN link on an F1; choose one link"
       },
       "known": true,
       "notation": "P<port><n>, port A to K and n 0 to 15: the names Kiseki accepts for an STM32; which of them this chip has is not in Kiseki's tables",

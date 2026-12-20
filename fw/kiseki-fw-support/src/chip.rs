@@ -215,10 +215,11 @@ pub fn usb_periph(chip: &str) -> Option<&'static str> {
 /// * STM32F103: by the part's flash size letter (the 11th character).
 ///   The xD and xE have 64 KiB at 0x2000_0000 (DS5792 Rev 13, Table 2
 ///   "STM32F103xC, STM32F103xD and STM32F103xE features", p. 11; the xC
-///   48 KiB), so the STM32F103RE (Sovol SV06 ACE toolhead); every
-///   other F103 is taken as the medium-density 20 KiB (DS5319 Rev 20,
-///   Table 2, p. 10: the x8/xB parts), the STM32F103CB (Sovol Zero
-///   toolhead, hwtest 333, K-549). Only those two have a build row.
+///   48 KiB), so the STM32F103RE (a build-check fixture) and the
+///   STM32F103VE (Sovol SV08 main board); every other F103 is taken as
+///   the medium-density 20 KiB (DS5319 Rev 20, Table 2, p. 10: the
+///   x8/xB parts), the STM32F103CB (Sovol Zero and SV08 toolheads,
+///   hwtest 333, K-549). Those three have a build row.
 /// * STM32F4: 128 KiB at 0x2000_0000 on every part, which is what
 ///   Katapult builds for the F407, F429 and F446 with (`RAM_START`
 ///   0x20000000, `RAM_SIZE` 0x20000, its `src/stm32/Kconfig`;
