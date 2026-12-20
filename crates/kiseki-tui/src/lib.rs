@@ -49,6 +49,8 @@ pub mod tty;
 pub mod upload;
 
 #[cfg(test)]
+mod tests_caps;
+#[cfg(test)]
 mod tests_dash;
 #[cfg(test)]
 mod tests_e2e;

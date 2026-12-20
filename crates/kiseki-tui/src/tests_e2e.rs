@@ -2472,6 +2472,12 @@ impl Rig {
     /// The simulated CoreXY with an accelerometer on its toolhead board
     /// (`configs/sim/corexy-accel-ebb36.kdl`): resonance measures run.
     fn accel(seed: u64) -> Rig {
+        Rig::accel_with(seed, true)
+    }
+
+    /// `accel`, with the setup homing only when `home` (without it the
+    /// daemon refuses a measurement: axis not homed).
+    fn accel_with(seed: u64, home: bool) -> Rig {
         let dir = std::env::temp_dir().join(format!(
             "kiseki-tui-e2e-{}-{}",
             std::process::id(),
@@ -2514,6 +2520,9 @@ impl Rig {
         let c = r.local();
         c.call(kiseki_api::Call::MachineEnable).unwrap();
         for l in ["G28", "G1 X150 Y150 F6000", "M400"] {
+            if !home {
+                break;
+            }
             c.call(kiseki_api::Call::GcodeRun(kiseki_api::GcodeRunParams {
                 line: l.into(),
             }))
@@ -2643,25 +2652,19 @@ fn a_double_stop_halts_a_mesh_measure() {
     assert!(!op.running(), "{op:?}");
 }
 
-/// Level Z on a printer without z-tilt: the daemon refuses it and the
-/// panel says why; nothing else is sent.
+/// Level Z on a printer without z-tilt: the key is dimmed with the
+/// daemon's reason (from `capabilities`) and sends nothing.
 #[test]
-fn level_z_without_z_tilt_is_refused_with_the_reason() {
+fn level_z_without_z_tilt_is_dimmed_with_the_reason() {
     let r = Rig::up(72);
     let mut keys = calibrate_ready(0);
     keys.extend(keys_at(17_000, "l"));
-    keys.extend(keys_at(17_700, "y"));
     keys.extend(keys_at(24_000, "q"));
-    let o = r.tui(on_tab(Tab::Calibrate, (140, 42), keys, &[17_400, 23_000]));
+    let o = r.tui(on_tab(Tab::Calibrate, (140, 42), keys, &[17_400]));
     assert_eq!(o.res, Ok(EXIT_OK));
-    assert!(o.shots[0].contains("Level Z?"), "{}", o.shots[0]);
-    let op = op_of(&o);
-    let Some((_, crate::oper::OpEnd::Failed { why, .. })) = &op.end else {
-        panic!("{op:?}");
-    };
-    let shown: String = why.chars().take(20).collect();
-    assert!(o.shots[1].contains("■ level Z · failed"), "{}", o.shots[1]);
-    assert!(o.shots[1].contains(&shown), "{why}: {}", o.shots[1]);
+    assert!(!o.shots[0].contains("Level Z?"), "{}", o.shots[0]);
+    assert!(o.shots[0].contains("no `z-tilt`"), "{}", o.shots[0]);
+    assert!(o.app.borrow().screen.extra.op.is_none());
     assert_eq!(r.summary(), Summary::Idle);
 }
 
@@ -2762,28 +2765,23 @@ fn a_double_stop_halts_a_heater_calibration() {
     assert!(!op_of(&o).running());
 }
 
-/// A resonance measure on a printer without an accelerometer: the daemon
-/// refuses it, the panel says why.
+/// A resonance measure on a printer without an accelerometer: the key is
+/// dimmed with the daemon's reason and sends nothing.
 #[test]
-fn a_resonance_measure_without_an_accelerometer_is_refused() {
+fn a_resonance_measure_without_an_accelerometer_is_dimmed() {
     let r = Rig::up(76);
     let mut keys = calibrate_ready(1);
     keys.extend(keys_at(17_000, "r"));
-    keys.extend(keys_at(17_700, "y"));
     keys.extend(keys_at(24_000, "q"));
-    let o = r.tui(on_tab(Tab::Calibrate, (140, 42), keys, &[17_400, 23_000]));
+    let o = r.tui(on_tab(Tab::Calibrate, (140, 42), keys, &[17_400]));
     assert_eq!(o.res, Ok(EXIT_OK));
-    assert!(o.shots[0].contains("Measure the X axis"), "{}", o.shots[0]);
-    let op = op_of(&o);
+    assert!(!o.shots[0].contains("Measure the X axis"), "{}", o.shots[0]);
     assert!(
-        matches!(op.end, Some((_, crate::oper::OpEnd::Failed { .. }))),
-        "{op:?}"
-    );
-    assert!(
-        o.shots[1].contains("■ measure X resonances · failed"),
+        o.shots[0].contains("no accelerometer measures X"),
         "{}",
-        o.shots[1]
+        o.shots[0]
     );
+    assert!(o.app.borrow().screen.extra.op.is_none());
 }
 
 /// On the CoreXY with an accelerometer: check X (moves nothing), measure
@@ -3084,28 +3082,30 @@ fn a_mesh_inside_a_print_is_no_operation() {
     assert!(!o.log().contains("→ abort"), "{}", o.log());
 }
 
-/// Review E4 (finding 5): a long operation the daemon refuses, then the
-/// stop within a second: the refusal stays, with its reason; the halt
-/// does not relabel it.
+/// Review E4 (finding 5): a long operation the daemon refuses (the
+/// printer is not homed; the key is not gated on that), then the stop
+/// within a second: the refusal stays, with its reason; the halt does
+/// not relabel it.
 #[test]
 fn a_refusal_then_a_stop_keeps_the_refusal() {
-    let r = Rig::up(176);
-    let mut keys = calibrate_ready(1);
-    keys.extend(keys_at(17_000, "r"));
-    keys.extend(keys_at(17_700, "y"));
-    keys.push((18_500, stop_key()));
-    keys.push((18_700, stop_key()));
-    keys.extend(keys_at(24_000, "q"));
-    let o = r.tui(on_tab(Tab::Calibrate, (140, 42), keys, &[23_000]));
+    let r = Rig::accel_with(176, false);
+    let mut keys = accel_ready(1);
+    keys.extend(keys_at(2_000, "r"));
+    keys.extend(keys_at(2_700, "y"));
+    keys.push((3_500, stop_key()));
+    keys.push((3_700, stop_key()));
+    keys.extend(keys_at(9_000, "q"));
+    let o = r.tui(on_tab(Tab::Calibrate, (140, 42), keys, &[2_300, 8_000]));
     assert_eq!(o.res, Ok(EXIT_OK));
+    assert!(o.shots[0].contains("Measure the X axis"), "{}", o.shots[0]);
     assert_eq!(r.summary(), Summary::Faulted);
     let op = op_of(&o);
     assert_eq!(op.phase(), "failed", "{op:?}");
     assert!(op.halted.is_none(), "{op:?}");
     assert!(
-        o.shots[0].contains("■ measure X resonances · failed"),
+        o.shots[1].contains("■ measure X resonances · failed"),
         "{}",
-        o.shots[0]
+        o.shots[1]
     );
 }
 

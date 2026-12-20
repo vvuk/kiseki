@@ -786,8 +786,10 @@ impl MeshPanel {
         v
     }
 
-    fn mesh_why(cx: &Cx, what: &str) -> Option<String> {
-        start_why(cx).or_else(|| homed_why(cx, 3, what))
+    fn mesh_why(cx: &Cx, what: &str, cap: &str) -> Option<String> {
+        cx.cap_why(cap)
+            .or_else(|| start_why(cx))
+            .or_else(|| homed_why(cx, 3, what))
     }
 }
 
@@ -799,7 +801,7 @@ impl Panel for MeshPanel {
         "Bed mesh"
     }
     fn reads(&self) -> &'static [&'static str] {
-        &["mesh", "toolhead", "machine", "daemon"]
+        &["mesh", "toolhead", "machine", "daemon", "capabilities"]
     }
     fn rows(&self, _cx: &Cx) -> u16 {
         16
@@ -846,7 +848,7 @@ impl Panel for MeshPanel {
                         th.fg(theme::TEXT_2),
                     ),
                     Line::styled(
-                        "Whether the printer has a probe (K-898) or z-tilt (K-865) is not served: the daemon refuses what it cannot do, and says why.",
+                        "What the config cannot do is shown beside its key; the daemon refuses it and says why.",
                         th.dim(),
                     ),
                 ],
@@ -949,12 +951,12 @@ impl Panel for MeshPanel {
         v.push(KeyHint::one(
             'm',
             "measure…",
-            Self::mesh_why(cx, "measuring"),
+            Self::mesh_why(cx, "measuring", "bed_mesh"),
         ));
         v.push(KeyHint::one(
             'l',
             "level Z…",
-            Self::mesh_why(cx, "levelling"),
+            Self::mesh_why(cx, "levelling", "z_tilt"),
         ));
         let w = why(cx);
         v.push(KeyHint::one(
@@ -1032,7 +1034,7 @@ impl Panel for MeshPanel {
             KeyId::Char('l') => Effect::Ask(Question {
                 panel: PanelId::Mesh,
                 key: 'l',
-                text: "Level Z? If the config has z-tilt, the Z motors move to level the bed, each by its own correction, then Z is homed again (without z-tilt the daemon refuses it). x or Ctrl-C stops it and halts the machine (recover and home after).".into(),
+                text: "Level Z? The Z motors move to level the bed, each by its own correction, then Z is homed again. x or Ctrl-C stops it and halts the machine (recover and home after).".into(),
                 yes: "level".into(),
                 no: "keep".into(),
                 call: Req::Call(Call::GcodeRun(GcodeRunParams {
@@ -1341,7 +1343,7 @@ impl Panel for ShaperPanel {
         "Input shaper"
     }
     fn reads(&self) -> &'static [&'static str] {
-        &["shaper", "daemon"]
+        &["shaper", "daemon", "capabilities"]
     }
     fn rows(&self, _cx: &Cx) -> u16 {
         16
@@ -1403,7 +1405,7 @@ impl Panel for ShaperPanel {
                     th.fg(theme::TEXT_2),
                 ),
                 Line::styled(
-                    "Whether the printer has an accelerometer is not served (K-898): the daemon says.",
+                    "What the config cannot do is shown beside its key; the daemon refuses it and says why.",
                     th.dim(),
                 ),
             ])
@@ -1471,12 +1473,19 @@ impl Panel for ShaperPanel {
             ));
         }
         let w = why(cx);
+        let cap = cx.cap_why(if self.axis == "x" {
+            "resonance_x"
+        } else {
+            "resonance_y"
+        });
         v.push(KeyHint::one(
             'k',
             "check",
-            w.heat.clone().or_else(|| busy_why(cx)),
+            cap.clone()
+                .or_else(|| w.heat.clone())
+                .or_else(|| busy_why(cx)),
         ));
-        v.push(KeyHint::one('r', "measure…", start_why(cx)));
+        v.push(KeyHint::one('r', "measure…", cap.or_else(|| start_why(cx))));
         let apply = w.moves.or_else(|| busy_why(cx)).or_else(|| match r {
             None => Some(format!(
                 "No result for {}: measure it first",
@@ -1613,7 +1622,7 @@ impl Panel for ProbePanel {
         "Probe"
     }
     fn reads(&self) -> &'static [&'static str] {
-        &["calibration.eddy", "probes."]
+        &["calibration.eddy", "probes.", "capabilities"]
     }
     fn rows(&self, _cx: &Cx) -> u16 {
         10
@@ -1634,7 +1643,7 @@ impl Panel for ProbePanel {
             Paragraph::new(vec![
                 Line::styled("No eddy probe in this config.", th.fg(theme::TEXT_2)),
                 Line::styled(
-                    "A switch probe is not an object (K-898); probe-at is a console word.",
+                    "A switch probe has no panel; probe-at is a console word.",
                     th.dim(),
                 ),
             ])
@@ -1731,12 +1740,13 @@ impl Panel for ProbePanel {
 
     fn keys(&self, cx: &Cx, _view: View) -> Vec<KeyHint> {
         let base = Self::base_why(cx);
+        let cap = cx.cap_why("eddy_calibration");
         let e = cx.eddy();
         let session = e.and_then(|e| e.session.as_ref());
         let mut v = vec![KeyHint::one(
             'e',
             "start…",
-            base.clone()
+            cap.or_else(|| base.clone())
                 .or_else(|| session.map(|_| "A calibration session is open".to_string()))
                 .or_else(|| start_why(cx))
                 .or_else(|| homed_why(cx, 2, "the calibration")),

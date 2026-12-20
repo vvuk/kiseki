@@ -449,6 +449,32 @@ impl Cx<'_> {
         }
     }
 
+    /// Why the daemon's config cannot do `name` (a field of the
+    /// `capabilities` object, e.g. `bed_mesh`): `None` while it can, and
+    /// while it is not known (no such object, an older daemon; a `null`
+    /// field, the config does not load): then the daemon's own refusal
+    /// stands.
+    pub fn cap_why(&self, name: &str) -> Option<String> {
+        let Object::Capabilities(c) = self.m?.get("capabilities")? else {
+            return None;
+        };
+        let c = match name {
+            "probe" => &c.probe,
+            "bed_mesh" => &c.bed_mesh,
+            "z_tilt" => &c.z_tilt,
+            "eddy_calibration" => &c.eddy_calibration,
+            "resonance_x" => &c.resonance_x,
+            "resonance_y" => &c.resonance_y,
+            _ => return None,
+        };
+        let c = c.as_ref().filter(|c| !c.available)?;
+        Some(
+            c.reason
+                .as_deref()
+                .map_or_else(|| "The printer config does not allow it.".into(), clean),
+        )
+    }
+
     /// The shapers in force.
     pub fn shaper(&self) -> Option<&kiseki_api::objects::ShaperObj> {
         match self.m?.get("shaper")? {

@@ -5,9 +5,9 @@
 │ m measures it: the toolhead probes the config's mesh points and    ││ X: no measurement since the daemon started                         │
 │ the result is applied; until then moves are not corrected for the  ││                                                                    │
 │ bed's shape.                                                       ││ r measures this axis (about a minute, the toolhead shakes); k      │
-│ Whether the printer has a probe (K-898) or z-tilt (K-865) is not   ││ checks first and moves nothing.                                    │
-│ served: the daemon refuses what it cannot do, and says why.        ││ Whether the printer has an accelerometer is not served (K-898):    │
-│                                                                    ││ the daemon says.                                                   │
+│ What the config cannot do is shown beside its key; the daemon      ││ checks first and moves nothing.                                    │
+│ refuses it and says why.                                           ││ What the config cannot do is shown beside its key; the daemon      │
+│                                                                    ││ refuses it and says why.                                           │
 │                                                                    ││                                                                    │
 │                                                                    ││                                                                    │
 │                                                                    ││                                                                    │

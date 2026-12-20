@@ -309,6 +309,20 @@ first 20 problems, then how many more). `ks-tui
 (flag, file, `NO_COLOR`, detected, default) and the file's problems, and
 exits 1 when there are any. No entry can change the emergency stop.
 
+## What the config can do
+
+The Calibrate tab offers only what the printer's config allows. The
+daemon reports it (`capabilities`) and the keys follow it: when the
+config has no `bed-mesh`, or no probe to measure with, `m` (measure) is
+dimmed with the daemon's reason, `l` (level Z) likewise without
+`z-tilt`, `e` (start) of the Probe panel without an eddy probe, and `k`
+(check) and `r` (measure) of Input shaper when no accelerometer
+measures the axis shown (the arrows switch the axis, so one axis can be
+offered and the other not). The reason is the one the daemon would
+refuse with. Against a daemon that does not report capabilities, or
+while its config does not load, every key is offered as before and the
+daemon refuses what it cannot do.
+
 ## Stopping a calibration
 
 The Calibrate tab (`4`) runs one long operation at a time: a bed mesh
