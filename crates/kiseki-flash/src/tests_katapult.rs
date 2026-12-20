@@ -127,6 +127,8 @@ struct KFake {
     /// After a touch that does not reach Katapult, the ROM loader shows on
     /// USB.
     rom_after_touch: bool,
+    /// The USB path the ROM loader shows on (the board's: 1-1.3).
+    rom_path: &'static str,
     /// The USB serial number of the device `other_back` shows.
     back_serial: Option<String>,
 }
@@ -180,6 +182,7 @@ impl KFake {
             },
             klipper_sent: Rc::default(),
             rom_after_touch: false,
+            rom_path: "1-1.3",
             back_serial: None,
         }
     }
@@ -367,8 +370,8 @@ impl Env for KFake {
             .flatten()
     }
     fn rom_loaders(&self) -> Vec<String> {
-        if self.rom_after_touch && self.logged("touch") {
-            vec!["0483:df11 STM32 ROM USB DFU on 1-1.3".into()]
+        if self.rom_after_touch && (self.logged("touch") || self.logged("enter")) {
+            vec![format!("0483:df11 STM32 ROM USB DFU on {}", self.rom_path)]
         } else {
             Vec::new()
         }
@@ -2814,9 +2817,65 @@ fn a_klipper_usb_board_without_katapult_says_switch_it_off() {
     assert!(f.dev().commands.is_empty());
 }
 
+/// A ROM loader on the board's USB path ends the wait for Katapult at
+/// once, with the switch-off message, instead of after the bootloader
+/// timeout; one on another USB path does not.
+#[test]
+fn a_rom_loader_on_the_board_path_ends_the_wait_at_once() {
+    let mut f = KFake::new();
+    f.silent = true;
+    f.touch_resets = false;
+    f.rom_after_touch = true;
+    f.klipper =
+        crate::klipper_sim::KlipperBoard::new(crate::klipper_sim::usb_dict("stm32g0b1xx"), 0);
+    let t0 = f.clock.now();
+    let e = run_with(&mut f, other_fw()).unwrap_err();
+    let waited = f.clock.now() - t0;
+    assert_eq!(e.kind, ExitKind::Failed);
+    let m = e.message.to_string();
+    for want in [
+        "entered its ROM loader on USB 1-1.3 (0483:df11 STM32 ROM USB DFU on 1-1.3), not Katapult",
+        "nothing was written",
+        "The board left Klipper",
+        "Switch the board's power off now",
+    ] {
+        assert!(m.contains(want), "{want}: {m}");
+    }
+    // run_with's bootloader wait is 3 s; the identify before the touch
+    // and the touch take well under one.
+    assert!(waited < Duration::from_secs(2), "{waited:?}");
+    assert!(f.dev().commands.is_empty());
+}
+
+/// A Kiseki board asked into Katapult that lands in its ROM loader on its
+/// own USB path (no Katapult there): the wait ends at once, and the lines
+/// speak of the board, not of Klipper.
+#[test]
+fn a_kiseki_board_in_its_rom_loader_ends_the_wait_at_once() {
+    let mut f = KFake::new();
+    f.kat_path = "2-1".into();
+    f.rom_after_touch = true;
+    let t0 = f.clock.now();
+    let e = run(&mut f).unwrap_err();
+    let waited = f.clock.now() - t0;
+    assert!(f.logged("enter") && !f.logged("touch"));
+    let m = e.message.to_string();
+    for want in [
+        "entered its ROM loader on USB 1-1.3",
+        "the board is now in its ROM loader",
+        "Switch the board's power off now",
+    ] {
+        assert!(m.contains(want), "{want}: {m}");
+    }
+    assert!(!m.contains("Klipper"), "{m}");
+    assert!(waited < Duration::from_secs(2), "{waited:?}");
+    assert!(f.dev().commands.is_empty());
+}
+
 /// Ctrl-C while a touched board does not come back as Katapult: the
 /// failure says to switch it off (it may be in its ROM loader), never that
-/// its old image is intact. As Klipper and as another firmware.
+/// its old image is intact. As Klipper and as another firmware. A ROM
+/// loader on another USB path does not end the wait; it is listed.
 #[test]
 fn an_interrupt_after_the_touch_says_switch_it_off() {
     for klipper in [true, false] {
@@ -2825,6 +2884,7 @@ fn an_interrupt_after_the_touch_says_switch_it_off() {
         f.touch_resets = false;
         f.touch_interrupts = true;
         f.rom_after_touch = true;
+        f.rom_path = "2-1";
         if klipper {
             f.klipper = crate::klipper_sim::KlipperBoard::new(
                 crate::klipper_sim::usb_dict("stm32g0b1xx"),
@@ -2838,7 +2898,7 @@ fn an_interrupt_after_the_touch_says_switch_it_off() {
             "interrupted while waiting",
             "nothing was written",
             "Switch the board's power off now",
-            "seen on USB: 0483:df11 STM32 ROM USB DFU on 1-1.3",
+            "seen on USB: 0483:df11 STM32 ROM USB DFU on 2-1",
         ] {
             assert!(m.contains(want), "{klipper} {want}: {m}");
         }

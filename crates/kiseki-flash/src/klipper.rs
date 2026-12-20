@@ -412,7 +412,7 @@ pub(crate) fn note_rom_loaders(env: &dyn crate::env::Env, seen: &mut Vec<String>
 pub fn no_katapult_lines(seen: &[String], klipper: bool) -> Vec<String> {
     let mut v = vec![
         format!(
-            "{}Without Katapult (or with Katapult at another rate or application offset) a Klipper board is now in its \
+            "{}Without Katapult (or with Katapult at another rate or application offset) the board is now in its \
              ROM loader (STM32: USB DFU; F1/F4: a HID or stm32duino bootloader; RP2040: USB boot), where some boards \
              power a heater output",
             if klipper {

@@ -608,9 +608,26 @@ fn wait_for_katapult(
     let clock = env.clock();
     let end = clock.now() + p.timeouts.bootloader;
     let mut roms: Vec<String> = Vec::new();
+    let other_help = || {
+        format!(
+            "install Katapult (docs/user/05-flashing.md \"Installing Katapult\"), its application starting at {:#010x}, \
+             or enter it by hand (double reset, button) and name it with --port",
+            p.target.app_start
+        )
+    };
     loop {
-        if other {
-            crate::klipper::note_rom_loaders(env, &mut roms);
+        crate::klipper::note_rom_loaders(env, &mut roms);
+        // A ROM loader on the board's own USB path: it is not in Katapult
+        // and will not be; some boards power a heater there, so the
+        // switch-off message comes at once rather than after the wait.
+        let on_path = format!(" on {usb}");
+        if let Some(rom) = roms.iter().find(|r| r.ends_with(&on_path)) {
+            let m = Message::error(format!(
+                "{name} entered its ROM loader on USB {usb} ({rom}), not Katapult: nothing was written"
+            ));
+            return Err(Failure::failed(
+                crate::klipper::not_in_katapult(m, &roms, klipper).help(other_help()),
+            ));
         }
         let ttys = env.usb_ttys();
         let kats: Vec<_> = ttys
@@ -642,13 +659,6 @@ fn wait_for_katapult(
         // Decision 9: after the touch of a board that did not answer as
         // Kiseki, Katapult not found (interrupted or the wait over) means
         // it may be in its ROM loader, where some boards power a heater.
-        let other_help = || {
-            format!(
-                "install Katapult (docs/user/05-flashing.md \"Installing Katapult\"), its application starting at {:#010x}, \
-                 or enter it by hand (double reset, button) and name it with --port",
-                p.target.app_start
-            )
-        };
         if env.interrupted() {
             let m = Message::error(format!(
                 "interrupted while waiting for {name}'s bootloader: nothing was written"

@@ -545,6 +545,10 @@ and 5), with these choices:
   this computer's USB during the wait (sysfs, nothing opened). After a
   touch of a board that did not answer as Klipper it adds that its
   firmware may not reset on the touch.
+- Over USB the wait for Katapult looks for ROM loaders on every pass,
+  after any reset (a Kiseki board's request into Katapult too): one on
+  the board's own USB port path ends the wait at once with that
+  failure; one on another path is only listed.
 
 ### As built: S4
 
