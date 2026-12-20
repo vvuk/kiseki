@@ -124,6 +124,27 @@ axis "z" {
 }
 "#;
 
+/// `SET_TMC_FIELD` on a `plain` module (no register interface): refused,
+/// naming the stepper; a TMC2209 socket module beside it takes it.
+#[test]
+fn set_tmc_field_refuses_a_plain_module() {
+    let cfg = config_text("octopus-tmc-field-plain", TRIDENT_LIKE);
+    let (m, sim) = bring_up(&cfg, &sim_opts([280.0, 280.0, 5.0]));
+    let e = m.set_tmc_field("extruder", TmcField::Toff, 0).unwrap_err();
+    assert!(matches!(e, MachineError::Refused(_)), "{e:?}");
+    assert!(
+        e.to_string()
+            .contains("stepper `extruder` has no TMC2209 or TMC5160"),
+        "{e}"
+    );
+    assert_eq!(m.state(), State::Ready);
+    let r = m.set_tmc_field("z1", TmcField::Toff, 0).unwrap();
+    assert_eq!((r.previous, r.drives.as_slice()), (5, &[Axis::Z][..]));
+    m.shutdown().unwrap();
+    drop(m);
+    sim.stop();
+}
+
 #[test]
 fn eight_socket_motors_with_the_multi_port_step_limit() {
     let cfg = config_text("octopus-trident-like", TRIDENT_LIKE);

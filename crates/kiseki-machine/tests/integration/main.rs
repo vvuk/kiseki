@@ -73,6 +73,7 @@ mod sv06_ace;
 mod telemetry;
 mod thermal;
 mod tmc5160;
+mod tmc_field;
 mod tx_backpressure;
 mod ztilt;
 mod ztilt_coarse;

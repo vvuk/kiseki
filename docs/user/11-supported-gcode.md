@@ -118,6 +118,56 @@ both. The settings are the extruder's `retraction` block
 > **Warning:** `FORCE_MOVE` moves exactly as far as you say, with no
 > limit and no endstop. It exists to bring an unhomed Z down to the bed.
 
+### Driver fields
+
+| command | parameters | effect |
+|---|---|---|
+| `SET_TMC_FIELD` | `STEPPER=<name>`, `FIELD=toff`, `VALUE=<0..15>` | Wait for queued moves, then write one field of the stepper's TMC2209 or TMC5160. The motor is not released and homing is kept, except as below. |
+
+`toff` (any case) is the chopper off time, `CHOPCONF.TOFF`; it is the
+only field. `STEPPER` is a stepper name from the printer config; a
+stepper without a TMC2209 or TMC5160 that Kiseki sets up (a `plain`
+module, no driver) is refused, and so is a value outside 0 to 15 or any
+other field name. The reply says what was set and what it was before.
+
+> **Warning:** `SET_TMC_FIELD` is a low-level debugging command. Once a
+> driver is at `VALUE=0`, the machine's position and levelling state are
+> no longer valid, and Kiseki does not check what you do next.
+
+`VALUE=0` switches every bridge of the driver off. The motor goes limp
+while the machine keeps it enabled and runs its steps as usual: moves
+run and the STEP and DIR signals carry them, but that motor does not
+turn, and the machine does not know it. Use it to look at step
+generation at speeds the motor cannot follow. The axes stay homed, so
+the moves are accepted; the reply says that the motor is unpowered.
+
+Set every motor of the axes concerned: both belt motors on CoreXY,
+every Z motor on a printer with several. With only some of them off,
+the others still turn and move the toolhead, or tilt the gantry or bed,
+off the path the machine tracks.
+
+While a driver is at 0, do not home, probe, measure a bed mesh, run
+`Z_TILT_ADJUST` or `STALLGUARD_TUNE`, or measure resonances: they rely on
+the motor moving, nothing refuses them, and their results mean nothing.
+
+To go back to normal operation, set the value back (or restart the
+daemon), then home again and redo any levelling. Setting a value from 1
+to 15 on a stepper that was at 0 powers its motor again and unhomes
+every axis that stepper drives (on CoreXY a belt motor unhomes both X
+and Y); their `G92` offsets go with their homing. The extruder's motor
+drives no axis, so nothing is unhomed.
+
+The value stays in the driver until the daemon restarts or the config is
+reloaded; motor releases, enables, a sensorless homing's current and
+chopper switch and `M999` keep it (`M999` warns about every stepper that
+still has one when it ends with the drivers set up; when it ends asking
+for a bring-up, that bring-up writes the config's values). Bring-up
+writes 5 on a TMC2209 and 3 on a TMC5160. A job file that sets 0 and
+fails or is cancelled before setting the value back leaves the motor
+unpowered. `SET_TMC_FIELD` is refused from the console while a job prints
+or is paused, and while a resonance measurement or an accelerometer
+recording runs.
+
 ## Tools
 
 A tool is a toolhead of the printer config, numbered by its `tool=`

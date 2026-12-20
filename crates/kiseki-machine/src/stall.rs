@@ -465,9 +465,15 @@ impl Inner {
         let cfg = self.cfg.clone();
         let s = &cfg.steppers[si];
         let (d, m) = (s.motor.device, s.motor.index);
+        // A `SET_TMC_FIELD` TOFF stays through the switch and the restore.
+        let toff = self.toff.get(si).copied().flatten();
+        let with_toff = |s: kiseki_host::tmc2209::Settings| kiseki_host::tmc2209::Settings {
+            toff: toff.or(s.toff),
+            ..s
+        };
         let (Some(fs), Some(ts)) = (
-            driver_settings(&cfg, &self.kin, si, from.0, from.1),
-            driver_settings(&cfg, &self.kin, si, to.0, to.1),
+            driver_settings(&cfg, &self.kin, si, from.0, from.1).map(with_toff),
+            driver_settings(&cfg, &self.kin, si, to.0, to.1).map(with_toff),
         ) else {
             return Err(early("no TMC2209 register bus".into()));
         };

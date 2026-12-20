@@ -127,6 +127,11 @@ pub struct Settings {
     /// What to write to the write-only `TPWMTHRS` (`None`: nothing, the
     /// register keeps its value, the OTP reset default after power-up).
     pub tpwmthrs: Option<Tpwmthrs>,
+    /// `CHOPCONF.TOFF` in place of Kiseki's chopper starting value
+    /// (`None`: 5 on the TMC2209, 3 on the TMC5160). 0 switches every
+    /// bridge off: the motor gets no current while STEP and DIR still
+    /// count ([`check_toff`] for the values allowed).
+    pub toff: Option<u8>,
 }
 
 /// A `TPWMTHRS` write ([`Settings::tpwmthrs`]). With `en_SpreadCycle` = 1
@@ -205,8 +210,28 @@ impl Settings {
             power_down: 20,
             stall: None,
             tpwmthrs: None,
+            toff: None,
         }
     }
+}
+
+/// Refuse a `CHOPCONF.TOFF` the chip does not allow with blank time `tbl`
+/// (`CHOPCONF.TBL`, 0..=3): above 15 (four bits), or 1 with a TBL below 2
+/// ("%0001: 1 – use only with TBL ≥ 2": TMC2209 datasheet Rev. 1.09
+/// p. 34, TMC5160 datasheet Rev. 1.17 p. 52). Kiseki writes TBL 2 on both
+/// chips, so only 16 and above are refused there.
+pub fn check_toff(toff: u8, tbl: u32) -> Result<(), HostError> {
+    if toff > 15 {
+        return Err(HostError::Invalid(format!(
+            "TOFF {toff}: the field is 0..=15"
+        )));
+    }
+    if toff == 1 && tbl < 2 {
+        return Err(HostError::Invalid(format!(
+            "TOFF 1 needs a blank time TBL of at least 2 (TBL is {tbl})"
+        )));
+    }
+    Ok(())
 }
 
 /// A current scale with its sense sensitivity.
@@ -358,11 +383,15 @@ pub mod chopconf {
     pub const KEEP_MASK: u32 = 0xE000_0000;
 }
 
+/// Kiseki's `CHOPCONF.TOFF` on the TMC2209 ([`registers`]).
+pub const TOFF: u8 = 5;
+
 /// Compute the register values. `chopconf_now` supplies the bits kept as
 /// they are (dedge, diss2g, diss2vs). Chopper timing is the datasheet's
 /// starting configuration (quick configuration guide, section 16, pp.
 /// 70-71): TOFF = 5, TBL = 2 and HSTRT = 4, HEND = 0 for StealthChop,
 /// HSTRT = 0, HEND = 0 for SpreadCycle; tune per motor from there.
+/// [`Settings::toff`] replaces the TOFF.
 pub fn registers(s: &Settings, chopconf_now: u32) -> Result<Registers, HostError> {
     let run = current_setting(s.run_current, s.sense_ohm)?;
     let hold = CurrentSetting {
@@ -388,8 +417,10 @@ pub fn registers(s: &Settings, chopconf_now: u32) -> Result<Registers, HostError
         | gconf::MULTISTEP_FILT
         | if spread { gconf::EN_SPREADCYCLE } else { 0 };
     let (hstrt, hend) = if spread { (0, 0) } else { (4, 0) };
+    let toff = s.toff.unwrap_or(TOFF);
+    check_toff(toff, 2)?;
     let chop = (chopconf_now & chopconf::KEEP_MASK)
-        | (5 << chopconf::TOFF_SHIFT)
+        | (u32::from(toff) << chopconf::TOFF_SHIFT)
         | (hstrt << chopconf::HSTRT_SHIFT)
         | (hend << chopconf::HEND_SHIFT)
         | (2 << chopconf::TBL_SHIFT)
@@ -781,13 +812,13 @@ pub struct RetuneError {
 }
 
 impl RetuneError {
-    fn early(error: HostError) -> Self {
+    pub(crate) fn early(error: HostError) -> Self {
         Self {
             written: false,
             error,
         }
     }
-    fn late(error: HostError) -> Self {
+    pub(crate) fn late(error: HostError) -> Self {
         Self {
             written: true,
             error,
@@ -1028,7 +1059,7 @@ where
 
 /// A [`retune_motor`] that failed after its first write: mark the motor
 /// unconfigured (the device releases it), and say so in the error.
-fn release_after<L: BlockingLink>(
+pub(crate) fn release_after<L: BlockingLink>(
     client: &mut Client<L>,
     motor: u8,
     err: RetuneError,
@@ -1483,6 +1514,47 @@ mod tests {
         let mut chip = Chip::set_up(&cfg);
         let r = retune(&mut chip, &cfg, &cfg).unwrap();
         assert!(chip.writes.is_empty() && !r.settle);
+    }
+
+    /// A TOFF change (`Settings::toff`) is one CHOPCONF write with every
+    /// other field kept, and back; the TOFF/TBL rule of p. 34.
+    #[test]
+    fn retune_toff_only_writes_chopconf() {
+        let cfg = Settings::new(SKR, 0.8);
+        let off = Settings {
+            toff: Some(0),
+            ..cfg
+        };
+        let mut chip = Chip::set_up(&cfg);
+        retune(&mut chip, &cfg, &off).unwrap();
+        let want = registers(&cfg, 0).unwrap().chopconf & !0xF;
+        assert_eq!(chip.writes, [(reg::CHOPCONF, want)]);
+        retune(&mut chip, &off, &cfg).unwrap();
+        assert_eq!(chip.regs[&reg::CHOPCONF] & 0xF, u32::from(TOFF));
+        assert_eq!(chip.writes.len(), 2);
+        // Only TOFF moved; the from-state check knows the override, so a
+        // second change from it is accepted too.
+        let seven = Settings {
+            toff: Some(7),
+            ..cfg
+        };
+        retune(&mut chip, &cfg, &off).unwrap();
+        retune(&mut chip, &off, &seven).unwrap();
+        assert_eq!(chip.regs[&reg::CHOPCONF] & 0xF, 7);
+        // The checks.
+        assert!(check_toff(1, 2).is_ok() && check_toff(15, 0).is_ok());
+        assert!(check_toff(1, 1).is_err() && check_toff(1, 0).is_err());
+        assert!(check_toff(16, 2).is_err());
+        assert!(
+            registers(
+                &Settings {
+                    toff: Some(16),
+                    ..cfg
+                },
+                0
+            )
+            .is_err()
+        );
     }
 
     #[test]

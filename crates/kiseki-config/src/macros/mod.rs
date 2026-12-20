@@ -75,6 +75,7 @@ pub const BUILTIN_COMMANDS: &[&str] = &[
     "M107",
     "Z_TILT_ADJUST",
     "FORCE_MOVE",
+    "SET_TMC_FIELD",
     "STALLGUARD_TUNE",
     "LOAD_CELL_READ",
     "LOAD_CELL_CALIBRATE_DELAY",

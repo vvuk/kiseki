@@ -160,8 +160,12 @@ pub struct Registers {
 
 /// Chopper starting values: TOFF 3, HSTRT 4, HEND 1, TBL 2 (the
 /// datasheet's initialisation example, CHOPCONF 0x000100C3, p. 116), for
-/// both modes (StealthChop also uses SpreadCycle above TPWMTHRS).
-const CHOP_BASE: u32 = 3 | (4 << 4) | (1 << 7) | (2 << 15);
+/// both modes (StealthChop also uses SpreadCycle above TPWMTHRS). TOFF is
+/// [`TOFF`] or [`Settings::toff`].
+const CHOP_BASE: u32 = (4 << 4) | (1 << 7) | (2 << 15);
+
+/// Kiseki's `CHOPCONF.TOFF` on the TMC5160 ([`registers`]).
+pub const TOFF: u8 = 3;
 
 /// Compute [`Registers`].
 pub fn registers(s: &Settings) -> Result<Registers, HostError> {
@@ -185,7 +189,12 @@ pub fn registers(s: &Settings) -> Result<Registers, HostError> {
     if s.chopper == Chopper::StealthChop {
         gconf |= gconf::EN_PWM_MODE;
     }
-    let chopconf = CHOP_BASE | (mres(s.microsteps)? << 24) | (u32::from(s.interpolate) << 28);
+    let toff = s.toff.unwrap_or(TOFF);
+    crate::tmc2209::check_toff(toff, 2)?;
+    let chopconf = CHOP_BASE
+        | u32::from(toff)
+        | (mres(s.microsteps)? << 24)
+        | (u32::from(s.interpolate) << 28);
     Ok(Registers {
         gconf,
         chopconf,
@@ -356,6 +365,115 @@ where
     Ok(a)
 }
 
+/// Change the chopper register of a TMC5160 set up with `from` to `to`'s
+/// value. Only CHOPCONF's TOFF may differ between the two; any other
+/// difference (current, chopper mode, microsteps) is refused before any
+/// bus traffic: the TMC5160 has no current or chopper retune yet.
+/// Sequence: status (GSTAT.reset clear, else "set it up again";
+/// [`Status::check`]); CHOPCONF must read `from`'s value (else "not in
+/// the expected state", nothing written); the write (mirror-checked by the
+/// device); CHOPCONF read back equal; status again. Returns `to`'s
+/// registers. A failure after the write is `written`: the caller must not
+/// keep the motor energised on it ([`retune_motor`] releases it).
+pub fn retune(
+    bus: &mut impl RegBus,
+    from: &Settings,
+    to: &Settings,
+) -> Result<Registers, crate::tmc2209::RetuneError> {
+    use crate::tmc2209::RetuneError;
+    let e = RetuneError::early;
+    let fr = registers(from).map_err(e)?;
+    let tr = registers(to).map_err(e)?;
+    const TOFF_MASK: u32 = 0xF;
+    if (fr.chopconf ^ tr.chopconf) & !TOFF_MASK != 0
+        || (fr.gconf, fr.globalscaler, fr.ihold_irun, fr.tpowerdown)
+            != (tr.gconf, tr.globalscaler, tr.ihold_irun, tr.tpowerdown)
+    {
+        return Err(e(HostError::Invalid(
+            "TMC5160: only CHOPCONF.TOFF can be changed on a set-up driver (no current or chopper retune yet)".into(),
+        )));
+    }
+    let st = status(bus).map_err(e)?;
+    if st.reset() {
+        return Err(e(HostError::DriverCheck(format!(
+            "driver reset since configuration (GSTAT {:#x}): set it up again",
+            st.gstat
+        ))));
+    }
+    st.check().map_err(e)?;
+    let now = bus.read(reg::CHOPCONF).map_err(e)?;
+    if now != fr.chopconf {
+        return Err(e(HostError::DriverCheck(format!(
+            "driver not in the expected state: CHOPCONF {now:#010x} (expected {:#010x})",
+            fr.chopconf
+        ))));
+    }
+    let l = RetuneError::late;
+    bus.write(reg::CHOPCONF, tr.chopconf).map_err(l)?;
+    let got = bus.read(reg::CHOPCONF).map_err(l)?;
+    if got != tr.chopconf {
+        return Err(l(HostError::DriverCheck(format!(
+            "TMC5160 CHOPCONF reads {got:#010x}, wrote {:#010x}",
+            tr.chopconf
+        ))));
+    }
+    let st = status(bus).map_err(l)?;
+    if st.reset() {
+        return Err(l(HostError::DriverCheck(
+            "GSTAT.reset set after the CHOPCONF write: the driver reset".into(),
+        )));
+    }
+    st.check().map_err(l)?;
+    Ok(tr)
+}
+
+/// [`retune`] `motor`'s TMC5160 without releasing it (the device takes a
+/// CHOPCONF write on an enabled motor at standstill): refused before
+/// touching the bus while the motor moves; "configured" sent again if the
+/// device no longer reports it afterwards (a released motor: the write
+/// counted as a new configuration). A failure after the write marks the
+/// motor unconfigured (the device releases it), as
+/// [`crate::tmc2209::retune_motor`] does.
+pub fn retune_motor<L: BlockingLink>(
+    client: &mut crate::Client<L>,
+    motor: u8,
+    from: &Settings,
+    to: &Settings,
+) -> Result<Registers, crate::tmc2209::RetuneError>
+where
+    L::Error: std::fmt::Debug,
+{
+    use crate::tmc2209::RetuneError;
+    let e = RetuneError::early;
+    let p = client
+        .request::<kiseki_proto::Position>(&kiseki_proto::GetPosition { motor })
+        .map_err(e)?
+        .map_err(|x| e(HostError::Invalid(format!("motor {motor}: {x:?}"))))?;
+    if p.moving {
+        return Err(e(HostError::DriverCheck(format!(
+            "motor {motor} is moving"
+        ))));
+    }
+    let r = MotorBus::of_kind(client, motor, kiseki_proto::DriverKind::Tmc5160)
+        .map_err(e)
+        .and_then(|mut bus| retune(&mut bus, from, to))
+        .and_then(|r| {
+            let l = RetuneError::late;
+            let configured = client
+                .driver_info(motor)
+                .map_err(l)?
+                .is_some_and(|i| i.configured);
+            if !configured {
+                client.set_driver_configured(motor, true).map_err(l)?;
+            }
+            Ok(r)
+        });
+    match r {
+        Err(err) if err.written => Err(crate::tmc2209::release_after(client, motor, err)),
+        r => r,
+    }
+}
+
 /// Read and check `motor`'s status; a set GSTAT.reset marks the motor
 /// unconfigured on the device (which releases it), as for the TMC2209.
 pub fn check_status<L: BlockingLink>(
@@ -520,5 +638,89 @@ mod tests {
                 .is_ok()
             );
         }
+    }
+
+    /// `Settings::toff` replaces TOFF 3 and nothing else; 16 is refused.
+    #[test]
+    fn toff_override() {
+        let base = registers(&settings()).unwrap();
+        for t in 0..=15u8 {
+            let s = Settings {
+                toff: Some(t),
+                ..settings()
+            };
+            let r = registers(&s).unwrap();
+            assert_eq!(r.chopconf & 0xF, u32::from(t));
+            assert_eq!(r.chopconf & !0xF, base.chopconf & !0xF);
+            assert_eq!((r.gconf, r.ihold_irun), (base.gconf, base.ihold_irun));
+        }
+        let s = Settings {
+            toff: Some(16),
+            ..settings()
+        };
+        assert!(registers(&s).is_err());
+    }
+
+    /// The TOFF retune: one CHOPCONF write with the other fields kept,
+    /// verified; refused before any write when anything else differs, when
+    /// the driver was reset, or when CHOPCONF is not what `from` predicts.
+    #[test]
+    fn retune_writes_only_chopconf_toff() {
+        let from = settings();
+        let to = Settings {
+            toff: Some(0),
+            ..settings()
+        };
+        let fresh = || {
+            let mut f = Fake {
+                regs: HashMap::new(),
+                writes: Vec::new(),
+                reset_sticks: false,
+            };
+            apply(&mut f, &from).unwrap();
+            f.writes.clear();
+            f
+        };
+        let mut f = fresh();
+        let r = retune(&mut f, &from, &to).unwrap();
+        assert_eq!(f.writes, [(reg::CHOPCONF, r.chopconf)]);
+        assert_eq!(
+            r.chopconf,
+            registers(&from).unwrap().chopconf & !0xF,
+            "TOFF 0, every other field kept"
+        );
+        // And back.
+        let r = retune(&mut f, &to, &from).unwrap();
+        assert_eq!(r.chopconf & 0xF, 3);
+        // A driver at its reset value (TOFF 0 by itself) is not `from`.
+        let mut f = fresh();
+        f.regs.insert(reg::GSTAT, 1);
+        let e = retune(&mut f, &from, &to).unwrap_err();
+        assert!(!e.written && e.error.to_string().contains("reset"), "{e:?}");
+        let mut f = fresh();
+        f.regs.insert(reg::CHOPCONF, 0x1041_0150);
+        let e = retune(&mut f, &from, &to).unwrap_err();
+        assert!(!e.written, "{e:?}");
+        assert!(f.writes.is_empty());
+        // Anything but TOFF: refused before the bus.
+        let mut f = fresh();
+        for other in [
+            Settings {
+                run_current: 1.0,
+                ..to
+            },
+            Settings {
+                chopper: Chopper::SpreadCycle,
+                ..to
+            },
+            Settings {
+                microsteps: 32,
+                ..to
+            },
+        ] {
+            let e = retune(&mut f, &from, &other).unwrap_err();
+            assert!(!e.written, "{e:?}");
+        }
+        assert!(f.writes.is_empty());
     }
 }

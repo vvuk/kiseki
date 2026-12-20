@@ -94,6 +94,7 @@ Six notes on these boards:
 | TMC2209 drivers | tested |
 | TMC5160 drivers, soldered to the board | tested |
 | TMC5160 and TMC2209 modules in driver sockets (Manta, Octopus) | not tested |
+| `SET_TMC_FIELD` (driver bridges off while steps run) | not tested |
 | `burst` step output | tested |
 | `precise-dma` step output | tested on the Sovol Zero |
 | `precise-interrupt` and `precise-ring` step output | experimental; not tested with motors |

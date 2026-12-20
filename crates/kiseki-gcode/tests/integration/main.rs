@@ -41,6 +41,7 @@ mod retraction;
 mod safety;
 mod skr_pico;
 mod timed;
+mod tmc_field;
 mod toolhead;
 mod velocity_limit;
 

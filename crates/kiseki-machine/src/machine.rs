@@ -852,6 +852,12 @@ pub(crate) struct Inner {
     /// are configured again ([`Machine::configure`] clears it)
     /// before any motor is energised.
     pub drivers_stale: bool,
+    /// Per config stepper: a `CHOPCONF.TOFF` set by `SET_TMC_FIELD`
+    /// ([`Machine::set_tmc_field`]) in place of the driver's own, `None`:
+    /// none. Every later write of the driver's settings (a sensorless
+    /// homing's switch and restore) carries it; [`Machine::configure`]
+    /// writes the config's values and clears it.
+    pub toff: Vec<Option<u8>>,
     /// Per config stepper: the last [`Machine::configure`] wrote StallGuard
     /// with stall detection on (TCOOLTHRS not 0) to its driver. Sensorless
     /// homing and `STALLGUARD_TUNE` are refused, before any driver is
@@ -1735,6 +1741,7 @@ impl Machine {
                 state: State::Connected,
                 homed: [false; 3],
                 drivers_stale: false,
+                toff: vec![None; cfg.steppers.len()],
                 stall_detect: vec![false; cfg.steppers.len()],
                 seq: 0,
                 last_sample: vec![clock.now(); n],
@@ -1935,6 +1942,8 @@ impl Machine {
         let cfg = g.cfg.clone();
         // Set again below for each driver whose setup succeeds.
         g.stall_detect = vec![false; cfg.steppers.len()];
+        // The config's TOFF from here on (`SET_TMC_FIELD` overrides end).
+        g.toff = vec![None; cfg.steppers.len()];
         for s in &cfg.steppers {
             // The service thread is locked out meanwhile: keep every
             // device's host-loss timer fed between driver setups.
@@ -3764,7 +3773,8 @@ impl Machine {
     }
 
     /// Warnings raised since the last call after bring-up (a load cell
-    /// whose configuration failed at a recover), oldest first.
+    /// whose configuration failed at a recover, a `SET_TMC_FIELD` TOFF a
+    /// recover left in a driver), oldest first.
     pub fn take_warnings(&self) -> Vec<String> {
         std::mem::take(&mut lock(&self.inner).late_warnings)
     }
@@ -5763,6 +5773,13 @@ impl Inner {
             })?;
             State::Configured
         };
+        // A `SET_TMC_FIELD` TOFF stays in the drivers (a recover writes no
+        // driver register): say so, as the motors may be unpowered. In
+        // Connected the next bring-up writes the config's values.
+        if self.state != State::Connected {
+            let toff_notes = self.toff_overrides_note();
+            self.late_warnings.extend(toff_notes);
+        }
         if self.state == State::Ready {
             self.align()?;
             // Ready has every group joined (a group split for a Z tilt

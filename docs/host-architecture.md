@@ -162,7 +162,9 @@ exactly on the mirror, any error after the first segment was sent, or
   positions, re-syncs clocks; Ready, Configured (some motors were
   released) or Connected (a driver lost its configuration,
   `drivers_stale`). Fails and stays Faulted while a link is lost or a
-  device is silent. Homing stays lost. Called while not Faulted it still
+  device is silent. Homing stays lost. It writes no driver register: a
+  TOFF set by `SET_TMC_FIELD` stays, with a warning per stepper when the
+  recover ends in Configured or Ready (`Machine::take_warnings`). Called while not Faulted it still
   collects any latched fault the machine has not seen.
 * A lost link needs a new bring-up. A homing approach that does not trigger
   is not a fault.

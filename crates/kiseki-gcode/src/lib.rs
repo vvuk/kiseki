@@ -39,6 +39,7 @@
 //! | `TEMPERATURE_WAIT SENSOR=<name>\|HEATER=<name> [MINIMUM=<°C>] [MAXIMUM=<°C>]` | wait (at most 30 min, after queued motion) until one reading is inside the closed range (MINIMUM default 0, no MAXIMUM: no upper bound); sets no target | `begin_temperature_range`, `poll_temperature_range` |
 //! | `TURN_OFF_HEATERS` | every heater target 0 and zero duty, at once (not queued); fans untouched | `turn_off_heaters` |
 //! | `SET_LED [LED=<name>] BRIGHTNESS=<0..1>` | brightness of an `led` of the config (0 off, 1 on; `LED` may be left out with one led); queued state | `queue_led` |
+//! | `SET_TMC_FIELD STEPPER=<name> FIELD=toff VALUE=<0..15>` | one field of a stepper's TMC2209/TMC5160 (only `toff`, `CHOPCONF.TOFF`; 0: bridges off, the motor unpowered while its steps still run) after queued motion; homing kept, except that TOFF from 0 back to non-zero unhomes the stepper's axes | `set_tmc_field` |
 //! | `FORCE_MOVE [X=<mm>] [Y=<mm>] [Z=<mm>] [SPEED=<mm/s>]` | relative move (default 5 mm/s, capped by the axis limits) of the named axes, homed or not, no limit checks; every moved axis becomes unhomed (its offset resets); flushes the queue | `force_move` |
 //! | `Z_TILT_ADJUST` | level the Z motors from probed heights (`z-tilt` in the config), then home Z again; flushes the queue; resets the Z offset | `z_tilt_adjust` |
 //! | `BED_MESH_CALIBRATE`, `G29` | measure the bed mesh (`bed-mesh` in the config) and apply it to later moves; flushes the queue; prints the mesh. `BED_MESH_CALIBRATE MESH_MIN=x,y MESH_MAX=x,y`: only that area; `ADAPTIVE=1 [ADAPTIVE_MARGIN=mm]`: only the running job's print area ([`extents`]) | `bed_mesh_calibrate_area` |
@@ -223,6 +224,16 @@ pub enum Command {
     ForceMove([Option<f64>; 3], Option<f64>),
     /// Z_TILT_ADJUST.
     ZTiltAdjust,
+    /// SET_TMC_FIELD STEPPER= FIELD= VALUE=: one field of a stepper's TMC
+    /// driver ([`kiseki_machine::Machine::set_tmc_field`]).
+    SetTmcField {
+        /// `STEPPER=`.
+        stepper: String,
+        /// `FIELD=`.
+        field: kiseki_machine::TmcField,
+        /// `VALUE=`, within the field's range.
+        value: u32,
+    },
     /// STALLGUARD_TUNE AXIS= [DISTANCE=]: read SG_RESULT during a move at
     /// the homing speed and suggest a `threshold` (docs/tmc2209.md).
     StallGuardTune {
@@ -1464,6 +1475,102 @@ pub fn format_stall_tune(r: &kiseki_machine::StallTuneReport) -> String {
     out.join("\n")
 }
 
+/// `SET_TMC_FIELD STEPPER=<name> FIELD=<field> VALUE=<n>`: keys in any
+/// case and order, each once; `FIELD` any case, one of
+/// [`kiseki_machine::TmcField::ALL`]; `VALUE` a whole number in the
+/// field's range.
+fn parse_set_tmc_field(args: &[Arg]) -> Result<Command, String> {
+    const NAME: &str = "SET_TMC_FIELD";
+    const USAGE: &str = "SET_TMC_FIELD STEPPER=<name> FIELD=toff VALUE=<0..15>";
+    use kiseki_machine::TmcField;
+    let (mut stepper, mut field, mut value) = (None, None, None);
+    for (k, v) in kv(NAME, args, &["STEPPER", "FIELD"], USAGE)? {
+        let ku = k.to_ascii_uppercase();
+        let given = match ku.as_str() {
+            "STEPPER" => stepper.is_some(),
+            "FIELD" => field.is_some(),
+            "VALUE" => value.is_some(),
+            _ => return Err(format!("{NAME}: unexpected `{k}={v}` ({USAGE})")),
+        };
+        if given {
+            return Err(format!("{NAME}: `{k}` given twice"));
+        }
+        match ku.as_str() {
+            "STEPPER" if !v.is_empty() => stepper = Some(v),
+            "STEPPER" => return Err(format!("{NAME}: STEPPER is empty ({USAGE})")),
+            "FIELD" => {
+                field = Some(TmcField::parse(&v).ok_or_else(|| {
+                    format!(
+                        "{NAME}: FIELD `{v}` is not supported (supported: {})",
+                        TmcField::names()
+                    )
+                })?);
+            }
+            _ => value = Some(v),
+        }
+    }
+    let (Some(stepper), Some(field), Some(v)) = (stepper, field, value) else {
+        return Err(format!(
+            "{NAME}: STEPPER, FIELD and VALUE are required ({USAGE})"
+        ));
+    };
+    let value = v
+        .parse::<u32>()
+        .ok()
+        .filter(|x| *x <= field.max())
+        .ok_or_else(|| {
+            format!(
+                "{NAME}: VALUE for {} must be a whole number 0..={}, got `{v}`",
+                field.name(),
+                field.max()
+            )
+        })?;
+    Ok(Command::SetTmcField {
+        stepper,
+        field,
+        value,
+    })
+}
+
+/// The reply of `SET_TMC_FIELD`.
+pub fn format_tmc_field(r: &kiseki_machine::TmcFieldSet) -> String {
+    let axes = |a: &[Axis]| {
+        a.iter()
+            .map(|a| a.name().to_ascii_uppercase())
+            .collect::<Vec<_>>()
+            .join(" and ")
+    };
+    let mut out = format!(
+        "stepper `{}`: {} {} (was {})",
+        r.stepper,
+        r.field.name(),
+        r.value,
+        r.previous
+    );
+    if r.unpowered() && r.drives.is_empty() {
+        out.push_str(&format!(
+            "\nthe motor of stepper `{}` is now unpowered: its steps still run, but it does not turn; it moves no axis, so setting {} back to 1..15 unhomes nothing",
+            r.stepper,
+            r.field.name(),
+        ));
+    } else if r.unpowered() {
+        out.push_str(&format!(
+            "\nthe motor of stepper `{}` is now unpowered: its steps still run, but it does not turn, so the machine's position ({}) and levelling state are no longer valid; setting {} back to 1..15 unhomes {}: then home again and redo any levelling",
+            r.stepper,
+            axes(&r.drives),
+            r.field.name(),
+            axes(&r.drives),
+        ));
+    }
+    if !r.unhomed.is_empty() {
+        out.push_str(&format!(
+            "\nthe motor is powered again: {} unhomed (home again)",
+            axes(&r.unhomed)
+        ));
+    }
+    out
+}
+
 fn parse_force_move(args: &[Arg]) -> Result<Command, String> {
     const USAGE: &str = "FORCE_MOVE [X=<mm>] [Y=<mm>] [Z=<mm>] [SPEED=<mm/s>]";
     let mut d: [Option<f64>; 3] = [None; 3];
@@ -1613,6 +1720,7 @@ pub fn parse_call(name: &str, args: &[Arg]) -> Result<Command, String> {
             Ok(Command::SetGcodeOffset { change, move_now })
         }
         "FORCE_MOVE" => parse_force_move(args),
+        "SET_TMC_FIELD" => parse_set_tmc_field(args),
         "STALLGUARD_TUNE" => parse_stallguard_tune(args),
         "LOAD_CELL_READ" => parse_load_cell_read(args),
         "LOAD_CELL_CALIBRATE_DELAY" => parse_load_cell_calibrate_delay(args),
@@ -2372,6 +2480,20 @@ impl Interpreter {
                     "force-move: {:.3} mm; moved axes are unhomed",
                     r.distance
                 )));
+            }
+            Command::SetTmcField {
+                stepper,
+                field,
+                value,
+            } => {
+                // A flush point (`set_tmc_field` waits for the queue).
+                let was = m.homed();
+                let r = m.set_tmc_field(&stepper, field, value);
+                // Powering a motor again unhomes its axes (a fault every
+                // axis): their G92 offsets no longer apply.
+                let refused = matches!(r, Err(MachineError::Refused(_)));
+                self.clear_unhomed(was, m.homed(), [false; 3], refused);
+                return Ok(Some(format_tmc_field(&r?)));
             }
             Command::StallGuardTune { axis, distance } => {
                 // A flush point like G28 (`stall_tune` waits for the queue).
@@ -3814,6 +3936,56 @@ mod tests {
             "SET_PRESSURE_ADVANCE EXTRUDER=extruder",
         ] {
             assert!(parse_line(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn parses_set_tmc_field() {
+        use kiseki_machine::TmcField;
+        let want = |stepper: &str, value| {
+            Some(Command::SetTmcField {
+                stepper: stepper.into(),
+                field: TmcField::Toff,
+                value,
+            })
+        };
+        assert_eq!(
+            parse_line("SET_TMC_FIELD STEPPER=belt-x FIELD=toff VALUE=0").unwrap(),
+            want("belt-x", 0)
+        );
+        // Keys and the field name in any case, any order; a quoted name.
+        assert_eq!(
+            parse_line("set_tmc_field value=15 field=TOFF stepper=\"stepper z\"").unwrap(),
+            want("stepper z", 15)
+        );
+        for (bad, says) in [
+            ("SET_TMC_FIELD", "required"),
+            ("SET_TMC_FIELD STEPPER=a FIELD=toff", "required"),
+            ("SET_TMC_FIELD STEPPER=a VALUE=1", "required"),
+            (
+                "SET_TMC_FIELD STEPPER=a FIELD=hstrt VALUE=1",
+                "FIELD `hstrt` is not supported (supported: toff)",
+            ),
+            ("SET_TMC_FIELD STEPPER=a FIELD=toff VALUE=16", "0..=15"),
+            ("SET_TMC_FIELD STEPPER=a FIELD=toff VALUE=-1", "0..=15"),
+            (
+                "SET_TMC_FIELD STEPPER=a FIELD=toff VALUE=1.5",
+                "whole number",
+            ),
+            ("SET_TMC_FIELD STEPPER=a FIELD=toff VALUE=x", "whole number"),
+            ("SET_TMC_FIELD STEPPER=a FIELD=toff VALUE=\"3\"", "VALUE"),
+            (
+                "SET_TMC_FIELD STEPPER=a STEPPER=b FIELD=toff VALUE=1",
+                "twice",
+            ),
+            ("SET_TMC_FIELD STEPPER= FIELD=toff VALUE=1", "empty"),
+            (
+                "SET_TMC_FIELD STEPPER=a FIELD=toff VALUE=1 SPEED=2",
+                "unexpected",
+            ),
+        ] {
+            let e = parse_line(bad).unwrap_err();
+            assert!(e.contains(says), "{bad}: {e}");
         }
     }
 

@@ -71,6 +71,8 @@ pub use shaping::Shaping;
 #[cfg(feature = "sim")]
 pub mod sim;
 mod stall;
+mod tmc_field;
+pub use tmc_field::{TmcField, TmcFieldSet};
 pub mod telemetry;
 mod toolhead;
 pub use toolhead::ExtruderState;

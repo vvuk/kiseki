@@ -1739,6 +1739,7 @@ fn flushes(c: &Command) -> bool {
             | Command::Enable
             | Command::Disable
             | Command::ForceMove(..)
+            | Command::SetTmcField { .. }
             | Command::ZTiltAdjust
             | Command::StallGuardTune { .. }
             | Command::LoadCellRead { .. }
@@ -1766,6 +1767,7 @@ fn command_name(c: &Command) -> String {
         Command::WaitIdle => "M400".into(),
         Command::Recover => "M999".into(),
         Command::ForceMove(..) => "FORCE_MOVE".into(),
+        Command::SetTmcField { .. } => "SET_TMC_FIELD".into(),
         Command::ZTiltAdjust => "Z_TILT_ADJUST".into(),
         Command::StallGuardTune { .. } => "STALLGUARD_TUNE".into(),
         Command::LoadCellRead { .. } => "LOAD_CELL_READ".into(),
