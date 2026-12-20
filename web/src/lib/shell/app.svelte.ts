@@ -37,7 +37,10 @@ export const SHELL_WANT: Want = {
   daemon: null,
   config: ['ok', 'file', 'errors'],
   machine: ['state', 'reason', 'release_in_s', 'fault_released'],
-  'heaters.*': ['temp', 'target'],
+  // `kind` is asked unconditionally: the daemon serves this page, so the
+  // two are one version and the field exists (a daemon without it would
+  // refuse the subscribe; no fallback is kept for that).
+  'heaters.*': ['temp', 'target', 'kind'],
   // Which heaters are a toolhead's (the chips' extruder colour).
   'toolheads.*': ['heater'],
   'devices.*': ['link_failed'],

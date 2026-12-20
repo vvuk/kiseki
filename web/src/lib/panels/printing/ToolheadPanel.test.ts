@@ -42,6 +42,31 @@ describe('Toolhead panel', () => {
     expect(p.target.textContent).toMatch(/Needs heater melt at its min-extrude-temp.*now 201\.5/);
   });
 
+  it('an axis the config gives no homing has its Home button disabled with the reason; the others stay', async () => {
+    const ax = (homing: string | null) => ({ min: 0, max: 250, homing });
+    const cfg = (axes: object) => ({ ...idle, config: { ...ALL.config, axes } });
+    const p = await panel('toolhead', cfg({ x: ax('switch'), y: ax('sensorless'), z: ax(null) }), 'advanced');
+    expect(p.q<HTMLButtonElement>('home-z')!.disabled).toBe(true);
+    expect(p.q('home-z')!.title).toBe('Z has no homing in the config');
+    expect(p.q<HTMLButtonElement>('home-x')!.disabled).toBe(false);
+    expect(p.q<HTMLButtonElement>('home-y')!.disabled).toBe(false);
+    p.click(p.q('home-z'));
+    expect(p.actions()).toEqual([]);
+    // An older daemon states no homing at all: every axis is offered.
+    const old = await panel('toolhead', cfg({ x: { min: 0, max: 250 }, y: { min: 0, max: 250 }, z: { min: 0, max: 250 } }), 'advanced');
+    for (const a of ['x', 'y', 'z']) expect(old.q<HTMLButtonElement>(`home-${a}`)!.disabled).toBe(false);
+  });
+
+  it('says an unhomed axis with no homing has none in the config, not to home it; Home\'s description is not the lock', async () => {
+    const ax = (homing: string | null) => ({ min: 0, max: 250, homing });
+    const cfg = { ...idle, config: { ...ALL.config, axes: { x: ax('switch'), y: ax('switch'), z: ax(null) } } };
+    const p = await panel('toolhead', cfg, 'advanced');
+    expect(p.text('th-homed')).toBe('Z has no homing in the config');
+    const locked = await panel('toolhead', { ...printing, config: cfg.config }, 'advanced');
+    expect(locked.q('home-z')!.getAttribute('aria-describedby')).toBeNull();
+    expect(locked.q('home-x')!.getAttribute('aria-describedby')).toBe(locked.q('th-lock')!.id);
+  });
+
   it('names no toolhead the config does not declare', async () => {
     const p = await panel('toolhead', { ...idle, toolhead: { ...ALL.toolhead, name: null } });
     expect(p.q('th-name')).toBeNull();

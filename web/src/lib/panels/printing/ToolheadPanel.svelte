@@ -22,6 +22,7 @@
   import { E_STEPS, JOG_STEPS, fanPercent, jogWhy, reasons, stateWhy } from '../../control/controls';
   import { EXTRUDE_MAX_MM, EXTRUDE_SPEED_MAX, JOG_SPEED_MAX, firstWhy, parseNum, rangeText, type NumSpec } from '../../control/numbers';
   import { Actions } from '../../control/actions';
+  import { homingWhy } from '../../control/capabilities';
   import { dash, fmt } from '../../monitor/format';
   import Aside from '../Aside.svelte';
   import type { PanelProps } from '../types';
@@ -39,7 +40,8 @@
   const homed = $derived(toolhead?.homed ?? null);
   const pos = $derived(toolhead?.live_position ?? null);
   const machine = $derived(objs.get<MachineObj>('machine'));
-  const axes = $derived(objs.get<ConfigObj>('config')?.axes ?? null);
+  const config = $derived(objs.get<ConfigObj>('config'));
+  const axes = $derived(config?.axes ?? null);
   const hotend = $derived(toolhead?.heater ? objs.get<HeaterObj>(toolhead.heater) : null);
   const partFan = $derived(toolhead?.part_fan ? objs.get<FanObj>(toolhead.part_fan) : null);
   // A related object's config name (`heaters.melt` -> `melt`).
@@ -80,8 +82,18 @@
   // a field refused. Each disabled button points at the line that
   // explains it.
   const ids = $derived({ lock: `${uid}-lock`, homed: `${uid}-homed`, speed: `${uid}-speed-err`, e: `${uid}-e-err` });
-  const unhomed = $derived(homed ? AXES.filter((a) => !homed[a]).map((a) => a.toUpperCase()) : []);
-  const homedLine = $derived(!why.move && unhomed.length ? `${unhomed.join(', ')} not homed: home ${unhomed.length > 1 ? 'them' : 'it'} to jog` : !why.move && !homed ? 'No toolhead: the printer serves none' : null);
+  // An unhomed axis with no homing in the config cannot be homed: say so
+  // instead of telling the user to home it.
+  const homedLine = $derived.by(() => {
+    if (why.move) return null;
+    if (!homed) return 'No toolhead: the printer serves none';
+    const noHoming = AXES.filter((a) => !homed[a] && homingWhy(config, a) !== null);
+    const homable = AXES.filter((a) => !homed[a] && homingWhy(config, a) === null).map((a) => a.toUpperCase());
+    const parts: string[] = [];
+    if (homable.length) parts.push(`${homable.join(', ')} not homed: home ${homable.length > 1 ? 'them' : 'it'} to jog`);
+    if (noHoming.length) parts.push(`${noHoming.map((a) => a.toUpperCase()).join(', ')} ${noHoming.length > 1 ? 'have' : 'has'} no homing in the config`);
+    return parts.length ? parts.join('; ') : null;
+  });
   function described(a: Axis | 'e'): string | undefined {
     if (why.move) return ids.lock;
     if (a !== 'e' && (!homed || !homed[a])) return ids.homed;
@@ -89,6 +101,8 @@
     if (a !== 'e' && speedWhy) return ids.speed;
     return undefined;
   }
+  // An axis the config gives no homing has no Home control (disabled, with why).
+  const axisHomeWhy = (a: Axis) => homingWhy(config, a) ?? homeWhy;
   const homeWhy = $derived(why.move ?? (homing ? 'Homing is running' : null) ?? (jogging ? 'A jog is running' : null));
 
   // The endstops, read on demand.
@@ -136,7 +150,7 @@
     <div class="row wrap homes">
       <button class="btn" disabled={homeWhy !== null} aria-describedby={why.move ? ids.lock : undefined} title={homeWhy ?? 'Home every axis'} onclick={() => act.home([])} data-testid="home-all">Home all</button>
       {#each AXES as a (a)}
-        <button class="btn" disabled={homeWhy !== null} aria-describedby={why.move ? ids.lock : undefined} title={homeWhy ?? `Home ${a.toUpperCase()}`} onclick={() => act.home([a])} data-testid={`home-${a}`}>{a.toUpperCase()}</button>
+        <button class="btn" disabled={axisHomeWhy(a) !== null} aria-describedby={why.move && homingWhy(config, a) === null ? ids.lock : undefined} title={axisHomeWhy(a) ?? `Home ${a.toUpperCase()}`} onclick={() => act.home([a])} data-testid={`home-${a}`}>{a.toUpperCase()}</button>
       {/each}
       <span class="grow"></span>
       <button class="btn" disabled={why.move !== null || app.isBusy('machine.enable')} aria-describedby={why.move ? ids.lock : undefined} title={why.move ?? 'Enable the motors (holding torque)'} onclick={() => app.run('machine.enable', {})} data-testid="motors-on">Motors on</button>

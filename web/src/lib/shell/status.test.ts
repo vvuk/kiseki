@@ -85,10 +85,10 @@ describe('heaters and devices', () => {
   it('chips every heater with now and target', () => {
     const o = objs({
       'toolheads.t0': { ...ALL['toolheads.t0'], heater: 'heaters.hotend' } as unknown as ObjectValue,
-      'heaters.hotend': { ...ALL['heaters.bed'], temp: 244.83, target: 245 } as unknown as ObjectValue,
-      'heaters.bed': { ...ALL['heaters.bed'], temp: 24.6, target: 0 } as unknown as ObjectValue,
-      'heaters.chamber': { ...ALL['heaters.bed'], temp: null, target: null } as unknown as ObjectValue,
-      'heaters.dryer': { ...ALL['heaters.bed'], temp: 40, target: 50 } as unknown as ObjectValue,
+      'heaters.hotend': { ...ALL['heaters.bed'], kind: null, temp: 244.83, target: 245 } as unknown as ObjectValue,
+      'heaters.bed': { ...ALL['heaters.bed'], kind: null, temp: 24.6, target: 0 } as unknown as ObjectValue,
+      'heaters.chamber': { ...ALL['heaters.bed'], kind: null, temp: null, target: null } as unknown as ObjectValue,
+      'heaters.dryer': { ...ALL['heaters.bed'], kind: null, temp: 40, target: 50 } as unknown as ObjectValue,
     });
     expect(heaterChips(o)).toEqual([
       { name: 'hotend', now: '244.8', target: '245°', color: 'var(--heater-extruder)' },
@@ -105,8 +105,8 @@ describe('heaters and devices', () => {
     const o = objs({
       'toolheads.t0': { ...ALL['toolheads.t0'], heater: null, name: null } as unknown as ObjectValue,
       'toolheads.t2': { ...ALL['toolheads.t0'], id: 'toolheads.t2', tool: 2, name: 'left', heater: 'heaters.melt' } as unknown as ObjectValue,
-      'heaters.melt': { ...ALL['heaters.bed'], temp: 200, target: 200 } as unknown as ObjectValue,
-      'heaters.hotend': { ...ALL['heaters.bed'], temp: 30, target: 0 } as unknown as ObjectValue,
+      'heaters.melt': { ...ALL['heaters.bed'], kind: null, temp: 200, target: 200 } as unknown as ObjectValue,
+      'heaters.hotend': { ...ALL['heaters.bed'], kind: null, temp: 30, target: 0 } as unknown as ObjectValue,
     });
     expect([...toolheadHeaters(o)]).toEqual(['melt']);
     expect(heaterChips(o).map((c) => [c.name, c.color])).toEqual([
@@ -114,6 +114,26 @@ describe('heaters and devices', () => {
       ['hotend', 'var(--ser-3)'],
     ]);
     expect(heaterColor('nozzle', 0, new Set())).toBe('var(--ser-2)');
+  });
+
+  it("takes a heater's role from the kind the daemon states, and falls back without one", () => {
+    // The names say nothing here: the kinds decide (`other`: none of the roles).
+    const h = (kind: string | null) => ({ ...ALL['heaters.bed'], kind }) as unknown as ObjectValue;
+    const o = objs({
+      'toolheads.t0': { ...ALL['toolheads.t0'], heater: 'heaters.a' } as unknown as ObjectValue,
+      'heaters.a': h('other'),
+      'heaters.b': h('hotend'),
+      'heaters.c': h('chamber'),
+      'heaters.d': h('bed'),
+      'heaters.bed': h(null),
+    });
+    expect(heaterChips(o).map((c) => [c.name, c.color])).toEqual([
+      ['a', 'var(--ser-2)'],
+      ['b', 'var(--heater-extruder)'],
+      ['c', 'var(--heater-chamber)'],
+      ['d', 'var(--heater-bed)'],
+      ['bed', 'var(--heater-bed)'],
+    ]);
   });
 
   it('counts the devices whose link works', () => {

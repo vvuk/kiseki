@@ -15,17 +15,20 @@
   // first, both needing X, Y and Z homed (the daemon refuses otherwise:
   // Home all is offered). Advanced: mean and RMS from plane, where the
   // mesh is zero, Clear (`BED_MESH_CLEAR`), the points as a table, the
-  // mesh correction applied at the toolhead now. The console lines are
+  // mesh correction applied at the toolhead now. Measure and Level Z
+  // follow `capabilities.bed_mesh` and `.z_tilt`: when the config rules one
+  // out it is disabled with the daemon's reason shown. The console lines are
   // idle only (the job's allow-list), disabled with the reason. Nothing
   // is polled: the `mesh` object follows the daemon.
   import AskLine from '../../control/AskLine.svelte';
   import { Ask } from '../../control/ask.svelte';
+  import { capabilityWhy } from '../../control/capabilities';
   import { reasons, stateWhy } from '../../control/controls';
   import { dash, fmt } from '../../monitor/format';
   import { cssVar, theme } from '../../theme.svelte';
   import LockLine from '../printing/LockLine.svelte';
   import type { PanelProps } from '../types';
-  import type { DaemonObj, MachineObj, MeshObj, Summary, ToolheadObj } from '../../api/types';
+  import type { CapabilitiesObj, DaemonObj, MachineObj, MeshObj, Summary, ToolheadObj } from '../../api/types';
   import { cellShowsValue, inkOn, meshFigures, meshScale, pointLabel, posMm, signedMm, type MeshPoint } from './mesh-scale';
   import './calibration.css';
 
@@ -39,6 +42,9 @@
   const meshObj = $derived(objs.get<MeshObj>('mesh'));
   const mesh = $derived(meshObj?.mesh ?? null);
   const homed = $derived(objs.get<ToolheadObj>('toolhead')?.homed ?? null);
+  const caps = $derived(objs.get<CapabilitiesObj>('capabilities'));
+  /** Why the config rules the action out (`capabilities`), or null. */
+  const capWhy = $derived<Record<Key, string | null>>({ measure: capabilityWhy(caps, 'bed_mesh'), tilt: capabilityWhy(caps, 'z_tilt') });
   const correction = $derived(objs.get<MachineObj>('machine')?.mesh_correction ?? null);
   const fig = $derived(mesh ? meshFigures(mesh) : null);
 
@@ -112,6 +118,7 @@
 
   // ---- Actions: console lines (idle only), Measure and Z tilt need X, Y
   // and Z homed (`NotHomed` from the daemon otherwise).
+  type Key = 'measure' | 'tilt';
   const busyLine = $derived(app.isBusy('gcode.run'));
   const homing = $derived(app.isBusy('machine.home'));
   const unhomed = $derived(homed ? (['x', 'y', 'z'] as const).filter((a) => !homed[a]).map((a) => a.toUpperCase()) : []);
@@ -122,28 +129,28 @@
         ? `${unhomed.join(', ')} not homed: measuring and levelling need X, Y and Z homed`
         : null,
   );
-  const ids = $derived({ lock: `${uid}-lock`, homed: `${uid}-homed` });
-  type Key = 'measure' | 'tilt';
+  const ids = $derived({ lock: `${uid}-lock`, homed: `${uid}-homed`, measure: `${uid}-cap-measure`, tilt: `${uid}-cap-tilt` });
   const LINES: Record<Key, string> = { measure: 'BED_MESH_CALIBRATE', tilt: 'Z_TILT_ADJUST' };
   // Another client's (or this page's earlier) mesh, tilt or homing runs:
   // a second one would only queue behind it.
   const running = $derived(daemon?.queue_running ? `${daemon.queue_running} is running` : null);
-  const actWhy = $derived(why.tuneLine ?? homeWhy ?? running ?? (busyLine ? 'A console line is being sent' : homing ? 'Homing is running' : null));
+  const actWhy = (k: Key): string | null => why.tuneLine ?? capWhy[k] ?? commonWhy;
+  const commonWhy = $derived(homeWhy ?? running ?? (busyLine ? 'A console line is being sent' : homing ? 'Homing is running' : null));
   const clearWhy = $derived(why.tuneLine ?? running ?? (!mesh ? 'No mesh is held' : busyLine ? 'A console line is being sent' : null));
   const describedBy = $derived(why.tuneLine ? ids.lock : homeWhy ? ids.homed : undefined);
   const pointsText = $derived(fig ? `${fig.nx} × ${fig.ny}` : null);
   const ASKS = $derived<Record<Key, string>>({
     measure: `Measure the bed mesh? The toolhead moves over the whole bed and probes every point of the config's mesh${pointsText ? ` (the mesh held has ${pointsText})` : ''}; the new mesh replaces the one held.`,
-    tilt: 'Level Z? If the config has z-tilt, the Z motors move to level the bed, each by its own correction, then Z is homed again (without z-tilt the daemon refuses it).',
+    tilt: 'Level Z? The Z motors move to level the bed, each by its own correction, then Z is homed again.',
   });
   // This copy's own question; withdrawn when its action stops being possible.
-  const ask = new Ask<null>(() => actWhy === null);
+  const ask = new Ask<null>((k) => actWhy(k as Key) === null);
   function arm(k: Key) {
-    if (actWhy !== null) return;
+    if (actWhy(k) !== null) return;
     ask.arm(k, null);
   }
   function confirm(k: Key) {
-    if (actWhy !== null || !ask.take(k)) return;
+    if (actWhy(k) !== null || !ask.take(k)) return;
     void app.run('gcode.run', { line: LINES[k] });
   }
   function clear() {
@@ -157,10 +164,10 @@
   <button
     class="btn"
     class:primary
-    disabled={actWhy !== null}
-    aria-describedby={actWhy ? describedBy : undefined}
+    disabled={actWhy(k) !== null}
+    aria-describedby={capWhy[k] ? ids[k] : actWhy(k) ? describedBy : undefined}
     aria-expanded={ask.is(k)}
-    title={actWhy ?? `${LINES[k]} (asks first)`}
+    title={actWhy(k) ?? `${LINES[k]} (asks first)`}
     onclick={() => arm(k)}
     data-testid={`mesh-${k}`}>{label}…</button
   >
@@ -255,7 +262,9 @@
 
   <div class="acts">
     <LockLine reason={why.tuneLine} id={ids.lock} testid="mesh-lock" prefix="Measure and level" />
-    {#if homeWhy}
+    {#if capWhy.measure}<p class="pp-lockline" id={ids.measure} data-testid="mesh-cap-measure">Measure mesh: {capWhy.measure}</p>{/if}
+    {#if capWhy.tilt}<p class="pp-lockline" id={ids.tilt} data-testid="mesh-cap-tilt">Level Z: {capWhy.tilt}</p>{/if}
+    {#if homeWhy && !(capWhy.measure && capWhy.tilt)}
       <div class="row wrap">
         <p class="pp-lockline grow" id={ids.homed} data-testid="mesh-homed">{homeWhy}</p>
         {#if homed}<button class="btn sm" disabled={homeAllWhy !== null} title={homeAllWhy ?? 'Home every axis'} onclick={() => app.run('machine.home', { axes: [] })} data-testid="mesh-home">Home all</button>{/if}

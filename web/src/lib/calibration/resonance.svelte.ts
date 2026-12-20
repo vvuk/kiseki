@@ -19,7 +19,9 @@
 // is the `resonance` progress events.
 import { ApiFailure, apiProblem, type ApiClient, type Link } from '../api/client';
 import { NO_OBJECTS, type ObjectStore, type Objects, type Want } from '../api/objects';
+import { capabilityWhy } from '../control/capabilities';
 import type {
+  CapabilitiesObj,
   DaemonObj,
   Hello,
   MachineObj,
@@ -40,7 +42,7 @@ export type Axis = 'x' | 'y';
 export const AXES: readonly Axis[] = ['x', 'y'];
 
 /** The objects the section follows. */
-export const RESONANCE_WANT: Want = { daemon: null, machine: null, toolhead: null };
+export const RESONANCE_WANT: Want = { daemon: null, machine: null, toolhead: null, capabilities: ['resonance_x', 'resonance_y'] };
 
 /** What the section reads of those objects. */
 export interface Seen {
@@ -50,18 +52,22 @@ export interface Seen {
   running: string | null;
   /** Null while no machine is up. */
   machine: { state: string; homed: boolean[]; position: (number | null)[] } | null;
+  /** The daemon's reason an axis cannot be measured (`capabilities`), per axis; null: it can, or the daemon does not say. */
+  unavailable: Record<Axis, string | null>;
 }
 
 function seen(o: Objects): Seen | null {
   const d = o.get<DaemonObj>('daemon');
   const m = o.get<MachineObj>('machine');
   const t = o.get<ToolheadObj>('toolhead');
+  const caps = o.get<CapabilitiesObj>('capabilities');
   if (!d || !m || !t) return null;
   const xyz = <T>(v: { x: T; y: T; z: T }): T[] => [v.x, v.y, v.z];
   return {
     summary: d.summary,
     session: d.session,
     running: d.queue_running,
+    unavailable: { x: capabilityWhy(caps, 'resonance_x'), y: capabilityWhy(caps, 'resonance_y') },
     machine: m.state === null ? null : { state: m.state, homed: xyz(t.homed), position: xyz(t.live_position) },
   };
 }
@@ -336,6 +342,12 @@ export class ResonanceView {
     return null;
   }
 
+  /** Why `axis` cannot be checked or measured on this config (the daemon's
+   *  `capabilities` reason), or null. */
+  unavailableWhy(axis: Axis): string | null {
+    return this.state?.unavailable[axis] ?? null;
+  }
+
   /** The parameters for `axis` from the form, or why they cannot be sent. */
   params(axis: Axis): ResonanceParams | string {
     return sweepParams(axis, this.input, this.cap, this.band);
@@ -511,7 +523,7 @@ export class ResonanceView {
   /** `resonance.check` for an axis with the form's parameters. */
   async check(axis: Axis): Promise<void> {
     const p = this.params(axis);
-    if (this.pending !== null || typeof p === 'string' || this.blockedMeasure !== null) return;
+    if (this.pending !== null || typeof p === 'string' || this.blockedMeasure !== null || this.unavailableWhy(axis) !== null) return;
     this.pending = 'resonance.check';
     this.note = null;
     this.failure = null;
@@ -550,7 +562,7 @@ export class ResonanceView {
     // Timers are late in a hidden tab: look at the age here too.
     if (Date.now() - (this.expiry[axis]?.at ?? 0) >= CHECK_TTL_MS) this.dropOne(axis, `it was older than ${CHECK_TTL_MS / 1000} s`);
     const ok = this.passedCheck(axis);
-    if (this.pending !== null || this.blockedMeasure !== null || !ok) return;
+    if (this.pending !== null || this.blockedMeasure !== null || this.unavailableWhy(axis) !== null || !ok) return;
     this.pending = MEASURE;
     this.measuring = axis;
     this.announced = { axis, check: ok };

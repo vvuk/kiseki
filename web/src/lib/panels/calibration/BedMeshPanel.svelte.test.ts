@@ -11,7 +11,7 @@
 // once; disabled with the reason while printing, unhomed and not live.
 import { afterEach, describe, expect, it } from "vitest";
 import { flushSync, mount, unmount } from "svelte";
-import { ALL, serve, tick } from "../../api/objects-testkit";
+import { ALL, delta, serve, tick } from "../../api/objects-testkit";
 import type { MeshState, ObjectValue } from "../../api/types";
 import type { Want } from "../../api/objects";
 import { askGuard } from "../../control/AskLine.svelte";
@@ -27,6 +27,7 @@ const WANT: Want = {
   mesh: null,
   toolhead: ["homed"],
   machine: ["state", "mesh_correction"],
+  capabilities: ["bed_mesh", "z_tilt"],
 };
 
 const mounted: (() => void)[] = [];
@@ -137,7 +138,19 @@ const homedAll = {
   ...(ALL.toolhead as object),
   homed: { x: true, y: true, z: true },
 } as never;
+const can = { available: true, reason: null };
+const caps = (over: Record<string, unknown> = {}) =>
+  ({
+    probe: can,
+    bed_mesh: can,
+    z_tilt: can,
+    eddy_calibration: can,
+    resonance_x: can,
+    resonance_y: can,
+    ...over,
+  }) as never;
 const idle = {
+  capabilities: caps(),
   daemon: daemon("idle"),
   toolhead: homedAll,
   mesh: { mesh: MESH, age_s: 0 } as never,
@@ -278,6 +291,57 @@ describe("the empty states", () => {
   });
 });
 
+describe("what the config allows (capabilities)", () => {
+  const NO_TILT = {
+    available: false,
+    reason: "no `z-tilt` in the printer config",
+  };
+  const NO_MESH = { available: false, reason: "no `bed-mesh` in the config" };
+
+  it("disables Level Z with the daemon's reason, Measure stays", async () => {
+    const p = await rig({ ...idle, capabilities: caps({ z_tilt: NO_TILT }) });
+    const t = p.q<HTMLButtonElement>("mesh-tilt")!;
+    expect(t.disabled).toBe(true);
+    expect(t.title).toBe(NO_TILT.reason);
+    expect(p.text("mesh-cap-tilt")).toBe(`Level Z: ${NO_TILT.reason}`);
+    expect(t.getAttribute("aria-describedby")).toBe(p.q("mesh-cap-tilt")!.id);
+    expect(p.q("mesh-cap-measure")).toBeNull();
+    expect(p.q<HTMLButtonElement>("mesh-measure")!.disabled).toBe(false);
+    p.click(t);
+    expect(p.q("mesh-ask-tilt")).toBeNull();
+    expect(p.actions()).toEqual([]);
+  });
+
+  it("disables Measure with the reason, Level Z stays", async () => {
+    const p = await rig({ ...idle, capabilities: caps({ bed_mesh: NO_MESH }) });
+    expect(p.q<HTMLButtonElement>("mesh-measure")!.disabled).toBe(true);
+    expect(p.text("mesh-cap-measure")).toBe(`Measure mesh: ${NO_MESH.reason}`);
+    expect(p.q<HTMLButtonElement>("mesh-tilt")!.disabled).toBe(false);
+  });
+
+  it("withdraws an open question when the config stops allowing it", async () => {
+    const p = await rig(idle);
+    p.click(p.q("mesh-tilt"));
+    expect(p.q("mesh-ask-tilt")).not.toBeNull();
+    p.s.push(delta({ capabilities: { z_tilt: NO_TILT } }));
+    await p.flush();
+    expect(p.q("mesh-ask-tilt")).toBeNull();
+  });
+
+  it("offers both without the object (an older daemon), with it null, or a field missing", async () => {
+    for (const c of [
+      null,
+      caps({ bed_mesh: null, z_tilt: null }),
+      { probe: can } as never,
+    ]) {
+      const p = await rig({ ...idle, capabilities: c });
+      expect(p.q<HTMLButtonElement>("mesh-measure")!.disabled).toBe(false);
+      expect(p.q<HTMLButtonElement>("mesh-tilt")!.disabled).toBe(false);
+      expect(p.q("mesh-cap-tilt")).toBeNull();
+    }
+  });
+});
+
 describe("Measure and Level Z ask first and send one line once", () => {
   for (const [key, line, yes] of [
     ["measure", "BED_MESH_CALIBRATE", "Measure"],
@@ -292,7 +356,7 @@ describe("Measure and Level Z ask first and send one line once", () => {
       expect(askText).toMatch(
         key === "measure"
           ? /^Measure the bed mesh\? The toolhead moves over the whole bed and probes .*3 × 2/
-          : /^Level Z\? If the config has z-tilt, the Z motors move.*then Z is homed again/,
+          : /^Level Z\? The Z motors move.*then Z is homed again\.$/,
       );
       const act = p.q<HTMLButtonElement>(`mesh-ask-${key}-yes`)!;
       expect(act.textContent).toBe(yes);

@@ -19,9 +19,10 @@
   import ResonancePlot from '../../calibration/ResonancePlot.svelte';
   import { plotModel } from '../../calibration/resonance-plot';
   import { lastView, pctText, type Axis, type LastView } from '../../calibration/resonance.svelte';
+  import { capabilityWhy } from '../../control/capabilities';
   import { clock, dash, fmt } from '../../monitor/format';
   import type { PanelProps } from '../types';
-  import type { DaemonObj, ResonanceLastResult, ResonanceResult, ShaperAxis, ShaperObj } from '../../api/types';
+  import type { CapabilitiesObj, DaemonObj, ResonanceLastResult, ResonanceResult, ShaperAxis, ShaperObj } from '../../api/types';
   import './calibration.css';
 
   let { app, objs, view, options, setOptions, size }: PanelProps = $props();
@@ -30,6 +31,9 @@
   const U = (a: Axis) => a.toUpperCase();
   const shaper = $derived(objs.get<ShaperObj>('shaper'));
   const running = $derived(objs.get<DaemonObj>('daemon')?.queue_running ?? null);
+  // Why the config rules measuring an axis out (`capabilities`), or null.
+  const caps = $derived(objs.get<CapabilitiesObj>('capabilities'));
+  const capWhy = $derived<Record<Axis, string | null>>({ x: capabilityWhy(caps, 'resonance_x'), y: capabilityWhy(caps, 'resonance_y') });
 
   // ---- `resonance.last`: one read at a time; an answer to an older read
   // (before a reconnect) is dropped.
@@ -114,7 +118,9 @@
 
 {#snippet axisState(a: Axis)}
   {@const v = views[a]}
-  {#if v.kind === 'unknown'}
+  {#if capWhy[a] && (v.kind === 'unknown' || v.kind === 'none' || v.kind === 'cleared')}
+    <p class="hint" data-testid={`last-${a}`}>{U(a)} cannot be measured: {capWhy[a]}</p>
+  {:else if v.kind === 'unknown'}
     <p class="hint" data-testid={`last-${a}`}>{readError ? `${U(a)}: the last measurement could not be read: ${readError}` : reading ? `${U(a)}: reading the last measurement…` : `${U(a)}: ${dash}`}</p>
   {:else if v.kind === 'none'}
     <p class="hint" data-testid={`last-${a}`}>{U(a)}: no measurement since the daemon started (results are kept while the machine is up, not saved).</p>

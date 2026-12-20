@@ -82,6 +82,7 @@ describe('the control panels on the app connection', () => {
       gcode_offset: null,
       factors: null,
       'calibration.eddy': ['session'],
+      capabilities: ['bed_mesh', 'z_tilt', 'resonance_x', 'resonance_y'],
       files: null,
     });
     expect(view.app.objs.get<DaemonObj>('daemon')?.summary).toBe('printing');

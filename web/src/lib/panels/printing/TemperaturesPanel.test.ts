@@ -143,13 +143,28 @@ describe('Temperatures panel', () => {
     expect(p.actions()).toEqual([{ method: 'heater.set_target', params: { heater: 'bed', target: 80 } }]);
   });
 
+  it("aims the shipped presets' targets by the heaters' kinds when the daemon states them", async () => {
+    const h = (kind: string | null) => ({ ...ALL['heaters.bed'], kind, temp: 20, target: 0, max_target: 260 });
+    const p = await panel('temperatures', {
+      ...idle,
+      'heaters.bed': h('other'),
+      'heaters.plate': h('bed'),
+      'heaters.nozzle': h('hotend'),
+    });
+    p.click(p.q('preset-PLA'));
+    expect(p.actions()).toEqual([
+      { method: 'heater.set_target', params: { heater: 'plate', target: 60 } },
+      { method: 'heater.set_target', params: { heater: 'nozzle', target: 210 } },
+    ]);
+  });
+
   it("aims the shipped presets' hotend target at the toolhead's heater, whatever its name", async () => {
     const p = await panel('temperatures', {
       ...idle,
       'toolheads.t0': { ...ALL['toolheads.t0'], heater: 'heaters.melt' },
       'heaters.bed': { ...ALL['heaters.bed'], temp: 20, target: 0 },
-      'heaters.melt': { ...ALL['heaters.bed'], temp: 20, target: 0, max_target: 260 },
-      'heaters.hotend': { ...ALL['heaters.bed'], temp: 20, target: 0, max_target: 260 },
+      'heaters.melt': { ...ALL['heaters.bed'], kind: null, temp: 20, target: 0, max_target: 260 },
+      'heaters.hotend': { ...ALL['heaters.bed'], kind: null, temp: 20, target: 0, max_target: 260 },
     });
     p.click(p.q('preset-PLA'));
     expect(p.actions()).toEqual([

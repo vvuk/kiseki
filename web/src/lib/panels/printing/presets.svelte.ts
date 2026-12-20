@@ -10,7 +10,7 @@
 // is. Until the user saves their own, the shipped presets are made for
 // the heaters this printer has (each toolhead's heater, and the bed by
 // its name).
-import { heaterRole } from '../../shell/status';
+import { heaterRole, type HeaterKinds } from '../../shell/status';
 
 export const PRESETS_KEY = 'kiseki.presets';
 /** At most this many presets. */
@@ -24,7 +24,7 @@ export interface Preset {
 
 /** The shipped presets for `heaters` (by role: a toolhead's heater, in
  *  `hotends`; the bed). */
-export function shippedPresets(heaters: string[], hotends: ReadonlySet<string>): Preset[] {
+export function shippedPresets(heaters: string[], hotends: ReadonlySet<string>, kinds?: HeaterKinds): Preset[] {
   const rows: [string, number, number][] = [
     ['PLA', 210, 60],
     ['PETG', 240, 80],
@@ -33,7 +33,7 @@ export function shippedPresets(heaters: string[], hotends: ReadonlySet<string>):
   return rows.map(([name, hot, bed]) => {
     const targets: Record<string, number> = {};
     for (const h of heaters) {
-      const r = heaterRole(h, hotends);
+      const r = heaterRole(h, hotends, kinds);
       if (r === 'extruder') targets[h] = hot;
       else if (r === 'bed') targets[h] = bed;
     }
@@ -149,8 +149,8 @@ export class Presets {
 
   /** The presets in force for a printer with `heaters`, of which
    *  `hotends` are toolheads' heaters. */
-  list(heaters: string[], hotends: ReadonlySet<string>): Preset[] {
-    return this.saved ?? shippedPresets(heaters, hotends);
+  list(heaters: string[], hotends: ReadonlySet<string>, kinds?: HeaterKinds): Preset[] {
+    return this.saved ?? shippedPresets(heaters, hotends, kinds);
   }
 
   /** Store `presets` (an empty list stores no preset). Returns why it

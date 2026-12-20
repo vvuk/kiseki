@@ -410,6 +410,7 @@ export const PANELS: PanelDef[] = [
       mesh: null,
       toolhead: ["homed"],
       machine: ["state", "mesh_correction"],
+      capabilities: ["bed_mesh", "z_tilt"],
     },
     "The bed mesh as a height map: range, highest, lowest; measure, level Z",
   ),
@@ -421,7 +422,7 @@ export const PANELS: PanelDef[] = [
     s(6, 6),
     s(6, 9),
     s(4, 4),
-    { shaper: null, daemon: ["queue_running"] },
+    { shaper: null, daemon: ["queue_running"], capabilities: ["resonance_x", "resonance_y"] },
     "The input shaper in force per axis; the last resonance measurement with its plot",
   ),
   // The guided calibration page, one panel that fills the Calibrate tab.

@@ -42,6 +42,11 @@ export class FakeSocket implements SocketLike {
   }
 }
 
+/** Every procedure available (the fixture's capabilities say none is). */
+export const CAPS_ALL = Object.fromEntries(
+  ['probe', 'bed_mesh', 'z_tilt', 'eddy_calibration', 'resonance_x', 'resonance_y'].map((k) => [k, { available: true, reason: null }]),
+);
+
 export const eddyBase = ALL['calibration.eddy'] as unknown as EddyCalibrationObj;
 const toolhead = ALL.toolhead as unknown as ToolheadObj;
 
@@ -56,6 +61,7 @@ export function doc(
     machine: { ...ALL.machine, ...over.machine },
     toolhead: { ...ALL.toolhead, homed: { ...toolhead.homed, ...over.homed } },
     config: ALL.config,
+    capabilities: CAPS_ALL as unknown as ObjectValue,
     'calibration.eddy': (eddy === null ? { ...eddyBase, probe: null } : { ...eddyBase, ...eddy }) as unknown as ObjectValue,
   };
 }

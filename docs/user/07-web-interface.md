@@ -125,9 +125,9 @@ has these nine:
 | panel | shows | lets you |
 |---|---|---|
 | **Job** | The file, its progress, elapsed and remaining time, the clock time it finishes, layer, height, speed and flow, and the excluded objects. Without a job, the last one. | Pause, Resume, Cancel. |
-| **Temperatures** | Each heater's temperature, power and target, and the sensors. A toolhead's heater has the hotend's colour, whatever it is called. | Set a target, turn a heater off, apply a preheat preset (PLA, PETG and ABS to start with; their hotend target goes to each toolhead's heater), All off. |
+| **Temperatures** | Each heater's temperature, power and target, and the sensors. A hotend, bed or chamber heater has its colour, as the config declares the heater, whatever it is called. | Set a target, turn a heater off, apply a preheat preset (PLA, PETG and ABS to start with; their hotend target goes to each toolhead's heater), All off. |
 | **Live tune** | The Z offset, the speed and flow factors, the part fan. | Move the Z offset down or up by 0.01, 0.05, 0.10 or 0.25 mm a click; set speed, flow and the part fan. |
-| **Toolhead** | The active toolhead by its name and tool number, with its heater's temperature, its part fan and its extruder's steppers; X, Y and Z, each marked when homed. | Jog, home, extrude and retract. |
+| **Toolhead** | The active toolhead by its name and tool number, with its heater's temperature, its part fan and its extruder's steppers; X, Y and Z, each marked when homed. | Jog, home, extrude and retract. An axis the config gives no homing has its Home button disabled. |
 | **Objects** | The running job's labelled objects on a plan of the bed. | Exclude an object from the print. |
 | **Console** | Every client's console lines and the event log, in one list. | Send a console line. Up recalls the last 50 lines typed in this browser. |
 | **Files** | The print files, with the running one marked. | Print, download, delete, upload (with the button, or by dropping a file on the panel). |
@@ -146,8 +146,10 @@ charts and **Calibration**. **Bed mesh** draws the mesh as a height map
 seen from above, blue below 0 and orange above; hover or tap a point for
 its height. Its **Measure mesh** and **Level Z** buttons run
 `BED_MESH_CALIBRATE` and `Z_TILT_ADJUST`, ask first, and need X, Y and Z
-homed. **Input shaper** shows the shaper in force on each axis and the
-last resonance measurement.
+homed. A button the printer config rules out (no `bed-mesh` or `z-tilt`
+section, or no probe to measure with) is disabled and shows the reason.
+**Input shaper** shows the shaper in force on each axis and the last
+resonance measurement; an axis no accelerometer measures says so.
 
 ### Moving the toolhead
 

@@ -49,6 +49,33 @@ afterEach(() => {
   plots.length = 0;
 });
 
+describe('what the config allows (capabilities)', () => {
+  const NO_Y = { available: false, reason: 'no accelerometer measures Y: name one in resonance-test' };
+
+  it('an axis the config cannot measure: the reason, Check and Measure disabled, the other axis as before', async () => {
+    const o = state();
+    const p = await page(await rig({ ...o, capabilities: { ...(o.capabilities as object), resonance_y: NO_Y } as never }));
+    expect(p.q('unavailable-y')!.textContent).toContain(NO_Y.reason);
+    expect(p.b('check-y')!.disabled).toBe(true);
+    expect(p.b('measure-y')!.disabled).toBe(true);
+    expect(p.q('unavailable-x')).toBeNull();
+    expect(p.b('check-x')!.disabled).toBe(false);
+    await p.view.check('y');
+    expect(p.s.of('resonance.check').length).toBe(0);
+  });
+
+  it('without the object, with it null or a field missing: both axes are offered', async () => {
+    const o = state();
+    for (const c of [null, { resonance_x: null, resonance_y: null }, { probe: null }]) {
+      const p = await page(await rig({ ...o, capabilities: c as never }));
+      expect(p.q('unavailable-x')).toBeNull();
+      expect(p.q('unavailable-y')).toBeNull();
+      expect(p.b('check-x')!.disabled).toBe(false);
+      expect(p.b('check-y')!.disabled).toBe(false);
+    }
+  });
+});
+
 describe('resonance section', () => {
   it('nothing measured: check offered, measure not before a passing check', async () => {
     const p = await page(await rig());

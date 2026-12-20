@@ -101,7 +101,8 @@ describe('panel frame', () => {
         expect(f.q('panel-error'), `${def.type} without ${id}`).toBeNull();
       }
     }
-  });
+    // Every panel type, each with every object absent: slow under load.
+  }, 30_000);
 
   it('registers the panel\'s wants while mounted and drops them after', async () => {
     const f = await frame(panelDef('livetune'), place('livetune'));

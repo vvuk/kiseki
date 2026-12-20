@@ -146,9 +146,10 @@
       <div class="axis" data-testid={`axis-${a}`}>
         <h4>{U(a)}</h4>
         {#if typeof p === 'string'}<p class="err" role="status">{p}</p>{/if}
+        {#if view.unavailableWhy(a)}<p class="banner note" role="status" data-testid={`unavailable-${a}`}>{U(a)} cannot be measured: {view.unavailableWhy(a)}</p>{/if}
         {#if m && !homed(a)}<p class="muted">{U(a)} is not homed.</p>{/if}
         <div class="row">
-          <button data-testid={`check-${a}`} disabled={!free || blockedMeasure !== null || typeof p === 'string'} onclick={() => view.check(a)}>Check {U(a)}</button>
+          <button data-testid={`check-${a}`} disabled={!free || blockedMeasure !== null || view.unavailableWhy(a) !== null || typeof p === 'string'} onclick={() => view.check(a)}>Check {U(a)}</button>
         </div>
         {#if c?.result}
           <dl class="facts" data-testid={`check-result-${a}`}>
@@ -178,7 +179,7 @@
           <p class="muted">Measure is offered after a check of {U(a)} with these values has passed.</p>
         {/if}
         <div class="row">
-          <button class="primary big" data-testid={`measure-${a}`} disabled={!free || !ok || blockedMeasure !== null} onclick={() => view.measure(a)}>Measure {U(a)}</button>
+          <button class="primary big" data-testid={`measure-${a}`} disabled={!free || !ok || blockedMeasure !== null || view.unavailableWhy(a) !== null} onclick={() => view.measure(a)}>Measure {U(a)}</button>
         </div>
       </div>
     {/each}

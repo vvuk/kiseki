@@ -32,13 +32,17 @@ vi.mock("uplot", () => ({
 import { ALL, serve, tick } from "../../api/objects-testkit";
 import type { ObjectValue, ResonanceLastResult } from "../../api/types";
 import type { Want } from "../../api/objects";
-import { FakeSocket } from "../../calibration/testkit";
+import { CAPS_ALL, FakeSocket } from "../../calibration/testkit";
 import recorded from "../../calibration/resonance-recorded.json";
 import { openApp } from "../../shell/app-testkit";
 import ShaperPanel from "./ShaperPanel.svelte";
 
 /** The want the registry entry gives this type. */
-const WANT: Want = { shaper: null, daemon: ["queue_running"] };
+const WANT: Want = {
+  shaper: null,
+  daemon: ["queue_running"],
+  capabilities: ["resonance_x", "resonance_y"],
+};
 const LAST = (k: string) =>
   (recorded.exchanges as Record<string, { response: { result?: unknown } }>)[k]
     .response.result as ResonanceLastResult;
@@ -58,7 +62,10 @@ async function rig(
   const s = new FakeSocket();
   const app = openApp(s);
   const detach = app.attach({}, WANT);
-  await serve(s, over as Record<string, ObjectValue>);
+  await serve(s, {
+    capabilities: CAPS_ALL as never,
+    ...over,
+  } as Record<string, ObjectValue>);
   const target = document.createElement("div");
   document.body.appendChild(target);
   const options: Record<string, unknown>[] = [];
@@ -282,4 +289,38 @@ it("links to the Calibrate tab resonance section", async () => {
   const a = p.q("open-calibration") as HTMLAnchorElement;
   expect(a.tagName).toBe("A");
   expect(a.getAttribute("href")).toBe("#/calibration?section=resonance");
+});
+
+describe("what the config allows (capabilities)", () => {
+  const NO_X = {
+    available: false,
+    reason: 'no accelerometer measures X: name one in resonance-test',
+  };
+
+  it("says why an axis cannot be measured, the other axis as before", async () => {
+    const p = await rig({
+      capabilities: { ...CAPS_ALL, resonance_x: NO_X } as never,
+    });
+    expect(p.text("last-x")).toBe(`X cannot be measured: ${NO_X.reason}`);
+  });
+
+  it("a held result is still shown for an axis that cannot be measured now", async () => {
+    const p = await rig({
+      capabilities: { ...CAPS_ALL, resonance_x: NO_X } as never,
+    });
+    await p.answer(LAST("last-after-x"));
+    expect(p.text("last-x")).toMatch(/^X: measured/);
+  });
+
+  it("without the object, with it null or a field missing: nothing is said", async () => {
+    for (const c of [
+      null,
+      { resonance_x: null, resonance_y: null },
+      { resonance_y: CAPS_ALL.resonance_y },
+    ]) {
+      const p = await rig({ capabilities: c as never });
+      expect(p.text("last-x")).not.toMatch(/cannot be measured/);
+      expect(p.text("last-x")).toMatch(/^X: /);
+    }
+  });
 });

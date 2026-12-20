@@ -141,15 +141,32 @@ export function toolheadHeaters(objs: Objects): Set<string> {
 /** The colour token of heater `name` (`index` in the daemon's order;
  *  `hotends` from `toolheadHeaters`): the extruder, bed and chamber
  *  colours by role, others a series colour. */
-export function heaterColor(name: string, index: number, hotends: ReadonlySet<string>): string {
-  const r = heaterRole(name, hotends);
+export function heaterColor(name: string, index: number, hotends: ReadonlySet<string>, kinds?: HeaterKinds): string {
+  const r = heaterRole(name, hotends, kinds);
   return r ? `var(--heater-${r})` : `var(--ser-${(index + 2) % 8})`;
 }
 
-/** What a heater (or sensor) is: a toolhead's heater (in `hotends`, from
- *  `toolheadHeaters`) the extruder; by its name, `bed` or `plate` the
- *  bed, `chamber` or `enclosure` the chamber; null: none of these. */
-export function heaterRole(name: string, hotends: ReadonlySet<string>): 'extruder' | 'bed' | 'chamber' | null {
+/** The heaters' kinds the daemon states (`heaters.<name>.kind`); a heater
+ *  without a kind (one the config does not hold, or a test fixture) is
+ *  absent. */
+export type HeaterKinds = ReadonlyMap<string, string>;
+
+export function heaterKinds(objs: Objects): HeaterKinds {
+  const out = new Map<string, string>();
+  for (const { name, value: h } of objs.members<HeaterObj>('heaters')) if (h.kind) out.set(name, h.kind);
+  return out;
+}
+
+/** What a heater (or sensor) is: by the daemon's `kind` when it states one
+ *  (`hotend` the extruder, `bed`, `chamber`; `other` none of these);
+ *  otherwise a toolhead's heater (in `hotends`, from `toolheadHeaters`)
+ *  the extruder; by its name, `bed` or `plate` the bed, `chamber` or
+ *  `enclosure` the chamber; null: none of these. */
+export function heaterRole(name: string, hotends: ReadonlySet<string>, kinds?: HeaterKinds): 'extruder' | 'bed' | 'chamber' | null {
+  const k = kinds?.get(name);
+  if (k === 'hotend') return 'extruder';
+  if (k === 'bed' || k === 'chamber') return k;
+  if (k === 'other') return null;
   if (hotends.has(name)) return 'extruder';
   const n = name.toLowerCase();
   if (/bed|plate/.test(n)) return 'bed';
@@ -160,11 +177,12 @@ export function heaterRole(name: string, hotends: ReadonlySet<string>): 'extrude
 /** Every heater, in the daemon's order. */
 export function heaterChips(objs: Objects): HeaterChip[] {
   const hot = toolheadHeaters(objs);
+  const kinds = heaterKinds(objs);
   return objs.members<HeaterObj>('heaters').map(({ name, value: h }, i) => ({
     name,
     now: h.temp != null && Number.isFinite(h.temp) ? h.temp.toFixed(1) : dash,
     target: h.target != null && h.target > 0 ? `${Math.round(h.target)}°` : null,
-    color: heaterColor(name, i, hot),
+    color: heaterColor(name, i, hot, kinds),
   }));
 }
 

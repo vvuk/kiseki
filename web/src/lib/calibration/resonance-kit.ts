@@ -51,6 +51,7 @@ export function state(
   const xyz = <T>(v: T[]) => ({ x: v[0], y: v[1], z: v[2] });
   const o = doc(null, { summary: over.summary });
   return {
+    capabilities: o.capabilities,
     daemon: { ...o.daemon, session: over.session ?? 'up', queue_running: over.running ?? null },
     machine: { ...o.machine, state: m?.state ?? null },
     toolhead: { ...o.toolhead, homed: xyz(m?.homed ?? [false, false, false]), live_position: xyz(m?.position ?? [null, null, null]) },

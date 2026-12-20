@@ -210,7 +210,8 @@ the accent for the main action, the heater colours):
   1, 10, 50; home all in its centre; one jog at a time across panels),
   extrude and retract; locked with the reason during a job; a jog and a
   homing wait for each other. Advanced:
-  axis limits, home per axis, enable and release the motors, jog speed,
+  axis limits, home per axis (disabled, with the reason, for an axis
+  whose `config.axes.<axis>.homing` is null), enable and release the motors, jog speed,
   extruder length and speed, the endstops on demand, the motors'
   position and the mesh correction.
 
@@ -417,8 +418,9 @@ the other ink), with a hover and keyboard readout; Measure
 and need X, Y and Z homed (Home all offered; the daemon turns
 released motors on when it homes); they and Clear wait while the daemon runs a long
 command (`queue_running`: another client's mesh, tilt or homing);
-Level Z's question says "if the config has z-tilt" (whether it has is
-not served); advanced: the points table, Clear mesh (`BED_MESH_CLEAR`,
+each is disabled, with the daemon's reason shown, when the config rules
+it out (`capabilities.bed_mesh`, `capabilities.z_tilt`: `control/capabilities.ts`);
+advanced: the points table, Clear mesh (`BED_MESH_CLEAR`,
 does not ask; refused during a job like the daemon), the correction now.
 Figures wrap rather than end in "…".
 `ShaperPanel.svelte`: the shaper in force per axis (`shaper`) and
@@ -426,7 +428,9 @@ Figures wrap rather than end in "…".
 resonance command ends) with its plot and candidates (in basic only
 when the panel has room for the plot with its axis, else a line saying
 so; default 6×6); "Open
-calibration" goes to `#/calibration?section=resonance`. The guided
+calibration" goes to `#/calibration?section=resonance`; an axis the
+config cannot measure (`capabilities.resonance_x`, `resonance_y`) says
+why instead of "no measurement". The guided
 calibration page is the `calibration` type
 (`lib/calibration/CalibrationPanel.svelte`, minimum 6×5 cells; the
 shipped Calibrate tab is it alone with fit rows, 8);
@@ -648,8 +652,9 @@ lines of the shipped Dashboard and Monitor tabs while printing at 1440,
 removed and Bed mesh added from the library, Save, reload; the
 Dashboard changed, then Reset on the Monitor tab restores that tab only;
 a version 2 document migrated (its Dashboard as stored, the Monitor and
-Calibrate tabs added). `confirm-check.mjs` asks Bed mesh's Measure and
-Level Z (homed, idle), and its minimum-size title pass reads every type
+Calibrate tabs added). `confirm-check.mjs` asks Bed mesh's Measure (homed, idle) and Level Z
+(where the config has z-tilt; on the test fixture, which has none, it
+checks that the button is disabled with its reason shown), and its minimum-size title pass reads every type
 from the registry, the monitor types, Bed mesh, Input shaper and
 Calibration included.
 
@@ -1045,7 +1050,7 @@ view). `panels/calibration/*.test.ts`: the mesh scale (direction,
 symmetry about 0, lightness monotonic away from 0 in both schemes, the
 legible ink), the grid's orientation and readout, the figures, Measure
 and Level Z asking and sending one exact line, disabled while printing
-or unhomed, Clear; Input shaper's shaper in force with units, the last
+or unhomed or ruled out by the config's capabilities, Clear; Input shaper's shaper in force with units, the last
 result, its candidates and states.
 
 `src/lib/shell/Shell.test.ts` mounts the shell on a fake socket: the
