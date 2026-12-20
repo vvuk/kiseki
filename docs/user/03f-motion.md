@@ -266,6 +266,15 @@ For Z, `xy-position` is the point the toolhead moves to before Z homes,
 which is where a probe must be over the bed. With an eddy probe and no
 `xy-position`, Z homes wherever the toolhead stands, so the coil must
 already be over the bed. A bed mesh needs `xy-position`.
+The move there runs at `xy-speed`, by default the slower of X's and Y's
+homing speeds.
+
+`hop` moves the axis before every homing that includes it, before
+anything else of that homing moves. `hop 5` on Z lifts the nozzle 5 mm
+first, so a nozzle resting on the plate is not dragged across it while X
+and Y home and the toolhead travels to `xy-position`. When Z is homed the
+lift stops at `position-max`. When Z is not homed the lift is blind: a Z
+already at the top of its travel drives into its end for those 5 mm.
 
 ## Sensorless homing
 

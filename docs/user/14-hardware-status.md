@@ -109,6 +109,7 @@ Six notes on these boards:
 | Z homing with an eddy probe | tested |
 | eddy probe calibration | tested |
 | sensorless homing | not tested |
+| homing `hop`, Z `xy-speed` | not tested |
 | switch probe | not tested |
 | Z homing and probing with a load cell | not tested |
 | Z tilt | not tested |

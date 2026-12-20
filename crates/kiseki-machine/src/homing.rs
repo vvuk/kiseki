@@ -5,6 +5,10 @@
 //! Homing on the triggered-move primitive (`kiseki_host::trigger`,
 //! `docs/triggered-stops.md`).
 //!
+//! First, once per [`crate::Machine::home`] call (not for Z tilt's
+//! internal Z re-homing): every axis of the call with a `hop` moves by it,
+//! X, Y, Z ([`Inner::plan_hop`], [`Inner::run_hop`]).
+//!
 //! Per axis, from the config's `homing` block:
 //!
 //! 1. Z with `xy-position`: move X/Y there first (both must be homed).
@@ -45,6 +49,24 @@ pub(crate) enum TrigErr {
     Refused(MachineError),
     /// From `trigger::run`.
     Host(HostError),
+}
+
+/// How a homing hop moves ([`Inner::plan_hop`]).
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum HopKind {
+    /// Homed axis: a limit-checked move to this coordinate.
+    To(f64),
+    /// Unhomed axis: a blind relative move of this many mm.
+    Blind(f64),
+}
+
+/// A planned homing hop.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Hop {
+    pub axis: Axis,
+    pub kind: HopKind,
+    pub speed: f64,
+    pub accel: f64,
 }
 
 /// Group slot used for homing.
@@ -435,10 +457,127 @@ impl Inner {
         }
     }
 
+    /// The hop of `axis` before a homing that includes it (`homing { hop }`,
+    /// [`crate::Machine::home_moved`]), planned without moving: `None` for
+    /// no hop (unset, 0, or a homed axis already at the limit it hops
+    /// toward). Homed: to here + hop clamped to the axis limits; unhomed:
+    /// a blind move of the axis's motors by the hop. Any problem is a
+    /// [`MachineError::Refused`] (nothing moved).
+    pub(crate) fn plan_hop(&self, axis: Axis) -> Result<Option<Hop>, MachineError> {
+        let ac = self.cfg.axis(axis);
+        let Some(h) = ac.homing.as_ref() else {
+            return Ok(None);
+        };
+        if h.hop == 0.0 {
+            return Ok(None);
+        }
+        let refuse = |m: String| MachineError::Refused(format!("homing {axis}: hop: {m}"));
+        let (kind, d) = if self.homed[axis.index()] {
+            let here = self
+                .referenced_coord(axis)
+                .map_err(|e| refuse(e.to_string()))?;
+            let to = (here + h.hop).clamp(ac.min, ac.max);
+            if (to - here).abs() < 1e-9 {
+                return Ok(None);
+            }
+            (HopKind::To(to), to - here)
+        } else {
+            for i in 0..self.motors.len() {
+                self.axis_share(i, axis).map_err(refuse)?;
+            }
+            (HopKind::Blind(h.hop), h.hop)
+        };
+        let mut u = [0.0; 3];
+        u[axis.index()] = 1.0;
+        let (v, a) = self.limits(None, u, h.speed, Some(h.accel));
+        planner::plan(d.abs(), v, a).map_err(refuse)?;
+        Ok(Some(Hop {
+            axis,
+            kind,
+            speed: h.speed,
+            accel: h.accel,
+        }))
+    }
+
+    /// Run a hop from [`Inner::plan_hop`]; `moved` is set once it may have
+    /// moved (anything but a refusal), then the abort point.
+    pub(crate) fn run_hop(&mut self, hop: &Hop, moved: &mut bool) -> Result<(), MachineError> {
+        // A move outside the queue, as every homing move.
+        self.last_dir = None;
+        let r = match hop.kind {
+            HopKind::To(to) => {
+                let homed = self.homed;
+                self.retract_axis_to(hop.axis, to, hop.speed, hop.accel, homed)
+            }
+            HopKind::Blind(d) => self.axis_move(hop.axis, d, hop.speed, hop.accel),
+        };
+        *moved |= !matches!(r, Err(MachineError::Refused(_)));
+        r?;
+        self.abort_point(hop.axis)
+    }
+
+    /// The error of a [`crate::Machine::home_moved`] that failed on `a`
+    /// (its hop or its homing) after something of the call had moved:
+    /// every axis unhomed, and never [`MachineError::Refused`].
+    /// `z_hopped`: Z's hop of the call ran, so a refusal's "Z did not
+    /// move" is not true any more.
+    pub(crate) fn homing_failed_after_move(
+        &mut self,
+        a: Axis,
+        e: MachineError,
+        z_hopped: bool,
+    ) -> MachineError {
+        self.homed = [false; 3];
+        let e = self.guard_stop_unhomed_every_axis(e);
+        // Z homing in place refused at the X/Y home corner after X and Y
+        // homed (a bare `G28`): advice that works with X and Y unhomed
+        // again.
+        let coil = match &e {
+            MachineError::Refused(m) if a == Axis::Z && m.contains("eddy probe coil is at") => {
+                self.eddy_probe_coil_outside_after_xy()
+            }
+            _ => None,
+        };
+        if let Some(msg) = coil {
+            return MachineError::Homing { axis: a, msg };
+        }
+        match e {
+            // A later axis refused after an earlier one moved: not a
+            // refusal any more.
+            MachineError::Refused(m) => {
+                // The `Homing` error names the axis itself: not twice
+                // ("homing Z: homing z: ...").
+                let m = if z_hopped {
+                    m.replace("Z did not move", "Z did not move after its hop")
+                } else {
+                    m
+                };
+                let m = [
+                    format!("homing {a}: "),
+                    format!("homing {}: ", a.to_string().to_lowercase()),
+                ]
+                .iter()
+                .find_map(|p| m.strip_prefix(p.as_str()))
+                .map_or(m.clone(), str::to_string);
+                // Its advice homes Z alone, which needs X and Y homed:
+                // every axis here.
+                let m = match m.strip_suffix(crate::guard::GUARD_RAISE_Z_ADVICE) {
+                    Some(head) => format!("{head}{}", crate::guard::GUARD_RAISE_Z_ADVICE_ALL),
+                    None => m,
+                };
+                MachineError::Homing {
+                    axis: a,
+                    msg: format!("{m} (after this homing had moved: every axis is unhomed)"),
+                }
+            }
+            e => e,
+        }
+    }
+
     /// Check every stage of homing `axis` before any motion: config, both
     /// triggered approaches (planned and queueable whole), the back-offs
     /// and the retract target. Refused if anything would fail.
-    fn validate_homing(&mut self, axis: Axis) -> Result<(), MachineError> {
+    pub(crate) fn validate_homing(&mut self, axis: Axis) -> Result<(), MachineError> {
         if axis == Axis::Z && self.cfg.axis(axis).eddy_probe.is_some() {
             return self.validate_eddy_probe_homing();
         }
@@ -510,8 +649,9 @@ impl Inner {
         Ok(())
     }
 
-    /// Z with `xy-position`: move X/Y there at the current Z (no Z hop)
-    /// before anything of the Z homing itself, so Z homes over the chosen
+    /// Z with `xy-position`: move X/Y there at the current Z (any hop ran
+    /// before, [`Inner::run_hop`]) at the homing `xy-speed` and the X/Y
+    /// homing acceleration, before anything of the Z homing itself, so Z homes over the chosen
     /// point (`STALLGUARD_TUNE` tunes Z in place, without it). Shared by the
     /// switch and the sensorless path; X and Y must be homed
     /// ([`Inner::validate_homing`] refuses otherwise, and the move is
@@ -525,9 +665,8 @@ impl Inner {
     ) -> Result<(), MachineError> {
         if let (Axis::Z, Some((x, y))) = (axis, h.xy) {
             let cur = self.homing_toolhead(axis)?;
-            let v = self.cfg.kinematics.max_velocity;
             let homed = self.homed;
-            self.move_toolhead(cur, [x, y, cur[2]], v, None, homed)?;
+            self.move_toolhead(cur, [x, y, cur[2]], h.xy_speed, Some(h.xy_accel), homed)?;
             *moved = true;
             self.abort_point(axis)?;
         }

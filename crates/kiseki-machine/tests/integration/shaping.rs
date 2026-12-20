@@ -269,7 +269,10 @@ fn stream_digest(sim: &SimPrinter, from: usize) -> (usize, u64) {
 /// homing, same cause (the request count moved from 425 to 428).
 /// Again for K-841: bring-up reads each device's motor groups (one round
 /// trip per device), which shifts the eddy Z homing as above.
-const LEGACY_STREAM: (usize, u64) = (428, 0x0a6e_0532_5875_23b5);
+/// Again for K-1203: Z homing's move to its `xy-position` runs at the X/Y
+/// homing speed, which shifts the eddy Z homing as above (the request
+/// count moved from 428 to 425).
+const LEGACY_STREAM: (usize, u64) = (425, 0xe6bb_c284_dbbd_e0ff);
 
 /// The same stream with the default fit (corner tolerance tied to the
 /// merge tolerance, cubic fit; user decision 2026-11-30). Re-recorded
@@ -291,7 +294,9 @@ const LEGACY_STREAM: (usize, u64) = (428, 0x0a6e_0532_5875_23b5);
 /// before a no-trigger disarm), same cause.
 /// Again for K-841: bring-up reads each device's motor groups (one round
 /// trip per device), which shifts the eddy Z homing as above.
-const UNSHAPED_STREAM: (usize, u64) = (346, 0xff50_7d46_8554_985f);
+/// Again for K-1203: Z homing's move to its `xy-position` runs at the X/Y
+/// homing speed, which shifts the eddy Z homing as above.
+const UNSHAPED_STREAM: (usize, u64) = (346, 0xe034_f7a7_0812_7a6e);
 
 /// [`LEGACY_STREAM`] and [`UNSHAPED_STREAM`] were recorded with the SKR's
 /// device at 20 kHz (500 simulator ticks per motion tick). Since the G0
@@ -324,7 +329,9 @@ const PINNED_TICK: Option<u32> = Some(500);
 /// (the group-list round trip before a no-trigger disarm), same cause.
 /// Again for K-841: bring-up reads each device's motor groups (one round
 /// trip per device), which shifts the eddy Z homing as above.
-const UNSHAPED_STREAM_10K: (usize, u64) = (344, 0xae7f_6780_b807_8bd3);
+/// Again for K-1203: Z homing's move to its `xy-position` runs at the X/Y
+/// homing speed, which shifts the eddy Z homing as above.
+const UNSHAPED_STREAM_10K: (usize, u64) = (344, 0x1a90_a95b_0e1a_7e48);
 
 /// A segment request as the simulated device logs it (motor, stream
 /// start, segment).

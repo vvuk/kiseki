@@ -25,6 +25,11 @@ use kiseki_sim::{RequestFate, SimLoadCellFault, SimLoadCellSpec};
 /// sample).
 const CONTACT_TOL: f64 = 0.005;
 
+/// Z homing's move to its `xy-position` at the kinematics' 300 mm/s (the
+/// default is the X/Y homing speed): the timing these scenarios were
+/// recorded with. The sample phase at the contact depends on it.
+const XY_FAST: &str = "axis \"z\" { homing { xy-speed 300; } }";
+
 /// The load-cell SV06 ACE with `extra` nodes merged over it.
 fn lc_with(test: &str, extra: &str) -> PrinterConfig {
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
@@ -312,7 +317,7 @@ fn the_delay_calibration_measures_saves_and_applies_the_delay() {
     // stand for the force two periods (25 ms at 80 SPS) before their read,
     // not the configured half period (6.25 ms). At 2 mm/s that puts the
     // fitted contact 37.5 µm too deep.
-    let cfg = lc_with("lc-delay", "");
+    let cfg = lc_with("lc-delay", XY_FAST);
     let spec = SimLoadCellSpec {
         filter_periods: 4,
         ..Default::default()
@@ -454,7 +459,7 @@ fn single_approach_from(v: f64, a: f64, fp: u32, z: f64) -> Result<f64, String> 
     homes_from(
         &format!("lc-single-{v}-{a}-{fp}-{z}"),
         &format!(
-            "load-cell \"nozzle\" {{ probe-speed {v}; probe-accel {a}; }}\naxis \"z\" {{ homing {{ second-approach #false; }} }}"
+            "load-cell \"nozzle\" {{ probe-speed {v}; probe-accel {a}; }}\naxis \"z\" {{ homing {{ second-approach #false; xy-speed 300; }} }}"
         ),
         SimLoadCellSpec {
             filter_periods: fp,

@@ -1655,7 +1655,8 @@ impl Inner {
     }
 
     /// Eddy Z homing's move of the nozzle to `to` (the coil over the Z
-    /// `xy-position`), at Z unchanged and the kinematics' `max-velocity`.
+    /// `xy-position`), at Z unchanged, the homing `xy-speed` (at most the
+    /// kinematics' `max-velocity`) and the X/Y homing acceleration.
     /// With the travel guard on (`probing { guard-height }` not `"off"`)
     /// it is a guarded travel ([`GuardedTravel::Homing`], the guard height
     /// of a move at that speed with the `probe.at` depth's distance): when
@@ -1676,7 +1677,8 @@ impl Inner {
         moved: &mut bool,
     ) -> Result<bool, MachineError> {
         let cur = self.homing_toolhead(Axis::Z)?;
-        // The kinematics' `max-velocity`, as the load check assumes.
+        // The homing `xy-speed` (at most the kinematics' `max-velocity`),
+        // as the load check assumes.
         let v = self.guard_speeds().homing;
         let offset = p.cfg.offset;
         let r = (to.0 - cur[0]).hypot(to.1 - cur[1]);
@@ -1686,7 +1688,7 @@ impl Inner {
         );
         let Some(g) = g.filter(|_| r > 1e-9) else {
             let homed = self.homed;
-            self.move_toolhead(cur, [to.0, to.1, cur[2]], v, None, homed)?;
+            self.move_toolhead(cur, [to.0, to.1, cur[2]], v, Some(h.xy_accel), homed)?;
             return Ok(false);
         };
         let close = |m: MapHeight| match m {
@@ -1732,6 +1734,7 @@ impl Inner {
             crate::guard::GuardedTravel::Homing,
             [to.0, to.1, z],
             v,
+            Some(h.xy_accel),
             offset,
             g,
             crate::guard::GuardLift { by: lift, z_known },

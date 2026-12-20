@@ -553,6 +553,7 @@ impl Inner {
                                 GuardedTravel::Descent,
                                 [cur[0], cur[1], travel],
                                 vz,
+                                None,
                                 offset,
                                 g,
                                 GuardLift {
@@ -589,6 +590,7 @@ impl Inner {
                 GuardedTravel::Travel,
                 [nozzle.0, nozzle.1, cur[2]],
                 t.speed,
+                None,
                 offset,
                 g,
                 GuardLift {

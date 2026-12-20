@@ -1491,9 +1491,10 @@ fn home_from_200(name: &str, cfg_text: &str, drift: Vec<f64>) -> Duration {
     );
     assert!(err.abs() < HOME_TOL, "{err}");
     assert!((a.travel - 198.0).abs() < 1.0, "{}", a.travel);
-    // Continuous: 198 mm at 5 mm/s is 39.6 s; 1 mm steps with a reading
-    // between them would take far longer.
-    assert!(took < Duration::from_secs(45), "{took:?}");
+    // Continuous: 198 mm at 5 mm/s is 39.6 s, after the move to the
+    // `xy-position` at the X/Y homing speed (a few seconds); 1 mm steps with a
+    // reading between them would take far longer.
+    assert!(took < Duration::from_secs(50), "{took:?}");
     let low = sim.eddy_probe().unwrap().lock().unwrap().min_height;
     assert!(low > 1.0, "{low}");
     assert!(matches!(m.state(), State::Ready), "{:?}", m.state());

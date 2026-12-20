@@ -1194,18 +1194,18 @@ impl Transport for Watched {
 fn a_session_cut_during_a_calibration_keeps_it_as_maybe_running() {
     let r = Rig::up(77);
     let mut keys = calibrate_ready(3);
-    keys.extend(keys_at(13_000, "t"));
-    keys.extend(typed(13_100, "200"));
-    keys.extend(keys_at(13_800, "y"));
-    keys.push((26_000, ctrl('c')));
-    keys.extend(keys_at(26_700, "y"));
-    keys.extend(keys_at(33_000, "q"));
+    keys.extend(keys_at(17_000, "t"));
+    keys.extend(typed(17_100, "200"));
+    keys.extend(keys_at(17_800, "y"));
+    keys.push((30_000, ctrl('c')));
+    keys.extend(keys_at(30_700, "y"));
+    keys.extend(keys_at(37_000, "q"));
     let st = r.app(on_tab(Tab::Calibrate, (140, 42), keys, &[]));
     let snap = Rc::new(RefCell::new(Snap {
         app: st.app.clone(),
         clock: r.clock.clone(),
         t0: st.t0,
-        due: VecDeque::from([19_000, 24_000, 26_400, 31_000]),
+        due: VecDeque::from([23_000, 28_000, 30_400, 35_000]),
         shots: Vec::new(),
     }));
     let cut = Arc::new(AtomicBool::new(false));
@@ -2531,12 +2531,12 @@ fn accel_ready(tabs: usize) -> Vec<(u64, Event)> {
 
 /// Enable and home from the console line, then to the Calibrate tab's
 /// panel `tabs` Tab presses from the first (Bed mesh 0, Input shaper 1,
-/// Probe 2, Heater models 3) at 12 s.
+/// Probe 2, Heater models 3) at 16 s (`G28` ends at about 14.5 s).
 fn calibrate_ready(tabs: usize) -> Vec<(u64, Event)> {
     let mut keys = colon(0, "enable");
     keys.extend(colon(500, "G28"));
     for _ in 0..tabs {
-        keys.push(at(12_000, KeyCode::Tab));
+        keys.push(at(16_000, KeyCode::Tab));
     }
     keys
 }
@@ -2562,19 +2562,19 @@ fn op_of(o: &Out) -> crate::oper::Op {
 fn calibrate_measure_and_clear_the_bed_mesh() {
     let r = Rig::up(70);
     let mut keys = calibrate_ready(0);
-    keys.extend(keys_at(13_000, "m"));
+    keys.extend(keys_at(17_000, "m"));
     // `m` again is not a yes; `y` after the guard is.
-    keys.extend(keys_at(13_200, "m"));
-    keys.extend(keys_at(13_300, "m"));
-    keys.extend(keys_at(14_000, "y"));
-    keys.extend(keys_at(14_100, "y"));
-    keys.extend(keys_at(120_000, "c"));
-    keys.extend(keys_at(123_000, "q"));
+    keys.extend(keys_at(17_200, "m"));
+    keys.extend(keys_at(17_300, "m"));
+    keys.extend(keys_at(18_000, "y"));
+    keys.extend(keys_at(18_100, "y"));
+    keys.extend(keys_at(124_000, "c"));
+    keys.extend(keys_at(127_000, "q"));
     let o = r.tui(on_tab(
         Tab::Calibrate,
         (140, 42),
         keys,
-        &[13_400, 20_000, 119_000, 122_000],
+        &[17_400, 24_000, 123_000, 126_000],
     ));
     assert_eq!(o.res, Ok(EXIT_OK));
     assert!(
@@ -2622,12 +2622,12 @@ fn calibrate_measure_and_clear_the_bed_mesh() {
 fn a_double_stop_halts_a_mesh_measure() {
     let r = Rig::up(71);
     let mut keys = calibrate_ready(0);
-    keys.extend(keys_at(13_000, "m"));
-    keys.extend(keys_at(13_700, "y"));
-    keys.push((20_000, stop_key()));
-    keys.push((20_200, stop_key()));
-    keys.extend(keys_at(30_000, "q"));
-    let o = r.tui(on_tab(Tab::Calibrate, (140, 42), keys, &[19_000, 25_000]));
+    keys.extend(keys_at(17_000, "m"));
+    keys.extend(keys_at(17_700, "y"));
+    keys.push((24_000, stop_key()));
+    keys.push((24_200, stop_key()));
+    keys.extend(keys_at(34_000, "q"));
+    let o = r.tui(on_tab(Tab::Calibrate, (140, 42), keys, &[23_000, 29_000]));
     assert_eq!(o.res, Ok(EXIT_OK));
     assert_eq!(r.summary(), Summary::Faulted);
     assert_eq!(o.count(|n| matches!(n, StopNote::Sent { .. })), 1);
@@ -2649,10 +2649,10 @@ fn a_double_stop_halts_a_mesh_measure() {
 fn level_z_without_z_tilt_is_refused_with_the_reason() {
     let r = Rig::up(72);
     let mut keys = calibrate_ready(0);
-    keys.extend(keys_at(13_000, "l"));
-    keys.extend(keys_at(13_700, "y"));
-    keys.extend(keys_at(20_000, "q"));
-    let o = r.tui(on_tab(Tab::Calibrate, (140, 42), keys, &[13_400, 19_000]));
+    keys.extend(keys_at(17_000, "l"));
+    keys.extend(keys_at(17_700, "y"));
+    keys.extend(keys_at(24_000, "q"));
+    let o = r.tui(on_tab(Tab::Calibrate, (140, 42), keys, &[17_400, 23_000]));
     assert_eq!(o.res, Ok(EXIT_OK));
     assert!(o.shots[0].contains("Level Z?"), "{}", o.shots[0]);
     let op = op_of(&o);
@@ -2672,16 +2672,16 @@ fn level_z_without_z_tilt_is_refused_with_the_reason() {
 fn a_heater_calibration_runs_and_x_aborts_it() {
     let r = Rig::up(73);
     let mut keys = calibrate_ready(3);
-    keys.extend(keys_at(13_000, "t"));
-    keys.extend(typed(13_100, "200"));
-    keys.extend(keys_at(13_800, "y"));
-    keys.extend(keys_at(40_000, "x"));
-    keys.extend(keys_at(45_000, "q"));
+    keys.extend(keys_at(17_000, "t"));
+    keys.extend(typed(17_100, "200"));
+    keys.extend(keys_at(17_800, "y"));
+    keys.extend(keys_at(44_000, "x"));
+    keys.extend(keys_at(49_000, "q"));
     let o = r.tui(on_tab(
         Tab::Calibrate,
         (140, 42),
         keys,
-        &[13_500, 39_000, 44_000],
+        &[17_500, 43_000, 48_000],
     ));
     assert_eq!(o.res, Ok(EXIT_OK));
     assert!(o.shots[0].contains("Calibrate hotend"), "{}", o.shots[0]);
@@ -2716,13 +2716,13 @@ fn a_heater_calibration_runs_and_x_aborts_it() {
 fn ctrl_c_on_the_dashboard_aborts_a_heater_calibration() {
     let r = Rig::up(74);
     let mut keys = calibrate_ready(3);
-    keys.extend(keys_at(13_000, "t"));
-    keys.extend(typed(13_100, "200"));
-    keys.extend(keys_at(13_800, "y"));
-    keys.extend(keys_at(20_000, "1"));
-    keys.push((30_000, ctrl('c')));
-    keys.extend(keys_at(35_000, "q"));
-    let o = r.tui(on_tab(Tab::Calibrate, (140, 42), keys, &[29_000, 34_000]));
+    keys.extend(keys_at(17_000, "t"));
+    keys.extend(typed(17_100, "200"));
+    keys.extend(keys_at(17_800, "y"));
+    keys.extend(keys_at(24_000, "1"));
+    keys.push((34_000, ctrl('c')));
+    keys.extend(keys_at(39_000, "q"));
+    let o = r.tui(on_tab(Tab::Calibrate, (140, 42), keys, &[33_000, 38_000]));
     assert_eq!(o.res, Ok(EXIT_OK));
     let s = &o.shots[0];
     assert!(s.contains("╭ Job"), "{s}");
@@ -2742,13 +2742,13 @@ fn ctrl_c_on_the_dashboard_aborts_a_heater_calibration() {
 fn a_double_stop_halts_a_heater_calibration() {
     let r = Rig::up(75);
     let mut keys = calibrate_ready(3);
-    keys.extend(keys_at(13_000, "t"));
-    keys.extend(typed(13_100, "200"));
-    keys.extend(keys_at(13_800, "y"));
-    keys.push((25_000, stop_key()));
-    keys.push((25_200, stop_key()));
-    keys.extend(keys_at(32_000, "q"));
-    let o = r.tui(on_tab(Tab::Calibrate, (140, 42), keys, &[24_000, 30_000]));
+    keys.extend(keys_at(17_000, "t"));
+    keys.extend(typed(17_100, "200"));
+    keys.extend(keys_at(17_800, "y"));
+    keys.push((29_000, stop_key()));
+    keys.push((29_200, stop_key()));
+    keys.extend(keys_at(36_000, "q"));
+    let o = r.tui(on_tab(Tab::Calibrate, (140, 42), keys, &[28_000, 34_000]));
     assert_eq!(o.res, Ok(EXIT_OK));
     assert_eq!(r.summary(), Summary::Faulted);
     assert_eq!(o.count(|n| matches!(n, StopNote::Sent { .. })), 1);
@@ -2768,10 +2768,10 @@ fn a_double_stop_halts_a_heater_calibration() {
 fn a_resonance_measure_without_an_accelerometer_is_refused() {
     let r = Rig::up(76);
     let mut keys = calibrate_ready(1);
-    keys.extend(keys_at(13_000, "r"));
-    keys.extend(keys_at(13_700, "y"));
-    keys.extend(keys_at(20_000, "q"));
-    let o = r.tui(on_tab(Tab::Calibrate, (140, 42), keys, &[13_400, 19_000]));
+    keys.extend(keys_at(17_000, "r"));
+    keys.extend(keys_at(17_700, "y"));
+    keys.extend(keys_at(24_000, "q"));
+    let o = r.tui(on_tab(Tab::Calibrate, (140, 42), keys, &[17_400, 23_000]));
     assert_eq!(o.res, Ok(EXIT_OK));
     assert!(o.shots[0].contains("Measure the X axis"), "{}", o.shots[0]);
     let op = op_of(&o);
@@ -2856,15 +2856,15 @@ fn a_double_stop_halts_a_resonance_measure() {
 fn an_eddy_session_starts_and_x_aborts_it() {
     let r = Rig::up(79);
     let mut keys = calibrate_ready(2);
-    keys.extend(keys_at(13_000, "e"));
-    keys.extend(keys_at(13_700, "y"));
-    keys.extend(keys_at(25_000, "d"));
-    keys.extend(keys_at(30_000, "q"));
+    keys.extend(keys_at(17_000, "e"));
+    keys.extend(keys_at(17_700, "y"));
+    keys.extend(keys_at(29_000, "d"));
+    keys.extend(keys_at(34_000, "q"));
     let o = r.tui(on_tab(
         Tab::Calibrate,
         (140, 42),
         keys,
-        &[13_400, 24_000, 29_000],
+        &[17_400, 28_000, 33_000],
     ));
     assert_eq!(o.res, Ok(EXIT_OK));
     assert!(
@@ -2886,16 +2886,16 @@ fn an_eddy_session_starts_and_x_aborts_it() {
 fn an_eddy_session_accepted_sweeps_as_an_operation() {
     let r = Rig::up(80);
     let mut keys = calibrate_ready(2);
-    keys.extend(keys_at(13_000, "e"));
-    keys.extend(keys_at(13_700, "y"));
-    keys.extend(keys_at(20_000, "s"));
-    keys.extend(keys_at(20_700, "y"));
-    keys.extend(keys_at(200_000, "q"));
+    keys.extend(keys_at(17_000, "e"));
+    keys.extend(keys_at(17_700, "y"));
+    keys.extend(keys_at(24_000, "s"));
+    keys.extend(keys_at(24_700, "y"));
+    keys.extend(keys_at(204_000, "q"));
     let o = r.tui(on_tab(
         Tab::Calibrate,
         (140, 42),
         keys,
-        &[20_400, 22_000, 199_000],
+        &[24_400, 26_000, 203_000],
     ));
     assert_eq!(o.res, Ok(EXIT_OK));
     assert!(
@@ -2979,14 +2979,14 @@ fn hotend_samples(r: &Rig, at_ms: &[u64], out: &Samples) -> Vec<Probe> {
 fn x_aborts_a_heater_calibration_and_the_heater_is_off() {
     let r = Rig::up(173);
     let mut keys = calibrate_ready(3);
-    keys.extend(keys_at(13_000, "t"));
-    keys.extend(typed(13_100, "200"));
-    keys.extend(keys_at(13_800, "y"));
-    keys.extend(keys_at(40_000, "x"));
-    keys.extend(keys_at(48_000, "q"));
+    keys.extend(keys_at(17_000, "t"));
+    keys.extend(typed(17_100, "200"));
+    keys.extend(keys_at(17_800, "y"));
+    keys.extend(keys_at(44_000, "x"));
+    keys.extend(keys_at(52_000, "q"));
     let s: Samples = Arc::default();
-    let mut sess = on_tab(Tab::Calibrate, (140, 42), keys, &[39_000, 42_000]);
-    sess.probes = hotend_samples(&r, &[39_900, 41_000, 42_000, 45_000], &s);
+    let mut sess = on_tab(Tab::Calibrate, (140, 42), keys, &[43_000, 46_000]);
+    sess.probes = hotend_samples(&r, &[43_900, 45_000, 46_000, 49_000], &s);
     let o = r.tui(sess);
     assert_eq!(o.res, Ok(EXIT_OK));
     let s = s.lock().unwrap();
@@ -3015,11 +3015,11 @@ fn another_clients_calibration_ends_without_a_result() {
     let f = other_client(&r);
     let f2 = f.clone();
     let mut keys = calibrate_ready(3);
-    keys.extend(keys_at(60_000, "q"));
-    let mut sess = on_tab(Tab::Calibrate, (140, 42), keys, &[25_000, 45_000]);
+    keys.extend(keys_at(64_000, "q"));
+    let mut sess = on_tab(Tab::Calibrate, (140, 42), keys, &[29_000, 49_000]);
     sess.probes = vec![
         (
-            Duration::from_millis(14_000),
+            Duration::from_millis(18_000),
             Box::new(move || {
                 f(kiseki_api::Call::HeaterCalibrate(
                     kiseki_api::HeaterCalibrateParams {
@@ -3031,7 +3031,7 @@ fn another_clients_calibration_ends_without_a_result() {
             }),
         ),
         (
-            Duration::from_millis(30_000),
+            Duration::from_millis(34_000),
             Box::new(move || f2(kiseki_api::Call::MachineAbort)),
         ),
     ];
@@ -3091,12 +3091,12 @@ fn a_mesh_inside_a_print_is_no_operation() {
 fn a_refusal_then_a_stop_keeps_the_refusal() {
     let r = Rig::up(176);
     let mut keys = calibrate_ready(1);
-    keys.extend(keys_at(13_000, "r"));
-    keys.extend(keys_at(13_700, "y"));
-    keys.push((14_500, stop_key()));
-    keys.push((14_700, stop_key()));
-    keys.extend(keys_at(20_000, "q"));
-    let o = r.tui(on_tab(Tab::Calibrate, (140, 42), keys, &[19_000]));
+    keys.extend(keys_at(17_000, "r"));
+    keys.extend(keys_at(17_700, "y"));
+    keys.push((18_500, stop_key()));
+    keys.push((18_700, stop_key()));
+    keys.extend(keys_at(24_000, "q"));
+    let o = r.tui(on_tab(Tab::Calibrate, (140, 42), keys, &[23_000]));
     assert_eq!(o.res, Ok(EXIT_OK));
     assert_eq!(r.summary(), Summary::Faulted);
     let op = op_of(&o);
@@ -3116,15 +3116,15 @@ fn a_refusal_then_a_stop_keeps_the_refusal() {
 fn ctrl_c_with_help_open_aborts_a_heater_calibration() {
     let r = Rig::up(177);
     let mut keys = calibrate_ready(3);
-    keys.extend(keys_at(13_000, "t"));
-    keys.extend(typed(13_100, "200"));
-    keys.extend(keys_at(13_800, "y"));
-    keys.extend(keys_at(20_000, "?"));
-    keys.push((21_000, ctrl('c')));
-    keys.extend(keys_at(30_000, "q"));
+    keys.extend(keys_at(17_000, "t"));
+    keys.extend(typed(17_100, "200"));
+    keys.extend(keys_at(17_800, "y"));
+    keys.extend(keys_at(24_000, "?"));
+    keys.push((25_000, ctrl('c')));
+    keys.extend(keys_at(34_000, "q"));
     let s: Samples = Arc::default();
-    let mut sess = on_tab(Tab::Calibrate, (140, 42), keys, &[20_500, 29_000]);
-    sess.probes = hotend_samples(&r, &[20_900, 22_000], &s);
+    let mut sess = on_tab(Tab::Calibrate, (140, 42), keys, &[24_500, 33_000]);
+    sess.probes = hotend_samples(&r, &[24_900, 26_000], &s);
     let o = r.tui(sess);
     assert_eq!(o.res, Ok(EXIT_OK));
     let log = o.log();
@@ -3142,15 +3142,15 @@ fn ctrl_c_with_help_open_aborts_a_heater_calibration() {
 fn a_heater_calibration_during_an_eddy_session() {
     let r = Rig::up(178);
     let mut keys = calibrate_ready(2);
-    keys.extend(keys_at(13_000, "e"));
-    keys.extend(keys_at(13_700, "y"));
-    keys.push(at(20_000, KeyCode::Tab));
-    keys.extend(keys_at(20_100, "t"));
-    keys.extend(typed(20_200, "200"));
-    keys.extend(keys_at(20_900, "y"));
-    keys.extend(keys_at(30_000, "q"));
-    keys.extend(keys_at(30_700, "y"));
-    let o = r.tui(on_tab(Tab::Calibrate, (140, 42), keys, &[25_000, 30_300]));
+    keys.extend(keys_at(17_000, "e"));
+    keys.extend(keys_at(17_700, "y"));
+    keys.push(at(24_000, KeyCode::Tab));
+    keys.extend(keys_at(24_100, "t"));
+    keys.extend(typed(24_200, "200"));
+    keys.extend(keys_at(24_900, "y"));
+    keys.extend(keys_at(34_000, "q"));
+    keys.extend(keys_at(34_700, "y"));
+    let o = r.tui(on_tab(Tab::Calibrate, (140, 42), keys, &[29_000, 34_300]));
     assert_eq!(o.res, Ok(EXIT_OK));
     assert!(
         o.shots[0].contains("▶ calibrate hotend at 200 °C · running"),
@@ -3173,16 +3173,16 @@ fn a_queued_calibration_after_ours_is_another_clients() {
     let r = Rig::up(179);
     let f = other_client(&r);
     let mut keys = calibrate_ready(3);
-    keys.extend(keys_at(13_000, "t"));
-    keys.extend(typed(13_100, "200"));
-    keys.extend(keys_at(13_800, "y"));
-    keys.extend(keys_at(30_000, "x"));
-    keys.push((32_000, ctrl('c')));
-    keys.extend(keys_at(36_000, "n"));
-    keys.extend(keys_at(45_000, "q"));
-    let mut sess = on_tab(Tab::Calibrate, (140, 42), keys, &[31_500, 32_200, 44_000]);
+    keys.extend(keys_at(17_000, "t"));
+    keys.extend(typed(17_100, "200"));
+    keys.extend(keys_at(17_800, "y"));
+    keys.extend(keys_at(34_000, "x"));
+    keys.push((36_000, ctrl('c')));
+    keys.extend(keys_at(40_000, "n"));
+    keys.extend(keys_at(49_000, "q"));
+    let mut sess = on_tab(Tab::Calibrate, (140, 42), keys, &[35_500, 36_200, 48_000]);
     sess.probes = vec![(
-        Duration::from_millis(20_000),
+        Duration::from_millis(24_000),
         Box::new(move || {
             f(kiseki_api::Call::HeaterCalibrate(
                 kiseki_api::HeaterCalibrateParams {

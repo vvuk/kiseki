@@ -191,6 +191,10 @@ axis "z" {
         speed 5
         retract 2                   // ends at home-trigger-height + 2 mm
         xy-position 55.2 74.25
+        // Z up 5 mm before any homing that includes Z moves anything: the
+        // nozzle can sit on the plate, X/Y home off the plate, and the move
+        // to `xy-position` would drag it back across.
+        hop 5
     }
 }
 

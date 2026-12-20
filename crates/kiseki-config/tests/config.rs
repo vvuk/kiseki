@@ -1232,6 +1232,86 @@ fn single_approach_homing() {
     assert!(has(&e, "`second-speed` with `second-approach #false`"));
 }
 
+/// `homing { hop }`: default 0, signed, below the axis travel.
+#[test]
+fn homing_hop() {
+    let c = load("hop-none", &[("p.kdl", MIN)]).unwrap();
+    assert_eq!(c.axis(Axis::Z).homing.as_ref().unwrap().hop, 0.0);
+    let z = |hop: &str| MIN.replace("speed 5; }", &format!("speed 5; hop {hop}; }}"));
+    let c = load("hop-up", &[("p.kdl", &z("5"))]).unwrap();
+    assert_eq!(c.axis(Axis::Z).homing.as_ref().unwrap().hop, 5.0);
+    assert_eq!(c.axis(Axis::X).homing.as_ref().unwrap().hop, 0.0);
+    let c = load("hop-down", &[("p.kdl", &z("-2.5"))]).unwrap();
+    assert_eq!(c.axis(Axis::Z).homing.as_ref().unwrap().hop, -2.5);
+    for (n, v) in [("hop-travel", "200"), ("hop-travel-neg", "-250")] {
+        let e = errors(n, &[("p.kdl", &z(v))]);
+        assert!(has(&e, "is longer than the travel 200 mm"), "{v}");
+    }
+    let e = errors("hop-text", &[("p.kdl", &z("\"up\""))]);
+    assert!(!e.is_empty());
+    // On X as on any axis; and with eddy-probe homing (the Sovol Zero's).
+    let c = load(
+        "hop-x",
+        &[(
+            "p.kdl",
+            &MIN.replacen("speed 20; }", "speed 20; hop -3; }", 1),
+        )],
+    )
+    .unwrap();
+    assert_eq!(c.axis(Axis::X).homing.as_ref().unwrap().hop, -3.0);
+    let c = PrinterConfig::load(root().join("configs/printers/sovol-zero.kdl"), &opts()).unwrap();
+    assert_eq!(c.axis(Axis::Z).homing.as_ref().unwrap().hop, 5.0);
+}
+
+/// `homing { xy-speed }`: Z with `xy-position` only; unset, the slower of
+/// X's and Y's homing speeds; the acceleration the smaller of their homing
+/// accelerations.
+#[test]
+fn homing_xy_speed() {
+    let src = MIN
+        .replacen(
+            "homing { direction \"min\"; speed 20; }",
+            "homing { direction \"min\"; speed 30; accel 500; }",
+            1,
+        )
+        .replace(
+            "homing { direction \"min\"; speed 5; }",
+            "homing { direction \"min\"; speed 5; xy-position 100 100; }",
+        );
+    let c = load("xy-speed-default", &[("p.kdl", &src)]).unwrap();
+    let h = c.axis(Axis::Z).homing.clone().unwrap();
+    assert_eq!((h.xy_speed, h.xy_accel), (20.0, 500.0));
+    let set = src.replace("xy-position 100 100;", "xy-position 100 100; xy-speed 80;");
+    let c = load("xy-speed-set", &[("p.kdl", &set)]).unwrap();
+    let h = c.axis(Axis::Z).homing.clone().unwrap();
+    assert_eq!((h.xy_speed, h.xy_accel), (80.0, 500.0));
+    // No `xy-position`: none.
+    let c = load("xy-speed-none", &[("p.kdl", MIN)]).unwrap();
+    assert_eq!(c.axis(Axis::Z).homing.as_ref().unwrap().xy_speed, 0.0);
+    let e = errors(
+        "xy-speed-no-xy",
+        &[(
+            "p.kdl",
+            &MIN.replace("speed 5; }", "speed 5; xy-speed 50; }"),
+        )],
+    );
+    assert!(has(&e, "only for homing Z, with `xy-position`"));
+    assert!(has(&e, "add `xy-position`, or remove `xy-speed`"));
+    let e = errors(
+        "xy-speed-on-x",
+        &[(
+            "p.kdl",
+            &MIN.replacen("speed 20; }", "speed 20; xy-speed 50; }", 1),
+        )],
+    );
+    assert!(has(&e, "axis X: `xy-speed`"));
+    let e = errors(
+        "xy-speed-zero",
+        &[("p.kdl", &set.replace("xy-speed 80", "xy-speed 0"))],
+    );
+    assert!(!e.is_empty());
+}
+
 #[test]
 fn machine_settings() {
     let c = load("machine-default", &[("p.kdl", MIN)]).unwrap();

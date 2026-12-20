@@ -420,7 +420,11 @@ fn rule_text(why: &str) -> String {
 #[test]
 fn supervision_of_the_streaming_toolheads_hotend_reacts_in_its_normal_time() {
     type Fault = fn(&mut kiseki_sim::SimThermal);
-    let sensor: &[&str] = &["SensorRange", "SensorJump"];
+    // A shorted sensor reads as a very hot one: the report that catches it
+    // first decides between the sensor rules and `OverTemp`, which depends
+    // on the phase of the reports against the injection (so on how long the
+    // homing before took).
+    let sensor: &[&str] = &["SensorRange", "SensorJump", "OverTemp"];
     let falling: &[&str] = &["while the heater ran at full power"];
     let cases: [(&str, Fault, &[&str]); 5] = [
         (

@@ -131,6 +131,7 @@ Image sizes and their budgets are in "Size" in
 |---|---|---|
 | homing on endstop switches | tested | [chapter 8](08-triggered-stops.md) |
 | sensorless homing, `STALLGUARD_TUNE` | built | `docs/triggered-stops.md` |
+| homing `hop` and the Z `xy-speed` | built | `docs/config.md` "Axes, endstops and homing" |
 | eddy probe on a board of its own (Eddy USB), stop relayed by the host | tested | `docs/eddy-probe.md`, `docs/rp2040.md` |
 | eddy probe on the toolhead board's I2C (STM32F103) | tested | `docs/eddy-probe.md` |
 | eddy probe on the I2C of an SKR or EBB36 | built | `docs/eddy-probe.md` |

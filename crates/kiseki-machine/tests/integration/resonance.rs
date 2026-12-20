@@ -617,6 +617,15 @@ fn can_rig(rate: u16, rate_error: f64) -> Rig {
 fn can_rig_at(rate: u16, rate_error: f64, bitrate: u32) -> Rig {
     let mut cfg = config("corexy-accel-ebb36.kdl");
     cfg.resonance_test.sample_rate = rate;
+    // Z homing's move to its `xy-position` at the kinematics' limits (the
+    // default is the X/Y homing speed): the timing the alignment cases
+    // were recorded with; the bus load at the sweep depends on it.
+    let (v, a) = (cfg.kinematics.max_velocity, cfg.kinematics.max_accel);
+    for ax in &mut cfg.axes {
+        if let Some(h) = ax.homing.as_mut().filter(|h| h.xy.is_some()) {
+            (h.xy_speed, h.xy_accel) = (v, a);
+        }
+    }
     for d in &mut cfg.devices {
         if d.can_bitrate.is_some() {
             d.can_bitrate = Some(bitrate);

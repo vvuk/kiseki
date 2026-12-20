@@ -351,8 +351,10 @@ const JOB_MOVES_DIGEST: (usize, u64) = (121, 0xa27a_58a8_79ac_5460);
 /// Re-recorded for motor groups (K-841): bring-up's `kiseki/motor-group/get`
 /// is one more round trip per device, which shifts later requests in
 /// virtual time; with it answered locally the digest is the earlier
-/// `0xb51d_9ed2_5318_56aa`.
-const JOB_SEGMENTS_DIGEST: (usize, u64) = (292, 0xda88_c4b2_68f9_216d);
+/// `0xb51d_9ed2_5318_56aa`. Again for K-1203: Z homing's move to its
+/// `xy-position` runs at the X/Y homing speed, which shifts later requests
+/// in virtual time the same way (the trapezoids are unchanged).
+const JOB_SEGMENTS_DIGEST: (usize, u64) = (292, 0x8354_65ca_239d_3766);
 
 fn fnv(bytes: impl Iterator<Item = u8>) -> u64 {
     let mut h = 0xcbf2_9ce4_8422_2325u64;

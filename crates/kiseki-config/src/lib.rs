@@ -281,6 +281,8 @@ pub(crate) struct RawHoming {
     pub retract: Option<f64>,
     pub accel: Option<f64>,
     pub xy: Option<(f64, f64)>,
+    pub xy_speed: Option<f64>,
+    pub hop: Option<f64>,
 }
 
 /// `endstop stall="<stepper>" threshold=N [current=A]` as written.
@@ -967,6 +969,16 @@ pub struct HomingConfig {
     pub accel: f64,
     /// Z only: move X and Y here before homing Z (both must be homed).
     pub xy: Option<(f64, f64)>,
+    /// Z with `xy-position`: speed of the move there, mm/s (default: the
+    /// slower of X's and Y's homing `speed`); 0 without `xy-position`.
+    pub xy_speed: f64,
+    /// Z with `xy-position`: acceleration of the move there, mm/s^2 (the
+    /// smaller of X's and Y's homing `accel`); 0 without `xy-position`.
+    pub xy_accel: f64,
+    /// Move the axis by this much, mm (positive toward `position-max`),
+    /// before any axis of a homing that includes it moves: clamped to the
+    /// limits when the axis is homed, blind when it is not. 0: none.
+    pub hop: f64,
 }
 
 /// One toolhead axis.
@@ -4970,6 +4982,21 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             if h.xy.is_some() && ax != Axis::Z {
                 e.at(a.spots.at(&["homing/xy-position"]), "`xy-position` is only for homing Z", None);
             }
+            if h.xy_speed.is_some() && (ax != Axis::Z || h.xy.is_none()) {
+                e.at(
+                    a.spots.at(&["homing/xy-speed"]),
+                    format!("axis {ax}: `xy-speed` is the speed of Z homing's move to its `xy-position`: only for homing Z, with `xy-position`"),
+                    Some(if ax == Axis::Z { "add `xy-position`, or remove `xy-speed`".into() } else { "remove `xy-speed`".into() }),
+                );
+            }
+            let hop = h.hop.unwrap_or(0.0);
+            if !(hop.is_finite() && hop.abs() < max - min) {
+                e.at(
+                    a.spots.at(&["homing/hop", "position-min", "position-max"]),
+                    format!("axis {ax}: hop {hop} mm is longer than the travel {} mm (|hop| must be below it)", max - min),
+                    None,
+                );
+            }
             Some(HomingConfig {
                 direction,
                 position,
@@ -4978,6 +5005,10 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
                 retract,
                 accel: h.accel.unwrap_or(max_accel).min(max_accel),
                 xy: h.xy,
+                // Resolved below, once X and Y are known.
+                xy_speed: h.xy_speed.unwrap_or(0.0),
+                xy_accel: 0.0,
+                hop,
             })
         });
         let mut homing = homing;
@@ -5175,6 +5206,25 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
                     );
                 }
             }
+        }
+    }
+    // Z's move to its `xy-position`: unset `xy-speed` is the slower of X's
+    // and Y's homing speeds; the acceleration the smaller of their homing
+    // accelerations (an axis without homing: its own limits).
+    if let (Some(x), Some(y)) = (&axes[0], &axes[1]) {
+        let sa = |c: &AxisConfig| {
+            c.homing
+                .as_ref()
+                .map_or((c.max_velocity, c.max_accel), |h| (h.speed, h.accel))
+        };
+        let ((xs, xa), (ys, ya)) = (sa(x), sa(y));
+        if let Some(h) = axes[2].as_mut().and_then(|z| z.homing.as_mut())
+            && h.xy.is_some()
+        {
+            if h.xy_speed == 0.0 {
+                h.xy_speed = xs.min(ys);
+            }
+            h.xy_accel = xa.min(ya);
         }
     }
     if let (Some(z), Some(x), Some(y)) = (&axes[2], &axes[0], &axes[1])

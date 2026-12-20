@@ -375,6 +375,8 @@ node "homing" parent="axis" {
     value "retract" type="f64" unit="mm" default=5.0 range="0..1000" help="Back-off after a trigger (back-offs are 2 x this)"
     value "accel" type="f64" unit="mm/s^2" range="0..10000000" help="Homing acceleration (default: the axis limit)"
     value "xy-position" type="f64" unit="mm" count=2 help="Z only: the X Y position to home Z at (needs X/Y homed)"
+    value "xy-speed" type="f64" unit="mm/s" range="0..10000" help="Z only, with xy-position: speed of the move there (default: the slower of X's and Y's homing speed)"
+    value "hop" type="f64" unit="mm" default=0.0 range="-100000..100000" help="Move the axis by this much (positive toward position-max) before a homing that includes it; blind when the axis is not homed"
     example #"""
         homing {
             direction "min"

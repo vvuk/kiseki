@@ -192,7 +192,7 @@ fn a_refusal_of_a_later_axis_after_motion_unhomes_every_axis() {
     assert!(moved);
     match &e {
         MachineError::Homing { axis: Axis::Z, msg } => {
-            assert!(msg.contains("after an earlier axis"), "{msg}")
+            assert!(msg.contains("after this homing had moved"), "{msg}")
         }
         e => panic!("{e:?}"),
     }

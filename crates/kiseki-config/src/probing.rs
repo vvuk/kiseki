@@ -141,19 +141,25 @@ pub struct GuardSpeeds {
     pub travel: f64,
     /// Its Z descent to `scan-height`: [`z_travel_speed`].
     pub descent: f64,
-    /// Eddy Z homing's move to the Z `xy-position`: the kinematics'
-    /// `max-velocity`.
+    /// Eddy Z homing's move to the Z `xy-position`: its `xy-speed`, at
+    /// most the kinematics' `max-velocity` (that alone without an
+    /// `xy-position`).
     pub homing: f64,
 }
 
 impl GuardSpeeds {
-    /// The speeds of a config: `p`'s probing speed, Z's travel speed, the
-    /// kinematics' `max-velocity` `kin_max_velocity`.
+    /// The speeds of a config: `p`'s probing speed, Z's travel speed, Z's
+    /// homing `xy-speed` capped by the kinematics' `max-velocity`
+    /// `kin_max_velocity`.
     pub fn of(p: &ProbingConfig, z: &AxisConfig, kin_max_velocity: f64) -> Self {
         Self {
             travel: p.speed,
             descent: z_travel_speed(z),
-            homing: kin_max_velocity,
+            homing: z
+                .homing
+                .as_ref()
+                .filter(|h| h.xy.is_some() && h.xy_speed > 0.0)
+                .map_or(kin_max_velocity, |h| h.xy_speed.min(kin_max_velocity)),
         }
     }
 
@@ -294,7 +300,7 @@ pub fn guard_problem(
         };
         return Some((
             format!(
-                "probing guard-slope {} %{default} cannot be covered at scan-height {scan}: with the nozzle {:.1} mm from the coil (eddy-probe `offset`), the X/Y travel at probing speed {} mm/s, Z homing's move to its xy-position at {} mm/s (kinematics max-velocity) and the Z descent at {} mm/s, the travel guard must stop at {worst:.2} mm, above the {} mm (scan-height - {depth_name} - {GUARD_MARGIN}) at which it would already stop over a bed this procedure accepts",
+                "probing guard-slope {} %{default} cannot be covered at scan-height {scan}: with the nozzle {:.1} mm from the coil (eddy-probe `offset`), the X/Y travel at probing speed {} mm/s, Z homing's move to its xy-position at {} mm/s (its `xy-speed`) and the Z descent at {} mm/s, the travel guard must stop at {worst:.2} mm, above the {} mm (scan-height - {depth_name} - {GUARD_MARGIN}) at which it would already stop over a bed this procedure accepts",
                 g.slope_pct,
                 offset.0.hypot(offset.1),
                 speeds.travel,
@@ -634,7 +640,8 @@ pub fn probe_at_depth(mesh_max_range: Option<f64>, ztilt_max_correction: Option<
 /// `depth` comes from in the message (e.g. `max-range 1`). `None` when it
 /// holds.
 pub fn eddy_window_problem(scan: f64, depth: f64, depth_name: &str, height: f64) -> Option<String> {
-    (scan - depth < EDDY_MIN_CLEARANCE || scan + depth > height).then(|| {
+    // 1 nm of slack: the advice's bounds, rounded to 0.01 mm, load.
+    (scan - depth < EDDY_MIN_CLEARANCE - 1e-9 || scan + depth > height + 1e-9).then(|| {
         format!(
             "probing scan-height {scan} (the eddy reading height) +- {depth_name} must stay within {EDDY_MIN_CLEARANCE}..{height} mm (the calibrated heights, `calibrate {{ height }}`, kept {EDDY_MIN_CLEARANCE} mm off the bed)"
         )

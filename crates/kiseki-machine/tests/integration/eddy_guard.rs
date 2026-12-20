@@ -1102,9 +1102,14 @@ fn both_settings_the_larger_wins() {
 #[test]
 fn probe_at_refuses_a_slope_its_depth_cannot_cover_at_run_time() {
     let mut cfg = trident("pa-depth");
-    // Needs 1.81 mm on its fastest guarded move (Z homing's at the
-    // kinematics' 300 mm/s), above 3 - 1 - 0.25 = 1.75.
+    // Needs 1.81 mm on its fastest guarded move (Z homing's at an
+    // `xy-speed` of the kinematics' 300 mm/s), above 3 - 1 - 0.25 = 1.75.
     assert_eq!(cfg.kinematics.max_velocity, 300.0);
+    for a in &mut cfg.axes {
+        if let (Axis::Z, Some(h)) = (a.axis, a.homing.as_mut()) {
+            h.xy_speed = 300.0;
+        }
+    }
     cfg.probing.guard.slope_pct = (1.81 - 0.1) / (20.0 + 300.0 * 0.011) * 100.0;
     let (m, sim) = up(&cfg, &so(BedSurface::default()));
     let before = sim.motor_steps();
@@ -1195,7 +1200,14 @@ fn oblique_printer(name: &str) -> PrinterConfig {
                     .unwrap();
             let line = "max-velocity 50         // mm/s, kept low for first runs";
             assert!(text.contains(line));
-            config_text("guard-ender-fast", &text.replace(line, "max-velocity 100"))
+            let xy = "        xy-position 117.5 117.5";
+            assert!(text.contains(xy));
+            config_text(
+                "guard-ender-fast",
+                &text
+                    .replace(line, "max-velocity 100")
+                    .replace(xy, &format!("        xy-speed 100\n{xy}")),
+            )
         }
         "trident" => trident("oblique"),
         "trident-mirrored" => trident_text(
@@ -1561,14 +1573,14 @@ fn guard_stopped_text(e: &MachineError) -> bool {
     s_has(e, "travel stopped by the eddy travel guard")
 }
 
-/// Review finding 4 of ksk-hmok: eddy Z homing's guarded move runs at the
-/// kinematics' `max-velocity` and its guard height uses that speed, the
-/// same the load check uses (`GuardSpeeds`). The Ender with `max-velocity
-/// 100` (probing speed 50): the homing move's guard height is 2.5 % x
+/// Review finding 4 of ksk-hmok: eddy Z homing's guarded move runs at its
+/// `xy-speed` (at most the kinematics' `max-velocity`) and its guard height
+/// uses that speed, the same the load check uses (`GuardSpeeds`). The
+/// Ender with `max-velocity 100` and `xy-speed 100` (probing speed 50): the homing move's guard height is 2.5 % x
 /// (41.23 + 100 x 11 ms) + 0.1 = 1.158 mm, the probe travel's 1.145; the
 /// homing move stops with the nozzle above a 2.5 % bed across it.
 #[test]
-fn homing_move_guard_height_uses_the_kinematics_max_velocity() {
+fn homing_move_guard_height_uses_its_xy_speed() {
     use kiseki_config::probing::GuardSpeeds;
     let cfg = oblique_printer("ender-fast");
     let sp = GuardSpeeds::of(&cfg.probing, cfg.axis(Axis::Z), cfg.kinematics.max_velocity);

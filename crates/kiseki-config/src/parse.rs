@@ -134,8 +134,7 @@ const EXTRUDER_CHILDREN: &str = "stepper, max-velocity, max-accel, max-extrude-o
      max-extrude-cross-section, allow-cold-extrusion, min-extrude-temp, retraction";
 const RETRACTION_CHILDREN: &str = "length, speed, unretract-speed, unretract-extra-length, z-hop";
 const AXIS_CHILDREN: &str = "position-min, position-max, max-velocity, max-accel, endstop, homing, probe-offset, input-shaper";
-const HOMING_CHILDREN: &str =
-    "direction, position, speed, second-speed, second-approach, retract, accel, xy-position";
+const HOMING_CHILDREN: &str = "direction, position, speed, second-speed, second-approach, retract, accel, xy-position, xy-speed, hop";
 
 /// What a parse keeps: the whole config, or only what a firmware build needs
 /// (`device`, the buses and their users' bus facts: `i2c-bus`, `spi-bus`,
@@ -687,7 +686,9 @@ pub(crate) fn show(v: f64) -> String {
 fn range(name: &str) -> (f64, f64) {
     match name {
         "rotation-distance" => (0.001, 10_000.0),
-        "max-velocity" | "speed" | "second-speed" | "max-extrude-only-velocity" => (0.0, 10_000.0),
+        "max-velocity" | "speed" | "second-speed" | "xy-speed" | "max-extrude-only-velocity" => {
+            (0.0, 10_000.0)
+        }
         "square-corner-velocity" | "instantaneous-velocity" => (0.0, 1_000.0),
         "filament-diameter" | "nozzle-diameter" => (0.01, 10.0),
         "max-extrude-cross-section" => (0.0, 100.0),
@@ -2290,6 +2291,8 @@ fn homing(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawHoming> {
         retract: None,
         accel: None,
         xy: None,
+        xy_speed: None,
+        hop: None,
     };
     let mut seen = Vec::new();
     let mut ok = true;
@@ -2337,6 +2340,14 @@ fn homing(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawHoming> {
                     (Some(x), Some(y)) => h.xy = Some((x, y)),
                     _ => ok = false,
                 }
+            }
+            "xy-speed" => {
+                h.xy_speed = positive(ctx, c);
+                ok &= h.xy_speed.is_some();
+            }
+            "hop" => {
+                h.hop = number(ctx, c);
+                ok &= h.hop.is_some();
             }
             _ => {
                 unknown_child(ctx, "homing", c, HOMING_CHILDREN);

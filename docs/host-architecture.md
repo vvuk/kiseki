@@ -436,9 +436,22 @@ any other tool number is refused
 
 ### Homing
 
-`crates/kiseki-machine/src/homing.rs`. Per axis, from the config:
+`crates/kiseki-machine/src/homing.rs`. Once per homing call
+(`Machine::home`), from the config:
 
-1. Z with `xy-position`: move there (needs X and Y homed).
+0. Hop: each axis of the call with a `homing { hop }` moves by it, Z
+   first (it lifts the nozzle before any X/Y motion), then X, Y, at its homing speed and acceleration, before any axis of the call
+   moves: a homed axis to its position + hop clamped to its limits, an
+   unhomed one blind by the hop (its motors alone; it stays unhomed). The
+   hops are planned, and the first axis's homing checked, before the first
+   hop moves, so a refusal still moves nothing. Z tilt's internal re-homing
+   of Z (`home_axis`) does not hop.
+
+Then per axis:
+
+1. Z with `xy-position`: move there (needs X and Y homed) at the homing
+   `xy-speed` (default: the slower X/Y homing speed) and the smaller X/Y
+   homing acceleration, within the usual limits.
 2. Read the endstop (`kiseki/input/levels`). An input with no pull
    anywhere that reads triggered is refused before motion (floating
    input). Pressed: back off 2 x retract (bounded by the limits when the

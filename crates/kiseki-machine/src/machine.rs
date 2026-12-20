@@ -3335,6 +3335,12 @@ impl Machine {
 
     /// Home `axes` (empty: X, Y, Z in that order). See `homing`.
     ///
+    /// Before any axis of the call moves, each of them with a `homing {
+    /// hop }` moves by it, X, Y, Z: a homed axis to here + hop clamped to
+    /// its limits, an unhomed one blind by the hop (it stays unhomed). The
+    /// hops are planned, and the first axis's homing checked, before the
+    /// first hop moves.
+    ///
     /// Released motors (Configured) are enabled first ([`Machine::enable`],
     /// settle time and alignment included; user decision 2026-12-16,
     /// `docs/decisions.md` "Safety: motors"); every other state is refused
@@ -3364,7 +3370,8 @@ impl Machine {
     /// and on every fault, which may cut a move before it reported back).
     /// After a [`MachineError::Refused`] (`moved` false) the homed state
     /// is as it was. Any other error with `moved` still false unhomes the
-    /// axis being homed and no other (an endstop that cannot be read or
+    /// axis being homed and no other (with a `hop` configured `moved` is
+    /// already true by then, so these cases unhome every axis) (an endstop that cannot be read or
     /// reads triggered at the far end, an eddy probe reading that is not
     /// plausible or a Z known to be below the approach floor, the eddy
     /// trigger refused at arm or the first step's clock check, the move
@@ -3441,60 +3448,38 @@ impl Machine {
         for &a in &axes {
             g.per_axis_homing(a)?;
         }
+        // The hops (`homing { hop }`), Z first (it lifts the nozzle before
+        // any X/Y motion), then X, Y: planned, and the first axis's own
+        // homing checked, before the first hop moves, so a refusal still
+        // means nothing moved.
+        let mut hops = Vec::new();
+        for &a in &axes {
+            if let Some(h) = g.plan_hop(a)? {
+                hops.push(h);
+            }
+        }
+        hops.sort_by_key(|h| h.axis != Axis::Z);
+        let z_hopped = hops.iter().any(|h| h.axis == Axis::Z);
+        if !hops.is_empty()
+            && let Some(&first) = axes.first()
+        {
+            g.validate_homing(first)?;
+        }
         let mut out = Vec::new();
         self.forget_tail();
+        for hop in &hops {
+            if let Err(e) = g.run_hop(hop, moved) {
+                if !*moved {
+                    return Err(e);
+                }
+                return Err(g.homing_failed_after_move(hop.axis, e, z_hopped));
+            }
+        }
         for a in axes {
             match g.home_axis(a, moved) {
                 Ok(r) => out.push(r),
                 Err(e) if !*moved => return Err(e),
-                Err(e) => {
-                    g.homed = [false; 3];
-                    let e = g.guard_stop_unhomed_every_axis(e);
-                    // Z homing in place refused at the X/Y home corner
-                    // after X and Y homed (a bare `G28`): advice that
-                    // works with X and Y unhomed again.
-                    let coil = match &e {
-                        MachineError::Refused(m)
-                            if a == Axis::Z && m.contains("eddy probe coil is at") =>
-                        {
-                            g.eddy_probe_coil_outside_after_xy()
-                        }
-                        _ => None,
-                    };
-                    if let Some(msg) = coil {
-                        return Err(MachineError::Homing { axis: a, msg });
-                    }
-                    return Err(match e {
-                        // A later axis refused after an earlier one moved:
-                        // not a refusal any more.
-                        MachineError::Refused(m) => {
-                            // The `Homing` error names the axis itself:
-                            // not twice ("homing Z: homing z: ...").
-                            let m = [
-                                format!("homing {a}: "),
-                                format!("homing {}: ", a.to_string().to_lowercase()),
-                            ]
-                            .iter()
-                            .find_map(|p| m.strip_prefix(p.as_str()))
-                            .map_or(m.clone(), str::to_string);
-                            // Its advice homes Z alone, which needs X and
-                            // Y homed: every axis here.
-                            let m = match m.strip_suffix(crate::guard::GUARD_RAISE_Z_ADVICE) {
-                                Some(head) => {
-                                    format!("{head}{}", crate::guard::GUARD_RAISE_Z_ADVICE_ALL)
-                                }
-                                None => m,
-                            };
-                            MachineError::Homing {
-                                axis: a,
-                                msg: format!(
-                                    "{m} (after an earlier axis of this homing had moved: every axis is unhomed)"
-                                ),
-                            }
-                        }
-                        e => e,
-                    });
-                }
+                Err(e) => return Err(g.homing_failed_after_move(a, e, z_hopped)),
             }
         }
         Ok(out)

@@ -130,6 +130,8 @@ axis "x" {
         retract 5                     // default 5
         accel 1000                    // default: the axis limit
         xy-position 150 150           // Z only: home Z there
+        xy-speed 50                   // Z only: speed of the move there (default: the slower of the X and Y homing speeds)
+        hop 5                         // move the axis 5 mm toward position-max first
     }
 }
 ```
@@ -585,6 +587,22 @@ without homing is a warning. Mechanism: [host-architecture.md](host-architecture
 | `retract` | 5 | mm, up to 1000; back-offs are 2 x this |
 | `accel` | the axis limit | |
 | `xy-position X Y` | none | Z only: home Z there (inside the X/Y limits; needs X/Y homed) |
+| `xy-speed` | the slower X/Y homing `speed` | Z only, with `xy-position`: mm/s of the move there; its acceleration is the smaller X/Y homing `accel` |
+| `hop` | 0 | mm, signed (+ toward `position-max`), below the axis travel: the axis moves by it before a homing that includes it (below) |
+
+**Hop** (`hop`): at the start of every homing that includes the axis
+(`G28`, `G28 Z`, `ks home`, the API), before any axis of that homing
+moves, each included axis with a `hop` moves by it, Z first (so the
+nozzle is lifted before any X/Y motion), then X, Y, at its homing
+`speed` and `accel`. A homed axis moves to its position plus the hop,
+clamped to its limits (no move at the limit). An unhomed axis moves the
+hop blind, its motors alone, and stays unhomed: an axis already at the end
+it hops toward drives into it for that distance. Positive is toward
+`position-max`, so `hop 5` on Z lifts the nozzle on every kinematics. Use
+it on Z when the nozzle can sit on the plate and X/Y home somewhere that
+would drag it across. A homing that is refused moves nothing, its hops
+included; a failure after a hop moved leaves every axis unhomed. Z tilt's
+own re-homing of Z does not hop.
 
 **Trigger inputs**: any pin the board breaks out: a board `input`
 (`main:X-STOP`), a header pin (`main:EXP1.8`, `tool:Probe.1`) or a raw MCU
@@ -1039,7 +1057,8 @@ guard height of the nozzle. The guard height is the larger of
 `guard-height` (default `min(1.0, (scan-height - D) / 2)`) and what
 `guard-slope` needs for that move: X/Y `slope x (|offset| + v x 0.011) +
 0.1`, descent `slope x |offset| + v_z x 0.011 + 0.1` (`v` the probing
-`speed` or, for homing, the kinematics' `max-velocity`; `v_z` the Z homing
+`speed` or, for homing, its `xy-speed` (at most the kinematics'
+`max-velocity`); `v_z` the Z homing
 speed). Example, the Ender 3 with the Eddy USB (41.2 mm offset, 50 mm/s):
 1.145 mm on X/Y, 1.186 on the descent. The guard height must stay at or
 below `scan-height - D - 0.25` for every guarded move (refused with the

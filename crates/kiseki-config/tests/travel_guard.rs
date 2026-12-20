@@ -97,19 +97,20 @@ fn defaults_larger_wins_and_the_slope_need_has_no_direction() {
     let r = 40f64.hypot(10.0);
     assert!((xy - (0.025 * (r + v * GUARD_LATENCY_S) + GUARD_CLEARANCE)).abs() < 1e-12);
     assert!((xy - 1.1445).abs() < 1e-4, "{xy}");
-    // The Z descent (Z homing speed 5): 2.5 % x 41.23 + 0.055 + 0.1.
+    // The Z descent (Z homing speed 5): 2.5 % x 41.23 + 0.055 + 0.1. Z
+    // homing's move to its xy-position at the X/Y homing speed 10.
     let speeds = GuardSpeeds::of(&c.probing, c.axis(Axis::Z), c.kinematics.max_velocity);
     assert_eq!(
         speeds,
         GuardSpeeds {
             travel: 50.0,
             descent: 5.0,
-            homing: 50.0
+            homing: 10.0
         }
     );
     let [t, h, zd] = speeds.needs(off);
     assert_eq!(t, GuardNeed::xy_travel(off, v));
-    assert_eq!(h, t);
+    assert_eq!(h, GuardNeed::xy_travel(off, 10.0));
     let wz = g.slope_height(zd);
     assert!((wz - (0.025 * r + 0.055 + 0.1)).abs() < 1e-9, "{wz}");
     // Both below the limit 2.5 - 1 - 0.25 = 1.25: the config loads.
@@ -184,29 +185,35 @@ fn distance_only_slope_only_both_and_off() {
     assert_eq!(c.probing.guard.height_for(2.5, 1.0, n), None);
 }
 
-/// Review finding 4 of ksk-hmok: eddy Z homing's guarded move runs at the
-/// kinematics' `max-velocity`, and the load check uses that speed for it.
-/// The Ender at 500 mm/s: the homing move needs 2.5 % x (41.23 + 5.5) +
-/// 0.1 = 1.268 mm, above its 1.25 limit (the travel at 50 mm/s needs only
-/// 1.145): refused, naming the homing move's speed; at 300 mm/s (1.213)
-/// it loads.
+/// Review finding 4 of ksk-hmok: eddy Z homing's guarded move runs at its
+/// `xy-speed` (at most the kinematics' `max-velocity`), and the load check
+/// uses that speed for it. The Ender with `xy-speed 500` and
+/// `max-velocity 500`: the homing move needs 2.5 % x (41.23 + 5.5) + 0.1 =
+/// 1.268 mm, above its 1.25 limit (the travel at 50 mm/s needs only
+/// 1.145): refused, naming the homing move's speed; with `max-velocity
+/// 300` the move is capped at 300 mm/s (1.213) and it loads.
 #[test]
 fn the_homing_move_is_checked_at_its_own_speed() {
     let text = std::fs::read_to_string(root().join(ENDER)).unwrap();
     let line = "max-velocity 50         // mm/s, kept low for first runs";
     assert!(text.contains(line));
+    let xy = "        xy-position ";
+    assert_eq!(text.matches(xy).count(), 1);
     let load = |test: &str, v: &str| {
         let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("guard-{test}"));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("printer.kdl");
-        std::fs::write(&p, text.replace(line, &format!("max-velocity {v}"))).unwrap();
+        let t = text
+            .replace(line, &format!("max-velocity {v}"))
+            .replace(xy, &format!("        xy-speed 500\n{xy}"));
+        std::fs::write(&p, t).unwrap();
         PrinterConfig::load(&p, &opts())
     };
     let e = err_text(load("homing-fast", "500"));
     assert!(e.contains("cannot be covered at scan-height 2.5"), "{e}");
     assert!(
-        e.contains("Z homing's move to its xy-position at 500 mm/s (kinematics max-velocity)"),
+        e.contains("Z homing's move to its xy-position at 500 mm/s (its `xy-speed`)"),
         "{e}"
     );
     assert!(e.contains("must stop at 1.27 mm"), "{e}");
@@ -805,7 +812,7 @@ fn every_value_the_correction_rule_names_loads() {
     }
     assert_eq!(named_mc, 3);
     // The far layout: the peak is at a probe point, its remedy moves that
-    // point; the named scan-height is the slope rule's 3.14 (this rule's
+    // point; the named scan-height is the slope rule's 3.11 (this rule's
     // own 3.05 does not load).
     let e = err_text(trident_eddy("far-msg", far_points("1")));
     assert!(
@@ -813,7 +820,7 @@ fn every_value_the_correction_rule_names_loads() {
         "{e}"
     );
     assert!(
-        e.contains("raise `probing { scan-height }` to at least 3.14 mm and `calibrate { height }` to at least 5.34 mm (recalibrate)"),
+        e.contains("raise `probing { scan-height }` to at least 3.11 mm and `calibrate { height }` to at least 5.31 mm (recalibrate)"),
         "{e}"
     );
     assert!(

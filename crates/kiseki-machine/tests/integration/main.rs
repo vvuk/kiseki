@@ -35,6 +35,7 @@ mod faulted_release;
 mod g28_unhome;
 mod halt;
 mod homing_halted;
+mod homing_hop;
 mod host_loss;
 mod identity;
 mod idle_timeout;

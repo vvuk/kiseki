@@ -322,7 +322,8 @@ impl Inner {
         )
     }
 
-    /// Move the toolhead straight to `to` at `speed`, watched by the eddy
+    /// Move the toolhead straight to `to` at `speed` (and `accel`, or the
+    /// limits' own without one), watched by the eddy
     /// probe at guard height `g` (see the module docs); `kind` says which
     /// travel it is (messages, record), `offset` is the coil offset and
     /// `lift` the Z lift after a stop. `Ok(())`: the travel reached `to`. A
@@ -336,6 +337,7 @@ impl Inner {
         kind: GuardedTravel,
         to: [f64; 3],
         speed: f64,
+        accel: Option<f64>,
         offset: (f64, f64),
         g: f64,
         lift: GuardLift,
@@ -361,7 +363,7 @@ impl Inner {
             count: p.cfg.trigger_samples,
         };
         let sensor = p.cfg.device;
-        let Some(plan) = self.plan_guarded(to, speed)? else {
+        let Some(plan) = self.plan_guarded(to, speed, accel)? else {
             return Ok(());
         };
         // Every member must stand where the host thinks it is before
@@ -483,7 +485,12 @@ impl Inner {
     /// is not checked: a probe trigger can lie below it, as for
     /// [`Inner::probe_move_z`]), a profile or stream that cannot be built,
     /// segments ending off target, a stream longer than the device queue.
-    fn plan_guarded(&self, to: [f64; 3], speed: f64) -> Result<Option<Planned>, MachineError> {
+    fn plan_guarded(
+        &self,
+        to: [f64; 3],
+        speed: f64,
+        accel: Option<f64>,
+    ) -> Result<Option<Planned>, MachineError> {
         let from = self.toolhead()?;
         let zc = self.cfg.axis(Axis::Z);
         if to[2] > from[2] + 1e-9 && to[2] > zc.max + 1e-9 {
@@ -531,7 +538,7 @@ impl Inner {
             return Ok(None);
         }
         let u = [d[0] / dist, d[1] / dist, d[2] / dist];
-        let (v, a) = self.limits(Some((from, dist)), u, speed, None);
+        let (v, a) = self.limits(Some((from, dist)), u, speed, accel);
         let prof = planner::plan(dist, v, a).map_err(MachineError::Refused)?;
         let mut motors = Vec::new();
         let mut members = Vec::new();
