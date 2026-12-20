@@ -6,7 +6,7 @@
 │ start a │ 1 to 7           tabs (Alt-1 to Alt-7 also from the console line)            │░░░   0% │
 │         │ Tab, Shift-Tab   next, previous panel                                        │         │
 │ pause: N│ z, Esc           zoom the focused panel; back                                │         │
-│ resume, │ :                the console line (Tab completes; Esc closes it)             │⠒⠒⠚⠉⠉⠉⠉⠉ │
+│ resume, │ /                the console line (Tab completes; Esc closes it)             │⠒⠒⠚⠉⠉⠉⠉⠉ │
 │  p  paus│ ?                this reference                                              │         │
 ╰─────────│ q                leave (changes nothing on the printer)                      │──────── │
 ╭ Toolhead│                  A panel's keys act only in the focused panel and only when  │     now │

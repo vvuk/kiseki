@@ -28,7 +28,7 @@ fn now() -> Instant {
 }
 
 /// Every screen the fixtures give: each Dashboard fixture on each tab,
-/// the extra screens of stages 1 to 4 (zoom, question, field, `:` line
+/// the extra screens of stages 1 to 4 (zoom, question, field, `/` line
 /// with its popup, key reference, Calibrate and Monitor states), the
 /// Console fixtures.
 pub(crate) fn screens(th: Theme, t: Instant) -> Vec<(String, Screen)> {
@@ -310,7 +310,7 @@ fn view(a: &Tui) -> View {
 }
 
 /// A frame to click on: the tab, the focused panel, zoomed, the key
-/// reference, the `:` line.
+/// reference, the `/` line.
 #[derive(Debug, Clone, Copy)]
 struct Setup {
     tab: Tab,
@@ -696,20 +696,20 @@ fn a_double_click_zooms() {
     let (mut a, clock) = app(DashFixture::Printing, (140, 42));
     a.draw();
     let t = clock.now();
-    a.mouse(down(70, 20), t);
-    a.mouse(up(70, 20), t + Duration::from_millis(50));
+    a.mouse(down(115, 10), t);
+    a.mouse(up(115, 10), t + Duration::from_millis(50));
     let id = a.screen.dash.focused().map(|p| p.id());
     assert!(!a.screen.dash.zoom);
     a.draw();
-    a.mouse(down(70, 20), t + Duration::from_millis(200));
+    a.mouse(down(115, 10), t + Duration::from_millis(200));
     assert!(a.screen.dash.zoom);
     assert_eq!(a.screen.dash.focused().map(|p| p.id()), id);
     // Slower than the double-click time: focus only.
     let (mut a, clock) = app(DashFixture::Printing, (140, 42));
     a.draw();
     let t = clock.now();
-    a.mouse(down(70, 20), t);
+    a.mouse(down(115, 10), t);
     a.draw();
-    a.mouse(down(70, 20), t + Duration::from_millis(500));
+    a.mouse(down(115, 10), t + Duration::from_millis(500));
     assert!(!a.screen.dash.zoom);
 }

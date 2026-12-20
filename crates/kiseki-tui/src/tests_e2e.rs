@@ -172,10 +172,12 @@ fn at(ms: u64, c: KeyCode) -> (u64, Event) {
     (ms, key(c, KeyModifiers::NONE))
 }
 
-/// A console line from the Dashboard: `:`, the line, Enter.
+/// A console line from the Dashboard: `/`, the line, Enter, then Esc
+/// (the line stays open after Enter).
 fn colon(ms: u64, s: &str) -> Vec<(u64, Event)> {
-    let mut v = keys_at(ms, ":");
+    let mut v = keys_at(ms, "/");
     v.extend(typed(ms, s));
+    v.push(at(ms, KeyCode::Esc));
     v
 }
 
@@ -1721,18 +1723,19 @@ fn jog_target_and_speed_from_the_dashboard() {
     // Homing takes about 12 s.
     keys.push(at(20_000, KeyCode::Right));
     keys.push(at(21_000, KeyCode::Right));
-    // To Live tune, the speed row, +5 %.
-    keys.push(at(23_000, KeyCode::Tab));
-    keys.push(at(23_000, KeyCode::Down));
-    keys.push(at(23_100, KeyCode::Right));
     // To Temperatures: a bad target, then 50.
+    keys.push(at(23_000, KeyCode::Tab));
+    keys.extend(keys_at(23_100, "t"));
+    keys.extend(typed(23_200, "5O"));
+    keys.push((23_300, key(KeyCode::Char('u'), KeyModifiers::CONTROL)));
+    keys.extend(typed(23_400, "50"));
+    // Past Console to Live tune, the speed row, +5 %.
     keys.push(at(24_000, KeyCode::Tab));
-    keys.extend(keys_at(24_100, "t"));
-    keys.extend(typed(24_200, "5O"));
-    keys.push((24_300, key(KeyCode::Char('u'), KeyModifiers::CONTROL)));
-    keys.extend(typed(24_400, "50"));
+    keys.push(at(24_000, KeyCode::Tab));
+    keys.push(at(24_000, KeyCode::Down));
+    keys.push(at(24_100, KeyCode::Right));
     keys.extend(keys_at(27_000, "q"));
-    let o = r.tui(Session::dash((140, 42), keys, &[19_000, 24_250, 26_000]));
+    let o = r.tui(Session::dash((140, 42), keys, &[19_000, 23_250, 26_000]));
     assert_eq!(o.res, Ok(EXIT_OK));
     assert!(o.shots[0].contains("● homed"), "{}", o.shots[0]);
     assert!(
@@ -1801,7 +1804,7 @@ fn a_held_jog_key_leaves_no_moves_queued() {
 }
 
 /// The stop through every new input mode: a double Ctrl-\ halts with a
-/// question open (and withdraws it), a number field open, the `:` line
+/// question open (and withdraws it), a number field open, the `/` line
 /// open, and a panel zoomed.
 fn stop_in_mode(seed: u64, mode: &[(u64, Event)], printing: bool) -> Out {
     let r = Rig::up(seed);
@@ -1841,11 +1844,7 @@ fn a_double_stop_halts_with_a_question_open() {
 
 #[test]
 fn a_double_stop_halts_with_a_number_field_open() {
-    let mut mode = vec![
-        at(3_000, KeyCode::Tab),
-        at(3_000, KeyCode::Tab),
-        at(3_000, KeyCode::Tab),
-    ];
+    let mut mode = vec![at(3_000, KeyCode::Tab), at(3_000, KeyCode::Tab)];
     mode.extend(keys_at(3_100, "t2"));
     let o = stop_in_mode(44, &mode, false);
     assert!(
@@ -1860,7 +1859,7 @@ fn a_double_stop_halts_with_a_number_field_open() {
 
 #[test]
 fn a_double_stop_halts_with_the_colon_line_open() {
-    let mut mode = keys_at(3_000, ":");
+    let mut mode = keys_at(3_000, "/");
     mode.extend(keys_at(3_000, "stat"));
     let o = stop_in_mode(45, &mode, false);
     assert!(o.shots[0].contains("kiseki> stat"), "{}", o.shots[0]);
@@ -2281,7 +2280,7 @@ fn a_held_enter_closing_the_search_does_not_print() {
     short_print(&r, "a.gcode");
     short_print(&r, "b.gcode");
     let mut keys = colon(0, "enable");
-    keys.extend(keys_at(1_000, "/b"));
+    keys.extend(keys_at(1_000, "fb"));
     keys.push(at(1_200, KeyCode::Enter));
     for i in 0..20 {
         keys.push(at(1_700 + 33 * i, KeyCode::Enter));

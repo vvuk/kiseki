@@ -824,7 +824,7 @@ impl<B: Backend> App<B> {
             self.say(
                 Kind::Info,
                 None,
-                "paste ignored: the console line does not have the keyboard (Enter or `:` gives it)",
+                "paste ignored: the console line does not have the keyboard (Enter or `/` gives it)",
             );
             return;
         }
@@ -1149,7 +1149,7 @@ impl<B: Backend> App<B> {
 
     fn key_inner(&mut self, k: Key, at: Instant) -> Option<Input> {
         // A long operation runs: Ctrl-C aborts it from every tab and every
-        // mode (help, a field, a question, zoom, the search, the `:` line),
+        // mode (help, a field, a question, zoom, the search, the `/` line),
         // closing that mode; a console line running keeps Ctrl-C (it
         // aborts the line).
         if k == Key::Ctrl('c')
@@ -1251,9 +1251,10 @@ impl<B: Backend> App<B> {
                 self.screen.line_open = false;
                 return None;
             }
+            // A sent line keeps the line open (Esc leaves it), as the web's
+            // console input keeps the focus.
             let r = self.line_key(k, at);
             if matches!(r, Some(Input::Line(_))) {
-                self.screen.line_open = false;
                 self.screen.flash_log = true;
             }
             return r;
@@ -1341,7 +1342,7 @@ impl<B: Backend> App<B> {
     }
 
     /// Close every mode: the question (withdrawn), a field (a search
-    /// cleared, as Esc does), help, the popup, the `:` line and zoom.
+    /// cleared, as Esc does), help, the popup, the `/` line and zoom.
     fn close_modes(&mut self) {
         if let Some(q) = self.screen.question.take() {
             self.screen.flash = Some(format!(
@@ -1374,10 +1375,10 @@ impl<B: Backend> App<B> {
             Key::Char(c) if Tab::of_key(c).is_some() => {
                 self.set_tab(Tab::of_key(c).unwrap_or(Tab::Console));
             }
-            Key::Char(':') if self.screen.tab != Tab::Console => {
+            Key::Char('/') if self.screen.tab != Tab::Console => {
                 self.screen.line_open = true;
             }
-            Key::Char(':') | Key::Enter if self.screen.tab == Tab::Console => {
+            Key::Char('/') | Key::Enter if self.screen.tab == Tab::Console => {
                 self.screen.line_focus = true;
             }
             Key::Char('?') => self.screen.help = true,
@@ -1414,7 +1415,7 @@ impl<B: Backend> App<B> {
         None
     }
 
-    /// A key on the console line (the Console tab's or the `:` line).
+    /// A key on the console line (the Console tab's or the `/` line).
     fn line_key(&mut self, k: Key, at: Instant) -> Option<Input> {
         let busy = self.screen.model.busy.is_some();
         match self.screen.ed.key(k, &self.comp) {
@@ -2397,7 +2398,7 @@ enum Mode {
     Field,
     /// A question.
     Question,
-    /// The console line (the Console tab's, or the `:` line).
+    /// The console line (the Console tab's, or the `/` line).
     Line,
 }
 

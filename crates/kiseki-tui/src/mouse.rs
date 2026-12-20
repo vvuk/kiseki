@@ -5,7 +5,7 @@
 //! The mouse (docs/proposals/tui-proposal.md sections 4.3, 5 and 6.2):
 //! a click on a tab shows it, on a panel or its name in the strip
 //! focuses it (twice zooms it), on a footer key that changes only the
-//! view (Tab, `z`, Esc, `:`, `?`, ...) presses that key; the wheel
+//! view (Tab, `z`, Esc, `/`, `?`, ...) presses that key; the wheel
 //! scrolls the Console's log; two clicks on the STOP chip (each a press
 //! and release on it) within the stop's window send the stop, decided on
 //! the input thread ([`StopClick`], [`crate::input::InputCore`]): the

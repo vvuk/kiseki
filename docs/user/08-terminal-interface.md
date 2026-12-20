@@ -16,7 +16,7 @@ the **STOP** chip. The second row holds the tabs:
 
 | key | tab | what it holds |
 |---|---|---|
-| `1` | Dashboard | the job, the toolhead, live tune, temperatures, objects, the console, the machine |
+| `1` | Dashboard | the job, the toolhead, temperatures, the console, objects, live tune, the machine |
 | `2` | Tune | live tune, fans and outputs, temperatures, objects |
 | `3` | Files | the printer's G-code files, macros, the job |
 | `4` | Calibrate | bed mesh, input shaper, probe, heater models |
@@ -32,7 +32,9 @@ dimmed with the reason (`jog — locked: printing`).
 
 One panel has the focus (its border in the accent colour). Tab and
 Shift-Tab move it; `z` zooms the focused panel to its larger form and
-Esc returns; `:` opens the console line from any tab; `?` shows every
+Esc returns; `/` opens the console line from any tab (on the Dashboard
+it is the Console panel's prompt row) and keeps it after Enter, so one
+command follows another until Esc leaves the line; `?` shows every
 key; `q` leaves (the printer is not touched). A panel's keys are single
 letters shown in the footer. A key whose change cannot be undone
 (cancel a print, restart the firmware) asks first: the question takes
@@ -50,7 +52,7 @@ there it gets a series colour.
 
 | terminal | layout |
 |---|---|
-| 140 x 32 and larger | the tab's panels in three columns |
+| 140 x 32 and larger | the tab's panels in three columns; the Dashboard is a 3 x 3 grid: Job, Toolhead and Temperatures along the top, the Console in the 2 x 2 below them (Objects under it while a print has objects), Live tune and Machine down the right |
 | 100 x 28 and larger | two columns |
 | 80 x 24 and larger | one panel at a time: a strip under the tabs names the tab's panels, the focused one in brackets, and Tab moves between them |
 | smaller | the top bar, the banners, and the footer; a tab of panels says in their place what it needs (`The Dashboard needs at least 80 x 24 (this terminal: 60 x 20).`), and `6` shows the Console, whose log and line work at any size |
@@ -147,7 +149,7 @@ Ctrl-Left and Ctrl-Right move by a word in a line being edited).
 The mouse is on unless `--no-mouse` or the settings file turns it off. A
 click picks a tab and focuses a panel (also by its name in the 80 x 24
 strip); two clicks within 0.4 s zoom it, as `z`. In the footer, the keys
-that change only the view can be clicked: Tab, `z`, Esc, `:`, `?`,
+that change only the view can be clicked: Tab, `z`, Esc, `/`, `?`,
 `6` on a tab too small for its panels, and Enter on the Console tab
 when its line does not have the keyboard; a click on a key that acts on
 the printer does nothing (press the key), and one on a dimmed key says

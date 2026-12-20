@@ -39,4 +39,4 @@
 │                                                                    ││ set Z = 0 here: No calibration session is open: e starts one       │
 │  ↑↓  heater   t  calibrate…                                        ││  e  start…   s  set Z = 0 here…                                    │
 ╰────────────────────────────────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────╯
-  m  measure…   l  level Z…   c  clear   h  home all   Tab  next panel   z  zoom   :  command   1-7  tabs   ?  keys   ^\ ^\  stop           
+  m  measure…   l  level Z…   c  clear   h  home all   Tab  next panel   z  zoom   /  command   1-7  tabs   ?  keys   ^\ ^\  stop           

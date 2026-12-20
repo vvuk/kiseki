@@ -5,26 +5,26 @@
 │ no job                                         ││   heater      now  target  power               │
 │ last  cube.gcode  failed after 1m 05s          ││ ▸■ hotend    61.7°      0°  ░░░░░░░░░░░░░   0% │
 │ speed 100%  flow 100%                          ││  ■ bed       39.4°      0°  ░░░░░░░░░░░░░   0% │
-│ start a print: `:print FILE`                   ││                                                │
+│ start a print: `/print FILE`                   ││                                                │
 │ pause: No job is printing                      ││ 100│         ⠠⠤⠴⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒ │
 │ resume, cancel: No job                         ││    └────────────────────────────────────────── │
 │  p  pause   r  resume   c  cancel…             ││  -4m                                       now │
 ╰────────────────────────────────────────────────╯│ set target: The machine is faulted: Recover    │
 ╭ Toolhead ─────────────────────────── step 1 mm ╮│ first (Machine panel or the banner)…           │
 │ X        —  ○ not homed                        ││  ↑↓  heater   t  set target   o  all off…      │
-│ Y        —  ○ not homed                        │╰────────────────────────────────────────────────╯
-│ off: The machine is faulted: Recover first     │╭ Console ──────────────────────────── following ╮
-│ (Machine panel or the banner)                  ││  0:03:07 STOP sent (Ctrl-\ twice)              │
-│  ←→  X ±1   ↑↓  Y ±1   PgUp/Dn  Z ±1           ││  0:03:07 [error] emergency stop requested      │
-│  h  home   [ ]  step   s  type step            ││  0:03:07 STOP sent: halted                     │
-╰────────────────────────────────────────────────╯│ kiseki> Enter or : opens the line              │
+│ Y        —  ○ not homed                        │╰──╭ completions ──────────────────── ↑↓ Tab Esc ╮
+│ off: The machine is faulted: Recover first     │╭ C│ heater            off: The machine is fault…│
+│ (Machine panel or the banner)                  ││  │ help                                        │
+│  ←→  X ±1   ↑↓  Y ±1   PgUp/Dn  Z ±1           ││  │ home              off: The machine is fault…│
+│  h  home   [ ]  step   s  type step            ││  ╰─────────────────────────────────────────────╯
+╰────────────────────────────────────────────────╯│ kiseki> he                                     │
 ╭ Live tune ─────────────────────────────────────╮│  Enter  console line   PgUp/Dn  scroll         │
 │ ▸ Z offset   +0.000 mm   step 0.01             ││  f  follow                                     │
 │   speed         100 %  ██████▊░░░░░░░░░░░░░░░  │╰────────────────────────────────────────────────╯
-│╭ completions ──────────────────────────────────────────── ↑↓ Tab Esc ╮────────────── devices 1/1 ╮
-││ heater            off: The machine is faulted: Recover first (Machi…│e3-v3.0                    │
-││ help                                                                │rgency stop (api)          │
-││ home              off: The machine is faulted: Recover first (Machi…│                           │
-│╰─────────────────────────────────────────────────────────────────────╯connect…                   │
-kiseki> he                                                                                          
+│   flow          100 %  ██████▊░░░░░░░░░░░░░░░  │╭ Machine ────────────────────────── devices 1/1 ╮
+│   part fan        0 %  ░░░░░░░░░░░░░░░░░░░░░░  ││ ● main btt-skr-mini-e3-v3.0                    │
+│                                                ││ machine faulted  emergency stop (api)          │
+│                                                ││ homed   X○ Y○ Z○                               │
+│  ↑↓  row   ←→  Z offset −/+   [ ]  Z step      ││  r  recover…   n  reconnect…                   │
+╰────────────────────────────────────────────────╯╰────────────────────────────────────────────────╯
   ↑↓  choose   Tab/Enter  insert   Esc  close   ^\ ^\  stop                                         

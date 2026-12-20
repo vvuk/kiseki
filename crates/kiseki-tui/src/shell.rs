@@ -196,7 +196,7 @@ pub struct Screen {
     pub question: Option<Question>,
     /// The open number field.
     pub field: Option<Field>,
-    /// The `:` console line is open over a tab other than the Console.
+    /// The `/` console line is open over a tab other than the Console.
     pub line_open: bool,
     /// The completion popup over the console line.
     pub popup: Option<Popup>,
@@ -208,7 +208,7 @@ pub struct Screen {
     /// a withdrawn question).
     pub flash: Option<String>,
     /// The footer shows the newest log line until the next key (after a
-    /// line run from the `:` line).
+    /// line run from the `/` line).
     pub flash_log: bool,
     /// The mouse is on (the key reference says what it does).
     pub mouse: bool,
@@ -538,6 +538,7 @@ fn row(area: Rect, y: u16) -> Rect {
 fn draw_full(buf: &mut Buffer, s: &Screen, now: Instant, area: Rect) -> Drawn {
     let th = &s.theme;
     let mut drawn = Drawn::default();
+    let mut in_panel = None;
     let chip = top_bar(buf, s, now, row(area, 0));
     drawn.hits.add(chip, Hit::Stop);
     tab_strip(buf, s, row(area, 1), &mut drawn.hits);
@@ -575,9 +576,12 @@ fn draw_full(buf: &mut Buffer, s: &Screen, now: Instant, area: Rect) -> Drawn {
                 question: s.question.as_ref(),
                 field: s.field.as_ref(),
                 notes: &s.notes,
+                line: s.line_open.then_some(&s.ed),
             };
             if let Some(b) = s.board() {
-                drawn.cursor = dashboard::draw(buf, content, b, &cx, &over, &mut drawn.hits);
+                let (cur, row) = dashboard::draw(buf, content, b, &cx, &over, &mut drawn.hits);
+                drawn.cursor = cur;
+                in_panel = row;
                 drawn.room = content;
             }
         }
@@ -588,9 +592,11 @@ fn draw_full(buf: &mut Buffer, s: &Screen, now: Instant, area: Rect) -> Drawn {
         }
     }
     if content.height > 0 {
-        let line_row = row(content, content.height - 1);
-        if s.line_open && s.tab != Tab::Console {
-            drawn.cursor = Some(line_overlay(buf, s, line_row));
+        // The open line is the Console panel's prompt row when the tab
+        // shows that panel, else over the content's last row.
+        let line_row = in_panel.unwrap_or_else(|| row(content, content.height - 1));
+        if s.line_open && s.tab != Tab::Console && in_panel.is_none() {
+            drawn.cursor = Some(line_overlay(buf, th, &s.ed, line_row));
             drawn.covers.push(line_row);
         }
         if let Some(p) = &s.popup
@@ -610,17 +616,16 @@ fn draw_full(buf: &mut Buffer, s: &Screen, now: Instant, area: Rect) -> Drawn {
     drawn
 }
 
-/// The `:` console line over the content's last row: where the cursor
-/// goes.
-fn line_overlay(buf: &mut Buffer, s: &Screen, r: Rect) -> Position {
-    let th = &s.theme;
+/// The `/` console line in row `r` (the Console panel's prompt row, else
+/// the content's last row): where the cursor goes.
+pub fn line_overlay(buf: &mut Buffer, th: &Theme, ed: &Editor, r: Rect) -> Position {
     ratatui::widgets::Clear.render(r, buf);
     buf.set_style(r, th.on(theme::TEXT, theme::SURFACE_2));
-    let p =
-        s.ed.search_prompt()
-            .unwrap_or_else(|| kiseki_cli::term::PROMPT.to_string());
+    let p = ed
+        .search_prompt()
+        .unwrap_or_else(|| kiseki_cli::term::PROMPT.to_string());
     let pw = Span::raw(p.as_str()).width();
-    let (v, col) = s.ed.view((r.width as usize).saturating_sub(pw + 1));
+    let (v, col) = ed.view((r.width as usize).saturating_sub(pw + 1));
     Paragraph::new(Line::from(vec![
         Span::styled(p, th.bold(th.fg(theme::ACCENT))),
         Span::styled(v, th.fg(theme::TEXT)),
@@ -638,8 +643,11 @@ fn popup(buf: &mut Buffer, s: &Screen, p: &Popup, content: Rect, line: Rect) -> 
     if h < 3 {
         return Rect::default();
     }
-    let w = content.width.min(72);
-    let area = Rect::new(content.x + 1, line.y - h, w.saturating_sub(1), h);
+    // From the line's own column (the Console panel's prompt row on the
+    // Dashboard), within the content.
+    let x = line.x.max(content.x);
+    let w = content.right().saturating_sub(x).min(72);
+    let area = Rect::new(x + 1, line.y - h, w.saturating_sub(1), h);
     ratatui::widgets::Clear.render(area, buf);
     let inner = crate::panel::frame(buf, area, th, "completions", Some("↑↓ Tab Esc"), true);
     buf.set_style(inner, th.on(theme::TEXT, theme::SURFACE_2));
@@ -721,7 +729,7 @@ fn help(buf: &mut Buffer, s: &Screen, content: Rect, now: Instant) -> Rect {
     );
     k("Tab, Shift-Tab", "next, previous panel", t2);
     k("z, Esc", "zoom the focused panel; back", t2);
-    k(":", "the console line (Tab completes; Esc closes it)", t2);
+    k("/", "the console line (Tab completes; Esc closes it)", t2);
     k("?", "this reference", t2);
     k("q", "leave (changes nothing on the printer)", t2);
     k(
@@ -1470,13 +1478,13 @@ pub fn keys(s: &Screen, now: Instant, term: (u16, u16)) -> Vec<FKey> {
                     v.push(fkp("Tab", "next panel", TermEvent::Key(Key::Tab)));
                     v.push(fkp("z", "zoom", TermEvent::Key(Key::Char('z'))));
                 }
-                v.push(fkp(":", "command", TermEvent::Key(Key::Char(':'))));
+                v.push(fkp("/", "command", TermEvent::Key(Key::Char('/'))));
                 v.push(fk("1-7", "tabs"));
                 v.push(fkp("?", "keys", TermEvent::Key(Key::Char('?'))));
                 v.push(fk("q", "quit"));
             }
             _ => {
-                v.push(fkp(":", "command", TermEvent::Key(Key::Char(':'))));
+                v.push(fkp("/", "command", TermEvent::Key(Key::Char('/'))));
                 v.push(fkp("6", "console", TermEvent::Key(Key::Char('6'))));
                 v.push(fk("1-7", "tabs"));
                 v.push(fk("q", "quit"));

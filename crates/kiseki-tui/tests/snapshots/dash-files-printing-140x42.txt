@@ -37,6 +37,6 @@
 │                                                          ││                                      ││                                      │
 │ off: A job is printing: one at a time                    ││                                      ││                                      │
 │  ↑↓  file   PgUp/Dn  page   Enter  print   d  delete…    ││  ↑↓  macro   Enter  run (form)       ││ off: The job is running, not paused  │
-│  u  upload…   /  search   s  sort   g  list again        ││  g  read again                       ││  p  pause   r  resume   c  cancel…   │
+│  u  upload…   f  search   s  sort   g  list again        ││  g  read again                       ││  p  pause   r  resume   c  cancel…   │
 ╰──────────────────────────────────────────────────────────╯╰──────────────────────────────────────╯╰──────────────────────────────────────╯
-  ↑↓  file   PgUp/Dn  page   Enter  print   d  delete…   u  upload…   /  search   s  sort   g  list again   Tab  next panel   ^\ ^\  stop   
+  ↑↓  file   PgUp/Dn  page   Enter  print   d  delete…   u  upload…   f  search   s  sort   g  list again   Tab  next panel   ^\ ^\  stop   

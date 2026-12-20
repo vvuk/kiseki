@@ -27,4 +27,4 @@
 │                                                                                                  │
 │  ↑↓  macro   Enter  run (form)   g  read again                                                   │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
-  ↑↓  macro   Enter  run (form)   g  read again   Esc  back   :  command   1-7  tabs   ^\ ^\  stop  
+  ↑↓  macro   Enter  run (form)   g  read again   Esc  back   /  command   1-7  tabs   ^\ ^\  stop  

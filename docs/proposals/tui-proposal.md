@@ -46,7 +46,7 @@ its full-screen view becomes the Monitor tab (stage 4).
 | U5 | No in-app layout editor. Fixed layouts by terminal size: three columns at >= 140 columns, two at >= 100, one focused panel at 80x24, today's compact view below that. A small settings file (theme, accent, mouse, graphics, Dashboard panels). |
 | U6 | No giant digits: the Job panel shows the progress bar with a plain percentage. |
 | U7 | Sixel-class graphics where they help and where support is detected, with an off switch; every graphic has a character-cell rendering, which is the tested default. |
-| U8 | The plan's design otherwise: shell on every screen; seven tabs on keys 1 to 7 (Dashboard, Tune, Files, Calibrate, Monitor, Console, Machine); `z` zooms a panel to its advanced form; `:` opens the console line with completion as a popup; disabled controls shown with the reason; 24-bit colour from the web palette with 256/16-colour and `NO_COLOR` fallbacks; braille charts and a half-block heat map as the cell renderings. |
+| U8 | The plan's design otherwise: shell on every screen; seven tabs on keys 1 to 7 (Dashboard, Tune, Files, Calibrate, Monitor, Console, Machine); `z` zooms a panel to its advanced form; `/` opens the console line with completion as a popup (it was `:` until the user moved it to `/`, as in the web UI, 2026-12-19); disabled controls shown with the reason; 24-bit colour from the web palette with 256/16-colour and `NO_COLOR` fallbacks; braille charts and a half-block heat map as the cell renderings. |
 
 ## 3. Structure
 
@@ -288,7 +288,7 @@ thread publishes after each draw (one atomic word, `ChipSpot`).
 | 1, tabs | `1 Dashboard  2 Tune  3 Files  4 Calibrate  5 Monitor  6 Console  7 Machine`, the active tab in the accent; short names below 100 columns (`Dash Tune Files Calib Mon Cons Mach`). Only built tabs are shown; numbers never change. |
 | banner (0 to 2 rows) | red while halted: `HALTED <machine.reason or summary> · r recover…`; amber while the session is down; red for 10 s after a stop was NOT sent. Shown on every tab. |
 | content | the tab's panels (5.2). |
-| `:` line (when open) | the console line, its completion popup above it (section 6.5). |
+| `/` line (when open) | the console line, its completion popup above it (section 6.5); on the Dashboard, the Console panel's prompt row. |
 | last, footer | the keys valid now: the focused panel's, then the global ones; right-aligned `unix socket · daemon 0.9.2 · 15:45`. A disabled key is dimmed and its reason shown (`jog — locked: printing`). |
 
 ### 5.2 Layouts by size (U5)
@@ -313,7 +313,7 @@ field, question or popup owns the keyboard:
 | 1 to 7, Alt-1 to Alt-7 | tab (Alt also from a field or the console line) |
 | Tab, Shift-Tab | next, previous panel |
 | `z`, Esc | zoom the focused panel to its advanced form; Esc back |
-| `:` | open the console line (any tab) |
+| `/` | open the console line (any tab) |
 | `?` | the key reference |
 | `q` | leave (changes nothing on the printer, as `quit`) |
 | PgUp, PgDn, Home, End | scroll the focused panel's list or log |
@@ -323,7 +323,7 @@ field, question or popup owns the keyboard:
 Panel keys are single letters shown in the footer; no panel may use a
 global key (a test checks every panel's table). On the Console tab the
 console line has the focus and takes every printable key; Esc leaves it
-(then 1 to 7 work), `:` or Enter returns to it.
+(then 1 to 7 work), `/` or Enter returns to it.
 
 ## 6. Tabs and panels
 
@@ -331,7 +331,7 @@ console line has the focus and takes every printable key; Esc leaves it
 
 | tab | panels |
 |---|---|
-| 1 Dashboard | Job, Temperatures, Toolhead / Live tune, Objects (only while the job has objects) / Console (short), Machine (summary). The settings file chooses the set (section 9). |
+| 1 Dashboard | Job, Toolhead, Temperatures / Console (short), Objects (only while the job has objects) / Live tune, Machine (summary). The settings file chooses the set (section 9). |
 | 2 Tune | Live tune (advanced), Fans and outputs, Temperatures, Objects |
 | 3 Files | Files, Macros, Job |
 | 4 Calibrate | Bed mesh, Input shaper, Probe (eddy), Heater models; Z tilt as an action of Bed mesh |
@@ -428,12 +428,12 @@ dimmed "not served") and names its issue.
 The mock-ups show a few figures the API does not serve (runaway window,
 a model's date, the probe's drive current); the panels omit them.
 
-### 6.5 The `:` line and completion
+### 6.5 The `/` line and completion
 
-`:` opens the console line on any tab (the editor of `editor.rs` with
+`/` opens the console line on any tab (the editor of `editor.rs` with
 its history file). Enter runs the line exactly as the console does (the
-same runner; immediate words go at once while a line runs); Esc closes
-it with the text kept. Tab shows the candidates (`Action::Candidates`)
+same runner; immediate words go at once while a line runs) and the line
+stays open for the next one; Esc closes it with the text kept. Tab shows the candidates (`Action::Candidates`)
 as a popup above the line instead of a log line: Up/Down choose, Tab or
 Enter inserts, Esc closes. Each candidate shows its one-line help
 (clap's `about` of the command) and, where an enable rule maps to the
@@ -808,7 +808,7 @@ temperatures seen).
   "shown in the footer" and "acts" are one list: `dashboard::press`
   looks the key up in the table; not listed is not seen by the panel,
   listed and disabled flashes its reason in the footer and does
-  nothing. The global keys (1-7, `z`, `:`, `?`, `q`, Tab, Shift-Tab,
+  nothing. The global keys (1-7, `z`, `/`, `?`, `q`, Tab, Shift-Tab,
   Esc) are never in a panel's table (a test checks every table). The
   test `a_key_not_shown_enabled_in_the_footer_sends_nothing` presses
   every printable key, the arrows, PgUp/PgDn, Enter, Tab, Esc, every
@@ -898,15 +898,19 @@ temperatures seen).
   not finite is left out of the chart and anything above 1000 °C is
   drawn at 1000 (the chart's bounds stay finite: ±1e308 hung the draw);
   a number of a million or more is shown as `1.0e308`.
-* **`:` line** on every tab but the Console (whose own line takes `:`),
-  over the content's last row; it closes after Enter and the footer
-  shows the newest log line until the next key. Tab with several
+* **`/` line** on every tab but the Console (whose own line takes `/`):
+  in the Console panel's prompt row when the tab shows that panel,
+  else over the content's last row; it stays open after Enter (Esc
+  leaves it) and the footer shows the newest log line until the next
+  key. The Files panel's search is `f`. Tab with several
   candidates opens the popup (also on the Console tab's line): each
   command word with its `about` from the `cli::Line` grammar, or why
   the enable rules would refuse it now.
-* **Layouts**: three columns at 140 x 32 or more (Job, Toolhead, Live
-  tune; Temperatures; Console, Machine), two at 100 x 28 (Temperatures,
-  Console, Machine on the right). Below 100 x 28 the Dashboard says it
+* **Layouts**: at 140 x 32 or more a 3 x 3 grid (Job, Toolhead,
+  Temperatures along the top; Console the 2 x 2 below them, Objects
+  under it while shown; Live tune and Machine down the right), two
+  columns at 100 x 28 (Temperatures, Console, Objects, Machine on the
+  right). Below 100 x 28 the Dashboard says it
   needs that size, and the shell's compact view stays (stage 5).
   `--tab` defaults to `dashboard`.
 
@@ -1320,7 +1324,7 @@ frame's last pass), `mouse.rs` (the hit map, the chip's click),
   would be drawn now; a different target drops it with a note. Clicks
   change only the view: a tab (as Alt-N), a panel's focus, a double
   click (0.4 s) zooms, footer keys that change only the view (Tab, `z`,
-  Esc, `:`, `?`, `6` in the compact view, Enter on the Console tab with
+  Esc, `/`, `?`, `6` in the compact view, Enter on the Console tab with
   its line not focused, Esc of a field, popup, line or help), a dimmed
   key says it is off, the wheel scrolls the Console log
   three lines. A press with a question open withdraws it. The chip's

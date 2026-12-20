@@ -27,4 +27,4 @@
 │ (Machine panel or the banner)                  ││ read again: No job                             │
 │  ↑↓  fan   ←→  fan −/+10%   e  type value      ││  ↑↓  object   x  exclude…   g  read again      │
 ╰────────────────────────────────────────────────╯╰────────────────────────────────────────────────╯
-  ↑↓  row   ←→  Z offset −/+   [ ]  Z step   Tab  next panel   z  zoom   :  command   ^\ ^\  stop   
+  ↑↓  row   ←→  Z offset −/+   [ ]  Z step   Tab  next panel   z  zoom   /  command   ^\ ^\  stop   

@@ -4,7 +4,7 @@
 
 //! The screens for reviewers (docs/proposals/tui-proposal.md section 11):
 //! the Dashboard in every fixture state and its extra screens (zoom, the
-//! question line, a number field, the `:` line with its popup, the key
+//! question line, a number field, the `/` line with its popup, the key
 //! reference), the Tune, Files, Machine, Calibrate and Monitor tabs, and
 //! the Console tab of stage 0, at the sizes of the
 //! proposal, in colour and without, drawn exactly as `ks-tui` draws them,

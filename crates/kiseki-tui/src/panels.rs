@@ -212,7 +212,7 @@ impl Panel for JobPanel {
                 }
                 // Short enough for one row at 100 x 28 (a cut hint would
                 // lose its FILE).
-                v.push(Line::styled("start a print: `:print FILE`", th.dim()));
+                v.push(Line::styled("start a print: `/print FILE`", th.dim()));
                 if view == View::Zoomed {
                     last_report(&mut v, cx);
                 }
@@ -1480,7 +1480,7 @@ impl Panel for ConsolePanel {
         buf.set_style(r, th.on(theme::TEXT, theme::SURFACE_2));
         Paragraph::new(Line::from(vec![
             Span::styled(kiseki_cli::term::PROMPT, th.bold(th.fg(theme::ACCENT))),
-            Span::styled("Enter or : opens the line", th.dim()),
+            Span::styled("/ or Enter types a command", th.dim()),
         ]))
         .render(r, buf);
     }
@@ -1785,7 +1785,7 @@ impl Panel for MachinePanel {
                 }
                 if c.errors.len() > 8 {
                     v.push(Line::styled(
-                        format!("  +{} more (`:config` on the console)", c.errors.len() - 8),
+                        format!("  +{} more (`/config` on the console)", c.errors.len() - 8),
                         th.dim(),
                     ));
                 }
@@ -1906,16 +1906,17 @@ impl Panel for MachinePanel {
     }
 }
 
-/// The Dashboard's panels in their order (three-column order, left to
-/// right, top to bottom).
+/// The Dashboard's panels in their order (the three-column grid's, the
+/// top row left to right, then Console and Objects, then the right
+/// column).
 pub fn dashboard() -> Vec<Box<dyn Panel>> {
     vec![
         Box::new(JobPanel),
         Box::new(ToolheadPanel::default()),
-        Box::new(TunePanel::default()),
         Box::new(TempsPanel::default()),
-        Box::new(crate::panels2::ObjectsPanel::default()),
         Box::new(ConsolePanel),
+        Box::new(crate::panels2::ObjectsPanel::default()),
+        Box::new(TunePanel::default()),
         Box::new(MachinePanel),
     ]
 }

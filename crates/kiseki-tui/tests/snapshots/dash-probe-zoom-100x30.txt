@@ -6,7 +6,7 @@
 │ session     #7 open                                                                              │
 │ reading     2.214 mm (3041220.5 Hz ± 2.1)                                                        │
 │                                                                                                  │
-│ Lower the nozzle until it touches the bed (`:` force-move z=-0.05, repeated), then s sets that   │
+│ Lower the nozzle until it touches the bed (`/` force-move z=-0.05, repeated), then s sets that   │
 │ height as Z = 0; d ends the session.                                                             │
 │                                                                                                  │
 │                                                                                                  │

@@ -654,7 +654,7 @@ fn the_job_hint_and_the_step_row_fit_at_100_by_28() {
     let (mut a, _, _) = app(DashFixture::Idle, (100, 28));
     a.draw();
     let all = dump::text(a.terminal().backend().buffer()).join("\n");
-    assert!(all.contains("`:print FILE`"), "{all}");
+    assert!(all.contains("`/print FILE`"), "{all}");
     // Not homed: the reasons take the step row's place; the step is in
     // the title.
     assert!(all.contains("step 1 mm ╮"), "{all}");

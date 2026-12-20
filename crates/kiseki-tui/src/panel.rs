@@ -158,7 +158,7 @@ impl KeyId {
 /// The global keys of the shell (section 5.3), as panel keys: no panel
 /// may list one of them (a test checks every panel's table).
 pub fn global(k: KeyId) -> bool {
-    matches!(k, KeyId::Char('1'..='7' | 'z' | ':' | '?' | 'q'))
+    matches!(k, KeyId::Char('1'..='7' | 'z' | '/' | '?' | 'q'))
 }
 
 /// One entry of a panel's key table.
@@ -219,7 +219,7 @@ pub enum Effect {
     Field(Field),
     /// Show another tab.
     Goto(Tab),
-    /// Open the `:` console line.
+    /// Open the `/` console line.
     OpenLine,
     /// Scroll the log (rows back; negative: forward, 0: follow).
     Scroll(i64),

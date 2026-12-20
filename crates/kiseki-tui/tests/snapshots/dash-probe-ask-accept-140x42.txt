@@ -30,7 +30,7 @@
 ╰────────────────────────────────────────────────────────────────────╯│ session     #7 open                                                │
 ╭ Heater models ─────────────────────────────────────────────────────╮│ reading     2.214 mm (3041220.5 Hz ± 2.1)                          │
 │ ▸ ■ hotend bang-bang   61.2 / 60 °C  max 260                       ││                                                                    │
-│   ■ bed    bang-bang   41.2 / 40 °C  max 110                       ││ Lower the nozzle until it touches the bed (`:` force-move z=-0.05, │
+│   ■ bed    bang-bang   41.2 / 40 °C  max 110                       ││ Lower the nozzle until it touches the bed (`/` force-move z=-0.05, │
 │                                                                    ││ repeated), then s sets that height as Z = 0; d ends the session.   │
 │ t calibrates the picked heater: it heats to the target typed and   ││                                                                    │
 │ holds for several minutes; the result is the control "model" text  ││                                                                    │

@@ -203,7 +203,7 @@ fn enter_after_an_edit_is_a_new_press() {
 fn a_held_enter_closing_the_search_prints_nothing() {
     let (mut a, clock) = app_on(DashFixture::Idle, Tab::Files, PanelId::Files, |_| {});
     let t = clock.now();
-    a.handle(k('/'), t);
+    a.handle(k('f'), t);
     typed(&mut a, "cube", t + ms(100));
     let mut got = vec![a.handle(enter(), t + ms(300))];
     for i in 0..20 {

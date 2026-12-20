@@ -19,12 +19,12 @@
 │                                                │╭ Job ─────────────────────────────────── no job ╮
 │                                                ││ no job                                         │
 │                                                ││ speed 100%  flow 100%                          │
-│                                                ││ start a print: `:print FILE`                   │
+│                                                ││ start a print: `/print FILE`                   │
 │                                                ││                                                │
 │                                                ││                                                │
 │                                                ││                                                │
 │                                                ││ pause: No job is printing                      │
 │  ↑↓  file   PgUp/Dn  page   Enter  print       ││ resume, cancel: No job                         │
-│  d  delete…   x  stop upload   /  search       ││  p  pause   r  resume   c  cancel…             │
+│  d  delete…   x  stop upload   f  search       ││  p  pause   r  resume   c  cancel…             │
 ╰────────────────────────────────────────────────╯╰────────────────────────────────────────────────╯
-  ↑↓  file   PgUp/Dn  page   Enter  print   d  delete…   x  stop upload   /  search   ^\ ^\  stop   
+  ↑↓  file   PgUp/Dn  page   Enter  print   d  delete…   x  stop upload   f  search   ^\ ^\  stop   

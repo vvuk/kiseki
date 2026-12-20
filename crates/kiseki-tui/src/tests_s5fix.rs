@@ -293,7 +293,7 @@ fn keys() -> Vec<Key> {
         Key::Down,
         Key::Left,
         Key::Right,
-        Key::Char(':'),
+        Key::Char('/'),
         Key::Char('?'),
         Key::Char('z'),
         Key::Char('t'),

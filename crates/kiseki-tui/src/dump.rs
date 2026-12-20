@@ -689,7 +689,7 @@ pub fn press(
 
 /// The Dashboard's extra screens for reviewers (and their snapshot
 /// tests): a zoomed panel, the question line, a number field with a
-/// refused number, the `:` line with its completion popup, the key
+/// refused number, the `/` line with its completion popup, the key
 /// reference. Each is (name, screen).
 #[allow(clippy::redundant_closure)]
 pub fn dash_variants(
@@ -727,7 +727,7 @@ pub fn dash_variants(
         s.field = Some(f);
     }
     v.push(("field-refused".to_string(), s));
-    // The `:` line with its popup.
+    // The `/` line with its popup.
     let mut s = dash(DashFixture::Halted, dir, theme, now)?;
     s.line_open = true;
     s.ed.set_line("he");
@@ -788,7 +788,7 @@ pub fn stage2_variants(
     }
     // Files: a search typed, the list cut to it.
     let mut s = on(DashFixture::Idle, Tab::Files)?;
-    let e = press(&mut s, PanelId::Files, KeyId::Char('/'), now);
+    let e = press(&mut s, PanelId::Files, KeyId::Char('f'), now);
     open(&mut s, e);
     if let Some(f) = &mut s.field {
         f.paste("gcode-b");

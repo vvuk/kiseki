@@ -603,14 +603,14 @@ fn focus_and_zoom() {
     assert_eq!(a.screen.tab, Tab::Console);
 }
 
-/// `:` opens the line from the Dashboard; Tab shows the completion popup
+/// `/` opens the line from the Dashboard; Tab shows the completion popup
 /// with each word's help; Esc closes the popup, then the line; Enter
 /// runs the line and closes it.
 #[test]
 fn the_colon_line_and_its_popup() {
     let (mut a, clock) = app(DashFixture::Halted, (140, 42));
     let now = clock.now();
-    a.handle(TermEvent::Key(Key::Char(':')), now);
+    a.handle(TermEvent::Key(Key::Char('/')), now);
     assert!(a.screen.line_open);
     assert!(a.handle(TermEvent::Key(Key::Char('h')), now).is_none());
     a.handle(TermEvent::Key(Key::Tab), now);
@@ -632,12 +632,29 @@ fn the_colon_line_and_its_popup() {
     assert_eq!(a.screen.ed.line(), format!("{} ", p.cands[2].0));
     a.handle(TermEvent::Key(Key::Esc), now);
     assert!(!a.screen.line_open);
-    a.handle(TermEvent::Key(Key::Char(':')), now);
+    a.handle(TermEvent::Key(Key::Char('/')), now);
     a.screen.ed.set_line("status");
     let r = a.handle(TermEvent::Key(Key::Enter), now);
     assert_eq!(r, Some(Input::Line("status".into())));
-    assert!(!a.screen.line_open);
+    // The line keeps the keyboard after Enter, in the Console panel's
+    // prompt row (not over the content's last row); Esc leaves it.
+    assert!(a.screen.line_open);
     assert!(a.screen.flash_log);
+    a.handle(TermEvent::Key(Key::Char('g')), now);
+    assert_eq!(a.screen.ed.line(), "g");
+    a.draw();
+    let rows = dump::text(a.terminal().backend().buffer());
+    let at = rows
+        .iter()
+        .position(|r| r.contains("kiseki> g"))
+        .expect("the line drawn");
+    // Inside the Console frame, above its key rows.
+    assert!(rows[at].starts_with("│ kiseki> g"), "{at}: {}", rows[at]);
+    assert!(rows[at + 1].starts_with("│"), "{}", rows[at + 1]);
+    let console = rows.iter().position(|r| r.contains("╭ Console")).unwrap();
+    assert!(at > console);
+    a.handle(TermEvent::Key(Key::Esc), now);
+    assert!(!a.screen.line_open);
 }
 
 /// The question's life on the app: withdrawn after 10 s, by a sent stop,
@@ -721,11 +738,43 @@ fn layouts_by_width() {
     let (mut a, _) = app(DashFixture::Idle, (140, 42));
     a.draw();
     let rows = dump::text(a.terminal().backend().buffer());
+    // The 3 x 3 grid: Job, Toolhead, Temperatures on top; Console the
+    // 2 x 2 below, its right edge under Toolhead's; Live tune above
+    // Machine on the right.
     assert!(
         rows[2].contains("╭ Job")
-            && rows[2].contains("╭ Temperatures")
-            && rows[2].contains("╭ Console")
+            && rows[2].contains("╭ Toolhead")
+            && rows[2].contains("╭ Temperatures"),
+        "{}",
+        rows[2]
     );
+    let col = |r: &str, s: &str| r[..r.find(s).unwrap()].chars().count();
+    let console = rows.iter().position(|r| r.contains("╭ Console")).unwrap();
+    let r = &rows[console];
+    assert!(col(r, "╭ Console") < 2 && r.contains("╭ Live tune"), "{r}");
+    assert_eq!(col(r, "╭ Live tune"), col(&rows[2], "╭ Temperatures"));
+    let machine = rows.iter().position(|r| r.contains("╭ Machine")).unwrap();
+    assert!(machine > console);
+    assert_eq!(
+        col(&rows[machine], "╭ Machine"),
+        col(&rows[2], "╭ Temperatures")
+    );
+    // The smallest three-column size, printing with objects: Objects
+    // under the Console, as wide; Live tune keeps its four rows and
+    // Machine its summary.
+    let (mut a, _) = app(DashFixture::Printing, (140, 32));
+    a.draw();
+    let rows = dump::text(a.terminal().backend().buffer());
+    let all = rows.join("\n");
+    let objects = rows
+        .iter()
+        .position(|r| r.contains("╭ Objects"))
+        .expect("Objects");
+    assert!(
+        rows[objects].starts_with("│╭ Objects") || rows[objects].starts_with("╭ Objects"),
+        "{all}"
+    );
+    assert!(all.contains("part fan") && all.contains("queue"), "{all}");
     let (mut a, _) = app(DashFixture::Idle, (100, 30));
     a.draw();
     let rows = dump::text(a.terminal().backend().buffer());

@@ -37,15 +37,27 @@ pub fn one_at_a_time(term: (u16, u16)) -> bool {
     term.0 >= ONE.0 && term.1 >= ONE.1 && !(term.0 >= TWO.0 && term.1 >= TWO.1)
 }
 
-/// How a tab's panels sit in columns: the columns' relative widths, and
-/// in each the panels (by index) with their relative heights. A hidden
-/// panel's share goes to the others of its column.
+/// How a tab's panels sit: bands from top to bottom, each a row of
+/// columns. A hidden panel's share goes to the others of its column; a
+/// band with no panel shown gives its share to the other bands.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Arrange {
-    /// The columns' relative widths.
+    /// The bands, top to bottom.
+    pub bands: Vec<Band>,
+}
+
+/// One band of an [`Arrange`]: grid columns of relative widths, and its
+/// columns, each spanning one or more grid columns (so that the edges of
+/// bands with the same widths line up).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Band {
+    /// The band's relative height.
+    pub height: u32,
+    /// The grid columns' relative widths.
     pub widths: Vec<u32>,
-    /// Each column's panels: (index, relative height).
-    pub cols: Vec<Vec<(usize, u32)>>,
+    /// Each column: the grid columns it spans, and its panels (index,
+    /// relative height).
+    pub cols: Vec<(usize, Vec<(usize, u32)>)>,
 }
 
 /// A tab of panels: its panels, the focus and the zoom.
@@ -74,10 +86,22 @@ impl Default for Dash {
     }
 }
 
+/// One band of columns of one grid column each.
 fn arr(widths: &[u32], cols: &[&[(usize, u32)]]) -> Arrange {
     Arrange {
+        bands: vec![band(
+            1,
+            widths,
+            &cols.iter().map(|c| (1, *c)).collect::<Vec<_>>(),
+        )],
+    }
+}
+
+fn band(height: u32, widths: &[u32], cols: &[(usize, &[(usize, u32)])]) -> Band {
+    Band {
+        height,
         widths: widths.to_vec(),
-        cols: cols.iter().map(|c| c.to_vec()).collect(),
+        cols: cols.iter().map(|(s, c)| (*s, c.to_vec())).collect(),
     }
 }
 
@@ -128,19 +152,29 @@ impl Dash {
             Tab::Dashboard => (
                 panels::dashboard(),
                 vec![],
-                arr(
-                    &[1, 1, 1],
-                    &[
-                        &[(0, 1), (1, 1), (2, 1)],
-                        &[(3, 11), (4, 9)],
-                        &[(5, 3), (6, 2)],
+                // A 3 x 3 grid: Job, Toolhead and Temperatures along the
+                // top; Console the 2 x 2 below them (Objects under it, as
+                // wide, while a print has objects); Live tune above
+                // Machine on the right.
+                Arrange {
+                    bands: vec![
+                        band(
+                            1,
+                            &[1, 1, 1],
+                            &[(1, &[(0, 1)]), (1, &[(1, 1)]), (1, &[(2, 1)])],
+                        ),
+                        band(
+                            2,
+                            &[1, 1, 1],
+                            &[(2, &[(3, 3), (4, 1)]), (1, &[(5, 1), (6, 1)])],
+                        ),
                     ],
-                ),
+                },
                 arr(
                     &[1, 1],
                     &[
-                        &[(0, 1), (1, 1), (2, 1)],
-                        &[(3, 45), (4, 30), (5, 30), (6, 25)],
+                        &[(0, 1), (1, 1), (5, 1)],
+                        &[(2, 45), (3, 30), (4, 30), (6, 25)],
                     ],
                 ),
             ),
@@ -271,21 +305,43 @@ impl Dash {
             return Some(out);
         }
         let a = if three { &self.three } else { &self.two };
-        let tw: u32 = a.widths.iter().sum();
-        let cols = Layout::horizontal(a.widths.iter().map(|w| Constraint::Ratio(*w, tw.max(1))))
-            .split(area);
-        for (c, col) in cols.iter().zip(&a.cols) {
-            let vis: Vec<(usize, u32)> = col
-                .iter()
-                .copied()
-                .filter(|(i, _)| shown.get(*i).copied().unwrap_or(false))
-                .collect();
-            let th: u32 = vis.iter().map(|x| x.1).sum();
-            let rows = Layout::vertical(vis.iter().map(|(_, h)| Constraint::Ratio(*h, th.max(1))))
-                .split(*c);
-            for ((i, _), r) in vis.iter().zip(rows.iter()) {
-                if let Some(o) = out.get_mut(*i) {
-                    *o = Some(*r);
+        let is_shown = |i: usize| shown.get(i).copied().unwrap_or(false);
+        let bands: Vec<&Band> = a
+            .bands
+            .iter()
+            .filter(|b| {
+                b.cols
+                    .iter()
+                    .any(|(_, c)| c.iter().any(|(i, _)| is_shown(*i)))
+            })
+            .collect();
+        let bh: u32 = bands.iter().map(|b| b.height).sum();
+        let band_rects =
+            Layout::vertical(bands.iter().map(|b| Constraint::Ratio(b.height, bh.max(1))))
+                .split(area);
+        for (b, br) in bands.iter().zip(band_rects.iter()) {
+            let tw: u32 = b.widths.iter().sum();
+            let grid =
+                Layout::horizontal(b.widths.iter().map(|w| Constraint::Ratio(*w, tw.max(1))))
+                    .split(*br);
+            let mut g = 0;
+            for (span, col) in &b.cols {
+                let cells = grid.get(g..(g + span).min(grid.len())).unwrap_or(&[]);
+                g += span;
+                let (Some(first), Some(last)) = (cells.first(), cells.last()) else {
+                    continue;
+                };
+                let c = first.union(*last);
+                let vis: Vec<(usize, u32)> =
+                    col.iter().copied().filter(|(i, _)| is_shown(*i)).collect();
+                let th: u32 = vis.iter().map(|x| x.1).sum();
+                let rows =
+                    Layout::vertical(vis.iter().map(|(_, h)| Constraint::Ratio(*h, th.max(1))))
+                        .split(c);
+                for ((i, _), r) in vis.iter().zip(rows.iter()) {
+                    if let Some(o) = out.get_mut(*i) {
+                        *o = Some(*r);
+                    }
                 }
             }
         }
@@ -335,9 +391,13 @@ pub struct Over<'a> {
     pub field: Option<&'a Field>,
     /// A refusal shown in a panel's title, until then.
     pub notes: &'a BTreeMap<PanelId, (String, Instant)>,
+    /// The open console line: drawn in the Console panel's prompt row
+    /// when the tab shows that panel.
+    pub line: Option<&'a kiseki_cli::editor::Editor>,
 }
 
-/// Draw the Dashboard in `area`; where the cursor goes (a field).
+/// Draw the Dashboard in `area`; where the cursor goes (a field, or the
+/// open line), and the row the open line took in the Console panel.
 pub fn draw(
     buf: &mut Buffer,
     area: Rect,
@@ -345,7 +405,7 @@ pub fn draw(
     cx: &Cx,
     over: &Over,
     hits: &mut Hits,
-) -> Option<Position> {
+) -> (Option<Position>, Option<Rect>) {
     let th = cx.th;
     let term = (buf.area.width, buf.area.height);
     let rects = d.layout(area, term, cx);
@@ -358,19 +418,21 @@ pub fn draw(
     }
     let Some(rects) = rects else {
         too_small(buf, area, th, d.tab);
-        return None;
+        return (None, None);
     };
     if one_at_a_time(term) && area.height > 0 {
         strip(buf, Rect { height: 1, ..area }, d, cx, hits);
     }
     let mut cur = None;
+    let mut line = None;
     for (i, (p, r)) in d.panels.iter().zip(rects).enumerate() {
         let Some(r) = r else { continue };
         hits.add(r, Hit::Panel(d.tab, p.id()));
-        let c = draw_panel(buf, r, &**p, cx, d.view_of(i), i == d.focus, over);
+        let (c, l) = draw_panel(buf, r, &**p, cx, d.view_of(i), i == d.focus, over);
         cur = cur.or(c);
+        line = line.or(l);
     }
-    cur
+    (cur, line)
 }
 
 /// The one-panel layout's strip: the tab's shown panels by name, the
@@ -482,7 +544,7 @@ fn draw_panel(
     view: View,
     focused: bool,
     over: &Over,
-) -> Option<Position> {
+) -> (Option<Position>, Option<Rect>) {
     let th = cx.th;
     let id = p.id();
     let refusal = over
@@ -501,7 +563,7 @@ fn draw_panel(
         buf.set_style(Rect::new(x, area.y, w, 1), th.fg(theme::FAULT));
     }
     if inner.height == 0 || inner.width == 0 {
-        return None;
+        return (None, None);
     }
     let inner = Rect {
         x: inner.x + 1,
@@ -532,8 +594,17 @@ fn draw_panel(
     if cx.stale && !id.monitor() {
         buf.set_style(content, th.dim());
     }
+    // The open console line takes the Console panel's prompt row.
+    let mut line = None;
+    if id == PanelId::Console
+        && content.height > 0
+        && let Some(ed) = over.line
+    {
+        let r = Rect::new(content.x, content.bottom() - 1, content.width, 1);
+        line = Some((crate::shell::line_overlay(buf, th, ed, r), r));
+    }
     let low = Rect::new(inner.x, inner.bottom() - bottom, inner.width, bottom);
-    if let Some(q) = q {
+    let cur = if let Some(q) = q {
         draw_question(buf, low, q, th, cx.now);
         None
     } else if let Some(f) = f {
@@ -543,6 +614,10 @@ fn draw_panel(
         let skip = lines.len().saturating_sub(low.height as usize);
         Paragraph::new(lines[skip..].to_vec()).render(low, buf);
         None
+    };
+    match line {
+        Some((pos, r)) => (Some(pos), Some(r)),
+        None => (cur, None),
     }
 }
 

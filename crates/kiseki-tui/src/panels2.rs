@@ -364,7 +364,7 @@ impl Panel for FilesPanel {
             v.push(KeyHint::one('u', "upload…", cx.blocked.clone()));
         }
         v.extend([
-            KeyHint::one('/', "search", None),
+            KeyHint::one('f', "search", None),
             KeyHint::one('s', "sort", None),
             KeyHint::one('g', "list again", cx.blocked.clone()),
         ]);
@@ -378,7 +378,7 @@ impl Panel for FilesPanel {
             KeyId::PageUp => self.move_by(cx, -10),
             KeyId::PageDown => self.move_by(cx, 10),
             KeyId::Char('s') => self.sort = self.sort.next(),
-            KeyId::Char('/') => {
+            KeyId::Char('f') => {
                 return Effect::Field(Field::text(
                     PanelId::Files,
                     "search",

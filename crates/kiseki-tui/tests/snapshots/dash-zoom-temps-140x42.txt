@@ -39,4 +39,4 @@
 │ off: Only while the printer is idle: a job is printing (the emergency stop is the safety stop)                                           │
 │  ↑↓  heater   t  set target   o  all off…   [ ]  span                                                                                    │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
-  ↑↓  heater   t  set target   o  all off…   [ ]  span   Esc  back   :  command   1-7  tabs   ?  keys   q  quit   ^\ ^\  stop               
+  ↑↓  heater   t  set target   o  all off…   [ ]  span   Esc  back   /  command   1-7  tabs   ?  keys   q  quit   ^\ ^\  stop               

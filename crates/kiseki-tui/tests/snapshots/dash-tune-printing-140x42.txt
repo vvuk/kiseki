@@ -39,4 +39,4 @@
 │                                             ││  ↑↓  heater   t  set target                ││                                             │
 │  ↑↓  fan   ←→  fan −/+10%   e  type value   ││  o  all off…                               ││  ↑↓  object   x  exclude…   g  read again   │
 ╰─────────────────────────────────────────────╯╰────────────────────────────────────────────╯╰─────────────────────────────────────────────╯
-  ↑↓  row   ←→  Z offset −/+   [ ]  Z step   Tab  next panel   z  zoom   :  command   1-7  tabs   ?  keys   q  quit   ^\ ^\  stop           
+  ↑↓  row   ←→  Z offset −/+   [ ]  Z step   Tab  next panel   z  zoom   /  command   1-7  tabs   ?  keys   q  quit   ^\ ^\  stop           

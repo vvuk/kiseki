@@ -21,10 +21,10 @@
 │                                                ││ no job                                         │
 │                                                ││ last  cube.gcode  failed after 1m 05s          │
 │                                                ││ speed 100%  flow 100%                          │
-│                                                ││ start a print: `:print FILE`                   │
+│                                                ││ start a print: `/print FILE`                   │
 │ off: The machine is faulted: Recover first     ││                                                │
 │ (Machine panel or the banner)                  ││ pause: No job is printing                      │
 │  ↑↓  file   PgUp/Dn  page   Enter  print       ││ resume, cancel: No job                         │
-│  d  delete…   u  upload…   /  search           ││  p  pause   r  resume   c  cancel…             │
+│  d  delete…   u  upload…   f  search           ││  p  pause   r  resume   c  cancel…             │
 ╰────────────────────────────────────────────────╯╰────────────────────────────────────────────────╯
-  ↑↓  file   PgUp/Dn  page   Enter  print   d  delete…   u  upload…   /  search   ^\ ^\  stop       
+  ↑↓  file   PgUp/Dn  page   Enter  print   d  delete…   u  upload…   f  search   ^\ ^\  stop       

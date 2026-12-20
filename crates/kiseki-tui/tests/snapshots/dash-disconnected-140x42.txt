@@ -1,42 +1,42 @@
  KISEKI  ender3-skr-mini-test-fixture  ● no connection   hotend 62/60  bed 40/40  devices 1/1                                STOP (no link) 
   1 Dashboard   2 Tune   3 Files   4 Calibrate   5 Monitor   6 Console   7 Machine                               unix socket · daemon 0.1.0 
  no connection to the daemon: the connection to the daemon was lost: the daemon closed it · reconnecting every second; lines typed now are n
-╭ Job ────────────────────────────────────────╮╭ Temperatures ───────────────────── seen 2m ╮╭ Console ───────────────────────── following ╮
-│ cube.gcode                          running ││   heater      now  target  power           ││  0:03:00 kiseki> G28                        │
-│ █████▉░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  15% ││ ▸■ hotend    62.4°     60°  ░░░░░░░░░   0% ││  0:03:00 kiseki> print cube.gcode           │
-│ elapsed 1m 00s    remaining 5m 22s          ││  ■ bed       39.6°     40°  ░░░░░░░░░   0% ││  0:03:00 job cube.gcode started             │
-│ Z 4.00  line 25 of 162                      ││                                            ││  0:03:00 [info] job cube.gcode: layer 1     │
-│ speed 100%  flow 100%                       ││ 100│                                       ││                                             │
-│                                             ││    │                                       ││                                             │
-│                                             ││    │                                       ││                                             │
-│                                             ││    │       ⢀⣀⣀⣀⣀   ⣀⣀⣀⣀⡀  ⢀⣀⣀⣀⣀⣀ ⢀⣀⣀⣀⣀   ⣀ ││                                             │
-│                                             ││    │⠉⠉⠉⡤⠋⠉⠉⠉⠉⠉⠉⠈⠉⠉⠉⠁⠉⠉⠉⠉⠉⠉⠁⠉⠉⠉⠉⠈⠉⠉⠉⠉⠉⠈⠉⠉⠉⠉ ││                                             │
-│ off: Not connected                          ││ 50 │⣀⣀⡸⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⢀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀ ││                                             │
-│  p  pause   r  resume   c  cancel…          ││    │ ⢰⠁    ⣀⣀⡤⠤⠔⠒⠊⠉⠁                    ⠈⠉ ││                                             │
-╰─────────────────────────────────────────────╯│    │⠴⠃⠤⠒⠒⠋⠉⠁                               ││                                             │
-╭ Toolhead ──────────────────────── step 1 mm ╮│    │                                       ││                                             │
-│ X    43.73  ● homed      ⡏⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⢹ ││ 0  │                                       ││                                             │
-│ Y    31.86  ● homed      ⡇ ⠂ ⠐ ⠐  ⠂ ⠂ ⠂ ⠐ ⢸ ││    └────────────────────────────────────── ││                                             │
-│ Z     4.00  ● homed      ⡇ ⠂ ⠐ ⠐  ⠂ ⠂ ⠂ ⠐ ⢸ ││  -3m                                   now ││                                             │
-│                          ⡇ ⠄ ⠠ ⠠  ⠄ ⠄ ⠄ ⠠ ⢸ ││ off: Not connected                         ││                                             │
-│ step  0.1   1   10   50  ⡇ ⠄ ⠠ ⠠  ⠄ ⠄ ⠄ ⠠ ⢸ ││  ↑↓  heater   t  set target                ││                                             │
-│                          ⡇ ⣀⣰⣀ ⢀  ⡀ ⡀ ⡀ ⢀ ⢸ ││  o  all off…                               ││ kiseki> Enter or : opens the line           │
-│                          ⣇⣀⣀⣰⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣸ │╰────────────────────────────────────────────╯│  Enter  console line   PgUp/Dn  scroll      │
-│ off: Not connected                          │╭ Objects ────────────────── 2 of 3 printing ╮│  f  follow                                  │
-│  ←→  X ±1   ↑↓  Y ±1   PgUp/Dn  Z ±1        ││                       ▸○ left_cube.stl_id… │╰─────────────────────────────────────────────╯
-│  h  home   [ ]  step   s  type step         ││                        ● middle.stl_id_1_… │╭ Machine ─────────────────────── devices 1/1 ╮
-╰─────────────────────────────────────────────╯│                        ✕ right.stl_id_2_c… ││ ● main btt-skr-mini-e3-v3.0                 │
-╭ Live tune ──────────────────────────────────╮│                                            ││ machine ready                               │
-│ ▸ Z offset   +0.000 mm   step 0.01          ││                                            ││ homed   X● Y● Z●                            │
-│   speed         100 %  █████▉░░░░░░░░░░░░░  ││                                            ││ queue   job.start (+0 waiting)              │
-│   flow          100 %  █████▉░░░░░░░░░░░░░  ││                                            ││                                             │
-│   part fan        0 %  ░░░░░░░░░░░░░░░░░░░  ││                                            ││                                             │
-│                                             ││                                            ││                                             │
-│                                             ││                                            ││                                             │
-│                                             ││                                            ││                                             │
-│                                             ││                                            ││                                             │
-│                                             ││ off: Not connected                         ││                                             │
-│ off: Not connected                          ││  ↑↓  object   x  exclude…                  ││ off: Not connected                          │
-│  ↑↓  row   ←→  Z offset −/+   [ ]  Z step   ││  g  read again                             ││  r  recover…   n  reconnect…                │
+╭ Job ────────────────────────────────────────╮╭ Toolhead ─────────────────────── step 1 mm ╮╭ Temperatures ────────────────────── seen 2m ╮
+│ cube.gcode                          running ││ X    43.73  ● homed      ⡏⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⢹ ││   heater      now  target  power            │
+│ █████▉░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  15% ││ Y    31.86  ● homed      ⡇ ⠂ ⠂ ⠂ ⠐ ⠐ ⠐ ⠐ ⢸ ││ ▸■ hotend    62.4°     60°  ░░░░░░░░░░   0% │
+│ elapsed 1m 00s    remaining 5m 22s          ││ Z     4.00  ● homed      ⡇ ⠄ ⠄ ⠄ ⠠ ⠠ ⠠ ⠠ ⢸ ││  ■ bed       39.6°     40°  ░░░░░░░░░░   0% │
+│ Z 4.00  line 25 of 162                      ││                          ⡇               ⢸ ││                                             │
+│ speed 100%  flow 100%                       ││ step  0.1   1   10   50  ⡇ ⠁ ⠁ ⠁ ⠈ ⠈ ⠈ ⠈ ⢸ ││ 100│                                        │
+│                                             ││                          ⡇ ⠂ ⠂ ⠂ ⠐ ⠐ ⠐ ⠐ ⢸ ││ 50 │⠉⢀⡤⠖⠚⠉⠒⠒⠉⠉⠉⠉⠉⠙⠒⠋⠉⠉⠉⠉⠙⠒⠚⠉⠉⠉⠉⠉⠑⠒⠋⠉⠉⠉⠉⠉⠒⠚⠉ │
+│                                             ││                          ⡇ ⣄⣃⡄ ⠄ ⠠ ⠠ ⠠ ⠠ ⢸ ││ 0  │⠚⠉⠉⠉⠉⠉⠉⠉⠉⠁                              │
+│                                             ││                          ⣇⣀⣀⣅⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣸ ││    └─────────────────────────────────────── │
+│                                             ││ off: Not connected                         ││  -3m                                    now │
+│ off: Not connected                          ││  ←→  X ±1   ↑↓  Y ±1   PgUp/Dn  Z ±1       ││ off: Not connected                          │
+│  p  pause   r  resume   c  cancel…          ││  h  home   [ ]  step   s  type step        ││  ↑↓  heater   t  set target   o  all off…   │
 ╰─────────────────────────────────────────────╯╰────────────────────────────────────────────╯╰─────────────────────────────────────────────╯
-  p  pause   r  resume   c  cancel…   Tab  next panel   z  zoom   :  command   1-7  tabs   ?  keys   q  quit   ^\ ^\  stop                  
+╭ Console ─────────────────────────────────────────────────────────────────────── following ╮╭ Live tune ──────────────────────────────────╮
+│  0:03:00 kiseki> G28                                                                      ││ ▸ Z offset   +0.000 mm   step 0.01          │
+│  0:03:00 kiseki> print cube.gcode                                                         ││   speed         100 %  █████▉░░░░░░░░░░░░░  │
+│  0:03:00 job cube.gcode started                                                           ││   flow          100 %  █████▉░░░░░░░░░░░░░  │
+│  0:03:00 [info] job cube.gcode: layer 1                                                   ││   part fan        0 %  ░░░░░░░░░░░░░░░░░░░  │
+│                                                                                           ││                                             │
+│                                                                                           ││                                             │
+│                                                                                           ││                                             │
+│                                                                                           ││                                             │
+│                                                                                           ││                                             │
+│                                                                                           ││ off: Not connected                          │
+│                                                                                           ││  ↑↓  row   ←→  Z offset −/+   [ ]  Z step   │
+│                                                                                           │╰─────────────────────────────────────────────╯
+│                                                                                           │╭ Machine ─────────────────────── devices 1/1 ╮
+│                                                                                           ││ ● main btt-skr-mini-e3-v3.0                 │
+│                                                                                           ││ machine ready                               │
+│ kiseki> / or Enter types a command                                                        ││ homed   X● Y● Z●                            │
+│  Enter  console line   PgUp/Dn  scroll   f  follow                                        ││ queue   job.start (+0 waiting)              │
+╰───────────────────────────────────────────────────────────────────────────────────────────╯│                                             │
+╭ Objects ───────────────────────────────────────────────────────────────── 2 of 3 printing ╮│                                             │
+│                                                       ▸○ left_cube.stl_id_0_copy_0        ││                                             │
+│                                                        ● middle.stl_id_1_copy_0           ││                                             │
+│ off: Not connected                                                                        ││ off: Not connected                          │
+│  ↑↓  object   x  exclude…   g  read again                                                 ││  r  recover…   n  reconnect…                │
+╰───────────────────────────────────────────────────────────────────────────────────────────╯╰─────────────────────────────────────────────╯
+  p  pause   r  resume   c  cancel…   Tab  next panel   z  zoom   /  command   1-7  tabs   ?  keys   q  quit   ^\ ^\  stop                  

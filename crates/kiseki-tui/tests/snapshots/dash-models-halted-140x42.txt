@@ -39,4 +39,4 @@
 │ banner)                                                            ││ banner)…                                                           │
 │  ↑↓  heater   t  calibrate…                                        ││  e  start…   s  set Z = 0 here…                                    │
 ╰────────────────────────────────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────╯
-  ↑↓  heater   t  calibrate…   Tab  next panel   z  zoom   :  command   1-7  tabs   ?  keys   q  quit   ^\ ^\  stop                         
+  ↑↓  heater   t  calibrate…   Tab  next panel   z  zoom   /  command   1-7  tabs   ?  keys   q  quit   ^\ ^\  stop                         

@@ -376,7 +376,7 @@ fn the_stop_note_never_covers_the_pill() {
 }
 
 /// The Dashboard in every fixture state at 140x42 and 100x30, and its
-/// extra screens (zoom, question, refused number, `:` line and popup, key
+/// extra screens (zoom, question, refused number, `/` line and popup, key
 /// reference), against `tests/snapshots/dash-*.txt`.
 #[test]
 fn dashboard_snapshots() {

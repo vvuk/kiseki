@@ -3,7 +3,7 @@
 ╭ Files ─────────────────────────────── 1 of 8 · "gcode-b" ╮╭ Macros ──────────── 4 · 1 hidden (z) ╮╭ Job ───────────────────────── no job ╮
 │ ▸ �edoc.gcode-bidi                         77 B          ││ filament                             ││ no job                               │
 │                                                          ││ ▸ LOAD_FILAMENT (1)  Heat and feed … ││ speed 100%  flow 100%                │
-│                                                          ││ print                                ││ start a print: `:print FILE`         │
+│                                                          ││ print                                ││ start a print: `/print FILE`         │
 │                                                          ││   PRINT_END          Park, heaters … ││                                      │
 │                                                          ││   PRINT_START (3)    Heat, home and… ││                                      │
 │                                                          ││ other                                ││                                      │

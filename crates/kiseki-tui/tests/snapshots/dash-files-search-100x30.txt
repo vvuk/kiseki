@@ -19,7 +19,7 @@
 │                                                │╭ Job ─────────────────────────────────── no job ╮
 │                                                ││ no job                                         │
 │                                                ││ speed 100%  flow 100%                          │
-│                                                ││ start a print: `:print FILE`                   │
+│                                                ││ start a print: `/print FILE`                   │
 │                                                ││                                                │
 │                                                ││                                                │
 │                                                ││                                                │

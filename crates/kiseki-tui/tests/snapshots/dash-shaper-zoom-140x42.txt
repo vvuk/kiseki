@@ -39,4 +39,4 @@
 │   zvd        55.0   0.9%    3.1%   18.2 ms  0.089 mm                                                                                     │
 │  ←→  axis   ↑↓  shaper   k  check   r  measure…   a  apply…                                                                              │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
-  ←→  axis   ↑↓  shaper   k  check   r  measure…   a  apply…   Esc  back   :  command   1-7  tabs   ?  keys   q  quit   ^\ ^\  stop         
+  ←→  axis   ↑↓  shaper   k  check   r  measure…   a  apply…   Esc  back   /  command   1-7  tabs   ?  keys   q  quit   ^\ ^\  stop         

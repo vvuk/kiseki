@@ -24,7 +24,7 @@
 │                                                                                                  │
 │                                                                                                  │
 │ off: A job is printing: one at a time                                                            │
-│  ↑↓  file   PgUp/Dn  page   Enter  print   d  delete…   u  upload…   /  search   s  sort         │
+│  ↑↓  file   PgUp/Dn  page   Enter  print   d  delete…   u  upload…   f  search   s  sort         │
 │  g  list again                                                                                   │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
-  ↑↓  file   PgUp/Dn  page   Enter  print   d  delete…   u  upload…   /  search   ^\ ^\  stop       
+  ↑↓  file   PgUp/Dn  page   Enter  print   d  delete…   u  upload…   f  search   ^\ ^\  stop       

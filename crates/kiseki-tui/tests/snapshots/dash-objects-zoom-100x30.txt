@@ -27,4 +27,4 @@
 │                                                                                                  │
 │  ↑↓  object   x  exclude…   g  read again                                                        │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
-  ↑↓  object   x  exclude…   g  read again   Esc  back   :  command   1-7  tabs   ^\ ^\  stop       
+  ↑↓  object   x  exclude…   g  read again   Esc  back   /  command   1-7  tabs   ^\ ^\  stop       

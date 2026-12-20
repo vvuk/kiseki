@@ -39,4 +39,4 @@
 │                                                                                                                                          │
 │  ←→↑↓  point   m  measure…   l  level Z…   c  clear                                                                                      │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
-  ←→↑↓  point   m  measure…   l  level Z…   c  clear   Esc  back   :  command   1-7  tabs   ?  keys   q  quit   ^\ ^\  stop                 
+  ←→↑↓  point   m  measure…   l  level Z…   c  clear   Esc  back   /  command   1-7  tabs   ?  keys   q  quit   ^\ ^\  stop                 

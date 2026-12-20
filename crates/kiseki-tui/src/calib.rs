@@ -1718,7 +1718,7 @@ impl Panel for ProbePanel {
         let hint = match &e.session {
             None => "e starts a session: the toolhead goes to the calibration X/Y (X and Y homed).",
             Some(s) if s.step == "open" => {
-                "Lower the nozzle until it touches the bed (`:` force-move z=-0.05, repeated), then s sets that height as Z = 0; d ends the session."
+                "Lower the nozzle until it touches the bed (`/` force-move z=-0.05, repeated), then s sets that height as Z = 0; d ends the session."
             }
             Some(_) => "The probe sweeps Z through its range; x stops it.",
         };

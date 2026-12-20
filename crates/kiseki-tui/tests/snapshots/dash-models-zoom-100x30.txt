@@ -27,4 +27,4 @@
 │                                                                                                  │
 │  ↑↓  heater   t  calibrate…                                                                      │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
-  ↑↓  heater   t  calibrate…   Esc  back   :  command   1-7  tabs   ?  keys   ^\ ^\  stop           
+  ↑↓  heater   t  calibrate…   Esc  back   /  command   1-7  tabs   ?  keys   ^\ ^\  stop           

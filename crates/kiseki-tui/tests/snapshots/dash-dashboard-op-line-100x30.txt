@@ -4,7 +4,7 @@
 ╭ Job ─────────────────────────────────── no job ╮╭ Temperatures ───────────────────────── seen 1m ╮
 │ no job                                         ││   heater      now  target  power               │
 │ speed 100%  flow 100%                          ││ ▸■ hotend    61.2°     60°  ░░░░░░░░░░░░░   0% │
-│ start a print: `:print FILE`                   ││  ■ bed       41.2°     40°  ░░░░░░░░░░░░░   0% │
+│ start a print: `/print FILE`                   ││  ■ bed       41.2°     40°  ░░░░░░░░░░░░░   0% │
 │                                                ││                                                │
 │ pause: No job is printing                      ││ 100│                                           │
 │ resume, cancel: No job                         ││ 50 │⠈⠉⢀⡠⠤⠒⠒⠊⠉⠑⠒⠒⠒⠉⠉⠉⠉⠉⠉⠉⠉⠉⠒⠒⠊⠉⠉⠉⠉⠉⠉⠉⠉⠑⠒⠒⠚⠉⠉⠉⠉⠉ │
@@ -17,7 +17,7 @@
 │ step  0.1   1   10   50  ⣇⣀⣐⣀⣀⣂⣀⣐⣀⣀⣐⣀⣀⣂⣀⣐⣀⣀⣂⣀⣸ ││  0:02:00 kiseki> enable                        │
 │  ←→  X ±1   ↑↓  Y ±1   PgUp/Dn  Z ±1           ││  0:02:00 → hotend target 60 °C                 │
 │  h  home   [ ]  step   s  type step            ││  0:02:00 hotend target 60 °C: done             │
-╰────────────────────────────────────────────────╯│ kiseki> Enter or : opens the line              │
+╰────────────────────────────────────────────────╯│ kiseki> / or Enter types a command             │
 ╭ Live tune ─────────────────────────────────────╮│  Enter  console line   PgUp/Dn  scroll         │
 │ ▸ Z offset   +0.000 mm   step 0.01             ││  f  follow                                     │
 │   speed         100 %  ██████▊░░░░░░░░░░░░░░░  │╰────────────────────────────────────────────────╯

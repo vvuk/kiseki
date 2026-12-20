@@ -639,7 +639,7 @@ fn a_line_after_our_answer_is_another_clients() {
 type Opener = fn(&mut Tui, std::time::Instant);
 
 /// Review finding 3 (E5): Ctrl-C aborts our operation from every mode
-/// (help, a number field, a question, zoom, the search, the `:` line),
+/// (help, a number field, a question, zoom, the search, the `/` line),
 /// closing that mode; a second Ctrl-C at once is held back by the first's
 /// pending answer, and goes out a second later (the first may be lost).
 #[test]
@@ -680,13 +680,13 @@ fn ctrl_c_aborts_from_every_mode() {
             if let Some(b) = a.screen.board_mut() {
                 b.focus_on(PanelId::Files);
             }
-            a.handle(key('/'), t);
+            a.handle(key('f'), t);
             a.handle(key('c'), t + Duration::from_millis(1200));
             assert!(a.screen.field.is_some(), "the search");
         }),
         ("line", |a, t| {
             a.screen.tab = Tab::Dashboard;
-            a.handle(key(':'), t);
+            a.handle(key('/'), t);
             assert!(a.screen.line_open);
         }),
     ];
