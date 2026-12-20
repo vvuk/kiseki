@@ -199,7 +199,7 @@ Image sizes and their budgets are in "Size" in
 | flashing through Katapult over CAN, a board already waiting in Katapult | tested | user guide, [Flashing](../user/05-flashing.md) |
 | flashing through Katapult over CAN, the reset into Katapult from a running Kiseki image | built | user guide, [Flashing](../user/05-flashing.md) |
 | flashing through Katapult over a UART | built | user guide, [Flashing](../user/05-flashing.md) |
-| moving a board from Klipper to Kiseki in one run, over CAN or USB | built | user guide, [Flashing](../user/05-flashing.md) |
+| moving a board from Klipper to Kiseki in one run, over CAN, USB or a UART | built | user guide, [Flashing](../user/05-flashing.md) |
 | flashing through the RP2040 ROM bootloader | tested | user guide, [Flashing](../user/05-flashing.md) |
 | flashing with a debug probe; `--uf2-dir` | built | user guide, [Flashing](../user/05-flashing.md) |
 | flashing every device of a printer in one run | built | user guide, [Flashing](../user/05-flashing.md) |

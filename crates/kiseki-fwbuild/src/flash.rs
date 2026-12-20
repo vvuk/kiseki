@@ -59,6 +59,7 @@ pub fn request(a: &FlashArgs) -> Request {
         backup: None,
         auto_backup: a.auto_backup.clone(),
         no_backup: a.no_backup,
+        klipper_baud: a.klipper_baud,
     }
 }
 

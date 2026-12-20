@@ -277,9 +277,10 @@ sees line errors, which are counted, and junk its framing drops; both
 are harmless). Otherwise the image is asked into
 Katapult with `kiseki/bootloader/enter` and CONNECT is resent on the same
 port until Katapult answers. There is no touch on a UART: a board that
-answers neither is refused (a design to send a Klipper board's reboot
-request on a UART, on the facts of `docs/klipper-interface.md`, is in
-`docs/proposals/firmware-backup-proposal.md`, slice 4). The GD32F425 board chip accepts a Katapult
+answers neither is asked Klipper's `identify`, and one running Klipper
+for this chip is sent Klipper's own bootloader request
+(`docs/klipper-interface.md`, `kiseki-flash` `klipper.rs`); anything else
+is refused. The GD32F425 board chip accepts a Katapult
 that reports `stm32f407` (`katflow::SAME_DIE`), the string found on that
 board's Katapult.
 

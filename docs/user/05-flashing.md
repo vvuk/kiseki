@@ -390,14 +390,20 @@ ks-fw flash --config configs/printers/sovol-sv06-ace.kdl --device main \
 
 * "is owned by ks-printer": the daemon still runs. Stop it, then run
   again.
-* "answers neither Katapult's CONNECT nor Kiseki's Identify": the board
-  runs other firmware, or its image runs at another rate than the
-  config's link (see "Changing the link's rate"), or its Katapult at
-  another rate than the board file says. A UART has no 1200-baud touch,
-  so the tool cannot reset such a board. Enter Katapult by hand (a double press of reset or
+* "answers neither Katapult's CONNECT, nor Kiseki's Identify, nor
+  Klipper's identify": the board runs other firmware than Klipper, or
+  Klipper at another rate than `--klipper-baud` (the link's rate by
+  default), or its image runs at another rate than the config's link (see
+  "Changing the link's rate"), or its Katapult at another rate than the
+  board file says. A UART has no 1200-baud touch, so the tool cannot
+  reset such a board. Enter Katapult by hand (a double press of reset or
   its button, if its Katapult was built with them) and run the command
   again, or write it with a debug probe (`debug-run --dead-board`,
-  [Debug probe](#debug-probe)).
+  [Debug probe](#debug-probe)). A board running Klipper is described in
+  [A UART board running Klipper](#a-uart-board-running-klipper).
+* "a Klipper host (or another program) holds /dev/ttyS1: stop it": a
+  program has the port open exclusively, as a running Klipper host does.
+  Stop it; nothing was sent.
 * `--elf` with an image built from another config (its config hash
   differs) is refused: the image's UART rate is part of that hash and
   cannot be read from the file, and an image at another rate would come
@@ -803,6 +809,54 @@ and without a terminal it needs `--port` as well.
 
 This has not yet been tested on a board.
 
+### A UART board running Klipper
+
+A board wired to the printer's computer by a UART, such as the SV06 ACE
+main board on `/dev/ttyS1`, that runs Klipper and has Katapult installed
+can be moved to Kiseki in one run, as over USB. A UART has no 1200-baud
+touch; instead the tool sends Klipper's own bootloader request.
+
+1. Stop the Klipper host (`sudo systemctl disable --now klipper`). While
+   it runs it holds the port, and the run is refused: `a Klipper host (or
+   another program) holds /dev/ttyS1: stop it`.
+2. Flash it:
+
+   ```sh
+   ks-fw flash --config configs/printers/sovol-sv06-ace.kdl --device main --accept-unknown-state
+   ```
+
+The tool first looks for a waiting Katapult and a Kiseki image on the
+port. When neither answers, it asks Klipper's `identify` at the link's
+rate, or at `--klipper-baud BAUD` when Klipper runs at another one. To a
+board running Klipper it sends only `identify`, the bootloader request
+and the sync byte `0x7E`: every other Klipper command depends on how
+Klipper was built, and a wrong one shuts the board down. Klipper's answer
+must say `app "Klipper"`, name the board file's chip, and give the rate
+in use as its UART rate; otherwise the run is refused with nothing sent
+but `identify`. `--check`, and the check of every device before a run of
+all of them, ask `identify` too and check the backup directory.
+
+The question before the request names the board, the port, Klipper's
+version and chip, says that the board is reset whatever it is doing, that
+no Klipper host may run for it, and that Katapult must be installed with
+the board file's application start and rate. Without a terminal, give
+`--yes --accept-unknown-state`. The tool then sends the request, opens
+the port at Katapult's rate, and asks until Katapult answers. It backs
+up the board's firmware ([The backup before a flash](#the-backup-before-a-flash)),
+writes the image and waits for it on the link.
+
+Klipper's description of its build does not say whether Katapult is
+installed. A Klipper board without Katapult reboots into its chip's ROM
+bootloader instead, and on some boards that powers a heater. Katapult
+then does not answer within 10 s, the run fails with nothing written,
+and the message says to switch the board's power off now (so does the
+failure when the port cannot be opened again after the request); it names an
+STM32 DFU (`0483:df11`) or RP2040 boot (`2e8a:0003`) device if the
+board's USB is connected to this computer and one appeared. After
+power-on the board runs Klipper again.
+
+This has not yet been tested on a board.
+
 ## Backing up a board's firmware
 
 `ks-fw backup` reads what a board's flash holds above Katapult into a
@@ -822,8 +876,8 @@ with the same refusals, locks and questions: its running Kiseki image is
 asked, a USB board running other firmware gets the 1200-baud touch, a
 CAN board running Klipper is asked to reboot, and a board already
 waiting in Katapult is read where it waits. It is reset out of whatever
-it is doing. A board running Klipper over a UART must be put into
-Katapult by hand first.
+it is doing. A board running Klipper over a UART is asked to reboot as
+in [A UART board running Klipper](#a-uart-board-running-klipper).
 
 The tool reads every block from Katapult's application start to the end
 of the flash that the board file states, and never past it. It then
@@ -1551,6 +1605,7 @@ The flags of `ks-fw flash`, beside those of `ks-fw build`:
 | `--can-interface IF` | the CAN interface, for a board without a printer config |
 | `--no-backup` | write a board that does not run Kiseki without first backing up its firmware ([The backup before a flash](#the-backup-before-a-flash)) |
 | `--backup-dir DIR` | where that backup goes |
+| `--klipper-baud BAUD` | on a UART, the rate of a board running Klipper (default: the link's `baud=`) |
 | `--force-release` | reset the board although a driver is enabled |
 | `--accept-unknown-state` | flash although the board's state could not be read |
 | `--dead-board` | do not expect the board to answer on its link: a blank or crashed image |

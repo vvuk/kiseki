@@ -175,6 +175,8 @@ pub struct FlashArgs {
     pub no_backup: bool,
     /// `--backup-dir DIR` (as given).
     pub backup_dir: Option<String>,
+    /// `--klipper-baud BAUD`: Klipper's rate on a UART.
+    pub klipper_baud: Option<u32>,
     /// Where the automatic backup goes, resolved from `--backup-dir`, the
     /// config's directory or the data directory (`None` for `--no-backup`,
     /// `debug-run` and `backup`).
@@ -687,6 +689,10 @@ pub struct BackupCmd {
     /// release; an unbraked Z drops).
     #[arg(long = "accept-unknown-state", help_heading = "Backup")]
     pub accept_unknown_state: bool,
+    /// On a UART: the rate of a board running Klipper there (default: the
+    /// link's baud=).
+    #[arg(long = "klipper-baud", value_name = "BAUD", value_parser = clap::value_parser!(u32).range(1..), help_heading = "Backup")]
+    pub klipper_baud: Option<u32>,
     /// Answer the confirmation before the reset (with --port or
     /// --katapult-uuid when the identity is not checked), and overwrite
     /// existing backup files without asking.
@@ -755,6 +761,14 @@ pub struct FlashCmd {
     /// $KISEKI_DATA/firmware-backups/).
     #[arg(long = "backup-dir", value_name = "DIR", value_parser = non_empty(), help_heading = "Flash")]
     pub backup_dir: Option<String>,
+    /// katapult on a UART: the rate of a board running Klipper there
+    /// (default: the link's baud=).
+    ///
+    /// A board that answers neither Katapult nor Kiseki is asked Klipper's
+    /// identify at this rate; one running Klipper for this chip is sent
+    /// Klipper's bootloader request after the confirmation.
+    #[arg(long = "klipper-baud", value_name = "BAUD", value_parser = clap::value_parser!(u32).range(1..), help_heading = "Flash")]
+    pub klipper_baud: Option<u32>,
 }
 
 fn non_empty() -> clap::builder::NonEmptyStringValueParser {
@@ -1052,6 +1066,7 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
                 can_interface: f.can_interface,
                 no_backup: f.no_backup,
                 backup_dir: f.backup_dir,
+                klipper_baud: f.klipper_baud,
                 ..flash_args(f.device, false)
             });
             f.input
@@ -1074,6 +1089,7 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
                 can_interface: b.can_interface,
                 force_release: b.force_release,
                 accept_unknown_state: b.accept_unknown_state,
+                klipper_baud: b.klipper_baud,
                 yes: b.yes,
                 ..FlashArgs::default()
             });
@@ -1432,6 +1448,11 @@ mod tests {
             e.contains("--no-backup") || e.contains("--backup-dir"),
             "{e}"
         );
+        let ok = a("flash --config p.kdl --device main --klipper-baud 115200").unwrap_or_default();
+        assert_eq!(ok.flash.and_then(|f| f.klipper_baud), Some(115_200));
+        let ok = a("backup --config p.kdl --out m.bin --klipper-baud 250000").unwrap_or_default();
+        assert_eq!(ok.flash.and_then(|f| f.klipper_baud), Some(250_000));
+        assert!(a("flash --config p.kdl --klipper-baud 0").is_err());
         let ok = a("debug-run --config p.kdl --device main").unwrap_or_default();
         assert_eq!(
             crate::flash::auto_backup(&ok, cwd, data, String::new()),

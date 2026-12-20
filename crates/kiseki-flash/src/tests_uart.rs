@@ -69,6 +69,8 @@ enum Phase {
     New,
     /// Another firmware runs (answers neither).
     Other,
+    /// Klipper runs (answers only Klipper's identify, at its rate).
+    Klipper,
 }
 
 struct Shared {
@@ -105,6 +107,17 @@ struct UFake {
     /// Another Kiseki process holds the port's lock (a running daemon).
     port_owner: Option<String>,
     image_elf: Vec<u8>,
+    /// The board as Klipper (used in [`Phase::Klipper`]).
+    klipper: crate::klipper_sim::Shared,
+    /// The rate Klipper runs its UART at.
+    klipper_baud: u32,
+    /// Katapult is installed: Klipper's request reaches it.
+    has_katapult: bool,
+    /// Everything sent on a port opened for Klipper.
+    klipper_sent: Rc<RefCell<Vec<u8>>>,
+    /// Once Klipper's bootloader request arrived, every open fails (a
+    /// Klipper host reconnecting, or another program taking the port).
+    taken_after_request: bool,
 }
 
 impl UFake {
@@ -133,6 +146,14 @@ impl UFake {
             open_error: None,
             port_owner: None,
             image_elf: crate::image::tests::elf(&[(START, &image())]),
+            klipper: crate::klipper_sim::KlipperBoard::new(
+                crate::klipper_sim::uart_dict(Some("Klipper"), "stm32f407xx", 250_000),
+                5,
+            ),
+            klipper_baud: 250_000,
+            has_katapult: true,
+            klipper_sent: Rc::default(),
+            taken_after_request: false,
         }
     }
     fn log(&self) -> Vec<String> {
@@ -149,6 +170,9 @@ impl UFake {
         s.log.push(what);
         if let Some(e) = &self.open_error {
             return Err(format!("{TTY}: {e}"));
+        }
+        if self.taken_after_request && self.klipper.borrow().rebooted {
+            return Err(format!("{TTY}: Device or resource busy"));
         }
         if s.open {
             return Err(format!("{TTY}: Device or resource busy (opened twice)"));
@@ -176,7 +200,7 @@ impl Session for FSession {
         }
         match self.phase {
             Phase::App | Phase::New => Ok(self.ident),
-            Phase::Boot | Phase::Other => Err("no reply".into()),
+            Phase::Boot | Phase::Other | Phase::Klipper => Err("no reply".into()),
         }
     }
     fn read_state(&mut self) -> Result<BoardState, String> {
@@ -209,10 +233,17 @@ struct FPort {
     clock: Clock,
     /// Katapult answers on it.
     katapult: bool,
+    /// Klipper reads it (at its rate): Katapult's CONNECT probe reaches it.
+    klipper: Option<crate::klipper_sim::Shared>,
 }
 
 impl Port for FPort {
     fn send(&mut self, b: &[u8], wait: Duration) -> Result<(), SendError> {
+        if let Some(k) = &self.klipper
+            && self.s.borrow().phase == Phase::Klipper
+        {
+            k.borrow_mut().receive(b);
+        }
         let mut s = self.s.borrow_mut();
         if !(self.katapult && s.phase == Phase::Boot) {
             return Ok(());
@@ -242,6 +273,57 @@ impl Drop for FPort {
     fn drop(&mut self) {
         let mut s = self.s.borrow_mut();
         s.log.push("close raw".into());
+        s.open = false;
+    }
+}
+
+/// The port opened for Klipper: the simulated Klipper board while Klipper
+/// runs at this rate, silence otherwise. Klipper's bootloader request
+/// turns the board into Katapult (or, without Katapult, silence).
+struct KPort {
+    s: S,
+    inner: crate::klipper_sim::KlipperPort,
+    at_rate: bool,
+    has_katapult: bool,
+}
+
+impl KPort {
+    fn live(&self) -> bool {
+        self.at_rate && self.s.borrow().phase == Phase::Klipper
+    }
+}
+
+impl Port for KPort {
+    fn send(&mut self, b: &[u8], wait: Duration) -> Result<(), SendError> {
+        self.inner.sent.borrow_mut().extend_from_slice(b);
+        if self.live() {
+            self.inner.board.borrow_mut().receive(b);
+            if self.inner.board.borrow().rebooted {
+                let mut s = self.s.borrow_mut();
+                s.log.push("klipper rebooted".into());
+                s.phase = if self.has_katapult {
+                    Phase::Boot
+                } else {
+                    Phase::Other
+                };
+            }
+        }
+        let _ = wait;
+        Ok(())
+    }
+    fn recv(&mut self, buf: &mut [u8], wait: Duration) -> Result<usize, String> {
+        if self.live() {
+            return self.inner.recv(buf, wait);
+        }
+        self.inner.clock.sleep(wait);
+        Ok(0)
+    }
+}
+
+impl Drop for KPort {
+    fn drop(&mut self) {
+        let mut s = self.s.borrow_mut();
+        s.log.push("close klipper".into());
         s.open = false;
     }
 }
@@ -288,7 +370,29 @@ impl Env for UFake {
             s: self.s.clone(),
             clock: self.clock.clone(),
             katapult: baud == self.katapult_baud,
+            klipper: (baud == self.klipper_baud).then(|| self.klipper.clone()),
         }))
+    }
+    fn open_klipper(&mut self, path: &str, baud: u32) -> Result<Box<dyn Port>, String> {
+        assert_eq!(path, TTY);
+        self.take_open(format!("open klipper {path} {baud}"))?;
+        Ok(Box::new(KPort {
+            s: self.s.clone(),
+            inner: crate::klipper_sim::KlipperPort {
+                board: self.klipper.clone(),
+                clock: self.clock.clone(),
+                sent: self.klipper_sent.clone(),
+            },
+            at_rate: baud == self.klipper_baud,
+            has_katapult: self.has_katapult,
+        }))
+    }
+    fn rom_loaders(&self) -> Vec<String> {
+        if self.klipper.borrow().rebooted && !self.has_katapult {
+            vec!["0483:df11 STM32 ROM USB DFU on 1-1.4".into()]
+        } else {
+            Vec::new()
+        }
     }
     fn claim_port(
         &mut self,
@@ -660,7 +764,7 @@ fn neither_answering_names_both_rates() {
     let m = e.message.to_string();
     assert!(
         m.contains(
-            "answers neither Katapult's CONNECT at 250000 baud nor Kiseki's Identify at 1500000 baud"
+            "answers neither Katapult's CONNECT at 250000 baud, nor Kiseki's Identify at 1500000 baud"
         ),
         "{m}"
     );
@@ -830,7 +934,7 @@ fn a_held_port_is_refused_with_nothing_sent() {
     assert!(
         e.message
             .to_string()
-            .contains("another process holds the port"),
+            .contains("a Klipper host (or another program) holds /dev/ttyS1: stop it"),
         "{e}"
     );
     assert_eq!(e.nothing, Some(NOTHING_TOUCHED));
@@ -1052,4 +1156,311 @@ fn flash_backs_up_a_waiting_uart_katapult_first() {
         rec.ran
     );
     assert!(matches!(rec.link, crate::backup::LinkRec::Uart { .. }));
+}
+
+// --------------------------------------------- Klipper over the UART (S4)
+
+/// A UART board running Klipper.
+fn klipper_fake() -> UFake {
+    let f = UFake::new();
+    f.s.borrow_mut().phase = Phase::Klipper;
+    f
+}
+
+/// The invariant: only `identify` reached the Klipper board, and nothing
+/// shut it down.
+fn assert_only_identify(f: &UFake) {
+    let k = f.klipper.borrow();
+    assert!(
+        !k.shut_down,
+        "the Klipper board was shut down: ids {:?}",
+        k.ids
+    );
+    assert!(k.ids.iter().all(|&i| i == 1), "{:?}", k.ids);
+}
+
+fn klipper_req() -> Request {
+    Request {
+        yes: true,
+        accept_unknown_state: true,
+        ..Request::default()
+    }
+}
+
+/// Identify (from a kept sequence other than 0, after the CONNECT probe's
+/// bytes reached it), the checks, the request (`0x7E` and the 32-byte
+/// string) at the link's rate, Katapult on the same port, the automatic
+/// backup recorded as Klipper, the write, the come-back check.
+#[test]
+fn a_klipper_uart_board_is_rebooted_backed_up_and_flashed() {
+    let dir = crate::backup::test_dir("uart-klipper");
+    let mut f = klipper_fake();
+    let r = Request {
+        auto_backup: crate::tests_katapult::auto_req(&dir).auto_backup,
+        ..klipper_req()
+    };
+    let ok = run_with(&mut f, r).unwrap();
+    assert!(ok.contains("ready as 'sv06-main'"), "{ok}");
+    assert_only_identify(&f);
+    assert!(f.klipper.borrow().rebooted);
+    let sent = f.klipper_sent.borrow().clone();
+    let mut tail = vec![0x7E];
+    tail.extend_from_slice(&crate::klipper::BOOTLOADER_REQUEST);
+    assert!(sent.ends_with(&tail), "{sent:x?}");
+    assert_eq!(f.dev().image(3000), image().as_slice());
+    let log = f.log();
+    let pos = |p: &str| log.iter().position(|l| l.contains(p)).unwrap();
+    assert!(pos("open klipper /dev/ttyS1 250000") < pos("No Klipper host may run"));
+    assert!(
+        pos(
+            "Katapult must be installed on it, its application starting at 0x08004000 and its UART at 250000 baud"
+        ) < pos("klipper rebooted")
+    );
+    assert!(pos("powers a heater") < pos("klipper rebooted"));
+    assert!(pos("klipper rebooted") < pos("Katapult on /dev/ttyS1"));
+    let rec = crate::backup::test_record(&dir.join("main-20261219T102231Z.backup.kdl"));
+    assert_eq!(
+        rec.ran,
+        crate::backup::Ran::Klipper {
+            evidence: "/dev/ttyS1 answers Klipper's identify at 250000 baud: app Klipper".into(),
+            version: Some("v0.13.0-42-gabc".into()),
+            mcu: Some("stm32f407xx".into()),
+        }
+    );
+}
+
+/// No terminal and not both flags: refused, nothing sent but identify; a
+/// terminal is asked once, and "no" sends nothing.
+#[test]
+fn a_klipper_uart_board_needs_the_confirmation() {
+    for r in [
+        Request::default(),
+        Request {
+            yes: true,
+            ..Request::default()
+        },
+        Request {
+            accept_unknown_state: true,
+            ..Request::default()
+        },
+    ] {
+        let mut f = klipper_fake();
+        let e = run_with(&mut f, r).unwrap_err();
+        assert_eq!(e.kind, ExitKind::Refused, "{e}");
+        assert!(
+            e.message.to_string().contains("--accept-unknown-state"),
+            "{e}"
+        );
+        assert!(!f.klipper.borrow().rebooted);
+        assert_only_identify(&f);
+    }
+    let mut f = klipper_fake();
+    f.interactive = true;
+    f.answer = false;
+    let e = run_with(&mut f, Request::default()).unwrap_err();
+    assert_eq!(e.kind, ExitKind::Refused);
+    assert_eq!(f.log().iter().filter(|l| l.starts_with("ask")).count(), 1);
+    assert!(!f.klipper.borrow().rebooted);
+}
+
+/// The dictionary's checks: another MCU, no `app`, another SERIAL_BAUD:
+/// each refused with nothing sent but identify.
+#[test]
+fn a_klipper_uart_board_that_fails_a_check_is_refused() {
+    for (dict, want) in [
+        (
+            crate::klipper_sim::uart_dict(Some("Klipper"), "stm32h723xx", 250_000),
+            "reports MCU `stm32h723xx`",
+        ),
+        (
+            crate::klipper_sim::uart_dict(None, "stm32f407xx", 250_000),
+            "app (none)",
+        ),
+        (
+            crate::klipper_sim::uart_dict(Some("Klipper"), "stm32f407xx", 115_200),
+            "SERIAL_BAUD 115200",
+        ),
+    ] {
+        let mut f = klipper_fake();
+        f.klipper = crate::klipper_sim::KlipperBoard::new(dict, 0);
+        let e = run_with(&mut f, klipper_req()).unwrap_err();
+        assert_eq!(e.kind, ExitKind::Refused);
+        assert!(e.message.to_string().contains(want), "{want}: {e}");
+        assert!(!f.klipper.borrow().rebooted);
+        assert_only_identify(&f);
+        assert!(f.dev().commands.is_empty());
+    }
+}
+
+/// Klipper at another rate than the link's: not found without
+/// --klipper-baud (the refusal names it), found with it.
+#[test]
+fn klipper_baud_names_klippers_rate() {
+    let mut f = klipper_fake();
+    f.klipper_baud = 115_200;
+    f.klipper = crate::klipper_sim::KlipperBoard::new(
+        crate::klipper_sim::uart_dict(Some("Klipper"), "stm32f407xx", 115_200),
+        0,
+    );
+    let e = run_with(&mut f, klipper_req()).unwrap_err();
+    assert_eq!(e.kind, ExitKind::Refused);
+    let m = e.message.to_string();
+    assert!(
+        m.contains("nor Klipper's identify at 250000 baud (--klipper-baud)"),
+        "{m}"
+    );
+    let mut f = klipper_fake();
+    f.klipper_baud = 115_200;
+    f.klipper = crate::klipper_sim::KlipperBoard::new(
+        crate::klipper_sim::uart_dict(Some("Klipper"), "stm32f407xx", 115_200),
+        0,
+    );
+    let r = Request {
+        klipper_baud: Some(115_200),
+        ..klipper_req()
+    };
+    run_with(&mut f, r).unwrap();
+    assert!(f.logged("open klipper /dev/ttyS1 115200"));
+    // Katapult is reopened at its own rate
+    let log = f.log();
+    let rebooted = log.iter().position(|l| l == "klipper rebooted").unwrap();
+    assert!(
+        log[rebooted..]
+            .iter()
+            .any(|l| l == "open raw /dev/ttyS1 250000")
+    );
+    assert_only_identify(&f);
+}
+
+/// Without Katapult the board goes silent (its ROM loader): exit 1,
+/// nothing written, the message says to switch it off and names the DFU
+/// device seen on USB.
+#[test]
+fn a_klipper_uart_board_without_katapult_says_switch_it_off() {
+    let mut f = klipper_fake();
+    f.has_katapult = false;
+    let e = run_with(&mut f, klipper_req()).unwrap_err();
+    assert_eq!(e.kind, ExitKind::Failed);
+    let m = e.message.to_string();
+    for want in [
+        "Katapult did not answer on /dev/ttyS1 at 250000 baud",
+        "nothing was written",
+        "The board left Klipper",
+        "ROM loader",
+        "Switch the board's power off now",
+        "seen on USB: 0483:df11 STM32 ROM USB DFU on 1-1.4",
+        "install Katapult",
+    ] {
+        assert!(m.contains(want), "{want}: {m}");
+    }
+    assert!(f.dev().commands.is_empty());
+    assert_only_identify(&f);
+}
+
+/// The port cannot be opened again after Klipper's bootloader request:
+/// the failure says to switch the board off (it may be in its ROM loader),
+/// never that its old image is intact.
+#[test]
+fn a_klipper_uart_port_taken_after_the_request_says_switch_it_off() {
+    let mut f = klipper_fake();
+    f.has_katapult = false;
+    f.taken_after_request = true;
+    let e = run_with(&mut f, klipper_req()).unwrap_err();
+    assert_eq!(e.kind, ExitKind::Failed);
+    let m = e.message.to_string();
+    for want in [
+        "cannot be opened again",
+        "nothing was written",
+        "The board left Klipper",
+        "Switch the board's power off now",
+        "seen on USB: 0483:df11 STM32 ROM USB DFU on 1-1.4",
+    ] {
+        assert!(m.contains(want), "{want}: {m}");
+    }
+    assert!(!m.contains("intact"), "{m}");
+    assert!(f.dev().commands.is_empty());
+    assert_only_identify(&f);
+}
+
+/// The pre-check of a Klipper UART board checks the backup directory: an
+/// unwritable one is refused with nothing sent but identify.
+#[test]
+fn the_precheck_of_a_klipper_uart_board_checks_the_backup_directory() {
+    let d = crate::backup::test_dir("uart-klipper-precheck");
+    let file = d.join("a-file");
+    std::fs::write(&file, "x").unwrap();
+    let mut f = klipper_fake();
+    kiseki_link::owner::private_lock_dir_for_tests();
+    let r = Request {
+        auto_backup: crate::tests_katapult::auto_req(&file.join("backups")).auto_backup,
+        ..klipper_req()
+    };
+    let e = crate::precheck(&plan_of(target(), r), &mut f).unwrap_err();
+    assert_eq!(e.kind, ExitKind::Refused);
+    assert!(e.message.to_string().contains("--backup-dir"), "{e}");
+    assert!(!f.klipper.borrow().rebooted);
+    assert_only_identify(&f);
+}
+
+/// A port another process holds (a running Klipper host opens it
+/// exclusively): refused, nothing sent.
+#[test]
+fn a_held_uart_port_is_a_klipper_host_to_stop() {
+    let mut f = klipper_fake();
+    f.open_error = Some("Device or resource busy".into());
+    let e = run_with(&mut f, klipper_req()).unwrap_err();
+    assert_eq!(e.kind, ExitKind::Refused);
+    let m = e.message.to_string();
+    assert!(
+        m.contains("a Klipper host (or another program) holds /dev/ttyS1: stop it"),
+        "{m}"
+    );
+    assert!(f.klipper_sent.borrow().is_empty());
+    assert!(f.klipper.borrow().ids.is_empty());
+}
+
+/// `ks-fw backup` of a Klipper UART board: the same reboot, the record
+/// says Klipper.
+#[test]
+fn backup_of_a_klipper_uart_board() {
+    let dir = crate::backup::test_dir("uart-klipper-backup");
+    let mut f = klipper_fake();
+    let r = Request {
+        yes: true,
+        accept_unknown_state: true,
+        ..crate::backup::test_request(&dir, "main")
+    };
+    let e = run_backup(&mut f, r);
+    // Katapult is no longer seen after COMPLETE: the weak come-back check
+    assert!(e.is_ok(), "{:?}", e.err().map(|e| e.message.to_string()));
+    assert_read_only_the_window(&f);
+    assert_only_identify(&f);
+    let rec = crate::backup::test_record(&dir.join("main.backup.kdl"));
+    assert!(
+        matches!(rec.ran, crate::backup::Ran::Klipper { .. }),
+        "{:?}",
+        rec.ran
+    );
+}
+
+/// A Kiseki board and a waiting Katapult are never asked Klipper's
+/// identify.
+#[test]
+fn kiseki_and_katapult_on_a_uart_are_not_asked_klippers_identify() {
+    let mut f = UFake::new();
+    run(&mut f).unwrap();
+    assert!(!f.logged("open klipper"));
+    let mut f = UFake::new();
+    f.s.borrow_mut().phase = Phase::Boot;
+    run_with(
+        &mut f,
+        Request {
+            port: Some(TTY.into()),
+            yes: true,
+            ..Request::default()
+        },
+    )
+    .unwrap();
+    assert!(!f.logged("open klipper"));
+    assert!(f.klipper_sent.borrow().is_empty());
 }

@@ -41,8 +41,8 @@
 use crate::backup::{LinkRec, Origin, Ran};
 use crate::env::{EnterError, Env, Session};
 use crate::flow::{
-    Known, came_back_as, check_known, held_by_another, identity_claims, owned, port_held,
-    prechecked, stop_if_interrupted,
+    Known, came_back_as, check_known, held_by_another, identity_claims, owned, prechecked,
+    stop_if_interrupted,
 };
 use crate::katapult::client::{Client, KError, Port, Retry};
 use crate::katflow::{confirm_reset, in_bootloader, layout_note, unconfirmable, write_session};
@@ -332,13 +332,15 @@ fn open_raw(
     baud: u32,
 ) -> Result<Box<dyn Port>, Failure> {
     env.open_katapult_uart(path, baud)
-        .map_err(|e| open_failure(name, &e))
+        .map_err(|e| open_failure(name, path, &e))
 }
 
 /// The refusal of a port that cannot be opened before anything was sent.
-fn open_failure(name: &str, e: &str) -> Failure {
+/// A port another process holds: a running Klipper host opens its port
+/// exclusively, so that is how one shows.
+fn open_failure(name: &str, path: &str, e: &str) -> Failure {
     if held_by_another(e) {
-        return port_held(name, e);
+        return crate::klipper::klipper_host_holds(name, path, e);
     }
     Failure::refused(
         Message::error(format!("{name}: {e}: nothing was sent")).help(
@@ -535,35 +537,20 @@ fn running(
     let req = &p.request;
     let mut s = env
         .open_uart(path, r.link)
-        .map_err(|e| open_failure(name, &e))?;
-    let ident = s.identify().map_err(|e| {
-        Failure::refused(
-            Message::error(if r.link == r.katapult {
-                format!(
-                    "{name}: {path} answers neither Katapult's CONNECT nor Kiseki's Identify at {} baud ({e})",
-                    r.link
-                )
-            } else {
-                format!(
-                    "{name}: {path} answers neither Katapult's CONNECT at {} baud nor Kiseki's Identify at {} baud ({e})",
-                    r.katapult, r.link
-                )
-            })
-            .detail(
-                "a UART has no 1200-baud touch: a board that runs other firmware cannot be reset into Katapult from here",
-            )
-            .help(format!(
-                "enter Katapult by hand (a double reset, or its button, if its build has them) and run this again: a waiting \
-                 Katapult is found on the port; check that the image runs the UART at {} baud (the link's `baud=`) and \
-                 Katapult at {} baud ({}); if the link's `baud=` was just changed, the board still runs its old rate: \
-                 `ks-device --serial {path} --baud <old rate> bootloader`, then this command with `--port {path} --yes`; \
-                 or write it through a debug probe (`ks-fw debug-run --dead-board`)",
-                r.link,
-                r.katapult,
-                r.katapult_source()
-            )),
-        )
-    })?;
+        .map_err(|e| open_failure(name, path, &e))?;
+    let ident = match s.identify() {
+        Ok(i) => i,
+        Err(e) => {
+            // Neither Katapult nor Kiseki: Klipper's identify at
+            // --klipper-baud (slice 4), nothing else is sent to it.
+            drop(s);
+            let kb = p.request.klipper_baud.unwrap_or(r.link);
+            if let Some(d) = crate::klipper::ask_identify(p, env, name, path, kb, Some(kb))? {
+                return from_klipper(p, env, name, path, r, kb, &d, img, check);
+            }
+            return Err(neither(name, path, r, kb, &e));
+        }
+    };
     let got = ident.device_id.to_string();
     if let Some(id) = &t.id
         && got != *id
@@ -640,6 +627,172 @@ fn running(
     res
 }
 
+/// Slice 4: the port holds a board running Klipper for this chip at `kb`
+/// baud (checked by [`crate::klipper::ask_identify`]). Its state is
+/// unknown and its identity unchecked beyond the chip family: confirmed on
+/// a terminal, or by `--yes --accept-unknown-state`. Then `0x7E` and
+/// Klipper's 32-byte bootloader request at `kb`, the port reopened at
+/// Katapult's rate, CONNECT until Katapult answers, and the session (the
+/// backup, the write, the come-back check).
+#[allow(clippy::too_many_arguments)]
+fn from_klipper(
+    p: &FlashPlan,
+    env: &mut dyn Env,
+    name: &str,
+    path: &str,
+    r: Rates,
+    kb: u32,
+    d: &crate::klipper::Dictionary,
+    img: &[u8],
+    check: bool,
+) -> Result<String, Failure> {
+    let req = &p.request;
+    let (reasons, _) = check_known(
+        p,
+        env,
+        name,
+        &Known::Unknown(
+            "it runs Klipper, whose state this tool cannot read; make sure no Klipper host runs for this board: the \
+             request resets it whatever it is doing"
+                .into(),
+        ),
+    )?;
+    if check {
+        unconfirmable(env, name, &reasons)?;
+        // The backup's directory, as before the request below.
+        crate::backup::check_dir(p)?;
+        return Ok(prechecked(name));
+    }
+    if !env.interactive() && !(req.yes && req.accept_unknown_state) {
+        return Err(Failure::refused(
+            Message::error(format!(
+                "{name}: {path} runs Klipper, so its state is unknown, no Klipper host may run for it, Katapult must be \
+                 installed, and which board this is is checked only by its chip family, and there is no terminal to ask: \
+                 nothing was sent but identify"
+            ))
+            .help(
+                "run it on a terminal, or, once no Klipper host runs for this board, Katapult is installed and the axes are \
+                 supported, with --yes --accept-unknown-state",
+            ),
+        ));
+    }
+    stop_if_interrupted(env, name)?;
+    env.gap();
+    let how = format!("Klipper's bootloader request at {kb} baud");
+    let at = format!(" and its UART at {} baud", r.katapult);
+    for l in crate::klipper::confirm_lines(p, path, d, &how, &at) {
+        env.notice(&l);
+    }
+    env.notice(&format!(
+        "Resetting into Katapult {}",
+        crate::backup::purpose(p, img)
+    ));
+    crate::backup::before_reset(p, env)?;
+    // Unknown state and an identity checked only by the chip family: one
+    // question on a terminal (asked even after --yes alone), none after
+    // --yes --accept-unknown-state.
+    if env.interactive() && !(req.yes && req.accept_unknown_state) {
+        env.gap();
+        for c in &reasons {
+            env.notice(c);
+        }
+        if !crate::confirm::go_ahead(env) {
+            return Err(Failure::refused("not confirmed"));
+        }
+    } else {
+        confirm_reset(p, env, name, &reasons)?;
+    }
+    let origin = origin_of(
+        Ran::Klipper {
+            evidence: format!("{path} answers Klipper's identify at {kb} baud: app Klipper"),
+            version: d.version.clone(),
+            mcu: d.mcu.clone(),
+        },
+        None,
+        path,
+        r,
+    );
+    let new_id = p.new_id.clone().unwrap_or_default();
+    env.hold_interrupts(true);
+    let res = (|| {
+        let mut port = env.open_klipper(path, kb).map_err(|e| {
+            if held_by_another(&e) {
+                crate::klipper::klipper_host_holds(name, path, &e)
+            } else {
+                Failure::refused(format!("{name}: {e}: nothing was sent but identify"))
+            }
+        })?;
+        let sent = port
+            .send(&[crate::klipper::SYNC], AFTER_RESET_WAIT)
+            .and_then(|()| port.send(&crate::klipper::BOOTLOADER_REQUEST, AFTER_RESET_WAIT));
+        drop(port);
+        if let Err(crate::katapult::client::SendError::Link(e)) = sent {
+            return Err(Failure::failed(
+                Message::error(format!(
+                    "{name}: Klipper's bootloader request on {path} failed ({e}): nothing was written"
+                ))
+                .detail("it may have reached the board: if Katapult does not answer, switch the board's power off"),
+            ));
+        }
+        env.gap();
+        env.line(&format!(
+            "Sent Klipper's bootloader request on {path} at {kb} baud"
+        ));
+        let c = wait_for_katapult(p, env, name, path, r, true)?;
+        write_session(
+            p,
+            env,
+            name,
+            c,
+            img,
+            &format!("{path} at {} baud", r.katapult),
+            &recover(path),
+            &origin,
+        )?;
+        if p.request.backup.is_some() {
+            return come_back_backup(p, env, name, path, r, &origin.ran);
+        }
+        come_back(p, env, name, path, r, &new_id)
+    })();
+    env.hold_interrupts(false);
+    res
+}
+
+/// The refusal of a port that answers neither Katapult's CONNECT, nor
+/// Kiseki's Identify, nor Klipper's identify at `kb`: nothing was sent but
+/// those probes.
+fn neither(name: &str, path: &str, r: Rates, kb: u32, e: &str) -> Failure {
+    Failure::refused(
+
+            Message::error(if r.link == r.katapult {
+                format!(
+                    "{name}: {path} answers neither Katapult's CONNECT nor Kiseki's Identify at {} baud ({e}), nor Klipper's \
+                     identify at {kb} baud (--klipper-baud)",
+                    r.link
+                )
+            } else {
+                format!(
+                    "{name}: {path} answers neither Katapult's CONNECT at {} baud, nor Kiseki's Identify at {} baud ({e}), nor \
+                     Klipper's identify at {kb} baud (--klipper-baud)",
+                    r.katapult, r.link
+                )
+            })
+            .detail(
+                "a UART has no 1200-baud touch: a board that runs other firmware than Klipper cannot be reset into Katapult from here",
+            )
+            .help(format!(
+                "enter Katapult by hand (a double reset, or its button, if its build has them) and run this again: a waiting \
+                 Katapult is found on the port; check that the image runs the UART at {} baud (the link's `baud=`) and \
+                 Katapult at {} baud ({}); if the link's `baud=` was just changed, the board still runs its old rate: \
+                 `ks-device --serial {path} --baud <old rate> bootloader`, then this command with `--port {path} --yes`; \
+                 or write it through a debug probe (`ks-fw debug-run --dead-board`)",
+                r.link,
+                r.katapult,
+                r.katapult_source()
+            )),
+    )
+}
+
 /// The bootloader request over the UART link, the wait for Katapult on the
 /// same port, the write and the come-back check.
 #[allow(clippy::too_many_arguments)]
@@ -693,7 +846,7 @@ fn reset_and_write(
     // The session's port is closed before the raw one opens (an exclusive
     // open each).
     drop(s);
-    let c = wait_for_katapult(p, env, name, path, r)?;
+    let c = wait_for_katapult(p, env, name, path, r, false)?;
     write_session(
         p,
         env,
@@ -718,18 +871,31 @@ fn wait_for_katapult(
     name: &str,
     path: &str,
     r: Rates,
+    klipper: bool,
 ) -> Result<Client<Box<dyn Port>>, Failure> {
-    let port = env.open_katapult_uart(path, r.katapult).map_err(|e| {
-        Failure::failed(
-            Message::error(format!(
+    let port = match env.open_katapult_uart(path, r.katapult) {
+        Ok(port) => port,
+        Err(e) => {
+            let m = Message::error(format!(
                 "{name} was asked into Katapult, but {path} cannot be opened again ({e}): nothing was written"
-            ))
-            .detail(format!(
-                "{name} waits in Katapult or runs its old image; its old image is intact"
-            ))
-            .detail(recover(path)),
-        )
-    })?;
+            ));
+            return Err(Failure::failed(if klipper {
+                // The board left Klipper (decision 9): without Katapult it
+                // is in its ROM loader now, where some boards power a
+                // heater.
+                let mut roms = Vec::new();
+                crate::klipper::note_rom_loaders(env, &mut roms);
+                crate::klipper::not_in_katapult(m, &roms, true)
+                    .detail(format!("or it waits in Katapult on {path}"))
+                    .detail(recover(path))
+            } else {
+                m.detail(format!(
+                    "{name} waits in Katapult or runs its old image; its old image is intact"
+                ))
+                .detail(recover(path))
+            }));
+        }
+    };
     let mut c = Client::new(port, env.clock());
     c.retry = Retry {
         reply_timeout: AFTER_RESET_WAIT,
@@ -753,6 +919,25 @@ fn wait_for_katapult(
             .detail_opt(layout_note(Some(assumption)))
             .detail(recover(path)),
         )),
+        Err(e) if klipper => {
+            // The board left Klipper: without Katapult it is in its ROM
+            // loader now, where some boards power a heater.
+            let mut roms = Vec::new();
+            crate::klipper::note_rom_loaders(env, &mut roms);
+            let m = Message::error(format!(
+                "Katapult did not answer on {path} at {} baud within {} s ({e}): nothing was written",
+                r.katapult,
+                p.timeouts.bootloader.as_secs()
+            ));
+            let m = crate::klipper::not_in_katapult(m, &roms, true);
+            Err(Failure::failed(m.help(format!(
+                "install Katapult (docs/user/05-flashing.md \"Installing Katapult\"), or check that it is built for {} baud ({}) \
+                 and its application start {:#010x}",
+                r.katapult,
+                r.katapult_source(),
+                p.target.app_start
+            ))))
+        }
         Err(e) => Err(Failure::failed(
             Message::error(format!(
                 "Katapult did not answer on {path} at {} baud within {} s ({e}): nothing was written",

@@ -531,6 +531,32 @@ and 5), with these choices:
   touch of a board that did not answer as Klipper it adds that its
   firmware may not reset on the touch.
 
+### As built: S4
+
+Slice 4 as designed, on the client of decision 9's issue
+(`klipper.rs`), with these choices:
+
+- In `uartflow::running`, after Kiseki's Identify fails, the Kiseki
+  session's port is closed and Klipper's `identify` runs at
+  `--klipper-baud` (default the link's `baud=`) on a port opened
+  exclusively; a held port (`EBUSY`) is refused as a Klipper host to
+  stop, on every open of the UART path.
+- The checks are the dictionary's `app`, `config.MCU` and
+  `config.SERIAL_BAUD`, all before the question. A board that sends no
+  valid Klipper block is refused as before, the message naming
+  `--klipper-baud`.
+- The question is asked on a terminal unless both `--yes` and
+  `--accept-unknown-state` are given; without a terminal both are needed.
+  The auto-backup's directory check comes before it.
+- The request is `0x7E` and the 32-byte string on a fresh exclusive open
+  at `--klipper-baud`, closed at once; then CONNECT at Katapult's rate
+  (the board file's `bootloader "katapult" baud=`, else the link's)
+  until Katapult answers within `timeouts.bootloader`. On timeout the
+  message is the one above, with the ROM loaders seen on USB looked up
+  once when the wait ends.
+- The record is `ran "klipper" evidence=... version=... mcu=...`.
+- `--klipper-baud` exists on `flash` and `backup`.
+
 ## Where older text disagrees
 
 - `docs/katapult-interface.md` "UART": "a device running something other

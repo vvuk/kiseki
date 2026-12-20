@@ -306,6 +306,9 @@ pub struct Request {
     /// `--no-backup`: the backup was turned off; a notice says so before
     /// the confirmation of a board that would have been backed up.
     pub no_backup: bool,
+    /// `--klipper-baud`: the rate Klipper's `identify` and bootloader
+    /// request use on a UART (default: the link's `baud=`).
+    pub klipper_baud: Option<u32>,
 }
 
 /// The longest `probe-rs run` (`debug-run`): until the user stops it; a bound
