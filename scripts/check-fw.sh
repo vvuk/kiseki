@@ -11,7 +11,7 @@
 # where its header asks, fmt, the fw-support tests. Run when a change
 # touches what `fw/` builds.
 #
-# Usage: scripts/check-fw.sh [full] [--out DIR] [NAME...]
+# Usage: scripts/check-fw.sh [lint|images|tests...] [full] [--out DIR] [NAME...]
 #   (none)    normal: the test configs in fw/test-configs/*.kdl, one image
 #             per chip family and feature set: the images of the repo's
 #             printers, the tightest images for the size budgets, and each
@@ -22,6 +22,14 @@
 #             features left out, the bench image), and the F1 USB/CAN
 #             refusals at build.rs and compile_error. Rarely: on demand, or
 #             daily in CI.
+#   lint      the static checks only: fmt and the guards' self-tests
+#             (seconds). The landing gate runs every part's static checks
+#             first
+#   images    the images only: each test config's build and its checks,
+#             and with `full` the refusals
+#   tests     the fw-support tests only
+#             Any of these may be combined; without one, all three run, in
+#             the order lint, images, tests.
 #   --out DIR copy each image to DIR/<name>/ (<board>-<link>.elf, and .uf2),
 #             with DIR/<name>/print.txt (the `plan` text: options, hash,
 #             `same as:`). Without it nothing beyond fw/target is kept, and
@@ -47,13 +55,15 @@
 set -euo pipefail
 source "$(dirname "$0")/checks-lib.sh"
 
-usage() { echo "usage: $0 [full] [--out DIR] [NAME...]" >&2; exit 2; }
+usage() { echo "usage: $0 [lint|images|tests...] [full] [--out DIR] [NAME...]" >&2; exit 2; }
 full=0
+stages=""
 out=
 names=()
 while [ $# -gt 0 ]; do
     case "$1" in
         full) full=1 ;;
+        lint | images | tests) stages="$stages $1" ;;
         --out) [ $# -ge 2 ] || usage; out="$2"; shift ;;
         --out=*) out="${1#--out=}" ;;
         -*) usage ;;
@@ -61,6 +71,10 @@ while [ $# -gt 0 ]; do
     esac
     shift
 done
+# The stages asked for; none named: all three.
+stage() { [ -z "$stages" ] || case "$stages " in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
+[ ${#names[@]} -eq 0 ] || [ -z "$stages" ] || [ "$stages" = " images" ] \
+    || { echo "$0: NAME builds those images only: not with 'lint' or 'tests'" >&2; exit 2; }
 if [ -n "$out" ]; then
     mkdir -p "$out"
     out="$(cd "$out" && pwd)"
@@ -94,7 +108,7 @@ if [ ${#names[@]} -gt 0 ]; then
             fail "no test config '$n' in fw/test-configs or fw/test-configs/full"
         fi
     done
-else
+elif stage images; then
     files=("$TC"/*.kdl)
     [ "$full" = 0 ] || files+=("$TC"/full/*.kdl)
 fi
@@ -109,16 +123,15 @@ capture() {
     [ "$rc" -eq 0 ] || { printf '%s\n' "$CAPTURED" >&2; fail "$* (exit $rc)"; }
 }
 
-if [ ${#names[@]} -eq 0 ]; then
+if [ ${#names[@]} -eq 0 ] && stage lint; then
     cd "$ROOT/fw"
     step cargo fmt --check
-    step cargo test -p kiseki-fw-support --features build --target x86_64-unknown-linux-gnu
     step sh "$ROOT/fw/check-stack-frames-test.sh"
     step sh "$ROOT/fw/check-rp-ram-test.sh"
 fi
 cd "$ROOT"
 
-for f in "${files[@]}"; do
+for f in ${files[@]+"${files[@]}"}; do
     rel="${f#"$ROOT"/}"
     name="$(basename "$f" .kdl)"
     capture cargo fw plan --test-config "$rel"
@@ -145,7 +158,7 @@ for f in "${files[@]}"; do
     case " $checks " in *" clippy "*) step cargo fw clippy --test-config "$rel" ;; esac
 done
 
-if [ "$full" = 1 ] && [ ${#names[@]} -eq 0 ]; then
+if [ "$full" = 1 ] && [ ${#names[@]} -eq 0 ] && stage images; then
     # USB and CAN share the F103's packet SRAM. cargo fw refuses the
     # pair at plan time (scripts/check-fw-config.sh), so these two steps feed
     # the firmware an options file directly to prove its own refusals: the
@@ -195,8 +208,19 @@ if [ "$full" = 1 ] && [ ${#names[@]} -eq 0 ]; then
         --features rp2040
 fi
 
+# The fw-support tests last: the longest fixed step (minutes).
+if [ ${#names[@]} -eq 0 ] && stage tests; then
+    cd "$ROOT/fw"
+    step cargo test -p kiseki-fw-support --features build --target x86_64-unknown-linux-gnu
+    cd "$ROOT"
+fi
+
 if [ ${#names[@]} -gt 0 ]; then
     finish "${names[*]}"
+elif [ -n "$stages" ]; then
+    label="${stages# }"
+    [ "$full" = 0 ] || label="$label, full"
+    finish "$label"
 elif [ "$full" = 1 ]; then
     finish full
 else

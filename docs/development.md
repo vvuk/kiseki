@@ -11,10 +11,10 @@ so the cost of the checks can be tracked:
 
 | script | contents |
 |---|---|
-| `scripts/check-host.sh [gate] [affected]` | the host workspace block below: fmt, clippy, the device crates' no_std cross-build first (they fail fast), then the tests (`cargo test-quick`; `gate`: `cargo test-gate`; `affected`: limited to the tests selected by change, "Tests selected by change" below) and doc-tests |
+| `scripts/check-host.sh [lint\|tests] [gate] [affected]` | the host workspace block below: fmt, clippy, the device crates' no_std cross-build first (they fail fast), then the tests (`cargo test-quick`; `gate`: `cargo test-gate`; `affected`: limited to the tests selected by change, "Tests selected by change" below) and doc-tests; `lint` runs only the first group, `tests` only the second |
 | `scripts/check-fw-config.sh` | `cargo fw plan ...` for every board, printer config device and build option, and the flash plans; builds no image |
-| `scripts/check-fw.sh [full] [--out DIR] [NAME...]` | the firmware workspace: the test configs of the normal set or of every variation ("Firmware checks: normal and full" below); `--out DIR` keeps each image in `DIR/<name>/`, `NAME` builds only those files |
-| `scripts/check-web.sh` | `npm ci`, check, lint, test, build in `web/` |
+| `scripts/check-fw.sh [lint\|images\|tests...] [full] [--out DIR] [NAME...]` | the firmware workspace: fmt and the guards' self-tests (`lint`), the test configs of the normal set or of every variation (`images`, "Firmware checks: normal and full" below), the fw-support tests (`tests`); no stage word runs all three; `--out DIR` keeps each image in `DIR/<name>/`, `NAME` builds only those files |
+| `scripts/check-web.sh [lint\|tests]` | `npm ci`, check, lint (`lint`), test, build (`tests`) in `web/` |
 | `scripts/check-miri.sh` | the two Miri lines (landing gate only) |
 | `scripts/landing-gate.sh [WORD...]` | the gate runner: an agent's validation run, with `land` the landing gate, with `docs-land` the landing of a documentation-only branch; one run at a time ("The gate runner" below) |
 
@@ -126,7 +126,8 @@ runner, whose lock keeps the machine to one heavy run at a time.
 `scripts/landing-gate.sh [WORD...]` (`--help` lists the words), in the
 branch's workspace. It runs the parts `fw-config` (`check-fw-config.sh`)
 and `host` (`check-host.sh`) unless `no-fw-config` or `no-host` is given,
-then the sets the words name (`fw`, `fw-full`, `web`, `miri`). Without
+and the sets the words name (`fw`, `fw-full`, `web`, `miri`), cheapest
+first (step 3 below). Without
 `land` it is a validation run (an agent's own checks; the branch need not
 be rebased); with `land` it is the landing gate. `docs-land`, a word that
 takes no other, lands a branch that changes documentation only: regular
@@ -170,16 +171,23 @@ that is accepted (no image's behaviour changes).
    list comes from `scripts/affected-filter.sh --not-docs` (a `jj diff`
    template with each side's path and file type); a failing `jj diff`
    fails the run (exit 1).
-3. **The checks.** Without `land`: `check-fw-config.sh`, `check-host.sh`
-   (or `check-host.sh affected`). With `land`: `check-fw-config.sh`,
-   `check-host.sh gate affected` (fmt, clippy and the no_std build in
-   full, `cargo test-gate` on the tests selected by change, the doc-tests
-   in full), then `cargo test-realtime` on its own, on the same selection;
-   when the selection holds none of the serial step's tests (`cargo nextest
-   list --profile realtime -E <selection>`), the step is skipped. With
-   `full` (with or without `land`): `check-host.sh gate` and the whole
-   serial step, no selection. Then the sets the words name. With
-   `docs-land`: none. At the end (also on a failure) it prints each
+3. **The checks**, cheapest first, so that a run fails as early as it
+   can; the first failure ends the run. First every asked part's static
+   checks: `check-host.sh lint` (fmt, the selection's self-test, clippy,
+   the no_std build, always in full), `check-fw.sh lint` (fmt, the
+   guards' self-tests), `check-web.sh lint` (`npm ci`, check, lint). Then
+   `check-fw-config.sh`. Then the tests and builds from the shortest to
+   the longest: `check-web.sh tests`, `check-fw.sh tests` (fw-support),
+   `check-fw.sh images` (with `full` for `fw-full`), the host tests, the
+   serial step, `check-miri.sh`. The host tests: without `land`,
+   `check-host.sh tests` (or `tests affected`); with `land`,
+   `check-host.sh tests gate affected` (`cargo test-gate` on the tests
+   selected by change, the doc-tests in full), then `cargo test-realtime`
+   on its own, on the same selection; when the selection holds none of
+   the serial step's tests (`cargo nextest list --profile realtime -E
+   <selection>`), the step is skipped. With `full` (with or without
+   `land`): `check-host.sh tests gate` and the whole serial step, no
+   selection. With `docs-land`: none. At the end (also on a failure) it prints each
    part's duration, the total, the mode, the parts left out, which tests
    were selected and why (the filter's own lines), what the serial step
    ran or why it was skipped, the notes and whether Miri ran.
@@ -209,8 +217,8 @@ how a node maps to an option fails that test until the pin is rewritten
 (`KISEKI_PIN_TEST_CONFIGS=write`, the test's doc) and its diff reviewed.
 
 Building every firmware variation takes long, and most variations differ
-from another image by one option. `scripts/check-fw.sh` runs fmt and the
-fw-support tests, then builds the **normal** set: the build tool's tightest
+from another image by one option. `scripts/check-fw.sh` runs fmt, builds
+the **normal** set and runs the fw-support tests. The normal set is the build tool's tightest
 real image (`trident-tool`, EBB36 CAN) and, per chip family, the images of
 the repo's printers and the most complete feature images (so every optional
 feature, I2C, SPI, accelerometer, socket modules, CAN bridge, timed steps,
@@ -431,7 +439,7 @@ Build settings for fast iteration (user decisions 2026-12-09):
   the no_std build still run. No change at all selects every test. A
   selection that holds no test passes (nextest warns). The filter's own
   checks, `scripts/test-affected-filter.sh` (synthetic diffs through
-  `--stdin`), run first in `check-host.sh`. The landing gate (`land`) always runs this
+  `--stdin`), run with fmt and clippy in `check-host.sh lint`. The landing gate (`land`) always runs this
   selection; a validation run does with the word `affected`, for
   iterating (the check before review stays the full validation run). The
   word `full` runs every test instead. The filter prints what it chose and

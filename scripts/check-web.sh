@@ -6,16 +6,41 @@
 # Web front end (Node 22): only when `web/`, the telemetry format or
 # `kiseki-api` changed.
 #
-# Usage: scripts/check-web.sh
+# Usage: scripts/check-web.sh [lint|tests]
+#   (none)  both, in that order
+#   lint    `npm ci`, then the static checks (svelte-check, eslint). The
+#           landing gate runs every part's static checks first
+#   tests   the tests and the build, on the `node_modules` the lint stage
+#           installed (`npm ci` first when there is none)
 set -euo pipefail
 source "$(dirname "$0")/checks-lib.sh"
 
+lint=1 tests=1
+case "${1:-}" in
+    "") ;;
+    lint) tests=0 ;;
+    tests) lint=0 ;;
+    *) echo "usage: $0 [lint|tests]" >&2; exit 2 ;;
+esac
+[ "$#" -le 1 ] || { echo "usage: $0 [lint|tests]" >&2; exit 2; }
+
 cd "$ROOT/web"
-step npm ci
-step npm run check
-step npm run lint
-step npm test
-step npm run build
-# Both pages are built: the printer page and Setup (`/setup/`).
-step test -f dist/index.html -a -f dist/setup/index.html
-finish
+if [ "$lint" = 1 ]; then
+    step npm ci
+    step npm run check
+    step npm run lint
+fi
+if [ "$tests" = 1 ]; then
+    [ "$lint" = 1 ] || [ -d node_modules ] || step npm ci
+    step npm test
+    step npm run build
+    # Both pages are built: the printer page and Setup (`/setup/`).
+    step test -f dist/index.html -a -f dist/setup/index.html
+fi
+if [ "$lint" = 0 ]; then
+    finish tests
+elif [ "$tests" = 0 ]; then
+    finish lint
+else
+    finish
+fi

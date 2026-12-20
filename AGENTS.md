@@ -230,7 +230,7 @@ named.
 |---|---|---|---|
 | `fw-config` (default) | `check-fw-config.sh` | `cargo fw plan ...` for every board, device and option, flash dry runs | always; add a line for a new board, config, device or option |
 | `host` (default) | `check-host.sh` | fmt, clippy, the device crates' no_std build, `cargo test-quick`, doc-tests; with `land`: `cargo test-gate`, then `cargo test-realtime` alone, both on the tests selected by change (below) | always (`affected`: the selection without `land`) |
-| `fw` | `check-fw.sh` | fmt, fw-support tests, every image in `fw/test-configs/` | when the change touches what `fw/` builds |
+| `fw` | `check-fw.sh` | fmt, every image in `fw/test-configs/`, fw-support tests | when the change touches what `fw/` builds |
 | `fw-full` | `check-fw.sh full` | also `fw/test-configs/full/` and the F1 refusals | a change to build options or board selection |
 | `web` | `check-web.sh` | web front end (Node 22) | when `web/`, the telemetry format or `kiseki-api` changed |
 | `miri` | `check-miri.sh` | both Miri lines (nightly) | with `land` only, for `fw/kiseki-fw-support`, `kiseki-fw-core`, `kiseki-proto`, `kiseki-motion-eval`, `kiseki-link` |

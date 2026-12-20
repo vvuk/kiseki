@@ -13,14 +13,21 @@
 #
 # Usage: scripts/landing-gate.sh [WORD...]
 #
+# The run goes cheapest first: every part's static checks (fmt, clippy,
+# the no_std build, the firmware's fmt, the web front end's check and lint),
+# then fw-config, then the tests and builds from the shortest to the
+# longest (web, fw-support tests, firmware images, host tests, the serial
+# step, Miri). The first failure ends it.
+#
 # Parts, on by default:
 #
 #   fw-config  the build tool's resolve lines (check-fw-config.sh)
-#   host       without land: the everyday host checks (check-host.sh: fmt,
-#              clippy, the no_std build, `cargo test-quick`, doc-tests);
-#              with land: `check-host.sh gate affected` (fmt, clippy and the
-#              no_std build in full; `cargo test-gate` on the tests selected
-#              by change, see below; doc-tests in full), then the serial
+#   host       `check-host.sh lint` (fmt, clippy, the no_std build, always
+#              in full), then later its tests: without land
+#              `check-host.sh tests` (`cargo test-quick`, doc-tests); with
+#              land `check-host.sh tests gate affected` (`cargo test-gate`
+#              on the tests selected by change, see below; doc-tests in
+#              full), then the serial
 #              step `cargo test-realtime` alone on the same selection,
 #              skipped when the selection holds none of its tests
 #
@@ -36,15 +43,17 @@
 #   no-fw-config, no-host  leave that part out (e.g. a documentation-only
 #            change); refused with land
 #   affected without land: `cargo test-quick` on the tests selected by
-#            change (check-host.sh affected), for iterating; with land it is
+#            change (check-host.sh tests affected), for iterating; with land it is
 #            what land does anyway
-#   full     every host test, no selection: `check-host.sh gate`, then the
+#   full     every host test, no selection: `check-host.sh tests gate`, then the
 #            whole serial step `cargo test-realtime`; with land at the
 #            landing gate, without land as a validation run (the nightly
 #            run on main: docs/development.md "Tests selected by change")
-#   fw       the normal firmware checks (check-fw.sh)
-#   fw-full  every firmware variation (check-fw.sh full; instead of fw)
-#   web      the web front end (check-web.sh)
+#   fw       the normal firmware checks (check-fw.sh lint, then tests,
+#            then images)
+#   fw-full  every firmware variation (as fw, the images with `full`;
+#            instead of fw)
+#   web      the web front end (check-web.sh lint, then tests)
 #   miri     both Miri lines (check-miri.sh); with land, required when the
 #            branch touches what they cover (MIRI_PATHS below): the gate
 #            refuses to start without it or skip-miri
@@ -340,10 +349,10 @@ else
     mode="validation (no land; main is not moved)"
 fi
 # What the host part runs, from the same filter check-host.sh asks.
-host_label="check-host (fmt, clippy, no_std, cargo test-quick, doc-tests)"
+host_label="check-host tests (cargo test-quick, doc-tests)"
 tests_line="every test except the slow ones and the serial step's (cargo test-quick)"
 if [ "$land" = 1 ] || [ "$full" = 1 ]; then
-    host_label="check-host gate (fmt, clippy, no_std, cargo test-gate, doc-tests)"
+    host_label="check-host tests gate (cargo test-gate, doc-tests)"
     tests_line="every test (full)"
 fi
 if [ "$select" = 1 ]; then
@@ -356,10 +365,10 @@ if [ "$select" = 1 ]; then
             tests_line="selected by change: $selection; doc-tests in full" ;;
     esac
     if [ "$land" = 1 ]; then
-        host_label="check-host gate affected (fmt, clippy, no_std in full; cargo test-gate on $limit)"
+        host_label="check-host tests gate affected (cargo test-gate on $limit)"
     else
         mode="$mode, affected"
-        host_label="check-host affected (fmt, clippy, no_std in full; cargo test-quick on $limit)"
+        host_label="check-host tests affected (cargo test-quick on $limit)"
     fi
 fi
 [ "$full" = 0 ] || mode="$mode, full"
@@ -437,7 +446,22 @@ else
 fi
 
 # --- The checks ------------------------------------------------------------
+# Cheapest first, so that a run fails as early as it can: every part's
+# static checks (formatting, lints, the no_std build: seconds to a minute),
+# then the build tool's resolve lines (about half a minute), then the tests
+# and builds from the shortest to the longest: the web tests and build, the
+# fw-support tests, the firmware images, the host tests, the serial step,
+# Miri.
+[ "$host" = 0 ] || part "check-host lint (fmt, filter self-test, clippy, no_std)" "$ROOT/scripts/check-host.sh" lint
+[ -z "$fw" ] || part "check-fw lint (fmt, guard self-tests)" "$ROOT/scripts/check-fw.sh" lint
+[ "$web" = 0 ] || part "check-web lint (npm ci, check, lint)" "$ROOT/scripts/check-web.sh" lint
 [ "$fw_config" = 0 ] || part "check-fw-config" "$ROOT/scripts/check-fw-config.sh"
+[ "$web" = 0 ] || part "check-web tests (test, build)" "$ROOT/scripts/check-web.sh" tests
+[ -z "$fw" ] || part "check-fw tests (fw-support)" "$ROOT/scripts/check-fw.sh" tests
+case "$fw" in
+    normal) part "check-fw images (normal)" "$ROOT/scripts/check-fw.sh" images ;;
+    full) part "check-fw images full" "$ROOT/scripts/check-fw.sh" images full ;;
+esac
 # The serial step's own tests among the selection: how many (nextest's
 # list of the realtime profile, intersected with the filter; the test
 # binaries are built by then). A failing list runs the step.
@@ -456,9 +480,9 @@ realtime() {
 }
 if [ "$land" = 1 ] || [ "$full" = 1 ]; then
     if [ "$select" = 1 ]; then
-        part "$host_label" "$ROOT/scripts/check-host.sh" gate affected
+        part "$host_label" "$ROOT/scripts/check-host.sh" tests gate affected
     else
-        part "$host_label" "$ROOT/scripts/check-host.sh" gate
+        part "$host_label" "$ROOT/scripts/check-host.sh" tests gate
     fi
     if [ "$select" = 0 ] || [ -z "$selection" ]; then
         serial_line="every test of the serial step"
@@ -475,15 +499,10 @@ if [ "$land" = 1 ] || [ "$full" = 1 ]; then
         fi
     fi
 elif [ "$host" = 1 ] && [ "$select" = 1 ]; then
-    part "$host_label" "$ROOT/scripts/check-host.sh" affected
+    part "$host_label" "$ROOT/scripts/check-host.sh" tests affected
 elif [ "$host" = 1 ]; then
-    part "$host_label" "$ROOT/scripts/check-host.sh"
+    part "$host_label" "$ROOT/scripts/check-host.sh" tests
 fi
-case "$fw" in
-    normal) part "check-fw (normal)" "$ROOT/scripts/check-fw.sh" ;;
-    full) part "check-fw full" "$ROOT/scripts/check-fw.sh" full ;;
-esac
-[ "$web" = 0 ] || part "check-web" "$ROOT/scripts/check-web.sh"
 [ "$miri" = 0 ] || part "check-miri" "$ROOT/scripts/check-miri.sh"
 
 # --- Postflight ------------------------------------------------------------
