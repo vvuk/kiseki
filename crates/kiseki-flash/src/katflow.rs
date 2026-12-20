@@ -191,7 +191,10 @@ pub(crate) fn confirm_reset(
         if !crate::confirm::go_ahead(env) {
             return Err(Failure::refused("not confirmed"));
         }
-    } else if env.interactive() && !p.request.yes {
+    } else if env.interactive()
+        && !p.request.yes
+        && !p.request.restore.as_ref().is_some_and(|s| s.confirmed)
+    {
         env.gap();
         if !crate::confirm::go_ahead(env) {
             return Err(Failure::refused("not confirmed"));

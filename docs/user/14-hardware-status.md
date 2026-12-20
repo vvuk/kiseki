@@ -94,7 +94,7 @@ Seven notes on these boards:
 | flashing through Katapult over CAN, a board already waiting in Katapult | tested |
 | flashing through Katapult over CAN, the reset into Katapult from a running Kiseki image | not tested |
 | moving a board that runs Klipper in one run | not tested |
-| backing up a board's firmware through Katapult (`ks-fw backup`, and before a flash over other firmware), and restoring it (`ks-fw restore`) | not tested |
+| backing up a board's firmware through Katapult (`ks-fw backup`, and before a flash over other firmware), and restoring it (`ks-fw restore`), one board or every board of a printer | not tested |
 | flashing an RP2040 through its ROM bootloader | tested |
 | flashing with a debug probe | not tested |
 | flashing every board of a printer in one run | not tested |

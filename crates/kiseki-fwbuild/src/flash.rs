@@ -35,6 +35,7 @@ pub fn target(p: &Plan) -> Target {
         uart_baud: f.uart_baud,
         katapult_baud: f.katapult_baud,
         prebuilt: p.prebuilt,
+        bridge: f.bridge.clone(),
     }
 }
 
@@ -136,6 +137,64 @@ pub fn backup_dir(
     }
 }
 
+/// The automatic backup of `device` in `dir` that a restore takes: the
+/// newest `<device>-<YYYYMMDDTHHMMSSZ>.bin` that is a complete pair
+/// ([`kiseki_flash::restore::load`]) recorded as firmware other than
+/// Kiseki (Klipper or another). A newer one that is not is skipped, and
+/// said in the second part (its file and why): a damaged or half pair, one
+/// recorded as Kiseki, or one taken of a board already waiting in Katapult
+/// (what it held then may be the part of an image a failed flash wrote). A
+/// partial backup's name never matches.
+pub fn newest_backup(
+    dir: &std::path::Path,
+    device: &str,
+) -> (Option<std::path::PathBuf>, Vec<String>) {
+    use kiseki_flash::backup::Ran;
+    let mut skipped = Vec::new();
+    let mut all = stamped_backups(dir, device);
+    all.sort_unstable_by(|a, b| b.cmp(a));
+    for (_, p) in all {
+        let why = match kiseki_flash::restore::load(&p) {
+            Err(e) => e.message.text.clone(),
+            Ok(s) => match s.record.ran {
+                Ran::Klipper { .. } | Ran::Other { .. } => return (Some(p), skipped),
+                Ran::Kiseki { .. } => "recorded as a Kiseki image".into(),
+                Ran::Unknown { .. } => {
+                    "taken of a board already waiting in Katapult: what it held may be part of an \
+                                        image a failed flash wrote"
+                        .into()
+                }
+            },
+        };
+        skipped.push(format!("{}: {why}", p.display()));
+    }
+    (None, skipped)
+}
+
+/// Every `<device>-<YYYYMMDDTHHMMSSZ>.bin` in `dir`, with its stamp.
+fn stamped_backups(dir: &std::path::Path, device: &str) -> Vec<(String, std::path::PathBuf)> {
+    let stamp = |s: &str| {
+        let b = s.as_bytes();
+        b.len() == 16
+            && b[8] == b'T'
+            && b[15] == b'Z'
+            && b[..8].iter().chain(&b[9..15]).all(u8::is_ascii_digit)
+    };
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    rd.filter_map(Result::ok)
+        .filter_map(|e| {
+            let n = e.file_name().into_string().ok()?;
+            let s = n
+                .strip_prefix(device)?
+                .strip_prefix('-')?
+                .strip_suffix(".bin")?;
+            stamp(s).then(|| (s.to_string(), e.path()))
+        })
+        .collect()
+}
+
 /// `flash`'s automatic backup ([`kiseki_flash::AutoBackup`]), unless
 /// `--no-backup`, `debug-run` or `backup`.
 pub fn auto_backup(
@@ -163,6 +222,102 @@ pub fn auto_backup(
 mod tests {
     use super::backup_dir;
     use std::path::Path;
+
+    /// A complete automatic backup pair `<device>-<stamp>` in `d`, recorded
+    /// as having run `ran`.
+    fn pair(d: &Path, stem: &str, ran: kiseki_flash::backup::Ran) {
+        use kiseki_flash::backup::{BackupRecord, LinkRec, sha256_hex};
+        let data = vec![0x5A; 64];
+        let rec = BackupRecord {
+            taken: "2026-12-19T10:22:31Z".into(),
+            tool: "ks-fw test".into(),
+            device: Some("tool".into()),
+            config: None,
+            board: "b".into(),
+            chip: "STM32G0B1RE".into(),
+            family: "stm32g0b1".into(),
+            katapult: kiseki_flash::katapult::proto::ConnectInfo {
+                protocol: 0x010000,
+                app_start: 0x0800_2000,
+                block_size: 64,
+                mcu: "stm32g0b1xx".into(),
+                version: "v0.0.1".into(),
+            },
+            link: LinkRec::Uart {
+                path: "/dev/ttyS1".into(),
+                baud: 250_000,
+            },
+            uid_hash: None,
+            ran,
+            length: 64,
+            sha256: sha256_hex(&data),
+            window_end: 0x0808_0000,
+            stopped: None,
+        };
+        kiseki_flash::backup::store_pair(
+            &d.join(format!("{stem}.bin")),
+            &d.join(format!("{stem}.backup.kdl")),
+            &data,
+            &rec.to_kdl(),
+            true,
+        )
+        .unwrap_or_default();
+    }
+
+    /// The automatic backup a restore takes: the newest complete pair
+    /// recorded as other firmware. Newer ones are passed over, each named
+    /// with why: a half pair, one recorded as Kiseki, one taken of a board
+    /// waiting in Katapult. Another device's (a name that starts the same)
+    /// and partial ones are not considered.
+    #[test]
+    fn the_newest_automatic_backup() {
+        use kiseki_flash::backup::Ran;
+        let d = std::env::temp_dir().join(format!("kiseki-newest-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap_or_default();
+        let klipper = || Ran::Klipper {
+            evidence: "t".into(),
+            version: None,
+            mcu: None,
+        };
+        pair(&d, "tool-20261219T102231Z", klipper());
+        pair(&d, "tool-20261220T080000Z", klipper());
+        pair(
+            &d,
+            "tool-20261221T080000Z",
+            Ran::Unknown {
+                evidence: "t".into(),
+            },
+        );
+        pair(
+            &d,
+            "tool-20261222T080000Z",
+            Ran::Kiseki {
+                device_id: "tool".into(),
+                build_hash: 1,
+                image_id: Default::default(),
+            },
+        );
+        pair(&d, "tool-head-20261226T080000Z", klipper());
+        pair(&d, "main-20261224T080000Z", klipper());
+        for f in [
+            "tool-20261223T080000Z.bin",
+            "tool-20261225T080000Z.partial.bin",
+        ] {
+            std::fs::write(d.join(f), b"").unwrap_or_default();
+        }
+        let (got, passed) = super::newest_backup(&d, "tool");
+        assert_eq!(got, Some(d.join("tool-20261220T080000Z.bin")));
+        assert_eq!(passed.len(), 3, "{passed:?}");
+        assert!(
+            passed[0].contains("20261223T080000Z.bin") && passed[0].contains("partner"),
+            "{passed:?}"
+        );
+        assert!(passed[1].contains("as a Kiseki image"), "{passed:?}");
+        assert!(passed[2].contains("waiting in Katapult"), "{passed:?}");
+        assert_eq!(super::newest_backup(&d, "eddy"), (None, Vec::new()));
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn the_backup_directory() {

@@ -409,9 +409,9 @@ expect_refusal 'outside the flash map probe-rs has' \
 # needed in a checkout and is not created by a dry run.
 expect_out 'flash order: main, eddy' \
     cargo fw flash --config configs/printers/ender3-skr-mini-eddy.kdl --out target/k735-dry-run --dry-run
-expect_out 'flash order: tool, main (CAN devices first)' \
+expect_out 'flash order: tool, main (CAN devices first, the board providing their CAN interface last)' \
     cargo fw flash --config configs/printers/trident-manta-ebb36.kdl --out target/k735-dry-run --dry-run
-expect_out 'flash order: toolhead, main (CAN devices first)' \
+expect_out 'flash order: toolhead, main (CAN devices first, the board providing their CAN interface last)' \
     cargo fw flash --config configs/printers/sovol-zero.kdl --out target/k735-dry-run --dry-run
 expect_refusal 'give --out DIR' \
     cargo fw flash --config configs/printers/trident-manta-ebb36.kdl --dry-run

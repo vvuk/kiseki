@@ -91,11 +91,14 @@ pub struct Args {
     pub remote: Option<Remote>,
     /// `backup --out NAME.bin`: read the board's firmware through Katapult
     /// into NAME.bin and NAME.backup.kdl (relative to the caller's
-    /// directory); the board selection is in `flash`.
+    /// directory); `--out DIR/`: every device's (or `--device`'s) into
+    /// DIR/<device>.bin. The board selection is in `flash`.
     pub backup: Option<String>,
     /// `restore FILE`: write the backup pair FILE names (NAME.bin or
     /// NAME.backup.kdl, relative to the caller's directory) through
-    /// Katapult; the board selection is in `flash`.
+    /// Katapult; a directory: each device's DIR/<device>.bin; empty (no
+    /// FILE): each device's newest automatic backup. The board selection is
+    /// in `flash`.
     pub restore: Option<String>,
 }
 
@@ -228,7 +231,8 @@ pub enum Command {
     /// image is built first and saved as `build` without --device saves it
     /// (--out DIR, required in a checkout, else $KISEKI_DATA/firmware-builds/), then
     /// every device is checked up to its confirmation before the first is
-    /// written, then each is flashed in turn, CAN devices first, with its own
+    /// written, then each is flashed in turn, CAN devices first and the
+    /// board providing their CAN interface last, with its own
     /// confirmation and refusals; the first failure stops the rest. --yes,
     /// --force-release, --accept-unknown-state and --can-interface then
     /// apply to every device; --elf, --port, --probe, --usb-path,
@@ -261,6 +265,11 @@ pub enum Command {
     /// read that ends early writes NAME.partial.bin and
     /// NAME.partial.backup.kdl. An existing file is overwritten only after
     /// a question on a terminal, or with --yes. Nothing is built.
+    ///
+    /// --out DIR/ with a printer config and no --device: every device in
+    /// one run, each checked before the first is read, the CAN devices
+    /// first and the board providing their CAN interface last; existing
+    /// files are named in one question (or --yes).
     Backup(BackupCmd),
     /// Write a backup (NAME.bin and NAME.backup.kdl) back to its board
     /// through Katapult.
@@ -280,6 +289,13 @@ pub enum Command {
     /// read back, and its sha256 compared with the record before COMPLETE;
     /// flash past it is left as it is. Then the board is checked to run
     /// what the backup holds. Nothing is built.
+    ///
+    /// With a printer config and no --device, a directory of <device>.bin
+    /// pairs, or without FILE each device's newest automatic backup (from
+    /// `flash`): the pairs are listed before one question (or --yes), a
+    /// device without one is skipped, every device is checked before the
+    /// first is written, the CAN devices first and the board providing
+    /// their CAN interface last.
     Restore(RestoreCmd),
     /// Build (or take --elf, or a saved image), run the probe-rs checks of
     /// `flash`, then `probe-rs run` in the foreground (defmt log until
@@ -685,8 +701,10 @@ pub struct BackupCmd {
     #[command(flatten)]
     pub stray: Stray,
     /// The raw file to write, NAME.bin; the record goes beside it as
-    /// NAME.backup.kdl.
-    #[arg(long, value_name = "NAME.bin", value_parser = non_empty(), required = true, help_heading = "Backup")]
+    /// NAME.backup.kdl. DIR/ (ending in /): each device of the config
+    /// without --device (or the one --device names) into DIR/<device>.bin,
+    /// the directory created when missing.
+    #[arg(long, value_name = "NAME.bin|DIR/", value_parser = non_empty(), required = true, help_heading = "Backup")]
     pub out: String,
     /// Print the backup plan; touch nothing.
     #[arg(long = "dry-run", help_heading = "Backup")]
@@ -729,9 +747,15 @@ pub struct RestoreCmd {
     /// What the board is, mode and config flags.
     #[command(flatten)]
     pub input: InputArgs,
-    /// The backup to write: NAME.bin or NAME.backup.kdl.
-    #[arg(value_name = "FILE", value_parser = non_empty(), required = true)]
-    pub file: String,
+    /// The backup to write: NAME.bin or NAME.backup.kdl; or a directory
+    /// holding <device>.bin pairs. Without it (a printer config): each
+    /// device's newest automatic backup in the config's backup directory.
+    #[arg(value_name = "FILE|DIR", value_parser = non_empty())]
+    pub file: Option<String>,
+    /// Without FILE: the directory of the automatic backups (default as
+    /// `flash --backup-dir`: <config dir>/<config name>/backups/).
+    #[arg(long = "backup-dir", value_name = "DIR", value_parser = non_empty(), help_heading = "Restore")]
+    pub backup_dir: Option<String>,
     /// Print the restore plan; touch nothing.
     #[arg(long = "dry-run", help_heading = "Restore")]
     pub dry_run: bool,
@@ -1141,10 +1165,11 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
             command = "backup";
             stray = b.stray.stray;
             a.print = b.dry_run;
-            if !b.out.ends_with(".bin") || b.out.ends_with("/.bin") || b.out == ".bin" {
+            let dir = b.out.ends_with('/');
+            if !dir && (!b.out.ends_with(".bin") || b.out.ends_with("/.bin") || b.out == ".bin") {
                 return Err(format!(
                     "--out {}: the backup's raw file must be named NAME.bin (it is written as NAME.bin and \
-                     NAME.backup.kdl)",
+                     NAME.backup.kdl), or a directory end in / (DIR/: each device into DIR/<device>.bin)",
                     b.out
                 ));
             }
@@ -1164,8 +1189,9 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
         Command::Restore(b) => {
             command = "restore";
             a.print = b.dry_run;
-            a.restore = Some(b.file);
+            a.restore = Some(b.file.unwrap_or_default());
             a.flash = Some(FlashArgs {
+                backup_dir: b.backup_dir,
                 port: b.port,
                 katapult_uuid: b.katapult_uuid,
                 can_interface: b.can_interface,
@@ -1592,6 +1618,12 @@ mod tests {
         );
         let ok = a("restore m.bin --config p.kdl --dry-run").unwrap_or_default();
         assert!(ok.print);
+        // every device: a directory, or no file (the automatic backups)
+        let ok = a("restore --config p.kdl --backup-dir bk").unwrap_or_default();
+        assert_eq!(ok.restore.as_deref(), Some(""));
+        assert_eq!(ok.flash.and_then(|f| f.backup_dir).as_deref(), Some("bk"));
+        let ok = a("backup --config p.kdl --out all/").unwrap_or_default();
+        assert_eq!(ok.backup.as_deref(), Some("all/"));
     }
 
     #[test]

@@ -1,6 +1,6 @@
 # Firmware backup and restore through Katapult
 
-Status: DECIDED design; slices 1 to 4 built (design pass 2026-12-19; slice 4
+Status: DECIDED design; every slice but S6 (RP2040, deferred) built (design pass 2026-12-19; slice 4
 designed on the Klipper facts the same day). The direction (points 1 to 6
 under "Decided") and decisions 1 to 9 under "Decisions" were decided by
 the user on 2026-12-19 (decision 2 amended); what neither covers is
@@ -616,6 +616,45 @@ Slice 4 as designed, on the client of decision 9's issue
 - A restore takes no automatic backup of what the board runs.
 - `--dry-run` prints the restore plan (the file, the checks, the blocks).
 
+### As built: S5
+
+`backup_every` and `restore_every` (`kiseki-flash` `every.rs`) over the
+same `sequence()` as `flash_every`, with these choices:
+
+- The order (`flash_order`, for flash too): CAN devices, then the
+  others, then every non-CAN device with a `bridge` node
+  (`Target::bridge`, the config's `bridge ... interface=`), each group in
+  the config's order. A bridge whose interface no CAN device uses goes
+  last as well.
+- `backup --out DIR/`: a trailing `/` marks the directory (created when
+  missing); with one device (or `--device`) it writes
+  `DIR/<device>.bin`. Existing files of every device are named in one
+  question on a terminal (decision 2 as amended), `--yes` overwrites, and
+  otherwise the run is refused before any check. Each device's check is
+  a write probe of the directory and the flash's pre-check, which also
+  refuses a device not flashed through Katapult (`backup::check_plan`,
+  shared with `backup()`); so does a restore's (`restore::check_plan`). A
+  config with such a device (an RP2040 Eddy) is backed up one device at a
+  time with `--device`. `--dry-run` creates nothing.
+- `restore --config C [DIR]`: `DIR/<device>.bin` (either half of a pair
+  present makes it the device's, so a half pair is refused, not skipped),
+  or without DIR the newest `<device>-<YYYYMMDDTHHMMSSZ>.bin` in the
+  automatic backup directory (`--backup-dir` names another) that is a
+  complete pair recorded as Klipper or another firmware. Newer ones that
+  are not (a damaged or half pair, one recorded as Kiseki, one taken of a
+  board already waiting in Katapult, which may hold part of an image a
+  failed flash wrote) are passed over, each named with why. A record taken
+  with another printer config's file name gets a line saying so. Every
+  pair is loaded and checked before anything is touched; a device without
+  one is skipped and listed so. The list and one question (or `--yes`)
+  come before the checks; that answer stands for each device's plain
+  question only (`RestoreSpec::confirmed`; the plans keep their own
+  `--yes`). An unknown state, an unchecked identity and a board's
+  warnings before its reset are still asked per board, unless `--yes
+  --accept-unknown-state` was given. A write that fails on a board names
+  the one-board command (`--device NAME FILE`) for its recovery.
+- The flags for one board are refused without `--device`, as for flash.
+
 ## Where older text disagrees
 
 - `docs/katapult-interface.md` "UART": "a device running something other
@@ -635,9 +674,6 @@ Slice 4 as designed, on the client of decision 9's issue
   reply, and a read past the flash hangs Katapult. The client therefore
   never reads past the board file's flash end, and a missing reply ends
   the read.
-- `docs/user/05-flashing.md` "Every device in one run": CAN devices first,
-  then the rest in config order. Slice 5 puts the CAN-interface board
-  last.
 
 ## Decisions (user, 2026-12-19)
 

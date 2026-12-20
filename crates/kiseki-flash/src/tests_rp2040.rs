@@ -414,6 +414,7 @@ fn target() -> Target {
         uart_baud: None,
         katapult_baud: None,
         prebuilt: false,
+        bridge: None,
         app_start: BASE,
         flash_end: BASE + FLASH as u32,
     }
@@ -1019,6 +1020,7 @@ fn prebuilt_image_flashes_and_a_mismatch_is_refused_before_anything() {
     let p = plan(
         Target {
             prebuilt: true,
+            bridge: None,
             ..target()
         },
         Request::default(),
@@ -1032,6 +1034,7 @@ fn prebuilt_image_flashes_and_a_mismatch_is_refused_before_anything() {
     let p = plan(
         Target {
             prebuilt: true,
+            bridge: None,
             build_hash: 0x4242,
             ..target()
         },
@@ -1057,6 +1060,7 @@ fn prebuilt_image_replaced_after_the_check_is_not_what_is_written() {
     let p = plan(
         Target {
             prebuilt: true,
+            bridge: None,
             ..target()
         },
         Request::default(),

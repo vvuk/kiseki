@@ -429,6 +429,7 @@ fn target(iface: &str) -> Target {
         uart_baud: None,
         katapult_baud: None,
         prebuilt: false,
+        bridge: None,
         app_start: START,
         flash_end: 0x0802_0000,
     }
@@ -866,6 +867,7 @@ fn run_prebuilt(e: &mut CanEnv) -> Result<String, Failure> {
     let mut p = plan(
         Target {
             prebuilt: true,
+            bridge: None,
             ..target("vcan-test0")
         },
         Request::default(),

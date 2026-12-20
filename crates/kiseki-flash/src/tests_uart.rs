@@ -470,6 +470,7 @@ fn target() -> Target {
         uart_baud: Some(250_000),
         katapult_baud: None,
         prebuilt: false,
+        bridge: None,
         app_start: START,
         flash_end: 0x0808_0000,
     }
@@ -971,6 +972,7 @@ fn prebuilt(hash: u64) -> (UFake, Target) {
     f.back_hash = hash;
     let t = Target {
         prebuilt: true,
+        bridge: None,
         ..target()
     };
     (f, t)
@@ -1565,4 +1567,45 @@ fn a_uart_restore_of_another_device_is_refused_before_anything() {
     assert!(m.contains("over a UART"), "{m}");
     assert_eq!(f.klipper.borrow().ids.len(), sent, "something was sent");
     assert!(!f.dev().completed);
+}
+
+/// A whole printer's restore on a terminal with --accept-unknown-state:
+/// its one question does not answer a UART board's own questions (the
+/// unchecked identity, and Klipper's unknown state asked after the warning
+/// that Katapult must be installed); the restore goes ahead once each is
+/// answered (review finding 3).
+#[test]
+fn restore_every_asks_each_boards_own_questions() {
+    kiseki_link::owner::private_lock_dir_for_tests();
+    let dir = crate::backup::test_dir("uart-restore-every");
+    let mut f = klipper_pair(&dir);
+    f.s.borrow_mut().log.clear();
+    f.interactive = true;
+    let spec = crate::restore::load(&dir.join("main.bin")).unwrap();
+    let p = plan_of(
+        target(),
+        Request {
+            restore: Some(spec),
+            accept_unknown_state: true,
+            ..Request::default()
+        },
+    );
+    crate::restore_every(&[p], &[], &mut f).unwrap();
+    let log = f.log();
+    let asks: Vec<usize> = (0..log.len())
+        .filter(|&i| log[i].starts_with("ask"))
+        .collect();
+    assert_eq!(asks.len(), 3, "{log:?}");
+    let warned = log
+        .iter()
+        .rposition(|l| l.contains("Katapult must be installed"))
+        .unwrap();
+    assert!(warned < asks[2], "{log:?}");
+    assert!(
+        log[..asks[1]]
+            .iter()
+            .any(|l| l.contains("is not checked against")),
+        "{log:?}"
+    );
+    assert!(f.dev().completed);
 }

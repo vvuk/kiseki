@@ -1469,7 +1469,7 @@ fn flash_without_device_refusals_and_dry_run() {
         "{text}"
     );
     assert!(
-        text.contains("flash order: tool, main (CAN devices first)"),
+        text.contains("flash order: tool, main (CAN devices first"),
         "{text}"
     );
     // --can-interface goes to the CAN toolhead only; the USB main board
@@ -1491,7 +1491,7 @@ fn flash_without_device_refusals_and_dry_run() {
     );
     assert_eq!(code, Some(0), "{text}\n{err}");
     assert!(
-        text.contains("flash order: tool, main (CAN devices first)"),
+        text.contains("flash order: tool, main (CAN devices first"),
         "{text}"
     );
     let (code, text, err) = ks_fw(
@@ -1667,4 +1667,113 @@ fn flash_without_device_in_a_package_uses_saved_images() {
     );
     assert!(err.contains("No device was written."), "{err}");
     let _ = std::fs::remove_dir_all(&pkg);
+}
+
+/// `backup --out DIR/` and `restore` without --device cover every device:
+/// `--dry-run` prints each plan in the run's order (the CAN toolhead
+/// first); a restore with no pair for any device is refused; the flags
+/// for one board need --device. Nothing is built.
+#[test]
+fn backup_and_restore_of_every_device_dry_run() {
+    let exe = PathBuf::from(env!("CARGO_BIN_EXE_ks-fw"));
+    let root = repo();
+    let fake = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "kiseki-fwbuild-backup-every-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&fake);
+    let cargo = fake_cargo(&fake);
+    let dir = format!("{}/", fake.join("bk").display());
+    let (code, text, err) = ks_fw(
+        &exe,
+        &root,
+        &cargo,
+        &["backup", "--config", TRIDENT, "--out", &dir, "--dry-run"],
+    );
+    assert_eq!(code, Some(0), "{text}\n{err}");
+    let at = |s: &str| text.find(s).unwrap_or_else(|| panic!("{s} in\n{text}"));
+    assert!(at("backup plan for tool") < at("backup plan for main"));
+    assert!(text.contains("bk/tool.bin"), "{text}");
+    assert!(
+        text.contains("Backup order: tool, main (CAN devices first"),
+        "{text}"
+    );
+    let (code, _, err) = ks_fw(
+        &exe,
+        &root,
+        &cargo,
+        &["backup", "--config", TRIDENT, "--out", "x.bin"],
+    );
+    assert_eq!(code, Some(1), "{err}");
+    assert!(err.contains("--out DIR/"), "{err}");
+    let (code, _, err) = ks_fw(
+        &exe,
+        &root,
+        &cargo,
+        &[
+            "backup",
+            "--config",
+            TRIDENT,
+            "--out",
+            &dir,
+            "--port",
+            "/dev/ttyACM0",
+        ],
+    );
+    assert_eq!(code, Some(1), "{err}");
+    assert!(err.contains("--port is for one board"), "{err}");
+    std::fs::create_dir_all(fake.join("empty")).unwrap();
+    let empty = fake.join("empty");
+    let (code, _, err) = ks_fw(
+        &exe,
+        &root,
+        &cargo,
+        &[
+            "restore",
+            "--config",
+            TRIDENT,
+            empty.to_str().unwrap(),
+            "--dry-run",
+        ],
+    );
+    assert_eq!(code, Some(1), "{err}");
+    assert!(err.contains("no backup to restore"), "{err}");
+    // a half pair in DIR is refused (its partner missing), not skipped
+    std::fs::write(empty.join("main.backup.kdl"), "").unwrap();
+    let (code, _, err) = ks_fw(
+        &exe,
+        &root,
+        &cargo,
+        &[
+            "restore",
+            "--config",
+            TRIDENT,
+            empty.to_str().unwrap(),
+            "--dry-run",
+        ],
+    );
+    assert_ne!(code, Some(0), "{err}");
+    assert!(err.contains("partner"), "{err}");
+    // neither form of `backup --out DIR/ --dry-run` creates DIR
+    assert!(!fake.join("bk").exists());
+    let one = format!("{}/", fake.join("bk1").display());
+    let (code, text, err) = ks_fw(
+        &exe,
+        &root,
+        &cargo,
+        &[
+            "backup",
+            "--config",
+            TRIDENT,
+            "--device",
+            "main",
+            "--out",
+            &one,
+            "--dry-run",
+        ],
+    );
+    assert_eq!(code, Some(0), "{text}\n{err}");
+    assert!(text.contains("bk1/main.bin"), "{text}");
+    assert!(!fake.join("bk1").exists());
+    assert!(!fake.join("log").exists(), "cargo ran");
 }

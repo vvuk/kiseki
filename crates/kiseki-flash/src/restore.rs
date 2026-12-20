@@ -46,6 +46,10 @@ pub struct RestoreSpec {
     pub record: BackupRecord,
     /// The raw bytes (`record.length` of them, their sha256 the record's).
     pub data: Vec<u8>,
+    /// A whole printer's restore asked its one question and it was
+    /// answered: it stands for this board's plain question only (never for
+    /// an unknown state, an unchecked identity or a board's warnings).
+    pub confirmed: bool,
 }
 
 /// The pair of `file` (either half): `(NAME.bin, NAME.backup.kdl)`.
@@ -144,6 +148,7 @@ pub fn load(file: &Path) -> Result<RestoreSpec, Failure> {
         record_file,
         record,
         data,
+        confirmed: false,
     })
 }
 

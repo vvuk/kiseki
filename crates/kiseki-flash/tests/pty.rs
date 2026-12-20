@@ -175,6 +175,7 @@ fn target(id: &str) -> Target {
         uart_baud: None,
         katapult_baud: None,
         prebuilt: false,
+        bridge: None,
         app_start: 0x0800_2000,
         flash_end: 0x0808_0000,
     }

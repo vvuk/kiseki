@@ -142,6 +142,9 @@ pub struct FlashFacts {
     /// End of the writable flash window (absolute, exclusive):
     /// `Mcu::window_end_kib`.
     pub flash_end: u32,
+    /// The CAN interface the device's image provides to the host
+    /// (`bridge ... interface=`), in printer-config mode.
+    pub bridge: Option<String>,
 }
 
 /// Where the tool runs: the repository, the caller's directory, and the

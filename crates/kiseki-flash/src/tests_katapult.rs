@@ -457,6 +457,7 @@ fn target() -> Target {
         uart_baud: None,
         katapult_baud: None,
         prebuilt: false,
+        bridge: None,
         app_start: START,
         flash_end: 0x0808_0000,
     }
@@ -1240,6 +1241,7 @@ fn run_prebuilt(f: &mut KFake) -> Result<String, Failure> {
     let mut p = plan(
         Target {
             prebuilt: true,
+            bridge: None,
             ..target()
         },
         Request::default(),
@@ -3233,6 +3235,77 @@ fn the_restore_plan_names_the_file_and_the_checks() {
     }
 }
 
+/// A whole printer's backup and restore check every device with the real
+/// steps: a device not flashed through Katapult (an RP2040 Eddy with
+/// `bootloader "none"`), last in the order, is refused by the check, before
+/// the first device is reset or read (review finding 1).
+#[test]
+fn a_device_without_katapult_is_refused_before_any_is_touched() {
+    kiseki_link::owner::private_lock_dir_for_tests();
+    let eddy = |r: Request| {
+        let mut t = target();
+        t.device = Some("eddy".into());
+        t.id = Some("e".into());
+        t.bootloader = "none".into();
+        let p = plan(t, r).unwrap();
+        assert_ne!(p.method, Method::Katapult);
+        p
+    };
+    // backup
+    let dir = backup_dir("every-nokat");
+    let mut f = KFake::new();
+    let main = plan(
+        target(),
+        Request {
+            yes: true,
+            ..backup_req(&dir)
+        },
+    )
+    .unwrap();
+    let other = eddy(Request {
+        yes: true,
+        ..crate::backup::test_request(&dir, "eddy")
+    });
+    let e = crate::backup_every(&[main, other], &mut f).unwrap_err();
+    assert_eq!(e.kind, ExitKind::Refused);
+    let m = e.message.to_string();
+    assert!(
+        m.contains("eddy: a backup reads the board through Katapult"),
+        "{m}"
+    );
+    assert!(m.contains("not read: mcu, eddy"), "{m}");
+    assert!(!f.logged("enter") && !f.logged("touch"), "{:?}", f.log());
+    assert!(f.dev().commands.is_empty());
+    assert!(!dir.join("mcu.bin").exists() && !dir.join("mcu.partial.bin").exists());
+    // restore
+    let dir = backup_dir("every-nokat-restore");
+    let mut f = KFake::new();
+    let file = restore_pair(&dir, f.dev().info.clone(), &klipper_image(), |_| {});
+    let spec = crate::restore::load(&file).unwrap();
+    let main = plan(
+        target(),
+        Request {
+            yes: true,
+            restore: Some(spec.clone()),
+            ..Request::default()
+        },
+    )
+    .unwrap();
+    let mut s2 = spec;
+    s2.record.device = Some("eddy".into());
+    let other = eddy(Request {
+        yes: true,
+        restore: Some(s2),
+        ..Request::default()
+    });
+    let e = crate::restore_every(&[main, other], &[], &mut f).unwrap_err();
+    assert_eq!(e.kind, ExitKind::Refused);
+    let m = e.message.to_string();
+    assert!(m.contains("eddy: a restore writes through Katapult"), "{m}");
+    assert!(!f.logged("enter") && !f.logged("touch"), "{:?}", f.log());
+    assert!(f.dev().commands.is_empty());
+}
+
 /// The record with nothing to compare the identity by (USB, no serial
 /// numbers, no chip id's hash).
 fn no_identity(r: &mut crate::backup::BackupRecord) {
@@ -3401,4 +3474,33 @@ fn another_board_is_written_only_when_something_matched() {
     run_restore(&mut f, target(), &file, Request::default()).unwrap();
     assert!(f.said("read from board some-other-g0b1-board"));
     assert!(f.dev().commands.contains(&0x12));
+}
+
+/// A whole printer's restore that fails on the board names how to restore
+/// that device alone, with its file (review note 9).
+#[test]
+fn a_failed_restore_of_every_device_names_the_one_board_command() {
+    kiseki_link::owner::private_lock_dir_for_tests();
+    let dir = backup_dir("restore-every-verify");
+    let mut f = KFake::new();
+    f.s.borrow_mut().port.as_mut().unwrap().dev.wrong_read_back = Some(START + 64 * 40);
+    let file = restore_pair(&dir, f.dev().info.clone(), &klipper_image(), |_| {});
+    let mut p = plan(
+        target(),
+        Request {
+            yes: true,
+            restore: Some(crate::restore::load(&file).unwrap()),
+            ..Request::default()
+        },
+    )
+    .unwrap();
+    p.timeouts.bootloader = Duration::from_secs(3);
+    let e = crate::restore_every(&[p], &[], &mut f).unwrap_err();
+    assert_eq!(e.kind, ExitKind::InBootloader);
+    let m = e.message.to_string();
+    assert!(m.contains("VERIFY FAILED"), "{m}");
+    assert!(
+        m.contains(&format!("--device mcu {}", file.display())),
+        "{m}"
+    );
 }

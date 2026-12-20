@@ -52,7 +52,7 @@ pub mod usb;
 
 pub use backup::{AutoBackup, BackupSpec, backup};
 pub use env::{BoardState, Env, ExtCommand, Session, SystemEnv};
-pub use every::{ONE_BOARD_FLAGS, flash_every, flash_order};
+pub use every::{ONE_BOARD_FLAGS, backup_every, flash_every, flash_order, restore_every};
 pub use flow::{flash, precheck};
 pub use katflow::{check_connect, mcu_matches};
 pub use restore::{RestoreSpec, restore};
@@ -227,6 +227,10 @@ pub struct Target {
     /// [`flash`] first reads its build identity and checks it against
     /// `build_hash` ([`check_prebuilt`]), before anything is touched.
     pub prebuilt: bool,
+    /// The CAN interface this device's image provides to the host (the
+    /// config's `bridge ... interface=`): entering its bootloader removes
+    /// that interface, so a run of every device takes this device last.
+    pub bridge: Option<String>,
 }
 
 impl Target {

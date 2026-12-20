@@ -48,6 +48,7 @@ fn target(id: &str) -> Target {
         uart_baud: None,
         katapult_baud: None,
         prebuilt: false,
+        bridge: None,
         app_start: 0x0800_2000,
         flash_end: 0x0808_0000,
     }
@@ -779,6 +780,7 @@ fn an_image_without_a_usable_image_id_is_named() {
     let e = run(
         Target {
             prebuilt: true,
+            bridge: None,
             ..t.clone()
         },
         probe_req(),
@@ -1658,6 +1660,7 @@ fn prebuilt_image_is_checked_before_probe_rs() {
     .unwrap();
     let t = Target {
         prebuilt: true,
+        bridge: None,
         elf: path.clone(),
         ..target("a")
     };
@@ -1697,6 +1700,7 @@ fn prebuilt_image_replaced_after_the_check_is_not_what_probe_rs_writes() {
     std::fs::write(&path, &checked).unwrap();
     let t = Target {
         prebuilt: true,
+        bridge: None,
         elf: path.clone(),
         ..target("a")
     };
@@ -1731,6 +1735,7 @@ fn prebuilt_image_replaced_after_the_check_is_not_what_probe_rs_writes() {
     run(
         Target {
             prebuilt: false,
+            bridge: None,
             ..t
         },
         probe_req(),
@@ -2235,6 +2240,7 @@ fn prebuilt_with_another_config_hash_comes_back_with_its_own() {
         .insert("/dev/ttyACM1".into(), ("p-1".into(), dev("p-1", elf_hash)));
     let t = Target {
         prebuilt: true,
+        bridge: None,
         elf: path,
         build_hash: config,
         ..target("p-1")
@@ -2402,6 +2408,145 @@ fn write_step_failed(p: &FlashPlan, _: &mut dyn Env) -> Result<String, Failure> 
     step("write", p, false)
 }
 
+/// The board providing the CAN interface goes last: CAN devices, then the
+/// others, then the bridge, each group in the config's order.
+#[test]
+fn flash_order_puts_the_can_bridge_last() {
+    let mut main = named("main", LinkClass::Usb);
+    main.target.bridge = Some("can0".into());
+    let plans = [
+        main,
+        named("eddy", LinkClass::Usb),
+        named("tool", LinkClass::Can),
+        named("tool2", LinkClass::Can),
+    ];
+    assert_eq!(flash_order(&plans), vec![2, 3, 1, 0]);
+}
+
+/// A printer with a USB-CAN bridge, a CAN node and another USB board, each
+/// with a backup request (in `dir`) and a restore request.
+fn bridged(dir: &std::path::Path) -> Vec<FlashPlan> {
+    let info = crate::katapult::sim::SimKatapult::skr(&[]).info;
+    let pair = crate::tests_katapult::restore_pair(dir, info, &[0x5A; 128], |_| {});
+    let spec = crate::restore::load(&pair).unwrap();
+    let with = |mut p: FlashPlan| {
+        let n = p.name();
+        p.request.backup = crate::backup::test_request(dir, &n).backup;
+        p.request.restore = Some(spec.clone());
+        p
+    };
+    let mut main = named("main", LinkClass::Usb);
+    main.target.bridge = Some("can0".into());
+    vec![
+        with(main),
+        with(named("tool", LinkClass::Can)),
+        with(named("eddy", LinkClass::Usb)),
+    ]
+}
+
+/// The whole printer's backup and restore: in both directions the CAN
+/// node first and the board providing its interface last; every device is
+/// checked before the first is touched, so a refused check of the last
+/// one (the bridge) leaves the others untouched.
+#[test]
+fn backup_and_restore_of_every_device_take_the_bridge_last() {
+    let dir = crate::backup::test_dir("every-bridged");
+    let plans: Vec<FlashPlan> = bridged(&dir)
+        .into_iter()
+        .map(|mut p| {
+            p.request.yes = true;
+            p
+        })
+        .collect();
+    let order = [
+        "check tool",
+        "check eddy",
+        "check main",
+        "write tool",
+        "write eddy",
+        "write main",
+    ];
+    for restore in [false, true] {
+        STEPS.with(|s| s.borrow_mut().clear());
+        FAIL.with(|f| *f.borrow_mut() = None);
+        let mut f = Fake::new("x");
+        let r = if restore {
+            super::every::restore_every_with(
+                &plans,
+                &["probe".into()],
+                &mut f,
+                check_step,
+                write_step,
+            )
+        } else {
+            super::every::backup_every_with(&plans, &mut f, check_step, write_step)
+        };
+        assert!(r.is_ok(), "{r:?}");
+        assert_eq!(
+            STEPS.with(|s| s.borrow().clone()),
+            order,
+            "restore {restore}"
+        );
+        // the bridge's check refused: nothing read or written
+        STEPS.with(|s| s.borrow_mut().clear());
+        FAIL.with(|f| *f.borrow_mut() = Some("check main".into()));
+        let mut f = Fake::new("x");
+        let e = if restore {
+            super::every::restore_every_with(&plans, &[], &mut f, check_step, write_step)
+        } else {
+            super::every::backup_every_with(&plans, &mut f, check_step, write_step)
+        }
+        .unwrap_err();
+        FAIL.with(|f| *f.borrow_mut() = None);
+        let steps = STEPS.with(|s| s.borrow().clone());
+        assert!(!steps.iter().any(|s| s.starts_with("write")), "{steps:?}");
+        let m = e.message.to_string();
+        let want = if restore {
+            "not written: tool, eddy, main"
+        } else {
+            "not read: tool, eddy, main"
+        };
+        assert!(m.contains(want), "{m}");
+    }
+}
+
+/// The restore of every device is confirmed once: without a terminal and
+/// without --yes it is refused before any check; the backup of every
+/// device asks once about existing files (refused the same way), and with
+/// --yes overwrites them.
+#[test]
+fn every_device_is_confirmed_once() {
+    let dir = crate::backup::test_dir("every-confirm");
+    let plans = bridged(&dir);
+    STEPS.with(|s| s.borrow_mut().clear());
+    FAIL.with(|f| *f.borrow_mut() = None);
+    let mut f = Fake::new("x");
+    let e =
+        super::every::restore_every_with(&plans, &[], &mut f, check_step, write_step).unwrap_err();
+    assert_eq!(e.kind, ExitKind::Refused);
+    assert!(
+        e.message.to_string().contains("no terminal"),
+        "{}",
+        e.message
+    );
+    std::fs::write(dir.join("tool.bin"), b"old").unwrap();
+    let e = super::every::backup_every_with(&plans, &mut f, check_step, write_step).unwrap_err();
+    assert!(e.message.to_string().contains("tool.bin"), "{}", e.message);
+    assert!(STEPS.with(|s| s.borrow().is_empty()));
+    let yes: Vec<FlashPlan> = plans
+        .into_iter()
+        .map(|mut p| {
+            p.request.yes = true;
+            p
+        })
+        .collect();
+    super::every::backup_every_with(&yes, &mut f, check_step, write_step).unwrap();
+    assert!(
+        yes.iter()
+            .all(|p| p.request.backup.as_ref().unwrap().overwrite_approved.get())
+    );
+}
+
 fn sequence_with(
     plans: &[FlashPlan],
     fail: Option<&str>,
@@ -2422,7 +2567,7 @@ fn sequence_interrupted(
     INTR_AT.with(|f| *f.borrow_mut() = intr.map(String::from));
     INTR.with(|c| c.set(false));
     let mut f = Fake::new("x");
-    let r = super::every::sequence(plans, &mut f, check_step, write);
+    let r = super::every::sequence(plans, &mut f, check_step, write, &super::every::FLASH);
     INTR_AT.with(|f| *f.borrow_mut() = None);
     INTR.with(|c| c.set(false));
     (r, STEPS.with(|s| s.borrow().clone()))
@@ -2578,7 +2723,8 @@ fn a_precheck_help_naming_a_one_board_flag_says_device() {
     f.probes
         .push_str("[1]: J-Link (J-Link) -- 1366:0101:000802 (J-Link)\n");
     let p = plan(target("ob-1"), probe_req()).unwrap();
-    let e = super::every::sequence(&[p], &mut f, precheck, write_step).unwrap_err();
+    let e = super::every::sequence(&[p], &mut f, precheck, write_step, &super::every::FLASH)
+        .unwrap_err();
     assert_eq!(e.kind, ExitKind::Refused);
     assert_eq!(e.nothing, Some("No device was written."));
     let help = e.message.help.join("\n");

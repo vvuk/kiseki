@@ -791,7 +791,8 @@ pub(crate) fn prepare(
         .filter(|f| std::fs::symlink_metadata(f).is_ok())
         .map(|f| f.display().to_string())
         .collect();
-    if !existing.is_empty() {
+    // A run of every device asked once for all of them.
+    if !existing.is_empty() && !spec.overwrite_approved.get() {
         if p.request.yes {
             env.notice(&format!(
                 "Overwriting {} (--yes) once the read is complete",
@@ -820,19 +821,20 @@ pub(crate) fn prepare(
         spec.overwrite_approved.set(true);
     }
     // The directory must take a file before the board is reset.
-    let probe = tmp_of(&files.bin, "probe");
+    probe_dir(&spec.out)?;
+    Ok(files)
+}
+
+/// Whether the directory of `out` (`NAME.bin`) takes a file: one is
+/// created there and removed. `Err`: refused, nothing touched.
+pub(crate) fn probe_dir(out: &Path) -> Result<(), Failure> {
+    let probe = tmp_of(out, "probe");
     std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&probe)
         .and_then(|_| std::fs::remove_file(&probe))
-        .map_err(|e| {
-            Failure::refused(format!(
-                "--out {}: cannot write there ({e})",
-                files.bin.display()
-            ))
-        })?;
-    Ok(files)
+        .map_err(|e| Failure::refused(format!("--out {}: cannot write there ({e})", out.display())))
 }
 
 /// The record of a read.

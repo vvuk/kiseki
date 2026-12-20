@@ -377,12 +377,15 @@ fn backup_plan(
         target_dir: None,
     };
     let mut a = a.clone();
+    // `--out DIR/`: each device into DIR/<device>.bin.
+    let dir = out.ends_with('/').then(|| cwd.join(out));
     if let Some(names) = flash_devices(&a, &at)? {
-        match names.as_slice() {
-            [one] => a.device = Some(one.clone()),
+        match (names.as_slice(), &dir) {
+            ([one], _) => a.device = Some(one.clone()),
+            (_, Some(d)) => return backup_every(&a, at, d).map(|()| None),
             _ => {
                 return Err(Stop::Build(format!(
-                    "`backup` reads one board: give --device NAME ({} has {})",
+                    "`backup --out NAME.bin` reads one board: give --device NAME, or --out DIR/ for every device of {} ({})",
                     a.input,
                     names.join(", ")
                 )));
@@ -393,18 +396,21 @@ fn backup_plan(
     let Some(f) = &a.flash else {
         return Err(Stop::Build("backup: no board selection".into()));
     };
-    let config = (!a.board_mode && !a.test_mode)
-        .then(|| std::path::Path::new(&a.input).file_name())
-        .flatten()
-        .map(|n| n.to_string_lossy().into_owned());
+    let out = match &dir {
+        Some(d) => {
+            // `--dry-run` creates nothing.
+            if !a.print {
+                std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+            }
+            d.join(format!(
+                "{}.bin",
+                p.flash.device.as_deref().unwrap_or(&p.board_id)
+            ))
+        }
+        None => cwd.join(out),
+    };
     let mut r = flash::request(f);
-    r.backup = Some(kiseki_flash::BackupSpec {
-        out: cwd.join(out),
-        taken: remote::utc_now(),
-        tool: format!("ks-fw {}", env!("CARGO_PKG_VERSION")),
-        config,
-        overwrite_approved: Default::default(),
-    });
+    r.backup = Some(backup_spec(&a, out));
     let fp = kiseki_flash::plan(flash::target(&p), r).map_err(Stop::Flash)?;
     if a.print {
         let _ = write!(kiseki_term::stdout(), "{}", fp.describe());
@@ -418,15 +424,233 @@ fn backup_plan(
     Ok(Some(fp))
 }
 
+/// A backup's spec for `out` (`NAME.bin`), taken now.
+fn backup_spec(a: &args::Args, out: PathBuf) -> kiseki_flash::BackupSpec {
+    let config = (!a.board_mode && !a.test_mode)
+        .then(|| std::path::Path::new(&a.input).file_name())
+        .flatten()
+        .map(|n| n.to_string_lossy().into_owned());
+    kiseki_flash::BackupSpec {
+        out,
+        taken: remote::utc_now(),
+        tool: format!("ks-fw {}", env!("CARGO_PKG_VERSION")),
+        config,
+        overwrite_approved: Default::default(),
+    }
+}
+
+/// The flash plans of every device of the config (no cargo), in the
+/// config's order, with their names; the flags for one board refused.
+fn plans_every(
+    a: &args::Args,
+    at: &plan::Where,
+    what: &str,
+) -> Result<Vec<(String, kiseki_flash::FlashPlan)>, Stop> {
+    let Some(f) = &a.flash else {
+        return Err(Stop::Build(format!("{what}: no board selection")));
+    };
+    let named = plan::one_board_flags(f);
+    if !named.is_empty() {
+        return Err(Stop::Build(format!(
+            "`{what}` without --device covers every device of {}; {} {} for one board: give --device NAME",
+            a.input,
+            named.join(", "),
+            if named.len() == 1 { "is" } else { "are" }
+        )));
+    }
+    let mut v = Vec::new();
+    for (d, p) in printer::plan_every(a, at)? {
+        let Some(p) = p else {
+            let why = d.skip.as_deref().unwrap_or_default();
+            let _ = writeln!(
+                kiseki_term::stdout(),
+                "{}: skipped: {why}",
+                kiseki_term::bold(format!("device {}", d.name))
+            );
+            continue;
+        };
+        let mut fp = flash::plan_every(&p, f).map_err(|mut e| {
+            e.message = Box::new((*e.message).prefixed(&format!("device `{}`", d.name)));
+            Stop::Flash(e)
+        })?;
+        fp.request.auto_backup = None;
+        v.push((d.name, fp));
+    }
+    Ok(v)
+}
+
+/// The run of every device's backup or restore: `--dry-run` prints each
+/// plan in the order of the run; otherwise `run` runs them.
+fn every_run(
+    a: &args::Args,
+    fps: &[kiseki_flash::FlashPlan],
+    (what, doing): (&str, &str),
+    run: impl FnOnce(
+        &[kiseki_flash::FlashPlan],
+        &mut kiseki_flash::SystemEnv,
+    ) -> Result<Vec<String>, kiseki_flash::Failure>,
+) -> Result<(), Stop> {
+    let order: Vec<String> = kiseki_flash::flash_order(fps)
+        .into_iter()
+        .map(|i| fps[i].name())
+        .collect();
+    if a.print {
+        for &i in &kiseki_flash::flash_order(fps) {
+            let _ = write!(kiseki_term::stdout(), "{}", fps[i].describe());
+        }
+        let _ = writeln!(
+            kiseki_term::stdout(),
+            "{doing} order: {} (CAN devices first, the board providing their CAN interface last); every device is \
+             checked before the first is touched",
+            order.join(", ")
+        );
+        return Ok(());
+    }
+    let _ = writeln!(
+        kiseki_term::stdout(),
+        "{}",
+        kiseki_term::banner("Firmware Tool")
+    );
+    let mut env = kiseki_flash::SystemEnv::new(kiseki_time::Clock::real());
+    let done = run(fps, &mut env).map_err(Stop::Flash)?;
+    let _ = writeln!(
+        kiseki_term::stdout(),
+        "\n{what}: {} devices: {}",
+        done.len(),
+        order.join(", ")
+    );
+    Ok(())
+}
+
+/// `backup --config C --out DIR/` without `--device` (several devices):
+/// each device into `DIR/<device>.bin` ([`kiseki_flash::backup_every`]).
+fn backup_every(a: &args::Args, at: plan::Where, dir: &std::path::Path) -> Result<(), Stop> {
+    let mut fps = Vec::new();
+    for (name, mut fp) in plans_every(a, &at, "backup")? {
+        fp.request.backup = Some(backup_spec(a, dir.join(format!("{name}.bin"))));
+        fps.push(fp);
+    }
+    if !a.print {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    every_run(a, &fps, ("Backed up", "Backup"), |fps, env| {
+        kiseki_flash::backup_every(fps, env)
+    })
+}
+
+/// `restore --config C [DIR]` without a backup file: each device's pair
+/// (`DIR/<device>.bin`, or without DIR its newest automatic backup in the
+/// config's backup directory), all read and checked before anything is
+/// touched; a device without one is skipped
+/// ([`kiseki_flash::restore_every`]).
+fn restore_every(
+    a: &args::Args,
+    at: plan::Where,
+    src: Option<&std::path::Path>,
+) -> Result<(), Stop> {
+    let dir = match src {
+        Some(d) => d.to_path_buf(),
+        None => {
+            let config = (!a.board_mode && !a.test_mode).then(|| std::path::Path::new(&a.input));
+            let given = a.flash.as_ref().and_then(|f| f.backup_dir.as_deref());
+            flash::backup_dir(given, config, &at.cwd, &data_dir())
+        }
+    };
+    let mut fps = Vec::new();
+    let mut skipped = Vec::new();
+    for (name, mut fp) in plans_every(a, &at, "restore")? {
+        if a.device.as_ref().is_some_and(|d| *d != name) {
+            continue;
+        }
+        // Either half of a pair names it: a half pair is refused by `load`
+        // (its partner missing), never skipped.
+        let pair = match src {
+            Some(_) => [
+                dir.join(format!("{name}.bin")),
+                dir.join(format!("{name}{}", kiseki_flash::backup::RECORD_SUFFIX)),
+            ]
+            .into_iter()
+            .find(|p| std::fs::symlink_metadata(p).is_ok()),
+            None => {
+                let (p, passed) = flash::newest_backup(&dir, &name);
+                for s in passed {
+                    let _ = writeln!(
+                        kiseki_term::stdout(),
+                        "{}: not restored: {s}",
+                        kiseki_term::bold(format!("device {name}"))
+                    );
+                }
+                p
+            }
+        };
+        let Some(pair) = pair else {
+            skipped.push(name);
+            continue;
+        };
+        let spec = kiseki_flash::restore::load(&pair).map_err(|mut e| {
+            e.message = Box::new((*e.message).prefixed(&format!("device `{name}`")));
+            Stop::Flash(e)
+        })?;
+        // A shared backup directory may hold another printer's backup of
+        // a device of the same name.
+        let ours = std::path::Path::new(&a.input)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned());
+        if let Some(c) = &spec.record.config
+            && !a.board_mode
+            && ours.as_deref() != Some(c.as_str())
+        {
+            let _ = writeln!(
+                kiseki_term::stdout(),
+                "{}: {} was taken with printer config {c}, this is {}",
+                kiseki_term::bold(format!("device {name}")),
+                spec.bin.display(),
+                a.input
+            );
+        }
+        fp.request.restore = Some(spec);
+        fps.push(fp);
+    }
+    if fps.is_empty() {
+        return Err(Stop::Build(format!(
+            "no backup to restore in {}: {}",
+            dir.display(),
+            match src {
+                Some(_) => "no <device>.bin there for any device",
+                None =>
+                    "no automatic backup <device>-<time>.bin there for any device (give the directory or file)",
+            }
+        )));
+    }
+    every_run(a, &fps, ("Restored", "Restore"), |fps, env| {
+        kiseki_flash::restore_every(fps, &skipped, env)
+    })
+}
+
 /// `restore FILE`: the backup pair read and checked, then the board's flash
 /// plan with the restore asked for (no image is built), printed with
 /// `--dry-run`. A printer config without `--device` must have exactly one
-/// device.
+/// device. A directory, or no FILE: [`restore_every`].
 fn restore_plan(
     a: &args::Args,
     cwd: &std::path::Path,
     file: &str,
 ) -> Result<Option<kiseki_flash::FlashPlan>, Stop> {
+    let src = (!file.is_empty()).then(|| cwd.join(file));
+    if src.as_ref().is_none_or(|s| s.is_dir()) {
+        let (repo, _) = tree()?;
+        let at = plan::Where {
+            repo,
+            cwd: cwd.to_path_buf(),
+            target_dir: None,
+        };
+        if a.board_mode || a.test_mode {
+            return Err(Stop::Build(
+                "`restore` of a directory or of the automatic backups takes a printer config (--config)".into(),
+            ));
+        }
+        return restore_every(a, at, src.as_deref()).map(|()| None);
+    }
     let spec = kiseki_flash::restore::load(&cwd.join(file)).map_err(Stop::Flash)?;
     let (repo, _) = tree()?;
     let at = plan::Where {
@@ -778,7 +1002,8 @@ fn flash_every(
         }
         let _ = writeln!(
             kiseki_term::stdout(),
-            "flash order: {} (CAN devices first); every device is built, then checked, before the first is written",
+            "flash order: {} (CAN devices first, the board providing their CAN interface last); every device is built, then \
+             checked, before the first is written",
             order_names.join(", ")
         );
         return Ok(());

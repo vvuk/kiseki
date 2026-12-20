@@ -606,10 +606,13 @@ The run has three stages and stops at the first failure:
    Nothing is asked, reset or written. A board that is missing, owned,
    moving or energised, or whose state is unknown with no terminal to ask,
    stops the run here, and no device is written.
-3. **Flash each device in turn**, CAN devices first, then USB devices,
-   each group in the config's order. CAN devices go first because finding
-   one resets the node ids of every Kiseki device on the bus, and the
-   CAN interface may be a USB board of the same printer. Each device goes
+3. **Flash each device in turn**: CAN devices first, then the other
+   devices, then the board that provides the CAN interface (the device
+   with a `bridge` node), each group in the config's order. CAN devices
+   go first because finding one resets the node ids of every Kiseki device
+   on the bus; the board providing the interface goes last because
+   entering its bootloader removes the interface the CAN devices are
+   reached through. Each device goes
    through the whole sequence again, its own question and refusals
    included, because a board's state can change between its check and its
    write. A failure stops the run and names the devices written and the
@@ -1012,7 +1015,52 @@ After COMPLETE the board must come back as what the backup holds:
 A failure after the write (the board not seen to come back) exits with
 status 1; the bytes on the board were read back and matched. A failure
 during the write leaves the board waiting in Katapult (exit status 3), as
-a flash does: restore again with `--port` or `--katapult-uuid`.
+a flash does: restore again with `--port` or `--katapult-uuid` (with
+`--device NAME FILE` after a run of every device, which the failure
+names).
+
+## Backing up and restoring every board
+
+```sh
+ks-fw backup --config printer.kdl --out backups/          # every device
+ks-fw restore --config printer.kdl backups/                # every device from that directory
+ks-fw restore --config printer.kdl                         # each device's newest backup taken by flash
+```
+
+Without `--device`, `backup --out DIR/` (the `/` says it is a directory,
+created when missing) reads every device of the config into
+`DIR/<device>.bin` and `.backup.kdl`. Every device must be flashed
+through Katapult: a config with a board that is not (an RP2040 Eddy, a
+board written by a debug probe) is refused before any board is touched;
+back up the others one at a time with `--device`. `restore` with a
+directory writes each device's `DIR/<device>.bin` pair (a device with only
+one of the two files is refused, not skipped); without a file or
+directory it takes each device's newest automatic backup,
+`<device>-<UTC time>.bin`, from the directory `flash` writes them to
+(`--backup-dir DIR` names another). Only a complete pair of a board that
+ran Klipper or another firmware counts: a newer one that is damaged or
+half there, holds Kiseki, or was taken of a board already waiting in
+Katapult (it may hold part of an image a failed flash wrote) is passed
+over, and the tool says which and why. A backup taken with another
+printer config's file name gets a line saying so. A device without a
+pair is skipped. Every pair is read and checked before any board is
+touched.
+
+Both run as [Every device in one run](#every-device-in-one-run) does:
+every device is checked before the first one is touched, then each in
+turn, CAN devices first and the board that provides their CAN interface
+last, stopping at the first failure. Restoring the CAN devices first
+means they come back over the interface while it still runs Kiseki; the
+board providing it is returned last. The flags for one board (`--port`,
+`--katapult-uuid`) need `--device`.
+
+| | backup | restore |
+|---|---|---|
+| asked once | Files that exist already are named in one question on a terminal; `--yes` overwrites them; without either the run is refused. | The pairs are listed, in the order of the run, with the devices skipped, before one question; `--yes` answers it; without either the run is refused. That answer stands only for each board's plain question: an unknown state, an unchecked identity and a Klipper board's warnings are still asked for that board, after its warnings (or answered by `--yes --accept-unknown-state`). |
+| boards covered | Boards running Kiseki (found from the config) and boards already waiting in Katapult. A board running Klipper is not found from the config: back it up alone with `--port` or `--katapult-uuid`, or let `flash` back it up before its first write. | Any board the config finds; usually all of them run Kiseki after the move. |
+
+`--dry-run` prints every device's plan in the order of the run and
+creates nothing.
 
 ## Changing what a board runs
 
