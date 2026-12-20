@@ -163,8 +163,10 @@ fn rig_on<const A: bool, const S: bool>(accels: u8, bit_rate: u32) -> Rig<A, S> 
         eddy_probes: u8::from(S),
     };
     let sh: &'static mut Shared<1, 4> = Box::leak(Box::default());
+    let m_core = Box::leak(Box::new(core::mem::MaybeUninit::uninit()));
     let (m, l) = ctx::split(
         sh,
+        m_core,
         &hal,
         Config {
             board_hash: 0,

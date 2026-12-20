@@ -46,7 +46,7 @@ use cortex_m::peripheral::SYST;
 use cortex_m::peripheral::syst::SystClkSource;
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::{CriticalSectionRawMutex, ThreadModeRawMutex};
-use kiseki_fw_core::{LinkCtx, MotionCtx, Shared};
+use kiseki_fw_core::{LinkCtx, MotionCtx, MotionStore, Shared};
 use kiseki_fw_support::irq_cell::{Entry, IrqCell, TickHold};
 use kiseki_fw_support::tick_guard::{TickGuard, Verdict};
 use kiseki_proto::{Fault, FaultCode, FaultSource, Severity};
@@ -148,6 +148,8 @@ pub type Prep = kiseki_fw_core::EnqueuePrep<{ board::MOTOR_COUNT }>;
 
 /// fw-core's shared state of this build (split once at boot).
 pub type KisekiShared = Shared<{ board::MOTOR_COUNT }, QUEUE_DEPTH>;
+/// M's core of this build, in its static ([`M_CORE`]).
+type MStore = MotionStore<{ board::MOTOR_COUNT }, QUEUE_DEPTH, PIN_SLOTS>;
 /// The motion interrupt's context (M, H).
 pub type Motion = MotionCtx<'static, { board::MOTOR_COUNT }, QUEUE_DEPTH, PIN_SLOTS>;
 /// Thread mode's context (L).
@@ -155,9 +157,11 @@ pub type Link = LinkCtx<'static, { board::MOTOR_COUNT }, QUEUE_DEPTH, PIN_SLOTS>
 /// [`Link`]'s share of the split, before the context is built.
 type LinkParts = kiseki_fw_core::ctx::LinkParts<'static, { board::MOTOR_COUNT }, QUEUE_DEPTH>;
 
-/// fw-core's shared state (.bss), split once by [`install`].
+/// fw-core's shared state, split once by [`install`]: built at compile
+/// time (every byte zero, so in `.bss`), never on the stack.
 ///
-/// [`SHARED`], [`MOTION`] and [`MOTION_CTX`] are the motion tick's state:
+/// [`SHARED`], [`M_CORE`], [`MOTION`] and [`MOTION_CTX`] are the motion
+/// tick's state:
 /// on the STM32H7 `memory.x` places them in the DTCM by name (K-665,
 /// `build.rs`; single-cycle, where the AXI SRAM is uncached), which no DMA
 /// stream and no USB core can reach. So no buffer a DMA stream or the USB
@@ -166,7 +170,11 @@ type LinkParts = kiseki_fw_core::ctx::LinkParts<'static, { board::MOTOR_COUNT },
 /// `socket_bus::TX_BUF`). Keep the names: `memory.x` matches them, and the
 /// link fails if one is missing. [`LINK_STORE`] (thread mode only) stays in
 /// the AXI SRAM.
-static SHARED: static_cell::StaticCell<KisekiShared> = static_cell::StaticCell::new();
+static SHARED: static_cell::ConstStaticCell<KisekiShared> =
+    static_cell::ConstStaticCell::new(Shared::new());
+/// M's core (about 130 bytes a motor), stored by [`install`] in a frame of
+/// its own (`MotionStore::init`), apart from the motion context.
+static M_CORE: static_cell::StaticCell<MStore> = static_cell::StaticCell::new();
 
 /// What the motion interrupt owns: M and H, the board's motion half, the
 /// overrun guard and the supervisor-beat watch.
@@ -377,8 +385,9 @@ pub fn install(
     // Called once at boot; a second call (none exists) changes nothing.
     // The halves are never dropped: on the error returns (which cannot
     // happen) they are forgotten, so no drop code is in the image.
-    let (Some(sh), Some(link_slot), Some(ctx_slot)) = (
-        SHARED.try_uninit(),
+    let (Some(sh), Some(m_core), Some(link_slot), Some(ctx_slot)) = (
+        SHARED.try_take(),
+        M_CORE.try_uninit(),
         LINK_STORE.try_uninit(),
         MOTION_CTX.try_uninit(),
     ) else {
@@ -387,14 +396,16 @@ pub fn install(
         return;
     };
     // The compiler builds a constructed value on the stack and copies it
-    // when its destination is a static. So each large part is built and
-    // stored by its own call, never inlined, and no frame holds two of
-    // them: fw-core's motion context, the link side, then the motion side
-    // (the board half and a reference to the context). K-615,
-    // fw/README.md "Boot stack".
-    let sh = sh.write(Shared::new());
+    // when its destination is a static. So `Shared` (the segment queues,
+    // kilobytes a motor) is built at compile time in its static, every
+    // byte zero; each other part is built and stored by its own call,
+    // never inlined, and no frame holds two of them: M's core, fw-core's
+    // motion context (H's core, a reference to M's, the ports), the link
+    // side, then the motion side (the board half and a reference to the
+    // context). fw/README.md "Boot stack".
+    let m_core = MotionStore::init(m_core, &cfg);
     let (m, l) = kiseki_fw_core::ctx::split_parts(sh, &link_hal, cfg);
-    let ctx = store(ctx_slot, || m.into_ctx());
+    let ctx = store(ctx_slot, || m.into_ctx(m_core));
     let link = store(link_slot, || LinkSide::new(l, link_hal));
     link.ctx.publish_gates(&link.hal);
     // The boot lock-outs, latched on M's context before anything else can

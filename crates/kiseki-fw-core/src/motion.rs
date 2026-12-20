@@ -223,7 +223,7 @@ const MAX_PARAM_TICKS: u32 = i32::MAX as u32;
 
 impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
     /// Not inlined, every large field a constant: built straight into the
-    /// caller's result, no stack copy (`ctx::split_parts`, K-615).
+    /// caller's result, no stack copy (`ctx::MotionStore::init`, K-615).
     #[inline(never)]
     pub(crate) fn new(motion_tick_ticks: u32, tick_rate_hz: u32, max_steps: u8) -> Self {
         Self {
@@ -2139,7 +2139,7 @@ fn segment_done<const M: usize, const Q: usize>(
     // A quarter of the queue came free since the last report: a Credit
     // is due (H sends it).
     let free = Q.saturating_sub(ring) as u16;
-    if free >= p.lw().reported_free(i).saturating_add(step) {
+    if free >= p.lw().reported_free::<Q>(i).saturating_add(step) {
         p.mw().kick_credit(p.tok(), i);
     }
     if left != 0 {

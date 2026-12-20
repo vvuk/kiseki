@@ -39,7 +39,7 @@ use cortex_m::peripheral::SYST;
 use cortex_m::peripheral::syst::SystClkSource;
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::{CriticalSectionRawMutex, ThreadModeRawMutex};
-use kiseki_fw_core::{LinkCtx, MotionCtx, Shared};
+use kiseki_fw_core::{LinkCtx, MotionCtx, MotionStore, Shared};
 use kiseki_fw_support::dual_core::RingCount;
 use kiseki_fw_support::irq_cell::{Entry, IrqCell, TickHold};
 use kiseki_fw_support::stall::StallWatch;
@@ -83,6 +83,9 @@ pub type Motion = MotionCtx<'static, MOTORS, QUEUE_DEPTH, PIN_SLOTS>;
 pub type Link = LinkCtx<'static, MOTORS, QUEUE_DEPTH, PIN_SLOTS>;
 
 static SHARED: static_cell::StaticCell<KisekiShared> = static_cell::StaticCell::new();
+/// M's core (`MotionStore`), built by the split.
+static M_CORE: static_cell::StaticCell<MotionStore<MOTORS, QUEUE_DEPTH, PIN_SLOTS>> =
+    static_cell::StaticCell::new();
 
 /// What the motion interrupt owns.
 pub struct MotionSide {
@@ -240,7 +243,7 @@ pub fn install(
     cfg: kiseki_fw_core::Config,
     lock_outs: &[Option<Fault>],
 ) -> bool {
-    let Some(sh) = SHARED.try_init_with(Shared::new) else {
+    let (Some(sh), Some(m_core)) = (SHARED.try_init_with(Shared::new), M_CORE.try_uninit()) else {
         defmt::error!("motion::install called twice: ignored");
         return false;
     };
@@ -250,7 +253,7 @@ pub fn install(
     let installed = MOTION.install_with(|| {
         let lh = link_hal.take().unwrap_or(LinkHal::new([0; 8]));
         let mut h = hal.take().unwrap_or(MotionHal::new([0; 8]));
-        let (mut m, l) = kiseki_fw_core::ctx::split(sh, &lh, cfg);
+        let (mut m, l) = kiseki_fw_core::ctx::split(sh, m_core, &lh, cfg);
         for f in lock_outs.iter().flatten() {
             m.lock_out(&mut h, *f);
         }

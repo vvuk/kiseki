@@ -491,7 +491,9 @@ impl Split {
             now: 1000,
             ..Mock::default()
         };
-        let (m, l) = ctx::split(sh, &lh, cfg());
+        let m_core: &'static mut core::mem::MaybeUninit<MotionStore<4, 4, 0>> =
+            Box::leak(Box::new(core::mem::MaybeUninit::uninit()));
+        let (m, l) = ctx::split(sh, m_core, &lh, cfg());
         let mh = Mock {
             now: 1000,
             ..Mock::default()

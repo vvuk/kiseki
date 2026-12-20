@@ -645,7 +645,7 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
                     // (an acknowledgement to H); otherwise H owes it again.
                     let ok = self.publish(p.topic(), out, CreditTopic::TOPIC_ID, &c);
                     if ok {
-                        p.lw().credit_sent(p.tok(), i, c.free, kick);
+                        p.lw().credit_sent::<Q>(p.tok(), i, c.free, kick);
                     } else {
                         p.lw().lose_credit(p.tok(), i);
                     }
@@ -1732,7 +1732,7 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
         m.tail_position = end.position;
         m.expected_seq = Some(r.seq.wrapping_add(1));
         let free = Q.saturating_sub(p.seg_len(i)) as u16;
-        p.lw().publish_ack(p.tok(), i, free);
+        p.lw().publish_ack::<Q>(p.tok(), i, free);
         Ok(EnqueueAck {
             free,
             completed: p.mw().completed(i),

@@ -10,23 +10,23 @@
 # and H750) are checked; ARMv6-M (G0), ARMv7-M (F103) and STM32F4
 # (ARMv7E-M without that layout) images pass with a note.
 #
-# Why. The H7 images link the stack and three motion statics in the DTCM
+# Why. The H7 images link the stack and four motion statics in the DTCM
 # (0x2000_0000), which DMA1, DMA2 and the USB OTG cores cannot reach
 # (RM0433 Rev 9 Table 3 p. 104, RM0468 Rev 3 Table 2 p. 106), and
 # everything else in the AXI SRAM (0x2400_0000). `memory.x` places them by
-# symbol name and its ASSERTs check that the three are there (build.rs);
+# symbol name and its ASSERTs check that the four are there (build.rs);
 # this script checks the linked image from the outside:
 #  * `_stack_end` is 0x2000_0000 and `_stack_start` is the start of the
 #    DTCM statics, below 0x2001_FFF0 (the H750's second Katapult slot);
-#  * every data symbol in the DTCM is one of the three statics
-#    (`motion::MOTION`, `MOTION_CTX`, `SHARED`), in a precise-ring image
+#  * every data symbol in the DTCM is one of the four statics
+#    (`motion::MOTION`, `MOTION_CTX`, `SHARED`, `M_CORE`), in a precise-ring image
 #    also its three (`precise_ring::RING`, `PLAYER`, `PLAY_STATS`: in an
 #    image that has them, all three there; K-774), or a linker symbol of the layout: no other
 #    static, so no DMA buffer, the task pool or the Katapult slot, can
 #    have moved there;
 #  * every other data symbol is in the 128 KiB AXI SRAM region.
 #  * the image contains no VFP/FP instruction (see "FP" below);
-# What it cannot see: a DMA buffer inside one of the three statics (a
+# What it cannot see: a DMA buffer inside one of the four statics (a
 # field of the board half, say). Those must stay CPU-only (fw/README.md
 # "H7 memory", the audit).
 #
@@ -100,6 +100,7 @@ printf '%s\n' "$syms" | awk '
         allowed["kiseki_fw_stm32::motion::MOTION"] = 1
         allowed["kiseki_fw_stm32::motion::MOTION_CTX"] = 1
         allowed["kiseki_fw_stm32::motion::SHARED"] = 1
+        allowed["kiseki_fw_stm32::motion::M_CORE"] = 1
         ring["kiseki_fw_stm32::precise_ring::RING"] = 1
         ring["kiseki_fw_stm32::precise_ring::PLAYER"] = 1
         ring["kiseki_fw_stm32::precise_ring::PLAY_STATS"] = 1
@@ -133,9 +134,9 @@ printf '%s\n' "$syms" | awk '
     END {
         if (se != DTCM) { print "check-h7-ram: _stack_end not at 0x20000000" > "/dev/stderr"; bad = 1 }
         if (st == 0 || ss != st || ss <= se || ss > DTCM_END) { print "check-h7-ram: _stack_start not at the start of the DTCM statics, inside the DTCM" > "/dev/stderr"; bad = 1 }
-        if (n != 3) { printf "check-h7-ram: %d of the 3 motion statics in the DTCM\n", n > "/dev/stderr"; bad = 1 }
+        if (n != 4) { printf "check-h7-ram: %d of the 4 motion statics in the DTCM\n", n > "/dev/stderr"; bad = 1 }
         if ((anyring || nr != 0) && nr != 3) { printf "check-h7-ram: %d of the 3 precise-ring statics in the DTCM\n", nr > "/dev/stderr"; bad = 1 }
         if (bad) exit 1
-        printf "check-h7-ram: stack 0x%08x..0x%08x (%d bytes) and the 3 motion statics%s in the DTCM, every other static in the AXI SRAM\n", se, ss, ss - se, (nr ? " and the 3 precise-ring statics" : "")
+        printf "check-h7-ram: stack 0x%08x..0x%08x (%d bytes) and the 4 motion statics%s in the DTCM, every other static in the AXI SRAM\n", se, ss, ss - se, (nr ? " and the 3 precise-ring statics" : "")
     }
 ' || fail "$ELF: RAM placement wrong (fw/README.md \"H7 memory\")"

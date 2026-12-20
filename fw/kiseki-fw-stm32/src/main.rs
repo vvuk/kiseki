@@ -176,6 +176,21 @@ fn boot_step<R>(f: impl FnOnce() -> R) -> R {
     f()
 }
 
+/// The board halves get a boot step of their own (inside the second):
+/// the motion half grows with the motor count (on the six-motor SV08
+/// main board the halves and the logging before them take 1.7 KiB in one
+/// frame, over the STM32F103's frame budget, `fw/check-stack-frames.sh`).
+/// Not with one motor: the step boundary costs about 350 bytes of flash,
+/// which the one-motor F103 toolhead images at their size budget cannot
+/// spare, and their frame fits without it (fw/README.md "Boot stack").
+const SPLIT_HALVES: bool = split_halves(board::MOTOR_COUNT);
+
+/// [`SPLIT_HALVES`] for `motors` (a function: with the board's count a
+/// constant, a bare comparison is always true or false for clippy).
+const fn split_halves(motors: usize) -> bool {
+    motors > 1
+}
+
 /// One poll of the main task's tasks (the async block after the boot), in
 /// a frame of its own: not inlined into the main task's poll, so that the
 /// tasks' frame is not above the boot steps (K-615).
@@ -427,111 +442,128 @@ async fn main(_spawner: Spawner) {
             p.TIM8,
             (p.DMA1_CH0, p.DMA1_CH1, p.DMA1_CH2, p.DMA1_CH3, p.DMA1_CH4),
         );
-        let hal = hal::BoardHal::new(
-            clock,
-            board::motor_pins!(p),
-            board::out_pins!(p),
-            &inputs,
-            held,
-            pwm_period,
-        );
-        #[cfg_attr(not(neopixel), allow(unused_mut))]
-        let mut link_hal =
-            hal::BoardLink::new(board::status_led!(p), inputs, hal.heater_pins(), hiz);
-        // Addressable LED chain (`board::NEOPIXEL`): the timer runs with the
-        // line low before the pin moves to it.
-        #[cfg(neopixel)]
-        {
-            link_hal.set_leds(board::neopixel_init!(p));
-            info!(
-                "neopixel (timer, channel, complementary, pin, AF) {}",
-                board::NEOPIXEL
+        // The board's halves, fw-core's contexts and the motion interrupt:
+        // on a board with more than one motor in a frame of their own
+        // (`SPLIT_HALVES`). A macro, not a closure, so that the inline
+        // path compiles as plain statements (a closure there costs flash).
+        macro_rules! halves {
+            () => {{
+            let hal = hal::BoardHal::new(
+                clock,
+                board::motor_pins!(p),
+                board::out_pins!(p),
+                &inputs,
+                held,
+                pwm_period,
             );
+            #[cfg_attr(not(neopixel), allow(unused_mut))]
+            let mut link_hal =
+                hal::BoardLink::new(board::status_led!(p), inputs, hal.heater_pins(), hiz);
+            // Addressable LED chain (`board::NEOPIXEL`): the timer runs with the
+            // line low before the pin moves to it.
+            #[cfg(neopixel)]
+            {
+                link_hal.set_leds(board::neopixel_init!(p));
+                info!(
+                    "neopixel (timer, channel, complementary, pin, AF) {}",
+                    board::NEOPIXEL
+                );
+            }
+            // The device id: USB serial number and identify (see kiseki_proto::identity).
+            let device_id = link_hal.device_id();
+            info!(
+                "device id {} ({})",
+                device_id.as_str(),
+                if board::DEVICE_ID_CHIP_SUFFIX {
+                    "`device-id` + chip suffix"
+                } else if board::DEVICE_ID_OVERRIDE.is_some() {
+                    "`device-id`"
+                } else {
+                    "from the UID"
+                }
+            );
+            info!(
+                "heaters then PWM outputs (inactive until fw-core drives them) {=[?]}, hi-Z {=[?]}, inputs {=[?]}, ADC {=[?]}",
+                board::HELD_NAMES,
+                board::HIZ_NAMES,
+                board::INPUT_NAMES,
+                board::ADC_NAMES
+            );
+            info!(
+                "motors {=[?]} (unused, held safe: {=[?]}) on STEP ports {=[?]}, pins {=[?]} ({=[?]}), motion tick {} Hz ({} device ticks), max {} steps/tick = {} steps/s per motor",
+                board::MOTOR_NAMES,
+                board::MOTORS_PARKED,
+                board::STEP_PORTS,
+                board::PIN_NAMES,
+                board::PIN_MCU,
+                motion::MOTION_HZ,
+                motion::MOTION_TICK_TICKS,
+                board::MAX_STEPS_PER_TICK,
+                kiseki_fw_support::step::max_step_rate(
+                    motion::MOTION_HZ,
+                    board::MAX_STEPS_PER_TICK
+                )
+            );
+            // Thermistor ADC: the CAN nonce takes its noise first, then sampling.
+            let (adc_periph, adc_pins) = board::adc_parts!(p);
+            #[cfg_attr(not(link_can), allow(unused_mut))]
+            let mut thermistors = chip::Thermistors::new(adc_periph, adc_pins);
+            #[cfg(link_can)]
+            let nonce = {
+                let (n, lsi) = entropy::nonce(thermistors.adc_mut(), &embassy_stm32::uid::uid());
+                info!("CAN nonce {=u32:08x} ({} LSI captures)", n, lsi);
+                n
+            };
+            let cfg = CoreConfig {
+                board_hash: *core::hint::black_box(&IMAGE_BUILD_HASH),
+                link: link::KIND,
+                tick_rate_hz: hal::TICK_HZ,
+                motion_tick_ticks: motion::MOTION_TICK_TICKS,
+                max_segment_order: 3,
+                max_message: link::MAX_MESSAGE as u16,
+                max_steps_per_tick: board::MAX_STEPS_PER_TICK as u8,
+                bootloader: board::BOOTLOADER_KIND,
+                reset_cause,
+                watchdog,
+                bench: cfg!(feature = "bench-stream"),
+            };
+            // Boot lock-outs, latched in order: a failed boot check is the root
+            // cause, latched last, so it is the fault the device holds.
+            let lock_outs = [
+                (!prio_ok).then(|| status::priority_fault(prio.as_ref())),
+                boot.lock_out.map(|f| status::boot_fault(&f)),
+            ];
+            // The NVIC goes to the supervisor for the re-check after start.
+            let mut nvic = None;
+            match cp.take() {
+                Some(cp) => {
+                    // fw-core's state split into the motion interrupt's context and
+                    // thread mode's (`motion.rs`). A tick whose code did not verify
+                    // in RAM is never started (its vector points there): the
+                    // contexts are stored, locked out, for the link, and thread
+                    // mode runs M's intake itself.
+                    motion::install(hal, link_hal, cfg, &lock_outs, cp.SYST, ram_ok);
+                    nvic = Some(cp.NVIC);
+                }
+                // Nothing else takes the core peripherals; without SysTick there is
+                // no motion tick, so do not install a device that cannot move.
+                // The halves are forgotten, not dropped (no drop code in the image).
+                None => {
+                    core::mem::forget((hal, link_hal));
+                    error!("core peripherals already taken: no motion interrupt");
+                }
+            }
+            #[cfg(not(link_can))]
+            let nonce = ();
+            (device_id, thermistors, nonce, nvic)
+            }};
         }
-        // The device id: USB serial number and identify (see kiseki_proto::identity).
-        let device_id = link_hal.device_id();
-        info!(
-            "device id {} ({})",
-            device_id.as_str(),
-            if board::DEVICE_ID_CHIP_SUFFIX {
-                "`device-id` + chip suffix"
-            } else if board::DEVICE_ID_OVERRIDE.is_some() {
-                "`device-id`"
-            } else {
-                "from the UID"
-            }
-        );
-        info!(
-            "heaters then PWM outputs (inactive until fw-core drives them) {=[?]}, hi-Z {=[?]}, inputs {=[?]}, ADC {=[?]}",
-            board::HELD_NAMES,
-            board::HIZ_NAMES,
-            board::INPUT_NAMES,
-            board::ADC_NAMES
-        );
-        info!(
-            "motors {=[?]} (unused, held safe: {=[?]}) on STEP ports {=[?]}, pins {=[?]} ({=[?]}), motion tick {} Hz ({} device ticks), max {} steps/tick = {} steps/s per motor",
-            board::MOTOR_NAMES,
-            board::MOTORS_PARKED,
-            board::STEP_PORTS,
-            board::PIN_NAMES,
-            board::PIN_MCU,
-            motion::MOTION_HZ,
-            motion::MOTION_TICK_TICKS,
-            board::MAX_STEPS_PER_TICK,
-            kiseki_fw_support::step::max_step_rate(motion::MOTION_HZ, board::MAX_STEPS_PER_TICK)
-        );
-        // Thermistor ADC: the CAN nonce takes its noise first, then sampling.
-        let (adc_periph, adc_pins) = board::adc_parts!(p);
-        #[cfg_attr(not(link_can), allow(unused_mut))]
-        let mut thermistors = chip::Thermistors::new(adc_periph, adc_pins);
-        #[cfg(link_can)]
-        let nonce = {
-            let (n, lsi) = entropy::nonce(thermistors.adc_mut(), &embassy_stm32::uid::uid());
-            info!("CAN nonce {=u32:08x} ({} LSI captures)", n, lsi);
-            n
+        let (device_id, thermistors, nonce, nvic) = if SPLIT_HALVES {
+            boot_step(move || halves!())
+        } else {
+            halves!()
         };
-        let cfg = CoreConfig {
-            board_hash: *core::hint::black_box(&IMAGE_BUILD_HASH),
-            link: link::KIND,
-            tick_rate_hz: hal::TICK_HZ,
-            motion_tick_ticks: motion::MOTION_TICK_TICKS,
-            max_segment_order: 3,
-            max_message: link::MAX_MESSAGE as u16,
-            max_steps_per_tick: board::MAX_STEPS_PER_TICK as u8,
-            bootloader: board::BOOTLOADER_KIND,
-            reset_cause,
-            watchdog,
-            bench: cfg!(feature = "bench-stream"),
-        };
-        // Boot lock-outs, latched in order: a failed boot check is the root
-        // cause, latched last, so it is the fault the device holds.
-        let lock_outs = [
-            (!prio_ok).then(|| status::priority_fault(prio.as_ref())),
-            boot.lock_out.map(|f| status::boot_fault(&f)),
-        ];
-        // The NVIC goes to the supervisor for the re-check after start.
-        let mut nvic = None;
-        match cp.take() {
-            Some(cp) => {
-                // fw-core's state split into the motion interrupt's context and
-                // thread mode's (`motion.rs`). A tick whose code did not verify
-                // in RAM is never started (its vector points there): the
-                // contexts are stored, locked out, for the link, and thread
-                // mode runs M's intake itself.
-                motion::install(hal, link_hal, cfg, &lock_outs, cp.SYST, ram_ok);
-                nvic = Some(cp.NVIC);
-            }
-            // Nothing else takes the core peripherals; without SysTick there is
-            // no motion tick, so do not install a device that cannot move.
-            // The halves are forgotten, not dropped (no drop code in the image).
-            None => {
-                core::mem::forget((hal, link_hal));
-                error!("core peripherals already taken: no motion interrupt");
-            }
-        }
         // What the tasks need; `()` where the build has no such part.
-        #[cfg(not(link_can))]
-        let nonce = ();
         #[cfg(not(driver_spi))]
         let driver_cs = ();
         #[cfg(not(driver_lines))]

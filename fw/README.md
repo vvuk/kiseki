@@ -1212,25 +1212,42 @@ and DMA wakers): the pair of contexts `ctx::split` returned was copied
 once more into each side (a 4 KiB `install` frame), all inside the main
 task's poll frame (1.1 KiB above `install`). Now:
 
-* fw-core splits in steps (`ctx::split_parts`, then each context's
-  `into_ctx`, then `LinkCtx::publish_gates`; `ctx::split` is the same
-  steps). `MotionParts::into_ctx` and the cores' constructors are not
-  inlined and take every large field from a constant (`HeaterState::OFF`
-  and the like), so each is built straight into its caller's result.
+* fw-core splits in steps (`ctx::MotionStore::init`, `ctx::split_parts`,
+  then each context's `into_ctx`, then `LinkCtx::publish_gates`;
+  `ctx::split` is the same steps). `MotionParts::into_ctx` and the cores'
+  constructors are not inlined and take every large field from a constant
+  (`HeaterState::OFF` and the like), so each is built straight into its
+  caller's result.
+* The parts that grow with the motor count are not in the motion context.
+  `Shared` (the segment queues) is built at compile time in its static
+  (`Shared::new` is a `const fn` whose value is all zero, so it is in
+  `.bss` and costs no flash). M's core (about 130 bytes a motor) is a
+  `ctx::MotionStore` in a static of its own (`M_CORE`, in the H7's DTCM
+  with the other motion statics), built by `MotionStore::init` in a frame
+  of its own; the context holds a reference to it.
 * The compiler cannot do that for a static (it builds a callee's result in
   place only into a stack slot or another function's result, LLVM's
   `writable` destinations; a `&mut` parameter is not one), so each large
   part is stored by its own `store` call, never inlined: the motion
-  context (its one stack copy, 1.2 KiB, is the deepest boot frame), then
-  the link side. The motion side (`MOTION`) holds the board half and a
-  reference to the context (`MOTION_CTX`): `SysTick` loads the context's
+  context (its one stack copy, 0.9 KiB on the one-motor F103 toolhead),
+  then the link side. The motion side (`MOTION`) holds the board half and
+  a reference to the context (`MOTION_CTX`): `SysTick` loads the context's
   address once per tick (one `ldr`) instead of using `MOTION`'s fixed
   address. No `unsafe`.
 * The synchronous boot runs in two `boot_step` calls, never inlined
   (main.rs), and the tasks are an async block polled through `poll_tasks`,
   never inlined either, so their poll frame is not above the boot (the
   main task then waits forever instead of returning, so the image has no
-  drop code for the tasks).
+  drop code for the tasks). On a board with more than one motor the board
+  halves and `motion::install` run in a third `boot_step` inside the
+  second (`SPLIT_HALVES`): the board half grows with the motor count, and
+  on the six-motor SV08 main board (STM32F103VE) the halves with the
+  second step's logging took 1.7 KiB in one frame. Its frames there are
+  now at most 1 416 bytes (the halves' step; the second step 592,
+  `MotionStore::init` and the link side's `store` 1 136 each). A one-motor
+  image keeps the halves inline: the extra step boundary costs about 350
+  bytes of flash, which the F103 toolhead images at their size budget
+  cannot spare.
 
 Method: `llvm-objdump -d -C` of the image; frames from each prologue
 (pushed registers plus `sub sp`; thumbv6m large frames `ldr rX, =-N; add
@@ -3992,7 +4009,7 @@ Every H7 image links two RAM regions (`build.rs` writes `memory.x` from
 
 | region | address | what |
 |---|---|---|
-| `DTCM` | 0x2000_0000..0x2001_FFF0 | the motion statics at the top (`motion::MOTION`, `MOTION_CTX`, `SHARED`: about 14 KiB on the Zero main, 30 KiB on the Manta), the stack below them, from their start down to 0x2000_0000 |
+| `DTCM` | 0x2000_0000..0x2001_FFF0 | the motion statics at the top (`motion::MOTION`, `MOTION_CTX`, `SHARED`, `M_CORE`: about 14 KiB on the Zero main, 30 KiB on the Manta), the stack below them, from their start down to 0x2000_0000 |
 | (not linked) | 0x2001_FFF0..0x2002_0000 | the H750's second Katapult slot and its dummy word (`chip::DTCM_TOP_RESERVED`) |
 | `RAM` (AXI SRAM) | 0x2400_0000..0x2401_FFF8 | `.data`, the rest of `.bss`, `.uninit`: the embassy task pool, every DMA buffer, `motion::LINK_STORE` (thread mode only, not read by the tick) |
 | `BOOTREQ` | 0x2401_FFF8..0x2402_0000 | Katapult's request slot (Katapult images) |

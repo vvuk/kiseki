@@ -72,7 +72,8 @@ The motion interrupt owns `MotionSide`: a `&'static mut` to the
 overrun guard. `MotionSide` lives in `MOTION`, an `IrqCell`, which the
 interrupt uses without a lock. The `MotionCtx` itself is in a static of
 its own, `MOTION_CTX`, so that the boot can build it in place ("Boot
-stack" in `fw/README.md`).
+stack" in `fw/README.md`); M's core, which grows with the motor count,
+is in another (`M_CORE`), and the context holds a reference to it.
 
 Thread mode owns `LinkSide`: the `LinkCtx` and the link half of the HAL
 (`BoardLink`). It sits behind a thread-mode mutex that masks no
@@ -86,7 +87,7 @@ housekeeping interrupt of its own, which is designed but not built; with
 ("Interrupt priorities" below).
 
 **Memory on the STM32H7.** The motion interrupt's statics (`MOTION`,
-`MOTION_CTX`, `SHARED`) and the stack live in the DTCM, which the CPU
+`MOTION_CTX`, `SHARED`, `M_CORE`) and the stack live in the DTCM, which the CPU
 reaches in one cycle. No DMA stream and no USB core can reach the DTCM.
 A buffer that a DMA stream or the USB core touches must therefore be a
 static of its own in the AXI SRAM, never part of those statics or on the

@@ -37,7 +37,20 @@ const MOT: usize = 2;
 const DEPTH: usize = 16;
 type MC<'a> = MotionCtx<'a, MOT, DEPTH, 4>;
 type LC<'a> = LinkCtx<'a, MOT, DEPTH, 4>;
-type Sh = Shared<MOT, DEPTH>;
+/// A device's split storage: its `Shared` and M's core.
+struct Sh {
+    s: Shared<MOT, DEPTH>,
+    c: core::mem::MaybeUninit<MotionStore<MOT, DEPTH, 4>>,
+}
+
+impl Default for Sh {
+    fn default() -> Self {
+        Self {
+            s: Shared::new(),
+            c: core::mem::MaybeUninit::uninit(),
+        }
+    }
+}
 /// Device ticks per motion tick (1 MHz device clock: 100 kHz motion).
 const PERIOD: u32 = 10;
 const T0: Tick = 1000;
@@ -554,7 +567,8 @@ impl Host<'_> {
 /// L with preemption at `pct` percent of L's points (seeded).
 fn with_ctx<R>(seed: u64, pct: u64, body: impl FnOnce(&mut Host<'_>) -> R) -> R {
     let mut sh: Box<Sh> = Box::default();
-    let (m, l) = ctx::split(&mut sh, &Board::default(), cfg());
+    let sh = &mut *sh;
+    let (m, l) = ctx::split(&mut sh.s, &mut sh.c, &Board::default(), cfg());
     std::thread::scope(|s| {
         let (otx, orx) = channel();
         let (etx, erx) = channel();

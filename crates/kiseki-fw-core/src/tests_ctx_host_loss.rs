@@ -18,7 +18,20 @@ const BUF: usize = 255;
 
 type MC<'a> = MotionCtx<'a, 2, 16, 4>;
 type LC<'a> = LinkCtx<'a, 2, 16, 4>;
-type Sh = Shared<2, 16>;
+/// A device's split storage: its `Shared` and M's core.
+struct Sh {
+    s: Shared<2, 16>,
+    c: core::mem::MaybeUninit<MotionStore<2, 16, 4>>,
+}
+
+impl Default for Sh {
+    fn default() -> Self {
+        Self {
+            s: Shared::new(),
+            c: core::mem::MaybeUninit::uninit(),
+        }
+    }
+}
 
 /// A `Hal` with one heater; `shorted` makes its sensor read 0 (a shorted
 /// thermistor, below `raw_min`). `enabled` records the driver-enable pin
@@ -143,7 +156,7 @@ struct Rig<'a> {
 
 impl<'a> Rig<'a> {
     fn new(sh: &'a mut Sh) -> Self {
-        let (m, l) = ctx::split(sh, &Tm::default(), cfg());
+        let (m, l) = ctx::split(&mut sh.s, &mut sh.c, &Tm::default(), cfg());
         Self {
             m,
             l,
@@ -320,7 +333,7 @@ fn heat_for_2s(r: &mut Rig) {
 // Seconds of simulated ticks: too slow under Miri; the split-context unsafe-adjacent paths stay covered by the other ctx_ tests.
 #[cfg_attr(miri, ignore = "seconds of simulated ticks: too slow under Miri")]
 fn ctx_host_expiry_halts_releases_and_faults() {
-    let mut sh = Box::new(Shared::new());
+    let mut sh = Box::<Sh>::default();
     let mut r = Rig::new(&mut sh);
     r.enable(1);
     assert!(r.l.motor_enabled(1));
@@ -347,7 +360,7 @@ fn ctx_host_expiry_halts_releases_and_faults() {
 // Seconds of simulated ticks: too slow under Miri; the split-context unsafe-adjacent paths stay covered by the other ctx_ tests.
 #[cfg_attr(miri, ignore = "seconds of simulated ticks: too slow under Miri")]
 fn ctx_host_expiry_with_motion_running_halts_and_clears_groups() {
-    let mut sh = Box::new(Shared::new());
+    let mut sh = Box::<Sh>::default();
     let mut r = Rig::new(&mut sh);
     r.enable(0);
     r.enable(1);
@@ -372,7 +385,7 @@ fn ctx_host_expiry_with_motion_running_halts_and_clears_groups() {
 // Seconds of simulated ticks: too slow under Miri; the split-context unsafe-adjacent paths stay covered by the other ctx_ tests.
 #[cfg_attr(miri, ignore = "seconds of simulated ticks: too slow under Miri")]
 fn ctx_host_expiry_turns_heaters_off() {
-    let mut sh = Box::new(Shared::new());
+    let mut sh = Box::<Sh>::default();
     let mut r = Rig::new(&mut sh);
     heat_up(&mut r);
     // A bare poll loop (no host message): the rest of the silence counts.
@@ -391,7 +404,7 @@ fn ctx_host_expiry_turns_heaters_off() {
 // Seconds of simulated ticks: too slow under Miri; the split-context unsafe-adjacent paths stay covered by the other ctx_ tests.
 #[cfg_attr(miri, ignore = "seconds of simulated ticks: too slow under Miri")]
 fn ctx_link_lost_stops_motion_now_and_releases_later() {
-    let mut sh = Box::new(Shared::new());
+    let mut sh = Box::<Sh>::default();
     let mut r = Rig::new(&mut sh);
     r.enable(0);
     r.enable(1);
@@ -431,7 +444,7 @@ fn ctx_link_lost_stops_motion_now_and_releases_later() {
 // Seconds of simulated ticks: too slow under Miri; the split-context unsafe-adjacent paths stay covered by the other ctx_ tests.
 #[cfg_attr(miri, ignore = "seconds of simulated ticks: too slow under Miri")]
 fn ctx_heater_deadline_expiry_turns_heater_off() {
-    let mut sh = Box::new(Shared::new());
+    let mut sh = Box::<Sh>::default();
     let mut r = Rig::new(&mut sh);
     heat_for_2s(&mut r);
     let f = r.advance(1_900);
@@ -457,7 +470,7 @@ fn ctx_heater_deadline_expiry_turns_heater_off() {
 // Seconds of simulated ticks: too slow under Miri; the split-context unsafe-adjacent paths stay covered by the other ctx_ tests.
 #[cfg_attr(miri, ignore = "seconds of simulated ticks: too slow under Miri")]
 fn ctx_thermal_fault_turns_heater_off_and_stops_motion() {
-    let mut sh = Box::new(Shared::new());
+    let mut sh = Box::<Sh>::default();
     let mut r = Rig::new(&mut sh);
     r.enable(0);
     r.start_long(0);
@@ -487,7 +500,7 @@ fn ctx_thermal_fault_turns_heater_off_and_stops_motion() {
 #[test]
 #[cfg_attr(miri, ignore = "seconds of simulated ticks: too slow under Miri")]
 fn ctx_next_sample_follows_the_running_stream() {
-    let mut sh = Box::new(Shared::new());
+    let mut sh = Box::<Sh>::default();
     let mut r = Rig::new(&mut sh);
     assert_eq!(r.m.next_sample(0), None);
     r.enable(0);
@@ -512,7 +525,7 @@ fn ctx_next_sample_follows_the_running_stream() {
 /// it (the contract on `MotionCtx::next_sample`).
 #[test]
 fn ctx_next_sample_of_a_queued_stream_is_its_start() {
-    let mut sh = Box::new(Shared::new());
+    let mut sh = Box::<Sh>::default();
     let mut r = Rig::new(&mut sh);
     r.enable(0);
     let start = r.hm.now.wrapping_add(50_000);

@@ -28,37 +28,46 @@
 
 use crate::shared::{TX_RING, TxConsumer, TxMsg, TxProducer};
 use crate::*;
+use core::mem::MaybeUninit;
 use core::sync::atomic::Ordering;
 
-/// Split `sh` once into the two contexts. The borrow lasts as long as the
-/// contexts: on a chip `sh` is a `'static` (split at boot, before the
-/// motion interrupt starts); the simulator leaks one per device.
+/// Split `sh` once into the two contexts, M's core built in `store`. The
+/// borrows last as long as the contexts: on a chip both are `'static`
+/// (split at boot, before the motion interrupt starts); the simulator
+/// leaks one of each per device.
 ///
 /// [`split_parts`] then [`LinkParts::into_ctx`] and
 /// [`MotionParts::into_ctx`], returned together.
 pub fn split<'a, H: Hal, const M: usize, const Q: usize, const P: usize>(
     sh: &'a mut Shared<M, Q>,
+    store: &'a mut MaybeUninit<MotionStore<M, Q, P>>,
     hal: &H,
     cfg: Config,
 ) -> (MotionCtx<'a, M, Q, P>, LinkCtx<'a, M, Q, P>) {
+    let store = MotionStore::init(store, &cfg);
     let (m, l) = split_parts(sh, hal, cfg);
     let l = l.into_ctx();
     l.publish_gates(hal);
-    (m.into_ctx(), l)
+    (m.into_ctx(store), l)
 }
 
 /// [`split`] in steps, for a chip that stores each context in its own
-/// static: the ports, the configuration and the boot tick (a few words
-/// each); then each context built by its own `into_ctx` where it is
-/// stored; then [`LinkCtx::publish_gates`]. A context is large (hundreds
+/// static: [`MotionStore::init`]; the ports, the configuration and the
+/// boot tick (a few words each); then each context built by its own
+/// `into_ctx` where it is stored; then [`LinkCtx::publish_gates`]. A context is large (hundreds
 /// of bytes to kilobytes), and the pair [`split`] returns was copied on
 /// the stack once more before each half reached its static: at boot on
 /// the STM32F103 those copies overflowed the stack (K-615). The motion
-/// context is built by [`MotionParts::into_ctx`], not inlined, from cores
-/// whose constructors (not inlined either) take every large field from a
-/// constant, so each level is built straight into its caller's result and
-/// the only stack copy left is the caller's own, into its static. [`split`]
-/// is these steps, so both paths build the same contexts.
+/// context is built by [`MotionParts::into_ctx`], not inlined, and H's
+/// core by a constructor (not inlined either) that takes every large field
+/// from a constant, so each level is built straight into its caller's
+/// result and the only stack copy left is the caller's own, into its
+/// static. M's core, the part that grows with the motor count (about 130
+/// bytes a motor), is not in the context: it is a [`MotionStore`] in a
+/// static of its own, built by [`MotionStore::init`] in a frame of its
+/// own, so no frame holds both (the STM32F103 keeps every frame under 1.5
+/// KiB, `fw/check-stack-frames.sh`). [`split`] is these steps, so both
+/// paths build the same contexts.
 pub fn split_parts<'a, H: Hal, const M: usize, const Q: usize>(
     sh: &'a mut Shared<M, Q>,
     hal: &H,
@@ -82,6 +91,31 @@ pub fn split_parts<'a, H: Hal, const M: usize, const Q: usize>(
     )
 }
 
+/// M's core, apart from the motion context ([`split_parts`]): its state
+/// grows with the motor count. A chip keeps it in a static of its own
+/// ([`MotionStore::init`]); the context holds a reference to it.
+#[derive(Debug)]
+pub struct MotionStore<const M: usize, const Q: usize, const P: usize> {
+    m: MotionCore<M, Q, P>,
+}
+
+impl<const M: usize, const Q: usize, const P: usize> MotionStore<M, Q, P> {
+    /// M's core for `cfg` (its rates), empty, written into `slot`: the
+    /// one stack copy of the core is this frame's (not inlined), never the
+    /// caller's. Then hand it to [`MotionParts::into_ctx`] (`split` does
+    /// both).
+    #[inline(never)]
+    pub fn init<'a>(slot: &'a mut MaybeUninit<Self>, cfg: &Config) -> &'a mut Self {
+        slot.write(Self {
+            m: MotionCore::new(
+                cfg.motion_tick_ticks,
+                cfg.tick_rate_hz,
+                cfg.max_steps_per_tick,
+            ),
+        })
+    }
+}
+
 /// The motion interrupt's share of a split ([`split_parts`]): its ports,
 /// before [`MotionParts::into_ctx`] builds the context.
 pub struct MotionParts<'a, const M: usize, const Q: usize> {
@@ -93,9 +127,14 @@ pub struct MotionParts<'a, const M: usize, const Q: usize> {
 }
 
 impl<'a, const M: usize, const Q: usize> MotionParts<'a, M, Q> {
-    /// The motion interrupt's context. Not inlined: see [`split_parts`].
+    /// The motion interrupt's context, M's core in `store` (fresh from
+    /// [`MotionStore::init`] with the same configuration). Not inlined: see
+    /// [`split_parts`].
     #[inline(never)]
-    pub fn into_ctx<const P: usize>(self) -> MotionCtx<'a, M, Q, P> {
+    pub fn into_ctx<const P: usize>(
+        self,
+        store: &'a mut MotionStore<M, Q, P>,
+    ) -> MotionCtx<'a, M, Q, P> {
         const {
             assert!(
                 Q <= MAX_QUEUE_DEPTH as usize,
@@ -106,11 +145,7 @@ impl<'a, const M: usize, const Q: usize> MotionParts<'a, M, Q> {
         }
         let cfg = self.cfg;
         MotionCtx {
-            m: MotionCore::new(
-                cfg.motion_tick_ticks,
-                cfg.tick_rate_hz,
-                cfg.max_steps_per_tick,
-            ),
+            m: &mut store.m,
             h: HouseCore::new(
                 self.boot,
                 cfg.tick_rate_hz,
@@ -215,7 +250,8 @@ pub struct TickDone {
 /// The motion interrupt's context: M, and H (step 3: in the same
 /// interrupt, after M).
 pub struct MotionCtx<'a, const M: usize, const Q: usize, const P: usize> {
-    m: MotionCore<M, Q, P>,
+    /// M's core, in its [`MotionStore`].
+    m: &'a mut MotionCore<M, Q, P>,
     h: HouseCore<M, Q>,
     mp: MotionPort<'a, M, Q>,
     hp: HousePort<'a, M, Q>,

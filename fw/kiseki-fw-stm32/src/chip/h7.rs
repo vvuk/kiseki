@@ -52,9 +52,9 @@
 //!   `chip::dtcm`). The DTCM at 0x2000_0000 (128 KiB, the M7's
 //!   single-cycle data RAM, which only the core and the MDMA reach:
 //!   RM0468 Rev 3 Table 2 p. 106, RM0433 Rev 9 Table 3 p. 104) holds the
-//!   motion tick's statics (`motion::MOTION`, `MOTION_CTX`, `SHARED`, at
-//!   the top; the last 16 bytes are left out for the H750's second
-//!   Katapult slot) and below them the stack, down to 0x2000_0000.
+//!   motion tick's statics (`motion::MOTION`, `MOTION_CTX`, `SHARED`,
+//!   `M_CORE`, at the top; the last 16 bytes are left out for the H750's
+//!   second Katapult slot) and below them the stack, down to 0x2000_0000.
 //!   `.data`, the rest of `.bss` (the task pool, every DMA buffer:
 //!   precise-dma rings, socket-line buffers) and the Katapult request slot
 //!   are in the AXI SRAM at 0x2400_0000, which DMA1, DMA2 and the OTG core

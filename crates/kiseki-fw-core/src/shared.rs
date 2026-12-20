@@ -379,7 +379,7 @@ pub(crate) struct MotionWords<const M: usize> {
 }
 
 impl<const M: usize> MotionWords<M> {
-    fn new() -> Self {
+    const fn new() -> Self {
         Self {
             followers: AtomicU8::new(0),
             motors: [const {
@@ -611,7 +611,7 @@ pub(crate) struct HouseWords<const M: usize> {
 }
 
 impl<const M: usize> HouseWords<M> {
-    fn new() -> Self {
+    const fn new() -> Self {
         Self {
             latched: AtomicBool::new(false),
             host_expired: AtomicBool::new(false),
@@ -659,6 +659,16 @@ impl<const M: usize> HouseWords<M> {
 
 // ---------------------------------------------------------------- L words
 
+/// A queue depth as the `u16` the acknowledgements carry (`Q` is at most
+/// `MAX_QUEUE_DEPTH`, checked where the contexts are built).
+const fn queue_depth<const Q: usize>() -> u16 {
+    if Q > u16::MAX as usize {
+        u16::MAX
+    } else {
+        Q as u16
+    }
+}
+
 /// Everything L publishes.
 pub(crate) struct LinkWords<const M: usize> {
     /// L holds a latched fault (its own, or one M or H published).
@@ -672,8 +682,10 @@ pub(crate) struct LinkWords<const M: usize> {
     /// acknowledgement or a Credit L sent). M reads it directly when it
     /// decides a Credit is due, so the decision never waits for H to take
     /// an acknowledgement in (a step-3 interleaving would otherwise miss a
-    /// Credit for a whole segment: `tests_schedule`).
-    ack_free: [AtomicU16; M],
+    /// Credit for a whole segment: `tests_schedule`). Stored as the slots
+    /// short of the queue depth (`Q - free`), so that the empty value is
+    /// all zero and [`Shared::new`] can be a zero-filled static.
+    ack_short: [AtomicU16; M],
     /// Per motor: wrapping count of Credits H handed over that L could
     /// not send (H owes the Credit again), and the total.
     credit_lost: [AtomicU32; M],
@@ -703,13 +715,13 @@ pub(crate) struct LinkWords<const M: usize> {
 }
 
 impl<const M: usize> LinkWords<M> {
-    fn new(q: u16) -> Self {
+    const fn new() -> Self {
         Self {
             latched: AtomicBool::new(false),
             heard: AtomicU32::new(0),
             heard_tick: AtomicU32::new(0),
             host_seen: AtomicBool::new(false),
-            ack_free: core::array::from_fn(|_| AtomicU16::new(q)),
+            ack_short: [const { AtomicU16::new(0) }; M],
             credit_lost: [const { AtomicU32::new(0) }; M],
             lost: AtomicU32::new(0),
             credit_done: [const { AtomicU32::new(0) }; M],
@@ -735,11 +747,12 @@ impl<const M: usize> LinkWords<M> {
     pub(crate) fn host_seen(&self) -> bool {
         self.host_seen.load(Ordering::Acquire)
     }
-    /// Free slots last reported to the host for motor `i`.
-    pub(crate) fn reported_free(&self, i: usize) -> u16 {
-        self.ack_free
-            .get(i)
-            .map_or(0, |a| a.load(Ordering::Relaxed))
+    /// Free slots last reported to the host for motor `i` of a queue `Q`
+    /// deep (0 for a motor past the table).
+    pub(crate) fn reported_free<const Q: usize>(&self, i: usize) -> u16 {
+        self.ack_short.get(i).map_or(0, |a| {
+            queue_depth::<Q>().wrapping_sub(a.load(Ordering::Relaxed))
+        })
     }
     pub(crate) fn lost(&self) -> u32 {
         self.lost.load(Ordering::Acquire)
@@ -768,8 +781,8 @@ impl<const M: usize> LinkWords<M> {
     /// L sent the Credit for motor `i` built after it read M's kick count
     /// `kick`: reported free count, covered kicks, then done (Release).
     /// No news bump: H reads these only while it owes a Credit.
-    pub(crate) fn credit_sent(&self, t: LW<'_>, i: usize, free: u16, kick: u32) {
-        self.publish_ack(t, i, free);
+    pub(crate) fn credit_sent<const Q: usize>(&self, t: LW<'_>, i: usize, free: u16, kick: u32) {
+        self.publish_ack::<Q>(t, i, free);
         if let Some(c) = self.covered_kick.get(i) {
             c.store(kick, Ordering::Relaxed);
         }
@@ -816,9 +829,10 @@ impl<const M: usize> LinkWords<M> {
         }
         bump_news(&self.news_h);
     }
-    pub(crate) fn publish_ack(&self, _: LW<'_>, i: usize, free: u16) {
-        if let Some(f) = self.ack_free.get(i) {
-            f.store(free, Ordering::Relaxed);
+    pub(crate) fn publish_ack<const Q: usize>(&self, _: LW<'_>, i: usize, free: u16) {
+        if let Some(f) = self.ack_short.get(i) {
+            // Wrapping both ways: `reported_free` gives back `free` exactly.
+            f.store(queue_depth::<Q>().wrapping_sub(free), Ordering::Relaxed);
         }
     }
     fn pushed(&self, _: LW<'_>) {
@@ -904,7 +918,9 @@ impl<const M: usize, const Q: usize> core::fmt::Debug for Shared<M, Q> {
 
 impl<const M: usize, const Q: usize> Shared<M, Q> {
     /// Everything empty, every word zero (reported free counts: `Q`).
-    pub fn new() -> Self {
+    /// Every byte of the value is zero, so a chip keeps it in a static
+    /// built at compile time in `.bss` (no stack copy at boot).
+    pub const fn new() -> Self {
         Self {
             segs: RingSet::new(),
             topic: TopicSeq::new(),
@@ -915,7 +931,7 @@ impl<const M: usize, const Q: usize> Shared<M, Q> {
             hmsg: spsc::Ring::new(),
             mw: MotionWords::new(),
             hw: HouseWords::new(),
-            lw: LinkWords::new(Q as u16),
+            lw: LinkWords::new(),
             tx: spsc::Ring::new(),
             tx_replies: AtomicU32::new(0),
         }

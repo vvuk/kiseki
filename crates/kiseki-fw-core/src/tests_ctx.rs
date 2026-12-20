@@ -15,7 +15,20 @@ use std::vec::Vec;
 
 type MC<'a> = MotionCtx<'a, 2, 16, 4>;
 type LC<'a> = LinkCtx<'a, 2, 16, 4>;
-type Sh = Shared<2, 16>;
+/// A device's split storage: its `Shared` and M's core.
+struct Sh {
+    s: Shared<2, 16>,
+    c: core::mem::MaybeUninit<MotionStore<2, 16, 4>>,
+}
+
+impl Default for Sh {
+    fn default() -> Self {
+        Self {
+            s: Shared::new(),
+            c: core::mem::MaybeUninit::uninit(),
+        }
+    }
+}
 
 fn cfg() -> Config {
     Config {
@@ -34,11 +47,11 @@ fn cfg() -> Config {
 }
 
 fn contexts(sh: &mut Sh) -> (MC<'_>, LC<'_>) {
-    ctx::split(sh, &Mock::default(), cfg())
+    ctx::split(&mut sh.s, &mut sh.c, &Mock::default(), cfg())
 }
 
 fn shared() -> Box<Sh> {
-    Box::new(Shared::new())
+    Box::default()
 }
 
 fn encode_req<T: serde::Serialize>(key: WireKey, seq: u8, body: &T) -> Vec<u8> {
@@ -73,11 +86,11 @@ impl<'a> Rig<'a> {
     /// (`split_parts`, each context's `into_ctx`, `publish_gates`; K-615).
     fn in_steps(sh: &'a mut Sh) -> Self {
         let hal = Mock::default();
-        let (m, l) = ctx::split_parts(sh, &hal, cfg());
+        let (m, l) = ctx::split_parts(&mut sh.s, &hal, cfg());
         let l: LC<'a> = l.into_ctx();
         l.publish_gates(&hal);
         Self {
-            m: m.into_ctx(),
+            m: m.into_ctx(MotionStore::init(&mut sh.c, &cfg())),
             l,
             hm: Mock::default(),
             hl: Mock::default(),

@@ -275,12 +275,12 @@ fn main() {
     // pool) and the Katapult slot in the AXI SRAM as before.
     //
     // `.kiseki_dtcm_bss`, at the top, takes the `.bss` input sections of
-    // `motion::MOTION`, `MOTION_CTX` and `SHARED` by symbol name (v0 and
+    // `motion::MOTION`, `MOTION_CTX`, `SHARED` and `M_CORE` by symbol name (v0 and
     // legacy mangling; no `#[link_section]`, no `unsafe`), before link.x's
     // `.bss` sees them; an ASSERT per static fails the link if one is not
     // there (renamed, or not zero-initialised: `.data`). Nothing else can
     // land in the DTCM, so no DMA buffer can, as long as none is inside
-    // those three (fw/README.md "H7 memory"; `fw/check-h7-ram.sh` checks
+    // those four (fw/README.md "H7 memory"; `fw/check-h7-ram.sh` checks
     // the image). `.kiseki_dtcm_stack` fills the region below them (the
     // forward reference to the statics' span is resolved by lld's
     // repeated address assignment, as for the F103's `.kiseki_stack`).
@@ -347,7 +347,7 @@ fn main() {
                     pat_split("precise_ring", "PLAYER"),
                     pat_split("precise_ring", "PLAY_STATS"),
                 ),
-                "ASSERT(__kiseki_dtcm_ring > __kiseki_dtcm_shared, \"precise_ring::RING not in the DTCM (renamed, or not .bss?)\");\n\
+                "ASSERT(__kiseki_dtcm_ring > __kiseki_dtcm_m_core, \"precise_ring::RING not in the DTCM (renamed, or not .bss?)\");\n\
                      ASSERT(__kiseki_dtcm_ring_player > __kiseki_dtcm_ring, \"precise_ring::PLAYER not in the DTCM (renamed, or not .bss?)\");\n\
                      ASSERT(__kiseki_dtcm_ring_stats > __kiseki_dtcm_ring_player, \"precise_ring::PLAY_STATS not in the DTCM (renamed, or not .bss?)\");\n",
             )
@@ -361,7 +361,7 @@ fn main() {
              }} > DTCM\n  .kiseki_dtcm_bss (NOLOAD) : ALIGN(8)\n  {{\n    \
              __kiseki_dtcm_statics = .;\n    {}\n    __kiseki_dtcm_motion = .;\n    \
              {}\n    __kiseki_dtcm_motion_ctx = .;\n    {}\n    __kiseki_dtcm_shared = .;\n    \
-             {ring}. = ALIGN(8);\n    __kiseki_dtcm_statics_end = .;\n  }} > DTCM\n}}\n\
+             {}\n    __kiseki_dtcm_m_core = .;\n    {ring}. = ALIGN(8);\n    __kiseki_dtcm_statics_end = .;\n  }} > DTCM\n}}\n\
              _stack_end = ADDR(.kiseki_dtcm_stack);\n\
              _stack_start = ADDR(.kiseki_dtcm_bss);\n\
              __kiseki_dtcm_start = ORIGIN(DTCM);\n\
@@ -369,6 +369,7 @@ fn main() {
              ASSERT(__kiseki_dtcm_motion > __kiseki_dtcm_statics, \"motion::MOTION not in the DTCM (renamed, or not .bss?)\");\n\
              ASSERT(__kiseki_dtcm_motion_ctx > __kiseki_dtcm_motion, \"motion::MOTION_CTX not in the DTCM (renamed, or not .bss?)\");\n\
              ASSERT(__kiseki_dtcm_shared > __kiseki_dtcm_motion_ctx, \"motion::SHARED not in the DTCM (renamed, or not .bss?)\");\n\
+             ASSERT(__kiseki_dtcm_m_core > __kiseki_dtcm_shared, \"motion::M_CORE not in the DTCM (renamed, or not .bss?)\");\n\
              ASSERT(ALIGNOF(.kiseki_dtcm_bss) <= 8, \"a DTCM static aligned to more than 8 bytes\");\n\
              ASSERT(_stack_end == ORIGIN(DTCM), \"stack not at the start of the DTCM\");\n\
              ASSERT(_stack_start == ADDR(.kiseki_dtcm_stack) + SIZEOF(.kiseki_dtcm_stack), \"DTCM statics not right above the stack\");\n\
@@ -379,6 +380,7 @@ fn main() {
             pat("MOTION"),
             pat("MOTION_CTX"),
             pat("SHARED"),
+            pat("M_CORE"),
         )
     } else if !stack_low && kiseki_fw_support::chip::stack_below_statics(&mcu.chip) {
         stack_low = true;

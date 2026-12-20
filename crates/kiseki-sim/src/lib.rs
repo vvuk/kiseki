@@ -2660,11 +2660,14 @@ impl<const M: usize> CoreN<M> {
             None => cfg.max_steps_per_tick,
         };
         hal.max_steps = max_steps;
-        // One `Shared` per simulated device, split once as the firmware does
-        // at boot (leaked: a device lives for its thread).
+        // One `Shared` and one store of M's core per simulated device, split
+        // once as the firmware does at boot (leaked: a device lives for its
+        // thread).
         let sh: &'static mut kiseki_fw_core::Shared<M, SIM_QUEUE> = Box::leak(Box::default());
+        let m_core = Box::leak(Box::new(core::mem::MaybeUninit::uninit()));
         let (mut m, l): (SimM<M>, SimL<M>) = kiseki_fw_core::ctx::split(
             sh,
+            m_core,
             &hal,
             Config {
                 board_hash: cfg.resources.board_hash,

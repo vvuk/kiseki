@@ -233,7 +233,7 @@ representative and machine configs, `PROTOCOL_VERSION`).
     motors' pins; bench images may set up to 25 (user, 2026-12-11 and
     2026-12-12, K-702, K-703).
 - STM32H7 RAM: the stack and the motion statics (`MOTION`, `MOTION_CTX`,
-  `SHARED`) live in the DTCM; everything a DMA master or the USB core
+  `SHARED`, `M_CORE`) live in the DTCM; everything a DMA master or the USB core
   touches, the task pool and the Katapult request slot stay in the AXI
   SRAM; the D-cache stays off. A new DMA user's buffer must not be on the
   stack or in those statics (user, 2026-12-11, K-665; `fw/README.md` "H7
