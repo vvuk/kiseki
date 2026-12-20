@@ -347,10 +347,12 @@ The stop-group relay uses topics so it is fire-and-forget; semantics,
   and `rx_gap_max`, the longest the UART receive task went between two
   reads of its receive ring since the previous request (device ticks; the
   request starts a new window). An idle line does not count (the task
-  reads the ring every millisecond with or without bytes); time spent
+  sleeps on an empty ring until the line wakes it, and that sleep counts
+  only past its 1 ms backstop timer); time spent
   blocked on one frame (waiting for transmit room or for the link core
   to take a command) does. The UART fields are 0 on other links and on a
-  simulated device. The daemon reads it on a keepalive fault, and every
+  simulated device; `frames_dropped` is counted on the STM32's USB, CAN
+  and UART links and is always 0 on the RP2040 images. The daemon reads it on a keepalive fault, and every
   10 s while its telemetry tap runs (the first read when the tap starts) ([triggered-stops.md](triggered-stops.md) "Device (fw-core)").
 
 ### Inputs

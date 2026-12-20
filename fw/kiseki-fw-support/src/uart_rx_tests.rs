@@ -918,3 +918,525 @@ fn the_last_bad_byte_before_idle_counts_once() {
     assert_eq!(w.framing, 1);
     assert_eq!(rig.out.len(), 11);
 }
+
+/// An earlier handler: on the first byte with IDLE clear it turned IDLEIE
+/// on itself and did not wake. Kept to show the model finds the lost wake
+/// it allowed.
+const fn old_on_line_irq(enabled: WakeEnables, line: LineState) -> IrqStep {
+    let mut e = enabled;
+    let mut wake = false;
+    if e.byte {
+        e.byte = false;
+        if line.idle {
+            wake = true;
+        } else {
+            e.idle = true;
+        }
+    } else if e.idle && line.idle {
+        e.idle = false;
+        wake = true;
+    }
+    IrqStep { enables: e, wake }
+}
+
+/// The USART's receive-side wake as RM0090 and the GD32F4xx manual
+/// describe it, the receive loop of `uart_link.rs` and the two handlers on
+/// the USART's line, each a sequence of steps that line events (a byte,
+/// an idle line) and the other side can come between.
+///
+/// * Line: IDLE set after an idle line that follows a byte, cleared when
+///   a status read that saw it is followed by a data register read (the
+///   DMA's, for the next byte; `dma_clears` false models a part where it
+///   does not). RXNE raises the interrupt for the one byte even though the
+///   DMA takes it at once (a pulse); IDLEIE with IDLE is a level.
+/// * Interrupt (`isr`): [`LineIrq`]'s step (status read, `handler`), then
+///   embassy's USART handler (status read; IDLEIE with IDLE: IDLEIE off,
+///   only embassy's own wakers woken). With `split` a line event can come
+///   between the two (a motion tick preempting the HAL-level line).
+/// * Task (`pc`): status read; ring read; on an empty ring arm once (a
+///   masked step) and read again; sleep until the event.
+struct Fine {
+    idle: bool,
+    seen: bool,
+    since_idle: bool,
+    dma_clears: bool,
+    en: WakeEnables,
+    pend: bool,
+    ring: u32,
+    event: bool,
+    pc: u8,
+    line: LineState,
+    armed: bool,
+    isr: u8,
+    split: bool,
+    handler: fn(WakeEnables, LineState) -> IrqStep,
+    irqs: u32,
+    arms: u32,
+}
+
+impl Fine {
+    fn new(split: bool, dma_clears: bool, handler: fn(WakeEnables, LineState) -> IrqStep) -> Self {
+        Self {
+            idle: false,
+            seen: false,
+            since_idle: false,
+            dma_clears,
+            en: WakeEnables::default(),
+            pend: false,
+            ring: 0,
+            event: false,
+            pc: 0,
+            line: LineState::default(),
+            armed: false,
+            isr: 0,
+            split,
+            handler,
+            irqs: 0,
+            arms: 0,
+        }
+    }
+    fn sr(&mut self) -> LineState {
+        if self.idle {
+            self.seen = true;
+        }
+        LineState {
+            idle: self.idle,
+            overrun: false,
+        }
+    }
+    fn level(&mut self) {
+        if self.en.idle && self.idle {
+            self.pend = true;
+        }
+    }
+    fn byte(&mut self) {
+        if self.en.byte {
+            self.pend = true;
+        }
+        if self.seen && self.dma_clears {
+            self.idle = false;
+            self.seen = false;
+        }
+        self.ring += 1;
+        self.since_idle = true;
+    }
+    fn line_idle(&mut self) {
+        if self.since_idle {
+            self.idle = true;
+            self.since_idle = false;
+        }
+        self.level();
+    }
+    /// One interrupt step; false if none is due.
+    fn isr_step(&mut self) -> bool {
+        if self.isr == 0 {
+            if !self.pend {
+                return false;
+            }
+            self.pend = false;
+            if self.en.byte || self.en.idle {
+                self.irqs += 1;
+                let l = self.sr();
+                let s = (self.handler)(self.en, l);
+                self.en = s.enables;
+                if s.wake {
+                    self.event = true;
+                }
+            }
+            if self.split {
+                self.isr = 1;
+                return true;
+            }
+        }
+        // Embassy's handler: steals an IDLEIE with IDLE set.
+        let l = self.sr();
+        if self.en.idle && l.idle {
+            self.en.idle = false;
+        }
+        self.isr = 0;
+        self.level();
+        true
+    }
+    /// One task step (thread mode: none while the interrupt runs).
+    fn task_step(&mut self) -> bool {
+        if self.isr != 0 {
+            return false;
+        }
+        match self.pc {
+            0 => {
+                self.line = self.sr();
+                self.pc = 1;
+            }
+            1 => {
+                let n = core::mem::take(&mut self.ring);
+                self.pc = if n > 0 {
+                    self.armed = false;
+                    0
+                } else if !self.armed {
+                    2
+                } else {
+                    3
+                };
+            }
+            2 => {
+                self.en = arm(self.line);
+                self.arms += 1;
+                self.level();
+                self.armed = true;
+                self.pc = 0;
+            }
+            _ => {
+                if !self.event {
+                    return false;
+                }
+                self.event = false;
+                self.armed = false;
+                self.pc = 0;
+            }
+        }
+        true
+    }
+    fn settle(&mut self) {
+        for _ in 0..1000 {
+            if !self.isr_step() && !self.task_step() {
+                return;
+            }
+        }
+        panic!("the model does not settle");
+    }
+    /// A sleeping reader with unread bytes and no wake pending.
+    fn lost(&self) -> bool {
+        self.pc == 3 && self.ring > 0 && !self.event
+    }
+}
+
+/// Random frames with every line event, interrupt step and task step
+/// interleaved; after each frame and its idle line, everything settles.
+/// The first (seed, frame) where a sleeping reader was left with bytes and
+/// no wake pending, if any. Also checks one interrupt per arming.
+fn fine_run(
+    split: bool,
+    dma_clears: bool,
+    handler: fn(WakeEnables, LineState) -> IrqStep,
+    irqs_per_arm: u32,
+    seeds: u64,
+    frames: usize,
+) -> Option<(u64, usize)> {
+    for seed in 1..=seeds {
+        let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        let mut m = Fine::new(split, dma_clears, handler);
+        m.settle();
+        for frame in 0..frames {
+            let mut evs = 2 + rng.below(12);
+            while evs > 0 {
+                match rng.below(3) {
+                    0 => {
+                        if evs > 1 {
+                            m.byte();
+                        } else {
+                            m.line_idle();
+                        }
+                        evs -= 1;
+                    }
+                    1 => {
+                        m.isr_step();
+                    }
+                    _ => {
+                        m.task_step();
+                    }
+                }
+            }
+            m.settle();
+            if m.lost() {
+                return Some((seed, frame));
+            }
+            assert!(
+                m.pc != 3 || m.ring == 0,
+                "seed {seed} frame {frame}: settled with bytes unread"
+            );
+            assert!(
+                m.irqs <= irqs_per_arm * m.arms,
+                "seed {seed}: {} interrupts for {} armings",
+                m.irqs,
+                m.arms
+            );
+        }
+    }
+    None
+}
+
+const FINE_SEEDS: u64 = if cfg!(miri) { 3 } else { 400 };
+
+/// Once a frame's idle line was seen, a sleeping reader always has its
+/// wake pending or nothing left to read: with the two handlers on the line
+/// as separate steps (a line event between them), with a byte between the
+/// reader's status read and its enable, and with a DMA read that does not
+/// clear IDLE (a wake per byte then). One interrupt per arming.
+#[test]
+fn a_frame_end_always_wakes_a_sleeping_reader() {
+    for split in [false, true] {
+        for dma_clears in [true, false] {
+            assert_eq!(
+                fine_run(split, dma_clears, on_line_irq, 1, FINE_SEEDS, 200),
+                None,
+                "split {split} dma_clears {dma_clears}"
+            );
+        }
+    }
+}
+
+/// The model finds the lost wake of the old handler (IDLEIE set from the
+/// interrupt) once embassy's handler can run after a line event.
+#[test]
+fn the_model_finds_the_old_handlers_lost_wake() {
+    assert_eq!(
+        fine_run(false, true, old_on_line_irq, 2, FINE_SEEDS, 200),
+        None
+    );
+    assert!(fine_run(true, true, old_on_line_irq, 2, FINE_SEEDS, 200).is_some());
+}
+
+/// A quiet line, the reader asleep with RXNEIE: the first byte of a frame,
+/// then the frame's idle line before embassy's handler runs.
+fn first_byte_then_idle_between_handlers(handler: fn(WakeEnables, LineState) -> IrqStep) -> Fine {
+    let mut m = Fine::new(true, true, handler);
+    m.byte();
+    m.line_idle();
+    m.settle();
+    assert!(m.pc == 3 && m.ring == 0);
+    assert_eq!(
+        m.en,
+        WakeEnables {
+            byte: true,
+            idle: false
+        }
+    );
+    m.byte();
+    assert!(m.isr_step() && m.isr == 1, "our handler ran");
+    // A motion tick preempts the line; the frame ends meanwhile.
+    m.line_idle();
+    assert!(m.isr_step() && m.isr == 0, "embassy's handler ran");
+    m.settle();
+    m
+}
+
+#[test]
+fn an_idle_line_between_the_two_handlers_loses_no_wake() {
+    let m = first_byte_then_idle_between_handlers(on_line_irq);
+    assert!(m.pc == 3 && m.ring == 0 && !m.lost());
+    let old = first_byte_then_idle_between_handlers(old_on_line_irq);
+    assert!(old.lost(), "the old handler's wake was taken by embassy's");
+}
+
+/// A byte between the reader's status read (a quiet line) and its enable
+/// raised no interrupt; the read after arming finds it.
+#[test]
+fn a_byte_between_status_read_and_enable_is_read() {
+    let mut m = Fine::new(false, true, on_line_irq);
+    m.byte();
+    m.line_idle();
+    m.settle();
+    assert!(m.pc == 3 && m.ring == 0);
+    // A one-byte frame wakes the reader (its enable turned off), and the
+    // line is quiet again before the reader looks: it takes the byte,
+    // reads IDLE set, finds the ring empty and is about to arm.
+    m.byte();
+    assert!(m.isr_step() && m.event);
+    m.line_idle();
+    for _ in 0..5 {
+        assert!(m.task_step());
+    }
+    assert!(m.pc == 2 && m.line.idle && m.ring == 0, "about to arm");
+    assert_eq!(m.en, WakeEnables::default());
+    m.byte();
+    m.line_idle();
+    assert!(!m.pend, "no enable: the byte raised nothing");
+    assert!(m.task_step());
+    assert_eq!(m.pc, 0);
+    m.settle();
+    assert!(
+        m.pc == 3 && m.ring == 0,
+        "the read after arming took the byte"
+    );
+}
+
+/// An isolated frame to a sleeping reader costs two interrupts (its first
+/// byte, its idle line) and two wakes: the first byte's wake arms IDLEIE.
+#[test]
+fn an_isolated_frame_costs_two_interrupts() {
+    let mut m = Fine::new(false, true, on_line_irq);
+    for _ in 0..5 {
+        m.byte();
+    }
+    m.line_idle();
+    m.settle();
+    assert!(m.pc == 3);
+    assert_eq!(
+        m.en,
+        WakeEnables {
+            byte: true,
+            idle: false
+        }
+    );
+    let irqs = m.irqs;
+    m.byte();
+    assert!(m.isr_step());
+    assert!(m.event, "the first byte wakes");
+    m.settle();
+    assert_eq!(
+        m.en,
+        WakeEnables {
+            byte: false,
+            idle: true
+        },
+        "the reader armed the frame's end"
+    );
+    for _ in 0..11 {
+        m.byte();
+        m.settle();
+        assert!(!m.event);
+    }
+    m.line_idle();
+    assert!(m.isr_step());
+    assert!(m.event);
+    assert_eq!(m.irqs - irqs, 2);
+    m.settle();
+    assert!(m.pc == 3 && m.ring == 0);
+}
+
+#[test]
+fn arming_follows_the_status_register() {
+    let l = |idle, overrun| LineState { idle, overrun };
+    assert_eq!(
+        arm(l(false, false)),
+        WakeEnables {
+            byte: false,
+            idle: true
+        }
+    );
+    assert_eq!(
+        arm(l(false, true)),
+        WakeEnables {
+            byte: false,
+            idle: true
+        }
+    );
+    assert_eq!(
+        arm(l(true, false)),
+        WakeEnables {
+            byte: true,
+            idle: false
+        }
+    );
+    // RXNEIE would fire on ORE at once: the backstop timer instead.
+    assert_eq!(arm(l(true, true)), WakeEnables::default());
+}
+
+#[test]
+fn the_handler_turns_off_what_fired() {
+    let e = |byte, idle| WakeEnables { byte, idle };
+    let l = |idle| LineState {
+        idle,
+        overrun: false,
+    };
+    // First byte of a frame: woken, nothing turned on (the reader arms
+    // the frame's end itself).
+    assert_eq!(
+        on_line_irq(e(true, false), l(false)),
+        IrqStep {
+            enables: e(false, false),
+            wake: true
+        }
+    );
+    // First byte with IDLE still set: the same.
+    assert_eq!(
+        on_line_irq(e(true, false), l(true)),
+        IrqStep {
+            enables: e(false, false),
+            wake: true
+        }
+    );
+    // The frame's end.
+    assert_eq!(
+        on_line_irq(e(false, true), l(true)),
+        IrqStep {
+            enables: e(false, false),
+            wake: true
+        }
+    );
+    // Someone else's interrupt on the line (the transmitter): nothing.
+    assert_eq!(
+        on_line_irq(e(false, true), l(false)),
+        IrqStep {
+            enables: e(false, true),
+            wake: false
+        }
+    );
+    assert_eq!(
+        on_line_irq(e(false, false), l(true)),
+        IrqStep {
+            enables: e(false, false),
+            wake: false
+        }
+    );
+}
+
+#[test]
+fn observe_at_without_a_count_is_fresh() {
+    let f = LineFlags {
+        noise: true,
+        ..LineFlags::default()
+    };
+    let mut w = LineWatch::new();
+    assert!(w.observe_at(f, Some(5)).noise);
+    assert!(!w.observe_at(f, Some(5)).noise);
+    assert!(w.observe_at(f, None).noise);
+    assert_eq!(w.noise, 2);
+}
+
+#[test]
+fn the_counts_are_the_reported_order_and_follow_every_look() {
+    // `sites::LINE_ERRORS` order: overrun, framing, noise, parity. The
+    // firmware stores `counts()` in the look that counted, so two
+    // contexts looking in turn leave the stored totals equal to the
+    // shared count whichever of them saw the error.
+    let mut w = LineWatch::new();
+    let mut stored = [0u32; 4];
+    let flags = [
+        LineFlags {
+            overrun: true,
+            ..LineFlags::default()
+        },
+        LineFlags {
+            framing: true,
+            ..LineFlags::default()
+        },
+        LineFlags {
+            noise: true,
+            ..LineFlags::default()
+        },
+        LineFlags {
+            parity: true,
+            ..LineFlags::default()
+        },
+    ];
+    for (k, f) in flags.iter().enumerate() {
+        // The interrupt's look counts it; the reader's look, after,
+        // finds nothing new and stores nothing.
+        let irq = w.observe(*f, 10 + k as u32);
+        if irq.any() {
+            stored = w.counts();
+        }
+        let rd = w.observe(LineFlags::default(), 10 + k as u32);
+        if rd.any() {
+            stored = w.counts();
+        }
+        assert_eq!(stored, w.counts());
+        let mut want = [0u32; 4];
+        for slot in want.iter_mut().take(k + 1) {
+            *slot = 1;
+        }
+        assert_eq!(stored, want);
+    }
+    assert_eq!(w.total(), 4);
+}

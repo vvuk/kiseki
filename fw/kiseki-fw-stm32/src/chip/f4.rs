@@ -382,9 +382,14 @@ pub fn fallback_rcc_config() -> embassy_stm32::rcc::Config {
     tree(PllSource::HSI, 8)
 }
 
-/// After `embassy_stm32::init`: the device tick and the IWDG frozen while
-/// a debug probe halts the core (DBGMCU_APB1_FZ DBG_TIM2_STOP, bit 0;
-/// GD32F425 DBG_CTL1 TIMER1_HOLD, the same bit), on an STM32 the ART
+/// After `embassy_stm32::init`: the device tick, embassy's time driver
+/// timer and the IWDG frozen while a debug probe halts the core
+/// (DBGMCU_APB1_FZ DBG_TIM2_STOP, bit 0, and DBG_TIM3_STOP, bit 1;
+/// GD32F425 DBG_CTL1 TIMER1_HOLD and TIMER2_HOLD, the same bits). TIM3
+/// must stop too: embassy-stm32's driver counts the 16-bit TIM3's
+/// half-periods (32.8 ms each) by its interrupts, and a halt longer than
+/// that with TIM3 running loses a boundary, so timers armed after it wake
+/// a whole period (65.5 ms) late. On an STM32 the ART
 /// accelerator on (prefetch, instruction and data caches: embassy's write
 /// of LATENCY cleared them), and the flash settings in the boot log. The
 /// first result is TIM2's clock as the RCC registers give it against
@@ -396,7 +401,10 @@ pub fn after_init(
     _clock: &crate::hal::TickTimer,
     _crystal: bool,
 ) -> [Result<(), Fail>; 2] {
-    pac::DBGMCU.apb1fzr().modify(|w| w.set_tim2(true));
+    pac::DBGMCU.apb1fzr().modify(|w| {
+        w.set_tim2(true);
+        w.set_tim3(true);
+    });
     #[cfg(f4_part = "stm32")]
     {
         // Caches reset and on, then prefetch (RM0090: reset a cache only

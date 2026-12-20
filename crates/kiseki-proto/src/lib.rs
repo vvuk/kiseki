@@ -1675,8 +1675,9 @@ pub struct LinkStats {
     pub rx_bad: u32,
     /// [`GroupAliveTopic`]s for an arming this device does not hold.
     pub alive_unmatched: u32,
-    /// UART: the longest the receive task went without reading the line,
-    /// device ticks, since the previous [`LinkStatsEp`] request.
+    /// UART: the longest the receive task went without reading its ring,
+    /// device ticks, since the previous [`LinkStatsEp`] request; a sleep on
+    /// an empty ring counts only past the receiver's 1 ms backstop.
     pub rx_gap_max: u32,
 }
 

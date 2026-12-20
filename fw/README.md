@@ -4279,17 +4279,48 @@ identify (`Uart`).
   half-transfer and transfer-complete flag as half a ring and clears it;
   NDTR gives the place in the ring; together they give the bytes written
   since the stream started, which only grows. The receive task takes the
-  bytes from its own count to that one, every 1 ms while the line is
-  quiet and at once while bytes keep coming, decodes frames and hands each
-  request to fw-core exactly as the USB link does (room for the reply
-  first, then the link side ready). It never reads the USART's data
-  register, which the DMA owns. DMA streams: USART1 receives on DMA2
-  stream 2, transmits on DMA2 stream 7 (USART6: 2 and 6; USART2: DMA1 5
-  and 6; USART3: DMA1 1 and 3), the same requests on the GD32F425 (its
-  manual's Tables 10-2 and 10-3); DMA2 streams 1 and 5 stay free for the
-  driver lines' timers.
-* **Read latency**: at most 1 ms after a request's last byte, plus the
-  time other tasks hold the executor, whatever follows on the line.
+  bytes from its own count to that one, at once while bytes keep coming,
+  decodes frames and hands each request to fw-core exactly as the USB
+  link does (room for the reply first, then the link side ready); a
+  request's arrival tick is when its bytes were read from the ring. It
+  never reads the USART's data register, which the DMA owns. The stream's
+  interrupt reads its flags back after clearing them, so a still-raised
+  line cannot run it again and count a half pass twice. DMA streams:
+  USART1 receives on DMA2 stream 2, transmits on DMA2 stream 7 (USART6: 2
+  and 6; USART2: DMA1 5 and 6; USART3: DMA1 1 and 3), the same requests
+  on the GD32F425 (its manual's Tables 10-2 and 10-3); DMA2 streams 1 and
+  5 stay free for the driver lines' timers.
+* **Woken by the line**: on an empty ring the receive task enables, from
+  the status register it read before the ring, the USART's IDLEIE (a
+  frame is in progress: its end wakes it) or RXNEIE (the line is quiet:
+  the next byte, which raises the interrupt though the DMA takes it,
+  wakes it, and it reads that byte and arms IDLEIE for the frame's end),
+  reads the ring once more and sleeps (`kiseki_fw_support::uart_rx::arm`,
+  `on_line_irq`, with a model test of the USART's flags, the receive
+  loop's steps and the two handlers on the line, line events between any
+  two of them). The USART interrupt turns off each enable that fired, so
+  a flag that stays set cannot repeat it, and never turns one on:
+  embassy's USART handler, which runs after it on the same line, would
+  take an IDLEIE that met an IDLE rising between the two handlers (a
+  motion tick can preempt between them) and wake no one of ours. An
+  isolated frame costs two interrupts and two wakes. A half-ring pass
+  wakes the task too. A 1 ms timer (embassy's time driver) is only the
+  backstop, for continuous traffic with no idle gap and for an overrun
+  flag on a quiet line (RXNEIE would fire on it at once, so nothing is
+  armed). Line errors are counted at every status register read, the
+  task's and the interrupt's, in one count under a critical section, so
+  each is counted once; one that rises between the interrupt's status
+  read and embassy's USART handler's own (a few cycles, or a motion tick
+  when SysTick preempts between them) can go uncounted if the DMA's next
+  byte clears it first. The wake relies on the DMA's data register read
+  clearing IDLE after a status read, as the RM0090 and GD32F4xx manuals
+  say; were it not so on a part, the task would be woken once per byte
+  instead (model-tested, no wake lost). The UART link is built for the F4
+  family only (build.rs), and this code reads the F4's USART registers
+  (SR, CR1 RXNEIE and IDLEIE).
+* **Read latency**: one character time after a request's last byte when
+  the line goes quiet after it, plus the interrupt and the time other
+  tasks hold the executor; at most 1 ms under continuous traffic.
 * **Back-pressure**: there is no flow control. The device never stalls
   the line: while the receive task waits for room to reply, the DMA keeps
   writing the ring. Every unread byte is a request or topic the host has
@@ -4325,8 +4356,9 @@ identify (`Uart`).
   by kind, the ring overruns and stream restarts, the frames the framing
   dropped, fw-core's refused frames and alives for no arming, and the
   longest time the receive task went without reading the ring since the
-  previous request (normally the 1 ms poll; tens of milliseconds means
-  the task was held off). The line-error warning names the kinds of the
+  previous request, a quiet line not counted (a sleep on an empty ring
+  counts only past its 1 ms backstop; tens of milliseconds means the task
+  was held off). The line-error warning names the kinds of the
   new error and the totals per kind. A frame that decoded but that fw-core
   refused (no message, an undecodable body, no room for the motion core)
   is logged with its length and first bytes. A keepalive expiry logs one
@@ -4336,7 +4368,8 @@ identify (`Uart`).
   ([docs/triggered-stops.md](../docs/triggered-stops.md) "Device (fw-core)"),
   then a second one naming where the receive task was waiting at the
   expiry and the longest wait it has completed. The receive task marks
-  each place it can wait (the timer while the ring is empty, a free
+  each place it can wait (the line or the backstop timer while the ring
+  is empty, a free
   transmit slot, the link core ready, segment preparation, the request's
   handling) with the frame's key and the start tick, and logs a wait over
   5 ms when it ends, with its place, the key and the part spent waiting

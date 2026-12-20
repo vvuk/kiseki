@@ -110,8 +110,9 @@ pub static LINE_ERRORS: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
 /// (wrapping).
 #[cfg_attr(not(link_uart), allow(dead_code))]
 pub static RX_OVERRUNS: AtomicU32 = AtomicU32::new(0);
-/// UART: the longest the receive task went without reading the line
-/// since the last `kiseki/link/stats` (device ticks).
+/// UART: the longest the receive task went without reading the ring
+/// since the last `kiseki/link/stats` (device ticks), a quiet line not
+/// counted: a sleep on an empty ring counts only past its 1 ms backstop.
 #[cfg_attr(not(link_uart), allow(dead_code))]
 pub static RX_GAP_MAX: AtomicU32 = AtomicU32::new(0);
 
@@ -137,8 +138,9 @@ pub static RX_STALL_MAX: [AtomicU32; 3] =
 
 /// Not in a wait.
 pub const RX_AT_RUNNING: u32 = 0;
-/// The 1 ms poll timer (the ring was empty).
-pub const RX_AT_POLL: u32 = 1;
+/// The ring was empty: waiting for the line to wake it, or the 1 ms
+/// backstop timer (`uart_link::POLL`).
+pub const RX_AT_LINE: u32 = 1;
 /// A frame waits for a free transmit slot (`outbox::wait_room`).
 pub const RX_AT_ROOM: u32 = 2;
 /// A frame waits for L: M and H to take what L forwarded and their
@@ -148,7 +150,7 @@ pub const RX_AT_READY: u32 = 3;
 pub const RX_AT_PREP: u32 = 4;
 /// `handle_prepared` under the link lock (synchronous).
 pub const RX_AT_HANDLE: u32 = 5;
-/// No frame (the poll).
+/// No frame (the wait on an empty ring).
 pub const NO_KEY: u32 = 0x100;
 
 /// A wait over this is logged when it ends (5 ms).
@@ -160,7 +162,7 @@ const RX_STALL_LOG: u32 = crate::hal::TICK_HZ / 200;
 pub fn rx_at_name(at: u32) -> &'static str {
     match at {
         RX_AT_RUNNING => "running",
-        RX_AT_POLL => "poll timer (ring empty)",
+        RX_AT_LINE => "the line or the 1 ms timer (ring empty)",
         RX_AT_ROOM => "transmit slot",
         RX_AT_READY => "link core ready (M/H intake, replies pumped)",
         RX_AT_PREP => "segment prep",

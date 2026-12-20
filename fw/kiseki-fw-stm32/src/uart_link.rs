@@ -18,16 +18,35 @@
 //!   register ([`Stream`]). The stream's
 //!   interrupt ([`RxDmaIrq`]) counts half-ring passes; the reader
 //!   (`kiseki_fw_support::uart_rx`, where the index logic and its tests
-//!   are) takes the bytes the DMA wrote from NDTR and that count, every
-//!   [`POLL`] while the line is quiet and at once while bytes keep coming.
+//!   are) takes the bytes the DMA wrote from NDTR and that count, at once
+//!   while bytes keep coming, and otherwise sleeps until the line wakes it
+//!   ([`LineIrq`], below) or [`POLL`] passed.
 //!   The USART's data register is never read: the DMA owns it. Bytes ->
 //!   frame decoder -> `LinkCtx::handle` on the link side, exactly as on
 //!   USB: a request is handled only with a transmit slot free
 //!   (`outbox::wait_room`) and once M and H answered what L forwarded
-//!   before.
-//! * Read latency: at most [`POLL`] (1 ms) after a request's last byte,
-//!   plus the time other tasks hold the executor; under continuous
-//!   traffic too.
+//!   before. A request's arrival tick is when its bytes were read from
+//!   the ring.
+//! * Woken by the line (`uart_rx::arm`, `uart_rx::on_line_irq`): before
+//!   it sleeps on an empty ring the reader enables, from the status
+//!   register it read before the ring, IDLEIE (a frame is in progress:
+//!   its end wakes it) or RXNEIE (the line is quiet: the next byte's
+//!   interrupt, raised though the DMA takes the byte, wakes it, and it
+//!   arms IDLEIE once it read that byte), and reads the ring once more
+//!   before it sleeps. The USART interrupt turns off each enable that
+//!   fired, so a flag that stays set cannot repeat it, and never turns one
+//!   on: embassy's USART handler, on the same line after [`LineIrq`],
+//!   would take an IDLEIE that met an IDLE rising between the two
+//!   handlers' status reads (a motion tick can preempt between them) and
+//!   wake only its own wakers. An IDLEIE the reader set is always seen by
+//!   [`LineIrq`] first. A half-ring pass wakes it too. No wake-up depends
+//!   on a timer; [`POLL`] is the backstop for continuous traffic with no
+//!   idle gap and for ORE on a quiet line (RXNEIE would fire at once on
+//!   it, so nothing is armed).
+//! * Read latency: a request is read one character time after its last
+//!   byte when the line goes quiet after it (the idle line), plus the
+//!   interrupt and the time other tasks hold the executor; under
+//!   continuous traffic with no idle gap, at most [`POLL`] (1 ms).
 //! * [`tx_loop`] encodes each datagram of the transmit channel as one frame
 //!   and writes it by DMA (embassy). The line always drains at its own
 //!   rate (no flow control), so a host that stops reading never stalls it:
@@ -41,13 +60,20 @@
 //!   the receiver).
 //! * Line errors (framing, noise, overrun, parity) are counted by kind
 //!   (`sites::LINE_ERRORS`, logged, reported by `kiseki/link/stats`) and
-//!   nothing else: the DMA keeps receiving,
-//!   the framing's CRC drops the one frame a bad byte lands in and the
-//!   next delimiter resynchronises. A ring overrun (the receive task more
+//!   nothing else: the DMA keeps receiving, the framing's CRC drops the one frame a bad byte lands in and the
+//!   next delimiter resynchronises. Every status register read, the
+//!   reader's and [`LineIrq`]'s, is one look of the one shared count
+//!   ([`WATCH`], under a critical section with the write count), so an
+//!   error is counted once whoever sees it first; one that rises between
+//!   [`LineIrq`]'s status read and embassy's handler's own (a few cycles,
+//!   or a motion tick when SysTick preempts between them) can go
+//!   uncounted (its flag cleared by the DMA's next byte before anyone
+//!   looks again). A ring overrun (the receive task more
 //!   than a ring behind) skips the lost bytes, drops the frame in progress
 //!   and the tail up to the next delimiter (`sites::RX_OVERRUNS`). The
 //!   longest time between two reads of the ring is kept for
-//!   `kiseki/link/stats` (`sites::RX_GAP_MAX`): a receive task held off
+//!   `kiseki/link/stats` (`sites::RX_GAP_MAX`), a sleep on an empty ring
+//!   counted only past its [`POLL`] backstop: a receive task held off
 //!   for tens of milliseconds shows there. A frame that decoded but that
 //!   fw-core refused (no message, a body that does not decode, a topic
 //!   the motion core had no room for) is logged with its key. A stream
@@ -66,13 +92,19 @@
 
 use crate::motion;
 use crate::outbox::{ChannelOutbox, TX_MESSAGE, TxChannel};
+use core::cell::Cell;
 use core::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 use defmt::{info, warn};
 use embassy_stm32::Peri;
 use embassy_stm32::mode::Async;
 use embassy_stm32::pac;
 use embassy_stm32::usart::{self, UartTx};
-use kiseki_fw_support::uart_rx::{Event, LineFlags, LineWatch, RxPort, RxRing};
+use embassy_sync::blocking_mutex::Mutex;
+use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+use embassy_sync::signal::Signal;
+use kiseki_fw_support::uart_rx::{
+    self, Event, LineFlags, LineState, LineWatch, RxPort, RxRing, WakeEnables,
+};
 use kiseki_link::cobs::{self, Decoder};
 
 /// Largest message the device accepts on this link, as on USB
@@ -93,8 +125,27 @@ const _: () = assert!(
     "the UART receive ring is sized for at most RING_MOTORS motors"
 );
 
-/// How often the receive task looks at the ring while the line is quiet.
+/// Longest the receive task sleeps on an empty ring without a wake from
+/// the line (the backstop: continuous traffic with no idle gap, ORE on a
+/// quiet line).
 pub const POLL: embassy_time::Duration = embassy_time::Duration::from_millis(1);
+
+/// Wakes [`rx_loop`]: a frame's end, a first byte ([`LineIrq`]), a
+/// half-ring pass ([`RxDmaIrq`]).
+static LINE_EVENT: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+
+/// The line error count, one look per status register read
+/// ([`look`]; the reader's and [`LineIrq`]'s).
+static WATCH: Mutex<CriticalSectionRawMutex, Cell<LineWatch>> =
+    Mutex::new(Cell::new(LineWatch::new()));
+
+/// New line errors [`LineIrq`]'s looks found, for the reader to log
+/// (bits: framing 1, noise 2, overrun 4, parity 8).
+static IRQ_NEW: AtomicU8 = AtomicU8::new(0);
+
+/// [`POLL`] in device ticks.
+const POLL_TICKS: u32 = crate::hal::TICK_HZ / 1000;
+const _: () = assert!(POLL.as_micros() == 1000, "POLL_TICKS is 1 ms");
 
 use crate::sites::{LINE_ERRORS, RX_GAP_MAX, RX_OVERRUNS};
 
@@ -153,9 +204,135 @@ fn rx_dma_irq() {
     clear.set_dmeif(i, true);
     clear.set_feif(i, true);
     dma.ifcr(n / 4).write_value(clear);
+    // The clear is a posted write on the bus: read the controller back so
+    // it has landed before the handler returns. Otherwise the still
+    // raised line could pend the interrupt again and its second run read
+    // a flag already counted, counting a half pass twice.
+    let _ = dma.isr(n / 4).read();
     if passes != 0 {
         HALVES.fetch_add(passes, Ordering::Release);
+        LINE_EVENT.signal(());
     }
+}
+
+/// The USART's interrupt, ahead of embassy's handler on the same line
+/// (`build.rs`, `UartLinkIrqs`): the reader's wake enables
+/// (`uart_rx::on_line_irq`). Only RXNEIE and IDLEIE are this module's;
+/// with neither set the interrupt is embassy's and nothing is read.
+pub struct LineIrq;
+
+impl embassy_stm32::interrupt::typelevel::Handler<crate::board::UartLinkIrq> for LineIrq {
+    // SAFETY: as `RxDmaIrq`'s: embassy calls handlers only from the vector
+    // `bind_interrupts!` generates; this one does register accesses of its
+    // own USART and stream, a critical section and atomics, so calling it
+    // at any time would be sound.
+    #[allow(unsafe_code)]
+    unsafe fn on_interrupt() {
+        line_irq();
+    }
+}
+
+fn line_irq() {
+    let usart = crate::board::UART_LINK_REGS;
+    let cr1 = usart.cr1().read();
+    let enabled = WakeEnables {
+        byte: cr1.rxneie(),
+        idle: cr1.idleie(),
+    };
+    if !enabled.byte && !enabled.idle {
+        return;
+    }
+    let port = Stream {
+        dma: crate::board::UART_RX_DMA,
+        n: crate::board::UART_RX_STREAM,
+        request: 0,
+        usart,
+    };
+    let (new, line, _) = look(&port);
+    let bits = flag_bits(new);
+    if bits != 0 {
+        IRQ_NEW.fetch_or(bits, Ordering::Relaxed);
+    }
+    let step = uart_rx::on_line_irq(enabled, line);
+    if step.enables != enabled {
+        usart.cr1().modify(|w| {
+            w.set_rxneie(step.enables.byte);
+            w.set_idleie(step.enables.idle);
+        });
+        // Landed before the return (a posted write), so the line is not
+        // still raised by the enable just turned off; a second run would
+        // only find nothing enabled, but costs an entry.
+        let _ = usart.cr1().read();
+    }
+    if step.wake {
+        LINE_EVENT.signal(());
+    }
+}
+
+/// One look at the line: the status register, then the write count, into
+/// the shared count ([`WATCH`]) in one critical section. The new errors,
+/// the line state for the wake enables, and the count after the look.
+fn look(port: &Stream) -> (LineFlags, LineState, LineWatch) {
+    WATCH.lock(|cell| {
+        let sr = port.usart.sr().read();
+        let t = uart_rx::write_count(port, RX_RING as u32);
+        let mut w = cell.get();
+        let new = w.observe_at(flags_of(sr), t);
+        cell.set(w);
+        if new.any() {
+            // The reported totals follow the shared count in the same
+            // critical section, so they cannot lag a look another
+            // context made (the reader's copy may be older).
+            for (a, v) in LINE_ERRORS.iter().zip(w.counts()) {
+                a.store(v, Ordering::Relaxed);
+            }
+        }
+        (
+            new,
+            LineState {
+                idle: sr.idle(),
+                overrun: sr.ore(),
+            },
+            w,
+        )
+    })
+}
+
+/// A restarted stream counts from 0 again (`LineWatch::rebase`).
+fn rebase_watch() {
+    WATCH.lock(|cell| {
+        let mut w = cell.get();
+        w.rebase();
+        cell.set(w);
+    });
+}
+
+fn flag_bits(f: LineFlags) -> u8 {
+    u8::from(f.framing)
+        | u8::from(f.noise) << 1
+        | u8::from(f.overrun) << 2
+        | u8::from(f.parity) << 3
+}
+
+fn bits_flags(b: u8) -> LineFlags {
+    LineFlags {
+        framing: b & 1 != 0,
+        noise: b & 2 != 0,
+        overrun: b & 4 != 0,
+        parity: b & 8 != 0,
+    }
+}
+
+/// Set the wake enables for the line as last looked at
+/// (`uart_rx::arm`). Masked: [`LineIrq`] read-modify-writes CR1 too.
+fn arm_wake(line: LineState) {
+    let e = uart_rx::arm(line);
+    cortex_m::interrupt::free(|_| {
+        crate::board::UART_LINK_REGS.cr1().modify(|w| {
+            w.set_rxneie(e.byte);
+            w.set_idleie(e.idle);
+        });
+    });
 }
 
 /// What the receiver owns and never hands to embassy: the RX pin (in its
@@ -224,13 +401,17 @@ impl RxPort for Stream {
         st.cr().modify(|w| w.set_en(true));
     }
     fn line_flags(&self) -> LineFlags {
-        let sr = self.usart.sr().read();
-        LineFlags {
-            framing: sr.fe(),
-            noise: sr.ne(),
-            overrun: sr.ore(),
-            parity: sr.pe(),
-        }
+        flags_of(self.usart.sr().read())
+    }
+}
+
+/// The line error flags of a status register value.
+fn flags_of(sr: pac::usart::regs::Sr) -> LineFlags {
+    LineFlags {
+        framing: sr.fe(),
+        noise: sr.ne(),
+        overrun: sr.ore(),
+        parity: sr.pe(),
     }
 }
 
@@ -302,8 +483,10 @@ async fn rx_loop(mut port: Stream, _rx: RxParts, ch: &'static TxChannel) -> ! {
     let mut frame_errors: u32 = 0;
     let mut prep = motion::Prep::new();
     let mut ring = RxRing::new(RX_RING);
-    let mut watch = LineWatch::new();
-    // When the ring was last read: the receive gap (`sites::RX_GAP_MAX`).
+    // The wake enables were set for the ring as last read empty.
+    let mut armed = false;
+    // When the ring was last read, or was due to be: the receive gap
+    // (`sites::RX_GAP_MAX`).
     let mut last_read = crate::hal::TickTimer::now_raw();
     if ring.begin(&mut port) {
         // Requests to the stream only once it runs.
@@ -313,7 +496,7 @@ async fn rx_loop(mut port: Stream, _rx: RxParts, ch: &'static TxChannel) -> ! {
     }
     loop {
         // Status register first, then the count (`LineWatch::observe`).
-        let flags = port.line_flags();
+        let (new, line, watch) = look(&port);
         let t = crate::hal::TickTimer::now_raw();
         let gap = t.wrapping_sub(last_read);
         last_read = t;
@@ -322,6 +505,8 @@ async fn rx_loop(mut port: Stream, _rx: RxParts, ch: &'static TxChannel) -> ! {
             RX_GAP_MAX.store(gap, Ordering::Relaxed);
         }
         let rd = ring.read(&mut port, &RING, &mut chunk);
+        // The arrival tick of every frame these bytes end.
+        let read_at = crate::hal::TickTimer::now_raw();
         match rd.event {
             Event::None => {}
             Event::Overrun { lost } => {
@@ -338,7 +523,7 @@ async fn rx_loop(mut port: Stream, _rx: RxParts, ch: &'static TxChannel) -> ! {
             }
             Event::Restarted | Event::Resynced | Event::Stuck => {
                 dec.skip_to_delimiter();
-                watch.rebase();
+                rebase_watch();
                 port.usart.cr3().modify(|w| w.set_dmar(true));
                 let n = RX_OVERRUNS.load(Ordering::Relaxed).wrapping_add(1);
                 RX_OVERRUNS.store(n, Ordering::Relaxed);
@@ -362,25 +547,53 @@ async fn rx_loop(mut port: Stream, _rx: RxParts, ch: &'static TxChannel) -> ! {
                 }
             }
         }
-        let new = watch.observe(flags, ring.written());
+        let irq_new = bits_flags(IRQ_NEW.swap(0, Ordering::Relaxed));
+        let new = LineFlags {
+            framing: new.framing || irq_new.framing,
+            noise: new.noise || irq_new.noise,
+            overrun: new.overrun || irq_new.overrun,
+            parity: new.parity || irq_new.parity,
+        };
         if new.any() {
             line_error(&watch, new);
         }
         if rd.n == 0 {
-            let w = crate::sites::rx_wait(crate::sites::RX_AT_POLL, crate::sites::NO_KEY);
-            embassy_time::Timer::after(POLL).await;
+            if !armed {
+                // Arm, then read once more: a byte that came between the
+                // status read and the enable raised no interrupt.
+                arm_wake(line);
+                armed = true;
+                continue;
+            }
+            let w = crate::sites::rx_wait(crate::sites::RX_AT_LINE, crate::sites::NO_KEY);
+            let _ = embassy_futures::select::select(
+                LINE_EVENT.wait(),
+                embassy_time::Timer::after(POLL),
+            )
+            .await;
             crate::sites::rx_wait_end(w, 0);
+            // A quiet line is no gap: the gap counts from when the
+            // backstop was due, if the task woke after it.
+            let now = crate::hal::TickTimer::now_raw();
+            last_read = if now.wrapping_sub(w) > POLL_TICKS {
+                w.wrapping_add(POLL_TICKS)
+            } else {
+                now
+            };
+            armed = false;
             continue;
         }
+        armed = false;
         for &b in chunk.get(..rd.n).unwrap_or(&[]) {
             match dec.push(b) {
                 Some(Ok(msg)) => {
-                    // As on USB (`usb_link::rx_loop`): arrival time first,
+                    // As on USB (`usb_link::rx_loop`): arrival time first
+                    // (when the frame's bytes were read from the ring),
                     // then room for the reply and L ready, then the request
                     // with no await in between. No session end can cut the
                     // wait short here (`outbox::end_session` is never
                     // called on this link), so it always ends with room.
-                    let arrived = crate::hal::TickTimer::now_raw();
+                    let arrived = read_at;
                     let key = kiseki_proto::split(msg)
                         .map_or(crate::sites::NO_KEY, |(h, _)| u32::from(h.key.0));
                     let w = crate::sites::rx_wait(crate::sites::RX_AT_ROOM, key);
@@ -460,13 +673,9 @@ fn note_reset<const N: usize>(dec: &Decoder<N>) {
 /// New line errors: counted and logged; the receiver goes on (the CRC
 /// drops the frame a bad byte landed in).
 fn line_error(watch: &LineWatch, new: LineFlags) {
-    // `sites::LINE_ERRORS` order: overrun, framing, noise, parity.
-    for (a, v) in LINE_ERRORS
-        .iter()
-        .zip([watch.overrun, watch.framing, watch.noise, watch.parity])
-    {
-        a.store(v, Ordering::Relaxed);
-    }
+    // The totals in `sites::LINE_ERRORS` are stored by `look`. The log
+    // line takes the shared count as it is now.
+    let watch = &WATCH.lock(|cell| cell.get());
     if logs(watch.total()) {
         warn!(
             "UART link line error (overrun {}, framing {}, noise {}, parity {}): so far {} overrun, {} framing, {} noise, {} parity",

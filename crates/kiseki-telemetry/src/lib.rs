@@ -436,8 +436,8 @@ pub struct DeviceLinkSnap {
     pub rx_bad: u64,
     /// `group/alive` messages for an arming the device does not hold.
     pub alive_unmatched: u64,
-    /// UART: longest time the receive task did not read the line in the
-    /// read's window (about 10 s), ms.
+    /// UART: longest time the receive task did not read its ring in the
+    /// read's window (about 10 s), a quiet line not counted, ms.
     pub rx_gap_max_ms: f64,
 }
 

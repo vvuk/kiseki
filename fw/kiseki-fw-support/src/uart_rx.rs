@@ -404,6 +404,12 @@ impl LineWatch {
         new
     }
 
+    /// The counts in the order of `sites::LINE_ERRORS`: overrun, framing,
+    /// noise, parity.
+    pub const fn counts(&self) -> [u32; 4] {
+        [self.overrun, self.framing, self.noise, self.parity]
+    }
+
     /// All errors counted.
     pub const fn total(&self) -> u32 {
         self.framing
@@ -412,11 +418,124 @@ impl LineWatch {
             .wrapping_add(self.parity)
     }
 
+    /// [`LineWatch::observe`] with a write count that may not have read
+    /// consistently (`None`, [`write_count`]): taken as bytes written since
+    /// the last look (a flag still set then counts again; the stream is
+    /// restarted soon after such a read).
+    pub fn observe_at(&mut self, f: LineFlags, t: Option<u32>) -> LineFlags {
+        let t = t.unwrap_or(self.at.wrapping_add(1));
+        self.observe(f, t)
+    }
+
     /// Forget the last look (a restarted stream counts from 0 again).
     pub fn rebase(&mut self) {
         self.last = LineFlags::default();
         self.at = 0;
     }
+}
+
+/// What the USART's status register says about the line, for waking the
+/// reader: IDLE (an idle line was seen after the last byte and the flag
+/// was not cleared since) and ORE.
+///
+/// The IDLE flag, like the error flags, clears when the status register
+/// was read with it set and then the data register is read, which the
+/// DMA does for the next byte (RM0090 Rev 23, USART_SR IDLE; GD32F4xx
+/// User Manual Rev 3.0, USART_STAT0 IDLEF, p. 533). So after any status
+/// read, IDLE set means no byte has arrived since that read: the line is
+/// quiet now and every byte received is in the ring. IDLE clear means a
+/// byte arrived after an earlier status read and no idle line followed
+/// it yet: a frame is in progress (or none came since the receiver
+/// started), and an idle line will follow it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LineState {
+    /// IDLE.
+    pub idle: bool,
+    /// ORE (with RXNEIE set it raises the interrupt too).
+    pub overrun: bool,
+}
+
+/// The USART's receive interrupt enables the reader wakes by: RXNEIE
+/// (`byte`: the next byte, which the DMA takes at once, still raises the
+/// interrupt) and IDLEIE (`idle`: the end of a frame).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WakeEnables {
+    /// RXNEIE.
+    pub byte: bool,
+    /// IDLEIE.
+    pub idle: bool,
+}
+
+/// The enables to set before the reader sleeps on an empty ring, from the
+/// status register as read before the ring (whose read found nothing):
+///
+/// * IDLE clear: IDLEIE. The frame in progress ends in an idle line, and
+///   IDLE is a sticky flag, so an idle line seen before the enable still
+///   raises the interrupt.
+/// * IDLE set (the line is quiet, the flag waits for the next byte to be
+///   cleared): RXNEIE, the next byte. Its interrupt wakes the reader
+///   ([`on_line_irq`]), which reads what came and arms again: IDLEIE now,
+///   as IDLE is clear while the frame goes on. The byte may have come
+///   between the status read and the enable (its interrupt lost): the
+///   caller reads the ring once more after arming, before it sleeps.
+/// * IDLE and ORE set: nothing (RXNEIE would fire at once on ORE until a
+///   byte clears it): the caller's backstop timer.
+pub const fn arm(line: LineState) -> WakeEnables {
+    if !line.idle {
+        WakeEnables {
+            byte: false,
+            idle: true,
+        }
+    } else if !line.overrun {
+        WakeEnables {
+            byte: true,
+            idle: false,
+        }
+    } else {
+        WakeEnables {
+            byte: false,
+            idle: false,
+        }
+    }
+}
+
+/// The USART interrupt with `enabled` set and the status register `line`
+/// read in it: the enables to leave and whether to wake the reader.
+///
+/// * RXNEIE (a byte came, or ORE): off, and the reader woken. The reader
+///   arms IDLEIE itself ([`arm`]) once it found the ring empty.
+/// * IDLEIE with IDLE set (the frame ended): off, and the reader woken.
+///
+/// Each enable that fired is turned off here, so the interrupt cannot
+/// repeat on a flag that stays set: at most one interrupt per arming.
+/// The interrupt never turns an enable on. Embassy's USART handler runs
+/// after this one on the same line and, finding IDLEIE and IDLE both set,
+/// would turn IDLEIE off and wake only its own wakers; an IDLEIE set here
+/// could meet an IDLE that rose between the two handlers' status reads (a
+/// motion tick preempting between them) and lose the wake. An IDLEIE the
+/// reader set is always seen by this handler first when IDLE raises the
+/// interrupt.
+pub const fn on_line_irq(enabled: WakeEnables, line: LineState) -> IrqStep {
+    let mut e = enabled;
+    let mut wake = false;
+    if e.byte {
+        e.byte = false;
+        wake = true;
+    }
+    if e.idle && line.idle {
+        e.idle = false;
+        wake = true;
+    }
+    IrqStep { enables: e, wake }
+}
+
+/// What [`on_line_irq`] decided.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IrqStep {
+    /// The enables to leave set.
+    pub enables: WakeEnables,
+    /// Wake the reader.
+    pub wake: bool,
 }
 
 #[cfg(test)]

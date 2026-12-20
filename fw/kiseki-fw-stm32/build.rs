@@ -995,7 +995,7 @@ fn main() {
             let apb2 = kernel_hz == kiseki_fw_support::f4_clock::APB2_HZ;
             let _ = writeln!(
                 rs,
-                "/// The UART link's receive stream, programmed by register (`uart_link.rs`): its DMA controller, stream number and interrupt, and the USART's registers.\npub const UART_RX_DMA: embassy_stm32::pac::dma::Dma = embassy_stm32::pac::DMA{rx_ctl};\npub const UART_RX_STREAM: usize = {rx_stream};\npub type UartLinkRxIrq = embassy_stm32::interrupt::typelevel::{rx_irq};\npub const UART_LINK_REGS: embassy_stm32::pac::usart::Usart = embassy_stm32::pac::{periph};\n\
+                "/// The UART link's receive stream, programmed by register (`uart_link.rs`): its DMA controller, stream number and interrupt, and the USART's registers.\npub const UART_RX_DMA: embassy_stm32::pac::dma::Dma = embassy_stm32::pac::DMA{rx_ctl};\npub const UART_RX_STREAM: usize = {rx_stream};\npub type UartLinkRxIrq = embassy_stm32::interrupt::typelevel::{rx_irq};\npub type UartLinkIrq = embassy_stm32::interrupt::typelevel::{irq};\npub const UART_LINK_REGS: embassy_stm32::pac::usart::Usart = embassy_stm32::pac::{periph};\n\
                  /// The USART's kernel clock the rate was checked against (APB2 if `UART_KERNEL_APB2`, else APB1).\npub const UART_KERNEL_HZ: u32 = {kernel_hz};\npub const UART_KERNEL_APB2: bool = {apb2};"
             );
             let _ = writeln!(
@@ -1004,7 +1004,7 @@ fn main() {
                  /// Baud rate of the UART link (`uart-baud`), the rate the USART really runs ({} from BRR {} of {} Hz) and its error in ppm.\npub const UART_BAUD: u32 = {baud};\npub const UART_BAUD_ACTUAL: u32 = {};\npub const UART_BAUD_ERROR_PPM: u32 = {};\n\
                  /// The UART link's USART, pins and DMA channels as types.\npub type UartLinkPeriph = embassy_stm32::peripherals::{periph};\npub type UartLinkRx = embassy_stm32::peripherals::{rx};\npub type UartLinkTx = embassy_stm32::peripherals::{tx};\npub type UartLinkTxDma = embassy_stm32::peripherals::{tx_dma};\npub type UartLinkRxDma = embassy_stm32::peripherals::{rx_dma};\n\
                  /// Takes the USART, its RX and TX pins and its TX and RX DMA channels.\nmacro_rules! uart_link_parts {{ ($p:ident) => {{ ($p.{periph}, $p.{rx}, $p.{tx}, $p.{tx_dma}, $p.{rx_dma}) }}; }}\npub(crate) use uart_link_parts;\n\
-                 embassy_stm32::bind_interrupts!(pub struct UartLinkIrqs {{ {irq} => embassy_stm32::usart::InterruptHandler<embassy_stm32::peripherals::{periph}>; {tx_irq} => embassy_stm32::dma::InterruptHandler<embassy_stm32::peripherals::{tx_dma}>; {rx_irq} => crate::uart_link::RxDmaIrq; }});",
+                 embassy_stm32::bind_interrupts!(pub struct UartLinkIrqs {{ {irq} => crate::uart_link::LineIrq, embassy_stm32::usart::InterruptHandler<embassy_stm32::peripherals::{periph}>; {tx_irq} => embassy_stm32::dma::InterruptHandler<embassy_stm32::peripherals::{tx_dma}>; {rx_irq} => crate::uart_link::RxDmaIrq; }});",
                 b.actual, b.brr, hw.kernel_hz, b.actual, b.error_ppm
             );
         }

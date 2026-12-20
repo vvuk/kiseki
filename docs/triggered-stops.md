@@ -97,8 +97,9 @@ device (a local stop).
 On a UART mainboard (the Sovol SV06 ACE: probe on the USB toolhead, Z
 motors on the UART board) the relayed stop and the relayed alives also
 cross the UART: the frame's time on the wire (about 0.5 ms for a stop at
-250 000 baud), the device's read latency (at most 1 ms, the receiver's
-poll) and whatever the host sent to that board just before, which waits
+250 000 baud), the device's read latency (one character time after the
+frame's end, the idle line waking the receiver; at most 1 ms, its
+backstop timer, under continuous traffic) and whatever the host sent to that board just before, which waits
 on the wire ahead of them (25 bytes per ms at 250 000 baud). During a
 probing move that is a few segments of the move itself; a backlog of 1
 KiB would add 41 ms, within the keepalive's 50 ms only just, and a lost
