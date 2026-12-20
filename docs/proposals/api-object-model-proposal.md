@@ -204,7 +204,7 @@ Each field has a **class**:
 |---|---|---|---|
 | `daemon` | daemon | `summary`, `session`, `last_error`, `queue_running`, `queue_pending`, `estop_latched` (live); `instance`, `version`, `started_wall` (static) | `summary`, `session`, `last_error`, `queue`. New: `estop_latched` and `started_wall` (UNIX seconds) |
 | `config` | config | `ok`, `file`, `errors` (live); `axes.<x/y/z>.min`, `.max` **M**; `axes.<x/y/z>.homing` (`switch`, `sensorless`, `eddy`, `load_cell`, `null`: no homing); `kinematics.max_velocity`, `.max_accel`, `.square_corner_velocity` **M** (static) | `config`; the static parts are new to the API |
-| `capabilities` | capabilities | `probe`, `bed_mesh`, `z_tilt`, `eddy_calibration`, `resonance_x`, `resonance_y`, each `{available, reason}` (static; `null` while the config does not load; `docs/proposals/capabilities-proposal.md`) | new |
+| `capabilities` | capabilities | `probe`, `bed_mesh`, `z_tilt`, `eddy_calibration`, `resonance_x`, `resonance_y`, each `{available, reason}` (static; `null` while the config does not load; `docs/dev/09-host.md` "The object model") | new |
 | `machine` | machine | `state` **M** (`disconnected`, `connected`, `configured`, `ready`, `faulted`, `shutdown`), `reason`, `release_in_s`, `fault_released`, `age_s` (live); `lock_hold_max_s`, `motor_position.<x/y/z>`, `mesh_correction` (diagnostic) | `machine.*` minus position, homed, devices; `machine_age_s`; `diagnostics.motor_position`, `diagnostics.mesh` |
 | `motion` | motion | `velocity`, `accel`, `square_corner_velocity` **M** (the limits in force: the config's, or lower ones set by `SET_VELOCITY_LIMIT`) (live); `last_move.cruise` **M** (macro-only) | new (`Machine::toolhead_limits`) |
 | `toolheads.t<n>` | toolhead | `id`, `name` (the config's), `tool` (static); `active` (live); `position.<x/y/z/e>` **M** (macro-only: queued end, G-code coordinates); `live_position.<x/y/z>` **M**, `homed.<x/y/z>` **M** (live); `filament_diameter`, `nozzle_diameter` **M** (`null` without an extruder), `heater`, `part_fan`, `extruder_steppers` (relations, `null` without one), `firmware_retraction` (its extruder has `retraction`) (static); `offset.<x/y/z>` (reserved: 0) | `machine.position`, `machine.homed`; `config.extruder`; the rest new |
@@ -734,7 +734,7 @@ the design above, and why:
   printer configs and board files, so a board name follows the same rule.
 * **Which objects.** Every kind of section 3.3 except `ext.<name>` (no
   extensions yet). `probes.<name>` exists for each bed probe of the
-  config (`docs/proposals/capabilities-proposal.md` section 4.1; the
+  config (`docs/dev/09-host.md` "The object model"; the
   switch probe, which has no config name, is `probes.z`).
   `calibration.eddy` exists when the config has an eddy probe. **`sim` always exists**, every field `null`
   without `--sim`: a set that changed with the session would change the

@@ -584,8 +584,9 @@ the hotend and the part fan through these relations: `ks-moonraker`'s
 `extruder` objects (`view.rs`), the web's heater colours and presets
 (`toolheadHeaters` in `status.ts`), the TUI's (`panel::tool_heaters`)
 and the GUI's (`Extra::hotend`). The model publishes each heater's
-`kind` (`heaters.<name>.kind`), but the clients still tell the bed and
-the chamber by name (`bed`, `plate`, `chamber`, `enclosure`).
+`kind` (`heaters.<name>.kind`). The web interface takes a heater's role
+from it; the TUI and the GUI still tell the bed and the chamber by name
+(`bed`, `plate`, `chamber`, `enclosure`).
 
 **What the printer can do.** The singleton `capabilities` has one field
 per machine-wide procedure that a valid config can lack: `probe`,
@@ -614,9 +615,28 @@ The facts beside it are static fields of the objects:
 
 The bed probes are listed by `capabilities::probes`: the eddy probe, the
 load cell Z homes against, and a switch Z homes against when it can
-probe. The switch has no name in the config, so its id is `probes.z`.
-The design is in
-[`docs/proposals/capabilities-proposal.md`](../proposals/capabilities-proposal.md).
+probe. The switch has no name in the config, so its id is `probes.z`; config
+load refuses the name `z` for any node but the axis, so nothing else can
+take it. An eddy probe is listed whenever it is configured, also when Z
+homing keeps it from probing: a client gates probing on
+`capabilities.probe`, never on the listing.
+
+`available` means that the config allows the procedure, not that it will
+run. Some refusals depend on the config and are no capability: the
+resonance sweep's frequency band, travel and stream limits, and the
+saved-data check of `eddy.start`. `resonance.check` and
+`resonance.measure` called with `accel` measure with that sensor
+whatever `resonance-test` says; `resonance_x` and `resonance_y` cover
+the call without it.
+
+A capability is added when a front end offers a machine-wide procedure
+that a valid config can lack and no single field elsewhere answers it.
+A fact about one configured thing is a static field of its object.
+
+The front ends offer a control by its capability and show `reason` for
+one they do not offer. A client treats a missing `capabilities` object
+or a `null` field as "offer it": only `available: false` takes a control
+away. No client gates the emergency stop, an abort or "home all".
 
 The publisher never waits for the machine lock (`Machine::try_status`).
 During a long operation such as a homing approach the model still

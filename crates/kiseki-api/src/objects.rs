@@ -414,7 +414,7 @@ impl Capability {
 }
 
 /// `capabilities`: the machine-wide procedures the loaded config allows
-/// (`docs/proposals/capabilities-proposal.md`). Not readiness: homed,
+/// (`docs/dev/09-host.md`, "The object model"). Not readiness: homed,
 /// calibrated and faulted are elsewhere. Every field `null` while the
 /// config does not load.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -2550,7 +2550,7 @@ mod tests {
     }
 
     /// The capabilities and the static facts of
-    /// `docs/proposals/capabilities-proposal.md`: every capability is a
+    /// `docs/dev/09-host.md`, "The object model": every capability is a
     /// nullable `{available, reason}`, static, unit none; the new enums
     /// carry their words.
     #[test]

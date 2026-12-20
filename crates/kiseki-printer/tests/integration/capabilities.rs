@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The `capabilities` object against the daemon's refusals
-//! (`docs/proposals/capabilities-proposal.md` section 6), on every printer
+//! (`docs/dev/09-host.md`, "The object model"), on every printer
 //! config of `configs/printers/` and `configs/sim/` on the simulator in
 //! virtual time. Each config comes up ready, motors enabled (nothing
 //! homed, nothing moves); then each capability's procedure is called, and

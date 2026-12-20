@@ -1060,7 +1060,7 @@ mod tests {
         assert!(live_object_static(&s, "toolheads.t1").is_none());
     }
 
-    /// The static facts of `docs/proposals/capabilities-proposal.md`
+    /// The static facts of `docs/dev/09-host.md`, "The object model"
     /// section 4 come from the config: what each axis homes against, what
     /// each heater heats, each stepper's driver, the toolhead's firmware
     /// retraction, the probes (a switch Z homes against is `probes.z`) and

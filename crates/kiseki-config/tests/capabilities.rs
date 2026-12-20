@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! What a printer can do (`kiseki_config::capabilities`,
-//! `docs/proposals/capabilities-proposal.md`): each rule both ways, on the
+//! `docs/dev/09-host.md`, "The object model"): each rule both ways, on the
 //! shipped configs and on configs changed in code, and the probes and
 //! homing kinds the API lists.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]

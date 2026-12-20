@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! What a printer, as configured, can do: the machine-wide procedures a
-//! valid config can lack (`docs/proposals/capabilities-proposal.md`).
+//! valid config can lack (`docs/dev/09-host.md`, "The object model").
 //!
 //! One function per rule. Each gives `Err(reason)` when the config does
 //! not allow the procedure, and the reason is the text the machine refuses
