@@ -242,10 +242,19 @@ impl Bench {
 struct FiltPort {
     end: MemBusEnd,
     filters: Vec<(u32, u32)>,
+    /// Every send fails once this node was rebooted.
+    fail_after: Option<SharedOther>,
 }
 
 impl CanPort for FiltPort {
     fn send(&mut self, f: &CanFrame) -> Result<(), String> {
+        if self
+            .fail_after
+            .as_ref()
+            .is_some_and(|o| o.lock().unwrap().rebooted > 0)
+        {
+            return Err("No buffer space available (os error 105)".into());
+        }
         self.end.try_send_frame(f).map_err(|e| format!("{e:?}"))
     }
     fn recv(&mut self, wait: Duration) -> Result<Option<CanFrame>, String> {
@@ -282,6 +291,10 @@ struct CanEnv {
     interrupt_after_blocks: Option<usize>,
     /// Interrupted once the Kiseki device has left the bus (the bootloader request was sent).
     interrupt_after_reset: bool,
+    /// Interrupted once this other firmware's node was asked to reboot.
+    interrupt_after_reboot: Option<SharedOther>,
+    /// The CAN ports fail to send once this node was asked to reboot.
+    fail_after_reboot: Option<SharedOther>,
     elf: Vec<u8>,
     /// What the image file holds after the first read, and the reads.
     elf_later: Option<Vec<u8>>,
@@ -305,6 +318,8 @@ impl CanEnv {
             asked: 0,
             interrupt_after_blocks: None,
             interrupt_after_reset: false,
+            interrupt_after_reboot: None,
+            fail_after_reboot: None,
             elf: crate::image::tests::elf(&[(START, &image())]),
             elf_later: None,
             reads: std::cell::Cell::new(0),
@@ -351,6 +366,10 @@ impl Env for CanEnv {
                 .first()
                 .is_some_and(SimHandle::is_finished))
             || self
+                .interrupt_after_reboot
+                .as_ref()
+                .is_some_and(|o| o.lock().unwrap().rebooted > 0)
+            || self
                 .interrupt_after_blocks
                 .is_some_and(|n| self.b.node.lock().unwrap().dev.block_addrs.len() >= n)
     }
@@ -363,6 +382,7 @@ impl Env for CanEnv {
         Ok(Box::new(FiltPort {
             end: self.b.bus.endpoint(),
             filters: filters.to_vec(),
+            fail_after: self.fail_after_reboot.clone(),
         }))
     }
     fn read_image(&self, _elf: &Path) -> Result<Vec<u8>, String> {
@@ -463,6 +483,7 @@ fn simulator_describe_and_host_hash_agree() {
     let mut port = crate::env::DynCan(Box::new(FiltPort {
         end: b.bus.endpoint(),
         filters: Vec::new(),
+        fail_after: None,
     }));
     let (scan, mut links) = kiseki_host::can_discovery::bring_up(
         &mut port,
@@ -1988,8 +2009,9 @@ fn klipper_board_taken_meanwhile_is_not_rebooted() {
     assert!(o.lock().unwrap().reboot_requests.is_empty());
 }
 
-/// A Klipper board without Katapult restarts as itself: no Katapult node
-/// answers, nothing written, the failure says why.
+/// A Klipper board without Katapult: no Katapult node answers, nothing
+/// written, and the failure says to switch the board off, since it may sit
+/// in its ROM loader (decision 9).
 #[test]
 fn klipper_board_without_katapult_fails_unwritten() {
     let (b, o) = bench_klipper(Some(NEW), false);
@@ -1998,11 +2020,48 @@ fn klipper_board_without_katapult_fails_unwritten() {
     assert_eq!(f.kind, ExitKind::Failed, "{}", f.message);
     let m = f.message.to_string();
     assert!(
-        m.contains("nothing was written") && m.contains("without Katapult"),
+        m.contains("nothing was written")
+            && m.contains("Without Katapult")
+            && m.contains("Switch the board's power off now")
+            && m.contains("ROM loader"),
         "{m}"
     );
     assert_eq!(o.lock().unwrap().rebooted, 1);
     assert!(e.b.node.lock().unwrap().dev.commands.is_empty());
+}
+
+/// After the reboot request, an interrupt or a failing query while
+/// Katapult has not answered: the failure says to switch the board off (it
+/// may be in its ROM loader), never that its old image is intact.
+#[test]
+fn klipper_board_not_found_after_the_reboot_says_switch_it_off() {
+    for query_fails in [false, true] {
+        let (b, o) = bench_klipper(Some(NEW), false);
+        let mut e = CanEnv::new(b);
+        if query_fails {
+            e.fail_after_reboot = Some(o.clone());
+        } else {
+            e.interrupt_after_reboot = Some(o.clone());
+        }
+        let f = run_req(&mut e, "vcan-test106", by_uuid_all(uuid())).unwrap_err();
+        assert_eq!(f.kind, ExitKind::Failed, "{}", f.message);
+        let m = f.message.to_string();
+        let want = if query_fails {
+            "the Katapult query on"
+        } else {
+            "interrupted while waiting"
+        };
+        assert!(
+            m.contains(want)
+                && m.contains("nothing was written")
+                && m.contains("Switch the board's power off now")
+                && m.contains("ROM loader")
+                && !m.contains("intact"),
+            "{m}"
+        );
+        assert_eq!(o.lock().unwrap().rebooted, 1);
+        assert!(e.b.node.lock().unwrap().dev.commands.is_empty());
+    }
 }
 
 // ---------------------------------------------------------------- backup

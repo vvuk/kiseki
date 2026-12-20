@@ -270,16 +270,35 @@ pub(crate) fn run(
     };
     if check {
         unconfirmable(env, &name, &reasons)?;
+    } else {
+        // Before the notice that says the reset is about to happen (K-776).
+        crate::flow::stop_if_interrupted(env, &name)?;
+    }
+    // Decision 9: a board that does not answer Kiseki's Identify is asked
+    // Klipper's identify (nothing else) before the touch; a Klipper board
+    // must be one for this chip. One that does not answer as Klipper gets
+    // the touch as before (K-929). The pre-check asks it too, so that a
+    // run of every device refuses such a board before the first write.
+    let klipper = if no_identify {
+        crate::klipper::ask_identify(p, env, &name, &shown, 250_000, None)?
+    } else {
+        None
+    };
+    if check {
         if no_identify {
             // The backup's directory, as before the reset below.
             crate::backup::check_dir(p)?;
         }
         return Ok(crate::flow::prechecked(&name));
     }
-    // Before the notice that says the reset is about to happen (K-776).
-    crate::flow::stop_if_interrupted(env, &name)?;
     env.gap();
-    if no_identify {
+    if let Some(d) = &klipper {
+        for l in crate::klipper::confirm_lines(p, &shown, d, "the 1200-baud touch", "") {
+            env.notice(&l);
+        }
+        env.notice(&format!("It is reset {}", crate::backup::purpose(p, img)));
+        crate::backup::before_reset(p, env)?;
+    } else if no_identify {
         // K-929 (user decisions 2026-12-16): neither Kiseki nor Katapult
         // answers, so the touch is sent directly; the identity and the
         // state are confirmed below (one question).
@@ -290,6 +309,9 @@ pub(crate) fn run(
         env.notice(
             "No other host (Klipper or another) may be using this board: the touch resets it under that host",
         );
+        // It did not answer Klipper's identify, which a slow or busy
+        // Klipper board can miss: the touch may still reach Klipper.
+        env.notice(&crate::klipper::rom_loader_warning(p, ""));
         crate::backup::before_reset(p, env)?;
     } else {
         env.notice(&format!(
@@ -299,6 +321,11 @@ pub(crate) fn run(
     }
     let origin = crate::backup::Origin {
         ran: match &answered {
+            _ if klipper.is_some() => crate::backup::Ran::Klipper {
+                evidence: format!("{shown} answers Klipper's identify: app Klipper"),
+                version: klipper.as_ref().and_then(|d| d.version.clone()),
+                mcu: klipper.as_ref().and_then(|d| d.mcu.clone()),
+            },
             Some(i) if !no_identify => crate::backup::Ran::Kiseki {
                 device_id: i.device_id.to_string(),
                 build_hash: i.build_hash,
@@ -411,7 +438,7 @@ pub(crate) fn run(
                 ));
             }
         }
-        let node = wait_for_katapult(p, env, &name, &usb, no_identify)?;
+        let node = wait_for_katapult(p, env, &name, &usb, no_identify, klipper.is_some())?;
         let port = crate::env::retry_open(
             env,
             |env| node_on(env, &node, Some(&usb)),
@@ -562,10 +589,15 @@ fn wait_for_katapult(
     name: &str,
     usb: &str,
     other: bool,
+    klipper: bool,
 ) -> Result<PathBuf, Failure> {
     let clock = env.clock();
     let end = clock.now() + p.timeouts.bootloader;
+    let mut roms: Vec<String> = Vec::new();
     loop {
+        if other {
+            crate::klipper::note_rom_loaders(env, &mut roms);
+        }
         let ttys = env.usb_ttys();
         let kats: Vec<_> = ttys
             .iter()
@@ -593,13 +625,29 @@ fn wait_for_katapult(
                 ));
             }
         }
+        // Decision 9: after the touch of a board that did not answer as
+        // Kiseki, Katapult not found (interrupted or the wait over) means
+        // it may be in its ROM loader, where some boards power a heater.
+        let other_help = || {
+            format!(
+                "install Katapult (docs/user/05-flashing.md \"Installing Katapult\"), its application starting at {:#010x}, \
+                 or enter it by hand (double reset, button) and name it with --port",
+                p.target.app_start
+            )
+        };
         if env.interrupted() {
-            return Err(Failure::failed(
-                Message::error(format!(
-                    "interrupted while waiting for {name}'s bootloader: nothing was written"
-                ))
-                .detail("its old image is intact; it waits in Katapult (power-cycle to start the old image) or runs the old image"),
+            let m = Message::error(format!(
+                "interrupted while waiting for {name}'s bootloader: nothing was written"
             ));
+            return Err(Failure::failed(if other {
+                crate::klipper::not_in_katapult(m, &roms, klipper)
+                    .detail(format!(
+                        "or it waits in Katapult on USB {usb} (run this again), or its firmware did not reset and runs it still"
+                    ))
+                    .help(other_help())
+            } else {
+                m.detail("its old image is intact; it waits in Katapult (power-cycle to start the old image) or runs the old image")
+            }));
         }
         if clock.now() >= end {
             let seen: Vec<String> = ttys
@@ -611,11 +659,15 @@ fn wait_for_katapult(
                 p.timeouts.bootloader.as_secs()
             ));
             let m = if other {
-                m.detail(format!(
-                    "{name} may not have Katapult, or its firmware does not reset on the 1200-baud touch; \
-                     it probably runs that firmware still"
-                ))
-                .help("install Katapult (docs/user/05-flashing.md), or enter it by hand (double reset, button) and name it with --port")
+                let m = crate::klipper::not_in_katapult(m, &roms, klipper);
+                let m = if klipper {
+                    m
+                } else {
+                    m.detail(format!(
+                        "or {name}'s firmware does not reset on the 1200-baud touch and runs it still"
+                    ))
+                };
+                m.help(other_help())
             } else {
                 m.detail(format!(
                     "{name} is probably running its old image (the reset did not reach Katapult)"

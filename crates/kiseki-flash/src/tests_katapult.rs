@@ -94,6 +94,9 @@ struct KFake {
     touch_resets: bool,
     /// The touch also writes this file (one that appears after the checks).
     touch_writes: Option<PathBuf>,
+    /// The user interrupts the run right after the touch (Ctrl-C while
+    /// the board does not come back).
+    touch_interrupts: bool,
     /// The running image's answer to the bootloader request.
     entry: Result<BootloaderKind, EnterError>,
     /// open_katapult fails this many times with Permission denied first.
@@ -116,6 +119,14 @@ struct KFake {
     /// The running board's tty is listed in sysfs with this USB serial
     /// number (`None`: not listed).
     app_serial: Option<String>,
+    /// The board on the running board's port, as Klipper sees it (a mute
+    /// one by default: not Klipper).
+    klipper: crate::klipper_sim::Shared,
+    /// Everything sent on the Klipper port.
+    klipper_sent: Rc<RefCell<Vec<u8>>>,
+    /// After a touch that does not reach Katapult, the ROM loader shows on
+    /// USB.
+    rom_after_touch: bool,
 }
 
 impl KFake {
@@ -149,6 +160,7 @@ impl KFake {
             touch: Ok(None),
             touch_resets: true,
             touch_writes: None,
+            touch_interrupts: false,
             entry: Ok(BootloaderKind::Katapult),
             kat_open_failures: 0,
             kat_open_error: "Permission denied".into(),
@@ -159,6 +171,13 @@ impl KFake {
             driver: Some("cdc_acm".into()),
             other_back: false,
             app_serial: None,
+            klipper: {
+                let b = crate::klipper_sim::KlipperBoard::new(Vec::new(), 0);
+                b.borrow_mut().mute = true;
+                b
+            },
+            klipper_sent: Rc::default(),
+            rom_after_touch: false,
         }
     }
     fn log(&self) -> Vec<String> {
@@ -341,12 +360,34 @@ impl Env for KFake {
             .then(|| self.driver.clone())
             .flatten()
     }
+    fn rom_loaders(&self) -> Vec<String> {
+        if self.rom_after_touch && self.logged("touch") {
+            vec!["0483:df11 STM32 ROM USB DFU on 1-1.3".into()]
+        } else {
+            Vec::new()
+        }
+    }
+    fn open_klipper(&mut self, path: &str, baud: u32) -> Result<Box<dyn Port>, String> {
+        self.s
+            .borrow_mut()
+            .log
+            .push(format!("open klipper {path} {baud}"));
+        if let Some(e) = &self.open_error {
+            return Err(format!("{path}: {e}"));
+        }
+        Ok(Box::new(crate::klipper_sim::KlipperPort {
+            board: self.klipper.clone(),
+            clock: self.clock.clone(),
+            sent: self.klipper_sent.clone(),
+        }))
+    }
     fn touch_1200(&mut self, path: &str) -> Result<Option<String>, String> {
         let mut s = self.s.borrow_mut();
         s.log.push(format!("touch {path}"));
         if let Some(w) = &self.touch_writes {
             std::fs::write(w, "theirs").unwrap();
         }
+        s.interrupted |= self.touch_interrupts;
         if self.touch.is_ok() && self.touch_resets {
             s.phase = Phase::Boot;
         }
@@ -1618,7 +1659,8 @@ fn a_board_that_runs_other_firmware_is_reset_by_the_touch_and_written() {
 }
 
 /// No Katapult appears after the touch: fails, nothing written, and says
-/// the board may not have Katapult.
+/// to switch the board off (it may sit in its ROM loader, decision 9), or
+/// that its firmware may not reset on the touch.
 #[test]
 fn a_touch_without_katapult_fails_with_nothing_written() {
     let mut f = KFake::new();
@@ -1628,7 +1670,9 @@ fn a_touch_without_katapult_fails_with_nothing_written() {
     assert_eq!(e.kind, ExitKind::Failed);
     let m = e.message.to_string();
     assert!(
-        m.contains("nothing was written") && m.contains("may not have Katapult"),
+        m.contains("nothing was written")
+            && m.contains("Switch the board's power off now")
+            && m.contains("does not reset on the 1200-baud touch"),
         "{m}"
     );
     assert!(f.logged("touch /dev/ttyACM0"));
@@ -2655,4 +2699,198 @@ fn dry_run_names_the_backup() {
     assert!(p.describe().contains("none (--no-backup)"));
     let p = plan(target(), Request::default()).unwrap();
     assert!(!p.describe().contains("  backup "));
+}
+
+// ------------------------------------- Klipper identify before the touch (K-1171)
+
+/// A USB board running Klipper for this chip (`identify` from a start
+/// sequence other than 0): the dictionary is read with `identify` only,
+/// the confirmation names Klipper, that no Klipper host may run and that
+/// Katapult must be installed; then the touch, the backup recorded as
+/// Klipper, and the write.
+#[test]
+fn a_klipper_usb_board_is_identified_before_the_touch() {
+    let dir = backup_dir("k1171-ok");
+    let mut f = KFake::new();
+    f.silent = true;
+    f.klipper =
+        crate::klipper_sim::KlipperBoard::new(crate::klipper_sim::usb_dict("stm32g0b1xx"), 6);
+    let ok = run_with(&mut f, other_auto(&dir)).unwrap();
+    assert!(ok.contains("ready as 'a'"), "{ok}");
+    let b = f.klipper.borrow();
+    assert!(!b.shut_down);
+    assert!(
+        !b.ids.is_empty() && b.ids.iter().all(|&i| i == 1),
+        "{:?}",
+        b.ids
+    );
+    let log = f.log();
+    let pos = |p: &str| log.iter().position(|l| l.contains(p)).unwrap();
+    assert!(pos("open klipper /dev/ttyACM0") < pos("touch /dev/ttyACM0"));
+    for want in [
+        "runs Klipper v0.13.0-42-gabc (MCU `stm32g0b1xx`)",
+        "No Klipper host may run for this board",
+        "Katapult must be installed on it, its application starting at 0x08002000",
+        "powers a heater",
+    ] {
+        assert!(pos(want) < pos("touch /dev/ttyACM0"), "{want}");
+    }
+    let r = record_of(&dir.join(AUTO_REC));
+    assert_eq!(
+        r.ran,
+        crate::backup::Ran::Klipper {
+            evidence: "/dev/ttyACM0 answers Klipper's identify: app Klipper".into(),
+            version: Some("v0.13.0-42-gabc".into()),
+            mcu: Some("stm32g0b1xx".into()),
+        }
+    );
+}
+
+/// Klipper for another chip: refused before the touch, nothing sent but
+/// identify.
+#[test]
+fn a_klipper_usb_board_for_another_chip_is_refused() {
+    let mut f = KFake::new();
+    f.silent = true;
+    f.klipper =
+        crate::klipper_sim::KlipperBoard::new(crate::klipper_sim::usb_dict("stm32h723xx"), 0);
+    let e = run_with(&mut f, other_fw()).unwrap_err();
+    assert_eq!(e.kind, ExitKind::Refused);
+    let m = e.message.to_string();
+    assert!(
+        m.contains("reports MCU `stm32h723xx`") && m.contains("another board"),
+        "{m}"
+    );
+    assert!(!f.logged("touch"));
+    assert!(f.klipper.borrow().ids.iter().all(|&i| i == 1));
+    assert!(f.dev().commands.is_empty());
+}
+
+/// A dictionary without `app`: not taken as Klipper, refused.
+#[test]
+fn a_klipper_usb_board_without_app_is_refused() {
+    let mut f = KFake::new();
+    f.silent = true;
+    f.klipper = crate::klipper_sim::KlipperBoard::new(
+        crate::klipper_sim::uart_dict(None, "stm32g0b1xx", 250_000),
+        0,
+    );
+    let e = run_with(&mut f, other_fw()).unwrap_err();
+    assert_eq!(e.kind, ExitKind::Refused);
+    assert!(e.message.to_string().contains("app (none)"), "{e}");
+    assert!(!f.logged("touch"));
+}
+
+/// Klipper without Katapult: the touch lands it in the ROM loader; the
+/// failure says to switch it off and names the DFU device seen.
+#[test]
+fn a_klipper_usb_board_without_katapult_says_switch_it_off() {
+    let mut f = KFake::new();
+    f.silent = true;
+    f.touch_resets = false;
+    f.rom_after_touch = true;
+    f.klipper =
+        crate::klipper_sim::KlipperBoard::new(crate::klipper_sim::usb_dict("stm32g0b1xx"), 0);
+    let e = run_with(&mut f, other_fw()).unwrap_err();
+    assert_eq!(e.kind, ExitKind::Failed);
+    let m = e.message.to_string();
+    for want in [
+        "nothing was written",
+        "The board left Klipper",
+        "Switch the board's power off now",
+        "seen on USB: 0483:df11 STM32 ROM USB DFU on 1-1.3",
+    ] {
+        assert!(m.contains(want), "{want}: {m}");
+    }
+    assert!(!m.contains("does not reset on the 1200-baud touch"), "{m}");
+    assert!(f.dev().commands.is_empty());
+}
+
+/// Ctrl-C while a touched board does not come back as Katapult: the
+/// failure says to switch it off (it may be in its ROM loader), never that
+/// its old image is intact. As Klipper and as another firmware.
+#[test]
+fn an_interrupt_after_the_touch_says_switch_it_off() {
+    for klipper in [true, false] {
+        let mut f = KFake::new();
+        f.silent = true;
+        f.touch_resets = false;
+        f.touch_interrupts = true;
+        f.rom_after_touch = true;
+        if klipper {
+            f.klipper = crate::klipper_sim::KlipperBoard::new(
+                crate::klipper_sim::usb_dict("stm32g0b1xx"),
+                0,
+            );
+        }
+        let e = run_with(&mut f, other_fw()).unwrap_err();
+        assert_eq!(e.kind, ExitKind::Failed);
+        let m = e.message.to_string();
+        for want in [
+            "interrupted while waiting",
+            "nothing was written",
+            "Switch the board's power off now",
+            "seen on USB: 0483:df11 STM32 ROM USB DFU on 1-1.3",
+        ] {
+            assert!(m.contains(want), "{klipper} {want}: {m}");
+        }
+        assert_eq!(m.contains("The board left Klipper"), klipper, "{m}");
+        assert!(!m.contains("intact"), "{m}");
+        assert!(f.dev().commands.is_empty());
+    }
+}
+
+/// The confirmation before the touch of a board that did not answer
+/// Klipper's identify (it may still be a Klipper board that missed it)
+/// says that Katapult must be installed and what the ROM loader may do.
+#[test]
+fn the_touch_without_a_klipper_answer_warns_of_the_rom_loader() {
+    let mut f = KFake::new();
+    f.silent = true;
+    run_with(&mut f, other_fw()).unwrap();
+    let log = f.log();
+    let warn = log
+        .iter()
+        .position(|l| {
+            l.contains("Katapult must be installed")
+                && l.contains("ROM loader")
+                && l.contains("heater")
+        })
+        .unwrap_or_else(|| panic!("{log:#?}"));
+    let touch = log.iter().position(|l| l.starts_with("touch")).unwrap();
+    assert!(warn < touch, "{log:#?}");
+}
+
+/// The pre-check asks Klipper's identify: in a run of every device, a USB
+/// Klipper board for another chip is refused before the first device is
+/// touched.
+#[test]
+fn a_klipper_usb_board_for_another_chip_is_refused_before_any_write() {
+    let mut f = KFake::new();
+    f.silent = true;
+    f.klipper =
+        crate::klipper_sim::KlipperBoard::new(crate::klipper_sim::usb_dict("stm32g0b1xx"), 0);
+    kiseki_link::owner::private_lock_dir_for_tests();
+    let first = plan(target(), other_fw()).unwrap();
+    let mut t = target();
+    t.device = Some("th".into());
+    t.id = Some("b".into());
+    t.chip = "STM32H723ZG".into();
+    let second = plan(t, other_fw()).unwrap();
+    let e = crate::flash_every(&[first, second], &mut f).unwrap_err();
+    let m = e.message.to_string();
+    assert!(m.contains("reports MCU `stm32g0b1xx`"), "{m}");
+    assert!(!f.logged("touch"), "{:#?}", f.log());
+    assert!(f.dev().commands.is_empty());
+    let k = f.klipper.borrow();
+    assert!(!k.shut_down && k.ids.iter().all(|&i| i == 1));
+}
+
+/// A board that answers as Kiseki is never asked Klipper's identify.
+#[test]
+fn a_kiseki_board_is_not_asked_klippers_identify() {
+    let mut f = KFake::new();
+    run(&mut f).unwrap();
+    assert!(!f.logged("open klipper"));
+    assert!(f.klipper_sent.borrow().is_empty());
 }

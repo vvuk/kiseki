@@ -123,10 +123,15 @@ pub enum Ran {
         image_id: kiseki_proto::ImageId,
     },
     /// Klipper, on evidence (a CAN node answering the Katapult query as
-    /// another firmware).
+    /// another firmware, or a serial port whose `identify` dictionary says
+    /// `app` Klipper).
     Klipper {
         /// What showed it.
         evidence: String,
+        /// The dictionary's `version`, when `identify` was read.
+        version: Option<String>,
+        /// The dictionary's `config.MCU`, when `identify` was read.
+        mcu: Option<String>,
     },
     /// Not Kiseki, and nothing says what.
     Other {
@@ -345,7 +350,22 @@ impl BackupRecord {
                 q(device_id),
                 q(&image_id.to_string())
             ),
-            Ran::Klipper { evidence } | Ran::Other { evidence } | Ran::Unknown { evidence } => {
+            Ran::Klipper {
+                evidence,
+                version,
+                mcu,
+            } => format!(
+                "ran \"klipper\" evidence={}{}{}",
+                q(evidence),
+                version
+                    .as_ref()
+                    .map(|v| format!(" version={}", q(v)))
+                    .unwrap_or_default(),
+                mcu.as_ref()
+                    .map(|v| format!(" mcu={}", q(v)))
+                    .unwrap_or_default()
+            ),
+            Ran::Other { evidence } | Ran::Unknown { evidence } => {
                 format!("ran {} evidence={}", q(self.ran.word()), q(evidence))
             }
         });
@@ -606,10 +626,17 @@ fn read_ran(ctx: &mut kiseki_kdl::Ctx<'_>, c: &KdlNode) -> Option<Ran> {
             image_id: image_id?,
         });
     }
+    if kind == "klipper" {
+        k::shape(ctx, c, 1, &["evidence", "version", "mcu"], false);
+        return Some(Ran::Klipper {
+            evidence: k::req_str(ctx, c, "evidence")?,
+            version: k::opt_str(ctx, c, "version")?,
+            mcu: k::opt_str(ctx, c, "mcu")?,
+        });
+    }
     k::shape(ctx, c, 1, &["evidence"], false);
     let evidence = k::req_str(ctx, c, "evidence")?;
     match kind.as_str() {
-        "klipper" => Some(Ran::Klipper { evidence }),
         "other" => Some(Ran::Other { evidence }),
         "unknown" => Some(Ran::Unknown { evidence }),
         other => {
@@ -1552,6 +1579,16 @@ mod tests {
         r.ran = Ran::Unknown {
             evidence: "already waiting".into(),
         };
+        assert_eq!(BackupRecord::parse(f, &r.to_kdl()).unwrap(), r);
+        r.ran = Ran::Klipper {
+            evidence: "identify: app Klipper".into(),
+            version: Some("v0.13.0-42".into()),
+            mcu: Some("stm32f407xx".into()),
+        };
+        assert!(
+            r.to_kdl()
+                .contains("version=\"v0.13.0-42\" mcu=\"stm32f407xx\"")
+        );
         assert_eq!(BackupRecord::parse(f, &r.to_kdl()).unwrap(), r);
     }
 

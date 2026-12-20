@@ -39,6 +39,9 @@ mod flow;
 pub mod image;
 pub mod katapult;
 mod katflow;
+pub mod klipper;
+#[cfg(test)]
+mod klipper_sim;
 pub mod picoboot;
 mod private;
 pub mod probe;

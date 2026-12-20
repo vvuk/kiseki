@@ -565,7 +565,7 @@ fn running(
         drop(session);
         let uuid = match &node_is {
             NodeIs::Uuid(uuid) => {
-                wait_for_node(p, env, name, iface, uuid, &mut qport, None)?;
+                wait_for_node(p, env, name, iface, uuid, &mut qport, false)?;
                 *uuid
             }
             NodeIs::New { suffix_of } => {
@@ -953,19 +953,30 @@ fn wait_for_node(
     iface: &str,
     uuid: &Uuid,
     q: &mut Box<dyn can::CanPort>,
-    no_answer: Option<&str>,
+    other: bool,
 ) -> Result<(), Failure> {
     let clock = env.clock();
     let end = clock.now() + p.timeouts.bootloader;
     let mut seen: Vec<Uuid> = Vec::new();
+    let mut roms: Vec<String> = Vec::new();
     loop {
+        if other {
+            crate::klipper::note_rom_loaders(env, &mut roms);
+        }
+        // Decision 9: a board running another firmware (Klipper) that was
+        // asked to reboot and is not found in Katapult (the query failed,
+        // an interrupt, the wait over) may be in its ROM loader now.
         let r = can::query(q, &clock, crate::katapult::assumed::CAN_QUERY_WAIT).map_err(|e| {
-            Failure::failed(
-                Message::error(format!(
-                    "the Katapult query on {iface} failed ({e}) after {name} was asked to reset: nothing was written"
-                ))
-                .detail(recover(iface, uuid)),
-            )
+            let m = Message::error(format!(
+                "the Katapult query on {iface} failed ({e}) after {name} was asked to reset: nothing was written"
+            ));
+            Failure::failed(if other {
+                crate::klipper::not_in_katapult(m, &roms, false)
+                    .detail("or it waits in Katapult (power-cycling starts its firmware again)")
+                        .detail(recover(iface, uuid))
+            } else {
+                m.detail(recover(iface, uuid))
+            })
         })?;
         if r.nodes.contains(uuid) {
             env.line(&format!("Found Katapult node {}", uuid_hex(uuid)));
@@ -977,12 +988,37 @@ fn wait_for_node(
             }
         }
         if env.interrupted() {
+            let m = Message::error(format!(
+                "interrupted while waiting for {name}'s bootloader: nothing was written"
+            ));
+            if other {
+                return Err(Failure::failed(
+                    crate::klipper::not_in_katapult(m, &roms, false)
+                        .detail("or it waits in Katapult (power-cycling starts its firmware again)")
+                        .detail(recover(iface, uuid)),
+                ));
+            }
             return Err(in_bootloader(
-                Message::error(format!(
-                    "interrupted while waiting for {name}'s bootloader: nothing was written"
-                ))
-                .detail("its old image is intact; it waits in Katapult (power-cycle to start the old image) or runs the old image")
-                .detail(recover(iface, uuid)),
+                m.detail("its old image is intact; it waits in Katapult (power-cycle to start the old image) or runs the old image")
+                    .detail(recover(iface, uuid)),
+            ));
+        }
+        if clock.now() >= end && other {
+            // What a CAN Klipper board does without Katapult is not in the
+            // extracted facts.
+            let m = Message::error(format!(
+                "Katapult UUID {}: no answer on {iface} within {} s, nothing was written",
+                uuid_hex(uuid),
+                p.timeouts.bootloader.as_secs()
+            ));
+            let m = crate::klipper::not_in_katapult(m, &roms, false);
+            return Err(Failure::failed(
+                m.detail("or its Katapult runs at another bit rate (it is not heard), or it restarted its firmware")
+                    .help("install Katapult (docs/user/05-flashing.md \"Installing Katapult\"), built for this bus's bit rate")
+                    .list(
+                        format!("Katapult nodes on {iface}"),
+                        seen.iter().map(uuid_hex).collect(),
+                    ),
             ));
         }
         if clock.now() >= end {
@@ -996,7 +1032,6 @@ fn wait_for_node(
                     "{name} is probably running its old image (the reset did not reach Katapult; power-cycle to start it), or its Katapult \
                      has another UUID than the chip id gives (hardware test 238)"
                 ))
-                .detail_opt(no_answer.map(str::to_string))
                 .detail(recover(iface, uuid))
                 .help(format!(
                     "check `ks-device devices --can {iface}`; a Katapult built for another bit rate is not heard"
@@ -1409,17 +1444,7 @@ fn from_other_firmware(
             })?;
             env.gap();
             env.line(&format!("Asked {hex} to reboot into Katapult..."));
-            wait_for_node(
-                p,
-                env,
-                name,
-                iface,
-                &uuid,
-                &mut q,
-                Some(
-                    "a board without Katapult (or with a Katapult for another bit rate) restarts its old firmware after the request",
-                ),
-            )?;
+            wait_for_node(p, env, name, iface, &uuid, &mut q, true)?;
         } else {
             return Err(Failure::refused(
                 Message::error(format!(
@@ -1431,6 +1456,8 @@ fn from_other_firmware(
         drop(q);
         let ran = Ran::Klipper {
             evidence: "can query reply: another firmware".into(),
+            version: None,
+            mcu: None,
         };
         session_write(p, env, name, iface, &uuid, img, &ran, None)?;
         if p.request.backup.is_some() {

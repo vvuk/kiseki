@@ -262,9 +262,50 @@ pub fn usb_ttys(sys: &Path, dev: &Path) -> Vec<TtyDevice> {
     v
 }
 
+/// The ROM loaders ([`crate::klipper::ROM_LOADERS`]) among the USB devices
+/// in `<sys>/bus/usb/devices`: `<vid:pid> <name> on <USB path>`, sorted.
+pub fn rom_loaders(sys: &Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(sys.join("bus/usb/devices"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let d = e.path();
+            let id = format!("{}:{}", attr(&d, "idVendor"), attr(&d, "idProduct"));
+            let (_, what) = crate::klipper::ROM_LOADERS.iter().find(|(i, _)| *i == id)?;
+            Some(format!("{id} {what} on {}", name_of(&d)?))
+        })
+        .collect();
+    v.sort();
+    v
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rom_loaders_are_found_by_their_ids() {
+        let sys = tmp("roms");
+        let devs = sys.join("bus/usb/devices");
+        for (name, vid, pid) in [
+            ("1-1.4", "0483", "df11"),
+            ("1-1.2", "1d50", "614e"),
+            ("3-1", "2e8a", "0003"),
+        ] {
+            std::fs::create_dir_all(devs.join(name)).unwrap();
+            std::fs::write(devs.join(name).join("idVendor"), format!("{vid}\n")).unwrap();
+            std::fs::write(devs.join(name).join("idProduct"), format!("{pid}\n")).unwrap();
+        }
+        assert_eq!(
+            rom_loaders(&sys),
+            vec![
+                "0483:df11 STM32 ROM USB DFU on 1-1.4".to_string(),
+                "2e8a:0003 RP2040 ROM USB boot on 3-1".to_string()
+            ]
+        );
+        assert!(rom_loaders(&sys.join("none")).is_empty());
+    }
 
     fn tmp(name: &str) -> PathBuf {
         let d =

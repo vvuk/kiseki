@@ -314,6 +314,22 @@ pub trait Env: kiseki_term::Term {
     fn rp_boot_devices(&self) -> Vec<crate::picoboot::usb::BootDevice> {
         Vec::new()
     }
+    /// The ROM loaders a Klipper board without Katapult reboots into, as
+    /// seen on USB now ([`crate::klipper::ROM_LOADERS`]; sysfs, nothing
+    /// opened): `<vid:pid> <name> on <USB path>`.
+    fn rom_loaders(&self) -> Vec<String> {
+        Vec::new()
+    }
+    /// Open a serial port exclusively at `baud` as raw bytes, to ask it
+    /// Klipper's `identify` and send the bootloader request
+    /// ([`crate::klipper`]). An open another process holds fails as busy.
+    fn open_klipper(
+        &mut self,
+        path: &str,
+        _baud: u32,
+    ) -> Result<Box<dyn crate::katapult::client::Port>, String> {
+        Err(format!("{path}: no raw serial port here"))
+    }
     /// Open the PICOBOOT interface of the boot device that was scanned
     /// (`dev`): refused if the device found now is another one.
     fn open_picoboot(
@@ -820,6 +836,18 @@ impl Env for SystemEnv {
         filters: &[(u32, u32)],
     ) -> Result<Box<dyn crate::katapult::can::CanPort>, String> {
         open_can_port(iface, filters)
+    }
+
+    fn rom_loaders(&self) -> Vec<String> {
+        crate::usb::rom_loaders(&kiseki_link::owner::identity_roots().sys)
+    }
+
+    fn open_klipper(
+        &mut self,
+        path: &str,
+        baud: u32,
+    ) -> Result<Box<dyn crate::katapult::client::Port>, String> {
+        open_raw(path, baud)
     }
 
     fn rp_boot_devices(&self) -> Vec<crate::picoboot::usb::BootDevice> {

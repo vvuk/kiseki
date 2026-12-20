@@ -500,6 +500,37 @@ and 5), with these choices:
   and `--backup-dir` do not go together. `debug-run` and the daemon's
   Setup flashing take no backup.
 
+### As built: decision 9 (K-1171)
+
+- The Klipper client (`kiseki-flash` `klipper.rs`) is shared with
+  slice 4: framing, the integer encoding, `identify` with up to two
+  resends per chunk on a NAK (with its sequence) and up to two after a
+  lost or corrupt response (with the sequence an ACK carried); a board
+  that sends no valid block is asked twice before it counts as not
+  Klipper; zlib through `miniz_oxide` and JSON through
+  `serde_json`. A late ACK of the previous chunk (it repeats the
+  sequence just sent) is ignored, not taken for a NAK.
+- USB: a board that does not answer Kiseki's Identify is asked
+  Klipper's `identify` (the tty opened exclusively, then closed) before
+  the touch. Klipper with `app` Klipper and a matching `config.MCU`: the
+  question names its version and chip, that no Klipper host may run and
+  that Katapult must be installed (application start, ROM loader,
+  heater); the record says `ran "klipper"` with `version=` and `mcu=`.
+  Klipper with another chip or without `app`, or a Klipper dictionary
+  that cannot be read: refused, nothing sent but `identify`. **A board
+  that does not answer `identify` at all (other firmware, or a Kiseki
+  image that hangs) still gets the touch after today's question
+  (K-929), which now also says that Katapult must be installed and what
+  the ROM loader may do.** `--check` and the check pass of a run of
+  every device ask `identify` too and check the backup directory.
+- The no-Katapult failure after the USB touch and after the CAN reboot
+  of another firmware (the wait over, interrupted, or the CAN query
+  failing) says to switch the board's power off now, names
+  the ROM loaders, and lists any `0483:df11` / `2e8a:0003` device seen on
+  this computer's USB during the wait (sysfs, nothing opened). After a
+  touch of a board that did not answer as Klipper it adds that its
+  firmware may not reset on the touch.
+
 ## Where older text disagrees
 
 - `docs/katapult-interface.md` "UART": "a device running something other
