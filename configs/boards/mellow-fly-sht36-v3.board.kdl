@@ -1,0 +1,220 @@
+// Board definition: Mellow Fly SHT36 V3 toolhead board (RP2040), covering the V3, V3 Plus and V3 Max
+// Format: Kiseki board definition (docs/board-definition.md). KDL v2.
+//
+// One file for the whole V3 family. The three boards share one PCB, one MCU and one pin map; they
+// differ only in what is soldered (Mellow's product table):
+//   * V3:      neither the MAX31865 nor the LDC1612.
+//   * V3 Plus: the MAX31865 (RTD amplifier).
+//   * V3 Max:  the MAX31865 and the LDC1612 (eddy-current sensor).
+// Software cannot tell the three apart, and a node here costs nothing on a board that lacks the chip:
+// a printer config uses `rtd` and `eddy-probe` only when it names them. On a V3 or V3 Plus leave them
+// unused (an external FLY-EDDY module on the CN2 connector takes the same I2C bus; its LDC1612 answers
+// at 0x2A, so the printer config replaces `chip` with `address=0x2a`).
+//
+// Sources:
+//   [SCH]  Mellow's schematic "Fly-SHTT36V3.pdf" (2 sheets, dated 2024-02-22; the sheet's file name
+//          carries "sht36v3.2"), from the link on Mellow's "FLY-SHT36-V3 3D Models and Schematics"
+//          page (mellow.klipper.cn, read 2026-12-20). It is one drawing for several boards: parts the
+//          drawing greys out (AS5047D, the SHT42 BLTouch block) are not on this board and are left out.
+//   [DOC]  Mellow's FLY-SHT36-V3 pages (Introduction, Pinout, Onboard MAX31865, EDDY Usage), same site
+//          and date: the variant table, the DIP switch rules, the LDC1612 addresses.
+//   [CFG]  The owner's printer configuration for a Max V3, read for printer facts only (polarities,
+//          the I2C address, the sense resistor; not committed).
+//   [DS]   RP2040 datasheet, build 4c5ccacb2c2f (pin functions, GPIO 4.9 ADC, 2.19.2 PWM slices).
+//
+// Not modelled (the RP2040 firmware has no such link or device; the pins stay named here so a
+// config cannot reuse them by accident):
+//   * The host link on CAN or RS232. GPIO0 (CAN_TX) and GPIO1 (CAN_RX) go through a jumper block to
+//     either a CAN transceiver (IC1, TXD/RXD, 3.3 V logic) or a GM3232E RS232 transceiver [SCH];
+//     another path on the same block runs to U1, an MCP2518FD CAN-FD controller on SPI1 (GPIO8 MISO,
+//     GPIO9 CS, GPIO10 SCK, GPIO11 MOSI) [SCH]. Mellow's table gives "RRF CANBus" to the Max V3 only;
+//     the schematic is one drawing for all three, so which boards carry U1 is not known here. SW4
+//     fits a 120 ohm termination (two 60.4 ohm) across CAN_H/CAN_L; CN1 (4 pins: VCC, GND, CAN_L /
+//     RS232_IN, CAN_H / RS232_OUT) and a 2-pin CAN expansion port carry the bus. The host link built
+//     today is USB (the Type-C port). UNVERIFIED: that an RP2040 image can ever use these.
+//   * LDC1612 INTB (GPIO29) and LIS2DW12 INT1 (GPIO25): no interrupt input is modelled.
+//   * The MOSFET small board on J5 (the fan and heater switching stage, replaceable) and the fan
+//     supply selector J2 (VCC, 12 V or 5 V for the fans): see the output notes below.
+//   * SW5, the six-way DIP switch of the MAX31865 (all off from the factory: the MAX31865 cannot
+//     read anything until it is set). Per [DOC], switches 1..6 left to right: sensor PT100 = 1 on
+//     and 2 off, PT1000 = 1 off and 2 on; wires 2-wire = 3, 5, 6 on and 4 off, 3-wire = 4, 6 on and
+//     3, 5 off, 4-wire = 3 on and 4, 5, 6 off. The reference resistor follows the sensor type: R3
+//     430 ohm for PT100, R5 4.3 kohm for PT1000 [SCH]. The board file cannot say the position.
+
+format-version 1
+
+board {
+    name "Mellow Fly SHT36 V3 (V3, V3 Plus, V3 Max)"
+    vendor "Mellow"
+    revision "3.2"          // from the schematic's file name only; UNVERIFIED against the PCB marking
+}
+
+// ---------------------------------------------------------------- MCU
+
+mcu "RP2040" {
+    hse-hz 12_000_000       // JZ1 12 MHz crystal [SCH]
+    // Mellow ships the board with a Katapult for CAN at 1 Mbit/s ([DOC] flashing page); Katapult on
+    // the RP2040 is not supported by this firmware (docs/rp2040.md), so the image is built for the
+    // RP2040's ROM bootloader: hold BOOT (the board has a button, and the Type-C port reaches it),
+    // plug in USB, and the board shows as a UF2 drive. The image starts at the beginning of flash.
+    bootloader "none"
+    flash-kib 2048          // U9 W25Q16JV, 16 Mbit [SCH]
+    // SWD pins are dedicated (no GPIO), so there is no `swd` node.
+}
+
+// ---------------------------------------------------------------- Link to the host
+
+// The Type-C port, on the RP2040's dedicated USB pins (not GPIOs), 22 ohm series resistors R1 and R2
+// [SCH]. The USB data pins are also on the Type-C connector's second pair (DP1/DP2, DN1/DN2) [SCH].
+link "usb" {
+    usb dp="USB_DP" dm="USB_DM"
+}
+
+// ---------------------------------------------------------------- Buses
+
+// SPI0: GPIO2 SCK, GPIO3 MOSI (TX), GPIO4 MISO (RX) [SCH] ([DS] GPIO function table: GPIO2 SPI0 SCK,
+// GPIO3 SPI0 TX, GPIO4 SPI0 RX). It carries the LIS2DW12 and the MAX31865 (own chip selects).
+// The RP2040 firmware has no SPI yet (docs/rp2040.md "Not built on the RP2040").
+spi-bus "SPI0-BUS" peripheral="SPI0" sck="GPIO2" miso="GPIO4" mosi="GPIO3"
+
+// I2C1: GPIO18 SDA, GPIO19 SCL [SCH] ([DS]: GPIO18 I2C1 SDA, GPIO19 I2C1 SCL). It reaches the LDC1612
+// (Max V3) and the CN2 connector (an external eddy module on every variant). External pull-ups of
+// 4.7 kohm to 3.3 V on both lines (R59, R61) [SCH]: the internal ones stay off.
+i2c-bus "I2C1-BUS" peripheral="I2C1" scl="GPIO19" sda="GPIO18" {
+    // The LDC1612's own limit is 400 kbit/s (docs/eddy-probe.md); a faster clock in a vendor
+    // example is not used here.
+    speed-khz 400
+    internal-pull-ups #false
+}
+
+// ---------------------------------------------------------------- Stepper driver
+
+// The extruder: a soldered TMC2209 (U3) [SCH]. STEP GPIO7, DIR GPIO6, EN GPIO14, with a 20 kohm
+// pull-up on ENN to 3.3 V (R8) [SCH]: an undriven enable pin leaves the driver disabled. DIR polarity
+// is a printer fact [CFG]. The UART (PDN_UART) is GPIO15 through 1 kohm (R12) [SCH]: one pin for
+// transmit and receive. MS1_AD0 and MS2_AD1 are both tied to GND [SCH]: address 0. Sense resistors
+// R9 and R10, 0.11 ohm each [SCH]; [CFG] uses 0.110. DIAG is not routed to the MCU [SCH] (it
+// reaches only R3, greyed out, towards MCP_INT).
+// GPIO15 is not a UART transmit or receive pin of the RP2040 ([DS]: it is UART0 RTS), so the line is
+// described as a driver line of its own (`comm-pin`, docs/tmc2209.md "Socket lines"). The RP2040 firmware
+// drives its drivers over a hardware UART only (docs/rp2040.md "Driver bus"), so an image for this
+// stepper is not built until that exists. UNVERIFIED: the driver answering (hardware test).
+stepper "E" connector="Motor" {
+    step "GPIO7"
+    dir "GPIO6"
+    enable "GPIO14" active-low=#true
+    driver "tmc2209" {
+        comm-pin "GPIO15" address=0
+        sense-ohm 0.11
+    }
+}
+
+// ---------------------------------------------------------------- Power outputs
+
+// Every gate signal goes through IC2, a 74HC541 octal buffer powered from 5 V, with a 10 kohm
+// pull-down on each input (R23..R27), both output enables (OE1, OE2) tied to GND, and 22 ohm in
+// series on the outputs (R15, R19..R22) [SCH]; the buffer is non-inverting: a high MCU pin is a
+// high gate signal. What holds a gate low while the MCU does not drive its pin is this buffer: its
+// input is pulled down and its output is always enabled, so it drives the gate low as long as its
+// 5 V supply is up. Nothing else pulls the gates down: R28 (10 kohm) on the heater's gate net is the
+// series resistor of the D2 indicator LED to GND, not a pull-down (the same circuit as R31/D3 and
+// R32/D4 on the fans), and it conducts almost nothing below the LED's forward voltage. UNVERIFIED:
+// the gate voltage while the buffer is unpowered or the MCU is in reset (measure). The switch
+// itself is a MOSFET: the heater has an on-board one (MOS1) [SCH]; the fans' gate signals (FAN0-BUFF, FAN1-BUFF) go to the small MOSFET boards on J5
+// [SCH], which are not drawn. High = on for the heater and both fans [CFG, no inversion]. The fans'
+// supply is selected by J2 (VCC input, 12 V or 5 V) [SCH].
+// Ratings [DOC]: the heater port 5 A at 24 V and 2.5 A at 12 V, each fan port 1 A at 24 V and 0.5 A
+// at 12 V.
+heater "HE0" pin="GPIO23" active-low=#false connector="HEAT0"     // HEAT0, MOS1 [SCH]
+
+// Hardware PWM (RP2040 datasheet 2.19.2, Table 280): slice = (n / 2) mod 8, channel A for an even n.
+// GPIO13: slice 6, channel B. GPIO21: slice 2, channel B. The heater on GPIO23 is slice 3.
+pwm-output "FAN0" pin="GPIO13" active-low=#false pwm="PWM6_B" connector="FAN0"
+pwm-output "FAN1" pin="GPIO21" active-low=#false pwm="PWM2_B" connector="FAN1"
+
+// ---------------------------------------------------------------- Analog inputs
+
+// T0 TEMP on TEMP0 (PH2.0 2-pin) [SCH]. The pull-up is ADC_POWER (3.3 V through ferrite H1) through
+// R16 1 kohm, then R29 1 kohm and R45 2.7 kohm in series: 4.7 kohm in all, the NTC default. Jumper j7
+// bridges R29 and R45, leaving R16 alone: 1 kohm, the PT1000 position ([DOC]: "PT1000 on the standard
+// thermistor port needs the jumper, and pullup_resistor 1000") [SCH]. A 1 kohm series resistor (R17)
+// and 100 nF (C14) sit between the connector and GPIO27 [SCH]. GPIO27 is ADC1 ([DS] 4.9).
+thermistor "TH0" pin="GPIO27" pullup-ohm=4700 {   // connector TEMP0
+    jumper "PT1000" pullup-ohm=1000
+}
+
+// CHAMBER_TEMP on GPIO28 (ADC2) [SCH]: pin 1 of CN2, the eddy connector (also used by the FLY-EDDY
+// module's own temperature sensor [DOC]). 4.7 kohm 0.1 % to 3.3 V (R37) and 100 nF (C64) [SCH].
+// With a MAX31865 reading the hotend, TH0 is free for a chamber sensor [DOC] as well.
+thermistor "TH1" pin="GPIO28" pullup-ohm=4700      // connector CN2 pin 1
+
+// ---------------------------------------------------------------- Digital inputs
+
+// ENDSTOP connector (PH2.0 5-pin): 5 V, GND, 12 V, ENDSTOP1, ENDSTOP2 [SCH].
+// ENDSTOP2 on GPIO16 (R13 1 kohm series, 100 nF, 2.2 kohm pull-up to 3.3 V R44) [SCH]; Mellow's
+// pinout calls it "endstop port 0".
+// ENDSTOP1 on GPIO20 (R46 1 kohm series) [SCH]; Mellow calls it "HV-IN". No pull-up is drawn on it.
+// D12 and the jumper j3 join ENDSTOP1 to the ENDSTOP2 net; [DOC] says the "high-voltage limit jumper
+// cap" must be fitted for GPIO20 to work. UNVERIFIED: what j3 and D12 do to either level (read the
+// schematic's diode direction on the board, or measure with and without the jumper).
+input "ENDSTOP2" pin="GPIO16" external-pull="up" filter="rc" connector="ENDSTOP"
+input "ENDSTOP1" pin="GPIO20" external-pull="none" connector="ENDSTOP"
+
+// ---------------------------------------------------------------- Addressable LED and status LED
+
+// RGB_LED connector (PH2.0 3-pin: 5 V, RGB-BUFF, GND) [SCH]: GPIO26 through the 74HC541 (5 V) and 22 ohm
+// R22. On an RP2040 the line is driven by PIO, so there is no `timer=`.
+neopixel "RGB" pin="GPIO26"
+
+// LED "Working": anode to 3.3 V through 10 kohm (R55), cathode to GPIO5 [SCH]: low = lit. It is
+// this board's status LED. (The other LEDs are supply and output indicators.)
+led "STATUS" pin="GPIO5" active-low=#true
+
+// ---------------------------------------------------------------- On-board devices
+
+// LIS2DW12 accelerometer on SPI0, chip select GPIO12 (SPI_ACC_CS), 4.7 kohm pull-ups to 3.3 V on
+// the SPI lines and the chip select (R33..R36) [SCH]. INT1 is on GPIO25 (not modelled).
+accelerometer "LIS2DW" kind="lis2dw12" spi-bus="SPI0-BUS" cs="GPIO12"
+
+// MAX31865 RTD amplifier (V3 Plus and V3 Max only) on SPI0, chip select GPIO17 [SCH]. Both reference
+// resistors are drawn: R3 430 ohm 0.1 % (PT100) and R5 4.3 kohm 0.1 % (PT1000), picked by the DIP
+// switch SW5. Connector "PT100" is PH2.0 4-pin (the sensor's F+/F2 and R+/R- sense pins, wired to the
+// switch for 2, 3 or 4 wires) [SCH]. The default below is the PT100 reference; the printer config states the real one (the owner's board
+// runs a PT1000 with the 4300 ohm reference [CFG]).
+rtd "PT100" kind="max31865" spi-bus="SPI0-BUS" cs="GPIO17" connector="PT100" {
+    reference-ohm 430
+}
+
+// LDC1612 eddy-current sensor (V3 Max only) on I2C1, 40 MHz oscillator Y1 on CLKIN [SCH]. ADDR is
+// pulled up to 3.3 V (R58 4.7 kohm; R60 not fitted) [SCH]: address 0x2B, the one [CFG] and [DOC] use.
+// SD is held low through R62 1 kohm [SCH]: always enabled. The coil connector FPC2 (6-pin) carries
+// IN0A and IN0B (channel 0) [SCH]. An external FLY-EDDY on CN2 (V3, V3 Plus) answers at 0x2A.
+// The probe offset, the drive current and the calibration belong to the printer config.
+eddy-probe "LDC" bus="I2C1-BUS" {
+    chip "ldc1612" address=0x2b channel=0
+    reference-clock "external" hz=40_000_000
+}
+
+// ---------------------------------------------------------------- Headers
+
+// BLTouch connector (5-pin): GND, 5 V, SERVO0-BUFF, GND, PROBE [SCH]. The servo line is GPIO24
+// through the 74HC541 (5 V). The probe line is GPIO22 through 1 kohm (R14); no pull-up is drawn.
+header "BLTOUCH" {
+    pin 1 gnd=#true
+    pin 2 power="5V"
+    pin 3 "GPIO24" label="SERVO"
+    pin 4 gnd=#true
+    pin 5 "GPIO22" label="PROBE"
+}
+
+// CN2, the eddy connector (7 pins; 6 and 7 are the shell, tied to GND) [SCH]. A FLY-EDDY module's
+// FPC cable goes here ([DOC]); its LDC1612 uses the board's I2C1 bus. [DOC] also describes a
+// software-I2C variant of the module (EDDY-M) on GPIO20 (SCL) and GPIO22 (SDA): the ENDSTOP1 and
+// PROBE lines above, not this connector.
+header "CN2" {
+    pin 1 "GPIO28" label="CHAMBER_TEMP"
+    pin 2 "GPIO19" label="I2C_SCL"
+    pin 3 "GPIO18" label="I2C_SDA"
+    pin 4 gnd=#true
+    pin 5 power="5V"
+}

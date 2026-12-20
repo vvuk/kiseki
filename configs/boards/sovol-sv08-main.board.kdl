@@ -1,0 +1,235 @@
+// Board definition: Sovol SV08 main board (STM32F103VE; the Allwinner H616 host is on the same PCB)
+// Format: Kiseki board definition (docs/board-definition.md). KDL v2.
+//
+// Describes what is soldered on the board and how its connectors are labelled.
+// Sources:
+//   [PIN] Sovol's "MCU_PIN_definition.pdf" (1 page, a labelled board photo), from
+//         https://github.com/Sovol3d/SV08 (folder Motherboard, read 2026-12-20; local copy in the
+//         reference directory, never committed).
+//   [MCU] Sovol's "H616_JC_6Z_V1_2_MCU.pdf" from the same folder: the MCU's schematic sheet. It
+//         names the part (U14 STM32F103VET6, LQFP-100) and the nets on every pin; it shows no
+//         values and no connectors. The board is "H616_JC_6Z_V1.2" by that file's name.
+//   [CFG] The owner's printer configuration, read for printer facts only (polarities, sense
+//         resistor, driver address, the firmware's USB link, the display header's pin aliases;
+//         not committed).
+//   [DS]  DS5792 Rev 13 (STM32F103xC/D/E datasheet), Table 5 "High-density STM32F103xx pin
+//         definitions" (LQFP100 column).
+// No board schematic beyond the MCU sheet is published: every electrical fact below that is not in
+// [PIN], [MCU] or [CFG] (pulls, what an undriven pin does) is UNVERIFIED.
+//
+// Names: [PIN] labels the connectors in English on the photo ("X-axis motor", "Heatbed thermal");
+// the short names below are ours, after those labels and the net names in [MCU] (MC_LIMIT_X1,
+// MC_PLA_DET_X1, ...). UNVERIFIED: every name against the board itself.
+//
+// The board has no CAN link: the F103's CAN pins on this package (PA11/PA12, or the remaps PB8/PB9
+// and PD0/PD1) are the USB pair, the Y step and the Y enable, and Z1's direction. The toolhead
+// connects to the host by whatever the printer uses (the stock toolhead is on USB, the owner's SHT36
+// on CAN through another device).
+// Not modelled: the "Nozzle power", "Nozzle signal" and acceleration-sensor connectors and the
+// "type-c (USB to UART)" port belong to the H616 host or have no MCU pin shown [PIN] (the
+// accelerometer connector's SCL PH6, SDO PH7, SDA PH8, CS PC7 are Allwinner pin names, not the
+// F103's: the host reads it).
+
+format-version 1
+
+board {
+    name "Sovol SV08 main board"
+    vendor "Sovol"
+    revision "1.2"              // "6Z_V1_2" by [MCU]'s file name; UNVERIFIED against the PCB marking
+}
+
+// ---------------------------------------------------------------- MCU
+
+mcu "STM32F103VE" {
+    // U14 STM32F103VET6, LQFP-100 [MCU]; 512 KiB flash, 64 KiB RAM [DS]. The crystal's frequency is
+    // not in [MCU]: 8 MHz is a PLACEHOLDER, not evidence. UNVERIFIED: read the crystal's marking.
+    hse-hz 8_000_000
+    // Katapult is the board's bootloader (owner, 2026-12-20). Its application offset is not known
+    // here: 8 KiB (`0x2000`) is a PLACEHOLDER, not evidence. UNVERIFIED: the owner's Katapult build
+    // configuration for this board. Katapult must be built with the same offset.
+    bootloader "katapult" offset=0x2000
+    flash-kib 512
+    // SWD is PA13/PA14 on every F103 ([DS] Table 5; RM0008 Rev 21, Table 219, p. 1082). UNVERIFIED:
+    // that the board brings them out (it has no header on [PIN]'s photo).
+    swd swdio="PA13" swclk="PA14"
+}
+
+// ---------------------------------------------------------------- Link to the host
+
+// USB full speed on PA12 (D+) / PA11 (D-) [MCU: MC_USB_P, MC_USB_N; DS Table 5], wired on the PCB to
+// the H616 host: [CFG] reaches the board as a USB serial device. Both pins are free here. The F103
+// has no internal D+ pull-up: the image supports a fixed one on the board (it pulls D+ low for 10 ms
+// at start); UNVERIFIED that this board's is fixed and not switched by a GPIO.
+link "usb" {
+    usb dp="PA12" dm="PA11"
+}
+
+// ---------------------------------------------------------------- Stepper drivers
+
+// Six soldered TMC2209s [CFG]: X, Y and four Z drivers, each on a single-wire UART line of its own
+// (PDN_UART), all at address 3 [CFG: `uart_address: 3` on every driver] and with a 0.150 ohm sense
+// resistor [CFG]. None of the lines is a USART pin of the chip, so each is a socket line (timer-paced
+// DMA; docs/tmc2209.md "Socket lines"). ENABLE is active low on all of them
+// [CFG: `!` on every enable pin]. DIR polarity is a printer fact (printer config). The lines
+// come from [PIN]; the same pin sets appear as MC_DIR_*, MC_STEP_*, MC_EN_* and MC_PDN_UART_* in [MCU],
+// except that [MCU]'s Z1 and Z2 net names are the other way round from [PIN]'s connector labels:
+// [MCU] puts the MC_*_Z1 nets on PD7/PD5/PB5/PD6 ([PIN]'s "Z2 motor") and the MC_*_Z2 nets on
+// PD3/PD1/PD4/PD2 ([PIN]'s "Z1 motor"). The names here follow [PIN]. Connector names after [PIN]'s labels ("Z1 motor" ... "Z4 motor"); the Z silkscreen order on the
+// board is not the order the owner's configuration uses (its `stepper_z` is the board's Z3).
+// UNVERIFIED on this board: the drivers answering (hardware tests), and that no pull-up or pull-down
+// sits on a line.
+stepper "X" connector="X-axis motor" {
+    step "PE2"
+    dir "PE0"
+    enable "PE3" active-low=#true
+    driver "tmc2209" {
+        comm-pin "PE1" address=3
+        sense-ohm 0.150
+        // DIAG is PE15, the X limit connector's pin (below) [CFG: `diag_pin: PE15`]; [CFG] homes X
+        // by it. [PIN] and [MCU] show only the limit (MC_LIMIT_X1), no DIAG net.
+        diag "PE15"
+    }
+}
+
+stepper "Y" connector="Y-axis motor" {
+    step "PB8"
+    dir "PB6"
+    enable "PB9" active-low=#true
+    driver "tmc2209" {
+        comm-pin "PB7" address=3
+        sense-ohm 0.150
+        diag "PE13"     // the Y limit connector's pin [CFG: `diag_pin: PE13`]; [CFG] homes Y by it
+    }
+}
+
+stepper "Z1" connector="Z1 motor" {
+    step "PD3"
+    dir "PD1"
+    enable "PD4" active-low=#true
+    driver "tmc2209" {
+        comm-pin "PD2" address=3
+        sense-ohm 0.150
+    }
+}
+
+stepper "Z2" connector="Z2 motor" {
+    step "PD7"
+    dir "PD5"
+    enable "PB5" active-low=#true
+    driver "tmc2209" {
+        comm-pin "PD6" address=3
+        sense-ohm 0.150
+    }
+}
+
+stepper "Z3" connector="Z3 motor" {
+    step "PC0"
+    dir "PE5"
+    enable "PC1" active-low=#true
+    driver "tmc2209" {
+        comm-pin "PE6" address=3
+        sense-ohm 0.150
+    }
+}
+
+stepper "Z4" connector="Z4 motor" {
+    step "PD11"
+    dir "PD9"
+    enable "PD12" active-low=#true
+    driver "tmc2209" {
+        comm-pin "PD10" address=3
+        sense-ohm 0.150
+    }
+}
+
+// ---------------------------------------------------------------- Power outputs
+
+// The bed heater: PA0 = MC_BED [MCU], the owner's bed heater pin [CFG: `heater_pin: PA0`]. High = on
+// [CFG, not inverted]. UNVERIFIED: what PA0 drives (an SSR input or a MOSFET; no source says, and
+// on [PIN]'s photo the arrow to the "Heatbed wire" terminal is not PA0's), and what an undriven PA0
+// does; a hardware test must watch the bed stay cold in Katapult's wait and across the reset into
+// the image before anything heats.
+heater "BED" pin="PA0" active-low=#false connector="Heatbed wire"
+
+// Fan connectors [PIN]. High = on [CFG, no inversion]: PA1 "Motherboard Fan 1" (the owner's
+// controller fan), PA2 "Exhaust Fan 2" (MC_K_FAN1, MC_K_FAN2 [MCU]), PA6 "Fan connector 3"
+// (unused in [CFG]). UNVERIFIED, sources in conflict: [MCU] names PA6's net MC_K_LED1 and PA3's
+// MC_K_FAN3, while [PIN]'s photo has PA6 at "Fan connector 3" and PA3 at "LED", and [CFG] drives
+// PA3 as the light. This file follows [PIN] and [CFG]; a hardware test tells the two apart.
+// Tachometers are not modelled. This firmware drives every pwm-output inactive from boot. UNVERIFIED: the voltage
+// of the connectors (not shown on [PIN] or [MCU]), what an undriven pin does.
+pwm-output "FAN1" pin="PA1" active-low=#false connector="Motherboard Fan 1"
+pwm-output "EXHAUST-FAN" pin="PA2" active-low=#false connector="Exhaust Fan 2"
+pwm-output "FAN3" pin="PA6" active-low=#false connector="Fan connector 3"
+
+// ---------------------------------------------------------------- Analog inputs
+
+// "Heatbed thermal" PC5 [PIN] = ADC12_IN15 [DS] (MC_TB [MCU]). The pull-up is UNVERIFIED: [CFG]
+// names none, so the owner's firmware used its default of 4.7 kohm; no schematic says what is
+// fitted. Comparing with the stock readings cannot check it (both assume 4.7K). A smaller real
+// pull-up reads cold, the overheating direction: a hardware test measures it independently.
+thermistor "TB" pin="PC5" pullup-ohm=4700
+
+// ---------------------------------------------------------------- Digital inputs
+
+// 3-pin limit and detection connectors [PIN]: "X-axis limited" PE15, "Y-axis limited" PE13,
+// "Z-axis limited" PE12, "Filament detection" PE9 (MC_LIMIT_X1, MC_LIMIT_Y1, MC_LIMIT_Z1,
+// MC_PLA_DET_X1 [MCU]). The X and Y pins are also the drivers' DIAG pins [CFG] (above); [CFG] uses
+// X and Y by DIAG (sensorless) and reads the filament switch without the MCU pull-up. No external
+// pull is shown: external-pull="none" UNVERIFIED (measure).
+input "LIMIT_X" pin="PE15" external-pull="none"
+input "LIMIT_Y" pin="PE13" external-pull="none"
+input "LIMIT_Z" pin="PE12" external-pull="none"
+input "PLA_DET" pin="PE9" external-pull="none"
+
+// The DIAG pins of X and Y are the limit connectors' pins: one MCU pin each, shared. Fixed wiring is
+// ASSUMED (no jumper is shown on [PIN]); UNVERIFIED: whether a jumper or solder bridge selects it.
+shared "X-DIAG" connects="X.diag" to="LIMIT_X"
+shared "Y-DIAG" connects="Y.diag" to="LIMIT_Y"
+
+// ---------------------------------------------------------------- Lights
+
+// "LED" [PIN]: PA3, a light connector, not a status LED (the board has none). [CFG] drives it as a
+// white light, high = on. A printer config uses it as a light (`pwm-output`). UNVERIFIED: [MCU]
+// names PA3's net MC_K_FAN3 and PA6's MC_K_LED1, the other way round from [PIN] and [CFG] (see the
+// fans above).
+pwm-output "LED" pin="PA3" active-low=#false connector="LED"
+
+// ---------------------------------------------------------------- Headers
+
+// "Knob screen exp1" and "exp2" [PIN]: two rows of five, printed as text above the photo:
+//   EXP1  GND PD8 PC11 PA10 PA8   /   5V PC12 PC10 PA9 PC9
+//   EXP2  GND PC8 PC6  PC7  PB14  /   3.3V RESET PB15 PB12 PB13
+// Read from that text alone: the rows start with GND and the supply, taken as pins 9 and 10, so the
+// first row of each holds the odd pins and the second the even pins, each read from its last entry
+// (pin 1 or 2) back to its first. That gives EXP1 pin 1 = PA8 and EXP2 pin 3 = PC7, pin 5 = PC6.
+// [CFG]'s display pin aliases (EXP1_1 = PA8 ... EXP2_7 = PC8, EXP2_8 = reset) give the same
+// numbering for every signal pin, and [MCU]'s display nets agree (BEERPER on PA8, BTN_ENC on PC9).
+// UNVERIFIED: every pin number against the board (continuity from the header to the MCU, or turning
+// a knob with a known direction). EXP2 pin 10's supply is UNVERIFIED, sources in conflict: [PIN]
+// prints "3.3V", [CFG]'s aliases say 5 V; this file follows [PIN] until it is measured.
+header "EXP1" {
+    pin 1 "PA8"
+    pin 2 "PC9"
+    pin 3 "PA10"
+    pin 4 "PA9"
+    pin 5 "PC11"
+    pin 6 "PC10"
+    pin 7 "PD8"
+    pin 8 "PC12"
+    pin 9 gnd=#true
+    pin 10 power="5V"
+}
+
+header "EXP2" {
+    pin 1 "PB14"
+    pin 2 "PB13"
+    pin 3 "PC7"
+    pin 4 "PB12"
+    pin 5 "PC6"
+    pin 6 "PB15"
+    pin 7 "PC8"
+    pin 8 reset=#true
+    pin 9 gnd=#true
+    pin 10 power="3V3"
+}

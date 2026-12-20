@@ -4756,7 +4756,17 @@ mod tests {
             }
             let d = b.resolve(&DeviceChoices::default()).unwrap();
             let safe = rp2040_safe_words(&b).unwrap();
-            let (motors, bus) = rp2040_motors(&b, &[]).unwrap();
+            // The Mellow Fly SHT36 V3 has no image: its driver is on a
+            // line of its own (GPIO15), which the RP2040 firmware does
+            // not drive, and the motor table refuses it.
+            let (motors, bus) = match rp2040_motors(&b, &[]) {
+                Ok(m) => m,
+                Err(e) if b.id == "mellow-fly-sht36-v3" => {
+                    assert!(e.contains("not a TMC2209 on a uart-bus"), "{e}");
+                    continue;
+                }
+                Err(e) => panic!("{}: {e}", b.id),
+            };
             for hw in [true, false] {
                 let p = rp2040_power(&b, hw, 125_000_000).unwrap();
                 let heaters = p.heaters.iter().fold(0u32, |w, g| w | 1 << g.pin);

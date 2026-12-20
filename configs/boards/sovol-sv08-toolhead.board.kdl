@@ -1,0 +1,129 @@
+// Board definition: Sovol SV08 toolhead board (STM32F103CB, USB).
+// Format: Kiseki board definition (docs/board-definition.md). KDL v2.
+//
+// Sources:
+//   [PIN] Sovol's "Extra_PIN_definition.pdf" (1 page, a labelled photo of the board), from
+//         https://github.com/Sovol3d/SV08 (folder Motherboard, read 2026-12-20; local copy in the
+//         reference directory, never committed).
+//   [MCU] Sovol's "Extra_MCU.pdf" from the same folder: the MCU's schematic sheet (U5
+//         STM32F103CBT6, LQFP-48, the net on every pin, R43 10K, R2 1K, C18 100 nF). It shows
+//         no other part and no values beyond those three.
+//   [DS]  DS5319 Rev 20 (STM32F103x8/xB datasheet), Table 5 "Medium-density STM32F103xx pin
+//         definitions", pp. 28-31, LQFP48 column.
+// The owner's stock printer configuration for this board has not been read. Every value that only
+// it (or the board) could give is a PLACEHOLDER below, a stand-in that lets the file load and the
+// image build and is not evidence of anything: the crystal, the Katapult offset, the output
+// polarities, the driver's address, sense resistor and line idle, the thermistor's pull-up. Each is
+// marked PLACEHOLDER where it is set. Do not run a heater on this file before those are read and
+// measured.
+//
+// The firmware builds for it (`cargo fw build --board sovol-sv08-toolhead`): USB link, the
+// extruder's driver on its single wire, heater, thermistor, the four fan outputs and the probe
+// input. Nothing has run on the board yet.
+//
+// This board is the SV08's stock toolhead. The owner's printer carries a Mellow Fly SHT36 V3 Max
+// instead (mellow-fly-sht36-v3).
+
+format-version 1
+
+board {
+    name "Sovol SV08 toolhead board"
+    vendor "Sovol"
+    revision "unknown"              // no marking read
+}
+
+// ---------------------------------------------------------------- MCU
+
+// U5 STM32F103CBT6, LQFP-48, 128 KiB flash, 20 KiB RAM [MCU] ([DS]).
+mcu "STM32F103CB" {
+    // The crystal's frequency is not in [MCU] (OSC_IN and OSC_OUT only): 8 MHz is a PLACEHOLDER.
+    // UNVERIFIED: read the crystal's marking.
+    hse-hz 8_000_000
+    // Katapult is the bootloader on the SV08 (owner, 2026-12-20). The offset 8 KiB (`0x2000`) is a
+    // PLACEHOLDER. UNVERIFIED: the owner's Katapult build for this board (offset, flash and RAM
+    // size; docs/katapult-interface.md "STM32F103").
+    bootloader "katapult" offset=0x2000
+    flash-kib 128
+    // SWD is PA13/PA14 on every F103 (RM0008 Rev 21, Table 219, p. 1082). [MCU] shows SWDIO and
+    // SWDCLK nets on those pins; whether a header is fitted is not shown. UNVERIFIED.
+    swd swdio="PA13" swclk="PA14"
+}
+
+// ---------------------------------------------------------------- Link to the host
+
+// USB full speed: USB_P PA12 (D+), USB_N PA11 (D-) on the "USB" connector (USB_N, GND, USB_P) [PIN]
+// ([DS] Table 5). A second connector "uart" (GND, TX PA9, RX PA10, 5 V) [PIN] carries USART1 (MC_LD_TX,
+// MC_LD_RX [MCU]): not a link of this firmware. UNVERIFIED: that the board's D+ pull-up is fixed,
+// not switched by a GPIO (a switched one would leave the device unseen); the image supports a fixed one.
+link "usb" {
+    usb dp="PA12" dm="PA11"
+}
+
+// ---------------------------------------------------------------- Stepper driver
+
+// "MOTOR" [PIN]: DIR PB8, STEP PA8, EN PB11, UART PB10 (MC_DIR_E1, MC_STEP_E1, MC_EN_E1,
+// MC_PDN_UART_E1 [MCU]). PB10 is USART3_TX without a remap ([DS] Table 5), so the single wire is the
+// USART's own half-duplex TX. The driver's chip is not named on [PIN] or [MCU]. PLACEHOLDERS: a
+// soldered TMC2209 at address 3, a 0.110 ohm sense resistor, enable active low, and the line held
+// high between datagrams (`idle "driven"`). UNVERIFIED: all of these.
+uart-bus "TMC-E-UART-BUS" peripheral="USART3" tx="PB10" {
+    mode "single-wire"
+    idle "driven"
+}
+
+stepper "E" connector="MOTOR" {
+    step "PA8"
+    dir "PB8"
+    enable "PB11" active-low=#true
+    driver "tmc2209" {
+        uart-bus "TMC-E-UART-BUS" address=3
+        sense-ohm 0.110
+    }
+}
+
+// ---------------------------------------------------------------- Power outputs
+
+// "HEATER" [PIN]: 24 V, MC_HEATER PB9 (MC_HEATER1 [MCU]). High = on is a PLACEHOLDER.
+// UNVERIFIED: the polarity, and what an undriven PB9 does.
+heater "HE" pin="PB9" active-low=#false connector="HEATER"
+
+// Four fan connectors, each 24 V, a PWM line and a tachometer line [PIN]: FAN1 PA6 (tach PA1), FAN2 PA7
+// (tach PA2), FAN3 PB0 (tach PA3), FAN4 PB1 (net K_LED1, tach PA4; the connector's silkscreen is
+// FAN4). High = on is a PLACEHOLDER. The tachometers are not modelled.
+// Every output is held low from boot whether a config uses it or not. UNVERIFIED: the polarity, and
+// what an undriven pin does.
+pwm-output "FAN1" pin="PA6" active-low=#false connector="FAN1"
+pwm-output "FAN2" pin="PA7" active-low=#false connector="FAN2"
+pwm-output "FAN3" pin="PB0" active-low=#false connector="FAN3"
+pwm-output "FAN4" pin="PB1" active-low=#false connector="FAN4"
+
+// ---------------------------------------------------------------- Analog inputs
+
+// "TH" (PA5, GND) [PIN] = ADC12_IN5 ([DS] Table 5; MC_TH1 [MCU]). The pull-up is NOT KNOWN: 4700
+// ohm is a PLACEHOLDER. A smaller real pull-up than the one set here reads cold, the overheating
+// direction. UNVERIFIED: measure it before a heater runs.
+thermistor "TH" pin="PA5" pullup-ohm=4700
+
+// ---------------------------------------------------------------- Probe
+
+// "BL-TOUCH" [PIN]: GND, 24 V, PB7, GND, PB6 (MC_BL_TOUCH_IN1 on PB7, MC_BL_TOUCH_OUT1 on PB6
+// [MCU]). A 10K resistor (R43) to 3V3 and a 1K (R2) are drawn near PB7 [MCU] without saying
+// which net; PB7 is taken as the probe input with an external pull-up. PB6 is the control output
+// (a BLTouch pin). Both are also I2C1's pins (PB6 SCL, PB7 SDA, [DS]): this board does not use I2C1.
+// UNVERIFIED: the resistors' places, and the pin numbering of the connector (the photo prints the
+// signals in the order GND 24V PB7 GND PB6).
+header "BL-TOUCH" {
+    pin 1 gnd=#true
+    pin 2 power="24V"
+    pin 3 "PB7" label="PROBE-IN"
+    pin 4 gnd=#true
+    pin 5 "PB6" label="PROBE-OUT"
+}
+
+// ---------------------------------------------------------------- SPI
+
+// The SPI2 pins have net names MC_SPI_CS (PB12), MC_SPI_SCL (PB13), MC_SPI_SDO (PB14) and
+// MC_SPI_SDA (PB15) [MCU]: what is on them (an accelerometer, or only a connector) is not shown on
+// [PIN] or [MCU]. The bus is declared so a printer config can name
+// it; no device is: UNVERIFIED (read the board).
+spi-bus "SPI2-BUS" peripheral="SPI2" sck="PB13" miso="PB14" mosi="PB15"
