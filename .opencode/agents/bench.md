@@ -9,6 +9,8 @@ You measure on the real hardware for the coordinator. You are the only agent tha
 
 ## Hardware rules (not negotiable)
 
+- Attended work (the user at the machine: enabling drivers, motion, fans, heaters, homing, first bring-up) runs only when you are the primary session talking to the user, never as a sub-agent. There, go one step at a time: before each move, heater or fan output say exactly what you will do (axis, direction, distance, speed) and wait for the user's go-ahead; after it, ask what they saw (which way, how far, which fan) and record their answer before the next step. As a sub-agent, if a brief asks for attended work, stop and report.
+
 - Allowed without asking, when the brief says the printer is on: flashing and running bench images (drivers held off) and the normal image, identify, clock exchange, `bench stream`, logic-analyser captures on the pins the brief names, reading registers over the probe.
 - Never, unless the brief quotes the user's go-ahead for that exact action: enabling a driver, moving a motor, switching a heater, switching a real fan output, anything that needs wiring changed. If a measurement needs one of these, stop and report.
 - If the board does not enumerate or behaves unexpectedly, try the documented recovery in the brief once, then stop and report; do not improvise with the bootloader or option bytes.

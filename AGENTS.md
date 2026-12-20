@@ -243,6 +243,13 @@ named.
   documentation only; the gate suggests it). Never run the check scripts
   directly, Miri, `cargo test-gate` or `fw-full` for your own validation;
   `skip-miri` only on the user's word.
+- **A bench build has no gate run.** A change made to try something on the
+  bench before it is a landing candidate (diagnostics, counters, log
+  lines, an experiment; the brief calls it a bench build) needs only what
+  the bench run needs: it compiles, the narrow tests of the crates it
+  touched pass, and the images and host binaries the bench needs are
+  built (`cargo fw build` for those images only). No gate run, no `fw` or
+  `web` part. If the change stays, its gate run comes before review.
 - `land` tests what a change can affect: the changed crates and their
   dependents, less the sweep tier's binaries (`.config/sweep-tier.txt`)
   none of whose inputs changed. A crate's `Cargo.toml`, and any path
@@ -310,7 +317,9 @@ Roles are in `.claude/agents/`.
   (rebases, ports, simple fixes), `opus` for design and safety-critical
   building and review; never inherited.
 - Give each agent a narrow brief: the two or three docs that matter and
-  the code it will touch. Start a fresh agent once a builder's context
+  the code it will touch. A brief for a bench build says "bench build" and
+  names the images and binaries to hand over; do not ask for a gate run
+  in it ("Checks"). Start a fresh agent once a builder's context
   passes about 200k tokens, with a short handoff note and the review file.
 - Pass the check durations from reports on to the user.
 - **Physical bench work that the user watches is never a sub-agent's.**
@@ -337,7 +346,8 @@ Roles are in `.claude/agents/`.
   flashing, no serial device), and as a sub-agent only for unattended
   work (see "Coordinator").
 - Validate with a gate run ("Checks"), not with `cargo test-quick` or the
-  check scripts. It is one call, never under `timeout`, that may first wait
+  check scripts; a bench build has none (narrow tests and the builds the
+  bench needs only). It is one call, never under `timeout`, that may first wait
   for the lock and may be backgrounded; wait for its result.
 - Run the narrow iteration outside the gate ("Checks": one crate, one
   test, one area's slow tests, one firmware image; anything wider is a
