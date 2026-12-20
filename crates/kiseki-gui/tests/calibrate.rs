@@ -580,7 +580,7 @@ fn starts_are_disabled_with_the_true_reason() {
     r.state(d);
     for w in [
         r.calib().get_why_probe(),
-        r.calib().get_why_resonance(),
+        r.calib().get_why_resonance_x(),
         r.calib().get_why_fit_a(),
     ] {
         assert_eq!(w.as_str(), "Not during a job.");
@@ -1102,4 +1102,56 @@ fn apply_is_about_the_result_shown() {
     assert_eq!(r.ask(), "mesh");
     r.msg(SessionUi::Link(Link::Lost { why: "x".into() }));
     assert_eq!(r.ask(), "");
+}
+
+/// The shown page goes with its capability (a config reload without the
+/// `z-tilt`): Calibrate falls back to the first page, and an axis the
+/// config does not measure has its Measure disabled with the reason.
+#[test]
+fn a_capability_that_goes_takes_its_page_and_axis_away() {
+    use kiseki_api::objects::{CapabilitiesObj, Capability};
+    let cap = |ok: bool| {
+        Some(Capability {
+            available: ok,
+            reason: (!ok).then(|| "no accelerometer measures Y".to_string()),
+        })
+    };
+    let caps = |z_tilt: bool, y: bool| {
+        let mut e = extra();
+        e.capabilities = Some(CapabilitiesObj {
+            probe: cap(true),
+            bed_mesh: cap(true),
+            z_tilt: cap(z_tilt),
+            eddy_calibration: cap(true),
+            resonance_x: cap(true),
+            resonance_y: cap(y),
+        });
+        e
+    };
+    let mut r = rig_with(800, 480, idle_homed(), Choices::default(), caps(true, true));
+    r.calib().set_page(1);
+    r.state(idle_homed());
+    assert_eq!(r.calib().get_page(), 1);
+    // A Level Z question open as the config reloads without z-tilt.
+    r.arm("level");
+    r.wait(600);
+    r.arm("level");
+    assert_eq!(r.ask(), "level");
+    r.g.message(UiMsg::Session(SessionUi::Extra(Box::new(caps(
+        false, false,
+    )))));
+    r.state(idle_homed());
+    assert_eq!(
+        r.ask(),
+        "",
+        "the question about a gone capability is withdrawn"
+    );
+    assert_eq!(r.calib().get_page(), 0);
+    assert!(!r.calib().get_titles().iter().any(|t| t == "Level Z"));
+    assert!(r.calib().get_titles().iter().any(|t| t == "Input shaper"));
+    assert_eq!(r.calib().get_why_resonance_x().as_str(), "");
+    assert_eq!(
+        r.calib().get_why_resonance_y().as_str(),
+        "no accelerometer measures Y"
+    );
 }

@@ -7,7 +7,7 @@
 //! message ([`crate::view`]).
 #![forbid(unsafe_code)]
 
-use kiseki_api::objects::ShaperObj;
+use kiseki_api::objects::{CapabilitiesObj, Capability, ShaperObj};
 use kiseki_api::{
     EstopResult, Event, FileInfo, HeaterCalibrateResult, MacroInfo, MeshState, ResonanceLastResult,
     StateDoc,
@@ -180,9 +180,27 @@ pub struct Extra {
     pub mesh: Option<MeshState>,
     /// The input shaper in force (`shaper` object).
     pub shaper: Option<ShaperObj>,
+    /// What the printer can do (`capabilities` object). `None`: the
+    /// daemon serves none (an older one); a field of it `None`: the
+    /// config does not load. Neither counts as "not available".
+    pub capabilities: Option<CapabilitiesObj>,
 }
 
 impl Extra {
+    /// Why the procedure `of` picks from the capabilities is not
+    /// available (`None`: it is, or the daemon does not say).
+    pub fn unavailable(
+        &self,
+        of: impl Fn(&CapabilitiesObj) -> &Option<Capability>,
+    ) -> Option<String> {
+        let c = of(self.capabilities.as_ref()?).as_ref()?;
+        (!c.available).then(|| {
+            c.reason
+                .clone()
+                .unwrap_or_else(|| "The printer config does not allow it.".to_string())
+        })
+    }
+
     /// The highest target of `heater`, when served.
     pub fn limit(&self, heater: &str) -> Option<f64> {
         self.limits

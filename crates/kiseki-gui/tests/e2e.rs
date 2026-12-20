@@ -11,6 +11,7 @@
 //! state through tasks run on the loop's thread.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
+use slint::Model as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -2038,10 +2039,11 @@ fn a_fit_started_elsewhere_is_shown_across_a_reconnect_and_aborted() {
     });
 }
 
-/// Level Z on a printer without Z levelling: the daemon refuses, and the
-/// panel says so with the daemon's reason.
+/// A printer without Z levelling: the daemon's capabilities take the
+/// Level Z page away, and a question about it is not opened (nothing is
+/// sent for the daemon to refuse).
 #[test]
-fn level_z_without_z_levelling_shows_the_daemons_refusal() {
+fn level_z_without_z_levelling_is_not_offered() {
     let mut rig = Rig::up(33);
     rig.run(|d| {
         d.connected();
@@ -2051,14 +2053,21 @@ fn level_z_without_z_levelling_shows_the_daemons_refusal() {
         });
         d.ui(|app| {
             app.set_screen(4);
-            let c = app.global::<ui::Calib>();
-            c.set_page(1);
-            c.invoke_opened();
+            app.global::<ui::Calib>().invoke_opened();
         });
-        ask_and_answer(&d, "level");
-        let s = d.until("refused", Duration::from_secs(10), |s| !s.notice.is_empty());
-        assert!(s.notice.starts_with("Level Z"), "{s:#?}");
-        assert!(!s.notice_detail.is_empty(), "{s:#?}");
+        d.clock.sleep(ms(1500));
+        let titles = d.get(|a| {
+            a.global::<ui::Calib>()
+                .get_titles()
+                .iter()
+                .map(|t| t.to_string())
+                .collect::<Vec<_>>()
+        });
+        assert!(!titles.iter().any(|t| t == "Level Z"), "{titles:?}");
+        d.ui(|app| app.global::<ui::Ask>().invoke_arm("level".into()));
+        d.clock.sleep(ms(600));
+        assert_eq!(d.get(|a| a.global::<ui::Ask>().get_key().to_string()), "");
+        assert!(d.get(|a| a.global::<ui::Notice>().get_text().is_empty()));
         assert_eq!(d.summary(), Summary::Idle);
     });
 }

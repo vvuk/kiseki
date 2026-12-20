@@ -227,6 +227,17 @@ move or heat. A run started anywhere (here, the web interface, the
 console) is shown with its progress. **Abort** is one tap and never
 asks; it appears in a place of its own that is empty while nothing
 runs, and its label says when it halts the machine (`Abort (halts)`).
+
+Calibrate lists only what the printer can do, as the daemon reports it
+(its `capabilities`): the bed mesh needs a `bed-mesh` in the config, Level
+Z a `z-tilt`, the eddy probe's session an eddy probe, and the input shaper
+an accelerometer measuring X or Y in `resonance-test`. The heater model is
+always listed. On the input shaper page an axis the config does not
+measure has its Measure button disabled, with the daemon's reason in the
+note. A config reload that removes the page being shown returns Calibrate
+to its first page. A daemon that does not say what the printer can do, or
+a config that does not load, leaves every page listed.
+
 [Calibration](09-calibration.md) says what each procedure does.
 
 ![Calibrate on an 800 x 480 display: the bed mesh page](images/gui-medium-calibrate.png)

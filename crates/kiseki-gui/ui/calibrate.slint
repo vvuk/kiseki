@@ -418,8 +418,8 @@ component ShaperPage inherits TextPage {
         b-text: "Measure Y";
         yes-a: "Measure";
         yes-b: "Measure";
-        a-enabled: Calib.why-resonance == "";
-        b-enabled: Calib.why-resonance == "";
+        a-enabled: Calib.why-resonance-x == "";
+        b-enabled: Calib.why-resonance-y == "";
         c: "apply-x";
         d: "apply-y";
         c-text: "Apply X";
@@ -428,7 +428,8 @@ component ShaperPage inherits TextPage {
         yes-d: "Apply";
         c-enabled: Calib.why-apply-x == "";
         d-enabled: Calib.why-apply-y == "";
-        note: Calib.why-resonance != "" ? Calib.why-resonance
+        note: Calib.why-resonance-x != "" ? Calib.why-resonance-x
+            : Calib.why-resonance-y != "" ? Calib.why-resonance-y
             : Calib.why-apply-x != "" ? Calib.why-apply-x : Calib.why-apply-y;
     }
 }

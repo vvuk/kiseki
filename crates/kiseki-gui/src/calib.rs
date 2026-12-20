@@ -193,8 +193,8 @@ pub struct CalWhy {
     pub probe: Option<String>,
     /// Clear the mesh (one is held).
     pub clear: Option<String>,
-    /// Measure a resonance (homed axes).
-    pub resonance: Option<String>,
+    /// Measure a resonance on X, on Y (the axis's capability, homed axes).
+    pub resonance: [Option<String>; 2],
     /// Apply a shaper (a result).
     pub apply: [Option<String>; 2],
     /// Fit the hotend's and the bed's model (cold).
@@ -224,7 +224,7 @@ pub fn why(
         return CalWhy {
             probe: w.clone(),
             clear: w.clone(),
-            resonance: w.clone(),
+            resonance: [w.clone(), w.clone()],
             apply: [w.clone(), w.clone()],
             fit: [w.clone(), w.clone()],
             eddy: w.clone(),
@@ -246,9 +246,15 @@ pub fn why(
     let clear = base
         .clone()
         .or_else(|| extra.mesh.is_none().then(|| "No mesh is held.".to_string()));
-    let resonance = base
-        .clone()
-        .or_else(|| (!(homed[0] && homed[1])).then(|| "Home X and Y first (Move).".to_string()));
+    let resonance = [
+        extra.unavailable(|c| &c.resonance_x),
+        extra.unavailable(|c| &c.resonance_y),
+    ]
+    .map(|cap| {
+        // The config's reason first, as the daemon and ks-tui say it.
+        cap.or_else(|| base.clone())
+            .or_else(|| (!(homed[0] && homed[1])).then(|| "Home X and Y first (Move).".to_string()))
+    });
     let [rx, ry] = results;
     let apply = [rx, ry].map(|r| base.clone().or(r));
     let fit = [0, 1].map(|i| {
@@ -525,6 +531,33 @@ mod tests {
         assert_eq!(running(&d, None), None);
     }
 
+    /// The config's reason for an axis comes before the machine's state
+    /// (the order the daemon and `ks-tui` use), and Abort is not touched.
+    #[test]
+    fn the_config_reason_comes_first() {
+        use kiseki_api::objects::{CapabilitiesObj, Capability};
+        let mut d = doc();
+        homed(&mut d, [true; 3]);
+        d.summary = Summary::Printing;
+        let x = Extra {
+            capabilities: Some(CapabilitiesObj {
+                resonance_y: Some(Capability {
+                    available: false,
+                    reason: Some("no accelerometer measures Y".into()),
+                }),
+                ..CapabilitiesObj::default()
+            }),
+            ..Extra::default()
+        };
+        let w = why(Some(&d), &x, true, None, [None, None], [None; 2], [0.0; 2]);
+        assert_eq!(w.resonance[0].as_deref(), Some("Not during a job."));
+        assert_eq!(
+            w.resonance[1].as_deref(),
+            Some("no accelerometer measures Y")
+        );
+        assert!(w.abort.unwrap().starts_with("Not during a job"));
+    }
+
     #[test]
     fn the_reasons() {
         let mut d = doc();
@@ -561,12 +594,13 @@ mod tests {
                 Some("Home X, Y and Z first (Move)."),
                 "{h:?}"
             );
-            assert_eq!(w.resonance.is_some(), !(h[0] && h[1]), "{h:?}");
+            assert_eq!(w.resonance[0].is_some(), !(h[0] && h[1]), "{h:?}");
+            assert_eq!(w.resonance[1].is_some(), !(h[0] && h[1]), "{h:?}");
         }
         homed(&mut d, [true, true, false]);
         let w = why(Some(&d), &x, true, None, none(), [None; 2], t);
         assert_eq!(w.probe.as_deref(), Some("Home X, Y and Z first (Move)."));
-        assert_eq!(w.resonance, None);
+        assert_eq!(w.resonance, [None, None]);
         // A fit with no temperature to send is disabled, with why.
         let w = why(
             Some(&d),

@@ -33,6 +33,26 @@ const TITLES: [&str; 5] = [
     "Heater model",
 ];
 
+/// The pages offered: those whose capability is available (the daemon
+/// not saying, or the config not loading, counts as available), the eddy
+/// probe's also only with an eddy probe in the state; the heater model
+/// always. The input shaper needs one axis.
+pub(super) fn pages(extra: &crate::msg::Extra, eddy: bool) -> Vec<i32> {
+    let off = |f: fn(
+        &kiseki_api::objects::CapabilitiesObj,
+    ) -> &Option<kiseki_api::objects::Capability>| { extra.unavailable(f).is_some() };
+    let shaper = off(|c| &c.resonance_x) && off(|c| &c.resonance_y);
+    (0..5)
+        .filter(|p| match p {
+            0 => !off(|c| &c.bed_mesh),
+            1 => !off(|c| &c.z_tilt),
+            2 => eddy && !off(|c| &c.eddy_calibration),
+            3 => !shaper,
+            _ => true,
+        })
+        .collect()
+}
+
 /// The page a calibration's label belongs to (its outcome shows there).
 fn page_of(label: &str) -> usize {
     match label {
@@ -169,9 +189,11 @@ impl St {
             .map_or(0, |s| s.id);
         let ok = |x: &Option<String>| x.is_none().then(String::new);
         match t {
-            Topic::Mesh | Topic::Level => ok(&w.probe),
+            // The capability first, as the daemon refuses in that order.
+            Topic::Mesh => ok(&self.extra.unavailable(|c| &c.bed_mesh).or(w.probe)),
+            Topic::Level => ok(&self.extra.unavailable(|c| &c.z_tilt).or(w.probe)),
             Topic::ClearMesh => ok(&w.clear),
-            Topic::ShaperX | Topic::ShaperY => ok(&w.resonance),
+            Topic::ShaperX | Topic::ShaperY => ok(&w.resonance[axis_of(t)]),
             // The result's identity: its axis, kind and frequency (the
             // daemon's number, in full); the answer sends exactly these.
             Topic::ApplyX | Topic::ApplyY => {
@@ -349,8 +371,12 @@ impl St {
 
     /// The Calibrate screen was entered: its first page.
     pub(super) fn cal_entered(&mut self, app: &ui::App) {
-        app.global::<ui::Calib>()
-            .set_page(if app.get_medium() { 0 } else { -1 });
+        let eddy = self.doc.as_ref().is_some_and(|d| d.eddy.is_some());
+        app.global::<ui::Calib>().set_page(if app.get_medium() {
+            pages(&self.extra, eddy).first().copied().unwrap_or(0)
+        } else {
+            -1
+        });
         self.cal_opened(app);
     }
 
@@ -440,7 +466,8 @@ impl St {
         let t = |x: &Option<String>| SharedString::from(x.as_deref().unwrap_or(""));
         c.set_why_probe(t(&w.probe));
         c.set_why_clear(t(&w.clear));
-        c.set_why_resonance(t(&w.resonance));
+        c.set_why_resonance_x(t(&w.resonance[0]));
+        c.set_why_resonance_y(t(&w.resonance[1]));
         c.set_why_apply_x(t(&w.apply[0]));
         c.set_why_apply_y(t(&w.apply[1]));
         c.set_why_fit_a(t(&w.fit[0]));
@@ -483,8 +510,7 @@ impl St {
 
         let doc = self.doc.as_ref();
         let eddy = doc.and_then(|d| d.eddy.as_ref());
-        // The procedures: the eddy probe only with one.
-        let pages: Vec<i32> = (0..5).filter(|p| *p != 2 || eddy.is_some()).collect();
+        let pages = pages(&self.extra, eddy.is_some());
         let details = self.cal_details();
         let titles: Vec<SharedString> = pages.iter().map(|p| TITLES[*p as usize].into()).collect();
         let details: Vec<SharedString> = pages
@@ -494,8 +520,13 @@ impl St {
         set_if(&c.get_titles(), titles, |m| c.set_titles(m));
         set_if(&c.get_details(), details, |m| c.set_details(m));
         set_if(&c.get_pages(), pages.clone(), |m| c.set_pages(m));
-        if c.get_page() == 2 && eddy.is_none() {
-            c.set_page(if app.get_medium() { 0 } else { -1 });
+        // The page being shown went (a config reload): back to the first.
+        if c.get_page() >= 0 && !pages.contains(&c.get_page()) {
+            c.set_page(if app.get_medium() {
+                pages.first().copied().unwrap_or(-1)
+            } else {
+                -1
+            });
         }
 
         // The mesh.
@@ -842,7 +873,96 @@ fn set_if<T: Clone + PartialEq + 'static>(
 
 #[cfg(test)]
 mod tests {
-    use super::fallback_bed;
+    use super::{fallback_bed, pages};
+    use crate::msg::Extra;
+    use kiseki_api::objects::{CapabilitiesObj, Capability};
+
+    fn cap(available: bool) -> Option<Capability> {
+        Some(Capability {
+            available,
+            reason: (!available).then(|| "why not".to_string()),
+        })
+    }
+
+    fn extra(f: impl FnOnce(&mut CapabilitiesObj)) -> Extra {
+        let mut c = CapabilitiesObj {
+            probe: cap(true),
+            bed_mesh: cap(true),
+            z_tilt: cap(true),
+            eddy_calibration: cap(true),
+            resonance_x: cap(true),
+            resonance_y: cap(true),
+        };
+        f(&mut c);
+        Extra {
+            capabilities: Some(c),
+            ..Extra::default()
+        }
+    }
+
+    /// Each page is listed by its capability and gone without it; the
+    /// heater model is always there; the eddy page also needs the probe
+    /// in the state.
+    #[test]
+    fn a_page_is_listed_by_its_capability() {
+        assert_eq!(pages(&extra(|_| {}), true), [0, 1, 2, 3, 4]);
+        assert_eq!(pages(&extra(|_| {}), false), [0, 1, 3, 4]);
+        assert_eq!(
+            pages(&extra(|c| c.bed_mesh = cap(false)), true),
+            [1, 2, 3, 4]
+        );
+        assert_eq!(pages(&extra(|c| c.z_tilt = cap(false)), true), [0, 2, 3, 4]);
+        assert_eq!(
+            pages(&extra(|c| c.eddy_calibration = cap(false)), true),
+            [0, 1, 3, 4]
+        );
+        // The probe capability alone does not hide a page: the mesh and
+        // Level Z carry it in their own.
+        assert_eq!(
+            pages(&extra(|c| c.probe = cap(false)), true),
+            [0, 1, 2, 3, 4]
+        );
+        let none = |c: &mut CapabilitiesObj| {
+            c.bed_mesh = cap(false);
+            c.z_tilt = cap(false);
+            c.eddy_calibration = cap(false);
+            c.resonance_x = cap(false);
+            c.resonance_y = cap(false);
+        };
+        assert_eq!(pages(&extra(none), true), [4]);
+    }
+
+    /// The input shaper is listed while one axis can be measured, and
+    /// each axis has its own reason.
+    #[test]
+    fn the_shaper_page_needs_one_axis() {
+        let x = extra(|c| c.resonance_y = cap(false));
+        assert_eq!(pages(&x, false), [0, 1, 3, 4]);
+        assert_eq!(x.unavailable(|c| &c.resonance_x), None);
+        assert_eq!(
+            x.unavailable(|c| &c.resonance_y).as_deref(),
+            Some("why not")
+        );
+        let both = extra(|c| {
+            c.resonance_x = cap(false);
+            c.resonance_y = cap(false);
+        });
+        assert_eq!(pages(&both, false), [0, 1, 4]);
+    }
+
+    /// No `capabilities` object (an older daemon), or a `null` field (the
+    /// config does not load), is not "not available".
+    #[test]
+    fn a_missing_capability_offers_the_page() {
+        assert_eq!(pages(&Extra::default(), true), [0, 1, 2, 3, 4]);
+        let unloaded = extra(|c| *c = CapabilitiesObj::default());
+        assert_eq!(pages(&unloaded, true), [0, 1, 2, 3, 4]);
+        assert_eq!(unloaded.unavailable(|c| &c.bed_mesh), None);
+        // The page that goes (a reload without the node) is not in the
+        // list `show_calib` falls back from.
+        let after = extra(|c| c.bed_mesh = cap(false));
+        assert!(!pages(&after, true).contains(&0));
+    }
 
     /// Without `bed-heater` the bed is the first heater named as a bed
     /// that no toolhead heats: a toolhead heater called `hotplate` (or

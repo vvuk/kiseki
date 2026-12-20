@@ -121,7 +121,10 @@ the last events and this display's version and settings problems.
 Calibrate (on More's menu on the small layouts) measures and shows the bed mesh (a grid of heights
 seen from above), levels Z, measures resonances and applies a shaper
 until a restart, fits a heater model, and guides the eddy probe's
-session step by step, each step the daemon's state. Every start asks
+session step by step, each step the daemon's state. A page is listed
+only while the daemon's `capabilities` object allows it (the mesh, Level Z,
+the eddy probe's session, the input shaper by axis); a missing object or
+a `null` field leaves it listed. Every start asks
 first, saying what moves or heats; Abort is one tap and never asks, at
 a place of its own that is empty while nothing runs. A calibration
 started elsewhere is shown with its Abort; another client's ordinary
@@ -169,7 +172,7 @@ answered; with it off the first touch only wakes it (proposal sections
 | `src/start.rs` | starting from the settings: the devices (the file's falling back to the defaults), the screens, the touch thread and reader |
 | `src/pad.rs`, `src/ask.rs` | the number pad's entry and limits, the questions' timing, pure |
 | `src/controls.rs` | why each control is disabled, from the state |
-| `src/calib.rs` | Calibrate from the state, pure: what runs and how it aborts, the eddy step, why each start is disabled, the mesh's cells |
+| `src/calib.rs` | Calibrate from the state, pure: what runs and how it aborts, the eddy step, why each start is disabled (the shaper per axis by its capability), the mesh's cells |
 | `src/view_cal.rs` | Calibrate on the loop's thread (a part of `view.rs`): its questions, requests and pages |
 | `src/defaults.rs` | the settings' choices and their defaults |
 | `tests/home.rs`, `tests/screens.rs` | golden images (`KISEKI_UPDATE_SNAPSHOTS=1` rewrites them), redraw sizes |

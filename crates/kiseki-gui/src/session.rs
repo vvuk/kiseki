@@ -648,7 +648,7 @@ pub fn extra_of(model: &kiseki_api::objects::Model) -> Extra {
         });
     let mut devices = Vec::new();
     let (mut files, mut daemon, mut config) = (None, None, None);
-    let (mut mesh, mut shaper) = (None, None);
+    let (mut mesh, mut shaper, mut capabilities) = (None, None, None);
     for (id, o) in &model.objects {
         match o {
             Object::Device(d) => {
@@ -661,12 +661,14 @@ pub fn extra_of(model: &kiseki_api::objects::Model) -> Extra {
             Object::Config(c) => config = Some((c.file.clone(), c.ok)),
             Object::Mesh(x) => mesh = x.mesh.clone(),
             Object::Shaper(x) => shaper = Some(x.clone()),
+            Object::Capabilities(x) => capabilities = Some(x.clone()),
             _ => {}
         }
     }
     Extra {
         mesh,
         shaper,
+        capabilities,
         files,
         daemon,
         config,
