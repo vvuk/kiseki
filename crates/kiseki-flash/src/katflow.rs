@@ -231,12 +231,15 @@ pub(crate) fn run(
         ));
     };
     let shown = path.display().to_string();
-    let usb_id = usb_before.as_deref().and_then(|u| {
-        env.usb_ttys()
-            .into_iter()
-            .find(|t| t.node == path && t.usb_path == u)
-            .map(|t| t.usb_id)
-    });
+    let (usb_id, serial) = usb_before
+        .as_deref()
+        .and_then(|u| {
+            env.usb_ttys()
+                .into_iter()
+                .find(|t| t.node == path && t.usb_path == u)
+                .map(|t| (Some(t.usb_id), t.serial))
+        })
+        .unwrap_or_default();
     // The bootloader is matched to this board by the USB port path only.
     let Some(usb) = usb_before else {
         return Err(Failure::refused(
@@ -303,6 +306,8 @@ pub(crate) fn run(
         link: crate::backup::LinkRec::Usb {
             usb_path: Some(usb.clone()),
             usb_id,
+            serial,
+            katapult_serial: None,
         },
         uid_hash: match &known {
             crate::flow::Known::State(st) => st.uid_hash,
@@ -419,6 +424,7 @@ pub(crate) fn run(
                        `busy`: another program (ModemManager) holds the port"),
             )
         })?;
+        let origin = with_katapult_serial(env, &origin, &node);
         write(p, env, &name, port, img, &node, &usb, &origin)?;
         if p.request.backup.is_some() {
             return come_back_backup(p, env, &name, Some(&usb), &origin);
@@ -495,9 +501,12 @@ pub(crate) fn already_in(
             link: crate::backup::LinkRec::Usb {
                 usb_path: usb.clone(),
                 usb_id: None,
+                serial: None,
+                katapult_serial: None,
             },
             uid_hash: None,
         };
+        let origin = with_katapult_serial(env, &origin, &node);
         write(p, env, &name, kp, img, &node, &usb_shown, &origin)?;
         if p.request.backup.is_some() {
             return come_back_backup(p, env, &name, usb.as_deref(), &origin);
@@ -506,6 +515,27 @@ pub(crate) fn already_in(
     })();
     env.hold_interrupts(false);
     r
+}
+
+/// `origin` with the USB serial number of the Katapult device on `node`
+/// (sysfs), for the backup record.
+fn with_katapult_serial(
+    env: &dyn Env,
+    origin: &crate::backup::Origin,
+    node: &Path,
+) -> crate::backup::Origin {
+    let mut o = origin.clone();
+    if let crate::backup::LinkRec::Usb {
+        katapult_serial, ..
+    } = &mut o.link
+    {
+        *katapult_serial = env
+            .usb_ttys()
+            .into_iter()
+            .find(|t| t.node == node)
+            .and_then(|t| t.serial);
+    }
+    o
 }
 
 /// Whether `node` is still a serial node of the USB device on `usb`

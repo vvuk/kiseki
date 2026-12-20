@@ -834,7 +834,7 @@ it:
 | file | holds |
 |---|---|
 | `main.bin` | The bytes from the application start, without the trailing blocks that are erased (all `0xFF`). Katapult's own `flashtool.py` can write it back as it is. |
-| `main.backup.kdl` | When and from which board it was read: device, board, chip, what Katapult reported, the link, what the board ran, and the raw file's length and sha256. |
+| `main.backup.kdl` | When and from which board it was read: device, board, chip, what Katapult reported, the link, what the board ran, and the raw file's length and sha256. Over USB the link holds the board's USB port, and the USB serial numbers of its firmware's device and of its Katapult device where the system shows them. |
 
 If either file exists, the tool asks on a terminal whether to overwrite
 it. `--yes` overwrites without asking, and without a terminal and

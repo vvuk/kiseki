@@ -447,9 +447,12 @@ decision 2 and these differences:
   `--yes`; with neither, the run is refused before the board is touched.
 - The record has `board` as a node of its own and `device "<name>"
   config=...` only when a config names the device. `link "usb"` records
-  `usb-path` and `usb-id` (the running firmware's `VID:PID` from sysfs)
-  but no USB serial numbers: the `Env` does not read them yet, and S2's
-  USB identity check needs them.
+  `usb-path`, `usb-id` (the running firmware's `VID:PID` from sysfs),
+  `serial` (the running firmware's USB serial number, sysfs `serial` of
+  the device behind the named tty, when it was listed) and
+  `katapult-serial` (the Katapult device's, read when its node is found);
+  each only when sysfs shows it. `serial` holds the serial number alone,
+  not `VID:PID:serial` as in the example above.
 - A USB board that does not answer Identify is recorded as `ran "other"`:
   its USB strings are not read, so `ran "klipper"` comes only from a CAN
   node answering the query as another firmware.

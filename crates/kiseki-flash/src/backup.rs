@@ -138,13 +138,18 @@ impl Ran {
 /// The link the board was read over (the record's `link`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LinkRec {
-    /// USB: the board's USB port path and, when sysfs showed it, the
-    /// `VID:PID` of the device it was before the entry.
+    /// USB: the board's USB port path and, when sysfs showed them, the
+    /// `VID:PID` and serial number of the device it was before the entry,
+    /// and the serial number of its Katapult device.
     Usb {
         /// USB port path (`1-1.3`), when known.
         usb_path: Option<String>,
         /// `VID:PID` of the running firmware's device, when known.
         usb_id: Option<String>,
+        /// The running firmware's USB serial number, when known.
+        serial: Option<String>,
+        /// Katapult's USB serial number, when known.
+        katapult_serial: Option<String>,
     },
     /// CAN: the interface and Katapult's UUID (wire order, hex).
     Can {
@@ -280,17 +285,25 @@ impl BackupRecord {
             k.block_size
         ));
         line(match &self.link {
-            LinkRec::Usb { usb_path, usb_id } => format!(
-                "link \"usb\"{}{}",
-                usb_path
-                    .as_ref()
-                    .map(|p| format!(" usb-path={}", q(p)))
-                    .unwrap_or_default(),
-                usb_id
-                    .as_ref()
-                    .map(|i| format!(" usb-id={}", q(i)))
-                    .unwrap_or_default()
-            ),
+            LinkRec::Usb {
+                usb_path,
+                usb_id,
+                serial,
+                katapult_serial,
+            } => {
+                let prop = |k: &str, v: &Option<String>| {
+                    v.as_ref()
+                        .map(|v| format!(" {k}={}", q(v)))
+                        .unwrap_or_default()
+                };
+                format!(
+                    "link \"usb\"{}{}{}{}",
+                    prop("usb-path", usb_path),
+                    prop("usb-id", usb_id),
+                    prop("serial", serial),
+                    prop("katapult-serial", katapult_serial)
+                )
+            }
             LinkRec::Can {
                 interface,
                 katapult_uuid,
@@ -512,10 +525,18 @@ fn read_link(ctx: &mut kiseki_kdl::Ctx<'_>, c: &KdlNode) -> Option<LinkRec> {
     let kind = k::arg(ctx, c, 0, "the link kind").and_then(|e| k::v_str(ctx, e))?;
     match kind.as_str() {
         "usb" => {
-            k::shape(ctx, c, 1, &["usb-path", "usb-id"], false);
+            k::shape(
+                ctx,
+                c,
+                1,
+                &["usb-path", "usb-id", "serial", "katapult-serial"],
+                false,
+            );
             Some(LinkRec::Usb {
                 usb_path: k::opt_str(ctx, c, "usb-path")?,
                 usb_id: k::opt_str(ctx, c, "usb-id")?,
+                serial: k::opt_str(ctx, c, "serial")?,
+                katapult_serial: k::opt_str(ctx, c, "katapult-serial")?,
             })
         }
         "can" => {
@@ -1254,7 +1275,23 @@ mod tests {
         r.link = LinkRec::Usb {
             usb_path: Some("1-1.3".into()),
             usb_id: None,
+            serial: None,
+            katapult_serial: None,
         };
+        assert_eq!(BackupRecord::parse(f, &r.to_kdl()).unwrap(), r);
+        r.link = LinkRec::Usb {
+            usb_path: Some("1-1.3".into()),
+            usb_id: Some("1d50:614e".into()),
+            serial: Some("4B0012AbC".into()),
+            katapult_serial: Some("katapult-0123".into()),
+        };
+        assert!(
+            r.to_kdl().contains(
+                "link \"usb\" usb-path=\"1-1.3\" usb-id=\"1d50:614e\" serial=\"4B0012AbC\" katapult-serial=\"katapult-0123\""
+            ),
+            "{}",
+            r.to_kdl()
+        );
         r.ran = Ran::Other {
             evidence: "does not answer \"Identify\"".into(),
         };

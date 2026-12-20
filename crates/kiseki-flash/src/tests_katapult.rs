@@ -111,6 +111,9 @@ struct KFake {
     /// After COMPLETE a USB serial device that is not Katapult appears on
     /// the Katapult's USB path (another firmware starting again).
     other_back: bool,
+    /// The running board's tty is listed in sysfs with this USB serial
+    /// number (`None`: not listed).
+    app_serial: Option<String>,
 }
 
 impl KFake {
@@ -152,6 +155,7 @@ impl KFake {
             open_error: None,
             driver: Some("cdc_acm".into()),
             other_back: false,
+            app_serial: None,
         }
     }
     fn log(&self) -> Vec<String> {
@@ -300,6 +304,15 @@ impl Env for KFake {
                 node: "/dev/ttyACM1".into(),
                 usb_path: self.kat_path.clone(),
                 usb_id: "1d50:6177".into(),
+                serial: Some("KATAPULT0123".into()),
+            });
+        }
+        if let (Some(serial), Phase::App) = (&self.app_serial, self.s.borrow().phase) {
+            v.push(TtyDevice {
+                node: "/dev/ttyACM0".into(),
+                usb_path: self.usb.clone().unwrap_or_default(),
+                usb_id: "1d50:614e".into(),
+                serial: Some(serial.clone()),
             });
         }
         if self.other_back && self.s.borrow().phase == Phase::New {
@@ -307,6 +320,7 @@ impl Env for KFake {
                 node: "/dev/ttyACM2".into(),
                 usb_path: self.kat_path.clone(),
                 usb_id: "1d50:614e".into(),
+                serial: None,
             });
         }
         if let Some(p) = &self.extra {
@@ -314,6 +328,7 @@ impl Env for KFake {
                 node: "/dev/ttyACM9".into(),
                 usb_path: p.clone(),
                 usb_id: "1d50:6177".into(),
+                serial: None,
             });
         }
         v
@@ -1987,7 +2002,9 @@ fn backup_reads_the_whole_window_and_the_board_comes_back() {
         r.link,
         crate::backup::LinkRec::Usb {
             usb_path: Some("1-1.3".into()),
-            usb_id: None
+            usb_id: None,
+            serial: None,
+            katapult_serial: Some("KATAPULT0123".into()),
         }
     );
     assert!(!dir.join("mcu.partial.bin").exists());
@@ -2159,10 +2176,21 @@ fn backup_of_other_firmware_over_usb() {
         accept_unknown_state: true,
         ..backup_req(&dir)
     };
+    f.app_serial = Some("4B0012AbC".into());
     let ok = run_backup(&mut f, target(), r).unwrap();
     assert!(ok.contains("back on USB 1-1.3 as 1d50:614e"), "{ok}");
     assert!(f.logged("touch /dev/ttyACM0"));
     let r = record_of(&dir.join("mcu.backup.kdl"));
+    // K-1187: both USB serial numbers are recorded, for restore's checks
+    assert_eq!(
+        r.link,
+        crate::backup::LinkRec::Usb {
+            usb_path: Some("1-1.3".into()),
+            usb_id: Some("1d50:614e".into()),
+            serial: Some("4B0012AbC".into()),
+            katapult_serial: Some("KATAPULT0123".into()),
+        }
+    );
     assert!(
         matches!(r.ran, crate::backup::Ran::Other { .. }),
         "{:?}",
@@ -2201,6 +2229,11 @@ fn backup_of_a_waiting_katapult() {
     assert!(!f.logged("enter"));
     assert!(!f.logged("touch"));
     let r = record_of(&dir.join("mcu.backup.kdl"));
+    assert!(
+        matches!(&r.link, crate::backup::LinkRec::Usb { serial: None, katapult_serial: Some(k), .. } if k == "KATAPULT0123"),
+        "{:?}",
+        r.link
+    );
     assert!(
         matches!(r.ran, crate::backup::Ran::Unknown { .. }),
         "{:?}",

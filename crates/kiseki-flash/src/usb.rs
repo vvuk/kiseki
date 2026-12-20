@@ -224,6 +224,9 @@ pub struct TtyDevice {
     pub usb_path: String,
     /// `vid:pid` (lower-case hex).
     pub usb_id: String,
+    /// The USB device's serial number string (sysfs `serial`, as the
+    /// device reports it), when it has one.
+    pub serial: Option<String>,
 }
 
 impl TtyDevice {
@@ -248,6 +251,10 @@ pub fn usb_ttys(sys: &Path, dev: &Path) -> Vec<TtyDevice> {
                 node: dev.join(&name),
                 usb_path: name_of(&d)?,
                 usb_id: format!("{}:{}", attr(&d, "idVendor"), attr(&d, "idProduct")),
+                serial: std::fs::read_to_string(d.join("serial"))
+                    .ok()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty()),
             })
         })
         .collect();
@@ -303,6 +310,11 @@ mod tests {
         assert_eq!(v[0].node, PathBuf::from("/dev/ttyACM0"));
         assert_eq!(v[0].usb_path, "1-1.3");
         assert!(v[0].is_katapult());
+        assert_eq!(v[0].serial, None);
+        // the serial number string is kept as the device reports it
+        std::fs::write(dev.join("serial"), "4B0012AbC\n").unwrap();
+        let v = usb_ttys(&sys, Path::new("/dev"));
+        assert_eq!(v[0].serial.as_deref(), Some("4B0012AbC"));
     }
 
     /// K-929: a board's own USB serial port is `cdc_acm` (on its USB
