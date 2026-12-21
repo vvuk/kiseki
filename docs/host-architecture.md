@@ -1032,39 +1032,97 @@ horizon 250 ms; `gather` 20 ms; lead 100 ms or more ("Moves").
 
 ### Queue-time guarantee
 
-What binds is what each device still holds: per motor a queue of 64
-segments, of which the host keeps about 3/4 filled (a Credit every quarter
-queue). With `QueueOptions::min_queue_time` (100 ms) the planner (1)
-merges segments (default 0.1 µstep on USB, 0.25 on CAN), (2) emits
-segments 1.5 x the guarantee ahead, (3) where the queue still could not
-hold the guarantee at the learned segment density (segments per move after
-merging, per motor, EWMA) limits the path speed: each moving motor may
-produce at most `0.6 depth / min_queue_time` segments per second. Where no
-quadratic covers a dense stretch one cubic is tried, and the corner
-tolerance follows the merge tolerance ([motion.md](motion.md), "Corners",
-"Cubic fit of dense stretches"). `MotionStats::min_buffered` and
-`below_guarantee` per device; a miss is reported once per device as a
-warning; nothing slows or faults on it. A host stall longer than the queue
-underruns: `QueueUnderrun`, a fault.
+What binds is what each device still holds: per motor a queue of
+`queue_depth` segments (127 on current firmware, 64 on the STM32F103 and
+on older images), of which the host keeps about 3/5 filled (a Credit every
+quarter queue, one segment running). With `QueueOptions::min_queue_time`
+(100 ms) the planner (1) merges segments (default 0.1 µstep on USB, 0.25
+on CAN), (2) emits segments 1.5 x the guarantee ahead, (3) charges every
+move's predicted segment count per motor against a budget that, in its
+own model (each item's count spent at its start as far as tokens allow,
+the rest at the refill rate), never lets a span of the guarantee start
+more segments of one motor than its kept queue holds, limiting the path
+speed where it would ("Segment rate limits"). Where no quadratic covers a dense stretch one cubic is tried,
+and the corner tolerance follows the merge tolerance
+([motion.md](motion.md), "Corners", "Cubic fit of dense stretches").
+`MotionStats::min_buffered` and `below_guarantee` per device; a miss is
+reported once per device as a warning; nothing slows or faults on it. A
+host stall longer than the queue underruns: `QueueUnderrun`, a fault.
+
+100 ms is the target, not a bound. The counts are predictions, made up
+to 2 s (`MAX_PLANNED_AHEAD`) before the moves are committed and fitted,
+and a motor's density peaks locally (a belt near a circle's reversals)
+above its average. Real segments also sit elsewhere than the model puts
+them: a slowed move's corner and acceleration segments come at its
+start, and with input shaping every piece boundary repeats at each
+impulse up to the shaper's duration later, so a span of the guarantee can
+hold segments charged to items up to that much before it. The
+step-generation comparison file (`data/test-data/stepgen-compare.gcode`)
+on the simulated Sovol Zero is the test of how close the planner comes.
+
+A standing motor's segments are not charged. While a motor does not
+move, the queue still sends it segments: its open segment is cut once the
+half-horizon rule reaches its first sample (`close_due`), and the next
+one starts at the committed end, so each covers about the horizon less
+that lead (some 100 ms at the defaults, 8 to 10 segments a second). A
+span of the guarantee holds one or two of them, which the share of the
+queue the host does not count on (`1 - QUEUE_FILL`, 2/5) covers.
 
 ### Segment rate limits
 
-`Inner::link_limit`, constants in `queue::model`. Per device a link
-capacity in segments/s times `link_fraction` (0.6): CAN bit rate / 125
-bits per frame / 3.5 frames per segment, shared by the CAN devices of one
-bus; USB CDC full speed 400 kB/s usable; UART the link's `baud=` / 10
-bytes/s (25 000 at the default 250 000); 20 bytes per segment on stream
-links. With each motor's learned density `d_m`: `v <= L
-rate_link / Σ d_m` and `v <= L rate_queue / d_m`, quantised down in 5 %
-steps so neighbouring moves cruise.
+`Inner::link_limit`, the budget in `seg_budget`, constants in
+`queue::model`.
 
-**Corner floor.** `d_m` is learned at commit and adapts over about 20
-moves, so short moves after long ones would be planned with the old
-density. A move that turns motor `m` by more than merging absorbs (velocity
-step above the merge tolerance, at least `KINK_TOLERANCE`) gets a kink
-segment, so there `d_m >= CORNER_SEGMENTS` (5: a short move reaching
-cruise has 4). It is an empirical floor, not a bound; a bound needs the
-per-move density from the planned trapezoid or a deeper device queue.
+**Classes.** Per motor a move turns, the planner classes how it starts:
+*from rest* (its entry junction speed is zero: the first move, after a
+dwell, a reversal), *cornered* (the motor's velocity steps at the entry
+corner by more than merging absorbs, at least `KINK_TOLERANCE`: a kink
+segment) or *smooth*. Each motor learns segments per move after merging in
+each class (EWMA, weight 0.05, priors 3, 2 and 1) and over all moves,
+at commit, in the class stored with the move. Only segments in which the
+motor moves count (`MotorGen::moving`): what it emits while it stands,
+through moves that do not turn it and through dwells, belongs to no
+move. A move's last segments may be emitted after it commits (merging
+spans moves up to half a horizon) and are then counted with the next
+move that turns the motor. A joined group's follower has no stream of
+its own and costs nothing. A move's predicted count `n_m` is its
+class's density.
+
+**Budget.** A token bucket per motor, charged in queue order: `K = 0.6
+depth` kept segments, a burst `B`, a refill `rate = (K - B) /
+min_queue_time` per second over each item's lower-bound duration. A move
+whose count exceeds the tokens must last at least what is missing at the
+rate, `v <= L rate / (n_m - tokens)`; it is charged with its final
+`v_max`, so a lower speed only lengthens its refill. A dwell costs `1 + d /
+0.25 s` segments per motor and refills over its whole length. The bucket
+is full again where the planner forgets the previous move's direction
+and when a move or dwell starts with the queue idle.
+
+* **Full depth** (`FULL_QUEUE_DEPTH`, 127, the most the wire allows):
+  `B = K / 4` (19 segments), rate 572 segments/s at 100 ms; every class
+  spends tokens at its learned count. Isolated short moves run at their
+  trapezoid, and dense curves at what the queue sustains.
+* **Below it** the budget stays safe rather than fast: `B = 5`
+  (`SHALLOW_BURST`), rate 334 segments/s at depth 64. A move from rest
+  costs 5 (`SHALLOW_CORNER_SEGMENTS`) and may spend the burst, so an
+  isolated short move still runs at its trapezoid. Every other move lasts
+  at least its whole count at the rate, never spending saved tokens: a
+  cornered move counts at least 5 (the worst case of a short move reaching
+  cruise: kink, acceleration, cruise, deceleration, one of margin), a
+  smooth one at least the motor's density over all moves. The smooth
+  count grows with speed and is predicted from earlier moves, so a
+  density learned on a slow stretch would let a fast one through; the
+  all-moves density, held up by the corners and stops around it, does not.
+  Dense curves run slower than at full depth: a small circle of short
+  chords takes several times as long.
+
+**Link.** Per device a link capacity in segments/s times `link_fraction`
+(0.6): CAN bit rate / 125 bits per frame / 3.5 frames per segment, shared
+by the CAN devices of one bus; USB CDC full speed 400 kB/s usable; UART
+the link's `baud=` / 10 bytes/s (25 000 at the default 250 000); 20 bytes
+per segment on stream links. `v <= L rate_link / Σ n_m`.
+
+Both limits are quantised down in 5 % steps so neighbouring moves cruise.
 
 ### Thermal with continuous motion
 
@@ -1195,8 +1253,9 @@ velocity step is split into one step per impulse. Shaping rounds corners
 wire limit that held without shaping still holds, for any path, by
 planning ahead: the move is slowed, **the advance is never clipped**, and
 a print never faults on its geometry. Each planned piece boundary appears
-once per impulse on every motor it moves (more segments); the corner floor
-of the segment-rate limit is not scaled by the impulse count.
+once per impulse on every motor it moves (more segments); the segment
+budget learns those counts at commit like any other ("Segment rate
+limits").
 
 ### Limits: the proofs
 
@@ -1382,5 +1441,9 @@ the job ends Done).
 - Whether the extrusion should also follow the shaper's smoothing of the
   toolhead speed (today it follows the planned speed, delayed).
 - Performance targets (step rate, host CPU, CAN bandwidth): no numbers set.
+- The segment budget below full queue depth: on dense fast curves it
+  keeps less than the 100 ms target of queued motion, and charging every
+  mid-run move the corner worst case slows curves several times over. A
+  rule that holds the target at depth 64 is not designed yet.
 - Whether the daemon keeps the synchronous `kiseki_host::Client`; several
   planner-side threads sharing one device link is not designed.

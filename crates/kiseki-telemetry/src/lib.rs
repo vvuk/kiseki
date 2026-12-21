@@ -175,7 +175,8 @@ pub struct DeviceInfo {
     pub queue_depth: u32,
     /// Motion tick rate, Hz.
     pub motion_hz: f64,
-    /// Segment-rate limit per moving motor from the queue-time guarantee,
+    /// Sustained segment rate per motor of the queue-time budget (its
+    /// refill once the burst is spent; it depends on `queue_depth`),
     /// segments/s.
     pub seg_rate_queue_per_s: Option<f64>,
     /// Segment-rate limit of the device's link (all its motors together),

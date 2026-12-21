@@ -203,6 +203,13 @@ pub(crate) struct Quad {
 }
 
 impl Quad {
+    /// The motor stands over it: no velocity or acceleration (a move that
+    /// does not turn the motor gives exact zeros; 1e-9 µstep per sample
+    /// is far below any real speed).
+    fn flat(&self) -> bool {
+        self.a1.abs() + self.a2.abs() + self.a3.abs() < 1e-9
+    }
+
     fn at(&self, k: u64) -> f64 {
         self.at_f(k as f64)
     }
@@ -469,6 +476,11 @@ pub struct MotorGen {
     pub cap: f64,
     /// Segments emitted so far.
     pub emitted: u64,
+    /// Of those, segments in which the motor moves: every segment but the
+    /// ones covering only samples where it stands (the queue learns its
+    /// segment densities from these; a standing motor's segments belong to
+    /// no move).
+    pub moving: u64,
     /// Largest |position - ideal| at a segment end so far (µsteps).
     pub worst_end_error: f64,
     /// 1-sample segments emitted for velocity steps.
@@ -496,6 +508,7 @@ impl MotorGen {
             max_chunk: max_chunk.clamp(1, MAX_DURATION),
             cap,
             emitted: 0,
+            moving: 0,
             worst_end_error: 0.0,
             kinks: 0,
             merged: 0,
@@ -556,7 +569,7 @@ impl MotorGen {
                     d2: 0,
                     d3: 0,
                 };
-                self.push(w, Some(q.at(k)))?;
+                self.push(w, Some(q.at(k)), true)?;
                 self.kinks += 1;
                 k += 1;
                 continue;
@@ -662,13 +675,19 @@ impl MotorGen {
         if d3w != 0 {
             self.cubics += 1;
         }
-        self.push(w, Some(o.end_ideal))
+        let moving = !o.parts.iter().all(|(q, _, _)| q.flat());
+        self.push(w, Some(o.end_ideal), moving)
     }
 
     /// Emit the open segment as the stream's end: a linear deceleration to
     /// rest onto `target` (the move's whole-microstep target).
     pub fn close_at_rest(&mut self, target: RawPosition) -> Result<(), GenError> {
-        let n = self.open.take().map_or(1, |o| o.n.max(1)) as u32;
+        let open = self.open.take();
+        let moving = target != self.tail
+            || open
+                .as_ref()
+                .is_some_and(|o| !o.parts.iter().all(|(q, _, _)| q.flat()));
+        let n = open.map_or(1, |o| o.n.max(1)) as u32;
         let nf = f64::from(n);
         let dist = (target - self.tail) as f64 / ONE as f64;
         // pos(n) = P + n d1 + C(n,2) d2 with d1 = -n d2: = P - n(n+1)/2 d2.
@@ -687,10 +706,15 @@ impl MotorGen {
             d2: d2w,
             d3: 0,
         };
-        self.push(w, Some(raw_f64(target)))
+        self.push(w, Some(raw_f64(target)), moving)
     }
 
-    fn push(&mut self, w: WireSegment, ideal_end: Option<f64>) -> Result<(), GenError> {
+    fn push(
+        &mut self,
+        w: WireSegment,
+        ideal_end: Option<f64>,
+        moving: bool,
+    ) -> Result<(), GenError> {
         let seg = Segment {
             duration: w.duration,
             d1: w.d1,
@@ -727,6 +751,7 @@ impl MotorGen {
         }
         self.out.push_back(w);
         self.emitted += 1;
+        self.moving += u64::from(moving);
         Ok(())
     }
 
@@ -868,6 +893,52 @@ mod tests {
         }
         assert_eq!(k, chords * len);
         (g.out.len(), worst, peak)
+    }
+
+    /// Segments over samples where the motor stands are emitted but not
+    /// counted as moving; a segment with any motion in it is.
+    #[test]
+    fn standing_segments_are_not_counted_as_moving() {
+        let map = MotorMap {
+            c: [1.0, 0.0, 0.0, 0.0],
+            base: 0.5,
+        };
+        let mut g = MotorGen::new(map, map.target([0.0; 4]), 0.1, 1 << 20, 25.0);
+        let flat = |k| Quad {
+            k0: k,
+            a0: 0.5,
+            a1: 0.0,
+            a2: 0.0,
+            a3: 0.0,
+        };
+        // Five standing stretches, each cut (as the queue's half-horizon
+        // rule cuts them).
+        for s in 0..5u64 {
+            g.add_with(1 + 100 * s, 101 + 100 * s, flat).unwrap();
+            g.close().unwrap();
+        }
+        assert_eq!((g.emitted, g.moving), (5, 0));
+        // A ramp from rest: moving.
+        g.add_with(501, 601, |k| Quad {
+            k0: k,
+            a0: 0.5 + 0.001 * ((k - 500) as f64).powi(2),
+            a1: 0.002 * (k - 500) as f64 + 0.001,
+            a2: 0.001,
+            a3: 0.0,
+        })
+        .unwrap();
+        g.close().unwrap();
+        assert!(
+            g.moving >= 1 && g.emitted - g.moving == 5,
+            "{} {}",
+            g.emitted,
+            g.moving
+        );
+        // Standing at the end, closed at rest where it stands: not moving.
+        let mut h = MotorGen::new(map, map.target([0.0; 4]), 0.1, 1 << 20, 25.0);
+        h.add_with(1, 51, flat).unwrap();
+        h.close_at_rest(map.target([0.0; 4])).unwrap();
+        assert_eq!((h.emitted, h.moving), (1, 0));
     }
 
     #[test]

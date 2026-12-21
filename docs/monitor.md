@@ -472,7 +472,7 @@ field is `queued_min_interval_s`.
 | `min_queue_time_s` | queued-time guarantee per device |
 | `max_planned_ahead_s` | lookahead window time |
 | `horizon_s` | commit horizon |
-| `devices[]` | `name`, `board`, `link` (`usb`, `can`, `uart`, `sim`), `queue_depth` (segments per motor), `motion_hz`, `seg_rate_queue_per_s` (per moving motor, from the guarantee), `seg_rate_link_per_s` (device link), `motors[]` (`name`, `index`, `usteps_per_mm`) |
+| `devices[]` | `name`, `board`, `link` (`usb`, `can`, `uart`, `sim`), `queue_depth` (segments per motor), `motion_hz`, `seg_rate_queue_per_s` (per motor, the queue-time budget's sustained rate: 572 at depth 127, 334 at 64, with 100 ms), `seg_rate_link_per_s` (device link), `motors[]` (`name`, `index`, `usteps_per_mm`) |
 | `heaters[]`, `fans[]` | names, snapshot order |
 | `fan_heaters[]` | the heater each fan is linked to (`null`: none), same order as `fans[]`; absent from an older stream |
 | `load_cells[]` | `name`, `device` (config name), `rate_sps`, `threshold` (counts from the tare), `direction` (`positive`, `negative`, `either`); absent from an older stream |

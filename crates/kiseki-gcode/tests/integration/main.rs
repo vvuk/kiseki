@@ -40,6 +40,8 @@ mod resonance_towers;
 mod retraction;
 mod safety;
 mod skr_pico;
+mod standing_segments;
+mod stepgen_compare;
 mod timed;
 mod tmc_field;
 mod toolhead;

@@ -696,7 +696,8 @@ impl Machine {
                 .enumerate()
                 .map(|(i, dc)| {
                     let caps = &g.devs[i].info.caps;
-                    let (rq, rl) = g.seg_rate_limits(i);
+                    let (_, rl) = g.seg_rate_limits(i);
+                    let rq = g.seg_budget_rate(i);
                     DeviceInfo {
                         name: dc.name.clone(),
                         board: dc.board.id.clone(),

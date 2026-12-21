@@ -984,12 +984,18 @@ pub(crate) struct Inner {
     pub engine: Engine,
     /// The queue shared with the command thread.
     pub queue: Queue,
-    /// Per motor: segments per committed move after merging (EWMA), for
-    /// the throughput and queue-time limits.
-    pub seg_density: Vec<f64>,
-    /// Direction of the last move queued by `queue_move` (the corner floor
-    /// of `link_limit`); cleared by homing. Not cleared when a run ends at
-    /// rest: the next move then gets the floor at most once too often.
+    /// Per motor, per class (from rest, cornered, smooth;
+    /// `seg_budget::SegClass`) and over all moves: segments per committed move after merging
+    /// (EWMA), the predicted cost of a move in the segment budget and the
+    /// link limit.
+    pub(crate) seg_density: Vec<[f64; crate::seg_budget::N_CLASSES + 1]>,
+    /// The queue-time segment budget in queue order (`seg_budget`): reset
+    /// wherever `last_dir` is and when motion starts with the queue idle.
+    pub(crate) seg_budget: crate::seg_budget::SegBudget,
+    /// Direction of the last move queued by `queue_move` (the corner check
+    /// of the segment class in `link_limit`); cleared by homing. Not
+    /// cleared when a run ends at rest (the budget's junction bound makes
+    /// the next move a move from rest anyway).
     pub last_dir: Option<[f64; 4]>,
     /// Input shaping and pressure advance in force (config, then the
     /// run-time setters; changed only with the queue idle). Its pressure
@@ -1025,6 +1031,22 @@ pub(crate) struct Inner {
     /// TEST HOOK: the last resonance recording's sample indices and their
     /// print times, with the run's epoch ([`Machine::last_measure_timing`]).
     pub last_timing: Option<(Instant, Vec<(u64, f64)>)>,
+}
+
+/// What `Inner::link_limit` found for one move: its speed limit and what
+/// it costs the segment budget.
+#[derive(Debug, Clone)]
+pub(crate) struct SegPlan {
+    /// Velocity limit along the path, mm/s (infinite: none).
+    pub v_limit: f64,
+    /// Per motor class of the predicted segment count.
+    pub classes: crate::seg_budget::SegClasses,
+    /// Per motor predicted segments (0 for motors the move does not turn).
+    pub costs: Vec<f64>,
+    /// Upper bound of the move's entry speed, mm/s.
+    pub v_entry: f64,
+    /// Least duration the segment budget demands, s (0: none).
+    pub demanded: f64,
 }
 
 /// A device problem found while servicing: which device (if known) and why.
@@ -1852,7 +1874,8 @@ impl Machine {
                 engine: Engine::default(),
                 queue: queue.clone(),
                 periodic: Vec::new(),
-                seg_density: vec![crate::queue::model::DENSITY_PRIOR; n_motors],
+                seg_density: vec![crate::queue::model::DENSITY_PRIORS; n_motors],
+                seg_budget: Default::default(),
                 last_dir: None,
                 shaping: crate::shaping::Shaping::new(&cfg, toolheads.active_of(&cfg)),
                 toolheads,
@@ -2618,6 +2641,9 @@ impl Machine {
             };
             if !g.engine.active() && self.queue.lock().idle {
                 g.begin_op()?;
+                // Nothing queued, nothing on the devices: the move starts
+                // from rest with every segment budget full.
+                g.seg_budget.reset();
             }
             // The queued end in the motor frame, and logically (the mesh
             // in force removed).
@@ -2656,8 +2682,13 @@ impl Machine {
                 to[3] = e;
             }
             let k = limits.unwrap_or(g.toolhead);
-            let specs = g.compensated_specs(from_motor, from, to, feed, k)?;
-            (specs, g0, sg, k.cornering(&g.cfg, self.cornering))
+            let corner = k.cornering(&g.cfg, self.cornering);
+            // A move not queued after all (a fault, or the shaping changed
+            // meanwhile, which happens only with the queue idle, where the
+            // retry resets the budget) leaves its charge: the budget only
+            // errs low.
+            let specs = g.compensated_specs(from_motor, from, to, feed, k, &corner)?;
+            (specs, g0, sg, corner)
         };
         for m in specs {
             if !self.push_move(m, g0, sg, corner)? {
@@ -2700,6 +2731,13 @@ impl Machine {
             };
             if let Some(mut p) = MoveSpec::line(from, to, m.v_max, m.accel) {
                 p.dir = m.dir;
+                // The first piece starts as the move does; the others
+                // continue it straight (learned as smooth).
+                p.seg_class = if k == 1 {
+                    m.seg_class
+                } else {
+                    m.seg_class.continued()
+                };
                 if !self.push_with(Item::Move(p), g0, Some(sg), corner)? {
                     return Ok(false);
                 }
@@ -2720,8 +2758,11 @@ impl Machine {
             // is dropped (it would otherwise end this dwell at once).
             if !g.engine.active() && self.queue.lock().idle {
                 g.begin_op()?;
+                g.seg_budget.reset();
             }
-            (g.queued_pose()?, self.queue.lock().fault_gen)
+            let pose = g.queued_pose()?;
+            g.charge_dwell(pose, d.as_secs_f64());
+            (pose, self.queue.lock().fault_gen)
         };
         self.push(Item::Move(MoveSpec::dwell(pose, d.as_secs_f64())), g0, None)
             .map(|_| ())
@@ -3613,6 +3654,7 @@ impl Machine {
         g.eddy_probe_refuse_xy("tune StallGuard", axis != Axis::Z)?;
         self.forget_tail();
         g.last_dir = None;
+        g.seg_budget.reset();
         g.stall_tune_run(axis, distance)
     }
 
@@ -3640,6 +3682,7 @@ impl Machine {
         g.begin_op()?;
         self.forget_tail();
         g.last_dir = None;
+        g.seg_budget.reset();
         g.z_tilt_run(progress)
     }
 
@@ -3672,6 +3715,7 @@ impl Machine {
         g.begin_op()?;
         self.forget_tail();
         g.last_dir = None;
+        g.seg_budget.reset();
         let (xc, yc) = (g.cfg.axis(Axis::X).clone(), g.cfg.axis(Axis::Y).clone());
         for (v, c, a) in [(x, &xc, Axis::X), (y, &yc, Axis::Y)] {
             if !(v.is_finite() && v >= c.min && v <= c.max) {
@@ -3725,6 +3769,7 @@ impl Machine {
         g.begin_op()?;
         self.forget_tail();
         g.last_dir = None;
+        g.seg_budget.reset();
         g.mesh_calibrate(area, progress)
     }
 
@@ -3765,6 +3810,24 @@ impl Machine {
         let g = lock(&self.inner);
         let active = g.comp().is_some();
         g.mesh.clone().map(|m| (m, active))
+    }
+
+    /// Install `mesh` as if measured, with the queue idle and the mesh
+    /// adding nothing where the toolhead stands (so nothing moves). Test
+    /// hook: a fine mesh without probing every point.
+    #[doc(hidden)]
+    pub fn install_bed_mesh(&self, mesh: crate::BedMesh) -> Result<(), MachineError> {
+        self.wait_idle()?;
+        let mut g = lock(&self.inner);
+        let cur = g.toolhead()?;
+        let to = mesh.to_motor(cur);
+        if (to[2] - cur[2]).abs() > 1e-9 {
+            return Err(MachineError::Refused(
+                "the mesh would move the toolhead where it stands".into(),
+            ));
+        }
+        g.mesh = Some(mesh);
+        Ok(())
     }
 
     /// With a bed mesh in force, the toolhead's logical and motor-frame
@@ -3861,6 +3924,7 @@ impl Machine {
         g.begin_op()?;
         self.forget_tail();
         g.last_dir = None;
+        g.seg_budget.reset();
         g.load_cell_calibrate_delay(samples)
     }
 
@@ -4192,6 +4256,14 @@ impl Machine {
     #[doc(hidden)]
     pub fn last_queued_dir(&self) -> Option<[f64; 4]> {
         lock(&self.inner).last_dir
+    }
+
+    /// Per motor the learned segments per move in each class (from rest,
+    /// cornered, smooth) and over all moves, the segment budget's
+    /// predicted costs. Test hook.
+    #[doc(hidden)]
+    pub fn seg_densities(&self) -> Vec<[f64; crate::seg_budget::N_CLASSES + 1]> {
+        lock(&self.inner).seg_density.clone()
     }
 
     /// What triggered moves left behind: per device the stop-group
@@ -5021,16 +5093,19 @@ impl Inner {
     }
 
     /// A planned move from `from` to `to` (pose) at `feed` under toolhead
-    /// limits `k`, with every limit along its direction; `None` for a move
-    /// of zero length. Refusals:
+    /// limits `k` and cornering `corner`, with every limit along its
+    /// direction; `None` for a move of zero length. A planned move is
+    /// charged to the segment budget (`seg_budget`) as the next queued
+    /// item. Refusals (nothing charged):
     /// extrusion without an extruder, the cold-extrusion guard, too much
     /// filament per mm of path.
     pub(crate) fn move_spec(
-        &self,
+        &mut self,
         from: [f64; 4],
         to: [f64; 4],
         feed: f64,
         k: ToolheadLimits,
+        corner: &Cornering,
     ) -> Result<Option<MoveSpec>, MachineError> {
         let Some(mut m) = MoveSpec::line(from, to, 1.0, 1.0) else {
             return Ok(None);
@@ -5160,7 +5235,8 @@ impl Inner {
                 }
             }
         }
-        v = v.min(self.link_limit(&m, v));
+        let seg = self.link_limit(&m, v, a, corner);
+        v = v.min(seg.v_limit);
         if !(v.is_finite() && v > 0.0 && a.is_finite() && a > 0.0) {
             return Err(MachineError::Refused(format!(
                 "move {from:?} -> {to:?}: no usable speed ({v} mm/s, {a} mm/s^2)"
@@ -5168,12 +5244,82 @@ impl Inner {
         }
         m.v_max = v;
         m.accel = a;
+        m.seg_class = seg.classes;
+        self.charge_move(&m, &seg);
         Ok(Some(m))
     }
 
-    /// Device `di`'s segment-rate limits (see [`Inner::link_limit`]):
-    /// (per moving motor from the queue-time guarantee, for the device's
-    /// link), segments/s; infinite when off.
+    /// Per motor bucket parameters of the segment budget (`None`: the
+    /// queue-time guarantee is off).
+    fn bucket_params(&self) -> Vec<Option<crate::seg_budget::BucketParams>> {
+        let tq = self.opts.queue.min_queue_time.as_secs_f64();
+        self.motors
+            .iter()
+            .map(|mo| {
+                crate::seg_budget::BucketParams::for_depth(
+                    self.devs[mo.device].info.caps.queue_depth,
+                    tq,
+                )
+            })
+            .collect()
+    }
+
+    /// Charge a planned move to the segment budget: each motor it turns
+    /// pays its predicted count; the refill it leaves for the next item
+    /// is a lower bound of its duration
+    /// (`seg_budget::duration_lower_bound` from the entry junction bound
+    /// at the final `v_max`, at least the time the budget demanded: the
+    /// final `v_max` is at most `length / demanded`).
+    fn charge_move(&mut self, m: &MoveSpec, seg: &SegPlan) {
+        let lb = crate::seg_budget::duration_lower_bound(m.length, seg.v_entry, m.v_max, m.accel)
+            .max(seg.demanded);
+        let params = self.bucket_params();
+        let cost = &seg.costs;
+        self.seg_budget.charge(
+            self.motors.len(),
+            |i| params[i],
+            |i| cost.get(i).copied().unwrap_or(0.0),
+            lb,
+            *m,
+        );
+    }
+
+    /// Charge a dwell of `d` s at `pose` to the segment budget: every
+    /// motor pays a standing segment per committed part plus one
+    /// (`DWELL_PART_S`), and the dwell refills for its whole length (a
+    /// dwell skipped by `skip_dwell` still lasts its committed part, 250
+    /// ms or more, far longer than a burst takes to refill).
+    pub(crate) fn charge_dwell(&mut self, pose: [f64; 4], d: f64) {
+        let d = d.max(0.0);
+        let cost = 1.0 + d / crate::queue::model::DWELL_PART_S;
+        let params = self.bucket_params();
+        self.seg_budget.charge(
+            self.motors.len(),
+            |i| params[i],
+            |_| cost,
+            d,
+            MoveSpec::dwell(pose, d),
+        );
+    }
+
+    /// The segment budget's sustained rate per motor on device `di`, its
+    /// bucket's refill (`seg_budget::BucketParams::for_depth`: 572
+    /// segments/s at depth 127, 334 at 64, with 100 ms), segments/s;
+    /// infinite when the guarantee is off. What dense motion runs at once
+    /// the burst is spent (telemetry's `seg_rate_queue_per_s`).
+    pub(crate) fn seg_budget_rate(&self, di: usize) -> f64 {
+        crate::seg_budget::BucketParams::for_depth(
+            self.devs[di].info.caps.queue_depth,
+            self.opts.queue.min_queue_time.as_secs_f64(),
+        )
+        .map_or(f64::INFINITY, |p| p.rate)
+    }
+
+    /// Device `di`'s segment-rate limits: (the kept queue over the
+    /// guarantee, `QUEUE_FILL x depth / min_queue_time`, the most segments
+    /// per second one motor may start in any span of the guarantee: the
+    /// resonance pre-flight's window bound; the device's link, as
+    /// [`Inner::link_limit`] uses it), segments/s; infinite when off.
     pub(crate) fn seg_rate_limits(&self, di: usize) -> (f64, f64) {
         use crate::queue::model::*;
         let frac = self.opts.queue.link_fraction;
@@ -5212,57 +5358,79 @@ impl Inner {
         (rate_q, rate_link)
     }
 
-    /// Link throughput and device queue time as velocity limits
-    /// (`docs/host-architecture.md`, "Segment rate limits"). Per motor `m`
-    /// the planner knows its recent segment density `d_m` (segments per
-    /// move after merging, learned from what it generated, `seg_density`).
+    /// Link throughput and the queue-time segment budget as velocity
+    /// limits (`docs/host-architecture.md`, "Segment rate limits"), for a
+    /// move `m` whose other limits allow `v_in` at acceleration `accel`.
     ///
-    /// * Queue time: the device keeps about `QUEUE_FILL x depth` segments
-    ///   queued (credit arrives every quarter of the queue), which must hold
-    ///   at least `min_queue_time`: a moving motor may produce at most
-    ///   `QUEUE_FILL depth / min_queue_time` segments/s, so
-    ///   `v <= L rate_q / d_m`.
+    /// * Class: per motor the move turns, how it starts
+    ///   (`seg_budget::SegClass`): from rest when the entry junction bound
+    ///   is zero (`v_entry` below), cornered when the motor's velocity step
+    ///   at the entry corner (at `v_in`, an upper bound of the junction
+    ///   speed) exceeds what merging absorbs (the merge tolerance, at least
+    ///   `KINK_TOLERANCE`, µsteps per sample), else smooth. Its predicted
+    ///   segment count `n_m` is the motor's learned density in that class
+    ///   (`seg_density`, learned at commit in the class stored with the
+    ///   move).
+    /// * Queue time: each motor's bucket (`seg_budget`) holds `t_m` tokens
+    ///   after the previous item's refill; where `n_m > t_m` the move must
+    ///   last at least `(n_m - t_m) / rate`, so `v <= L rate / (n_m - t_m)`.
     /// * Link: per device `rate_link = capacity x link_fraction` in
     ///   segments/s (CAN: bit rate / `CAN_BITS_PER_FRAME` /
     ///   `CAN_FRAMES_PER_SEGMENT`, shared by the devices on the bus; USB:
     ///   `USB_USABLE_BYTES_PER_S`; UART: the link's `baud=` / 10, both over
-    ///   `SERIAL_BYTES_PER_SEGMENT`), `v <= L rate_link / Σ d_m`.
+    ///   `SERIAL_BYTES_PER_SEGMENT`), `v <= L rate_link / Σ n_m`.
     ///
-    /// * Corner floor: `d_m` is learned from moves committed up to
-    ///   `MAX_PLANNED_AHEAD` earlier and adapts slowly, so a run of short
-    ///   moves after long ones (an arc after infill) would be planned with
-    ///   the old, low density. A move that turns motor `m` by more than
-    ///   merging absorbs (velocity step at speed `v` above the merge
-    ///   tolerance, at least `KINK_TOLERANCE`, µsteps per sample) starts a
-    ///   new segment after a kink, so there `d_m` is at least
-    ///   `CORNER_SEGMENTS` (kink, acceleration, cruise, deceleration, plus margin; the
-    ///   planned trapezoid is not known yet here, so the worst case of a
-    ///   short move that still reaches cruise is assumed).
-    ///   The step grows with microsteps per mm, which is why finer
-    ///   microstepping needs it (ksk-7dhw).
+    /// The limit is quantised down to `LIMIT_QUANTUM` steps so short moves
+    /// of slightly different lengths cruise at one speed; the budget is
+    /// charged with the move's final `v_max` (`Inner::charge_move`), so a
+    /// lower speed only lengthens its refill.
     ///
-    /// `v_in` is the move's speed limit before lookahead: an upper bound of
-    /// the junction speed, deliberately not the junction speed itself (only
-    /// known later), so the floor triggers somewhat more often than kinks.
-    /// The result is quantised down to `LIMIT_QUANTUM` steps so short moves
-    /// of slightly different lengths cruise at one speed.
-    pub(crate) fn link_limit(&self, m: &MoveSpec, v_in: f64) -> f64 {
+    /// `v_entry` bounds the move's entry speed from above: the junction
+    /// speed with the previous queued item at `v_in` (the junction limit
+    /// only grows with the move's `v_max`) without the extruder's jump
+    /// limit (which only lowers it), 0 with nothing before it.
+    pub(crate) fn link_limit(
+        &self,
+        m: &MoveSpec,
+        v_in: f64,
+        accel: f64,
+        corner: &Cornering,
+    ) -> SegPlan {
         use crate::queue::model::*;
+        use crate::seg_budget::{SegClass, SegClasses};
+        let v_entry = match &self.seg_budget.prev {
+            None => 0.0,
+            Some(p) => {
+                let mut c = *corner;
+                c.e_jump = f64::INFINITY;
+                c.e_window = 0.0;
+                let mut cur = *m;
+                cur.v_max = v_in;
+                cur.accel = accel;
+                crate::lookahead::junction_speed(p, &cur, &c)
+            }
+        };
+        let from_rest = v_entry <= crate::lookahead::EPS;
+        let params = self.bucket_params();
+        let mut classes = SegClasses::default();
+        let mut costs = vec![0.0; self.motors.len()];
+        let mut demanded = 0.0f64;
         let mut v = f64::INFINITY;
         for (di, dc) in self.cfg.devices.iter().enumerate() {
             let caps = &self.devs[di].info.caps;
             let period =
                 f64::from(caps.motion_tick_ticks.max(1)) / self.devs[di].clock.rate.max(1.0);
-            let (rate_q, rate_link) = self.seg_rate_limits(di);
+            let (_, rate_link) = self.seg_rate_limits(di);
             let mut sum = 0.0;
             for i in (0..self.motors.len()).filter(|&i| self.motors[i].device == di) {
                 let c = self.motor_map(i).c;
                 let g = (0..4).map(|j| c[j] * m.dir[j]).sum::<f64>();
-                if g.abs() < 1e-12 {
+                // A joined group's follower sends no segments (the group's
+                // stream is its leader's): it costs nothing.
+                if g.abs() < 1e-12 || self.is_follower(i) {
                     continue;
                 }
-                let mut d = self.seg_density.get(i).copied().unwrap_or(DENSITY_PRIOR);
-                if let Some(p) = self.last_dir {
+                let kink = self.last_dir.is_some_and(|p| {
                     let gp = (0..4).map(|j| c[j] * p[j]).sum::<f64>();
                     let tol = self
                         .opts
@@ -5270,12 +5438,55 @@ impl Inner {
                         .merge_tolerance
                         .unwrap_or(dc.merge_tolerance)
                         .max(crate::trajectory::KINK_TOLERANCE);
-                    if (g - gp).abs() * v_in * period > tol {
-                        d = d.max(CORNER_SEGMENTS);
+                    (g - gp).abs() * v_in * period > tol
+                });
+                let class = if i >= SegClasses::MAX_MOTORS {
+                    SegClass::Cornered
+                } else if from_rest {
+                    SegClass::FromRest
+                } else if kink {
+                    SegClass::Cornered
+                } else {
+                    SegClass::Smooth
+                };
+                classes.set(i, class);
+                let ci = class.index().unwrap_or(0);
+                let d = self.seg_density.get(i).copied().unwrap_or(DENSITY_PRIORS);
+                let mut n = d[ci];
+                if params[i].is_some_and(|p| !p.full) {
+                    // Below full depth: safe rather than fast. From rest and
+                    // cornered at the old worst case; smooth at the motor's
+                    // density over all moves, whose corners and stops keep
+                    // it above what slow smooth stretches teach (the smooth
+                    // count grows with speed, so a smooth density learned
+                    // on a slow stretch lets a fast one through).
+                    n = match class {
+                        SegClass::FromRest => SHALLOW_CORNER_SEGMENTS,
+                        SegClass::Cornered => n.max(SHALLOW_CORNER_SEGMENTS),
+                        _ => n.max(d[crate::seg_budget::ALL_MOVES]),
+                    };
+                }
+                costs[i] = n;
+                sum += n;
+                if let Some(p) = params[i] {
+                    // Full depth: the move lasts at least what the bucket
+                    // lacks. Below it only a move from rest spends the
+                    // burst; every other move lasts what its whole count
+                    // takes at the rate (it never spends tokens, so the
+                    // stale count of a fast stretch cannot use a burst
+                    // saved on a slow one).
+                    let short = n - self.seg_budget.available(i, p);
+                    let need = if p.full || class == SegClass::FromRest {
+                        short
+                    } else {
+                        n
+                    };
+                    if need > 0.0 {
+                        let t = need / p.rate;
+                        demanded = demanded.max(t);
+                        v = v.min(m.length / t);
                     }
                 }
-                sum += d;
-                v = v.min(m.length * rate_q / d);
             }
             if sum > 0.0 {
                 v = v.min(m.length * rate_link / sum);
@@ -5285,7 +5496,13 @@ impl Inner {
             let step = LIMIT_QUANTUM.ln();
             v = (step * (v.ln() / step).floor()).exp();
         }
-        v
+        SegPlan {
+            v_limit: v,
+            classes,
+            costs,
+            v_entry,
+            demanded,
+        }
     }
 
     /// One service pass: pump every device's events (a fault is an

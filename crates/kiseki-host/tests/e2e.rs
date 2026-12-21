@@ -780,7 +780,17 @@ fn stream_restarts_lost_credit_and_dead_device() {
 
 #[test]
 fn stream_stopped_stalled_and_long_lead() {
-    let (mut c, sim, _inj) = setup();
+    // Both firmware queue depths (64 as the F103 images, 127 the others).
+    for depth in [kiseki_sim::SIM_QUEUE_SHALLOW, kiseki_sim::SIM_QUEUE] {
+        stream_stopped_stalled_and_long_lead_at(depth);
+    }
+}
+
+fn stream_stopped_stalled_and_long_lead_at(depth: usize) {
+    let (mut c, sim, _inj, _) = setup_cfg(SimConfig {
+        queue_depth: depth,
+        ..SimConfig::default()
+    });
     let caps = c.identify().unwrap().caps;
     let clock = sync_clock(&mut c, &caps, 10);
     let sim = std::sync::Arc::new(sim);
@@ -790,8 +800,9 @@ fn stream_stopped_stalled_and_long_lead() {
             .unwrap()
             .position
     };
-    // A long stream (~230 ms) so the hooks (at 100 ms) hit it mid-way.
-    let long = plan(120, 8);
+    // A long stream (about two queues: ~230 ms at depth 64) so the hooks
+    // (at 100 ms) hit it mid-way, while the host still sends.
+    let long = plan(2 * depth - 8, 8);
 
     // Halted from elsewhere mid-stream: StreamStopped, not a hang.
     let p = pos(&mut c);
@@ -834,7 +845,8 @@ fn stream_stopped_stalled_and_long_lead() {
         p,
         clock.tick_in(Duration::from_millis(60)),
     );
-    let stall = st.timing(&long).stall;
+    let timing = st.timing(&long);
+    let (stall, slack) = (timing.stall, timing.slack);
     let s2 = sim.clone();
     let c2 = clk.clone();
     let h = clk
@@ -848,13 +860,19 @@ fn stream_stopped_stalled_and_long_lead() {
     h.join().unwrap();
     assert!(matches!(r, Err(HostError::Stalled { .. })), "{r:?}");
     let took = clk.elapsed(t0);
-    println!("stalled after {took:?} (stall timeout {stall:?})");
-    // Frozen at 100 ms; the stall is detected one timeout after the last
-    // advance (plus at most one probe interval).
+    println!(
+        "depth {depth}: stalled after {took:?} (stall timeout {stall:?}, probe slack {slack:?})"
+    );
+    // Frozen at 100 ms. The first probe after the freeze is due once the
+    // predicted stream passes the next report (half a queue's run time,
+    // `4 slack`, plus `slack`); it may still see the clock advanced. The
+    // stall is detected at the first probe a timeout after that, probes
+    // coming every `slack`: at most 100 ms + 6 slack + stall, plus 10 ms
+    // for the pump and the probe's round trip.
     assert!(took >= stall, "{took:?}");
     assert!(
-        took <= Duration::from_millis(100) + stall + Duration::from_millis(100),
-        "{took:?}"
+        took <= Duration::from_millis(110) + stall + slack * 6,
+        "depth {depth}: {took:?}"
     );
     // Thawing jumps the clock: the queued stream underruns or runs on;
     // either way stop it.

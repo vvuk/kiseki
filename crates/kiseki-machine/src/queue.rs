@@ -61,16 +61,43 @@ pub mod model {
     /// Share of a device queue the host keeps filled (credit every quarter
     /// of the queue, one segment running).
     pub const QUEUE_FILL: f64 = 0.6;
-    /// Segment density assumed for a motor before any was measured.
-    pub const DENSITY_PRIOR: f64 = 1.0;
-    /// Segments per move assumed for a motor the move turns
-    /// (`Inner::link_limit`): kink, acceleration, cruise, deceleration is 4;
-    /// 5 adds one of margin, because measured (ksk-7dhw) 4 still missed the
-    /// queued-time guarantee by 14 ms on the CoreXY example print and 5
-    /// held on every example. An empirical floor, not a bound.
-    pub const CORNER_SEGMENTS: f64 = 5.0;
-    /// Weight of one committed move in the density average.
+    /// Share of the kept queue (`QUEUE_FILL x depth`) a motor may spend at
+    /// once at full depth (the segment budget's burst, 19 segments); the
+    /// rest refills over `min_queue_time`, so the sustained rate stays at
+    /// three quarters of what the queue holds over the guarantee (572
+    /// segments/s per motor at 100 ms).
+    pub const BURST_SHARE: f64 = 0.25;
+    /// Queue depth from which a device counts as full depth for the segment
+    /// budget: the most the wire allows (`MAX_QUEUE_DEPTH`, 127). There the
+    /// budget spends a quarter of the kept queue at once and charges the
+    /// learned counts; predictions are made up to 2 s before the moves are
+    /// committed, so a stretch unlike the last can briefly exceed them,
+    /// which the deep queue absorbs. A shallower device (an older image, a
+    /// chip without the RAM) is charged so it stays safe rather than fast
+    /// (`SHALLOW_BURST`, `SHALLOW_CORNER_SEGMENTS`).
+    pub const FULL_QUEUE_DEPTH: u16 = kiseki_proto::MAX_QUEUE_DEPTH;
+    /// Burst of a device below `FULL_QUEUE_DEPTH`, segments: one isolated
+    /// short move from rest (2 to 4 segments per motor, plus the stop
+    /// before it); the rest of the kept queue goes to the rate (334/s at
+    /// depth 64).
+    pub const SHALLOW_BURST: f64 = 5.0;
+    /// Least cost of a cornered move on a device below `FULL_QUEUE_DEPTH`:
+    /// kink, acceleration, cruise, deceleration and one of margin, the
+    /// worst case of a short move that reaches cruise (an empirical floor
+    /// that held the guarantee on every example print).
+    pub const SHALLOW_CORNER_SEGMENTS: f64 = 5.0;
+    /// Segments per move assumed for a motor before any was measured, per
+    /// class (from rest, cornered, smooth; `seg_budget::SegClass`) and over
+    /// all moves (`seg_budget::ALL_MOVES`): a move from rest has an
+    /// acceleration, maybe a cruise and the deceleration of the move before
+    /// it; a corner a kink segment and the stretch after it; a smooth
+    /// junction usually merges into one stretch.
+    pub const DENSITY_PRIORS: [f64; crate::seg_budget::N_CLASSES + 1] = [3.0, 2.0, 1.0, 1.0];
+    /// Weight of one committed move in its class's density average.
     pub const DENSITY_WEIGHT: f64 = 0.05;
+    /// A dwell's segments per motor: a standing segment per committed
+    /// part (parts are at least `DWELL_PIECE`, 250 ms) and one more.
+    pub const DWELL_PART_S: f64 = 0.25;
     /// Speed limits are quantised down to steps of this ratio.
     pub const LIMIT_QUANTUM: f64 = 1.05;
 }
@@ -646,8 +673,12 @@ struct RunDev {
     /// The engine wakes at that instant ([`Inner::sample_due`]), so the
     /// request leaves then and not at the next pass of its 1 ms grid.
     dither: Duration,
-    /// Per motor slot: segments emitted when last counted (density).
+    /// Per motor slot: segments emitted when last counted (statistics).
     emitted_seen: Vec<u64>,
+    /// Per motor slot: moving segments (`MotorGen::moving`) when last
+    /// learned (density; only moves that turn the motor learn, and a
+    /// standing motor's segments are not counted).
+    learn_seen: Vec<u64>,
     /// Per motor slot: pieces merged when last counted (statistics).
     merged_seen: Vec<u64>,
 }
@@ -704,6 +735,8 @@ pub struct CapturedMove {
     pub run_entry: f64,
     /// See `run_entry`.
     pub run_peak: f64,
+    /// The committed profile's duration, s.
+    pub run_duration: f64,
 }
 
 /// Motion-thread state (inside the machine lock).
@@ -1867,6 +1900,7 @@ impl Inner {
                 sample: None,
                 dither: kiseki_host::clock::sample_dither(&self.clock()),
                 emitted_seen: vec![0; n_slots],
+                learn_seen: vec![0; n_slots],
                 merged_seen: vec![0; n_slots],
             });
         }
@@ -2145,6 +2179,7 @@ impl Inner {
                 run_accel: tr.accel,
                 run_entry: tr.v0,
                 run_peak: tr.vp,
+                run_duration: tr.duration(),
             });
         }
         let epoch = run.epoch;
@@ -2242,14 +2277,19 @@ impl Inner {
                 })?;
             }
         }
-        // Learn each motor's segments per move (after merging; emitted
-        // segments lag the moves by up to half a horizon, which an average
-        // does not mind).
+        // Learn each motor's segments per move (after merging) in the class
+        // the planner predicted the move in (`seg_budget::SegClass`, stored
+        // with it). Only segments in which the motor moves count
+        // (`MotorGen::moving`): what it emits while it stands (moves that do
+        // not turn it, dwells) belongs to no move. Emitted segments lag the
+        // moves by up to half a horizon, so a move's last segments may be
+        // counted with the next move that turns the motor; an average does
+        // not mind.
         if w.spec.kind == Kind::Move {
             for rd in run.devs.iter_mut() {
                 for (slot, (i, g)) in rd.tg.motors.iter().enumerate() {
                     let seen = rd.emitted_seen.get(slot).copied().unwrap_or(0);
-                    let delta = g.emitted.saturating_sub(seen) as f64;
+                    let delta = g.emitted.saturating_sub(seen);
                     if let Some(x) = rd.emitted_seen.get_mut(slot) {
                         *x = g.emitted;
                     }
@@ -2258,10 +2298,20 @@ impl Inner {
                     if let Some(x) = rd.merged_seen.get_mut(slot) {
                         *x = g.merged;
                     }
-                    eng.stats.generated += delta as u64;
+                    eng.stats.generated += delta;
+                    let Some(ci) = w.spec.seg_class.get(*i).index() else {
+                        continue;
+                    };
+                    let lseen = rd.learn_seen.get(slot).copied().unwrap_or(0);
+                    let n = g.moving.saturating_sub(lseen) as f64;
+                    if let Some(x) = rd.learn_seen.get_mut(slot) {
+                        *x = g.moving;
+                    }
                     if let Some(d) = self.seg_density.get_mut(*i) {
                         let w = model::DENSITY_WEIGHT;
-                        *d = ((1.0 - w) * *d + w * delta).max(0.01);
+                        for k in [ci, crate::seg_budget::ALL_MOVES] {
+                            d[k] = ((1.0 - w) * d[k] + w * n).max(0.01);
+                        }
                     }
                 }
             }

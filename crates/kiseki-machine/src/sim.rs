@@ -106,6 +106,12 @@ pub struct SimOptions {
     pub chip_suffix: Vec<Option<String>>,
     /// Step limit per motor per motion tick (default the simulator's 8).
     pub max_steps_per_tick: Option<u8>,
+    /// Segment queue depth of every simulated device (`None`: each
+    /// device's image's, `kiseki_board::build_target::ChipFamily::segment_queue_depth`
+    /// of its board's chip: 64 on an STM32F103, else 127, the simulator's
+    /// `kiseki_sim::SIM_QUEUE`; `Some(64)`: every device at the shallow
+    /// depth; nothing else).
+    pub queue_depth: Option<usize>,
     /// Per device (missing entries: none): latched at boot as the firmware
     /// does for a failed boot check (`SimConfig::boot_lock_out`).
     pub boot_lock_out: Vec<Vec<kiseki_proto::Fault>>,
@@ -633,6 +639,7 @@ impl Default for SimOptions {
             board_hash: Vec::new(),
             image_id: Vec::new(),
             max_steps_per_tick: None,
+            queue_depth: None,
             unused_motors: Vec::new(),
             wiring: [None; 3],
             can_bus: false,
@@ -1008,6 +1015,12 @@ impl SimPrinter {
                 link_bit_rate: d.can_bitrate.unwrap_or(0),
                 resources: res,
                 max_steps_per_tick,
+                // The image's depth: its chip family's (64 on the F103),
+                // unless the options set one for every device.
+                queue_depth: opts.queue_depth.unwrap_or_else(|| {
+                    kiseki_board::build_target::ChipFamily::of_chip(&resolved.mcu.chip)
+                        .map_or(kiseki_sim::SIM_QUEUE, |f| f.segment_queue_depth())
+                }),
                 record_steps: opts.record_steps,
                 record_host_heard: opts.record_host_heard,
                 record_segments: opts.record_segments,

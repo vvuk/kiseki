@@ -495,15 +495,19 @@ fn trident_bind(perturb: Option<u64>) -> Rec {
 /// limits, which changes that move and shifts everything after it in
 /// virtual time; a few streams gained or lost one merged segment
 /// (`ender3` `main/0` 396 -> 397 and `main/1` 378 -> 377,
-/// `trident_mesh_print` `main/0` 507 -> 506, one 179 -> 180). See the
-/// module docs before changing a line.
+/// `trident_mesh_print` `main/0` 507 -> 506, one 179 -> 180).
+/// Re-recorded for K-1215 (`corexy_accel` events only): the simulated
+/// devices advertise a queue depth of 127 instead of 64, so the resonance
+/// check's reported queue segment rate (`QUEUE_FILL x depth /
+/// min_queue_time`) is 762 per second where it was 384; the excitation,
+/// its segments and every other stream are unchanged. See the module docs before changing a line.
 const GOLDEN: &[(&str, &str, usize, u64, &str)] = &[
     (
         "corexy_accel",
         "events",
         6,
-        0x1b1e98a0ef6a7251,
-        "f8b1c02ad11b578e57ec7251",
+        0xd76db5c3256f064f,
+        "f8b1c02ad11b578e076a064f",
     ),
     (
         "corexy_accel",

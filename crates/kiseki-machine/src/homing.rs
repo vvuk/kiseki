@@ -410,8 +410,9 @@ impl Inner {
         let ai = axis.index();
         let was = self.homed[ai];
         // Homing moves bypass `queue_move`: the last queued direction no
-        // longer describes the path (corner floor of `link_limit`).
+        // longer describes the path (the classes and budget of `link_limit`).
         self.last_dir = None;
+        self.seg_budget.reset();
         // The whole plan is checked before anything moves: a refusal
         // leaves the machine unchanged (homing state included).
         self.per_axis_homing(axis)?;
@@ -504,6 +505,7 @@ impl Inner {
     pub(crate) fn run_hop(&mut self, hop: &Hop, moved: &mut bool) -> Result<(), MachineError> {
         // A move outside the queue, as every homing move.
         self.last_dir = None;
+        self.seg_budget.reset();
         let r = match hop.kind {
             HopKind::To(to) => {
                 let homed = self.homed;

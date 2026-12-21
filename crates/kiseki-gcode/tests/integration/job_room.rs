@@ -346,7 +346,12 @@ fn an_uninterrupted_job_plans_the_same_segments() {
 /// [`an_uninterrupted_job_plans_the_same_segments`]: the committed
 /// trapezoids, (moves, FNV-1a of their debug text). Recorded on the base
 /// (runner inside `queue_move`), identical with the room wait.
-const JOB_MOVES_DIGEST: (usize, u64) = (121, 0xa27a_58a8_79ac_5460);
+/// Re-recorded for K-1215: the queue-time segment budget replaces the
+/// per-move segment-rate limit (and the simulated devices advertise 127
+/// segments per motor), so some moves' speed limits (`v_max`) changed
+/// without changing the motion, and the digested text includes the
+/// trapezoid's new `run_duration` field; same moves.
+const JOB_MOVES_DIGEST: (usize, u64) = (121, 0x0cf9_b793_25c6_d554);
 /// The same job's wire segments, in order: (segments, digest).
 /// Re-recorded for motor groups (K-841): bring-up's `kiseki/motor-group/get`
 /// is one more round trip per device, which shifts later requests in

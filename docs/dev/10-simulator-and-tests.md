@@ -71,8 +71,12 @@ device logic can observe it:
 | CAN port | discovery and node-id handling as the CAN firmware does it | `can.rs` |
 
 By default a simulated device has a 10 MHz device tick, a 20 kHz motion
-tick, 3 motors and a segment queue of 64 per motor (`SIM_QUEUE`), and it
-sends everything at once. A test that needs the firmware's bounded
+tick, 3 motors and a segment queue of 127 per motor (`SIM_QUEUE`). A
+simulated printer (`kiseki_machine::sim`) gives each device its image's
+depth from the board's chip (`ChipFamily::segment_queue_depth`: 64,
+`SIM_QUEUE_SHALLOW`, on an STM32F103); a machine test puts every device
+at 64 with `SimOptions::queue_depth`. A simulated device sends
+everything at once. A test that needs the firmware's bounded
 transmit queue sets `SimConfig::tx`, for example to `SimTx::FIRMWARE`
 (8 datagrams, one sent per motion tick). `SimResources::from_board`
 takes the motors, inputs, motion tick and board hash from a board file

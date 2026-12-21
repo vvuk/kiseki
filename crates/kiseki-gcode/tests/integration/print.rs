@@ -192,7 +192,7 @@ fn heated_print_on_the_corexy_printer_with_the_can_toolhead() {
 /// on another device than the motors it stops and its homing reports a
 /// measured stop latency; X and Y home on DIAG; then a
 /// heated print (at 32 microsteps and finer on A/B the arc moves need the
-/// corner floor of the segment-rate limit, ksk-7dhw; the printer runs 32). Not covered: motion
+/// segment budget's cornered count; the printer runs 32). Not covered: motion
 /// at the configured 300 mm/s and 3000 mm/s^2 limits (the test print is slow).
 #[test]
 fn heated_print_on_the_trident_example() {
@@ -225,7 +225,7 @@ fn heated_print_on_the_trident_example() {
     drop(m);
     sim.stop();
     // 239.6 s: the bed heats at max-power 0.9 (221.4 s at full power;
-    // 220.2 s with the corner floor at 32 microsteps, 218.7 s before it):
+    // 220.2 s with a segment-rate floor at 32 microsteps, 218.7 s before it):
     // a few percent of slack, a gross over-throttle fails.
     heated_print_with("trident-manta-ebb36.kdl", cfg, true, 247.0);
 }

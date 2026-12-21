@@ -973,3 +973,78 @@ fn bad_area_is_refused() {
     m.shutdown().unwrap();
     sim.stop();
 }
+
+/// A fine mesh (49 x 49 points, 5 mm cells) cuts every travel move into
+/// many pieces that merge into almost no segments; the segment budget's
+/// smooth class must not learn from them a count that then lets dense
+/// arcs (0.1 mm chords at 32 microsteps) through faster than the device
+/// queues hold: least queued motion at or above the 100 ms guarantee, at
+/// both firmware queue depths.
+#[test]
+fn fine_mesh_pieces_do_not_let_dense_arcs_starve_the_queue() {
+    for depth in [None, Some(64)] {
+        let cfg = trident("fine-mesh", |t| t);
+        let mut o = so([150.0, 150.0, 50.0], trident_surface(), 0.0);
+        o.queue_depth = depth;
+        let (m, _sim) = bring_up(&cfg, &o);
+        m.home(&[]).unwrap();
+        m.move_to([Some(150.0), Some(150.0), Some(0.3)], 50.0)
+            .unwrap();
+        let n = 49;
+        let (lo, hi) = (30.0, 270.0);
+        let h = (hi - lo) / (n - 1) as f64;
+        let z: Vec<f64> = (0..n * n)
+            .map(|k| {
+                let (x, y) = (lo + h * (k % n) as f64, lo + h * (k / n) as f64);
+                0.1 * (x / 20.0).sin() * (y / 25.0).cos()
+            })
+            .collect();
+        let mesh = BedMesh::new(
+            (lo, lo),
+            (hi, hi),
+            (n, n),
+            z,
+            (150.0, 150.0),
+            (5.0, 10.0),
+            0.005,
+        )
+        .unwrap();
+        m.install_bed_mesh(mesh).unwrap();
+        let before = m.motion_stats();
+        for k in 0..4 {
+            // Travel across the bed through many cells, then dense arcs.
+            let f = f64::from(k);
+            m.queue_move([Some(40.0 + 10.0 * f), Some(260.0), None], None, 300.0)
+                .unwrap();
+            m.queue_move([Some(250.0), Some(60.0 + 10.0 * f), None], None, 300.0)
+                .unwrap();
+            let (cx, cy, r) = (100.0 + 20.0 * f, 120.0, 3.0);
+            m.queue_move([Some(cx + r), Some(cy), None], None, 300.0)
+                .unwrap();
+            let chords = (2.0 * std::f64::consts::PI * r / 0.1).ceil() as usize;
+            for i in 1..=5 * chords {
+                let a = 2.0 * std::f64::consts::PI * i as f64 / chords as f64;
+                m.queue_move(
+                    [Some(cx + r * a.cos()), Some(cy + r * a.sin()), None],
+                    None,
+                    200.0,
+                )
+                .unwrap();
+            }
+        }
+        m.wait_idle().unwrap();
+        let st = m.motion_stats();
+        println!(
+            "depth {depth:?}: {} moves, least queued {:?} ms",
+            st.moves - before.moves,
+            st.min_buffered
+                .iter()
+                .map(|b| (b * 1e4).round() / 10.0)
+                .collect::<Vec<_>>()
+        );
+        for b in &st.min_buffered {
+            assert!(*b >= 0.1, "depth {depth:?}: least queued {b} s");
+        }
+        m.shutdown().unwrap();
+    }
+}

@@ -124,17 +124,20 @@ fn shaped_job_pause_resume_and_cancel() {
     let j = job(&text);
     let h = j.handle();
     let (mut paused_seen, mut asked) = (0, 0);
-    let mut t_pause = Duration::ZERO;
+    let mut t_pause: Option<Duration> = None;
     let r = j.run(&m, |s: &JobStatus| {
         if s.state == JobState::Running
             && ((asked == 0 && s.read.lines > n / 3) || (asked == 1 && s.read.lines > 2 * n / 3))
         {
             asked += 1;
-            t_pause = s.paused;
+            t_pause = None;
             h.pause();
         }
         if s.state == JobState::Paused {
             paused_seen += 1;
+            // Held 3 s from when the pause took effect (the queue drained;
+            // `paused` counts from the request).
+            let t_pause = *t_pause.get_or_insert(s.paused);
             assert!(s.queue.idle, "{:?}", s.queue);
             assert_eq!(s.done, s.read);
             let p = m.position().toolhead;

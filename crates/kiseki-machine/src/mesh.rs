@@ -644,16 +644,20 @@ impl Inner {
         to: [f64; 4],
         feed: f64,
         k: crate::ToolheadLimits,
+        corner: &crate::lookahead::Cornering,
     ) -> Result<Vec<crate::lookahead::MoveSpec>, MachineError> {
         let Some(mesh) = self.comp().cloned() else {
-            let spec = self.move_spec(from_motor, to, feed, k)?;
+            let spec = self.move_spec(from_motor, to, feed, k, corner)?;
             if let Some(m) = &spec {
                 self.last_dir = Some(m.dir);
             }
             return Ok(spec.into_iter().collect());
         };
         let zmax = self.cfg.axis(Axis::Z).max;
+        // Each piece charges the segment budget as it is planned; a refusal
+        // puts the budget back with the direction (nothing is queued).
         let saved = self.last_dir;
+        let saved_budget = self.seg_budget.clone();
         let mut out = Vec::new();
         let mut a = from_motor;
         for t in mesh.split(from, to) {
@@ -663,6 +667,7 @@ impl Inner {
             let b = [p[0], p[1], p[2], l[3]];
             if b[2] > zmax + 1e-9 {
                 self.last_dir = saved;
+                self.seg_budget = saved_budget;
                 return Err(MachineError::Refused(format!(
                     "Z{:.4} at X{:.3} Y{:.3} plus the bed mesh's {:+.4} mm there is Z{:.4} for the motors, above position-max {zmax}: nothing of the move was queued",
                     l[2],
@@ -672,7 +677,7 @@ impl Inner {
                     b[2]
                 )));
             }
-            match self.move_spec(a, b, feed, k) {
+            match self.move_spec(a, b, feed, k, corner) {
                 Ok(Some(m)) => {
                     self.last_dir = Some(m.dir);
                     out.push(m);
@@ -682,6 +687,7 @@ impl Inner {
                 Ok(None) => {}
                 Err(e) => {
                     self.last_dir = saved;
+                    self.seg_budget = saved_budget;
                     return Err(e);
                 }
             }

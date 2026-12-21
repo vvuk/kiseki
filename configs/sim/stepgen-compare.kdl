@@ -1,0 +1,28 @@
+// SIMULATOR-ONLY: the Sovol Zero representative config set up for
+// data/test-data/stepgen-compare.gcode, a pure motion file (no extrusion,
+// no heating) with short rest-to-rest moves and circles of short chords.
+// Not a config to print with: the limits are far above what the machine
+// prints at.
+//
+// Over configs/printers/sovol-zero.kdl:
+//   * X/Y at 16 microsteps (80 steps/mm);
+//   * XY limits 1000 mm/s and 40000 mm/s^2;
+//   * no input shaping (the representative config has none).
+//
+// Run:  ks-printer run --sim --config configs/sim/stepgen-compare.kdl \
+//           --include-dir configs data/test-data/stepgen-compare.gcode
+// (the file needs X, Y and Z homed first: G28.)
+format-version 1
+include "../printers/sovol-zero.kdl"
+
+kinematics {
+    max-velocity 1000
+    max-accel 40000
+}
+
+stepper "belt-x" {
+    microsteps 16
+}
+stepper "belt-y" {
+    microsteps 16
+}

@@ -447,8 +447,13 @@ ks resonance check x
 
 ```text
 X: sweep 5 to 130 Hz in 62.7 s at up to 6000 mm/s², accelerometer `toolhead` on `tool` at 1600 Hz (answered, chip id 0xe5)
-travel -5.01 to +0.00 mm from 150.00 and peak 30.5 mm/s (a stop at any moment included), 260 of 384 segments/s, smallest lobe 1.18 microsteps
+travel -5.01 to +0.00 mm from 150.00 and peak 30.5 mm/s (a stop at any moment included), 260 of 762 segments/s, smallest lobe 1.18 microsteps
 ```
+
+The segment figures are the most segments per second the sweep sends to
+one motor and what its board carries with 100 ms of motion queued (762
+on a current image, 384 on an STM32F103 board, less when the link is
+slower).
 
 `check` moves nothing. It configures the sensor, which takes one exchange
 with its board, so a missing or unplugged sensor is refused here. The

@@ -75,7 +75,9 @@ default-filter = """
           | test(=mesh::trident_eddy_home_z_tilt_mesh_and_a_heated_print)
           | test(=resonance_towers::full_tower_on_the_ender)
           | test(=resonance_towers::full_tower_on_the_trident)
-          | test(=resonance_towers::towers_stay_on_the_bed)))
+          | test(=resonance_towers::towers_stay_on_the_bed)
+          | test(=stepgen_compare::stepgen_compare_on_the_simulated_zero)
+          | test(=standing_segments::standing_segments_do_not_grow_the_learned_densities)))
     | (package(kiseki-printer) & binary(integration) & (
             test(=exclude_object::the_api_request_prints_what_the_gcode_command_prints)
           | test(=daemon::the_same_seed_gives_the_same_event_log)

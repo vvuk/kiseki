@@ -318,21 +318,29 @@ fn device_lost_mid_queue_faults_and_halts_the_other() {
 
 /// Starving the devices: the motion thread stalls (a host too slow) while
 /// a run of 0.05 mm chords at 150 mm/s streams (3000 moves/s), on both
-/// example printers at the firmware queue depth (64). The planner keeps at
+/// example printers at both firmware queue depths (127, the full depth,
+/// and 64, which the planner charges more cautiously). The planner keeps at
 /// least `min_queue_time` (100 ms) queued on every device (merging, and a
 /// path speed limit where merging is not enough), so an 80 ms stall is
 /// harmless; a much longer one is a device underrun, which faults the
 /// machine (halt all, homing lost), never silently.
 #[test]
 fn host_stall_within_the_queue_time_guarantee_is_harmless_on_both_printers() {
-    for name in ["ender3-skr-mini-test-fixture.kdl", "corexy-4z-ebb36.kdl"] {
+    for (name, depth) in [
+        ("ender3-skr-mini-test-fixture.kdl", None),
+        ("corexy-4z-ebb36.kdl", None),
+        ("ender3-skr-mini-test-fixture.kdl", Some(64)),
+        ("corexy-4z-ebb36.kdl", Some(64)),
+    ] {
         let cfg = config(name);
         for (stall_ms, ok) in [(80u64, true), (400, false)] {
             let q = QueueOptions {
                 test_stall: Some((Duration::from_millis(600), Duration::from_millis(stall_ms))),
                 ..QueueOptions::default()
             };
-            let (m, sim) = up(&cfg, &sim_opts([100.0, 100.0, 20.0]), q);
+            let mut so = sim_opts([100.0, 100.0, 20.0]);
+            so.queue_depth = depth;
+            let (m, sim) = up(&cfg, &so, q);
             m.move_to([Some(112.0), Some(110.0), Some(5.0)], 100.0)
                 .unwrap();
             let r = (|| {
@@ -356,7 +364,7 @@ fn host_stall_within_the_queue_time_guarantee_is_harmless_on_both_printers() {
             })();
             let st = m.motion_stats();
             println!(
-                "{name}: stall {stall_ms} ms: {r:?}; least queued {:?} ms",
+                "{name} depth {depth:?}: stall {stall_ms} ms: {r:?}; least queued {:?} ms",
                 st.min_buffered
                     .iter()
                     .map(|b| (b * 1e3).round())
@@ -393,6 +401,7 @@ fn arcs(
     exact_ratio: bool,
     fraction: f64,
     queue_time: Duration,
+    depth: Option<usize>,
 ) -> (f64, u64, u64, f64, f64) {
     let text = std::fs::read_to_string(root().join("configs/sim/corexy-4z-ebb36.kdl"))
         .unwrap()
@@ -404,6 +413,7 @@ fn arcs(
     let cfg = config_text(&format!("arcs-{bitrate}-{tol:?}-{exact_ratio}"), &text);
     let mut so = sim_opts([150.0, 150.0, 10.0]);
     so.can_bus = true;
+    so.queue_depth = depth;
     let q = QueueOptions {
         merge_tolerance: tol,
         link_fraction: fraction,
@@ -483,28 +493,36 @@ fn can_budget_exact_and_tolerance_merging_and_link_limit() {
     // Off: no link limit, no tolerance: the old rate (about 1 E segment per move).
     let raw = show(
         "1 Mbit/s, slicer E, merge 0, no link limit",
-        arcs(1_000_000, Some(0.0), false, 0.0, Duration::ZERO),
+        arcs(1_000_000, Some(0.0), false, 0.0, Duration::ZERO, None),
     );
     // Item 1: exact ratio, tolerance 0: E merges across moves with zero
     // error (one segment per constant-acceleration stretch).
     let exact = show(
         "1 Mbit/s, exact ratio, merge 0",
-        arcs(1_000_000, Some(0.0), true, 0.0, Duration::ZERO),
+        arcs(1_000_000, Some(0.0), true, 0.0, Duration::ZERO, None),
     );
     assert!(exact.1 * 20 < raw.1, "exact merging collapses E segments");
     // Item 2: slicer-rounded E, the CAN default tolerance (0.25 µstep).
     let tol = show(
         "1 Mbit/s, slicer E, merge default (0.25 on CAN)",
-        arcs(1_000_000, None, false, 0.6, Q100),
+        arcs(1_000_000, None, false, 0.6, Q100, None),
     );
     assert!(tol.1 * 10 < raw.1);
     // The queue-time guarantee may slow the start until the segment
     // density is learned.
     assert!(tol.3 > raw.3 * 0.5, "{} vs {} moves/s", tol.3, raw.3);
+    // Below the full queue depth the planner charges more cautiously: the
+    // guarantee holds (checked in `arcs`); the speed is shown, not bound
+    // (about half the unlimited rate, the sustained rate there being 334
+    // segments/s per motor while the densities are still at their priors).
+    show(
+        "1 Mbit/s, slicer E, merge default, queue depth 64",
+        arcs(1_000_000, None, false, 0.6, Q100, Some(64)),
+    );
     for b in [1_000_000u32, 250_000] {
         let r = show(
             &format!("{} kbit/s, slicer E, merge default", b / 1000),
-            arcs(b, None, false, 0.6, Q100),
+            arcs(b, None, false, 0.6, Q100, None),
         );
         assert!(
             r.2 as f64 / r.0 < 0.6 * f64::from(b) / 125.0,
@@ -515,7 +533,7 @@ fn can_budget_exact_and_tolerance_merging_and_link_limit() {
     // down so the bus stays within budget (no underrun either way).
     let slow = show(
         "250 kbit/s, slicer E, merge 0, link limit 0.6",
-        arcs(250_000, Some(0.0), false, 0.6, Duration::ZERO),
+        arcs(250_000, Some(0.0), false, 0.6, Duration::ZERO, None),
     );
     assert!(
         slow.3 < raw.3 * 0.7,

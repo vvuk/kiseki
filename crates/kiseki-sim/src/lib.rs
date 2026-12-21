@@ -40,8 +40,12 @@ pub const SIM_MOTORS: usize = 3;
 /// Most motors a simulated device can have (a stop group's motor mask is
 /// 8 bits).
 pub const MAX_SIM_MOTORS: usize = 8;
-/// Queue depth of the simulated device.
-pub const SIM_QUEUE: usize = 64;
+/// Queue depth of the simulated device (default; as the STM32 G0B1 and H7
+/// and the RP2040 images).
+pub const SIM_QUEUE: usize = 127;
+/// The other queue depth a simulated device can have
+/// ([`SimConfig::queue_depth`]; as the STM32 F103 images).
+pub const SIM_QUEUE_SHALLOW: usize = 64;
 /// Pin schedule depth.
 pub const SIM_PIN_SLOTS: usize = 8;
 /// Most microsteps per motor per motion tick the simulated step generator
@@ -779,6 +783,10 @@ pub struct SimConfig {
     pub resources: SimResources,
     /// Step limit per motor per motion tick (reported and enforced).
     pub max_steps_per_tick: u8,
+    /// Segment queue depth per motor the device has and advertises:
+    /// [`SIM_QUEUE`] (default) or [`SIM_QUEUE_SHALLOW`]; any other value is
+    /// [`SIM_QUEUE`].
+    pub queue_depth: usize,
     /// Record every step sample with its tick ([`SimOutputs::step_log`];
     /// determinism tests).
     pub record_steps: bool,
@@ -1005,6 +1013,7 @@ impl Default for SimConfig {
             link_bit_rate: 0,
             resources: SimResources::default(),
             max_steps_per_tick: SIM_MAX_STEPS_PER_TICK,
+            queue_depth: SIM_QUEUE,
             record_steps: false,
             record_host_heard: false,
             device_id: kiseki_proto::DeviceId::new(DEFAULT_SIM_ID).unwrap_or_default(),
@@ -2402,16 +2411,16 @@ trait Core: Send {
     fn hold_clock(&mut self, at: Option<Tick>);
 }
 
-type SimM<const M: usize> = kiseki_fw_core::MotionCtx<'static, M, SIM_QUEUE, SIM_PIN_SLOTS>;
-type SimL<const M: usize> = kiseki_fw_core::LinkCtx<'static, M, SIM_QUEUE, SIM_PIN_SLOTS>;
+type SimM<const M: usize, const Q: usize> = kiseki_fw_core::MotionCtx<'static, M, Q, SIM_PIN_SLOTS>;
+type SimL<const M: usize, const Q: usize> = kiseki_fw_core::LinkCtx<'static, M, Q, SIM_PIN_SLOTS>;
 
 /// The simulated chip: the firmware's split contexts (`kiseki_fw_core::ctx`,
 /// step 3), M and H in the motion tick, L in "thread mode" after it, one
 /// board HAL for both (one thread).
-struct CoreN<const M: usize> {
+struct CoreN<const M: usize, const Q: usize> {
     hal: SimHal,
-    m: SimM<M>,
-    l: SimL<M>,
+    m: SimM<M, Q>,
+    l: SimL<M, Q>,
     out: VecOut,
     hooks: Hooks,
     cfg: SimConfig,
@@ -2526,17 +2535,29 @@ fn make_core(
     hooks: Hooks,
     mtu: usize,
 ) -> Box<dyn Core> {
-    // The motor count is a const generic of the device core.
-    match cfg.resources.motors.len() {
-        0 => Box::new(CoreN::<0>::new(cfg, outputs, hooks, mtu)),
-        1 => Box::new(CoreN::<1>::new(cfg, outputs, hooks, mtu)),
-        2 => Box::new(CoreN::<2>::new(cfg, outputs, hooks, mtu)),
-        3 => Box::new(CoreN::<3>::new(cfg, outputs, hooks, mtu)),
-        4 => Box::new(CoreN::<4>::new(cfg, outputs, hooks, mtu)),
-        5 => Box::new(CoreN::<5>::new(cfg, outputs, hooks, mtu)),
-        6 => Box::new(CoreN::<6>::new(cfg, outputs, hooks, mtu)),
-        7 => Box::new(CoreN::<7>::new(cfg, outputs, hooks, mtu)),
-        _ => Box::new(CoreN::<MAX_SIM_MOTORS>::new(cfg, outputs, hooks, mtu)),
+    // The motor count and the queue depth are const generics of the
+    // device core.
+    macro_rules! with_depth {
+        ($q:expr) => {
+            match cfg.resources.motors.len() {
+                0 => Box::new(CoreN::<0, { $q }>::new(cfg, outputs, hooks, mtu)),
+                1 => Box::new(CoreN::<1, { $q }>::new(cfg, outputs, hooks, mtu)),
+                2 => Box::new(CoreN::<2, { $q }>::new(cfg, outputs, hooks, mtu)),
+                3 => Box::new(CoreN::<3, { $q }>::new(cfg, outputs, hooks, mtu)),
+                4 => Box::new(CoreN::<4, { $q }>::new(cfg, outputs, hooks, mtu)),
+                5 => Box::new(CoreN::<5, { $q }>::new(cfg, outputs, hooks, mtu)),
+                6 => Box::new(CoreN::<6, { $q }>::new(cfg, outputs, hooks, mtu)),
+                7 => Box::new(CoreN::<7, { $q }>::new(cfg, outputs, hooks, mtu)),
+                _ => Box::new(CoreN::<MAX_SIM_MOTORS, { $q }>::new(
+                    cfg, outputs, hooks, mtu,
+                )),
+            }
+        };
+    }
+    if cfg.queue_depth == SIM_QUEUE_SHALLOW {
+        with_depth!(SIM_QUEUE_SHALLOW)
+    } else {
+        with_depth!(SIM_QUEUE)
     }
 }
 
@@ -2571,7 +2592,7 @@ fn record_segment(outputs: &Arc<Mutex<SimOutputs>>, msg: &[u8]) {
     }
 }
 
-impl<const M: usize> CoreN<M> {
+impl<const M: usize, const Q: usize> CoreN<M, Q> {
     fn new(cfg: SimConfig, outputs: Arc<Mutex<SimOutputs>>, hooks: Hooks, mtu: usize) -> Self {
         if let Ok(mut o) = outputs.lock() {
             let n = cfg.resources.motors.len();
@@ -2663,9 +2684,9 @@ impl<const M: usize> CoreN<M> {
         // One `Shared` and one store of M's core per simulated device, split
         // once as the firmware does at boot (leaked: a device lives for its
         // thread).
-        let sh: &'static mut kiseki_fw_core::Shared<M, SIM_QUEUE> = Box::leak(Box::default());
+        let sh: &'static mut kiseki_fw_core::Shared<M, Q> = Box::leak(Box::default());
         let m_core = Box::leak(Box::new(core::mem::MaybeUninit::uninit()));
-        let (mut m, l): (SimM<M>, SimL<M>) = kiseki_fw_core::ctx::split(
+        let (mut m, l): (SimM<M, Q>, SimL<M, Q>) = kiseki_fw_core::ctx::split(
             sh,
             m_core,
             &hal,
@@ -2742,7 +2763,7 @@ impl<const M: usize> CoreN<M> {
     }
 }
 
-impl<const M: usize> Core for CoreN<M> {
+impl<const M: usize, const Q: usize> Core for CoreN<M, Q> {
     fn clock_now(&self) -> (Tick, bool) {
         (self.hal.clock.now(), self.hal.clock.is_frozen())
     }
@@ -3116,7 +3137,7 @@ impl<const M: usize> Core for CoreN<M> {
     }
 }
 
-impl<const M: usize> CoreN<M> {
+impl<const M: usize, const Q: usize> CoreN<M, Q> {
     /// The receive loop may take the next request: M and H took in what
     /// L forwarded (`LinkCtx::ready`) and, with backpressure, a transmit
     /// slot is free.
@@ -3187,8 +3208,8 @@ impl<const M: usize> CoreN<M> {
 /// and then read every `poll_samples` nominal periods, each entry pushed
 /// with its read tick and the entries left; an overflow or a bus error
 /// reported.
-fn accel_task<const M: usize>(
-    l: &mut SimL<M>,
+fn accel_task<const M: usize, const Q: usize>(
+    l: &mut SimL<M, Q>,
     hal: &mut SimHal,
     out: &mut VecOut,
     a: &mut SimAccel,
@@ -3237,15 +3258,15 @@ fn accel_task<const M: usize>(
 /// requests land before M, between M and H, or after H (each once L is
 /// ready for it, as the firmware's receive loop); H's chores and L's
 /// transmit work run late by up to `max_lag` ticks, in order.
-fn interleaved_tick<const M: usize>(
-    m: &mut SimM<M>,
-    l: &mut SimL<M>,
+fn interleaved_tick<const M: usize, const Q: usize>(
+    m: &mut SimM<M, Q>,
+    l: &mut SimL<M, Q>,
     hal: &mut SimHal,
     out: &mut VecOut,
     i: &mut Interleave,
 ) {
     let at = i.next() % 3;
-    let handle = |l: &mut SimL<M>, hal: &mut SimHal, out: &mut VecOut, i: &mut Interleave| {
+    let handle = |l: &mut SimL<M, Q>, hal: &mut SimHal, out: &mut VecOut, i: &mut Interleave| {
         while !i.inbox.is_empty() && l.ready() {
             let msg = i.inbox.remove(0);
             let now = hal.clock.now();

@@ -49,6 +49,20 @@ impl ChipFamily {
         }
     }
 
+    /// Segment queue depth per motor of this family's motor images, as the
+    /// firmware sets it (`QUEUE_DEPTH` in `fw/kiseki-fw-stm32/src/motion.rs`
+    /// and `fw/kiseki-fw-rp/src/motion.rs`): 64 on the F103 (20 KiB of
+    /// RAM), else the most the wire allows (`kiseki_proto::MAX_QUEUE_DEPTH`,
+    /// 127). The simulator advertises it for a board of the family.
+    pub fn segment_queue_depth(self) -> usize {
+        match self {
+            ChipFamily::F1 => 64,
+            ChipFamily::G0 | ChipFamily::H7 | ChipFamily::F4 | ChipFamily::Rp2040 => {
+                usize::from(kiseki_proto::MAX_QUEUE_DEPTH)
+            }
+        }
+    }
+
     /// Short name (`cfg(chip_family = ...)` value for the STM32 families).
     pub fn name(self) -> &'static str {
         match self {

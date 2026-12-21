@@ -40,7 +40,11 @@ use std::time::{Duration, Instant};
 /// trip per device), the same eddy sampling shift.
 /// Again for K-1203: Z homing's move to its `xy-position` runs at the X/Y
 /// homing speed, the same eddy sampling shift.
-const MOVES_DIGEST: (u64, u64) = (3000, 0x99c0_ab1e_2d1a_36a3);
+/// Again for K-1215: the queue-time segment budget replaces the per-move
+/// segment-rate limit and the simulated devices advertise 127 segments
+/// per motor instead of 64, so the moves' speed limits changed (the circle
+/// takes 3.56 s of motion; 4.14 s at depth 64). Same move count.
+const MOVES_DIGEST: (u64, u64) = (3000, 0x8709_8ddf_24cc_25e6);
 /// The wire segments sent, in order per motor: (segments, digest).
 /// Re-recorded for ksk-23tv (clock samples dithered by 0 to 1 ms, a new
 /// clock fit; again in its fix round: the queue's asynchronous samples at
@@ -49,7 +53,9 @@ const MOVES_DIGEST: (u64, u64) = (3000, 0x99c0_ab1e_2d1a_36a3);
 /// trapezoids above are unchanged. Again for K-355, as [`MOVES_DIGEST`]:
 /// same segment count, the boundaries moved.
 /// Again for K-841 and K-1203, as [`MOVES_DIGEST`].
-const SEGMENTS_DIGEST: (usize, u64) = (169, 0xbf76_3e5e_0aba_f062);
+/// Again for K-1215, as [`MOVES_DIGEST`]: the circle runs faster and its
+/// segments merge less (518 where 169 were).
+const SEGMENTS_DIGEST: (usize, u64) = (518, 0x5e5b_634d_0e13_ab75);
 
 fn up_capture(cfg: &PrinterConfig, so: &SimOptions) -> (Machine, SimPrinter) {
     let (sim, links) = SimPrinter::spawn(cfg, so).unwrap();
@@ -132,15 +138,18 @@ fn run(test: &str) -> ((u64, u64), (usize, u64), u64) {
 /// The mixed job's committed trapezoids: (moves, digest). Re-recorded
 /// for K-355, as [`MOVES_DIGEST`].
 /// Again for K-841 and K-1203, as [`MOVES_DIGEST`].
-const MIXED_MOVES_DIGEST: (u64, u64) = (400, 0x478b_1b6d_cd1b_2e00);
+/// Again for K-1215, as [`MOVES_DIGEST`]: the job takes 13.38 s of motion.
+const MIXED_MOVES_DIGEST: (u64, u64) = (400, 0x042e_324e_e8c7_6fcd);
 /// The mixed job's wire segments: (segments, digest). Re-recorded for
 /// ksk-23tv and K-355, as [`SEGMENTS_DIGEST`].
 /// Again for K-841 and K-1203, as [`MOVES_DIGEST`].
-const MIXED_SEGMENTS_DIGEST: (usize, u64) = (1503, 0x1ad1_ab72_3957_4568);
+/// Again for K-1215, as [`MIXED_MOVES_DIGEST`] (1481 segments where 1503
+/// were); the action instants after the dwell moved with the moves.
+const MIXED_SEGMENTS_DIGEST: (usize, u64) = (1481, 0x081d_f6b0_bc00_0212);
 /// The mixed job's print actions in firing order, with their instants
 /// (`ActionContext::at`) as nanoseconds after the first action's: digest
 /// of the debug text of the log.
-const MIXED_ACTIONS_DIGEST: u64 = 0x5fa2_f6f1_94d3_eb03;
+const MIXED_ACTIONS_DIGEST: u64 = 0x975b_2a75_674a_7b9b;
 
 /// The labels of the mixed job's actions in the order they must fire.
 const MIXED_ORDER: [&str; 8] = ["a1", "a2", "a3", "d1", "d2", "d3", "e1", "e2"];

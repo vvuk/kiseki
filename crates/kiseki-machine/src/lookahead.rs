@@ -77,6 +77,10 @@ pub struct MoveSpec {
     /// queued (set by the queue; the transform stage advances the move's
     /// filament with it, `crate::shaping`).
     pub advance: (f64, f64),
+    /// Per motor class of the move's segment count as the planner
+    /// predicted it (set by the machine; learned at commit in the same
+    /// class).
+    pub(crate) seg_class: crate::seg_budget::SegClasses,
 }
 
 impl MoveSpec {
@@ -104,6 +108,7 @@ impl MoveSpec {
             accel,
             v_junction: 0.0,
             advance: (0.0, 0.0),
+            seg_class: Default::default(),
         })
     }
 
@@ -119,6 +124,7 @@ impl MoveSpec {
             accel: 1.0,
             v_junction: 0.0,
             advance: (0.0, 0.0),
+            seg_class: Default::default(),
         }
     }
 

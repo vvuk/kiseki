@@ -66,6 +66,7 @@ pub use peripherals::{FanStatus, LedStatus, SensorStatus};
 pub use probe::{PointProbe, ProbeKind};
 mod queue;
 pub mod resonance;
+mod seg_budget;
 pub mod shaping;
 pub use shaping::Shaping;
 #[cfg(feature = "sim")]
