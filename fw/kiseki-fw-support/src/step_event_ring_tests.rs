@@ -153,6 +153,80 @@ struct Io {
     /// the H7's are about 0.6 to 0.9, K-765 review note 6). Charged after
     /// the write is logged.
     wcost: u32,
+    /// [`Short`]: whole-counter reads so far, and the farthest ahead a
+    /// compare was armed (device ticks).
+    full_reads: Cell<u32>,
+    max_ahead: u32,
+    /// [`Short`]: a short read takes half a device tick.
+    half: Cell<bool>,
+    /// Device ticks arming the compare takes (0: none): a compare instant
+    /// can pass while it is armed (the post-arm read's case).
+    acost: u32,
+}
+
+/// The STM32F103's counter as its player sees it (`chip/f1.rs`): a whole
+/// read ([`StepIo::now`]) is the cascaded TIM2/TIM3 pair, three APB1
+/// loads (2 device ticks, counted in [`Io::full_reads`]); a short read is
+/// TIM2's low 16 bits, one load (half a device tick: the counter moves on
+/// with the polls, so the player's waits end by themselves); each read
+/// returns the counter at its start; the compare is
+/// 16 bits wide: armed for `at`, it matches at the first instant whose
+/// low 16 bits are `at`'s, which is `at` itself only when it is less than
+/// 2^16 ticks ahead (an instant further ahead matches early, an instant
+/// past matches 2^16 ticks later, as CCR1 against CNT). A player that
+/// waits on the whole counter fails the test.
+struct Short<'a>(&'a mut Io);
+
+impl StepIo for Short<'_> {
+    const STEP_PORTS: usize = MAX_STEP_PORTS;
+    const SHORT_MASK: u32 = 0xFFFF;
+    fn now(&self) -> u32 {
+        let io = &*self.0;
+        io.full_reads.set(io.full_reads.get() + 1);
+        let v = io.t.get();
+        io.t.set(v.wrapping_add(2));
+        v
+    }
+    fn now_short(&self) -> u32 {
+        let io = &*self.0;
+        let v = io.t.get();
+        io.half.set(!io.half.get());
+        if !io.half.get() {
+            io.t.set(v.wrapping_add(1));
+        }
+        v & 0xFFFF
+    }
+    fn wait_until(&mut self, _: u32) {
+        panic!("the short-counter player waited on the whole counter");
+    }
+    fn arm(&mut self, at: u32) {
+        let t = self.0.t.get();
+        let ahead = at.wrapping_sub(t);
+        if (ahead as i32) > 0 {
+            self.0.max_ahead = self.0.max_ahead.max(ahead);
+        }
+        let d = ahead & 0xFFFF;
+        self.0.armed = Some(t.wrapping_add(if d == 0 { 0x1_0000 } else { d }));
+        self.0.t.set(t.wrapping_add(self.0.acost));
+    }
+    fn disarm(&mut self) {
+        self.0.disarm();
+    }
+    fn pend(&mut self) {
+        self.0.pend();
+    }
+    fn step_word(&mut self, w: u32) {
+        self.0.step_word(w);
+    }
+    fn dir_word(&mut self, port: usize, w: u32) {
+        self.0.dir_word(port, w);
+    }
+    fn step_port_word(&mut self, port: usize, w: u32) {
+        self.0.step_port_word(port, w);
+    }
+    fn settle(&mut self) {
+        self.0.settle();
+    }
 }
 
 impl Io {
@@ -173,6 +247,7 @@ impl StepIo for Io {
     }
     fn arm(&mut self, at: u32) {
         self.armed = Some(at);
+        self.t.set(self.t.get().wrapping_add(self.acost));
     }
     fn disarm(&mut self) {
         self.armed = None;
@@ -235,6 +310,8 @@ struct Rig<const M: usize = MM, const P: usize = 1> {
     last_due: Option<u32>,
     want: [Vec<Want>; M],
     events_per_tick: Vec<u32>,
+    /// The player and the tick's arming through [`Short`] (the F103).
+    short: bool,
 }
 
 impl Rig {
@@ -286,6 +363,10 @@ impl<const M: usize, const P: usize> Rig<M, P> {
                 pended: false,
                 log: Vec::new(),
                 wcost: 0,
+                full_reads: Cell::new(0),
+                max_ahead: 0,
+                half: Cell::new(false),
+                acost: 0,
             },
             late,
             lead: timing.lead,
@@ -294,6 +375,7 @@ impl<const M: usize, const P: usize> Rig<M, P> {
             last_due: None,
             want: core::array::from_fn(|_| Vec::new()),
             events_per_tick: Vec::new(),
+            short: false,
         }
     }
 
@@ -338,7 +420,11 @@ impl<const M: usize, const P: usize> Rig<M, P> {
         }
         let before = self.merger.stats.events + self.merger.stats.dirs;
         if self.merger.tick_end(&*self.ring, now) {
-            self.ring.arm_idle(&mut self.io, self.lead);
+            if self.short {
+                self.ring.arm_idle(&mut Short(&mut self.io), self.lead);
+            } else {
+                self.ring.arm_idle(&mut self.io, self.lead);
+            }
         }
         self.events_per_tick
             .push(self.merger.stats.events + self.merger.stats.dirs - before);
@@ -382,11 +468,25 @@ impl<const M: usize, const P: usize> Rig<M, P> {
                 self.io.t.set(at);
             }
             self.io.armed = None;
-            self.player.service::<STATS_FULL, RING_EVENTS, Io>(
-                &*self.ring,
-                &mut self.io,
-                &self.shared,
-            );
+            if self.short {
+                // One whole-counter read per entry; a capped run's return
+                // takes two more (`yield_at`).
+                let (reads, capped) = (self.io.full_reads.get(), self.player.stats.capped);
+                self.player.service::<STATS_FULL, RING_EVENTS, Short>(
+                    &*self.ring,
+                    &mut Short(&mut self.io),
+                    &self.shared,
+                );
+                let n = self.io.full_reads.get() - reads;
+                let extra = 2 * (self.player.stats.capped - capped);
+                assert_eq!(n, 1 + extra, "whole-counter reads in one entry");
+            } else {
+                self.player.service::<STATS_FULL, RING_EVENTS, Io>(
+                    &*self.ring,
+                    &mut self.io,
+                    &self.shared,
+                );
+            }
         }
         panic!("player did not settle");
     }
@@ -567,8 +667,22 @@ fn random_run_on<const M: usize, const P: usize>(
     ticks: u32,
     make: impl FnOnce(u32) -> Rig<M, P>,
 ) -> Rig<M, P> {
+    random_run_from(seed, None, n, vmax, skip, ticks, make)
+}
+
+/// [`random_run_on`] from base tick `base` (`None`: one from the seed).
+fn random_run_from<const M: usize, const P: usize>(
+    seed: u64,
+    base: Option<u32>,
+    n: usize,
+    vmax: f64,
+    skip: f64,
+    ticks: u32,
+    make: impl FnOnce(u32) -> Rig<M, P>,
+) -> Rig<M, P> {
     let mut s = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
-    let base = (rng(&mut s) as u32) | 0xF000_0000;
+    let drawn = (rng(&mut s) as u32) | 0xF000_0000;
+    let base = base.unwrap_or(drawn);
     let mut rig = make(base);
     let (t, lead) = (rig.t, LEAD_TICKS * rig.t);
     let one = (1i64 << CHORD_BITS) as f64;
@@ -2033,5 +2147,460 @@ fn f4_player_is_the_h7_player_and_keeps_up_late() {
                 "{late} late, {rate} per motor and tick: lag {worst}"
             );
         }
+    }
+}
+
+// ------------------------------------------------------------ F103
+
+/// The F103 player's rules ([`F1_RING`]: the G0's at 8 MHz, run cap 4,
+/// entry overhead 2).
+const F1_TIMING: RingTiming = F1_RING.timing(8_000_000);
+/// The F103 ring's motion tick: 5 kHz, the G0's.
+const F1T: u32 = crate::step_interval::G0_RING_PERIOD;
+/// The Sovol SV08 main board: X STEP PE2 DIR PE0, Y PB8/PB6, Z1 PD3/PD1,
+/// Z2 PD7/PD5, Z3 PC0/PE5 (DIR on another port), Z4 PD11/PD9; STEP ports
+/// B, C, D, E.
+const SV08: [(&str, &str); 6] = [
+    ("PE2", "PE0"),
+    ("PB8", "PB6"),
+    ("PD3", "PD1"),
+    ("PD7", "PD5"),
+    ("PC0", "PE5"),
+    ("PD11", "PD9"),
+];
+
+/// The SV08 main board's merger, ring and player on the F103's counter
+/// ([`Short`]), the player entered `late` ticks after each instant.
+fn sv08_rig(base: u32, late: u32, budget: u32) -> Rig<6, 4> {
+    let map = map_of(SV08, &[]);
+    let m = Merger::with_ports(map.bits, map.step, F1T, F1_TIMING, budget);
+    let mut rig = Rig::with(map, F1T, m, F1_TIMING, base, late);
+    rig.short = true;
+    rig
+}
+
+/// A base 3 to 300 ticks below a 16-bit wrap of the counter (the 32-bit
+/// one at some seeds): the first runs straddle it.
+fn base_near_a_wrap(s: &mut u64) -> u32 {
+    let r = rng(s) as u32;
+    let hi = if r & 7 == 0 {
+        0xFFFF_0000
+    } else {
+        r & 0xFFFF_0000
+    };
+    hi | (0xFFFF - 3 - (r >> 4) % 300)
+}
+
+/// [`extend_short`] is never above the true counter and exact below the
+/// short period: for readings around the 16- and 32-bit wraps and every
+/// elapsed count up to 2^16 + 16 and around 4 x 2^16.
+#[test]
+fn extend_short_never_above_the_truth() {
+    let mask = 0xFFFFu32;
+    for last in [0u32, 1, 0xFFFE, 0xFFFF, 0x1_0000, 0x1234_FFF0, 0xFFFF_FFF8] {
+        let elapsed = (0u32..0x1_0010).chain(0x3_FFF0..0x4_0010);
+        for e in elapsed {
+            let truth = last.wrapping_add(e);
+            let x = extend_short(last, truth & mask, mask);
+            let got = x.wrapping_sub(last);
+            assert!(got <= e, "last {last:#x} elapsed {e}: {got}");
+            assert_eq!(x & mask, truth & mask);
+            if e <= mask {
+                assert_eq!(x, truth, "last {last:#x} elapsed {e}");
+            }
+        }
+    }
+    // The whole counter's mask is the identity.
+    assert_eq!(extend_short(5, 0xDEAD_BEEF, u32::MAX), 0xDEAD_BEEF);
+}
+
+/// The SV08 main board on the F103's counter, seeded runs started just
+/// below a 16-bit wrap (runs, waits and pulses straddle wraps: about 2.4
+/// per run), the player on time up to 1.5 times the limit and 20 us late
+/// at every entry up to the limit: counts exact per motor and direction, every pulse, period
+/// and DIR rule on the pins (never shorter for the low-half waits), one
+/// whole-counter read per entry (two more after a capped run), the
+/// compare never armed more than three motion ticks ahead (the 16-bit
+/// compare's range is 2^16: 13.6 motion ticks), nothing lost.
+#[test]
+fn f1_sv08_runs_on_the_short_counter_keep_every_rule() {
+    let l = f1_ring(6, 6, 4);
+    let wide = F1T / l.event_budget;
+    let mut farthest = 0;
+    for seed in 500..=540u64 {
+        let mut s = seed | 1;
+        let base = base_near_a_wrap(&mut s);
+        // On time: up to 1.5 times the limit (coarsened ticks); 20 us late
+        // at every entry: up to the limit.
+        let late = if seed % 2 == 0 { 0 } else { 160 };
+        let vmax = if late == 0 {
+            [1.5, 2.0, 3.0][seed as usize % 3]
+        } else {
+            [1.5, 2.0][seed as usize % 2]
+        };
+        let n = 1 + seed as usize % 6;
+        let rig = random_run_from(seed, Some(base), n, vmax, 0.1, 100, |b| {
+            sv08_rig(b, late, l.event_budget)
+        });
+        assert_eq!(rig.merger.stats.lost, 0, "seed {seed}");
+        check_steps(
+            &rig,
+            f64::from(wide),
+            f64::from(late) + 6.0 * f64::from(F1_TIMING.min_period),
+        );
+        step_events_of(&rig.io.log);
+        assert!(rig.player.stats.entries > 0);
+        farthest = farthest.max(rig.io.max_ahead);
+        // The F103's ring (128 events) holds what was in it at once.
+        let most = rig.merger.stats.ring_max as usize;
+        assert!(
+            most <= F1_RING.ring_events,
+            "seed {seed}: {most} events at once"
+        );
+        assert!(ring_holds(F1_RING.ring_events, l.event_budget, 6));
+    }
+    std::println!("F103: farthest compare armed {farthest} ticks ahead");
+    assert!(farthest <= 3 * F1T, "compare armed {farthest} ahead");
+    assert!(farthest > F1T, "the catch-up's armed instants were seen");
+}
+
+/// The player late at every entry (20 and 25 us: a long PRIMASK section
+/// each time) on the SV08 map up to the F103's limit, and 20 us late at
+/// 1.5 times it: nothing lost, the lag within the lateness plus three
+/// least periods (the whole-counter read at each entry judges the
+/// lateness). Above that (25 us late at 1.5 times the limit, or twice the
+/// limit: four STEP writes per entry, the G0's run cap) the lag grows
+/// past the bound, nothing lost; a load above the limit raises `Late`.
+#[test]
+fn f1_late_player_keeps_up() {
+    let l = f1_ring(6, 6, 4);
+    let one = (1i64 << CHORD_BITS) as f64;
+    let lead = LEAD_TICKS * F1T;
+    for late in [160u32, 200] {
+        for rate in [1.0, f64::from(l.steps_per_tick), 3.0] {
+            if late == 200 && rate > f64::from(l.steps_per_tick) {
+                continue;
+            }
+            let base = 0xFFFF_F000u32;
+            let mut rig = sv08_rig(base, late, l.event_budget);
+            let mut p: [i64; 6] = core::array::from_fn(|m| (m as i64) << 21);
+            for k in 0..600u32 {
+                let now = base.wrapping_add(k * F1T);
+                for (m, pm) in p.iter_mut().enumerate() {
+                    *pm = rig.sample(m, *pm, (rate * one) as i32, now.wrapping_add(lead));
+                }
+                rig.end_tick(now);
+            }
+            let pins = decode(&rig);
+            let mut worst = 0f64;
+            for m in 0..6 {
+                for (pl, w) in pins[m].iter().zip(&rig.want[m]) {
+                    worst = worst.max(f64::from(pl.rise.wrapping_sub(base)) - w.ideal.floor());
+                }
+            }
+            std::println!(
+                "F103 {late} late, {rate} per motor: worst lag {worst}, {} events at once",
+                rig.merger.stats.ring_max
+            );
+            assert!(rig.merger.stats.ring_max as usize <= F1_RING.ring_events);
+            assert_eq!(rig.merger.stats.lost, 0, "{late} late, {rate} per motor");
+            assert!(
+                worst <= f64::from(late + 3 * F1_TIMING.min_period),
+                "{late} late, {rate} per motor: lag {worst}"
+            );
+        }
+    }
+}
+
+/// An event armed further ahead than the 16-bit compare reaches (3 x
+/// 2^16 + 777 ticks, which normal running never does): the compare
+/// matches early at each wrap, the player finds nothing near and arms
+/// again; the step is written at its due tick, never before, once.
+#[test]
+fn f1_a_compare_beyond_its_range_plays_on_time() {
+    let base = 0x0123_4000u32;
+    let mut rig = Rig::new(base, 0, 28);
+    rig.short = true;
+    rig.player = RingPlayer::new(F1_TIMING);
+    let due = base.wrapping_add(3 * 0x1_0000 + 777);
+    assert!(rig.ring.push(&RingEvent {
+        due: due.wrapping_sub(100),
+        words: [1 << 8],
+        port: 0,
+        steps: 0,
+    }));
+    assert!(rig.ring.push(&step_ev(due, 0)));
+    rig.ring.arm_idle(&mut Short(&mut rig.io), F1_TIMING.lead);
+    rig.play(due.wrapping_add(F1T));
+    let steps: Vec<_> = rig
+        .io
+        .log
+        .iter()
+        .filter(|(_, w)| matches!(w, Wr::Step(_, x) if *x & 1 != 0))
+        .collect();
+    assert_eq!(steps.len(), 1, "{:?}", rig.io.log);
+    let at = steps[0].0;
+    assert!(
+        (at.wrapping_sub(due) as i32) >= 0,
+        "step at {at}, due {due}"
+    );
+    assert!(at.wrapping_sub(due) < 16, "step at {at}, due {due}");
+    // Three early matches (one per wrap) and the entry that plays it.
+    assert!(rig.player.stats.entries >= 4, "{:?}", rig.player.stats);
+    assert!(rig.ring.is_empty());
+}
+
+/// The compare instant passes while the player arms it (an arm slower
+/// than `near - lead`, which no rig reaches otherwise): the fresh counter
+/// read after the arm sees it and the run plays the event on time in the
+/// same entry, on the whole counter (G0, H7, F4) and on the F103's short
+/// one. Without that read the player would return armed for an instant
+/// already past, and the step would wait for the counter to come round
+/// (S5 review note 8).
+#[test]
+fn a_compare_passed_while_arming_plays_on() {
+    for short in [false, true] {
+        let timing = if short { F1_TIMING } else { TIMING };
+        // Just beyond `near`: the player arms rather than plays at once.
+        let ahead = timing.near + 1;
+        for base in [0x0123_4000u32, 0x0001_FFF0, 0xFFFF_FFF0] {
+            let mut rig = Rig::new(base, 0, 28);
+            rig.short = short;
+            rig.player = RingPlayer::new(timing);
+            let due = base.wrapping_add(ahead);
+            assert!(rig.ring.push(&step_ev(due, 0)));
+            // Arming takes past `due - lead`, the instant armed.
+            rig.io.acost = ahead - timing.lead + 2;
+            let out = if short {
+                rig.player.service::<STATS_FULL, RING_EVENTS, _>(
+                    &rig.ring,
+                    &mut Short(&mut rig.io),
+                    &rig.shared,
+                )
+            } else {
+                service(&mut rig)
+            };
+            assert!(
+                matches!(out, Outcome::Idle),
+                "short {short}, base {base:#x}: {out:?}"
+            );
+            assert!(rig.ring.is_empty(), "short {short}, base {base:#x}");
+            let steps: Vec<u32> = rig
+                .io
+                .log
+                .iter()
+                .filter(|(_, w)| matches!(w, Wr::Step(_, x) if *x & 1 != 0))
+                .map(|(t, _)| *t)
+                .collect();
+            assert_eq!(steps.len(), 1, "short {short}: {:?}", rig.io.log);
+            let late = steps[0].wrapping_sub(due);
+            assert!(
+                (late as i32) >= 0,
+                "short {short}: early by {}",
+                late.wrapping_neg()
+            );
+            assert!(late < 8, "short {short}: {late} ticks late");
+        }
+    }
+}
+
+/// The F103's counter with a stall injected after a DIR store, before the
+/// read that follows it ([`f1_a_stall_past_the_short_counter_never_writes_early`]):
+/// each read returns the counter at its start (a whole read 2 ticks, a
+/// short one 1), the compare is 16 bits wide.
+struct StallIo {
+    t: Cell<u32>,
+    stall: Cell<u32>,
+    ccr: Cell<Option<u32>>,
+    pended: Cell<bool>,
+    /// (counter, DIR store, word).
+    log: Vec<(u32, bool, u32)>,
+}
+
+impl StepIo for StallIo {
+    const STEP_PORTS: usize = 1;
+    const SHORT_MASK: u32 = 0xFFFF;
+    fn now(&self) -> u32 {
+        let v = self.t.get();
+        self.t.set(v.wrapping_add(2));
+        v
+    }
+    fn now_short(&self) -> u32 {
+        let v = self.t.get();
+        self.t.set(v.wrapping_add(1));
+        v & 0xFFFF
+    }
+    fn wait_until(&mut self, _: u32) {
+        panic!("the short-counter player waited on the whole counter");
+    }
+    fn arm(&mut self, at: u32) {
+        self.ccr.set(Some(at & 0xFFFF));
+    }
+    fn disarm(&mut self) {}
+    fn pend(&mut self) {
+        self.pended.set(true);
+    }
+    fn step_word(&mut self, w: u32) {
+        self.log.push((self.t.get(), false, w));
+    }
+    fn step_port_word(&mut self, _: usize, w: u32) {
+        self.step_word(w);
+    }
+    fn dir_word(&mut self, _: usize, w: u32) {
+        let t = self.t.get();
+        self.log.push((t, true, w));
+        self.t.set(t.wrapping_add(self.stall.replace(0)));
+    }
+    fn settle(&mut self) {}
+}
+
+/// A DIR event, then a STEP of the same motor due `after` ticks after the
+/// DIR's true write, with a stall of `stall` ticks inside the DIR store;
+/// entries at the first instant the 16-bit compare matches. The true
+/// DIR-to-STEP gap, or `None` when nothing played.
+fn f1_stall_case(stall: u32, after: u32) -> Option<u32> {
+    let tm = F1_TIMING;
+    let ring: Box<EventRing<128, 1>> = Box::new(EventRing::new());
+    let mut p: RingPlayer<1> = RingPlayer::new(tm);
+    let shared = SharedPlayStats::new();
+    let base = 0x0001_0000u32 - 40;
+    let mut io = StallIo {
+        t: Cell::new(base),
+        stall: Cell::new(stall),
+        ccr: Cell::new(None),
+        pended: Cell::new(false),
+        log: Vec::new(),
+    };
+    let dir_due = base + 10;
+    let step_due = dir_due.wrapping_add(stall).wrapping_add(after);
+    assert!(ring.push(&RingEvent {
+        due: dir_due,
+        words: [1 << 3],
+        port: 0,
+        steps: 0,
+    }));
+    assert!(ring.push(&RingEvent {
+        due: step_due,
+        words: [1 << 2],
+        port: STEP_EVENT,
+        steps: 1,
+    }));
+    io.t.set(dir_due - tm.lead);
+    for _ in 0..20 {
+        let _ = p.service::<0, 128, StallIo>(&ring, &mut io, &shared);
+        if ring.is_empty() {
+            break;
+        }
+        let now = io.t.get();
+        if io.pended.replace(false) {
+            continue;
+        }
+        let d = io.ccr.get()?.wrapping_sub(now) & 0xFFFF;
+        io.t.set(now.wrapping_add(if d == 0 { 0x1_0000 } else { d }));
+    }
+    let dir = io.log.iter().find(|e| e.1)?.0;
+    let step = io.log.iter().find(|e| !e.1 && e.2 == 1 << 2)?.0;
+    Some(step.wrapping_sub(dir))
+}
+
+/// A stall of more than 2^16 ticks inside a run (which cannot happen at
+/// level 0, `extend_short`) leaves the run's last write below the truth,
+/// so the next entry's DIR-setup guard does not see it. A STEP due right
+/// after the DIR still never goes early: it needs a compare armed `lead`
+/// ahead of a read taken after the arm, so it plays at least the DIR
+/// setup after the DIR's true write, or a 16-bit period late.
+#[test]
+fn f1_a_stall_past_the_short_counter_never_writes_early() {
+    let mut played = 0;
+    let mut cases = 0;
+    for stall in [0u32, 1000, 65_000, 70_000, 100_000, 140_000] {
+        // The merger spaces a STEP's due at least the DIR setup after its
+        // DIR's: without a stall the STEP's due is `after` past the DIR's.
+        let first = if stall == 0 { F1_TIMING.dir_setup } else { 0 };
+        for after in first..40u32 {
+            cases += 1;
+            if let Some(gap) = f1_stall_case(stall, after) {
+                played += 1;
+                assert!(
+                    gap >= F1_TIMING.dir_setup,
+                    "stall {stall}, STEP {after} ticks after DIR: {gap} < {}",
+                    F1_TIMING.dir_setup
+                );
+            }
+        }
+    }
+    assert_eq!(played, cases);
+}
+
+/// A lock-out mid-run on the SV08 map on the F103's counter: pins +
+/// dropped = every step.
+#[test]
+fn f1_drop_all_counts_every_step_not_played() {
+    let one = 1i64 << CHORD_BITS;
+    let lead = LEAD_TICKS * F1T;
+    let budget = f1_ring(6, 6, 4).event_budget;
+    for seed in 600..=620u64 {
+        let mut s = seed | 1;
+        let base = base_near_a_wrap(&mut s);
+        let mut rig = sv08_rig(base, 0, budget);
+        let mut p = [0i64; 6];
+        let stop = 10 + (rng(&mut s) % 20) as u32;
+        let mut total = 0u64;
+        for k in 0..=stop {
+            let now = base.wrapping_add(k * F1T);
+            for m in 0..6 {
+                let v = ((m as i64 % 2 + 1) * one) + (rng(&mut s) % (one as u64)) as i64 / 2;
+                let before = p[m].div_euclid(one);
+                p[m] = rig.sample(m, p[m], v as i32, now.wrapping_add(lead));
+                total += (p[m].div_euclid(one) - before).unsigned_abs();
+            }
+            if k < stop {
+                rig.end_tick(now);
+            }
+        }
+        let d = rig.player.drop_all(&*rig.ring);
+        let dropped = rig.ring.steps_in(d) + rig.merger.clear();
+        assert!(rig.ring.is_idle() && rig.ring.is_empty());
+        let played = decode(&rig).iter().map(Vec::len).sum::<usize>() as u64;
+        assert_eq!(played + u64::from(dropped), total, "seed {seed}");
+        assert!(dropped > 0);
+    }
+}
+
+/// One motor on one STEP port (the F103CB fixture: PB13 STEP, PB14 DIR)
+/// at its limit, 16 steps a tick, reversing every 40 ticks, the player
+/// on time and 20 us late at every entry: nothing lost, every rule on the
+/// pins, and the most events in the ring at once within the F103's 128
+/// (the bound [`ring_holds`] checks at build time: 68).
+#[test]
+fn f1_one_motor_at_the_limit_fits_the_ring() {
+    let l = f1_ring(1, 1, 1);
+    assert!(ring_holds(F1_RING.ring_events, l.event_budget, 1));
+    let one = (1i64 << CHORD_BITS) as f64;
+    let lead = LEAD_TICKS * F1T;
+    for late in [0u32, 160] {
+        let base = 0xFFFF_0000u32 - 1234;
+        let map = map_of([("PB13", "PB14")], &[]);
+        let m = Merger::with_ports(map.bits, map.step, F1T, F1_TIMING, l.event_budget);
+        let mut rig: Rig<1, 1> = Rig::with(map, F1T, m, F1_TIMING, base, late);
+        rig.short = true;
+        let mut p = 0i64;
+        for k in 0..400u32 {
+            let now = base.wrapping_add(k * F1T);
+            let sign = if (k / 40) % 2 == 0 { 1.0 } else { -1.0 };
+            let v = sign * f64::from(l.steps_per_tick) * one;
+            p = rig.sample(0, p, v as i32, now.wrapping_add(lead));
+            rig.end_tick(now);
+        }
+        rig.drain(base.wrapping_add(400 * F1T));
+        assert_eq!(rig.merger.stats.lost, 0, "{late} late");
+        check_steps(
+            &rig,
+            f64::from(F1T / l.event_budget),
+            f64::from(late) + 6.0 * f64::from(F1_TIMING.min_period),
+        );
+        let most = rig.merger.stats.ring_max;
+        std::println!("F103CB {late} late: {most} events at once");
+        assert!(most <= 100, "{most} events at once");
     }
 }

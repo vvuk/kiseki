@@ -1136,7 +1136,11 @@ impl<const W: usize> RingPlayer<W> {
                 shared.publish_lean(&self.stats);
             }
         }
-        let run = io.now().wrapping_sub(entry).wrapping_add(self.t.overhead);
+        // A short counter: extended from the entry read (a run is far
+        // shorter than the short counter's period, `family_valid`).
+        let run = now_in_run(io, entry)
+            .wrapping_sub(entry)
+            .wrapping_add(self.t.overhead);
         self.stats.busy = self.stats.busy.wrapping_add(run);
         if S >= STATS_FULL && run > self.stats.run_max {
             self.stats.run_max = run;
@@ -1181,7 +1185,7 @@ impl<const W: usize> RingPlayer<W> {
             if (at.wrapping_sub(now) as i32) > self.t.near as i32 {
                 let c = at.wrapping_sub(self.t.lead);
                 io.arm(c);
-                if (c.wrapping_sub(io.now()) as i32) > 0 {
+                if (c.wrapping_sub(now_in_run(io, now)) as i32) > 0 {
                     return Outcome::Armed(c);
                 }
                 // The compare passed while arming: play on.
@@ -1193,8 +1197,8 @@ impl<const W: usize> RingPlayer<W> {
                 }
                 writes = writes.wrapping_add(1);
             }
-            io.wait_until(at);
-            now = self.write::<S, IO>(io, &e);
+            wait_in_run(io, now, at);
+            now = self.write::<S, IO>(io, &e, now);
             ring.pop();
         }
     }
@@ -1203,13 +1207,14 @@ impl<const W: usize> RingPlayer<W> {
     /// read after it. A STEP event: every STEP port's non-zero set word
     /// in port order (one port: its word, always), the writes settled
     /// ([`StepIo::settle`]), the counter read, the high time, every reset
-    /// word, settled, the counter read.
+    /// word, settled, the counter read. `now`: the run's last counter
+    /// reading (the base a short counter's reads extend, [`now_in_run`]).
     #[inline(always)]
-    fn write<const S: u8, IO: StepIo>(&mut self, io: &mut IO, e: &RingEvent<W>) -> u32 {
+    fn write<const S: u8, IO: StepIo>(&mut self, io: &mut IO, e: &RingEvent<W>, now: u32) -> u32 {
         self.prev_due = e.due;
         if !e.is_step() {
             io.dir_word(usize::from(e.port), e.words.first().copied().unwrap_or(0));
-            let w = io.now();
+            let w = now_in_run(io, now);
             self.last_write = w;
             if S >= STATS_FULL {
                 self.stats.dirs = self.stats.dirs.wrapping_add(1);
@@ -1222,16 +1227,16 @@ impl<const W: usize> RingPlayer<W> {
             }
         }
         io.settle();
-        let s = io.now();
+        let s = now_in_run(io, now);
         self.last_write = s;
-        io.wait_until(s.wrapping_add(self.t.high));
+        wait_in_run(io, s, s.wrapping_add(self.t.high));
         for (k, w) in e.words.iter().enumerate() {
             if W == 1 || *w != 0 {
                 io.step_port_word(k, w.rotate_left(16));
             }
         }
         io.settle();
-        let n = io.now();
+        let n = now_in_run(io, s);
         self.last_low = n;
         if S >= STATS_LEAN {
             self.stats.steps = self.stats.steps.wrapping_add(u32::from(e.steps));
@@ -1268,6 +1273,82 @@ impl<const W: usize> RingPlayer<W> {
             io.pend();
         }
         Outcome::Armed(c)
+    }
+}
+
+// ------------------------------------------------------------ short counter
+
+/// The whole counter value of a short reading `short` (the low bits
+/// `mask`, `2^k - 1`, of the counter) taken after the whole value `last`:
+/// `last` plus the short difference.
+///
+/// With `E` the counter units between the two readings, the result is
+/// `last + (E mod 2^k)`: **never above the true value** (`E mod 2^k <=
+/// E`), and **exactly it** while `E < 2^k` (on the STM32F103's 16 bits at
+/// 8 MHz: 8.19 ms). The precise-ring player extends every read inside a
+/// run from the run's previous reading (at most a few microseconds apart:
+/// the player runs at the highest interrupt level, nothing it does waits
+/// longer than [`RingTiming::near`] plus [`RingTiming::lead`]; on the
+/// F103 nothing preempts it, no flash is programmed at run time, and a
+/// debug halt freezes the whole counter), so every value it times from is
+/// exact.
+///
+/// Were two readings ever more than `2^k` apart, every value after them
+/// would be below the truth by a multiple of `2^k`. Inside the run that
+/// only lengthens the waits ([`wait_in_run`]). But the run's stored last
+/// write and last low edge would then be below the truth too, so the next
+/// entry's guards on them (DIR setup, STEP low, least period:
+/// `RingPlayer::target`) would take them as long past and not hold its
+/// event back: that case is not covered by this argument. What still
+/// keeps a write from being early is the arming: a STEP not yet due is
+/// written only after a compare armed [`RingTiming::lead`] ahead of a
+/// counter read taken after the arm, so the lost wrap delays an event
+/// close to the last write by up to one `2^k` period rather than playing
+/// it early (host-tested with stalls of up to 140 000 ticks inside a DIR
+/// store: the DIR setup holds).
+#[inline(always)]
+pub const fn extend_short(last: u32, short: u32, mask: u32) -> u32 {
+    last.wrapping_add(short.wrapping_sub(last) & mask)
+}
+
+/// A counter reading inside a player run: the whole counter
+/// ([`StepIo::now`]) on an I/O without a short counter (the code as
+/// without the hook), else [`StepIo::now_short`] extended from the run's
+/// previous reading `last` ([`extend_short`]).
+#[inline(always)]
+fn now_in_run<IO: StepIo>(io: &IO, last: u32) -> u32 {
+    if IO::SHORT_MASK == u32::MAX {
+        io.now()
+    } else {
+        extend_short(last, io.now_short(), IO::SHORT_MASK)
+    }
+}
+
+/// Wait inside a run until the counter has reached `at`, `last` the run's
+/// previous reading: [`StepIo::wait_until`] on an I/O without a short
+/// counter; else polls of [`StepIo::now_short`] alone against the short
+/// difference `at - last` ([`crate::step::short_wait_over`]: never
+/// shorter, whatever happens between the polls). A wait longer than the
+/// short counter can time (never inside a run: the player waits at most
+/// [`RingTiming::near`] or a pulse) extends each poll from the one
+/// before.
+#[inline(always)]
+fn wait_in_run<IO: StepIo>(io: &mut IO, last: u32, at: u32) {
+    if IO::SHORT_MASK == u32::MAX {
+        io.wait_until(at);
+        return;
+    }
+    let d = at.wrapping_sub(last);
+    if (d as i32) <= 0 {
+        return;
+    }
+    if d <= IO::SHORT_MASK {
+        while !crate::step::short_wait_over(io.now_short(), last, d, IO::SHORT_MASK) {}
+        return;
+    }
+    let mut now = last;
+    while (at.wrapping_sub(now) as i32) > 0 {
+        now = extend_short(now, io.now_short(), IO::SHORT_MASK);
     }
 }
 
@@ -1556,7 +1637,7 @@ impl RingCostTerms {
 /// What the precise-ring output takes from a chip family: its cost terms
 /// and the few constants that differ between families. Everything else
 /// (the merger, the ring, the player, the limit rule) is shared. The
-/// families: [`G0_RING`], [`H7_RING`], [`F4_RING`].
+/// families: [`G0_RING`], [`H7_RING`], [`F4_RING`], [`F1_RING`].
 ///
 /// Every family's limit follows one rule ([`RingFamily::limits`]): the
 /// player takes at most 1/2 of the core, the whole tick at most 7/8 (the
@@ -1588,6 +1669,19 @@ pub struct RingFamily {
     /// `crate::motor_group::GroupMerger`); the limits count the
     /// difference (`crate::motor_group::group_extra`).
     pub resets_every_track: bool,
+    /// The bits of the device counter the compare matches and the reads
+    /// inside a run see, `2^k - 1` ([`StepIo::SHORT_MASK`]): the whole
+    /// 32-bit counter on the G0, H7 and F4 (one 32-bit timer), its low 16
+    /// bits on the STM32F103 (TIM2, the low half of the cascaded device
+    /// tick: [`extend_short`]).
+    pub counter_mask: u32,
+    /// The event ring's capacity in this family's images (events, a power
+    /// of two; [`EventRing`]'s `N`): [`RING_EVENTS`], or 128 on the
+    /// STM32F103, whose SRAM is the smallest (the SV08 main board's six
+    /// motors, six driver lines and Z group fit its 44 KiB of statics with
+    /// 128, not with 256). A board image checks that the evaluation lead's
+    /// ticks of events at its event budget fit ([`ring_holds`]).
+    pub ring_events: usize,
 }
 
 /// Share of the period the player may take, in eighths.
@@ -1693,6 +1787,8 @@ pub const G0_RING: RingFamily = RingFamily {
     overhead: 5,
     group_dir: 25,
     resets_every_track: true,
+    counter_mask: u32::MAX,
+    ring_events: RING_EVENTS,
 };
 
 /// The H7 precise-ring motion tick: 800 device ticks of 8 MHz, 10 kHz
@@ -1762,6 +1858,8 @@ pub const H7_RING: RingFamily = RingFamily {
     overhead: 1,
     group_dir: H7_RING_COST.event_per_port,
     resets_every_track: false,
+    counter_mask: u32::MAX,
+    ring_events: RING_EVENTS,
 };
 
 /// The F4 precise-ring motion tick: 800 device ticks of 8 MHz, 10 kHz
@@ -1821,6 +1919,77 @@ pub const F4_RING: RingFamily = RingFamily {
     overhead: 1,
     group_dir: F4_RING_COST.event_per_port,
     resets_every_track: false,
+    counter_mask: u32::MAX,
+    ring_events: RING_EVENTS,
+};
+
+/// The STM32F103's costs at 72 MHz, 9 cycles per device tick:
+/// **ESTIMATES**, none measured (hwtest 490 measures `event` and `fill`
+/// on the tick bench). Derived from [`G0_RING_COST`] (the G0B1 at 64 MHz
+/// from SRAM, 8 cycles per tick): the Cortex-M3 is counted as doing no
+/// more per cycle than the M0+ from SRAM (it does more: Thumb-2,
+/// hardware divide; against it, flash at two wait states behind the
+/// prefetch buffer, RM0008 Rev 21 section 3.3.3, p. 58, and APB loads),
+/// so the G0's device ticks are kept where the work is the same:
+///
+/// * `event` 37 + 2 per STEP port (39 at one port, 351 cycles): an
+///   instruction count of a one-port event in a built F103 ring image
+///   (release-small) gives about 220-280 cycles: exception entry and
+///   exit (24), the entry's whole-counter read (three APB1 loads and the
+///   retry test, `chip/f1.rs` `TickTimer::now_raw`), the head read with
+///   its barrier, the target, the set store, the settle (an ODR read
+///   over APB2 and a DSB, `chip::settle_gpio`) and a counter read, the
+///   3-tick high (at least 27 cycles and a poll), the reset store and its
+///   settle, the pop with its barrier, the SR clear, the busy total, and
+///   taken branches at two flash wait states. The term is that count's
+///   upper end plus 25 %, the margin the burst model's estimated terms
+///   carry (`crate::step::BurstCost`'s `est`). The reads inside a run are
+///   one APB1 load each (TIM2's low half, [`extend_short`]). Each further
+///   STEP port: a set and a reset store and their word loads (2). With
+///   four STEP ports (the Sovol SV08 main board) 45.
+/// * `step` 5, `step_track` 2, `push` 6, `fill` 40: the G0's.
+/// * `other` 58 + 33 per moving motor: the G0's four-motor tick of 190
+///   split into a base and a per-motor evaluation (the G0 burst's
+///   `motor` term, 33, `crate::step::G0_BURST_COST`, which the F103's
+///   burst takes too), so the SV08's six motors are charged six
+///   evaluations (256) instead of four's 190; at four motors 190.
+pub const F1_RING_COST: RingCostTerms = RingCostTerms {
+    event: 37,
+    event_per_port: 2,
+    step: 5,
+    step_track: 2,
+    push: 6,
+    fill: 40,
+    other: 58,
+    other_per_motor: 33,
+};
+
+/// The STM32F103 (both densities) at 5 kHz
+/// ([`crate::step_interval::G0_RING_PERIOD`], 1600 device ticks; user
+/// decision 2026-12-20,
+/// `docs/proposals/step-output-consolidation-proposal.md` decision 3):
+/// [`F1_RING_COST`] (ESTIMATES), at least four tracks (the G0's anchor,
+/// whose terms these take), the G0's run cap of 4 (at the same tick: a
+/// capped run at the widest event, five ports, is 4 x 47 + 8 DIR writes x
+/// 6 + 2 = 238 ticks, 30 us), entry overhead 2 (exception entry and
+/// return, 12 and 12 cycles on the Cortex-M3: 2.7 ticks, rounded down,
+/// the overrun monitor's conservative side); a joined group's extra DIR
+/// event charged `event_per_port`, as on the H7 and F4; the group merger
+/// resets the live tracks only (ARMv7-M has a divide instruction); the
+/// counter the low 16 bits of the device tick (TIM2, [`extend_short`]).
+/// With these: one motor 16 steps per tick (80 000 steps/s), the SV08
+/// main board's six motors on four STEP ports 2 (10 000 steps/s per
+/// motor), 6 with its four Z motors joined.
+pub const F1_RING: RingFamily = RingFamily {
+    cost: F1_RING_COST,
+    min_tracks: 4,
+    period: crate::step_interval::G0_RING_PERIOD,
+    max_events: 4,
+    overhead: 2,
+    group_dir: F1_RING_COST.event_per_port,
+    resets_every_track: false,
+    counter_mask: 0xFFFF,
+    ring_events: 128,
 };
 
 /// [`G0_RING`]'s limit for `motors` moving motors of a merger with
@@ -1855,6 +2024,12 @@ pub const fn h7_ring_with(
 /// `tracks` slots on `step_ports` STEP ports (ESTIMATES).
 pub const fn f4_ring(motors: u32, tracks: u32, step_ports: u32) -> RingLimits {
     F4_RING.limits(motors, tracks, step_ports)
+}
+
+/// [`F1_RING`]'s limit for `motors` moving motors of a merger with
+/// `tracks` slots on `step_ports` STEP ports (ESTIMATES).
+pub const fn f1_ring(motors: u32, tracks: u32, step_ports: u32) -> RingLimits {
+    F1_RING.limits(motors, tracks, step_ports)
 }
 
 /// Device ticks of one DIR write in a player run (ESTIMATE, not
@@ -1906,12 +2081,54 @@ const fn family_valid(f: &RingFamily) -> bool {
         + f.overhead
         < 321
         && f.timing(8_000_000).valid()
+        && short_counter_valid(f)
+        && f.ring_events.is_power_of_two()
+        && f.ring_events >= 64
+        && f.ring_events <= RING_EVENTS
+}
+
+/// Whether a ring of `ring_events` holds what the merger can have in it
+/// at once with `motors` motors at an event budget of `event_budget`
+/// events per motion tick: the evaluation lead's ticks
+/// ([`crate::step_interval::LEAD_TICKS`]), the tick being played and a
+/// catch-up tick's second window, each at the budget plus one DIR event
+/// per motor (a reversal of every motor in the tick).
+pub const fn ring_holds(ring_events: usize, event_budget: u32, motors: u32) -> bool {
+    (crate::step_interval::LEAD_TICKS as usize + 2) * (event_budget + motors) as usize
+        <= ring_events
+}
+
+/// A family whose compare and in-run reads see only the low bits of the
+/// counter ([`RingFamily::counter_mask`], the F103's 16): a mask `2^k -
+/// 1` of at least 16 bits, the farthest the player arms in normal running
+/// (the head event of a catch-up tick's second window: the evaluation
+/// lead plus two motion ticks, plus a capped run) within half its period,
+/// so the compare matches the armed instant and no earlier, and the
+/// waits inside a run (at most `near`, a pulse) far below it. A compare
+/// armed further ahead would match early and only enter the player, which
+/// finds nothing due and arms again ([`RingPlayer::service`]).
+const fn short_counter_valid(f: &RingFamily) -> bool {
+    let m = f.counter_mask;
+    if m == u32::MAX {
+        return true;
+    }
+    let t = f.timing(8_000_000);
+    m >= 0xFFFF
+        && m.wrapping_add(1).is_power_of_two()
+        && (crate::step_interval::LEAD_TICKS + 2) * f.period + 320 < m / 2
+        && t.near + t.lead + t.high < m / 2
 }
 
 const _: () = {
     assert!(family_valid(&G0_RING));
     assert!(family_valid(&H7_RING));
     assert!(family_valid(&F4_RING));
+    assert!(family_valid(&F1_RING));
+    // The F103's ring runs the G0's 5 kHz tick and run cap; its counter is
+    // TIM2's 16 bits, every other family's the whole 32-bit counter.
+    assert!(F1_RING.period == G0_RING.period && F1_RING.counter_mask == 0xFFFF);
+    assert!(G0_RING.counter_mask == u32::MAX && H7_RING.counter_mask == u32::MAX);
+    assert!(F4_RING.counter_mask == u32::MAX);
     // The G0's timing is the M0+'s rules unchanged, the H7's the run cap
     // and overhead hwtest 394 was measured at.
     let g = G0_RING.timing(8_000_000);

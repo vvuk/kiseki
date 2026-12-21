@@ -17,8 +17,8 @@
 
 use super::*;
 use crate::step_event_ring::{
-    F4_RING, G0_RING, H7_RING, H7_RING_PERIOD, Merger, RING_EVENTS, RingPlayer, f4_ring, g0_ring,
-    g0_ring_with, h7_ring, h7_ring_with,
+    F1_RING, F4_RING, G0_RING, H7_RING, H7_RING_PERIOD, Merger, RING_EVENTS, RingPlayer, f1_ring,
+    f4_ring, g0_ring, g0_ring_with, h7_ring, h7_ring_with,
 };
 use crate::step_interval::{CHORD_BITS, LEAD_TICKS, STATS_FULL, SharedPlayStats, StepIo};
 extern crate std;
@@ -2384,4 +2384,58 @@ fn f4_ring_limits_are_pinned() {
         }
     }
     std::println!("octopus awd f4 {t:?}");
+}
+
+/// The STM32F103 ring's limits (`F1_RING_COST`, ESTIMATES until hwtest
+/// 490) at its 5 kHz tick: the SV08 main board (six motors on four STEP
+/// ports) split and with its Z group joined, an F103CB toolhead's one
+/// motor, and the rules every family's table keeps.
+#[test]
+fn f1_ring_limits_are_pinned() {
+    // An F103CB with one motor on one STEP port (the fixture image; a
+    // toolhead's extruder): 16, the event budget.
+    let one = f1_ring(1, 1, 1);
+    assert_eq!((one.steps_per_tick, one.event_budget), (16, 16));
+    // The SV08 main board, every motor its own schedule: 2 (10 000
+    // steps/s per motor at 5 kHz), the tick budget's bound.
+    let sv08 = f1_ring(6, 6, 4);
+    assert_eq!((sv08.steps_per_tick, sv08.event_budget), (2, 13));
+    assert_eq!(f1_ring(6, 6, 4).tick_cost, 1312);
+    assert_eq!(f1_ring(4, 4, 4).steps_per_tick, 4);
+    assert_eq!(f1_ring(3, 3, 4).steps_per_tick, 6);
+    assert_eq!(f1_ring(2, 2, 2).steps_per_tick, 11);
+    // A merger of fewer tracks is not cheaper than four (`min_tracks`).
+    assert_eq!(f1_ring(1, 3, 1), one);
+    let l = f1_ring(6, 6, 4);
+    assert_eq!((l.share, l.budget, l.catch_up_budget), (800, 1_400, 2_400));
+    assert!(l.handler <= l.share && l.tick_cost <= l.budget);
+    assert!(l.catch_up_cost <= l.catch_up_budget);
+    // The SV08 main board with Z1..Z4 as one group (DIR on ports D and
+    // E): 2 split, 6 joined (30 000 steps/s per motor).
+    let sv08 = [0b11_1100, 0, 0, 0];
+    let t = grouping_limits(
+        RingChip::new(F1_RING, 6, 4),
+        0b11_1111,
+        &sv08,
+        &[2, 0, 0, 0],
+    );
+    assert_eq!((t[0], t[1]), (2, 6));
+    for j in 0..GROUPINGS {
+        assert!(t[j] >= 1);
+        for g in 0..4 {
+            assert!(t[j | (1 << g)] >= t[j]);
+        }
+    }
+    // The F103 player: the G0's rules at 8 MHz with the G0's run cap and
+    // the M3's entry overhead.
+    let ft = F1_RING.timing(8_000_000);
+    let gt = G0_RING.timing(8_000_000);
+    assert_eq!(
+        (ft.high, ft.low, ft.dir_setup, ft.dir_hold, ft.min_period),
+        (gt.high, gt.low, gt.dir_setup, gt.dir_hold, gt.min_period)
+    );
+    assert_eq!(
+        (ft.max_events, ft.overhead, ft.lead, ft.near),
+        (4, 2, 5, 16)
+    );
 }

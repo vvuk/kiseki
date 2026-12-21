@@ -510,6 +510,22 @@ pub trait StepIo {
     fn wait_until(&mut self, at: u32) {
         while (at.wrapping_sub(self.now()) as i32) > 0 {}
     }
+    /// The counter bits [`StepIo::now_short`] returns, `2^k - 1`; the
+    /// default, the whole counter, leaves the precise-ring player's code
+    /// as without the hook. A smaller mask (the STM32F103's 16 bits): the
+    /// player reads the whole counter once per entry and times everything
+    /// inside a run from [`StepIo::now_short`]
+    /// (`crate::step_event_ring::extend_short`); the compare is then
+    /// that many bits wide too ([`StepIo::arm`] matches the low bits).
+    const SHORT_MASK: u32 = u32::MAX;
+    /// The low [`StepIo::SHORT_MASK`] bits of the counter [`StepIo::now`]
+    /// reads, cheaper where the whole counter takes several reads (the
+    /// F103's cascaded TIM2/TIM3: one load of TIM2 instead of three and a
+    /// retry rule). The default is [`StepIo::now`].
+    #[inline(always)]
+    fn now_short(&self) -> u32 {
+        self.now()
+    }
     /// Program the compare at device tick `at` (CCR1), then clear its flag.
     fn arm(&mut self, at: u32);
     /// The compare is not needed (flag cleared).
