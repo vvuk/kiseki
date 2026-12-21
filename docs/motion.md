@@ -225,7 +225,7 @@ cost models, `max_steps_per_tick`; host-tested), `fw/kiseki-fw-stm32/src/hal.rs`
 - **Tick rates**: G0 burst 10 kHz (`G0_BURST_PERIOD` 800 device ticks;
   user decision 2026-11-30, because four motors could not step on every
   tick at 20 kHz), H723 burst 20 kHz (`H7_BURST_PERIOD` 400), G0
-  precise-ring 5 kHz, H7 precise-ring 10 kHz. The
+  precise-ring 5 kHz, H7 and F4 precise-ring 10 kHz. The
   simulator takes the board's firmware tick
   (`kiseki_sim::firmware_burst_motion_tick_ticks`).
 - **Limit**: `MAX_STEPS_PER_TICK` = 25 caps every build. A build's own
@@ -236,6 +236,44 @@ cost models, `max_steps_per_tick`; host-tested), `fw/kiseki-fw-stm32/src/hal.rs`
   (`Motor(i)`, detail = step count). The host plans 0.05 below it.
 - **Bit-exactness**: every sample's whole steps are emitted before the
   poll ends, so the pins always carry the evaluator's count.
+
+### Pulse timing each output guarantees
+
+| output | chips | STEP high | STEP low | DIR setup |
+|---|---|---|---|---|
+| `burst` | STM32G0, STM32F103, STM32F4 and GD32F425, STM32H7 | more than 250 ns | more than 250 ns | more than 250 ns |
+| `burst` | RP2040 | at least 256 ns | at least 256 ns | at least 256 ns |
+| `precise-ring` | STM32G0, STM32F4 and GD32F425, STM32H7 | more than 250 ns | more than 250 ns | more than 750 ns |
+| `precise-dma` | STM32H7 | 1 us (one slot) | at least 1 us | at least 1 us |
+| `precise-pio` | RP2040 | 512 ns | at least 1.488 us | at least 1 us |
+
+- **STM32 `burst` and `precise-ring`** time each wait on the 8 MHz device
+  tick from a counter read taken after the write (after its settle, where
+  the bus posts writes: `chip::settle_gpio`). A wait of `n` ticks ends at
+  the first read `n` or more ticks after that read, so more than `n - 1`
+  ticks pass. `burst` waits 3 ticks for each of high, low and DIR setup
+  (`step::StepTiming::for_tick`; on the F103 on TIM2's low 16 bits, never
+  shorter). `precise-ring` waits 3 for high and low and puts a motor's
+  first STEP at least 8 ticks (1 us) after its DIR write
+  (`step_event_ring::RingTiming`, the same rules on every family): more
+  than 7 ticks after the read that follows the DIR write, which on the H7
+  and F4 is posted and not read back (a few tens of nanoseconds).
+- **RP2040 `burst`** waits 11 passes of a two-instruction loop from SRAM,
+  at least 32 cycles at 125 MHz by the Cortex-M0+ cycle counts
+  ("Pulse rules" in `docs/dev/06-step-output-and-drivers.md`).
+- **`precise-dma`** writes a STEP's set and reset in consecutive 1 us
+  slots of the pacing timer; DIR on another port than STEP gets
+  `step_ring::SKEW` slots more setup.
+- **`precise-pio`**: the PIO program holds STEP high 64 cycles at
+  125 MHz; the encoder keeps 2 us between rising edges and 1 us between
+  a DIR write and the next rising edge (`pio_run::Rules`).
+
+The drivers need much less. TMC2209 datasheet Rev 1.09, p. 63, and
+TMC5160A datasheet Rev 1.17, p. 94: STEP low and high time at least
+max(tFILTSD, tCLK + 20 ns), 100 ns typical (103 ns at the 12 MHz
+internal clock; tFILTSD at most 30 ns); DIR to STEP setup tDSU and DIR
+hold tDSH at least 20 ns. Every output above keeps more than twice the
+STEP minimum and more than ten times the DIR setup.
 
 ### Burst cost model (G0, F103)
 
@@ -456,15 +494,18 @@ plus a `status-pin` off SWDIO keeps the debug port.
 
 ## Precise-ring step output
 
-G0 and H7, behind `firmware { step-output "precise-ring" }`; experimental.
+G0, H7 and the F4 family (STM32F4, GD32F425), behind `firmware {
+step-output "precise-ring" }`; experimental.
 Design: [proposals/h7-precise-ring-proposal.md](proposals/h7-precise-ring-proposal.md)
-(K-736, K-764). Code: `kiseki-fw-support` `step_event_ring` (merger, ring,
+(K-736, K-764), the family table and the F4
+[proposals/step-output-consolidation-proposal.md](proposals/step-output-consolidation-proposal.md)
+(section 3). Code: `kiseki-fw-support` `step_event_ring` (merger, ring,
 player, cost model; host-tested, run by the simulator), firmware glue
 `fw/kiseki-fw-stm32/src/precise_ring.rs` ([fw/README.md](../fw/README.md)
 "Precise-ring step output").
 
 - **Tick** (G0 5 kHz, 1600 device ticks, user decision 2026-11-30; H7
-  10 kHz). The step lead is two ticks, so ordinary stops play out within
+  10 kHz; F4 10 kHz, user decision 2026-12-20). The step lead is two ticks, so ordinary stops play out within
   the lead plus the current tick. On the G0 housekeeping runs one chore
   per tick in eight slots, so every chore runs at a quarter of the burst
   build's rate: PWM edge resolution 800 us, Credit latency up to 800 us,
@@ -489,11 +530,19 @@ player, cost model; host-tested, run by the simulator), firmware glue
   interrupt (TIM2 compare, highest priority) only pops events: armed
   `lead` before, waits for its tick, writes set words, times the high
   (3 ticks), writes reset words, and plays the next in the same run when
-  within 2 us (at most 4 STEP writes per run on the G0, 8 on the H7).
+  within 2 us (at most 4 STEP writes per run on the G0, 8 on the H7 and
+  the F4).
+- **Family model.** Each chip family has one `step_event_ring::RingFamily`
+  (`G0_RING`, `H7_RING`, `F4_RING`): its cost terms (`RingCostTerms`: an
+  event and a cost per STEP port, a step, a step per track, a push, the
+  fill, a fixed rest and one per motor), motion tick, run cap, entry
+  overhead and the group merger's extra costs. The firmware's limits, the
+  simulator's model and the host's tests all read it.
 - **STEP ports.** An event holds one set word per STEP port
-  (`EventRing<N, W>`; the G0 is W = 1). Writes are settled per edge
-  (`StepIo::settle`: nothing on the G0, ODR read and DSB on the H7). Motors
-  on different ports share an event.
+  (`EventRing<N, W>`, at most 5 ports on every family). Writes are
+  settled per edge (`StepIo::settle`: nothing on the G0's single-cycle
+  port, an ODR read and DSB on the H7 and the F4).
+  Motors on different ports share an event.
 - **Rules** (property-tested on every pin write): exact counts and
   directions per motor; STEP high and low >= 3 ticks; >= 2 us between two
   steps of one motor; DIR >= 1 us before the motor's next step and after
@@ -507,11 +556,14 @@ player, cost model; host-tested, run by the simulator), firmware glue
   motors) 5 steps per tick, one motor 26. `h7_ring(motors, tracks, STEP
   ports)` (`H7_RING_COST`, event and fill terms measured): Sovol Zero
   (three motors, three ports) 14 per tick, event budget 14; eight motors 1.
+  `f4_ring(motors, tracks, STEP ports)` (`F4_RING_COST`, every term an
+  ESTIMATE until hwtest 491): Octopus F446 (eight motors, four ports) 1,
+  SV06 ACE main (four motors, two ports) 4, 6 with its Z group joined.
   Above the limit a sample still plays in full and raises `Late`. Steps the
   merger cannot place (a full ring, a third sample in one tick) latch
   `InternalError`.
 - **Stops.** Ordinary stops let the ring play out (at most the lead plus
-  the current tick: about 1 ms on the G0, 300 us on the H7). Lock-outs and
+  the current tick: about 1 ms on the G0, 300 us on the H7 and the F4). Lock-outs and
   `Shutdown` faults drop every event and staged entry under PRIMASK and
   count them; every motor's next entry then writes DIR first. The terminal
   paths stop the event interrupt before forcing STEP inactive, until
@@ -519,8 +571,9 @@ player, cost model; host-tested, run by the simulator), firmware glue
   with steps to play drops them and latches `InternalError`, so a motion
   stall needs a reset before the next move.
 - **Simulator.** `SimStepOutput::PreciseRing` runs the same merger and
-  player on the simulated counter (G0 at 5 kHz; H7 at 10 kHz with the H7
-  model and the board's STEP ports, `SimTimedSpec::h7`).
+  player on the simulated counter with the device's family model
+  (`SimTimedSpec::family`, from its chip: G0 at 5 kHz, H7 and F4 at
+  10 kHz) and the board's STEP ports.
 
 The H7's DMA playback (`step-output "precise-dma"`) is in
 [dev/06a-dma-step-output.md](dev/06a-dma-step-output.md).

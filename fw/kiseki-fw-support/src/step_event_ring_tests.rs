@@ -1760,12 +1760,17 @@ fn zero_seeded_runs_with_a_late_player_keep_every_rule() {
 /// The Zero's three motors at a constant `rate` steps per tick each
 /// (phases apart, so their steps do not share events), every player
 /// entry `late` device ticks late, for `ticks` motion ticks, with the
-/// player of `timing`: (steps lost, worst lateness against the ideal
-/// time in device ticks, deepest ring). Not drained: under sustained
-/// lateness the backlog is what is measured.
-fn zero_sustained_late(timing: RingTiming, rate: f64, late: u32, ticks: u32) -> (u32, f64, u32) {
+/// player of `timing` and the event budget `budget`: (steps lost, worst
+/// lateness against the ideal time in device ticks, deepest ring). Not
+/// drained: under sustained lateness the backlog is what is measured.
+fn sustained_late(
+    timing: RingTiming,
+    budget: u32,
+    rate: f64,
+    late: u32,
+    ticks: u32,
+) -> (u32, f64, u32) {
     let base = 7u32;
-    let budget = h7_ring(3, 3, 3).event_budget;
     let map = map_of(ZERO, &[]);
     let merger = Merger::with_ports(map.bits, map.step, H7T, timing, budget);
     let mut rig = Rig::<3, 3>::with(map, H7T, merger, timing, base, late);
@@ -1789,6 +1794,11 @@ fn zero_sustained_late(timing: RingTiming, rate: f64, late: u32, ticks: u32) -> 
         }
     }
     (rig.merger.stats.lost, worst, deepest)
+}
+
+/// [`sustained_late`] at the Zero's H7 event budget.
+fn zero_sustained_late(timing: RingTiming, rate: f64, late: u32, ticks: u32) -> (u32, f64, u32) {
+    sustained_late(timing, h7_ring(3, 3, 3).event_budget, rate, late, ticks)
 }
 
 /// K-765 review finding 2: a player late at *every* entry plays at most
@@ -1996,4 +2006,32 @@ fn one_port_io_writes_through_step_word() {
     assert!(ring.push(&step_ev(100, 2)));
     player.service::<STATS_FULL, RING_EVENTS, Plain>(&ring, &mut io, &SharedPlayStats::new());
     assert_eq!(io.log, [(100, 1 << 2), (100 + TIMING.high, 1 << 18)]);
+}
+
+/// The F4's player rules are the H7's (`F4_RING`: the same run cap and
+/// entry overhead on the same 8 MHz tick, the same 10 kHz period), so
+/// every H7 property test of the player covers them; and at the F4's
+/// own, smaller event budget (three motors on three STEP ports, ESTIMATED
+/// costs) a player 20 and 25 us late at every entry keeps up at the
+/// limit and at coarsened ticks above it: nothing lost, the lag within
+/// the lateness plus three least periods.
+#[test]
+fn f4_player_is_the_h7_player_and_keeps_up_late() {
+    let f4 = F4_RING.timing(8_000_000);
+    assert_eq!(f4, H7_TIMING);
+    assert_eq!(F4_RING.period, H7T);
+    let l = f4_ring(3, 3, 3);
+    std::println!("F4 three motors, three ports: {l:?}");
+    let ticks = 2000;
+    for late in [160, 200] {
+        for rate in [1.0, 4.0, f64::from(l.steps_per_tick), 9.0, 12.0] {
+            let (lost, worst, deepest) = sustained_late(f4, l.event_budget, rate, late, ticks);
+            std::println!("F4, {late} late, {rate} per motor: worst lag {worst}, ring {deepest}");
+            assert_eq!(lost, 0, "{late} late, {rate} per motor and tick");
+            assert!(
+                worst <= f64::from(late + 3 * f4.min_period),
+                "{late} late, {rate} per motor and tick: lag {worst}"
+            );
+        }
+    }
 }

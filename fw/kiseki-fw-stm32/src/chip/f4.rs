@@ -429,6 +429,21 @@ pub fn after_init(
         acr.0,
         acr.latency().to_bits()
     );
+    // The image's limit (a bench image's `steps-per-tick-limit` included);
+    // the derived one too when they differ (as on the G0 and H7).
+    #[cfg(step_precise_ring)]
+    if board::MAX_STEPS_PER_TICK == crate::precise_ring::LIMITS.steps_per_tick {
+        defmt::warn!(
+            "step output precise-ring on the STM32F4 is EXPERIMENTAL and not run on hardware: 10 kHz motion tick, limit {} steps per motor per motion tick (ESTIMATED costs), some steps late by a few us (Embassy critical sections); default builds use burst",
+            board::MAX_STEPS_PER_TICK
+        );
+    } else {
+        defmt::warn!(
+            "step output precise-ring on the STM32F4 is EXPERIMENTAL and not run on hardware: 10 kHz motion tick, limit {} steps per motor per motion tick (the image's steps-per-tick-limit; derived {}, ESTIMATED costs), some steps late by a few us (Embassy critical sections); default builds use burst",
+            board::MAX_STEPS_PER_TICK,
+            crate::precise_ring::LIMITS.steps_per_tick
+        );
+    }
     let tick = match tim2_clock_from_registers() {
         Some(hz) => kiseki_fw_support::boot_check::tick_clock(hz, TIM2_CLOCK_HZ),
         None => kiseki_fw_support::boot_check::tick_clock(0, TIM2_CLOCK_HZ),
@@ -925,10 +940,25 @@ pub fn hal_interrupt_config(config: &mut embassy_stm32::Config) {
     config.dma_interrupt_priority = super::hal_priority();
 }
 
-/// The priority scheme of this build: burst only (the timed step outputs
-/// are not built for the F4), SysTick 0, every line 2.
+/// The priority scheme of this build (`kiseki_fw_support::irq_prio`):
+/// burst SysTick 0, every line 2; precise-ring (the G0's and H7's scheme)
+/// TIM2 (the step event interrupt, NVIC position 28: RM0090 Rev 23
+/// Table 62, p. 375, and Table 63, p. 379; the F446's the same, asserted
+/// below from stm32-metapac; the GD32F425's TIMER1, IRQ 28, GD32F4xx
+/// User Manual Rev 3.0, p. 162) 0, SysTick 1, every other line 2: the
+/// time driver (TIM3), USB (OTG_FS), the UART link's USART and its DMA2
+/// streams, DMA1 and DMA2 (embassy's), never above the motion tick.
+#[cfg(not(step_precise_ring))]
 pub const PRIO_SCHEME: kiseki_fw_support::irq_prio::Scheme =
     kiseki_fw_support::irq_prio::Scheme::BURST;
+/// See the burst build's.
+#[cfg(step_precise_ring)]
+pub const PRIO_SCHEME: kiseki_fw_support::irq_prio::Scheme =
+    kiseki_fw_support::irq_prio::Scheme::precise_ring(
+        embassy_stm32::interrupt::Interrupt::TIM2 as u16,
+    );
+#[cfg(step_precise_ring)]
+const _: () = assert!(embassy_stm32::interrupt::Interrupt::TIM2 as u16 == 28);
 
 /// Every NVIC line to its level, SysTick to the motion level
 /// ([`PRIO_SCHEME`]). Same order and reasons as the G0 and the H7: after
@@ -945,7 +975,8 @@ pub fn set_interrupt_priorities(cp: &mut cortex_m::Peripherals) {
         // priority while enabled, which the architecture permits for a
         // line that is not active; main runs in thread mode, so none is
         // active. Every line gets the HAL level below SysTick, which is
-        // not running yet.
+        // not running yet, except, with precise-ring, TIM2 above it (not
+        // unmasked yet: `precise_ring::start`).
         #[allow(unsafe_code)]
         unsafe {
             ipr.write(level)

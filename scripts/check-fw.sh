@@ -200,9 +200,9 @@ if [ "$full" = 1 ] && [ ${#names[@]} -eq 0 ] && stage images; then
         env "KISEKI_FW_BUILD_OPTIONS=$TC/refusals/f4-usb-uart-baud.options.kdl" DEFMT_LOG=info \
         cargo build --profile release -p kiseki-fw-stm32 --target thumbv7em-none-eabihf \
         --features stm32f446ze
-    # precise-ring on the STM32F103 (K-736, K-774: G0 and H7 only):
+    # precise-ring on the STM32F103 (K-736, K-774, K-1235: G0, H7 and F4):
     # refused by build.rs as by the plan.
-    expect_refusal 'step-output "precise-ring" is built for the STM32G0 and the STM32H7 only' \
+    expect_refusal 'step-output "precise-ring" is built for the STM32G0, STM32H7 and STM32F4 only' \
         env "KISEKI_FW_BUILD_OPTIONS=$TC/refusals/f1-precise-ring.options.kdl" DEFMT_LOG=off \
         cargo build --profile release-small -p kiseki-fw-stm32 --target thumbv7m-none-eabi \
         --features stm32f103cb

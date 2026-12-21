@@ -60,6 +60,25 @@ firmware's buffer and fan-out (`configs/sim/sovol-sv08-burst-groups.kdl`,
 figure was 4; the built table (stage 2b's `F1_BURST_COST`, four ports,
 a slot of 20) gives 8.
 
+As built, stage 4 (section 3, the G0, H7 and F4): `step_event_ring`
+has `RingCostTerms` (the old `H7RingCost` shape) and `RingFamily` (cost
+terms, motion tick, minimum tracks, run cap, entry overhead, the group
+merger's DIR cost and track reset) with `G0_RING`, `H7_RING` and
+`F4_RING`; `motor_group::RingChip` is that family with the tracks and
+STEP ports; the simulator's `SimTimedSpec` carries the family. The chip
+module gives `RING_FAMILY` and `ring_mask_barrier` (DSB and ISB on the
+H7 and the F4, nothing on the G0); `precise_ring.rs` keeps only the
+H7's DTCM player start. `G0_RING_COST` is `event` 23 + 2 per STEP port
+(25 at one, so every G0 limit stands; the per-port 2 an ESTIMATE), and
+the G0's one-port refusal is gone. `F4_RING_COST` (ESTIMATES until
+hwtest 491) splits section 3's `other` 85 into 26 + 15 per motor (the
+G0 burst's per-motor evaluation, scaled), so eight motors are charged
+eight evaluations; the limits in section 3's table stand (Octopus F446
+four motors 4, eight 1; SV06 ACE main 4 split, 6 with Z joined). F4
+priorities: TIM2 at NVIC position 28 (RM0090 Rev 23 Table 62, p. 375;
+GD32F4xx User Manual Rev 3.0, p. 162) at level 0. The F4 ring runs from
+flash.
+
 Read first: `docs/motion.md` ("Step output and the step-rate limit" and
 the sections after it), `docs/dev/06-step-output-and-drivers.md`,
 `docs/proposals/h7-precise-ring-proposal.md` (sections 3 to 6),
@@ -151,7 +170,7 @@ Two facts drive this proposal:
 | | G0 (built) | H7 (built) | F4, GD32F425 | F103 low density (CB) | F103 high density (RE, VE) |
 |---|---|---|---|---|---|
 | compare | TIM2, 32-bit, CC1 | TIM2, 32-bit, CC1 | TIM2, 32-bit, CC1 (RM0090 Rev 23 section 18.1, p. 586); the GD32's TIMER1 is 32-bit too (User Manual Rev 3.0, Table 18-1, p. 365) | TIM2, the low 16 bits of the device clock, CC1 16-bit (RM0008 Rev 21 section 15.4.13, p. 419); TIM3 counts the high half | as CB |
-| interrupt line | TIM2 | TIM2 | TIM2 (vector position to be cited from RM0090 by the builder) | TIM2 global, position 28 (RM0008 Rev 21 Table 63, p. 205); status flags rc_w0 (section 15.4.5, pp. 410-411) | as CB |
+| interrupt line | TIM2 | TIM2 | TIM2, position 28 (RM0090 Rev 23 Table 62, p. 375; GD32F4xx User Manual Rev 3.0, p. 162) | TIM2 global, position 28 (RM0008 Rev 21 Table 63, p. 205); status flags rc_w0 (section 15.4.5, pp. 410-411) | as CB |
 | timers already taken | TIM4 time driver | TIM3 time driver; TIM5, TIM8 with `precise-dma` | TIM3 time driver; TIM1, TIM8 driver lines | TIM3 tick high half, TIM4 time driver, TIM1 `comm-pin` line | plus TIM6, TIM7 driver lines, TIM5 boot capture |
 | new timer needed | none | none | none | none | none |
 | motion tick | 5 kHz | 10 kHz | **10 kHz** (decision 4) | **5 kHz** (decision 3) | 5 kHz |

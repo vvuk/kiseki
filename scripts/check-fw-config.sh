@@ -228,13 +228,15 @@ expect_refusal 'step-output "precise-interrupt"` is removed' \
     cargo fw plan --board configs/boards/btt-skr-mini-e3-v3.0.board.kdl \
     --config-node 'firmware { step-output "precise-interrupt"; }'
 
-# precise-ring (K-736, K-774): the ring step output on the STM32G0 (the
-# SKR image in the normal set, the bench image, the EBB36 and a build
-# check board with STEP on two ports in full/)
-# and the STM32H7 (the Zero main image in the normal set; its bench image
-# with crankyfrank's mirrors and X STEP on PA10, another STEP port, its
-# sweep image and the Octopus H723 in full/); refused on the F103 (the
-# Zero's toolhead). A STEP mirror on another STEP port only with it.
+# precise-ring (K-736, K-774, K-1235): the ring step output on the
+# STM32G0 (the SKR image in the normal set, the bench image, the EBB36 and
+# a build check board with STEP on two ports in full/), the STM32H7 (the
+# Zero main image in the normal set; its bench image with crankyfrank's
+# mirrors and X STEP on PA10, another STEP port, its sweep image and the
+# Octopus H723 in full/) and the STM32F4 family (the Octopus F446 in the
+# normal set, the SV06 ACE's GD32F425 with its Z group in full/); refused
+# on the F103 (the Zero's toolhead). A STEP mirror on another STEP port
+# only with it.
 expect_out 'step-output "precise-ring"' \
     cargo fw plan --test-config fw/test-configs/skr-precise-ring.kdl
 expect_out 'step-mirror "PB5,PB8,PB9"' \
@@ -254,7 +256,11 @@ expect_out 'step-output "precise-ring"' \
 expect_out 'step-output "precise-ring"' \
     cargo fw plan --board sovol-zero-main \
     --config-node 'firmware { step-output "precise-ring"; }'
-expect_refusal 'built for the STM32G0 and the STM32H7 only' \
+expect_out 'step-output "precise-ring"' \
+    cargo fw plan --test-config fw/test-configs/octopus-f446-precise-ring.kdl
+expect_out 'motor-groups "Z+Z1"' \
+    cargo fw plan --test-config fw/test-configs/full/gd32f425-precise-ring-groups.kdl
+expect_refusal 'built for the STM32G0, STM32H7 and STM32F4 only' \
     cargo fw plan --board sovol-zero-toolhead \
     --config-node 'firmware { step-output "precise-ring"; }'
 expect_refusal 'or of another STEP port of the device (precise-ring)' \

@@ -407,16 +407,18 @@ fn ring_step_ports(res: &SimResources) -> Vec<usize> {
 }
 
 /// The precise-ring model of the firmware for `device`'s chip family
-/// (`kiseki_fw_support::step_event_ring::G0_RING`, `H7_RING`); `None`
-/// for a chip the firmware builds no precise-ring for.
+/// (`kiseki_fw_support::step_event_ring::G0_RING`, `H7_RING`, `F4_RING`
+/// for the STM32F4 and the GD32F425); `None` for a chip the firmware
+/// builds no precise-ring for.
 fn firmware_ring_family(
     device: &kiseki_board::Device<'_>,
 ) -> Option<kiseki_fw_support::step_event_ring::RingFamily> {
     use kiseki_board::build_target::{ChipFamily, build_target};
-    use kiseki_fw_support::step_event_ring::{G0_RING, H7_RING};
+    use kiseki_fw_support::step_event_ring::{F4_RING, G0_RING, H7_RING};
     match build_target(&device.mcu.chip)?.family {
         ChipFamily::G0 => Some(G0_RING),
         ChipFamily::H7 => Some(H7_RING),
+        ChipFamily::F4 => Some(F4_RING),
         _ => None,
     }
 }

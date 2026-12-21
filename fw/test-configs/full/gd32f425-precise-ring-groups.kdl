@@ -1,0 +1,13 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// The Sovol SV06 ACE main board (GD32F425) with precise-ring step output
+// and its printer's Z group (Z and Z1 joined, K-1235): the F4 player on
+// the GD32's TIMER1, four motors with STEP on two ports (C and B), the
+// group merger and its limit table (ESTIMATES: 4 split, 6 joined). The
+// UART host link, the board's first. EXPERIMENTAL, not run on hardware.
+test-build board="sovol-sv06-ace-main" {
+    clippy
+}
+firmware { step-output "precise-ring"; motor-groups "Z+Z1"; }

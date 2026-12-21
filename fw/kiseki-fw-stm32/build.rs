@@ -468,9 +468,9 @@ fn main() {
             "step-output \"{v}\": expected `burst`, `precise-ring` or `precise-dma`"
         )),
     };
-    if precise_ring && !matches!(family, Family::G0 | Family::H7) {
+    if precise_ring && !matches!(family, Family::G0 | Family::H7 | Family::F4) {
         fail(format!(
-            "board {}: step-output \"precise-ring\" is built for the STM32G0 and the STM32H7 only ({} family); build without it",
+            "board {}: step-output \"precise-ring\" is built for the STM32G0, STM32H7 and STM32F4 only ({} family); build without it",
             board.id,
             family.name(),
         ));

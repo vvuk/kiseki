@@ -1123,7 +1123,7 @@ fn firmware(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<FirmwareConfig> {
                         e.span().offset(),
                         "`step-output \"precise-interrupt\"` is removed",
                         Some(
-                            "use `step-output \"precise-ring\"` (STM32G0 and STM32H7) or \
+                            "use `step-output \"precise-ring\"` (STM32G0, STM32H7 and STM32F4) or \
                              `\"burst\"`, and rebuild the image",
                         ),
                     );

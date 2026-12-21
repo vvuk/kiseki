@@ -1751,7 +1751,9 @@ fn precise_ring_is_a_g0_and_h7_option() {
     let f = write("precise-ring-f103", &tool);
     let e = plan_file(&f, "--device toolhead").unwrap_err();
     assert!(
-        e.contains("`step-output \"precise-ring\"` is built for the STM32G0 and the STM32H7 only"),
+        e.contains(
+            "`step-output \"precise-ring\"` is built for the STM32G0, STM32H7 and STM32F4 only"
+        ),
         "{e}"
     );
 }

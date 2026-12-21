@@ -158,7 +158,8 @@ in the hwtest beans (`beans list -S hwtest`).
 * Motion tick: 10 kHz on the G0 with burst steps (`motion_tick_ticks`
   800, `kiseki_fw_support::step::G0_BURST_PERIOD`; user decision
   2026-11-30, was 20 kHz), 5 kHz on the G0 with precise-ring steps (1600), 20 kHz
-  on the H7 (400; 10 kHz, 800, with precise-ring steps), from **SysTick**, whose
+  on the H7 (400; 10 kHz, 800, with precise-ring steps), 10 kHz on the F4
+  and the F103 (800, precise-ring on the F4 too), from **SysTick**, whose
   interrupt runs fw-core's `MotionCtx` (ksk-2v2n, ksk-dhie step 3): every tick the **fast path**
   (pin schedule, segment evaluation, step bursts, trigger and keepalive
   checks, `Triggered`/`GroupStopped`/fault messages), then exactly one
@@ -1939,7 +1940,7 @@ The scheme of `docs/proposals/firmware-contexts-proposal.md` section 2, step 1
 | 3 | 0xC0 | 0x30 | free (a future interrupt executor for link work) |
 | thread | | | Embassy thread executor (link, supervisor, ADC, buses, probe) |
 
-With precise-ring step output (G0 and H7, "Precise-ring step output"
+With precise-ring step output (G0, H7 and F4, "Precise-ring step output"
 below): 0 TIM2 (step events), 1 SysTick, 2 every other line
 (`irq_prio::Scheme::precise_ring`).
 
@@ -2141,12 +2142,14 @@ out (low hazard). The sweep image:
 CARGO_TARGET_DIR=target-burstsweep cargo fw build --board btt-skr-mini-e3-v3.0 --set steps-per-tick-limit=25 --features bench-stream
 ```
 
-## Precise-ring step output (`step-output "precise-ring"`, G0 and H7) -- EXPERIMENTAL, not run on hardware
+## Precise-ring step output (`step-output "precise-ring"`, G0, H7 and F4) -- EXPERIMENTAL, not run on hardware
 
 **Experimental option; the default is `burst`. Never run on hardware**
 (hwtests of K-736 slice 3 on the SKR, 394 to 396 on the Sovol Zero,
-below). Design and decisions: K-736
-and, for the STM32H7, `docs/proposals/h7-precise-ring-proposal.md` (K-764); the
+491 on the F4, below). Design and decisions: K-736
+and, for the STM32H7, `docs/proposals/h7-precise-ring-proposal.md` (K-764),
+for the family table and the F4
+`docs/proposals/step-output-consolidation-proposal.md` (section 3); the
 rules: `docs/motion.md` "Precise-ring step output"; the shared code:
 `kiseki-fw-support` `step_event_ring` (host-tested, and run by the
 simulator).
@@ -2159,10 +2162,12 @@ cargo fw build --test-config fw/test-configs/zero-main-precise-ring.kdl         
 cargo fw build --test-config fw/test-configs/full/zero-main-precise-ring-mirror.kdl    # Zero bench image (crankyfrank's mirrors + X STEP on PA10)
 cargo fw build --test-config fw/test-configs/full/zero-main-precise-ring-limit.kdl     # Zero sweep image (steps-per-tick-limit 25)
 cargo fw build --test-config fw/test-configs/full/octopus-precise-ring.kdl             # Octopus H723: eight motors, four STEP ports
+cargo fw build --test-config fw/test-configs/octopus-f446-precise-ring.kdl             # Octopus F446: eight motors, four STEP ports (normal set)
+cargo fw build --test-config fw/test-configs/full/gd32f425-precise-ring-groups.kdl     # SV06 ACE main (GD32F425), its Z group
 ```
 
 Refused (by `cargo fw` at the option's line, and by `build.rs`) off
-the STM32G0 and the STM32H7 (the F103 toolhead), with no driven motor,
+the STM32G0, the STM32H7 and the STM32F4 family (the F103 toolhead), with no driven motor,
 and with STEP pins on more than five ports (`tables::precise_ring_bits`).
 Every family writes an event word per STEP port (below, "On the
 STM32H7"); `fw/test-configs/full/g0-precise-ring-ports.kdl` builds a G0
@@ -2341,6 +2346,61 @@ Sizes (2026-12-14, flash = vector table + `.text` + `.rodata` +
 | Octopus H723 `full/octopus-precise-ring` | 140 512 | | 7 096 | 38 408 |
 | Octopus H723 `full/octopus` (burst) | 134 996 | | 7 096 | 30 568 |
 
+### On the STM32F4 and the GD32F425 (K-1235; EXPERIMENTAL, not run on hardware)
+
+The same module and glue; the family's parts are `chip/f4.rs`'s
+`RING_FAMILY` (`step_event_ring::F4_RING`), `ring_mask_barrier` and
+`PRIO_SCHEME` (decisions of 2026-12-20,
+`docs/proposals/step-output-consolidation-proposal.md` section 3):
+
+* **The compare.** TIM2 is the F4's 32-bit device clock at 8 MHz (RM0090
+  Rev 23 section 18.1, p. 586; the GD32F425's TIMER1, GD32F4xx User
+  Manual Rev 3.0 Table 18-1, p. 365, CH0CV 32-bit, p. 454); the player
+  arms CC1 on it as on the G0 and H7, the channel in its reset (frozen)
+  mode. Same SR bits and rc_w0 clear (RM0090 18.4.5, p. 630; GD32
+  TIMERx_INTF, p. 441). TIM2 is reserved in every F4 image (no PWM or
+  LED chain takes it).
+* **Motion tick 10 kHz** (`step_event_ring::F4_RING_PERIOD`, 800 device
+  ticks, the F4 burst rate; user decision 2026-12-20), so a ring image
+  changes no housekeeping rate against burst.
+* **Limit** `step_event_ring::f4_ring(available motors, motor slots, STEP
+  ports)` from `F4_RING_COST`: every term an ESTIMATE, the G0's measured
+  and estimated costs scaled by the core clock (64 to 144 MHz) with a
+  margin, until hwtest 491 measures them: event 15 ticks plus 2 per STEP
+  port, step 3, step per track 1, push 3, fill 18, other 26 plus 15 per
+  motor; player run cap 8 writes, entry overhead 1 tick, the group
+  merger's DIR cost 2. The Octopus F446 (eight motors, four ports) 1
+  step per motor per tick (10 000 steps/s); the SV06
+  ACE main (four motors, two ports) 4, its Z group joined 6.
+* **Priorities** (`chip/f4.rs` `PRIO_SCHEME`): TIM2 (NVIC position 28,
+  RM0090 Table 62, p. 375, Table 63, p. 379; GD32 TIMER1 IRQ 28, p. 162)
+  at level 0, SysTick 1, every other line 2: the time driver (TIM3),
+  USB, the UART link's USART and its DMA2 streams, the driver lines'
+  DMA2 streams (TIM1 and TIM8 pace them by DMA requests; they raise no
+  interrupt). Written at boot and read back as on the other families.
+  PRIMASK sections elsewhere (Embassy's critical sections, the UART
+  link's wake enable, the driver lines' start and release) hold the
+  player off for a few microseconds: those steps go late, counted on a
+  bench image.
+* **Code in flash**, as F4 burst: the STM32F4's ART accelerator
+  (prefetch and caches, on at boot); the GD32F425 has neither and reads
+  flash with no wait states (FMC_WS unused; "GD32F425" below). No
+  `tick-in-ram`.
+* **Stops** as on the H7: `precise_ring::stop` ends with DSB and ISB
+  after the NVIC mask (Cortex-M4 as M7).
+* A boot warning says the output is experimental, with the limit and
+  that its costs are estimated.
+
+Sizes (2026-12-21, flash = vector table + `.text` + `.rodata` +
+`.data`; RAM = `.data` + `.bss`; bytes):
+
+| image | flash | RAM |
+|---|---|---|
+| Octopus F446 `octopus-f446-precise-ring` | 136 372 | 45 428 |
+| Octopus F446 `octopus-f446` (burst) | 133 976 | 38 076 |
+| SV06 ACE main `full/gd32f425-precise-ring-groups` (UART, Z group) | 130 756 | 58 204 |
+| SV06 ACE main `sv06-ace-main` (its printer, burst, Z group) | 122 240 | 53 156 |
+
 ### Motor groups (`motor-groups`; EXPERIMENTAL, not run on hardware)
 
 A precise-ring image, or a burst image on an STM32, may carry **motor
@@ -2360,6 +2420,7 @@ option is a **plain image** and has none of what follows (decision 10).
 cargo fw build --test-config fw/test-configs/manta-precise-ring-groups.kdl        # Manta, bigfoot's shape: Z group M3+M4+M5 (normal set)
 cargo fw build --test-config fw/test-configs/skr-precise-ring-groups.kdl          # SKR, X+Y a pair (normal set; tick-code)
 cargo fw build --test-config fw/test-configs/full/octopus-precise-ring-groups.kdl # Octopus H723, three groups (A+A', B+B', four Z)
+cargo fw build --test-config fw/test-configs/full/gd32f425-precise-ring-groups.kdl # SV06 ACE main (GD32F425), Z+Z1
 cargo fw build --config configs/printers/trident-manta-ebb36-precise-ring.kdl --device main   # the Trident on precise-ring
 cargo fw build --test-config fw/test-configs/sv08-main-groups.kdl                 # SV08 main (F103, burst), Z1+Z2+Z3+Z4 (normal set)
 cargo fw build --config configs/printers/trident-manta-ebb36.kdl --device main    # the Trident on burst, Z group M3+M4+M5

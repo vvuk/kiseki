@@ -63,7 +63,7 @@ device "main" board="btt-skr-mini-e3-v3.0" {
     firmware {                         // optional: the image `cargo fw` builds for this device
         watchdog #true                 // the independent watchdog (default: on in every image)
         tick-in-ram #true              // motion tick code in RAM (default: board file, then G0 on, H7 off)
-        step-output "burst"            // "burst" | "precise-ring" (EXPERIMENTAL, STM32G0 and STM32H7, not run on hardware) | "precise-dma" (STM32H7 only; run on the Sovol Zero's H750 only) | "precise-pio" (RP2040 only, a board of at most four steppers; not run with motors)
+        step-output "burst"            // "burst" | "precise-ring" (EXPERIMENTAL, STM32G0, STM32H7, STM32F4 and GD32F425, not run on hardware) | "precise-dma" (STM32H7 only; run on the Sovol Zero's H750 only) | "precise-pio" (RP2040 only, a board of at most four steppers; not run with motors)
         status-pin "PB9"               // status LED pin (optional: a board without `led` has no status LED; or to free SWD)
         spare-pins "IO.1" "EXP1.3"     // header pins as host toggle pins 0, 1, ...
         unused-motors "MOTOR7"         // steppers kept inert (besides those no stepper uses, always inert)
@@ -466,7 +466,7 @@ the leader (a member whose `invert-direction` differs from the
 leader's).
 
 **Firmware.** A device whose step output carries groups gets them:
-`precise-ring` (G0, H7) and `burst` on an STM32 (G0, F1, F4, H7).
+`precise-ring` (G0, H7, F4) and `burst` on an STM32 (G0, F1, F4, H7).
 `cargo fw` derives the build option `motor-groups`
 for it (`motor-groups "M3+M4+M5"`: board motor names, groups separated
 by `,`, members by `+`, in board order; in the build hash), and the

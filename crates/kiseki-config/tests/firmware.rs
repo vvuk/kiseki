@@ -115,7 +115,7 @@ fn firmware_node_errors_have_hints() {
     assert!(
         e.contains("`step-output \"precise-interrupt\"` is removed")
             && e.contains(
-                "use `step-output \"precise-ring\"` (STM32G0 and STM32H7) or `\"burst\"`"
+                "use `step-output \"precise-ring\"` (STM32G0, STM32H7 and STM32F4) or `\"burst\"`"
             ),
         "{e}"
     );

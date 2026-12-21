@@ -1,0 +1,14 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// Octopus V1.1 STM32F446ZE with precise-ring step output (K-1235): the
+// F4's TIM2 compare player, eight motors with STEP on four ports (W = 4),
+// the 10 kHz ring tick, the estimated limit 1 step per motor per tick
+// (F4_RING_COST). EXPERIMENTAL, not run on hardware; builds the F4 player
+// and a four-word event, not for printing.
+test-build board="btt-octopus-v1.1-f446" {
+    clippy
+}
+link "usb"
+firmware { step-output "precise-ring"; }

@@ -131,6 +131,15 @@
     neopixel "off"
     log "on"
 
+[gd32f425-precise-ring-groups] kiseki-fw-stm32 thumbv7em-none-eabihf release features=gd32f425re hash=0x0100000aedf89c35
+    board "sovol-sv06-ace-main"
+    link "uart"
+    uart-baud "250000"
+    step-output "precise-ring"
+    motor-groups "Z+Z1"
+    neopixel "off"
+    log "on"
+
 [gd32f425-uart-1m] kiseki-fw-stm32 thumbv7em-none-eabihf release features=gd32f425re hash=0x0100000a55790f71
     board "sovol-sv06-ace-main"
     link "uart"
@@ -226,6 +235,13 @@
     board "btt-octopus-v1.1-f446"
     link "usb"
     socket-modules "MOTOR0=tmc2209,MOTOR3=tmc2209"
+    neopixel "off"
+    log "on"
+
+[octopus-f446-precise-ring] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32f446ze hash=0x037c25501aff50b8
+    board "btt-octopus-v1.1-f446"
+    link "usb"
+    step-output "precise-ring"
     neopixel "off"
     log "on"
 

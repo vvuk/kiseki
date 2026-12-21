@@ -334,7 +334,7 @@ pub fn reserved(family: ChipFamily) -> &'static [(u8, &'static str)] {
         // in every F4 image, as TIM1 on the F1.
         ChipFamily::F4 => &[
             (1, "driver lines' transmit pacing (`socket_bus_f4`)"),
-            (2, "device tick (32-bit)"),
+            (2, "device tick (32-bit) and step timer"),
             (
                 3,
                 "Embassy time driver (`time-driver-tim3` from the chip feature)",
