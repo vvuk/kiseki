@@ -241,6 +241,12 @@ in `docs/host-architecture.md`, "Time"; what a test author sees is this.
 The tests of these failures in `kiseki-time` run the broken world on a
 helper thread under a real-time limit.
 
+A test that leaves a participant running when it returns (an object
+dropped on a side thread, say) ends the world under that thread: it
+unwinds, and the waits of the destructors that run then end at once
+instead of panicking again. Such a drop finishes early, so a test that
+wants all of it waits for the thread.
+
 ### What virtual time cannot test
 
 In virtual time the host takes no time to think. A host too slow to feed

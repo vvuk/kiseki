@@ -48,8 +48,11 @@ with `lock_urgent`, `spawn_daemon`, `World::set_stall_limit`,
   caps virtual time. Each failure panics every participant with a message
   naming every live thread, what it is blocked in and where. When the
   creating thread ends or on `World::shutdown`, pending events are dropped
-  and the other participants unwind silently. A wait that ends early
-  removes its deadline event.
+  and the other participants unwind silently. A destructor that runs
+  during such an unwind may wait again. Its waits end at once, like a
+  timeout, because a second panic would abort the process. A timed wait
+  still moves virtual time to its deadline, so a loop that waits for a
+  time to pass ends. A wait that ends early removes its deadline event.
 * **Limitation**: host processing takes zero virtual time; host slowness
   is covered only by the real-time tests ([development.md](development.md)
   "Time in tests").

@@ -49,6 +49,12 @@
 //!
 //! When the thread that created a world ends, or on [`World::shutdown`],
 //! pending events are dropped and the other participants unwind silently.
+//! A destructor that runs during such an unwind may wait again, and a
+//! panic from a cleanup block cannot unwind: it would abort the process.
+//! Its waits therefore end at once, a wait on a condition like a timeout,
+//! so the destructor runs to its end and the unwind under it goes on. A
+//! timed wait still moves virtual time to its deadline, so that a loop
+//! waiting for a time to pass ends.
 //!
 //! There is no global state: each world is its own value, so tests running
 //! in parallel in one process each have their own.
@@ -469,7 +475,15 @@ impl<T> Monitor<T> {
                     if dl.is_some_and(|d| d <= w.now_ns()) {
                         return None;
                     }
-                    let tid = w.current();
+                    let Ok(tid) = w.current() else {
+                        // Unwinding in an ended world and out of it: the
+                        // wait is over, with its time passed (as in
+                        // `World::sleep_ns`).
+                        if let Some(d) = dl {
+                            w.now.fetch_max(d, Ordering::AcqRel);
+                        }
+                        return None;
+                    };
                     let generation = w.prepare(
                         tid,
                         Wait {
@@ -486,7 +500,12 @@ impl<T> Monitor<T> {
                         }
                         ws.push((tid, generation));
                     }
-                    w.block(tid, generation, dl);
+                    if w.block(tid, generation, dl) == Woke::Ended {
+                        // The world ended under a destructor: the wait is
+                        // over, like a timeout, and must not loop (nothing
+                        // will ever wake it or move virtual time on).
+                        return None;
+                    }
                 }
             }
         }
@@ -512,6 +531,12 @@ impl<T> Monitor<T> {
 /// again at once may win over a waiter), but [`Lock::lock_urgent`] callers
 /// go first: while one waits, `lock` and `try_lock` callers hold back, so
 /// an urgent waiter gets the lock when the current holder releases it.
+///
+/// A caller whose world ends while it is already unwinding (a lock taken
+/// from a destructor) does not wait for the ordering: it takes the data
+/// as soon as the holder releases it. A destructor must therefore not
+/// lock what a frame under it on the same thread already holds; such a
+/// wait never ends.
 pub struct Lock<T> {
     held: Monitor<LockState>,
     data: Mutex<T>,
@@ -564,9 +589,10 @@ impl<T> Lock<T> {
     /// must not be starved by a thread that keeps re-locking.
     #[track_caller]
     pub fn lock_urgent(&self) -> LockGuard<'_, T> {
-        /// Takes the waiter count back down if the wait unwinds (a world
-        /// shut down under it), so ordinary lockers are not shut out for
-        /// good. Only counts; they re-check at the next release.
+        /// Takes the waiter count back down unless the wait took the lock
+        /// (and with it the count), so ordinary lockers are not shut out
+        /// for good when the wait unwinds or ends in a world that is over.
+        /// Only counts; they re-check at the next release.
         struct Waiting<'a>(&'a Monitor<LockState>, bool);
         impl Drop for Waiting<'_> {
             fn drop(&mut self) {
@@ -579,7 +605,7 @@ impl<T> Lock<T> {
         let now = self.held.clock().clone();
         self.held.lock().urgent += 1;
         let mut waiting = Waiting(&self.held, false);
-        self.held.wait_as("Lock::lock_urgent", None, |h| {
+        let got = self.held.wait_as("Lock::lock_urgent", None, |h| {
             (!h.held).then(|| {
                 h.held = true;
                 h.urgent -= 1;
@@ -587,7 +613,9 @@ impl<T> Lock<T> {
                 h.at = Some(at);
             })
         });
-        waiting.1 = true;
+        // Only the closure above takes the count down with the lock; a
+        // wait that ended in a world that is over did not run it.
+        waiting.1 = got.is_some();
         LockGuard {
             lock: self,
             g: Some(lock(&self.data)),
@@ -870,6 +898,17 @@ static NEXT_WORLD: AtomicU64 = AtomicU64::new(1);
 #[derive(Debug)]
 pub struct WorldShutdown;
 
+/// What a participant found when its wait was woken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Woke {
+    /// Carry on: re-check the condition, or the sleep is over.
+    Go,
+    /// The world failed or shut down while this thread was already
+    /// unwinding (a wait from a destructor): the wait is over and nothing
+    /// may panic.
+    Ended,
+}
+
 /// A virtual-time world: the scheduler behind a virtual [`Clock`]. See the
 /// crate documentation.
 pub struct World {
@@ -1046,21 +1085,31 @@ impl World {
 
     /// Whether the calling thread is a participant.
     fn joined(&self) -> bool {
-        CURRENT.with(|c| c.borrow().0.iter().any(|(w, _, _)| *w == self.id))
+        self.tid().is_some()
     }
 
-    #[allow(clippy::panic)]
-    fn current(&self) -> usize {
-        let t = CURRENT.with(|c| {
+    /// This thread's participant id in this world, if it is one.
+    fn tid(&self) -> Option<usize> {
+        CURRENT.with(|c| {
             c.borrow()
                 .0
                 .iter()
                 .rev()
                 .find(|(w, _, _)| *w == self.id)
                 .map(|(_, t, _)| *t)
-        });
-        match t {
-            Some(t) => t,
+        })
+    }
+
+    /// This thread's participant id, or [`Woke::Ended`] when the world has
+    /// ended and this thread is unwinding and not a participant: the wait
+    /// comes from a destructor, where a panic cannot unwind, so it ends
+    /// instead. A stray thread in a live world still fails: there the
+    /// message is the point.
+    #[allow(clippy::panic)]
+    fn current(&self) -> Result<usize, Woke> {
+        match self.tid() {
+            Some(t) => Ok(t),
+            None if std::thread::panicking() && self.ending() => Err(Woke::Ended),
             None => panic!(
                 "thread {:?} blocks on a virtual clock but is not a participant of its world (spawn it with Clock::spawn)",
                 std::thread::current().name()
@@ -1078,7 +1127,13 @@ impl World {
     }
 
     fn sleep_ns(&self, at: u64, site: &'static Location<'static>) {
-        let tid = self.current();
+        let Ok(tid) = self.current() else {
+            // Unwinding in an ended world and out of it: the sleep is
+            // over, and its time has passed (a destructor may wait a time
+            // out). Nothing else moves an ended world's clock on.
+            self.now.fetch_max(at, Ordering::AcqRel);
+            return;
+        };
         let generation = self.prepare(
             tid,
             Wait {
@@ -1087,12 +1142,13 @@ impl World {
                 deadline: Some(at),
             },
         );
-        self.block(tid, generation, Some(at));
+        // A sleep that the world ends under is simply over.
+        let _ = self.block(tid, generation, Some(at));
     }
 
     /// Give up the token (state already `Blocked` via `prepare`) and wait
     /// until this thread is chosen again.
-    fn block(&self, tid: usize, generation: u64, deadline: Option<u64>) {
+    fn block(&self, tid: usize, generation: u64, deadline: Option<u64>) -> Woke {
         let park = {
             let mut st = lock(&self.st);
             if let Some(d) = deadline
@@ -1106,21 +1162,39 @@ impl World {
         self.perturb(tid);
         self.dispatch();
         park.take();
-        self.check_poison();
+        let woke = self.check_poison();
+        if woke == Woke::Ended
+            && let Some(d) = deadline
+        {
+            // Nothing dispatches in an ended world, so nothing else moves
+            // its clock on: a destructor waiting out a settle time (`while
+            // clock.elapsed(t0) < settle { clock.sleep(..) }`) would spin
+            // for ever. Its waits are over, and time with them.
+            self.now.fetch_max(d, Ordering::AcqRel);
+        }
+        woke
     }
 
     #[allow(clippy::panic)]
-    fn check_poison(&self) {
+    fn check_poison(&self) -> Woke {
         let (p, shutdown) = {
             let st = lock(&self.st);
             (st.poisoned.clone(), st.shutdown)
         };
+        if p.is_none() && !shutdown {
+            return Woke::Go;
+        }
+        // A thread already unwinding is in a destructor: a panic from a
+        // cleanup block cannot unwind and would abort the process. Its
+        // waits end at once instead, so the destructor runs to its end
+        // and the first unwind goes on.
+        if std::thread::panicking() {
+            return Woke::Ended;
+        }
         if let Some(p) = p {
             panic!("{p}");
         }
-        if shutdown {
-            std::panic::resume_unwind(Box::new(WorldShutdown));
-        }
+        std::panic::resume_unwind(Box::new(WorldShutdown));
     }
 
     fn perturb(&self, tid: usize) {
@@ -1269,8 +1343,14 @@ impl World {
                 done: d2,
             };
             CURRENT.with(|c| c.borrow_mut().0.push((w.id, tid, Arc::downgrade(&w))));
+            // The body in a local of its own, so that an unwind from the
+            // start below drops it (a thread spawned only to drop
+            // something drops it there) before the guard leaves the
+            // world: the waits of those destructors are then a
+            // participant's, in the world they were made for.
+            let f = f;
             park.take();
-            w.check_poison();
+            let _ = w.check_poison();
             f()
         }));
         match r {
@@ -1470,6 +1550,111 @@ mod tests {
         let (d, at) = l.longest_hold();
         assert_eq!(d, Duration::from_millis(30));
         assert_eq!(at.unwrap().line(), line);
+    }
+
+    /// A world that ends under a participant unwinds it, and the
+    /// destructors that run then may wait again: a thread spawned to drop
+    /// something (a test's `spawn_daemon("drop", move || drop(x))`) finds
+    /// the world gone before its body runs, so the drop happens in the
+    /// unwind's cleanup. A panic from a cleanup block cannot unwind and
+    /// aborts the process, so those waits end at once instead. Were this
+    /// to regress, the abort would kill this test's whole process.
+    #[test]
+    fn a_value_dropped_by_an_unwinding_participant_may_wait() {
+        struct WaitsWhenDropped {
+            clock: Clock,
+            sleeper: Option<Joiner<()>>,
+            done: Arc<AtomicUsize>,
+        }
+        impl Drop for WaitsWhenDropped {
+            fn drop(&mut self) {
+                // Reached from the cleanup of a `WorldShutdown` unwind.
+                assert!(std::thread::panicking());
+                // Waits with no deadline first: nothing will ever wake
+                // them, and they are the ones `Machine::drop` makes.
+                let m = Monitor::new(&self.clock, ());
+                assert!(
+                    m.wait_until(None, |_| None::<()>).is_none(),
+                    "a wait with no deadline in an ended world is over"
+                );
+                if let Some(j) = self.sleeper.take() {
+                    assert!(j.join().is_err(), "the shutdown unwound it");
+                }
+                self.clock.sleep(Duration::from_millis(5));
+                assert!(
+                    m.wait_timeout(Duration::from_secs(1), |_| None::<()>)
+                        .is_none(),
+                    "a wait in an ended world is over at once"
+                );
+                // Nothing moves an ended world's clock on, so waiting for
+                // a time to pass must end by itself.
+                let t0 = self.clock.now();
+                while self.clock.elapsed(t0) < Duration::from_millis(50) {
+                    self.clock.sleep(Duration::from_millis(10));
+                }
+                self.done.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        let c = World::new(11);
+        let w = c.world().expect("a virtual world").clone();
+        let done = Arc::new(AtomicUsize::new(0));
+        let c2 = c.clone();
+        let sleeper = c
+            .spawn("sleeper", move || c2.sleep(Duration::from_secs(3600)))
+            .unwrap();
+        c.sleep(Duration::from_millis(1)); // let it block
+        let v = WaitsWhenDropped {
+            clock: c.clone(),
+            sleeper: Some(sleeper),
+            done: done.clone(),
+        };
+        let _j = c.spawn_daemon("dropper", move || drop(v)).unwrap();
+        // Before its body runs: it unwinds instead, dropping the closure.
+        w.shutdown();
+        // The world is gone, so wait for the unwind in real time.
+        let until = Instant::now() + Duration::from_secs(5);
+        while done.load(Ordering::SeqCst) == 0 && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(
+            done.load(Ordering::SeqCst),
+            1,
+            "the destructor ran to its end"
+        );
+    }
+
+    /// The same for a thread that is no longer, or never was, a
+    /// participant: its destructors' waits are over too, rather than the
+    /// panic that tells a stray thread to use `Clock::spawn`.
+    #[test]
+    fn a_destructor_waiting_outside_an_ended_world_ends_too() {
+        struct WaitsWhenDropped(Clock, Arc<AtomicUsize>);
+        impl Drop for WaitsWhenDropped {
+            fn drop(&mut self) {
+                let t0 = self.0.now();
+                self.0.sleep(Duration::from_millis(10));
+                assert!(self.0.elapsed(t0) >= Duration::from_millis(10));
+                let m = Monitor::new(&self.0, ());
+                let t1 = self.0.now();
+                assert!(
+                    m.wait_timeout(Duration::from_millis(20), |_| None::<()>)
+                        .is_none()
+                );
+                assert!(self.0.elapsed(t1) >= Duration::from_millis(20));
+                self.1.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        let c = World::new(12);
+        c.world().expect("a virtual world").shutdown();
+        let done = Arc::new(AtomicUsize::new(0));
+        let (c2, d2) = (c.clone(), done.clone());
+        // A plain thread: it never joined the world.
+        let h = std::thread::spawn(move || {
+            let _g = WaitsWhenDropped(c2, d2);
+            panic!("something else failed");
+        });
+        assert!(h.join().is_err());
+        assert_eq!(done.load(Ordering::SeqCst), 1);
     }
 
     #[test]
