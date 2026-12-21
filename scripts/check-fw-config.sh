@@ -109,9 +109,8 @@ bfw --test-config fw/test-configs/h743.kdl
 # USART3 single wire. The SV08 main board (STM32F103VE, high density): six
 # driver lines on TIM6/TIM7 and DMA2, its six motors' STEP pins on four
 # ports (burst over several ports). The Mellow Fly
-# SHT36 V3 (RP2040) is a board file without firmware: it plans, and only a
-# build shows its refusal (its driver line is not a UART pin;
-# kiseki-fw-support's test of the RP2040 motor table, `rp2040_motors`).
+# SHT36 V3 (RP2040) with its extruder unused.
+bfw --test-config fw/test-configs/full/sht36-v3-unused-e.kdl
 bfw --board sovol-sv08-toolhead
 bfw --test-config fw/test-configs/sv08-toolhead.kdl
 bfw --board sovol-sv08-main

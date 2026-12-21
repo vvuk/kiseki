@@ -410,9 +410,11 @@ pub struct Rp2040DriverBus {
 
 /// The motor table of an RP2040 board: its steppers in board-file order
 /// (the motor index the host uses), `unused` (the `unused-motors` names)
-/// left as inert slots, and the driver bus the soldered TMC2209s share.
+/// left as inert slots, and the driver bus the soldered TMC2209s share. An
+/// unused motor's driver is not looked at, so one this image cannot drive
+/// does not refuse the build.
 ///
-/// Refused: a pin that is not `GPIO0`..`GPIO29`; a driver other than a
+/// Refused, for the motors in use: a pin that is not `GPIO0`..`GPIO29`; a driver other than a
 /// TMC2209 on a `uart-bus` (sockets, dedicated lines, SPI drivers: not
 /// built for the RP2040); drivers on two buses; a TMC2209 address above
 /// 3; two drivers at one address; a bus that is not
@@ -435,7 +437,9 @@ pub fn rp2040_motors(
         let name = r.name.as_str();
         let is_unused = unused.contains(&name);
         let mut driver_address = None;
-        if let Some(d) = &s.driver {
+        // An unused motor's driver is not looked at: its slot is inert
+        // whatever the board has there.
+        if let Some(d) = s.driver.as_ref().filter(|_| !is_unused) {
             let uart = match (&d.kind, &d.uart, &d.comm_pin, &d.spi) {
                 (DriverKind::Tmc2209, Some(u), None, None) => u,
                 _ => {
@@ -462,9 +466,7 @@ pub fn rp2040_motors(
                     uart.address
                 ));
             }
-            if !is_unused {
-                driver_address = Some(uart.address);
-            }
+            driver_address = Some(uart.address);
         }
         motors.push(Rp2040Motor {
             name: name.to_string(),
@@ -4496,6 +4498,48 @@ mod tests {
         }
     }
 
+    /// A driver this image cannot drive refuses the build only while its
+    /// motor is in use: left unused, the motor is an inert slot (ENABLE
+    /// and STEP in the safe words, no driver entry, no bus).
+    #[test]
+    fn rp2040_unused_motor_lets_any_driver_through() {
+        const LINE: &str = "comm-pin \"GPIO15\" address=0\n        sense-ohm 0.11";
+        const ID: &str = "mellow-fly-sht36-v3";
+        let spi = |b: &str| rp_board_with(ID, &format!("\"tmc2209\" {{\n        {LINE}"), b);
+        let boards = [
+            rp_board(ID),
+            spi(
+                "\"tmc5160\" {\n        spi-bus \"SPI0-BUS\" cs=\"GPIO15\"\n        sense-ohm 0.11",
+            ),
+            spi("\"socket\" {\n        comm-pin \"GPIO15\""),
+        ];
+        for (i, b) in boards.iter().enumerate() {
+            let (m, bus) = rp2040_motors(b, &["E"]).unwrap();
+            assert_eq!(bus, None);
+            assert_eq!(
+                m,
+                [Rp2040Motor {
+                    name: "E".into(),
+                    step: (7, false),
+                    dir: (6, false),
+                    enable: (14, true),
+                    driver_address: None,
+                    unused: true,
+                }]
+            );
+            let w = rp2040_safe_words(b).unwrap();
+            assert_eq!(w.high, 1 << 14, "ENABLE inactive");
+            assert_ne!(w.low & 1 << 7, 0, "STEP low");
+            assert_eq!((w.high | w.low) & 1 << 15, 0, "the driver's line");
+            let used = rp2040_motors(b, &[]);
+            let e = used.unwrap_err();
+            assert!(
+                e.contains("stepper `E`: its driver is not a TMC2209"),
+                "{i}: {e}"
+            );
+        }
+    }
+
     #[test]
     fn rp2040_step_mirror_pins_and_refusals() {
         let b = rp_board("btt-skr-pico-v1.0");
@@ -4571,20 +4615,26 @@ mod tests {
 
     /// The SKR Pico's board file with one line changed, loaded.
     fn skr_pico_with(from: &str, to: &str) -> Board {
+        rp_board_with("btt-skr-pico-v1.0", from, to)
+    }
+
+    /// Board `id`'s file with one line changed, loaded.
+    fn rp_board_with(id: &str, from: &str, to: &str) -> Board {
+        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let src = std::fs::read_to_string(format!(
-            "{}/../../configs/boards/btt-skr-pico-v1.0.board.kdl",
+            "{}/../../configs/boards/{id}.board.kdl",
             env!("CARGO_MANIFEST_DIR")
         ))
         .unwrap();
         assert_eq!(src.matches(from).count(), 1, "{from}");
         let src = src.replacen(from, to, 1);
         let dir = std::env::temp_dir().join(format!(
-            "kiseki-safe-words-{}-{}",
+            "kiseki-rp-board-{}-{}",
             std::process::id(),
-            to.len()
+            N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
         std::fs::create_dir_all(&dir).unwrap();
-        let f = dir.join("btt-skr-pico-v1.0.board.kdl");
+        let f = dir.join(format!("{id}.board.kdl"));
         std::fs::write(&f, src).unwrap();
         let b = Board::load(&f);
         let _ = std::fs::remove_dir_all(&dir);

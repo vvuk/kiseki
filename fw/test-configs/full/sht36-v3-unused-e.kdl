@@ -1,0 +1,11 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// Mellow Fly SHT36 V3 (RP2040) with its extruder left unused, as a
+// board that only probes and heats (or an eddy probe carrier): ENABLE and
+// STEP held at their safe levels, the driver's line on GPIO15 not driven.
+test-build board="mellow-fly-sht36-v3" {
+    clippy
+}
+firmware { unused-motors "E"; }

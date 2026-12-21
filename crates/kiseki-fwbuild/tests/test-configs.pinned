@@ -318,6 +318,14 @@
     neopixel "off"
     log "on"
 
+[sht36-v3-unused-e] kiseki-fw-rp thumbv6m-none-eabi release features=rp2040 hash=0x02d014401b5e7588
+    board "mellow-fly-sht36-v3"
+    link "usb"
+    i2c-bus "I2C1-BUS"
+    unused-motors "E"
+    neopixel "off"
+    log "on"
+
 [skr] kiseki-fw-stm32 thumbv6m-none-eabi release features=stm32g0b1re hash=0x015c09440cbf0acc
     board "btt-skr-mini-e3-v3.0"
     link "usb"
