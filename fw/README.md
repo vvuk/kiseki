@@ -3276,8 +3276,12 @@ cargo fw build --board sovol-zero-toolhead
   86, p. 409). `TickTimer::now_raw` reads low, high, low and keeps the high
   half only when the low half did not wrap between its reads and the first
   is at least 2 ticks past a wrap (the slave's few clocks of trigger delay;
-  the margin is a design argument, checked on hardware). TIM4 is the
-  embassy time driver.
+  the margin is a design argument, checked on hardware). The step
+  output's short waits inside a burst (DIR setup, high and low times)
+  read TIM2 alone (`TickTimer::now_low`, one APB1 load), the tick's low
+  16 bits, as differences modulo 2^16: never shorter than the wait, and
+  exact while less than 8.19 ms pass (`docs/motion.md` "Several GPIO
+  ports"). TIM4 is the embassy time driver.
 * **Clocks.** A PLL a bootloader left running is stopped before the clock
   setup (SYSCLK to the HSI, PLL off, each wait bounded; a failure is
   `BootCheck` `RCC_RESET`), because embassy's F1 RCC would otherwise write
@@ -3307,12 +3311,10 @@ cargo fw build --board sovol-zero-toolhead
   the LSI jitter source of the G0 is not built for the F1 (only the
   high-density parts' TIM5 channel 4 can take the LSI; the xB has none).
 * **Motion tick** 10 kHz (the G0's burst period; the burst cost model
-  `step::F1_BURST_COST` takes the G0's terms and a several-port slot
-  estimate, all unmeasured on the F103). Its one-port `slot` is the G0's
-  8 device ticks; by count of the F103's single-port loop it is about
-  18, so the limits of an image with two or more motors on one port are
-  above what the count supports (`docs/motion.md` "Burst cost model"); the
-  one-motor toolhead images are the least affected. Interrupt priorities: 4 bits, the H723's
+  `step::F1_BURST_COST` takes the G0's terms with a one-port `slot` and
+  a per-port slot estimate of its own, 12 and 2 device ticks from
+  instruction counts, all unmeasured on the F103). Interrupt priorities:
+  4 bits, the H723's
   register values.
 * **USB link (ksk-pirk).** An F1 image runs USB (the USB FS device,
   CDC-ACM like the other STM32 images) or CAN, never both: the F103's USB
@@ -3515,13 +3517,16 @@ cargo fw build --test-config fw/test-configs/sv08-main.kdl   # all six motors (b
   of `cargo fw plan` accepts them.
 * **Four STEP ports.** The board's STEP pins are on four GPIO ports
   (X PE2, Y PB8, Z1/Z2/Z4 PD3/PD7/PD11, Z3 PC0); the F103's burst output
-  writes them in the several-port slot loop (`step::F1_BURST_COST` at
-  four ports, `docs/motion.md` "Several GPIO ports"). Its limit with all
-  six motors is **1 step per 10 kHz tick** (10 000 steps/s per motor,
-  125 mm/s at 80 steps/mm; ESTIMATE, the reversal catch-up tick
-  deciding); with fewer driven motors (`firmware { unused-motors ...;
-  }`) it rises: port D's three motors alone (X, Y and Z3 unused, the
-  single-port loop; `fw/test-configs/full/sv08-main-port-d.kdl`) 24. Its
+  writes them in the several-port slot loop, every port on every edge by
+  constant index, the waits on TIM2 alone (`step::F1_BURST_COST` at
+  four ports, a slot of about 16 device ticks by count, 20 in the model;
+  `docs/motion.md` "Several GPIO ports"). Its limit with all six motors
+  is **2 steps per 10 kHz tick** (20 000 steps/s per motor, 250 mm/s at
+  80 steps/mm; ESTIMATE, the reversal catch-up tick deciding at 1 196 of
+  its 1 200 budget, 4 device ticks of headroom on terms borrowed from the
+  G0 without margin; hardware test 489 checks it); with fewer driven
+  motors (`firmware { unused-motors ...; }`) it rises: port D's three motors alone (X, Y and Z3 unused, the
+  single-port loop; `fw/test-configs/full/sv08-main-port-d.kdl`) 16. Its
   most complete image is `fw/test-configs/sv08-main.kdl` (all six
   motors and six lines; `check-tick-code.sh` bounds its `emit_pending`).
 * **Frames.** That image passes the stack frame check

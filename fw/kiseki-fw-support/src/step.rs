@@ -358,9 +358,10 @@ pub const G0_BURST_COST: BurstCost = BurstCost {
 
 /// [`G0_BURST_COST`]'s `slot_port`, 10 device ticks per slot and STEP
 /// port beyond the first (13 with the margin): ESTIMATED, a line through
-/// the one-port `slot` (8) and the F103's count of the four-port loop
-/// (37: (37 - 8) / 3 = 9.7, rounded up), on the safe side for the G0. By
-/// count of a two-port G0 build (a scratch board, slot loop inlined into
+/// the one-port `slot` (8) and the count of the F103's first four-port
+/// loop (37, before its one-load waits: (37 - 8) / 3 = 9.7, rounded up),
+/// on the safe side for the G0. By count of a two-port G0 build (a
+/// scratch board, slot loop inlined into
 /// `emit_pending` in RAM): per edge and port about seven instructions (a
 /// bounds check, the GPIO base and the word from the stack, the store on
 /// the single-cycle IOPORT), about 13 cycles, and about 8 more per edge to
@@ -374,39 +375,49 @@ const G0_SLOT_PORT: u32 = 10;
 /// cascaded into TIM3). ESTIMATES until a tick-bench sweep on an F103
 /// measures them:
 ///
-/// * `other`, `motor`, `emit`, `plan`, `run`, `dir`, `slot`, `segment`:
+/// * `other`, `motor`, `emit`, `plan`, `run`, `dir`, `segment`:
 ///   [`G0_BURST_COST`]'s (an M3 at 72 MHz from flash does about as much
-///   per cycle as the G0's M0+ at 64 MHz from RAM). The one-port images
-///   keep the G0's limits with them. By count the F103's single-port slot
-///   (`pulse_run_one`: the BSRR store on APB2, the ODR read and DSB, the
-///   three-load counter read of `TickTimer::now_raw` on APB1 and the wait's
-///   poll read, about 80 core cycles per edge) is about 18 device ticks,
-///   not 8: the G0's figure is optimistic for the F103, and the one-port
-///   limits for two or more motors are above what the count supports.
-/// * `slot_ports` 29 and `slot_port` 3 ([`F1_SLOT_PORTS`],
-///   [`F1_SLOT_PORT`]): ESTIMATED from the count of the several-port loop
-///   in the SV08 main image (four STEP ports, opt-level 2): per edge six
-///   instructions per port with a pulse (10 to 13 cycles), the ODR read
-///   and DSB, and the three-load counter read that starts the wait and the
-///   one that ends it: about 2 x (130 + 12 p) cycles per slot on `p`
-///   ports, 29 device ticks plus about 2.7 per port beyond the first (32,
-///   34 and 37 on two, three and four ports). With the margin on the
-///   per-port part a slot costs 33, 37 and 41 ticks: at or above the count
-///   on every port count.
+///   per cycle as the G0's M0+ at 64 MHz from RAM).
+/// * `slot` 12: by count the F103's single-port slot (`pulse_run_one`, per
+///   edge: the BSRR store on APB2, the ODR read and
+///   DSB, one TIM2 load starting the wait and the polls of TIM2 until 3
+///   ticks have passed, about 55 core cycles) is about 110 cycles, 12
+///   device ticks: `slot` 12 ([`F1_SLOT`]), not the G0's 8. Like the G0's
+///   `slot` it carries no margin.
+/// * `slot_port` 2 ([`F1_SLOT_PORT`]): ESTIMATED from the count of the
+///   several-port loop in the SV08 main image (four STEP ports, opt-level
+///   2, every port stored on every edge by constant index,
+///   `StepIo::EVERY_PORT`, the waits on TIM2's low 16 bits,
+///   `StepIo::now_short`): per edge the four BSRR stores with their
+///   addresses (about 19 cycles), the ODR read and DSB (6), the TIM2 load
+///   starting the wait (6) and the wait, which ends at the first poll at
+///   least 3 ticks (27 cycles) later (polls about 10 cycles apart: at most
+///   about 37 cycles, plus 4 for the exit branch): about 72 cycles per
+///   edge, a slot of about 145 cycles, 16 device ticks. By the same count
+///   a slot on `p` ports is about 2 x (53 + 5 p) cycles: the one-port
+///   loop's 12 to 13 ticks and about one more per port. A line through the
+///   one-port `slot` (12) and 16 at four ports: (16 - 12) / 3 = 1.3,
+///   rounded up to 2; with the margin a slot costs 15, 17 and 20 ticks on
+///   two, three and four ports, at or above the count on each. No
+///   intercept (`slot_ports` 0): the one-load loop's fixed part is the
+///   single-port loop's.
 ///
-/// Six motors on four ports (the SV08 main board): 1 step per tick, the
-/// reversal catch-up tick deciding.
+/// Six motors on four ports (the SV08 main board): 2 steps per tick, the
+/// reversal catch-up tick deciding: 1 196 of its 1 200 budget at 2 steps.
+/// That leaves 4 device ticks on terms that are G0 measurements, estimates
+/// on the F103 and without margin (`other`, `motor`, `emit`, `segment`:
+/// 1 % more on them gives 1 step per tick); hwtest 489 checks it.
 pub const F1_BURST_COST: BurstCost = BurstCost {
+    slot: F1_SLOT,
     slot_port: F1_SLOT_PORT,
-    slot_ports: F1_SLOT_PORTS,
     ..G0_BURST_COST
 };
 
-/// [`F1_BURST_COST`]'s `slot_port`: ESTIMATED (see there).
-const F1_SLOT_PORT: u32 = 3;
+/// [`F1_BURST_COST`]'s `slot`: ESTIMATED (see there).
+const F1_SLOT: u32 = 12;
 
-/// [`F1_BURST_COST`]'s `slot_ports`: ESTIMATED (see there).
-const F1_SLOT_PORTS: u32 = 29;
+/// [`F1_BURST_COST`]'s `slot_port`: ESTIMATED (see there).
+const F1_SLOT_PORT: u32 = 2;
 
 /// The RP2040's burst motion tick in 125 ns units: 800, 10 kHz, as the
 /// G0's ([`G0_BURST_PERIOD`]). The RP2040's device tick is 1 MHz; the cost
@@ -1085,6 +1096,24 @@ pub trait StepIo {
         let from = self.now();
         while self.now().wrapping_sub(from) < units {}
     }
+    /// The counter bits [`StepIo::now_short`] returns, `2^k - 1` (the
+    /// default: the whole counter). [`emit`]'s waits (DIR setup, high and
+    /// low times) are timed on these bits alone ([`short_wait_over`]).
+    const SHORT_MASK: u32 = u32::MAX;
+    /// The low [`StepIo::SHORT_MASK`] bits of the counter [`StepIo::now`]
+    /// reads, for the short waits inside a burst: cheaper where the full
+    /// counter takes several reads (the F103's cascaded TIM2/TIM3, one
+    /// load of TIM2 instead of three loads and a retry rule). The default
+    /// is [`StepIo::now`].
+    #[inline(always)]
+    fn now_short(&self) -> u32 {
+        self.now()
+    }
+    /// The several-port slot loop stores every STEP port on every edge,
+    /// by constant index (a port without a pulse in the run gets a zero
+    /// word, which changes no pin: BSRR), instead of walking the list of
+    /// ports with a pulse. `false` (the default): the list.
+    const EVERY_PORT: bool = false;
     /// The board adds bits to the STEP edge words ([`StepIo::port_word`]);
     /// `false` (the default) leaves the emit code as without the hook.
     const PORT_WORD: bool = false;
@@ -1109,8 +1138,44 @@ pub trait BankIo: StepIo {
     fn write_bank(&mut self, set: u32, clr: u32);
 }
 
+/// Whether a wait of `ticks` counter units begun at reading `from` is over
+/// at reading `now`, both readings the low bits `mask` (`2^k - 1`) of a
+/// counter that counts up by one per unit and wraps at `2^32` (the
+/// device tick; [`StepIo::now_short`]).
+///
+/// Never early: with `E` the units counted between the two reads,
+/// `(now - from) mod 2^k = E mod 2^k <= E`, so "over" (`E mod 2^k >=
+/// ticks`) implies `E >= ticks`, whatever `E` is, a wait interrupted for
+/// longer than the `2^k` period included. Never later than the whole
+/// counter's wait while `E < 2^k` (then `E mod 2^k = E`): it ends at the
+/// first read with `E >= ticks`. Past `2^k` (on the F103's 16 bits at the
+/// 8 MHz tick, an interruption of 8.19 ms inside a 375 ns wait) a read
+/// with `E mod 2^k < ticks` keeps it waiting for at most `ticks` more
+/// units. Needs `ticks <= mask` (else it never ends; [`wait_after_edge`]
+/// takes the whole counter then).
+#[inline(always)]
+pub const fn short_wait_over(now: u32, from: u32, ticks: u32, mask: u32) -> bool {
+    now.wrapping_sub(from) & mask >= ticks
+}
+
 fn wait_from<IO: StepIo>(io: &IO, from: u32, ticks: u32) {
-    while io.now().wrapping_sub(from) < ticks {}
+    while !short_wait_over(io.now_short(), from, ticks, IO::SHORT_MASK) {}
+}
+
+/// Wait at least `ticks` device ticks from a counter read taken now (after
+/// the edge's stores and settle), on [`StepIo::now_short`]; on the whole
+/// counter for a wait the short bits cannot time (`ticks` above
+/// [`StepIo::SHORT_MASK`]: none at the device tick, where a wait is 3
+/// ticks).
+#[inline(always)]
+fn wait_after_edge<IO: StepIo>(io: &IO, ticks: u32) {
+    if ticks > IO::SHORT_MASK {
+        let from = io.now();
+        while io.now().wrapping_sub(from) < ticks {}
+        return;
+    }
+    let s = io.now_short();
+    wait_from(io, s, ticks);
 }
 
 /// Emit one poll's buffered steps (`pending`, sign = direction; cleared):
@@ -1160,8 +1225,7 @@ pub fn emit<const M: usize, const P: usize, IO: StepIo>(
         // orders nothing for them, so read back after them (H7) through
         // the first STEP port as well: same AHB4 bus, in order.
         io.settle(0);
-        let s = io.now();
-        wait_from(io, s, t.dir_setup_ticks);
+        wait_after_edge(io, t.dir_setup_ticks);
     }
     // Runs of slots with the same set of motors: between two runs the
     // motors whose count is reached are dropped (inside a low time, which
@@ -1252,24 +1316,54 @@ fn pulse_run_one<IO: StepIo>(io: &mut IO, w_on: u32, w_off: u32, n: u32, t: Step
     while left != 0 {
         io.write_port(0, w_on);
         io.settle(0);
-        let s = io.now();
-        wait_from(io, s, t.high_ticks);
+        wait_after_edge(io, t.high_ticks);
         io.write_port(0, w_off);
         io.settle(0);
-        let s = io.now();
-        wait_from(io, s, t.low_ticks);
+        wait_after_edge(io, t.low_ticks);
+        left = left.wrapping_sub(1);
+    }
+}
+
+/// The several-port slot loop of a board with [`StepIo::EVERY_PORT`]:
+/// every edge stores all `P` ports' words by constant index (unrolled,
+/// so each store's port is a constant address and the words stay in
+/// registers or the frame), a zero word for a port without a pulse in this
+/// run (no pin changes). The settle is on the last port, after every
+/// store of the edge.
+#[inline(always)]
+fn pulse_run_every<const P: usize, IO: StepIo>(
+    io: &mut IO,
+    on: [u32; P],
+    off: [u32; P],
+    n: u32,
+    t: StepTiming,
+) {
+    let last = P.saturating_sub(1);
+    let mut left = n;
+    while left != 0 {
+        for (i, w) in on.iter().enumerate() {
+            io.write_port(i, *w);
+        }
+        io.settle(last);
+        wait_after_edge(io, t.high_ticks);
+        for (i, w) in off.iter().enumerate() {
+            io.write_port(i, *w);
+        }
+        io.settle(last);
+        wait_after_edge(io, t.low_ticks);
         left = left.wrapping_sub(1);
     }
 }
 
 /// `n` step slots with fixed edge words. One port (P = 1: SKR Mini E3,
 /// EBB36) is one store per edge; several ports are one store per port with
-/// a pulse in this run (a port whose motors are all done is not written).
-/// Inlined into `emit` (and with it into the board's `emit_pending`) by
-/// the compiler's choice: `fw/check-tick-code.sh` fails a several-port
-/// image whose `emit_pending` calls anything, and a `tick-in-ram` build
-/// places an out-of-line copy in RAM too (`RAMTEXT_BURST_PORTS_OUT_OF_LINE`
-/// in the STM32 build script).
+/// a pulse in this run (a port whose motors are all done is not written),
+/// or every port by constant index with [`StepIo::EVERY_PORT`]
+/// ([`pulse_run_every`]). Inlined into `emit` (and with it into the
+/// board's `emit_pending`) by the compiler's choice:
+/// `fw/check-tick-code.sh` fails a several-port image whose `emit_pending`
+/// calls anything, and a `tick-in-ram` build places an out-of-line copy in
+/// RAM too (`RAMTEXT_BURST_PORTS_OUT_OF_LINE` in the STM32 build script).
 fn pulse_run<const P: usize, IO: StepIo>(
     io: &mut IO,
     on: &PortWords<P>,
@@ -1297,6 +1391,13 @@ fn pulse_run<const P: usize, IO: StepIo>(
         pulse_run_one(io, w_on, w_off, n, t);
         return;
     }
+    if IO::EVERY_PORT {
+        if on.is_empty() {
+            return;
+        }
+        pulse_run_every::<P, IO>(io, on.0, off.0, n, t);
+        return;
+    }
     // The ports with a pulse in this run, and the last one (for settle).
     let mut used = [0u8; P];
     let mut n_used = 0usize;
@@ -1319,15 +1420,13 @@ fn pulse_run<const P: usize, IO: StepIo>(
             io.write_port(i, on.0.get(i).copied().unwrap_or(0));
         }
         io.settle(last);
-        let s = io.now();
-        wait_from(io, s, t.high_ticks);
+        wait_after_edge(io, t.high_ticks);
         for &i in used {
             let i = usize::from(i);
             io.write_port(i, off.0.get(i).copied().unwrap_or(0));
         }
         io.settle(last);
-        let s = io.now();
-        wait_from(io, s, t.low_ticks);
+        wait_after_edge(io, t.low_ticks);
     }
 }
 
@@ -1603,20 +1702,24 @@ mod tests {
         assert_eq!(b.count, 1 << 31);
     }
 
-    /// The limits of every image built today, pinned: every G0 and F103
-    /// image has its STEP pins on one port (G0 and F103 one-port rule,
-    /// one to eight driven motors), the H7 its slot estimate for one to
-    /// eight ports and eight motors, the F4 its slot estimate, the RP2040
-    /// its fitted model. A cost model change must leave these as they are.
+    /// The limits of the images built today, pinned: the one-port limits
+    /// for one to eight driven motors of the G0 (every G0 board here has
+    /// one STEP port) and the F103 (its toolheads, the SV08 port D image),
+    /// the H7 its slot estimate for one to eight ports and eight motors,
+    /// the F4 its slot estimate, the RP2040 its fitted model. A change
+    /// here changes images users have.
     #[test]
     fn todays_image_limits_are_pinned() {
-        for chip in [BurstChip::G0, BurstChip::F1] {
-            for ports in [0, 1] {
-                let one_port: Vec<u32> = (0..=8)
+        for ports in [0, 1] {
+            let one_port = |chip| -> Vec<u32> {
+                (0..=8)
                     .map(|m| max_steps_per_tick(chip, ports, m).unwrap())
-                    .collect();
-                assert_eq!(one_port, [25, 25, 25, 24, 12, 4, 2, 1, 0], "{chip:?}");
-            }
+                    .collect()
+            };
+            assert_eq!(one_port(BurstChip::G0), [25, 25, 25, 24, 12, 4, 2, 1, 0]);
+            // The F103's one-port slot 12 (the count): the toolheads' one
+            // motor 25, the SV08 port D image's three 16.
+            assert_eq!(one_port(BurstChip::F1), [25, 25, 22, 16, 8, 3, 2, 1, 0]);
         }
         let h7: Vec<u32> = (1..=8)
             .map(|p| max_steps_per_tick(BurstChip::H7, p, 8).unwrap())
@@ -1633,7 +1736,7 @@ mod tests {
     /// Burst on several STEP ports (G0 and F103): the slot grows by the
     /// estimated per-port term with its margin; one port is the one-port
     /// model unchanged; the SV08 main board's six motors on four ports get
-    /// 1 step per tick, the reversal catch-up tick deciding.
+    /// 2 steps per tick, the reversal catch-up tick deciding.
     #[test]
     fn several_port_burst_model() {
         for c in [G0_BURST_COST, F1_BURST_COST] {
@@ -1648,7 +1751,12 @@ mod tests {
             assert_eq!(c.at_ports(4).at_ports(4), c.at_ports(4));
         }
         let slots = |c: BurstCost| -> Vec<u32> { (1..=5).map(|p| c.at_ports(p).slot).collect() };
+        // The G0 keeps the line through the F103's first count.
+        assert_eq!(G0_BURST_COST.slot_port, 10);
         assert_eq!(slots(G0_BURST_COST), [8, 21, 33, 46, 58]);
+        let g0 = |p, m| max_steps_per_tick(BurstChip::G0, p, m).unwrap();
+        let four: Vec<u32> = (1..=8).map(|m| g0(4, m)).collect();
+        assert_eq!(four, [7, 5, 4, 2, 2, 1, 0, 0]);
         // The simulator's G0 mainboard: seven motors on three ports 0 (the
         // build refuses it), the CoreXY printer's six on two ports 2.
         assert_eq!(max_steps_per_tick(BurstChip::G0, 3, 7), Some(0));
@@ -1658,30 +1766,43 @@ mod tests {
         // (refused), three 5.
         assert_eq!(max_steps_per_tick(BurstChip::G0, 3, 8), Some(0));
         assert_eq!(max_steps_per_tick(BurstChip::G0, 3, 3), Some(5));
-        assert_eq!(slots(F1_BURST_COST), [8, 33, 37, 41, 44]);
+        // The F103: one-load waits and every port by constant index;
+        // `slot` (the count of its one-port loop, 110 cycles at 72 MHz) and
+        // `slot_port` differ from the G0's terms.
+        assert_eq!(
+            F1_BURST_COST,
+            BurstCost {
+                slot: 12,
+                slot_port: 2,
+                ..G0_BURST_COST
+            }
+        );
+        assert_eq!(slots(F1_BURST_COST), [12, 15, 17, 20, 22]);
         // At or above the count of the SV08 main image's several-port loop
-        // on every port count: 29 device ticks and about 2.7 per port
-        // beyond the first (32, 34, 37 on two, three, four ports).
-        for (p, count) in [(2, 32), (3, 34), (4, 37)] {
+        // (about 2 x (53 + 5 p) core cycles per slot at 72 MHz) on two to
+        // four ports.
+        for p in 2..=4u32 {
+            let count = (2 * (53 + 5 * p) * 8).div_ceil(72);
             assert!(F1_BURST_COST.at_ports(p).slot >= count, "{p}");
         }
         let f1 = |p, m| max_steps_per_tick(BurstChip::F1, p, m).unwrap();
         let l = |p| (1..=8).map(|m| f1(p, m)).collect::<Vec<u32>>();
-        assert_eq!(l(2), [10, 8, 5, 3, 2, 1, 0, 0]);
-        assert_eq!(l(3), [9, 7, 5, 3, 2, 1, 0, 0]);
-        assert_eq!(l(4), [8, 6, 4, 3, 2, 1, 0, 0]);
-        // SV08 main, six motors on ports E, B, D, C: 1 step per tick, the
+        assert_eq!(l(1), [25, 22, 16, 8, 3, 2, 1, 0]);
+        assert_eq!(l(2), [23, 18, 13, 6, 3, 2, 0, 0]);
+        assert_eq!(l(3), [20, 16, 11, 5, 3, 2, 0, 0]);
+        assert_eq!(l(4), [17, 13, 9, 5, 3, 2, 0, 0]);
+        // SV08 main, six motors on ports E, B, D, C: 2 steps per tick, the
         // reversal catch-up tick deciding.
         let c = F1_BURST_COST.at_ports(4);
-        assert_eq!(c.advertised(6), 1);
-        assert_eq!(c.reversal_cost(6, 1), 1130);
-        assert_eq!(c.reversal_cost(6, 2), 1280);
-        assert!(c.reversal_cost(6, 2) > c.catch_up_budget());
-        assert_eq!(c.tick_cost(6, 1), 509);
-        assert!(c.tick_cost(6, 1) <= c.advertised_budget());
-        assert!(c.catch_up_cost(6, 1) <= c.catch_up_budget());
-        // 10 000 steps/s per motor: 125 mm/s at 80 steps/mm.
-        assert_eq!(max_step_rate(10_000, 1), 10_000);
+        assert_eq!(c.advertised(6), 2);
+        assert_eq!(c.reversal_cost(6, 2), 1196);
+        assert!(c.reversal_cost(6, 2) <= c.catch_up_budget());
+        assert!(c.reversal_cost(6, 3) > c.catch_up_budget());
+        assert_eq!(c.tick_cost(6, 2), 542);
+        assert!(c.tick_cost(6, 2) <= c.advertised_budget());
+        assert!(c.catch_up_cost(6, 2) <= c.catch_up_budget());
+        // 20 000 steps/s per motor: 250 mm/s at 80 steps/mm.
+        assert_eq!(max_step_rate(10_000, 2), 20_000);
     }
 
     #[test]
@@ -2553,6 +2674,170 @@ mod tests {
         // Slots: 3 slots x 3 ports x 2 + 2 x 1 x 2 (E's MOTOR7 to 3)? no:
         // slot 0: E F G; slots 1-2: E (MOTOR7) and F (MOTOR0); then F only.
         assert_eq!(s.writes.len(), 2 * 3 + 2 * 2 * 2 + 22 * 2);
+    }
+
+    /// A [`Timed`] board as the F103 drives it: the waits on the counter's
+    /// low 16 bits (`SHORT_MASK`, `now_short`) and every STEP port stored
+    /// on every edge (`EVERY_PORT`; a zero word changes no pin, as a BSRR
+    /// store of 0, and is counted). `jump`: before the counter read with
+    /// that number, the clock jumps by that many nanoseconds (an interrupt
+    /// taken inside a wait).
+    struct Short<const P: usize> {
+        timed: Timed<P>,
+        reads: core::cell::Cell<u32>,
+        jump: Option<(u32, u64)>,
+        zero_writes: u32,
+        full_reads: core::cell::Cell<u32>,
+    }
+
+    impl<const P: usize> Short<P> {
+        fn new(start_ns: u64, jump: Option<(u32, u64)>) -> Self {
+            let mut sim = Sim::new();
+            sim.ns = start_ns;
+            Self {
+                timed: Timed {
+                    sim: core::cell::RefCell::new(sim),
+                },
+                reads: core::cell::Cell::new(0),
+                jump,
+                zero_writes: 0,
+                full_reads: core::cell::Cell::new(0),
+            }
+        }
+    }
+
+    impl<const P: usize> StepIo for Short<P> {
+        fn now(&self) -> u32 {
+            self.full_reads.set(self.full_reads.get() + 1);
+            self.timed.now()
+        }
+        const SHORT_MASK: u32 = 0xFFFF;
+        fn now_short(&self) -> u32 {
+            let n = self.reads.get() + 1;
+            self.reads.set(n);
+            if let Some((at, ns)) = self.jump
+                && at == n
+            {
+                self.timed.sim.borrow_mut().ns += ns;
+            }
+            self.timed.now() & 0xFFFF
+        }
+        const EVERY_PORT: bool = true;
+        fn write_port(&mut self, index: usize, word: u32) {
+            assert!(index < P);
+            if word == 0 {
+                self.zero_writes += 1;
+                self.timed.sim.borrow_mut().ns += 10;
+            } else {
+                self.timed.write_port(index, word);
+            }
+        }
+        fn settle(&mut self, index: usize) {
+            self.timed.settle(index);
+        }
+        fn set_dir(&mut self, motor: usize, forward: bool) {
+            self.timed.set_dir(motor, forward);
+        }
+    }
+
+    /// The wait arithmetic of [`short_wait_over`] on a 16-bit counter:
+    /// never over before `ticks` have passed, whatever the elapsed count
+    /// (an interrupted wait past the 2^16 wrap included), and over exactly
+    /// when the whole counter's wait is while less than 2^16 have passed.
+    #[test]
+    fn short_wait_over_never_early() {
+        let mask = 0xFFFF;
+        for from in [0u32, 1, 0x7FFF, 0xFFFC, 0xFFFF, 0x1_FFFE, 0xFFFF_FFFD] {
+            for ticks in [0u32, 1, 3, 4, 100, 0xFFFF] {
+                for e in (0u32..0x1_0000)
+                    .chain(0x1_0000..0x1_0010)
+                    .chain(0x3_FFF0..0x4_0010)
+                {
+                    let now = from.wrapping_add(e);
+                    let over = short_wait_over(now & mask, from & mask, ticks, mask);
+                    if over {
+                        assert!(e >= ticks, "from {from:#x} ticks {ticks} e {e}");
+                    }
+                    if e < 0x1_0000 {
+                        assert_eq!(over, e >= ticks, "from {from:#x} ticks {ticks} e {e}");
+                        // The same as the whole counter's test.
+                        assert_eq!(over, now.wrapping_sub(from) >= ticks);
+                    }
+                }
+            }
+        }
+        // The whole counter (mask `u32::MAX`) is today's test.
+        for (now, from) in [(5u32, 2u32), (1, u32::MAX - 1), (2, 2)] {
+            assert_eq!(
+                short_wait_over(now, from, 3, u32::MAX),
+                now.wrapping_sub(from) >= 3
+            );
+        }
+    }
+
+    /// The F103's loop: waits on 16 bits across a wrap of them and every
+    /// port stored on every edge give the pulses, DIR setup and stores of
+    /// the list loop, with every high time, low time and DIR setup at
+    /// least its wait; an interrupt inside a wait past the 2^16 wrap only
+    /// makes that wait longer.
+    #[test]
+    fn every_port_short_waits_keep_timing() {
+        let pins = octopus_pins();
+        let pending = [25, 1, 1, -1, 1, 0, 1, -3];
+        let counts: Vec<u32> = pending.iter().map(|p: &i32| p.unsigned_abs()).collect();
+        let t = StepTiming::for_tick(8_000_000);
+        // 8 ticks before the 16-bit counter wraps (tick 0xFFF8).
+        let start = 0xFFF8 * 125;
+        let run = |jump| {
+            let mut p = pending;
+            let mut fwd = [None; 8];
+            let mut io = Short::<4>::new(start, jump);
+            emit::<8, 4, _>(&mut io, &pins, &mut p, &mut fwd, t);
+            assert_eq!(p, [0; 8]);
+            io
+        };
+        let io = run(None);
+        let s = io.timed.sim.borrow();
+        check(&s, &pins, &counts);
+        // The burst crosses the 16-bit wrap.
+        assert!(s.edges.last().unwrap().0 / 125 > 0x1_0000);
+        // No whole-counter read: every wait on the short counter.
+        assert_eq!(io.full_reads.get(), 0);
+        // Four stores per edge, 25 slots; the non-zero ones are the list
+        // loop's.
+        assert_eq!(s.writes.len() as u32 + io.zero_writes, 2 * 25 * 4);
+        let mut list = Timed::<4> {
+            sim: core::cell::RefCell::new(Sim::new()),
+        };
+        let mut p = pending;
+        emit::<8, 4, _>(&mut list, &pins, &mut p, &mut [None; 8], t);
+        assert_eq!(s.writes, list.sim.borrow().writes);
+        drop(s);
+        // An interrupt of about 2^16 ticks (8.19 ms) inside the first high
+        // wait: no DIR change, so counter read 1 starts that wait and the
+        // clock jumps before read 2, its first poll.
+        for jump_ns in [
+            (0xFFFF - 1) * 125,
+            0xFFFF * 125,
+            0x1_0000 * 125,
+            0x1_0001 * 125,
+            0x1_0002 * 125 + 60,
+        ] {
+            let mut p = [25, 0, 0, 0, 0, 0, 0, 0];
+            let mut io = Short::<4>::new(start, Some((2, jump_ns)));
+            emit::<8, 4, _>(&mut io, &pins, &mut p, &mut [Some(true); 8], t);
+            let s = io.timed.sim.borrow();
+            check(&s, &pins[..1], &[25]);
+            // The interrupted high time is at least the interruption, and
+            // at most `high_ticks` longer.
+            let e: Vec<_> = s.edges.iter().filter(|e| e.1 == 2 && e.2 == 13).collect();
+            let high = e[1].0 - e[0].0;
+            assert!(high >= jump_ns, "{jump_ns}: {high}");
+            assert!(
+                high <= jump_ns + u64::from(t.high_ticks + 2) * 125 + 200,
+                "{jump_ns}: {high}"
+            );
+        }
     }
 
     #[test]

@@ -274,13 +274,19 @@ pub struct TickTimer {
 }
 
 impl TickTimer {
+    /// TIM2's reload (ARR): it counts the whole 16 bits, so
+    /// [`TickTimer::now_low`] is the tick modulo 2^16, which the step
+    /// output's short waits rely on (`hal.rs`, `StepIo::SHORT_MASK`, built
+    /// from this constant).
+    pub const LOW_ARR: u16 = 0xFFFF;
+
     /// Configure and start the pair at `TICK_HZ`; the counter starts at 0.
     /// TIM3 is taken by register writes (no other code uses it: a reserved
     /// timer, `kiseki_fw_support::chip::Family::reserved_timers`).
     pub fn new(tim2: Peri<'static, TIM2>) -> Self {
         let mut tim = Timer::new(tim2);
         tim.stop();
-        tim.set_max_compare_value(0xFFFF);
+        tim.set_max_compare_value(Self::LOW_ARR);
         let lo = tim.regs_gp16();
         // Sets PSC and issues an update event, which loads PSC and clears
         // CNT. TIM3 is not a slave yet (its clock is still off), so that
@@ -336,6 +342,17 @@ impl TickTimer {
     /// Current counter value.
     pub fn now(&self) -> Tick {
         Self::now_raw()
+    }
+
+    /// The tick's low 16 bits: TIM2's counter alone, one APB1 load (TIM2
+    /// counts up to ARR, 0xFFFF, and restarts from 0, RM0008 Rev 21,
+    /// section 15.3.2, p. 369: the low half of [`TickTimer::now_raw`]).
+    /// For the step output's short waits
+    /// (`kiseki_fw_support::step::short_wait_over`: never shorter than the
+    /// wait, exact while less than 2^16 ticks, 8.19 ms, pass).
+    #[inline(always)]
+    pub fn now_low() -> u32 {
+        u32::from(pac::TIM2.cnt().read().cnt())
     }
 }
 

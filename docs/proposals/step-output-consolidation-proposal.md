@@ -32,6 +32,16 @@ F103's one-port refusals and `tables::f1_step_ports` are gone;
 on several ports (its mainboard). The limit rule is unchanged
 (`BurstCost::advertised`).
 
+As built, stage 2b: the F103's slot loop stores every port by constant
+index and times its waits on TIM2's low 16 bits (`StepIo::EVERY_PORT`,
+`StepIo::now_short`). `F1_BURST_COST` takes the counts of that loop: a
+one-port `slot` of 12 and `slot_port` 2 (no intercept), so a slot costs
+12, 15, 17 and 20 device ticks on one to four ports. The section 8 table
+below is the plan; as built the SV08's six motors get 2 steps per tick
+(not 1; the reversal tick at 1 196 of 1 200), the port D image's three
+motors 16 (not 24), the toolheads stay at 25, and stage 3's figures are
+at the four-port slot of 20 (not 23).
+
 Read first: `docs/motion.md` ("Step output and the step-rate limit" and
 the sections after it), `docs/dev/06-step-output-and-drivers.md`,
 `docs/proposals/h7-precise-ring-proposal.md` (sections 3 to 6),

@@ -1578,6 +1578,22 @@ impl StepIo for Io<'_> {
     fn now(&self) -> u32 {
         self.clock.now()
     }
+    /// The F103's waits inside a burst read TIM2 alone, the tick's low 16
+    /// bits (one APB1 load; the whole tick is three and a retry rule):
+    /// TIM2's reload, so that the reading is the tick modulo 2^16.
+    #[cfg(chip_family = "f1")]
+    const SHORT_MASK: u32 = TickTimer::LOW_ARR as u32;
+    #[cfg(chip_family = "f1")]
+    #[inline(always)]
+    fn now_short(&self) -> u32 {
+        TickTimer::now_low()
+    }
+    /// The F103's several-port loop stores every STEP port by constant
+    /// index: no port list and no per-edge load of a port's GPIO base from
+    /// the table in flash. A zero word stored to BSRR changes no pin
+    /// (RM0008 Rev 21, section 9.2.5, p. 173).
+    #[cfg(chip_family = "f1")]
+    const EVERY_PORT: bool = true;
     #[inline(always)]
     fn write_port(&mut self, index: usize, word: u32) {
         // The const table, not `self.ports`: a constant index is a

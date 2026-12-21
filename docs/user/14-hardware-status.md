@@ -35,7 +35,7 @@ simple test objects. Both home Z with an eddy probe.
 | Sovol SV06 ACE main board | GD32F425 | not tested |
 | Sovol SV06 ACE toolhead | STM32F103CB | not tested |
 | BTT SKR Pico V1.0 | RP2040 | not tested |
-| Sovol SV08 main board | STM32F103VE | not tested; firmware for all six motors, at most 1 step per motion tick (10 000 steps/s) per motor with all six driven |
+| Sovol SV08 main board | STM32F103VE | not tested; firmware for all six motors, at most 2 steps per motion tick (20 000 steps/s) per motor with all six driven |
 | Sovol SV08 toolhead | STM32F103CB | not tested; heater polarity, thermistor pull-up, crystal and driver values are placeholders: do not heat |
 | Mellow Fly SHT36 V3, Plus, Max | RP2040 | not tested; board file only, no firmware |
 

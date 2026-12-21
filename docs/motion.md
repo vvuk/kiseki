@@ -240,8 +240,9 @@ cost models, `max_steps_per_tick`; host-tested), `fw/kiseki-fw-stm32/src/hal.rs`
 ### Burst cost model (G0, F103)
 
 `step::G0_BURST_COST`, fitted to a bench sweep on the SKR (hardware test
-73); the STM32F103 takes the same terms (`step::F1_BURST_COST`, all of
-them estimates on the F103 until a tick-bench sweep there refits them).
+73); the STM32F103 takes the same terms but `slot_port`
+(`step::F1_BURST_COST`, all of them estimates on the F103 until a
+tick-bench sweep there refits them).
 A burst tick runs SysTick entry, fw-core's fast path (per moving
 motor: evaluate, hand the steps to the board's buffer), then
 `emit_pending` once: plan each motor, build the slot words, write changed
@@ -270,17 +271,13 @@ count, then the tick's chore.
 | `run` (per run of slots beyond the first) | 27 | estimate |
 | `dir` (DIR stores and setup) | 10 | estimate |
 | `segment` (segment end and start in a reversal tick) | 37 | derived from one measurement |
-| `slot_port` (per slot and STEP port beyond the first) | G0 10, F103 3 | estimate (below) |
-| `slot_ports` (the several-port loop's slot before its per-port part) | G0 none, F103 29 | estimate (below) |
+| `slot_port` (per slot and STEP port beyond the first) | G0 10, F103 2 | estimate (below) |
+| `slot_ports` (the several-port loop's slot before its per-port part, where above `slot`) | none on either | estimate (below) |
 
-On the F103 every term is an estimate: the G0's figures, with the
-several-port terms from an instruction count. Its one-port `slot` is the
-G0's 8, but by count of the F103's single-port loop (the BSRR store on
-APB2, the ODR read and DSB, the three-load read of the cascaded counter
-that starts each wait and the poll that ends it, about 80 cycles per
-edge) a slot is about 18 device ticks. The F103's one-port limits are
-therefore above what the count supports for two or more motors; the
-toolheads' one motor is the least affected.
+On the F103 every term is an estimate: the G0's figures for `other`,
+`motor`, `emit`, `plan`, `run`, `dir` and `segment`, and its own `slot`
+(12) and `slot_port` (2) from instruction counts of its slot loops
+(below).
 
 Budgets at 800 device ticks: a typical tick within the overrun guard's
 window rule, 7/8 of the period (700, leaving 12.5 us per tick for USB and
@@ -332,29 +329,59 @@ single-cycle IOPORT; on the H7 stores to AHB4 are posted, so
 DSB before the counter read that starts the wait. Port skew within an
 edge shifts both edges of a port alike and shortens nothing.
 
-The G0 and the F103 build the several-port loop for up to
-`step::PORTS` STEP ports (a board whose limit comes out 0 is refused).
-On the F103 its cost is an estimate from the instruction count of that
-loop in the SV08 main image (STM32F103VE, four ports): per edge six
-instructions per port with a pulse (index byte, bounds check, GPIO base,
-word, BSRR store; 10 to 13 cycles), the ODR read and DSB, and the
-three-load counter read (TIM2, TIM3, TIM2 on APB1) that starts each wait
-and the one that ends it. That is about 29 device ticks per slot and
-about 2.7 more per port beyond the first: 32, 34 and 37 on two, three
-and four ports. The model takes `slot_ports` 29 and `slot_port` 3 (with
-the margin on the per-port part): 33, 37 and 41, at or above the count
-on every port count. The G0 has no such intercept and takes `slot_port`
-10, a line through its one-port `slot` (8) and the F103's count at four
-ports: 21, 33 and 46 device ticks on two, three and four ports, above
-its own count (its loop runs from RAM on the single-cycle IOPORT with a
-one-load counter read: a second port adds about 5 device ticks per slot).
-With `tick-in-ram` the several-port loop is inlined into `emit_pending`
-in RAM; there is no `pulse_run_one` (`__kiseki_burst_ports` tells
-`fw/check-tick-code.sh`, which bounds `emit_pending` on these images).
-F103 limits on four ports, one to six motors: 8, 6, 4, 3, 2, 1; the SV08
-main board's six motors 1 step per tick (10 000 steps/s per motor,
-125 mm/s at 80 steps/mm; the reversal catch-up tick decides, 1 130 of
-its 1 200 budget). The H7 limit comes from `step::H7_SLOT_COST`
+The F103's slot loop differs in two ways (`StepIo::EVERY_PORT`,
+`StepIo::now_short`). It stores every STEP port on every edge by constant
+index, so each store's address is a constant and the words stay in
+registers or the frame; a port without a pulse in the run gets a zero
+word, which changes no pin (BSRR). And its waits inside a burst (DIR
+setup, high and low times, on one port and on several) read TIM2 alone,
+the device tick's low 16 bits, one APB1 load instead of the three loads
+and retry rule of the whole cascaded tick (`TickTimer::now_raw`). A wait
+of `n` ticks ends when the difference of two 16-bit readings is at least
+`n` (`step::short_wait_over`). It is never early: that difference is the
+elapsed count modulo 2^16, never more than the elapsed count. While less
+than 2^16 ticks (8.19 ms) pass it ends exactly when the whole counter's
+wait would. An interrupt of 8.19 ms or more inside a 3-tick wait can only
+lengthen it, by at most the wait. So every STEP high time, low time and
+DIR setup is at least its `StepTiming` wait, as with the whole counter.
+
+The G0 and the F103 build the several-port loop for up to `step::PORTS`
+STEP ports (a board whose limit comes out 0 is refused); its cost per
+slot is `slot_port` per port beyond the first. On the F103 the one-port
+`slot` is 12 and `slot_port` 2, estimates from instruction counts. The
+one-port loop (`pulse_run_one`) is about 110 cycles per slot, 12 device
+ticks. In the SV08 main image (STM32F103VE, four ports, opt-level 2) the
+several-port loop's edge is the four BSRR stores with their addresses
+(about 19 cycles), the ODR read and DSB (6), the TIM2 load that starts
+the wait (6), and the wait itself: it ends at the first poll at least 3
+ticks (27 cycles) later, polls being about 10 cycles apart, so at most
+about 41 cycles with the exit. That is about 72 cycles per edge and a
+slot of about 145 cycles, 16 device ticks; by the same count a slot on
+`p` ports is about 2 x (53 + 5 p) cycles. The line through the one-port
+`slot` (12) and 16 at four ports gives 2 per port; with the margin a
+slot costs 15, 17 and 20 device ticks on two, three and four ports, at
+or above the count on each. The G0 takes 10, a line through its own
+one-port `slot` (8) and the count of the F103's earlier loop (three-load
+counter reads, the port's GPIO base loaded from a table in flash per
+store: about 37 device ticks per slot at four ports), above its own
+count (its loop runs from RAM on the single-cycle IOPORT with a one-load
+counter read: a second port adds about 5 device ticks per slot; no G0
+board here has STEP on several ports). With `tick-in-ram` the
+several-port loop is inlined into `emit_pending` in RAM; there is no
+`pulse_run_one` (`__kiseki_burst_ports` tells `fw/check-tick-code.sh`,
+which bounds `emit_pending` on these images and fails it if it calls
+anything).
+
+F103 limits, one to six motors: one port 25, 22, 16, 8, 3, 2 (the
+toolheads' one motor 25, the SV08 port D image's three 16); two ports 23,
+18, 13, 6, 3, 2; four ports 17, 13, 9, 5, 3, 2. The SV08 main board's
+six motors get 2 steps per tick (20 000 steps/s per motor, 250 mm/s at
+80 steps/mm). The reversal catch-up tick decides at 1 196 of its 1 200
+budget: 4 device ticks of headroom on `other`, `motor`, `emit` and
+`segment`, G0 measurements that carry no margin and are estimates on
+the F103 (1 % more on them gives 1 step per tick). The figure is an
+estimate that hardware test 489 checks. The H7 limit comes from
+`step::H7_SLOT_COST`
 (estimates, upper end: a TIM2 read 40 cycles, 30 per port and edge, settle
 45; budget 35 us of the 50 us tick): 1 port 20, 2 19, 3 17, 4 (Octopus)
 16 steps per tick, 8 ports 12. Until the loop is measured these limits

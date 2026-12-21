@@ -73,7 +73,10 @@ pub const SIM_MAX_STEPS_PER_TICK: u8 = 25;
 /// runs burst-shaped here (the simulator does not model its timing yet);
 /// its firmware limit (`step::rp2040_pio_max_steps_per_tick`) equals
 /// burst's for one to four motors, which a test pins. The simulator
-/// follows the firmware's value. `None`: a chip or
+/// follows the firmware's value; its burst device counts each sample's
+/// steps and runs none of the firmware's slot loops (`step::emit`, the
+/// F103's one-load waits and every-port stores), which fw-support's host
+/// tests drive on modelled boards. `None`: a chip or
 /// output the firmware does not build (the simulator then keeps
 /// [`SIM_MAX_STEPS_PER_TICK`]).
 pub fn firmware_step_limit(

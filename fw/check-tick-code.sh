@@ -151,10 +151,11 @@ SysTick|3550|
 # 10 % room: the STM32G0 fixture fw/test-configs/full/g0-burst-ports.kdl
 # (three ports, eight motor slots, three driven) 1 180 (bound 1 300); the
 # SV08 main image fw/test-configs/sv08-main.kdl (STM32F103VE, four ports,
-# six motors, the three-load counter read in each wait) 1 217 (bound
-# 1 350).
+# six motors) 1 217 with the three-load counter read in each wait, 859
+# with the F103's one-load waits and every port stored by constant index
+# (`StepIo::now_short`, `StepIo::EVERY_PORT`; bound 950).
 CHECKS_PORTS=$(printf '%s\n' "$CHECKS" | grep -v '^~::pulse_run_one::<' | sed 's/^\(<kiseki_fw_stm32::hal::BoardHal>::emit_pending\)|700|/\1|1300|/')
-CHECKS_F1_PORTS=$(printf '%s\n' "$CHECKS_F1" | grep -v '^~::pulse_run_one::<' | sed 's/^\(<kiseki_fw_stm32::hal::BoardHal>::emit_pending\)|700|/\1|1350|/')
+CHECKS_F1_PORTS=$(printf '%s\n' "$CHECKS_F1" | grep -v '^~::pulse_run_one::<' | sed 's/^\(<kiseki_fw_stm32::hal::BoardHal>::emit_pending\)|700|/\1|950|/')
 
 # An STM32F103 image with no driven motor (its extruder left unused, e.g.
 # the logging-on image with both sensors, which has no room for it):

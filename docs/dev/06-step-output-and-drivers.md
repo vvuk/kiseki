@@ -157,7 +157,7 @@ evaluator's count. The motor then raises the fault `Late`.
 |---|---|---|---|---|
 | `burst` | SKR Mini E3 V3.0 (four motors, one STEP port) | 10 kHz | 12 | 120 000 |
 | `burst` | EBB36 (one motor) | 10 kHz | 25 | 250 000 |
-| `burst` | Sovol SV08 main board (STM32F103VE, six motors, four STEP ports) | 10 kHz | 1 (estimate) | 10 000 |
+| `burst` | Sovol SV08 main board (STM32F103VE, six motors, four STEP ports) | 10 kHz | 2 (estimate) | 20 000 |
 | `burst` | Sovol Zero main board (three STEP ports) | 20 kHz | 17 | 340 000 |
 | `burst` | Octopus V1.1 H723 (four STEP ports) | 20 kHz | 16 | 320 000 |
 | `burst` | SKR Pico V1.0 (RP2040, four motors) | 10 kHz | 25 | 250 000 |
@@ -175,10 +175,12 @@ The models and their limits:
   The limit keeps the modelled tick within 3/4 of the period and a
   catch-up tick within 3/2 of it. The F103 uses the same terms
   (`step::F1_BURST_COST`) at the same 10 kHz, unmeasured on the F103. On
-  several STEP ports a slot costs an estimated 29 device ticks plus 3
-  per port beyond the first, 4 with the margin (`BurstCost::at_ports`;
-  "Several GPIO ports" in `docs/motion.md`): the SV08 main board's six
-  motors on four ports get 1 step per tick.
+  several STEP ports each slot costs an estimated `slot_port` device
+  ticks more per port beyond the first (`BurstCost::at_ports`; "Several
+  GPIO ports" in `docs/motion.md`): 10 on the G0, 2 on the F103, whose
+  loop stores every port by constant index and times its waits on TIM2's
+  low 16 bits; the F103's one-port slot is 12 by count. The SV08 main
+  board's six motors on four ports get 2 steps per tick (an estimate).
 * **`burst` on the H7** (`step::H7_SLOT_COST`) is an estimate of the slot
   loop's cost per STEP port, kept within 35 µs of the 50 µs tick: 20
   steps per tick with one port, 19 with two, 17 with three, 16 with four.
