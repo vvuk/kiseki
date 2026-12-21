@@ -86,8 +86,17 @@ mod ramtext;
 mod sites;
 #[cfg(all(driver_lines, chip_family = "h7"))]
 mod socket_bus;
-#[cfg(all(driver_lines, chip_family = "f1"))]
+// The F103CB: one line on PA12 (TIM1, DMA1); the high-density F103s:
+// any number (TIM6/TIM7, DMA2).
+#[cfg(all(
+    driver_lines,
+    chip_family = "f1",
+    not(any(feature = "stm32f103re", feature = "stm32f103ve"))
+))]
 #[path = "socket_bus_f1.rs"]
+mod socket_bus;
+#[cfg(all(driver_lines, any(feature = "stm32f103re", feature = "stm32f103ve")))]
+#[path = "socket_bus_f1hd.rs"]
 mod socket_bus;
 #[cfg(all(driver_lines, chip_family = "f4"))]
 #[path = "socket_bus_f4.rs"]
@@ -785,8 +794,14 @@ async fn main(_spawner: Spawner) {
             uart,
             #[cfg(all(driver_lines, chip_family = "h7"))]
             line_hw: socket_bus::Hw::new(p.TIM6, p.TIM7, p.DMA2_CH0, p.DMA2_CH1),
-            #[cfg(all(driver_lines, chip_family = "f1"))]
+            #[cfg(all(
+                driver_lines,
+                chip_family = "f1",
+                not(any(feature = "stm32f103re", feature = "stm32f103ve"))
+            ))]
             line_hw: socket_bus::Hw::new(p.TIM1, p.DMA1_CH6, p.DMA1_CH2),
+            #[cfg(all(driver_lines, any(feature = "stm32f103re", feature = "stm32f103ve")))]
+            line_hw: socket_bus::Hw::new(p.TIM6, p.TIM7, p.DMA2_CH3, p.DMA2_CH4),
             #[cfg(all(driver_lines, chip_family = "f4"))]
             line_hw: socket_bus::Hw::new(p.TIM1, p.TIM8, p.DMA2_CH5, p.DMA2_CH1),
             #[cfg(driver_lines)]

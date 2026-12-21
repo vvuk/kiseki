@@ -73,9 +73,10 @@ drives".
 The SV08 and SHT36 V3 boards have board files and no printer config.
 The SV08 toolhead's image builds from its board file (the STM32F103CB on
 USB, its extruder's driver on the USART3 single wire). The SV08 main
-board's STM32F103VE is a build target, but its image is refused: the
-F103 image builds one driver line, on PA12, and with six motors the F103
-image's motion setup also exceeds its stack frame budget
+board's STM32F103VE is a build target with its six driver lines
+(TIM6/TIM7 and DMA2), but its image is refused: the F103 step output
+writes one STEP port and the board uses four, and with the lines in the
+main task's frame exceeds the F103 frame budget
 ([`fw/README.md`](../../fw/README.md) "STM32F103 limits"). The SHT36
 V3's RP2040 image is refused for its driver line; it has no SPI and no
 CAN either ([`docs/rp2040.md`](../rp2040.md) "What the image drives").

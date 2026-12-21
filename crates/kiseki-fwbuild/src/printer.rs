@@ -249,9 +249,9 @@ pub fn resolve_stm32(
     let Some(fam) = kiseki_fw_support::chip::Family::of_chip(&d.board.mcu.chip) else {
         return Ok(None);
     };
-    // Socket lines: the STM32H7, the STM32F4, and one on PA12 on the
-    // STM32F103 (the build script's check).
-    tables::socket_lines(&res, fam).map_err(|e| {
+    // Socket lines: the STM32H7, the STM32F4, the STM32F103 high-density
+    // parts, and one on PA12 on the F103CB (the build script's check).
+    tables::socket_lines(&res, &d.board.mcu.chip).map_err(|e| {
         let o = fw
             .unused_motors
             .as_ref()

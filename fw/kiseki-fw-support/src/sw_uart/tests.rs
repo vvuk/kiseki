@@ -1079,3 +1079,102 @@ fn driven_read_without_a_high_lead_is_an_error() {
     m.present = false;
     assert_eq!(m.run().0, Err(DriverError::NoReply));
 }
+
+/// The STM32F103 high-density lines' timing (`socket_bus_f1hd.rs`): TIM6
+/// and TIM7 at the 72 MHz APB1 timer clock.
+fn f1hd() -> Timing {
+    Timing::for_clock(72_000_000, BAUD).unwrap()
+}
+
+/// The F103 high-density lines: the bit exact at 72 MHz, the sample 0.16 %
+/// short of a sixteenth; reads and writes decode with the chip off by
+/// +-4 % and with DMA jitter, the capture inside the static bound.
+#[test]
+fn timing_and_round_trips_at_the_f103_timer_clock() {
+    let t = f1hd();
+    // 72 MHz / 115200 = 625 exactly; / (16 x 115200) = 39.06 -> 39.
+    assert_eq!(
+        t,
+        Timing {
+            bit: 625,
+            sample: 39
+        }
+    );
+    // A read's capture: 208 bit times, 3 335 samples, inside the bound.
+    assert_eq!(rx_samples(&t, 4, 8), 3335);
+    assert!(rx_samples(&t, 4, 8) <= rx_samples_bound(4, 8));
+    assert!(rx_samples(&t, 8, 0) <= rx_samples_bound(8, 0));
+    for e in [-0.04, 0.0, 0.04] {
+        let mut m = Model::read(0x06);
+        m.t = t;
+        m.clk_err = e;
+        // About 0.5 us of DMA latency on every sample.
+        m.jitter = 36;
+        assert_eq!(m.read_value(), Ok(0x1234_5678), "{e}");
+        let mut w = Model::write();
+        w.t = t;
+        w.clk_err = e;
+        let (dec, _, _) = w.chip_decoded();
+        assert_eq!(dec, w.tx, "{e}");
+        assert_eq!(w.run().0, Ok(()), "{e}");
+    }
+}
+
+#[test]
+fn f103_every_byte_value_decodes_with_jitter() {
+    for v in 0..=255u32 {
+        let mut m = Model::read(0x06);
+        m.t = f1hd();
+        m.jitter = 36;
+        m.value = v | (v << 8) | (v << 16) | (v << 24);
+        assert_eq!(m.read_value(), Ok(m.value), "{v:#x}");
+    }
+}
+
+#[test]
+fn f103_a_preempted_release_at_senddelay_2_always_receives() {
+    // SENDDELAY 2 (every bring-up writes it first): the release delayed by
+    // a motion tick (at most 87.5 us of the F103's 100 us period) or by
+    // longer back-to-back preemptions never reaches the reply (208 us).
+    for us in [0.0, 20.0, 43.75, 87.5, 120.0, 180.0] {
+        let mut m = Model::read(0x06);
+        m.t = f1hd();
+        m.jitter = 36;
+        m.release_delay = us * 72.0;
+        assert_eq!(m.read_value(), Ok(0x1234_5678), "{us} us");
+    }
+}
+
+#[test]
+fn f103_late_release_at_reset_senddelay_is_an_error_never_data() {
+    // Reset SENDDELAY (8 bit times = 69 us): up to 68 us late the read
+    // succeeds; later the MCU's high and the module's start bit overlap,
+    // and the read returns the right value or fails, never another value.
+    let mut rng = Rng(53);
+    for us in [10.0, 40.0, 68.0] {
+        let mut m = Model::read(0x06);
+        m.t = f1hd();
+        m.senddelay = 8.0;
+        m.release_delay = us * 72.0;
+        assert_eq!(m.read_value(), Ok(0x1234_5678), "{us} us");
+    }
+    for us in [70.0, 80.0, 87.5, 100.0, 150.0] {
+        for overlap in [Overlap::Ours, Overlap::Theirs, Overlap::Random(rng.next())] {
+            let mut m = Model::read(0x06);
+            m.t = f1hd();
+            m.senddelay = 8.0;
+            m.release_delay = us * 72.0;
+            m.value = rng.next() as u32;
+            m.overlap = Some(overlap);
+            if let Ok(v) = m.read_value() {
+                assert_eq!(v, m.value, "{us} us");
+            }
+        }
+    }
+    let mut m = Model::read(0x06);
+    m.t = f1hd();
+    m.senddelay = 8.0;
+    m.release_delay = 80.0 * 72.0;
+    m.overlap = Some(Overlap::Ours);
+    assert!(m.read_value().is_err());
+}

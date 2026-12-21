@@ -16,7 +16,8 @@
 //! |---|---|---|
 //! | `Uart` (`cfg(driver_uart)`, STM32G0; STM32F103 single wire) | the board's USART driver bus | `driver_bus::transact` |
 //! | `Line` (`cfg(driver_lines)`, STM32H7) | TIM6, TIM7, DMA2 streams 0/1 and the motor's line | `socket_bus::transact` |
-//! | `Line` (`cfg(driver_lines)`, STM32F103) | TIM1, DMA1 channels 2/6 and the PA12 line | `socket_bus::transact` (`socket_bus_f1.rs`) |
+//! | `Line` (`cfg(driver_lines)`, STM32F103CB) | TIM1, DMA1 channels 2/6 and the PA12 line | `socket_bus::transact` (`socket_bus_f1.rs`) |
+//! | `Line` (`cfg(driver_lines)`, STM32F103xD/xE) | TIM6, TIM7, DMA2 channels 3/4 and the motor's line | `socket_bus::transact` (`socket_bus_f1hd.rs`) |
 //! | `Line` (`cfg(driver_lines)`, STM32F4) | TIM1, TIM8, DMA2 streams 5/1 and the motor's line | `socket_bus::transact` (`socket_bus_f4.rs`) |
 //! | `Spi` (`cfg(driver_spi)`) | the declared SPI bus and the motor's chip select | `driver_spi::transact` |
 //!

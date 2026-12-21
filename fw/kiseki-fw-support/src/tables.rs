@@ -1770,6 +1770,34 @@ pub fn check_safe_ports(r: &Resources, ports: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+/// The STM32F103 step output writes one STEP port: refuse a board whose
+/// driven motors' STEP pins are on more. Names the ports with their motors
+/// and the way out (`unused-motors` for the motors of the other ports).
+/// The build script and `cargo fw plan` both call it, so they agree.
+pub fn f1_step_ports(r: &Resources, chip: &str) -> Result<(), String> {
+    let ports = step_ports(r);
+    if ports.len() <= 1 {
+        return Ok(());
+    }
+    let list: Vec<String> = ports
+        .iter()
+        .map(|p| {
+            let names: Vec<&str> = r
+                .motors
+                .iter()
+                .filter(|m| !m.unused && port_pin(&m.step.pin).map(|(q, _)| q) == Some(*p))
+                .map(|m| m.name.as_str())
+                .collect();
+            format!("port {}: {}", (b'A' + p) as char, names.join(", "))
+        })
+        .collect();
+    Err(format!(
+        "STEP pins on {} GPIO ports ({}): {chip} builds step output for one STEP port only; build with the motors of the other ports unused (`firmware {{ unused-motors ...; }}`; fw/test-configs/sv08-main.kdl drives port D's motors only; step output on several ports: docs/motion.md \"Step output\")",
+        ports.len(),
+        list.join("; ")
+    ))
+}
+
 /// The GPIO ports (A = 0) carrying a STEP pin of `r`'s motors, ascending:
 /// the build's STEP port list (`board::STEP_PORTS`; a motor's
 /// `StepPin::port` is its index here).
@@ -2474,19 +2502,27 @@ pub fn f1_swd_bus_pins(what: &str, pins: &[String]) -> Result<(), String> {
 /// * STM32H7: any pins (TIM6/TIM7 and DMA2 move every line, socket_bus.rs).
 /// * STM32F4 (and the GD32F425): any pins (TIM1/TIM8 and DMA2 move every
 ///   line, socket_bus_f4.rs).
-/// * STM32F103: one line, on PA12 (socket_bus_f1.rs): one timer (TIM1)
-///   paces the line and re-synchronises the receiver on the line's falling
-///   edges through its external trigger input, which only PA12 (TIM1_ETR,
-///   RM0008 Rev 21 Table 46, p. 179; PE7 needs the full remap and a
-///   100-pin package) offers.
+/// * STM32F103 high density (the xD and xE, 64 KiB of SRAM:
+///   [`crate::chip::f103_high_density`]): any number of lines on ports A to
+///   E (TIM6/TIM7 and DMA2 move every line, socket_bus_f1hd.rs), none on
+///   PA13/PA14 (the SWD pins the image keeps). A pin the link uses is
+///   refused by the board file (one MCU pin, one resource).
+/// * Other STM32F103s (the F103CB, without TIM6/TIM7 and DMA2): one line,
+///   on PA12 (socket_bus_f1.rs): one timer (TIM1) paces the line and
+///   re-synchronises the receiver on the line's falling edges through its
+///   external trigger input, which only PA12 (TIM1_ETR, RM0008 Rev 21
+///   Table 46, p. 179; PE7 needs the full remap and a 100-pin package)
+///   offers.
 /// * Others (the G0, whose DMA does not reach its GPIO ports): none.
 ///
-/// The message names the motors and the way to build without them
-/// (`unused-motors`), except on an STM32F103 board with more than one
-/// motor, where that way fails too (its stack frame check) and the message
-/// says so.
-pub fn socket_lines(r: &Resources, family: crate::chip::Family) -> Result<(), String> {
+/// `chip` is the board's MCU (`STM32F103VE`). The message names the motors
+/// and the way to build without them (`unused-motors`).
+pub fn socket_lines(r: &Resources, chip: &str) -> Result<(), String> {
     use crate::chip::Family;
+    let Some(family) = Family::of_chip(chip) else {
+        // The RP2040 builds no socket line (`fw/kiseki-fw-rp`).
+        return Ok(());
+    };
     if family == Family::F4 {
         // The F4 firmware reaches ports A to H (`chip::gpio_block`): port I
         // exists only on the 176-pin parts, and none is built.
@@ -2520,26 +2556,50 @@ pub fn socket_lines(r: &Resources, family: crate::chip::Family) -> Result<(), St
     if used.is_empty() {
         return Ok(());
     }
+    let hd = crate::chip::f103_high_density(chip);
+    if hd {
+        // Ports A to E (`Family::ports`), pins 0 to 15, not the SWD pins;
+        // on the 64-pin package (the 10th character of the name is `R`)
+        // only ports A to C and PD0 to PD2.
+        let lqfp64 = matches!(chip.as_bytes().get(9), Some(b'R' | b'r'));
+        let ok = |p: &str| match p.as_bytes() {
+            [b'P' | b'p', port, rest @ ..] => {
+                let port = port.to_ascii_uppercase();
+                let pin = core::str::from_utf8(rest)
+                    .ok()
+                    .and_then(|n| n.parse::<u8>().ok());
+                (b'A'..=b'E').contains(&port)
+                    && pin.is_some_and(|n| n <= 15)
+                    && !(port == b'A' && matches!(pin, Some(13 | 14)))
+                    // The RE's LQFP64 has no port E and only PD0 to PD2.
+                    && !(lqfp64
+                        && (port == b'E' || (port == b'D' && pin.is_some_and(|n| n > 2))))
+            }
+            _ => false,
+        };
+        let bad: Vec<String> = used
+            .iter()
+            .filter(|(_, p)| !ok(p))
+            .map(|(n, p)| format!("{n} ({p})"))
+            .collect();
+        if bad.is_empty() {
+            return Ok(());
+        }
+        return Err(format!(
+            "driver socket lines (`comm-pin`) of stepper {}: on the STM32F103 the lines are built on the pins the package has of ports A to E (the 64-pin parts: A to C and PD0 to PD2), not on PA13/PA14 (the SWD pins)",
+            bad.join(", ")
+        ));
+    }
     if family == Family::F1 && matches!(used.as_slice(), [(_, "PA12")]) {
         return Ok(());
     }
     let on: Vec<String> = used.iter().map(|(n, p)| format!("{n} ({p})")).collect();
     let names: Vec<&str> = used.iter().map(|(n, _)| *n).collect();
     let why = if family == Family::F1 {
-        "on the STM32F103 the image builds one, on PA12 (TIM1_ETR)"
+        "on the STM32F103CB the image builds one, on PA12 (TIM1_ETR); several only on the high-density parts (STM32F103xD/xE)"
     } else {
-        "they are built for the STM32H7, the STM32F4 and, one on PA12, the STM32F103"
+        "they are built for the STM32H7, the STM32F4, the high-density STM32F103 (xD/xE) and, one on PA12, the STM32F103CB"
     };
-    // An F103 image with more than one motor, used or not, fails its
-    // stack frame check (fw/README.md "Sovol SV08 boards"): leaving
-    // motors unused would only trade this refusal for that failure.
-    if family == Family::F1 && r.motors.len() > 1 {
-        return Err(format!(
-            "driver socket lines (`comm-pin`) of stepper {}: {why}; leaving motors unused does not help: an STM32F103 image with {} motors (used or not) is over its stack frame budget (fw/README.md \"Sovol SV08 boards\")",
-            on.join(", "),
-            r.motors.len()
-        ));
-    }
     Err(format!(
         "driver socket lines (`comm-pin`) of stepper {}: {why}; to build without them leave the motor unused (`firmware {{ unused-motors {}; }}`, unused-motors \"{}\")",
         on.join(", "),
@@ -2774,6 +2834,8 @@ pub fn driver_table(
 ) -> Result<(), String> {
     use crate::chip::Family;
     use kiseki_board::build_options::SocketModuleKind;
+    // The STM32F103xD/xE: lines on any pin (socket_bus_f1hd.rs).
+    let f1_hd = crate::chip::f103_high_density(&board.mcu.chip);
     use kiseki_proto::DriverKind as Chip;
     let names = || {
         res.motors
@@ -2903,10 +2965,15 @@ pub fn driver_table(
             (Route::Line, Family::H7 | Family::F1) if motor.line_driven => Some(
                 "a line driven between transfers (`comm-pin ... idle=\"driven\"`) is built for the STM32F4 only",
             ),
-            // One timer re-synchronised on TIM1_ETR (socket_bus_f1.rs).
-            (Route::Line, Family::F1) if motor.comm_pin.as_deref() != Some("PA12") => Some(
-                "a driver on its own line (`comm-pin`) is built on the STM32F103 on PA12 only (TIM1_ETR: the line's receiver re-synchronises on it)",
-            ),
+            // The F103CB: one timer re-synchronised on TIM1_ETR
+            // (socket_bus_f1.rs). The high-density parts take any pin here
+            // (TIM6/TIM7 and DMA2, socket_bus_f1hd.rs; `socket_lines`
+            // checks the ports).
+            (Route::Line, Family::F1) if !f1_hd && motor.comm_pin.as_deref() != Some("PA12") => {
+                Some(
+                    "a driver on its own line (`comm-pin`) is built on the STM32F103CB on PA12 only (TIM1_ETR: the line's receiver re-synchronises on it); on any pin on the high-density parts (STM32F103xD/xE)",
+                )
+            }
             (Route::Uart, Family::H7 | Family::F4) => {
                 Some("a UART driver bus is built for the STM32G0 and the STM32F103 only so far")
             }
@@ -6774,7 +6841,6 @@ mod tests {
     /// on the F1 on any pin but PA12.
     #[test]
     fn f1_toolhead_resources_and_its_socket_line() {
-        use crate::chip::Family;
         let b = sovol_toolhead_with("f1-toolhead", &[], "");
         let d = b.resolve(&DeviceChoices::default()).unwrap();
         let mut r = resources(&d, &[], Some("PC13")).unwrap();
@@ -6794,15 +6860,15 @@ mod tests {
                 .any(|i| i.name == "X-STOP" && i.pin == "PA10")
         );
         // PA12 is TIM1_ETR: the F1 builds this line (K-639); the G0 none.
-        assert!(socket_lines(&r, Family::F1).is_ok());
-        let g0 = socket_lines(&r, Family::G0).unwrap_err();
+        assert!(socket_lines(&r, "STM32F103CB").is_ok());
+        let g0 = socket_lines(&r, "STM32G0B1RE").unwrap_err();
         assert!(
             g0.contains("E (PA12)") && g0.contains("unused-motors \"E\""),
             "{g0}"
         );
-        assert!(socket_lines(&r, Family::H7).is_ok());
+        assert!(socket_lines(&r, "STM32H723ZG").is_ok());
         park_motors(&mut r, &["E"]).unwrap();
-        assert!(socket_lines(&r, Family::G0).is_ok());
+        assert!(socket_lines(&r, "STM32G0B1RE").is_ok());
         // On any other pin the F1 refuses the line.
         let b = sovol_toolhead_with(
             "f1-toolhead-line-pb5",
@@ -6811,27 +6877,28 @@ mod tests {
         );
         let d2 = b.resolve(&DeviceChoices::default()).unwrap();
         let r2 = resources(&d2, &[], Some("PC13")).unwrap();
-        let e = socket_lines(&r2, Family::F1).unwrap_err();
+        let e = socket_lines(&r2, "STM32F103CB").unwrap_err();
         assert!(
             e.contains("E (PB5)")
                 && e.contains("one, on PA12")
                 && e.contains("unused-motors \"E\""),
             "{e}"
         );
-        // With more than one motor the F1 does not suggest `unused-motors`:
-        // such an image fails its stack frame check whether or not the
-        // motors are used.
+        // With more than one motor the F1 suggests `unused-motors` as any
+        // chip does: the image passes its stack frame check with the
+        // motors unused (fw/README.md "Sovol SV08 boards").
         let mut r3 = resources(&d2, &[], Some("PC13")).unwrap();
         let mut second = r3.motors[0].clone();
         second.name = "E2".into();
         second.comm_pin = Some("PB6".into());
         r3.motors.push(second);
-        let e = socket_lines(&r3, Family::F1).unwrap_err();
+        let e = socket_lines(&r3, "STM32F103CB").unwrap_err();
         assert!(
             e.contains("E (PB5), E2 (PB6)")
                 && e.contains("one, on PA12")
-                && e.contains("does not help")
-                && !e.contains("unused-motors"),
+                && !e.contains("does not help")
+                && !e.contains("stack frame")
+                && e.contains("unused-motors \"E,E2\""),
             "{e}"
         );
         // Nothing on the SWD pins.
@@ -7249,6 +7316,103 @@ mod tests {
         assert_eq!(entries(&r), vec![None, None, Some((T2209, 3, Route::Line))]);
     }
 
+    /// The F1 step-port rule, shared by `cargo fw plan` and the build.
+    #[test]
+    fn f1_step_ports_refuses_several_and_names_the_way_out() {
+        let b = board_file("sovol-sv08-main");
+        let mut r = table(&b, &[], None, "", F1).unwrap();
+        let e = f1_step_ports(&r, "STM32F103VE").unwrap_err();
+        assert!(
+            e.contains("STEP pins on 4 GPIO ports")
+                && e.contains("port D: ")
+                && e.contains("unused-motors")
+                && !e.contains("no such board"),
+            "{e}"
+        );
+        // The motors outside port D unused: one port, accepted.
+        let keep: Vec<String> = r
+            .motors
+            .iter()
+            .filter(|m| port_pin(&m.step.pin).map(|(p, _)| p) != Some(3))
+            .map(|m| m.name.clone())
+            .collect();
+        let keep: Vec<&str> = keep.iter().map(String::as_str).collect();
+        park_motors(&mut r, &keep).unwrap();
+        assert!(f1_step_ports(&r, "STM32F103VE").is_ok());
+    }
+
+    /// The Sovol SV08 main board (STM32F103VE, high density): its six
+    /// soldered TMC2209s each on its own line, address 3, accepted on the
+    /// high-density F103 (TIM6/TIM7 and DMA2); the same lines on the
+    /// F103CB keep the one-line rule (PA12 only), and the high-density
+    /// rule refuses PA13/PA14 and ports past E.
+    #[test]
+    fn driver_table_sv08_main_lines_on_the_f103_high_density() {
+        let b = board_file("sovol-sv08-main");
+        assert_eq!(b.mcu.chip, "STM32F103VE");
+        let r = table(&b, &[], None, "", F1).unwrap();
+        assert_eq!(entries(&r), vec![Some((T2209, 3, Route::Line)); 6]);
+        let pins: Vec<_> = r.motors.iter().map(|m| m.comm_pin.as_deref()).collect();
+        assert_eq!(
+            pins,
+            [
+                Some("PE1"),
+                Some("PB7"),
+                Some("PD2"),
+                Some("PD6"),
+                Some("PE6"),
+                Some("PD10")
+            ]
+        );
+        assert!(socket_lines(&r, "STM32F103VE").is_ok());
+        // The RE's 64-pin package has no port E: its lines on PE1/PE6 are
+        // refused with a message, not left to a compile error.
+        let re = socket_lines(&r, "STM32F103RE").unwrap_err();
+        assert!(
+            re.contains("X (PE1)") && re.contains("64-pin") && re.contains("PD0 to PD2"),
+            "{re}"
+        );
+        let mut on_d = r.clone();
+        for m in &mut on_d.motors {
+            m.comm_pin = Some("PD2".into());
+        }
+        assert!(socket_lines(&on_d, "STM32F103RE").is_ok());
+        // The F103CB: one line on PA12 only, so six are refused; with
+        // six motors the message suggests `unused-motors` all the same.
+        let cb = socket_lines(&r, "STM32F103CB").unwrap_err();
+        assert!(
+            cb.contains("X (PE1)")
+                && cb.contains("one, on PA12")
+                && !cb.contains("does not help")
+                && !cb.contains("stack frame")
+                && cb.contains("unused-motors"),
+            "{cb}"
+        );
+        for (pin, ok) in [
+            ("PA13", false),
+            ("PA14", false),
+            ("PF3", false),
+            ("PE16", false),
+            ("PA12", true),
+            ("PA15", true),
+            ("PE15", true),
+            ("PC0", true),
+        ] {
+            let mut r2 = r.clone();
+            r2.motors[0].comm_pin = Some(pin.into());
+            let got = socket_lines(&r2, "STM32F103VE");
+            assert_eq!(got.is_ok(), ok, "{pin}: {got:?}");
+            if let Err(e) = got {
+                assert!(e.contains(pin) && e.contains("ports A to E"), "{e}");
+            }
+        }
+        // An unused motor's line does not count.
+        let mut r3 = r.clone();
+        r3.motors[0].comm_pin = Some("PA13".into());
+        park_motors(&mut r3, &["X"]).unwrap();
+        assert!(socket_lines(&r3, "STM32F103VE").is_ok());
+    }
+
     /// The Sovol SV06 ACE main board (GD32F425, the STM32F4 family): its
     /// four soldered TMC2209s each on its own line, address 0, every pin
     /// accepted by the F4's lines (any pin, as on the H7); the lines
@@ -7258,18 +7422,18 @@ mod tests {
         let b = board_file("sovol-sv06-ace-main");
         let r = table(&b, &[], None, "", F4).unwrap();
         assert_eq!(entries(&r), vec![Some((T2209, 0, Route::Line)); 4]);
-        assert!(socket_lines(&r, F4).is_ok());
+        assert!(socket_lines(&r, "STM32F446RE").is_ok());
         let pins: Vec<_> = r.motors.iter().map(|m| m.comm_pin.as_deref()).collect();
         assert_eq!(pins, [Some("PB7"), Some("PB5"), Some("PC11"), Some("PB13")]);
         // A line on port I (176-pin parts only) is refused on the F4, whose
         // firmware reaches ports A to H; the H7 keeps it.
         let mut r_i = r.clone();
         r_i.motors[2].comm_pin = Some("PI3".into());
-        let e = socket_lines(&r_i, F4).unwrap_err();
+        let e = socket_lines(&r_i, "STM32F446RE").unwrap_err();
         assert!(e.contains("PI3") && e.contains("ports A to H"), "{e}");
-        assert!(socket_lines(&r_i, H7).is_ok());
+        assert!(socket_lines(&r_i, "STM32H723ZG").is_ok());
         r_i.motors[2].comm_pin = Some("PH3".into());
-        assert!(socket_lines(&r_i, F4).is_ok());
+        assert!(socket_lines(&r_i, "STM32F446RE").is_ok());
         let s = driver_table_render(&r);
         assert!(
             s.contains("macro_rules! driver_lines { ($p:ident) => { [Some(crate::drivers::line_driven($p.PB7, (1, 7))), Some(crate::drivers::line_driven($p.PB5, (1, 5))), Some(crate::drivers::line_driven($p.PC11, (2, 11))), Some(crate::drivers::line_driven($p.PB13, (1, 13)))] }; }"),

@@ -74,8 +74,9 @@ Seven notes on these boards:
   offset and the driver's values are placeholders. Do not heat with it
   before those are measured: a wrong pull-up or an inverted heater
   output can overheat the hotend. The SV08 main board's firmware cannot
-  be built yet: its six drivers each talk on a wire of their own, and
-  the STM32F103 firmware handles one such wire. The SHT36 V3's cannot either: its driver's wire is not on
+  be built yet: the STM32F103
+  firmware drives step pins on one GPIO port, and the board uses four
+  (its six drivers' wires are handled). The SHT36 V3's cannot either: its driver's wire is not on
   a serial port of the RP2040, and the RP2040 firmware has no SPI (the
   accelerometer, the MAX31865 of the Plus and Max) and no CAN.
 

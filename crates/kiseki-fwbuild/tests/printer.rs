@@ -1558,12 +1558,10 @@ fn the_writable_window_is_the_same_in_plan_print_and_flash_target() {
             Ok(p) => p,
             // Boards whose chip has no firmware crate yet cannot be planned,
             // nor the SV06 ACE main board (its drivers' lines are not built
-            // on the STM32F4), nor the SV08 main board (the STM32F103 image
-            // builds one driver line, on PA12; the board has six).
+            // on the STM32F4).
             Err(e)
                 if e.contains("has no firmware crate")
-                    || (id == "sovol-sv06-ace-main" && e.contains("a driver on its own line"))
-                    || (id == "sovol-sv08-main" && e.contains("driver socket lines")) =>
+                    || (id == "sovol-sv06-ace-main" && e.contains("a driver on its own line")) =>
             {
                 continue;
             }

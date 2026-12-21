@@ -280,7 +280,8 @@ in the hwtest beans (`beans list -S hwtest`).
   lines). build.rs resolves the board's soldered drivers and these modules
   into one entry per motor (`kiseki_fw_support::tables::driver_table`):
   chip, address and route (`Uart`: the G0's UART driver bus, `Line`: the
-  motor's own line, H7, and on the F1 one on PA12, `Spi`: the image's SPI bus, chip select the
+  motor's own line, H7, F4, the F103 high-density parts, and on the
+  F103CB one on PA12, `Spi`: the image's SPI bus, chip select the
   soldered `cs=` or the socket's comm pin; F1 only on a bit-banged bus),
   rendered as `board::DRIVER` and `board::DRIVER_ROUTE`. It refuses a
   module on a motor that is no socket, on a socket without a line, on an
@@ -3598,26 +3599,25 @@ cargo fw plan --board sovol-sv08-main      # refused (below)
   RAM with the split layout ("RAM and the Katapult request slot" above).
   The firmware maps ports A to E (`chip::gpio_block`) and clocks D and E
   at boot.
-* **STM32F103 limits.** The main board's image is refused, for two
+* **Driver lines.** The six TMC2209s, each on a line of its own (PE1,
+  PB7, PD2, PD6, PE6, PD10, none a USART pin), are the high-density
+  F103's lines: TIM6/TIM7 and DMA2 channels 3/4 (`socket_bus_f1hd.rs`,
+  `docs/tmc2209.md` "The STM32F103 high-density lines"); `cargo fw plan`
+  accepts them.
+* **STM32F103 limits.** The main board's image is still refused, for two
   limits of the F103 image:
-  - *One driver line.* The F103 image builds one `comm-pin` line, on
-    PA12 (TIM1_ETR re-synchronises its receiver; `socket_bus_f1.rs`).
-    The SV08 main board has six TMC2209s, each on a line of its own (PE1,
-    PB7, PD2, PD6, PE6, PD10), none a USART pin: `cargo fw plan` refuses
-    them by name (`tables::socket_lines`). Leaving the motors unused does
-    not help (the next limit), and the refusal says so instead of
-    suggesting `unused-motors`, as it does on other chips.
-  - *Stack frames above one motor.* Built with all six motors unused, the
-    image links but fails the stack frame check (`check-stack-frames.sh`,
-    budget 1 536 bytes): `motion::install` takes a 19 672-byte frame,
-    `motion::store` for `MotionCtx<6, ...>` 2 080 bytes and `boot_step`
-    1 720 bytes. The motion context is built on the stack, and an unused
-    motor still has its slot, so the frame grows with the board's motor
-    count. On the VE fixture board (`fw/test-configs/f1-ve-usb-katapult.kdl`)
-    one motor fits at optimisation level `s` but not at level 2, the
-    default for 512 KiB of flash (`motion::install` 4 712 bytes), and two
-    motors fail even at `s` (13 048 bytes). The one-motor toolheads (the
-    CB, built at `s`) stay within the budget.
+  - *One STEP port.* The F103's burst step output writes one GPIO port
+    (the G0's counted loop and cost model, `step::max_steps_per_tick`);
+    the board's STEP pins are on four (PE2, PB8, PD3/PD7/PD11, PC0), so
+    the build refuses the board unless the motors outside one port are
+    left unused.
+  - *The main task's frame with lines.* Built with only port D's motors
+    (Z1, Z2, Z4, three lines), the image links but fails the stack frame
+    check (`check-stack-frames.sh`, budget 1 536 bytes): the main task's
+    poll builds the tasks' future (about 3 KiB with the lines' driver
+    task) on its stack before storing it (a 3 160-byte frame).
+  With every motor unused the image passes the frame check (the boot's
+  largest frame 1 416 bytes, "Boot stack").
 * **The VE build check.** `fw/test-configs/f1-ve-usb-katapult.kdl` on
   the fixture board `fw/test-configs/boards/stm32f103ve-usb-check.board.kdl`
   (no real board) compiles the `stm32f103ve` feature with one motor, a

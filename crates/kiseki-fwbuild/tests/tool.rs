@@ -544,9 +544,7 @@ fn every_real_board_resolves_or_says_why() {
             Err(e) => assert!(
                 e.contains("has no firmware crate")
                     || e.contains("abstract base")
-                    || (id == "sovol-sv06-ace-main" && e.contains("a driver on its own line"))
-                    // Six driver lines; the STM32F103 image builds one, on PA12.
-                    || (id == "sovol-sv08-main" && e.contains("driver socket lines")),
+                    || (id == "sovol-sv06-ace-main" && e.contains("a driver on its own line")),
                 "{id}: {e}"
             ),
         }
