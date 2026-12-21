@@ -86,18 +86,6 @@ pub fn resolve_stm32(
         ));
     }
     if let Some(s) = &fw.step_output
-        && s.value == "precise-ring"
-        && !(g0 || family == ChipFamily::H7 || family == ChipFamily::F4)
-    {
-        return Err(fail(
-            &s.origin,
-            format!(
-                "`step-output \"precise-ring\"` is built for the STM32G0, STM32H7 and STM32F4 only (board {}); leave it out",
-                d.board.id
-            ),
-        ));
-    }
-    if let Some(s) = &fw.step_output
         && s.value == "precise-dma"
         && family != ChipFamily::H7
     {

@@ -652,7 +652,7 @@ pub struct FirmwareConfig {
     /// `tick-in-ram #true|#false`: the motion tick code in RAM.
     pub tick_in_ram: Option<Setting<bool>>,
     /// `step-output "burst"|"precise-dma"|"precise-ring"|"precise-pio"`
-    /// (precise-ring is EXPERIMENTAL: STM32G0, STM32H7 and STM32F4, not run on
+    /// (precise-ring is EXPERIMENTAL: every STM32 family, not run on
     /// hardware; precise-dma STM32H7 only, not run on hardware;
     /// precise-pio RP2040 only, a board of at most four steppers with
     /// active-high STEP pins, not run with motors). The removed

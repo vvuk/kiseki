@@ -1,0 +1,47 @@
+// Board definition: STM32F103CB precise-ring build check (NOT A REAL
+// BOARD). Format: Kiseki board definition (docs/board-definition.md). KDL
+// v2.
+//
+// A build-check fixture for precise-ring on the STM32F103CB (20 KiB of
+// SRAM, 128 KiB of flash): the USB fixture's chip, crystal, Katapult
+// layout and links (stm32f103-usb-check.board.kdl) with one stepper on
+// free pins of the 48-pin package, STEP PB13, DIR PB14, enable PB15 (no
+// driver line). No heater, LED or other pin. Never flash an image built
+// from it; it exists to compile and size the ring on the smallest F103.
+//
+// The USB D+ pull-up is assumed a fixed 1.5 kOhm resistor (the F103 has
+// none inside; only a fixed pull-up is supported).
+
+format-version 1
+
+board {
+    name "STM32F103CB precise-ring build check (no real board)"
+    vendor "none"
+    revision "none"
+}
+
+mcu "STM32F103CB" {
+    hse-hz 8_000_000
+    bootloader "katapult" offset=0x2000
+    flash-kib 128
+    swd swdio="PA13" swclk="PA14"
+}
+
+// The first link is the default: USB.
+link "usb" {
+    usb dp="PA12" dm="PA11"
+}
+
+// A CAN link as the alternative, to check that an image takes one of the
+// two and never both (they share the packet SRAM; RM0008 Rev 21, section
+// 23.2, p. 622).
+link "can" {
+    can "CAN" rx="PB8" tx="PB9"
+}
+
+// One stepper, no driver line (a step/dir driver).
+stepper "E" connector="none" {
+    step "PB13"
+    dir "PB14"
+    enable "PB15" active-low=#true
+}

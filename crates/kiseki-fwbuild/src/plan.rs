@@ -872,6 +872,9 @@ impl Plan {
                 "checks:   stack frames after the link (fw/check-stack-frames.sh: the stack is below the statics; needs the Rust toolchain's llvm-tools)\n",
             );
         }
+        if let Some(n) = self.ram_note() {
+            s.push_str(&format!("ram:      {n}\n"));
+        }
         if let Some(t) = &self.test {
             s.push_str(&format!("test:     {}\n", t.checks()));
             s.push_str(&format!("same as:  {}\n", t.same_as));
@@ -892,6 +895,22 @@ impl Plan {
             s.push_str(&format!("uf2:      {}\n", u.display()));
         }
         s
+    }
+
+    /// A precise-ring image on a 20 KiB STM32F103: whether its event ring
+    /// and merger fit beside the stack is known only after the link,
+    /// which refuses an image that does not fit (`fw/kiseki-fw-stm32/
+    /// build.rs`). `plan` cannot size the statics, so it says so up front
+    /// (the Sovol Zero toolhead is refused, the SV08 toolhead fits).
+    pub fn ram_note(&self) -> Option<&'static str> {
+        let small =
+            kiseki_fw_support::chip::ram(self.target.chip).is_some_and(|(_, kib)| kib <= 20);
+        (self.frame_check
+            && small
+            && self.options.get(OptionKey::StepOutput) == Some("precise-ring"))
+        .then_some(
+            "step-output precise-ring on an STM32F103 with 20 KiB of RAM: the link decides whether its event ring and merger fit beside the stack, and refuses an image that does not (\"does not fit the RAM of this image; build it with burst\")",
+        )
     }
 
     /// The features cargo is given (`--features`), the chip's first.

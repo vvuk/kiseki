@@ -253,6 +253,21 @@ pub fn after_init(
         acr.latency().to_bits(),
         acr.prftbe()
     );
+    // The image's limit (a bench image's `steps-per-tick-limit` included);
+    // the derived one too when they differ (as on the other families).
+    #[cfg(step_precise_ring)]
+    if board::MAX_STEPS_PER_TICK == crate::precise_ring::LIMITS.steps_per_tick {
+        defmt::warn!(
+            "step output precise-ring on the STM32F103 is EXPERIMENTAL and not run on hardware: 5 kHz motion tick, limit {} steps per motor per motion tick (ESTIMATED costs), some steps late by a few us (Embassy critical sections); default builds use burst",
+            board::MAX_STEPS_PER_TICK
+        );
+    } else {
+        defmt::warn!(
+            "step output precise-ring on the STM32F103 is EXPERIMENTAL and not run on hardware: 5 kHz motion tick, limit {} steps per motor per motion tick (the image's steps-per-tick-limit; derived {}, ESTIMATED costs), some steps late by a few us (Embassy critical sections); default builds use burst",
+            board::MAX_STEPS_PER_TICK,
+            crate::precise_ring::LIMITS.steps_per_tick
+        );
+    }
     [Ok(()), Ok(())]
 }
 
@@ -277,7 +292,8 @@ impl TickTimer {
     /// TIM2's reload (ARR): it counts the whole 16 bits, so
     /// [`TickTimer::now_low`] is the tick modulo 2^16, which the step
     /// output's short waits rely on (`hal.rs`, `StepIo::SHORT_MASK`, built
-    /// from this constant).
+    /// from this constant; precise-ring's `RING_FAMILY.counter_mask` is
+    /// asserted equal to it).
     pub const LOW_ARR: u16 = 0xFFFF;
 
     /// Configure and start the pair at `TICK_HZ`; the counter starts at 0.
@@ -401,6 +417,68 @@ pub fn release_jtag_pins() {
 pub fn settle_gpio(g: pac::gpio::Gpio) {
     let _ = g.odr().read();
     cortex_m::asm::dsb();
+}
+
+/// The precise-ring model of this family (`step_event_ring::F1_RING`:
+/// ESTIMATES until hwtest 490, the G0's 5 kHz motion tick and run cap, a
+/// 16-bit counter; both densities).
+#[cfg(step_precise_ring)]
+pub const RING_FAMILY: kiseki_fw_support::step_event_ring::RingFamily =
+    kiseki_fw_support::step_event_ring::F1_RING;
+
+/// The precise-ring player's whole-counter read (`precise_ring.rs`
+/// `Io::now`), once per entry: the cascaded pair, [`TickTimer::now_raw`]
+/// (three APB1 loads and its retry rule). Its low 16 bits are a TIM2
+/// reading, so the short reads after it ([`ring_now_short`]) extend from
+/// it (`kiseki_fw_support::step_event_ring::extend_short`).
+#[cfg(step_precise_ring)]
+#[inline(always)]
+pub fn ring_now() -> u32 {
+    TickTimer::now_raw()
+}
+
+/// The precise-ring player's reads inside a run: TIM2's CNT alone, the
+/// device tick's low 16 bits ([`TickTimer::now_low`], one APB1 load).
+#[cfg(step_precise_ring)]
+#[inline(always)]
+pub fn ring_now_short() -> u32 {
+    TickTimer::now_low()
+}
+
+/// The precise-ring compare: TIM2's CCR1 = the low 16 bits of `at`
+/// (CCR1 is 16 bits, RM0008 Rev 21 section 15.4.13, p. 419; taken at once
+/// with OC1PE = 0, the reset value of TIMx_CCMR1, section 15.4.7, pp.
+/// 413-414).
+/// CC1IF is set when CNT equals it (section 15.3.8 "Output compare mode",
+/// p. 386; section 15.4.5, pp. 410-411), i.e. at `at` when `at` is less
+/// than 2^16 ticks ahead (8.19 ms; the player arms at most three motion
+/// ticks, 600 us, ahead: `step_event_ring::short_counter_valid`), earlier
+/// otherwise (an entry that finds nothing due and arms again). The
+/// channel stays in frozen output mode with CC1E 0 (reset values): no pin
+/// is driven. The compare does not touch the cascade: TIM2's master
+/// output TRGO is its update event (CR2.MMS = 010, [`TickTimer::new`];
+/// RM0008 section 15.4.2, p. 406: a compare reaches TRGO only with MMS
+/// 011 or 100), so TIM3 still counts TIM2's overflows only.
+#[cfg(step_precise_ring)]
+#[inline(always)]
+pub fn ring_compare(at: u32) {
+    pac::TIM2
+        .ccr(0)
+        .write_value(pac::timer::regs::Ccr1ch(at & 0xFFFF));
+}
+
+#[cfg(step_precise_ring)]
+const _: () = assert!(RING_FAMILY.counter_mask == TickTimer::LOW_ARR as u32);
+
+/// After `precise_ring::stop`'s NVIC mask: a DSB then an ISB, so a TIM2
+/// request already pending cannot be taken after the caller's next
+/// instruction (ARM DAI 0321A, AN321, section 4.6; as on the H7 and the
+/// F4, K-774 review finding 1).
+#[cfg(step_precise_ring)]
+#[inline(always)]
+pub fn ring_mask_barrier() {
+    cortex_m::asm::dsb();
+    cortex_m::asm::isb();
 }
 
 /// GPIO register block of port `port` (A = 0).
@@ -751,26 +829,51 @@ pub fn hal_interrupt_config(config: &mut embassy_stm32::Config) {
     config.swj = embassy_stm32::gpio::SwjCfg::SwdOnly;
 }
 
-/// Every NVIC line to the HAL level, SysTick to the motion level
-/// (`kiseki_fw_support::irq_prio`). Same order and reasons as the G0 and
-/// the H7: after `init`, before SysTick and before any other driver
-/// unmasks a line.
+/// The priority scheme of this build (`kiseki_fw_support::irq_prio`):
+/// burst SysTick 0, every line 2; precise-ring (the other families'
+/// scheme) TIM2 (the step event interrupt, NVIC position 28: RM0008 Rev
+/// 21 Table 63, p. 205, the same in every density's table; asserted below
+/// from stm32-metapac) 0, SysTick 1, every other line 2 (the TIM4 time
+/// driver, USB `USB_LP_CAN1_RX0` or the bxCAN lines, the USARTs, I2C and
+/// the DMA lines embassy binds), never above the motion tick.
+/// The driver lines take no interrupt at all (`socket_bus_f1.rs`: TIM1
+/// with ETR and DMA1 channels 2 and 6; `socket_bus_f1hd.rs`: TIM6, TIM7
+/// and DMA2 channels 3 and 4, every interrupt enable off): their timing
+/// is the DMA's, which the player at level 0 does not hold up, and none
+/// shares TIM2.
+#[cfg(not(step_precise_ring))]
+pub const PRIO_SCHEME: kiseki_fw_support::irq_prio::Scheme =
+    kiseki_fw_support::irq_prio::Scheme::BURST;
+/// See the burst build's.
+#[cfg(step_precise_ring)]
+pub const PRIO_SCHEME: kiseki_fw_support::irq_prio::Scheme =
+    kiseki_fw_support::irq_prio::Scheme::precise_ring(
+        embassy_stm32::interrupt::Interrupt::TIM2 as u16,
+    );
+#[cfg(step_precise_ring)]
+const _: () = assert!(embassy_stm32::interrupt::Interrupt::TIM2 as u16 == 28);
+
+/// Every NVIC line to its level, SysTick to the motion level
+/// ([`PRIO_SCHEME`], `kiseki_fw_support::irq_prio`). Same order and
+/// reasons as the G0 and the H7: after `init`, before SysTick and before
+/// any other driver unmasks a line.
 pub fn set_interrupt_priorities(cp: &mut cortex_m::Peripherals) {
-    use kiseki_fw_support::irq_prio::{HAL, MOTION, encode};
-    let hal = encode(HAL, PRIO_BITS);
+    use kiseki_fw_support::irq_prio::encode;
     // ARMv7-M: one byte per line, byte access allowed (cortex-m 0.7.10
     // `src/peripheral/nvic.rs` line 61).
-    for ipr in cp.NVIC.ipr.iter().take(usize::from(NVIC_LINES)) {
+    for (line, ipr) in cp.NVIC.ipr.iter().take(usize::from(NVIC_LINES)).enumerate() {
+        let level = encode(PRIO_SCHEME.line_level(line as u16), PRIO_BITS);
         // SAFETY: a plain store to an implemented NVIC priority byte (the
         // first NVIC_LINES); changing a priority cannot break memory
         // safety. Lines `init` already enabled (the TIM4 time driver)
         // change priority while enabled, which the architecture permits
         // for a line that is not active; main runs in thread mode, so none
-        // is active. Every line gets the same level below SysTick, which is
-        // not running yet.
+        // is active. Every line gets the HAL level below SysTick, which is
+        // not running yet, except, with precise-ring, TIM2 above it (not
+        // unmasked yet: `precise_ring::start`).
         #[allow(unsafe_code)]
         unsafe {
-            ipr.write(hal)
+            ipr.write(level)
         };
     }
     // SAFETY: SHPR3's SysTick byte (cortex-m 0.7.10 `src/peripheral/scb.rs`
@@ -781,19 +884,20 @@ pub fn set_interrupt_priorities(cp: &mut cortex_m::Peripherals) {
     unsafe {
         cp.SCB.set_priority(
             cortex_m::peripheral::scb::SystemHandler::SysTick,
-            encode(MOTION, PRIO_BITS),
+            encode(PRIO_SCHEME.systick, PRIO_BITS),
         )
     };
 }
 
 /// The priorities as the registers hold them now.
 pub fn read_priorities(nvic: &cortex_m::peripheral::NVIC) -> kiseki_fw_support::irq_prio::Readback {
-    kiseki_fw_support::irq_prio::Readback::from_raw(
+    kiseki_fw_support::irq_prio::Readback::from_raw_for(
         cortex_m::peripheral::SCB::get_priority(cortex_m::peripheral::scb::SystemHandler::SysTick),
         nvic.ipr
             .iter()
             .take(usize::from(NVIC_LINES))
             .map(|r| r.read()),
         PRIO_BITS,
+        PRIO_SCHEME,
     )
 }

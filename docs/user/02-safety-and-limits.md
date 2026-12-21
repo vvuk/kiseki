@@ -208,7 +208,7 @@ enter Katapult, if the board has it, or use the chip's ROM bootloader.
 
 | limit | value |
 |---|---|
-| motion tick | 10 kHz on the STM32G0, STM32F103, STM32F4 and GD32F425; 20 kHz on the STM32H7. With the experimental `precise-ring` step output: 5 kHz on the STM32G0, 10 kHz on the STM32H7, the STM32F4 and the GD32F425. |
+| motion tick | 10 kHz on the STM32G0, STM32F103, STM32F4 and GD32F425; 20 kHz on the STM32H7. With the experimental `precise-ring` step output: 5 kHz on the STM32G0 and STM32F103, 10 kHz on the STM32H7, the STM32F4 and the GD32F425. |
 | step rate per motor | SKR Mini 120 000 steps/s; EBB36 250 000; Sovol Zero main board, with its `precise-dma` step output, 420 000; Octopus H723 with `burst` about 320 000 (an estimate). With `precise-ring` on the eight-motor boards, all eight motors moving: 10 000, enough for tests but not for printing. |
 | segment queue per motor | 64 |
 | stop groups per device | 2 |

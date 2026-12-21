@@ -159,7 +159,8 @@ in the hwtest beans (`beans list -S hwtest`).
   800, `kiseki_fw_support::step::G0_BURST_PERIOD`; user decision
   2026-11-30, was 20 kHz), 5 kHz on the G0 with precise-ring steps (1600), 20 kHz
   on the H7 (400; 10 kHz, 800, with precise-ring steps), 10 kHz on the F4
-  and the F103 (800, precise-ring on the F4 too), from **SysTick**, whose
+  and the F103 (800, precise-ring on the F4 too; 5 kHz, 1600, on the F103
+  with precise-ring steps), from **SysTick**, whose
   interrupt runs fw-core's `MotionCtx` (ksk-2v2n, ksk-dhie step 3): every tick the **fast path**
   (pin schedule, segment evaluation, step bursts, trigger and keepalive
   checks, `Triggered`/`GroupStopped`/fault messages), then exactly one
@@ -1940,7 +1941,7 @@ The scheme of `docs/proposals/firmware-contexts-proposal.md` section 2, step 1
 | 3 | 0xC0 | 0x30 | free (a future interrupt executor for link work) |
 | thread | | | Embassy thread executor (link, supervisor, ADC, buses, probe) |
 
-With precise-ring step output (G0, H7 and F4, "Precise-ring step output"
+With precise-ring step output (every STM32, "Precise-ring step output"
 below): 0 TIM2 (step events), 1 SysTick, 2 every other line
 (`irq_prio::Scheme::precise_ring`).
 
@@ -2142,13 +2143,13 @@ out (low hazard). The sweep image:
 CARGO_TARGET_DIR=target-burstsweep cargo fw build --board btt-skr-mini-e3-v3.0 --set steps-per-tick-limit=25 --features bench-stream
 ```
 
-## Precise-ring step output (`step-output "precise-ring"`, G0, H7 and F4) -- EXPERIMENTAL, not run on hardware
+## Precise-ring step output (`step-output "precise-ring"`, every STM32) -- EXPERIMENTAL, not run on hardware
 
 **Experimental option; the default is `burst`. Never run on hardware**
 (hwtests of K-736 slice 3 on the SKR, 394 to 396 on the Sovol Zero,
-491 on the F4, below). Design and decisions: K-736
+491 on the F4, 490 on the F103, below). Design and decisions: K-736
 and, for the STM32H7, `docs/proposals/h7-precise-ring-proposal.md` (K-764),
-for the family table and the F4
+for the family table, the F4 and the F103
 `docs/proposals/step-output-consolidation-proposal.md` (section 3); the
 rules: `docs/motion.md` "Precise-ring step output"; the shared code:
 `kiseki-fw-support` `step_event_ring` (host-tested, and run by the
@@ -2164,16 +2165,19 @@ cargo fw build --test-config fw/test-configs/full/zero-main-precise-ring-limit.k
 cargo fw build --test-config fw/test-configs/full/octopus-precise-ring.kdl             # Octopus H723: eight motors, four STEP ports
 cargo fw build --test-config fw/test-configs/octopus-f446-precise-ring.kdl             # Octopus F446: eight motors, four STEP ports (normal set)
 cargo fw build --test-config fw/test-configs/full/gd32f425-precise-ring-groups.kdl     # SV06 ACE main (GD32F425), its Z group
+cargo fw build --test-config fw/test-configs/sv08-main-precise-ring.kdl                # Sovol SV08 main (F103VE), normal set
+cargo fw build --test-config fw/test-configs/sv08-main-precise-ring-groups.kdl         # SV08 main, its Z group (normal set)
+cargo fw build --test-config fw/test-configs/full/f1-precise-ring.kdl                  # F103CB build check board, one motor
 ```
 
-Refused (by `cargo fw` at the option's line, and by `build.rs`) off
-the STM32G0, the STM32H7 and the STM32F4 family (the F103 toolhead), with no driven motor,
-and with STEP pins on more than five ports (`tables::precise_ring_bits`).
+Refused (by `cargo fw` at the option's line, and by `build.rs`) on the
+RP2040, with no driven motor, and with STEP pins on more than five
+ports (`tables::precise_ring_bits`). An image whose statics leave the
+F103's stack less than its 5 KiB floor fails its link with the reason
+("On the STM32F103"; the Sovol Zero's toolhead, `check-fw.sh full`).
 Every family writes an event word per STEP port (below, "On the
 STM32H7"); `fw/test-configs/full/g0-precise-ring-ports.kdl` builds a G0
-check board with STEP on two ports.
-`fw/test-configs/refusals/f1-precise-ring.options.kdl` proves
-`build.rs`'s own refusal (`check-fw.sh full`). Both families take their
+check board with STEP on two ports. Every family takes its
 pin words from `tables::precise_ring_bits` (`board::RING_STEP_WORDS`, a
 STEP set word per motor and STEP port, and `board::RING_BITS`, the DIR
 words), the analyser mirrors folded in (`step-mirror` parsed by
@@ -2400,6 +2404,112 @@ Sizes (2026-12-21, flash = vector table + `.text` + `.rodata` +
 | Octopus F446 `octopus-f446` (burst) | 133 976 | 38 076 |
 | SV06 ACE main `full/gd32f425-precise-ring-groups` (UART, Z group) | 130 756 | 58 204 |
 | SV06 ACE main `sv06-ace-main` (its printer, burst, Z group) | 122 240 | 53 156 |
+
+### On the STM32F103 (K-1236; EXPERIMENTAL, not run on hardware)
+
+The same module and glue; the family's parts are `chip/f1.rs`'s
+`RING_FAMILY` (`step_event_ring::F1_RING`), the counter hooks
+(`ring_now`, `ring_now_short`, `ring_compare`), `ring_mask_barrier` and
+`PRIO_SCHEME` (decisions of 2026-12-20,
+`docs/proposals/step-output-consolidation-proposal.md` stage 5). Both
+densities build it (CB and VE/RE).
+
+* **A 16-bit counter.** The F103 has no 32-bit timer: the device tick
+  is TIM2 (low half) cascaded into TIM3 ("Device clock"). The player
+  reads the whole tick once per entry (`TickTimer::now_raw`, three
+  loads); every read inside a run is TIM2's CNT alone, extended from the
+  run's previous reading (`step_event_ring::extend_short`: never above
+  the true tick, exact while consecutive reads are less than 2^16 ticks,
+  8.19 ms, apart; the player runs at level 0, so they are microseconds
+  apart, and a debug halt freezes TIM2 and TIM3 together), and its waits
+  compare the 16-bit difference (never shorter than asked). A gap of
+  more than 8.19 ms inside a run cannot happen; if it did, the guards of
+  the next entry would not see the run's last writes, and only the
+  arming (a compare `lead` ahead of a fresh read) would keep a step from
+  going early (`extend_short`'s doc). The other families keep their code
+  (`StepIo::SHORT_MASK` is the whole counter there).
+* **A 16-bit compare.** CCR1 holds the low 16 bits of the armed instant
+  (RM0008 Rev 21 section 15.4.13, p. 419; taken at once, OC1PE 0,
+  section 15.4.7, pp. 413-414). CC1IF is set when CNT equals it
+  (section 15.3.8, p. 386; SR rc_w0, section 15.4.5, pp. 410-411): at
+  the instant when it is less than 2^16 ticks ahead, which the player
+  always arms (at most three motion ticks, 600 us, ahead:
+  `step_event_ring::short_counter_valid`). A compare armed further
+  ahead would only match early: the entry finds nothing due on the whole
+  counter and arms again, so a step is never written early and never
+  lost (host-tested). With nothing armed, CCR1's old value matches once
+  per 8.19 ms: an entry that finds the ring empty and returns. The
+  compare does not disturb the cascade: TIM2's TRGO is its update event
+  (CR2.MMS = 010; a compare reaches TRGO only with MMS 011 or 100,
+  section 15.4.2, p. 406), so TIM3 counts TIM2's overflows only. The
+  channel stays in frozen mode with CC1E 0: no pin is driven.
+* **Motion tick 5 kHz** (1 600 device ticks, the G0's; user decision
+  2026-12-20); the burst image keeps 10 kHz. The housekeeping rotation
+  runs every chore at half the burst rate.
+* **Limit** `step_event_ring::f1_ring(available motors, motor slots,
+  STEP ports)` from `F1_RING_COST`, every term an ESTIMATE until hwtest
+  490 measures them, derived from the G0's at the same 64 to 72 MHz
+  class of core: event 37 ticks plus 2 per STEP port (an instruction
+  count of a one-port event, about 220 to 280 cycles with the entry's
+  three-load read and the two settles, plus 25 %), step 5,
+  step per track 2, push 6, fill 40, other 58 plus 33 per moving motor;
+  player run cap 4 writes, entry overhead 2 ticks, the group merger's
+  DIR cost an event per DIR port. The SV08 main board (six motors on
+  four STEP ports) 2 steps per motor per tick (10 000 steps/s), 6 with
+  its Z group joined (30 000 steps/s); one motor on one port 16 (80 000
+  steps/s). Burst on the SV08 main board: 2 split, 8 joined.
+* **The ring** holds 128 events on the F103 (`RingFamily::ring_events`;
+  256 elsewhere): the SV08 main board's statics fit its 44 KiB above
+  the Katapult slot with it, not with 256. `step_event_ring::ring_holds`
+  checks at build time that the lead's ticks at the event budget fit
+  (four ticks of the budget plus a DIR event per motor: 76 on the SV08,
+  68 on one motor). The merger is a static of its own
+  (`MERGER_CELL`, built at compile time, taken once): in `BoardHal` it
+  made the SV08's boot frame 2.3 KiB, over the frame budget.
+* **Priorities** (`chip/f1.rs` `PRIO_SCHEME`): TIM2 (NVIC position 28,
+  RM0008 Table 63, p. 205, the same position in every density's table)
+  at level 0, SysTick 1, every other line 2: the time driver (TIM4), USB
+  or the bxCAN lines, the USARTs, I2C, the DMA lines embassy binds. The
+  driver lines raise no interrupt (TIM1 with ETR and DMA1 on the CB,
+  TIM6, TIM7 and DMA2 on the high density: DMA-paced, which the player
+  does not hold up). PRIMASK sections elsewhere hold the player off for
+  a few microseconds: those steps go late.
+* **Settles** after each run of STEP writes, as the F103 burst path
+  (`chip::settle_gpio`: an ODR read then DSB; the GPIO is behind the
+  APB2 bridge). Code in flash; no `tick-in-ram`.
+* **Stops** as on the H7 and F4: `precise_ring::stop` ends with DSB and
+  ISB after the NVIC mask.
+* **RAM.** The ring image adds the ring, the merger and the player
+  (about 4 KiB at W = 4 with 128 events). The F103CB's 20 KiB keeps the
+  5 KiB stack floor with one motor (the build check board, and the SV08
+  toolhead with its accelerometer); the Sovol Zero's toolhead (CB,
+  eddy probe and accelerometer, or the plain board) does not, and its
+  link fails with "step-output precise-ring (its event ring and merger)
+  does not fit the RAM of this image; build it with burst". `cargo fw
+  plan` cannot size the statics; for a ring on a 20 KiB F103 it prints
+  a `ram:` line saying the link decides. On the high
+  density the stack is the 20 KiB below the Katapult slot and the
+  statics are above it (DS5319 Rev 20 Table 2, p. 10: 20 KiB on the CB;
+  DS5792 Rev 13 Table 2, p. 11: 64 KiB on the VE/RE). The TIM2
+  handler's frame is 56 bytes, 72 when a capped run calls
+  `RingPlayer::yield_at` (104 with the exception frame), on top of the
+  deepest chain the floor covers.
+* A boot warning says the output is experimental, with the limit and
+  that its costs are estimated.
+
+Sizes (2026-12-21, flash = vector table + `.text` + `.rodata` +
+`.data`; RAM = `.data` + `.bss`; stack = the stack below the statics,
+or the 20 KiB below the Katapult slot; bytes):
+
+| image | flash | RAM | stack |
+|---|---|---|---|
+| SV08 main `sv08-main-precise-ring` | 143 308 | 41 936 | 20 472 |
+| SV08 main `sv08-main` (burst) | 137 988 | 37 912 | 20 472 |
+| SV08 main `sv08-main-precise-ring-groups` (Z group) | 150 556 | 42 616 | 20 472 |
+| SV08 main `sv08-main-groups` (burst, Z group) | 142 160 | 37 936 | 20 472 |
+| F103CB build check `full/f1-precise-ring` (one motor) | 80 620 | 13 224 | 7 248 |
+| SV08 toolhead with `step-output "precise-ring"` (not a test config) | 92 876 | 13 932 | 6 536 |
+| SV08 toolhead `sv08-toolhead` (burst) | 89 720 | 12 060 | 8 408 |
 
 ### Motor groups (`motor-groups`; EXPERIMENTAL, not run on hardware)
 
@@ -3612,6 +3722,13 @@ cargo fw build --test-config fw/test-configs/sv08-main.kdl   # all six motors (b
   single-port loop; `fw/test-configs/full/sv08-main-port-d.kdl`) 16. Its
   most complete image is `fw/test-configs/sv08-main.kdl` (all six
   motors and six lines; `check-tick-code.sh` bounds its `emit_pending`).
+* **Precise-ring** (`step-output "precise-ring"`, EXPERIMENTAL; "On the
+  STM32F103"): **2 steps per 5 kHz tick** with all six motors (10 000
+  steps/s per motor; burst: 20 000 at its 10 kHz), 6 with the Z group
+  joined (burst: 8), ESTIMATES until hwtest 490. Images
+  `fw/test-configs/sv08-main-precise-ring.kdl` and
+  `sv08-main-precise-ring-groups.kdl`; the toolhead's ring image also
+  fits (one motor, 16 steps per tick), the printer keeps burst there.
 * **Frames.** That image passes the stack frame check
   (`check-stack-frames.sh`, budget 1 536 bytes): the largest frame is the
   boot step of the board halves (1 408 bytes, "Boot stack"). The driver

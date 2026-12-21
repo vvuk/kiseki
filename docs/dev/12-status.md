@@ -100,7 +100,7 @@ Image sizes and their budgets are in "Size" in
 | `burst` step output | tested | [chapter 6](06-step-output-and-drivers.md) |
 | `precise-dma` step output (STM32H7) | tested on the H750; built on the H723 | [chapter 6a](06a-dma-step-output.md) |
 | `precise-pio` step output (RP2040) | built; tested on the bare SKR Pico (the exact halt, a lock-out during motion, the arm, step sweeps), not with drivers or motors, not on an analyser; the simulator runs it as `burst` | [rp2040.md](../rp2040.md) |
-| `precise-ring` step output (STM32G0, H7 and F4, experimental) | built; tick cost measured on the H750 | `docs/proposals/h7-precise-ring-proposal.md` |
+| `precise-ring` step output (every STM32 family, experimental) | built; tick cost measured on the H750 | `docs/proposals/h7-precise-ring-proposal.md` |
 | motor groups: the steppers of one axis on one step schedule (`precise-ring`, and `burst` on an STM32) | built | `docs/proposals/motor-groups-proposal.md` |
 | TMC2209 on a shared UART | tested | `docs/tmc2209.md` |
 | TMC2209 on a USART single wire (STM32F103) | tested | `docs/tmc2209.md` "Single wire on the STM32F103" |
@@ -238,7 +238,7 @@ Image sizes and their budgets are in "Size" in
 | lighter USB traffic on a shared hub | `docs/proposals/usb-traffic-proposal.md` |
 | a firmware backup of an RP2040 through its ROM bootloader | `docs/proposals/firmware-backup-proposal.md` |
 | config overlays and conditionals | `docs/config.md` |
-| step outputs consolidated: `precise-ring` on the F103, motor groups in `precise-dma` and `precise-pio` | `docs/proposals/step-output-consolidation-proposal.md` |
+| step outputs consolidated: motor groups in `precise-dma` and `precise-pio` | `docs/proposals/step-output-consolidation-proposal.md` |
 
 ## Known problems
 

@@ -1,0 +1,16 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// The Sovol SV08 main board (STM32F103VE) with precise-ring and its Z
+// motors as one motor group (Z1+Z2+Z3+Z4: members' DIR on ports D and
+// E): the group merger on the F103, limit 2 steps per tick split, 7
+// joined (F1_RING_COST, ESTIMATES). EXPERIMENTAL, not run on hardware.
+test-build board="sovol-sv08-main" {
+    clippy
+    tick-code
+}
+firmware {
+    step-output "precise-ring"
+    motor-groups "Z1+Z2+Z3+Z4"
+}

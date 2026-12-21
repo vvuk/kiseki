@@ -278,8 +278,8 @@ impl InputSlot {
 /// already a push-pull output by the time anything can panic after init.
 pub fn force_safe_levels() {
     // Timed step output: no step event once `stop` returns (until reset;
-    // on the H7 its barriers make the mask hold at once), before any pin
-    // is forced (an event would raise STEP again).
+    // on the H7, F4 and F103 its barriers make the mask hold at once),
+    // before any pin is forced (an event would raise STEP again).
     #[cfg(step_precise_ring)]
     crate::precise_ring::stop();
     // precise-dma: the gate, the pacer and every ring's stream off.

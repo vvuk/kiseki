@@ -34,6 +34,7 @@ mod neopixel;
 mod periph;
 mod precise_dma;
 mod precise_ring;
+mod precise_ring_f1;
 mod precise_ring_f4;
 mod precise_ring_h7;
 mod print;

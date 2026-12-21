@@ -79,6 +79,31 @@ priorities: TIM2 at NVIC position 28 (RM0090 Rev 23 Table 62, p. 375;
 GD32F4xx User Manual Rev 3.0, p. 162) at level 0. The F4 ring runs from
 flash.
 
+As built, stage 5 (section 3, the F103, both densities): `StepIo` has
+`SHORT_MASK` and `now_short` (defaults: the whole counter, so the other
+families' code is unchanged); the player reads the whole counter once
+per entry and every in-run reading through `extend_short` from the
+previous one, and waits on the short difference. `RingFamily` gains
+`counter_mask` (0xFFFF on the F103) and `ring_events`: the F103's ring
+holds 128 events, not 256 (the SV08 main board with its Z group did not
+fit its 44 KiB of statics with 256; `ring_holds` checks each image's
+lead at its event budget at build time), a ring sized per family where
+section 11 left a ring sized per image for later. `chip/f1.rs` gives
+the counter hooks (`ring_now`: the cascaded pair; `ring_now_short`:
+TIM2's CNT; `ring_compare`: CCR1's 16 bits), `PRIO_SCHEME` (TIM2 at
+NVIC position 28, RM0008 Rev 21 Table 63, p. 205, at level 0) and DSB
+plus ISB after the stop's mask; the G0, H7 and F4 take theirs from
+`chip/mod.rs`. On the F103 the merger is a static of its own
+(`precise_ring::MERGER_CELL`): inside `BoardHal` it put the SV08's boot
+frame over the 1 536-byte frame budget. `F1_RING_COST` (ESTIMATES
+until hwtest 490) splits section 3's `other` 190 as stage 4 did for the
+F4: 58 + 33 per motor (the G0's four-motor figure), event 37 + 2 per
+port (an instruction count plus 25 %), step 5, step per track 2, push
+6, fill 40; with it one motor gets 16 (section 3's table: 17) and the
+SV08 main board 2 split, 6 with Z joined (section 9: 5). The Sovol Zero's toolhead does not fit (its link
+refuses with the reason); the SV08 toolhead's ring image does (one
+motor, 6.5 KiB of stack), and stays on burst in its printer.
+
 Read first: `docs/motion.md` ("Step output and the step-rate limit" and
 the sections after it), `docs/dev/06-step-output-and-drivers.md`,
 `docs/proposals/h7-precise-ring-proposal.md` (sections 3 to 6),

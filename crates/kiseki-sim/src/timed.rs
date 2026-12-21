@@ -26,7 +26,7 @@ use kiseki_fw_support::motor_group::{
     GROUPINGS, GroupMerger, MAX_MOTOR_GROUPS, RingChip, grouping_limits,
 };
 use kiseki_fw_support::step_event_ring::{
-    EventRing, F4_RING, G0_RING, H7_RING, MAX_STEP_PORTS, MergeStats, Merger, RING_EVENTS,
+    EventRing, F1_RING, F4_RING, G0_RING, H7_RING, MAX_STEP_PORTS, MergeStats, Merger, RING_EVENTS,
     RingFamily, RingPlayer, RingTiming,
 };
 use kiseki_fw_support::step_interval::{
@@ -42,8 +42,8 @@ pub struct SimTimedSpec {
     /// entry runs `x` device ticks after it (a late interrupt).
     pub handler_late: Option<u32>,
     /// Precise-ring: the chip family's model (`step_event_ring::G0_RING`,
-    /// `H7_RING` or `F4_RING`: the event budget, the run cap and entry
-    /// overhead, the motion tick). A simulated printer sets it from each
+    /// `H7_RING`, `F4_RING` or `F1_RING`: the event budget, the run cap and
+    /// entry overhead, the motion tick, the counter the player sees). A simulated printer sets it from each
     /// device's chip ([`crate::firmware_step_output`]).
     pub family: RingFamily,
 }
@@ -64,6 +64,13 @@ impl SimTimedSpec {
         handler_late: None,
         family: F4_RING,
     };
+    /// As the STM32F103 precise-ring firmware, the player on time: the
+    /// player reads and the compare matches the counter's low 16 bits
+    /// ([`SimShort`]).
+    pub const F1: SimTimedSpec = SimTimedSpec {
+        handler_late: None,
+        family: F1_RING,
+    };
     /// The G0 precise-ring firmware's motion tick on the simulator's 10 MHz
     /// clock: 5 kHz (the firmware's 1600 device ticks at 8 MHz; user
     /// decision 2026-11-30). A simulated printer with timed steps reports
@@ -78,6 +85,10 @@ impl SimTimedSpec {
     /// 10 MHz clock: 10 kHz (`step_event_ring::F4_RING_PERIOD`, 800 device
     /// ticks at 8 MHz; user decision 2026-12-20).
     pub const F4_MOTION_TICK_TICKS: u32 = 1000;
+
+    /// The F103 precise-ring firmware's motion tick on the simulator's
+    /// 10 MHz clock: 5 kHz, the G0's (user decision 2026-12-20).
+    pub const F1_MOTION_TICK_TICKS: u32 = 2000;
 
     /// The motion tick a simulated device with this spec runs unless told
     /// otherwise (10 MHz ticks): the family's period at 8 MHz, scaled.
@@ -96,9 +107,9 @@ pub enum SimStepOutput {
     /// Precisely timed steps merged into one event ring in the motion
     /// tick and played by a minimal compare interrupt
     /// (`docs/proposals/h7-precise-ring-proposal.md`). A simulated printer
-    /// gives it to its STM32G0, STM32H7 and STM32F4 devices, each with its
-    /// family's model ([`SimTimedSpec::family`]), as the firmware builds
-    /// it for those; [`SimTimedSpec::handler_late`]
+    /// gives it to its STM32 devices, each with its family's model
+    /// ([`SimTimedSpec::family`]), as the firmware builds it for those;
+    /// [`SimTimedSpec::handler_late`]
     /// delays every player entry.
     PreciseRing(SimTimedSpec),
     /// Precise steps by DMA playback of per-port rings
@@ -191,6 +202,54 @@ impl StepIo for SimIo {
     }
 }
 
+/// The STM32F103's counter as its player sees it (`chip/f1.rs`): a whole
+/// read is the simulated counter; a short read moves it on by one tick
+/// and returns its low 16 bits (the player's waits poll it, so the
+/// counter moves on with the polls, and a wait ends at its instant); the
+/// compare matches the first instant whose low 16
+/// bits are the armed instant's (earlier than it when it is 2^16 ticks
+/// or more ahead, which only enters the player early).
+struct SimShort<'a>(&'a mut SimIo);
+
+impl StepIo for SimShort<'_> {
+    const STEP_PORTS: usize = MAX_STEP_PORTS;
+    const SHORT_MASK: u32 = 0xFFFF;
+    fn now(&self) -> u32 {
+        self.0.now()
+    }
+    fn now_short(&self) -> u32 {
+        let t = self.0.t.get().wrapping_add(1);
+        self.0.t.set(t);
+        t & 0xFFFF
+    }
+    fn wait_until(&mut self, at: u32) {
+        self.0.wait_until(at);
+    }
+    fn arm(&mut self, at: u32) {
+        let t = self.0.t.get();
+        let d = at.wrapping_sub(t) & 0xFFFF;
+        self.0.armed = Some(t.wrapping_add(if d == 0 { 0x1_0000 } else { d }));
+    }
+    fn disarm(&mut self) {
+        self.0.disarm();
+    }
+    fn pend(&mut self) {
+        self.0.pend();
+    }
+    fn step_word(&mut self, w: u32) {
+        self.0.step_word(w);
+    }
+    fn step_port_word(&mut self, port: usize, w: u32) {
+        self.0.step_port_word(port, w);
+    }
+    fn settle(&mut self) {
+        self.0.settle();
+    }
+    fn dir_word(&mut self, port: usize, w: u32) {
+        self.0.dir_word(port, w);
+    }
+}
+
 /// The mechanism behind a [`TimedSim`] (one per simulated device, which
 /// holds it boxed: the variants' sizes do not matter).
 #[allow(clippy::large_enum_variant)]
@@ -223,6 +282,9 @@ pub(crate) struct TimedSim {
     motion_ticks: u32,
     late: u32,
     ring_lead: u32,
+    /// The family's player sees the counter's low 16 bits ([`SimShort`]:
+    /// the F103).
+    short: bool,
 }
 
 impl TimedSim {
@@ -290,6 +352,7 @@ impl TimedSim {
             motion_ticks: motion_tick_ticks,
             late: spec.handler_late.unwrap_or(0),
             ring_lead: 0,
+            short: spec.family.counter_mask != u32::MAX,
         }
     }
 
@@ -410,12 +473,12 @@ impl TimedSim {
         match &mut self.backend {
             Backend::Ring { merger, ring, .. } => {
                 if merger.tick_end(&**ring, now) {
-                    ring.arm_idle(io, self.ring_lead);
+                    arm_idle(ring, io, self.ring_lead, self.short);
                 }
             }
             Backend::GroupRing { merger, ring, .. } => {
                 if merger.tick_end(&**ring, now) {
-                    ring.arm_idle(io, self.ring_lead);
+                    arm_idle(ring, io, self.ring_lead, self.short);
                 }
             }
         }
@@ -451,11 +514,19 @@ impl TimedSim {
             self.io.armed = None;
             let out = match &mut self.backend {
                 Backend::Ring { ring, player, .. } | Backend::GroupRing { ring, player, .. } => {
-                    player.service::<STATS_FULL, RING_EVENTS, SimIo>(
-                        &**ring,
-                        &mut self.io,
-                        &self.shared,
-                    )
+                    if self.short {
+                        player.service::<STATS_FULL, RING_EVENTS, SimShort>(
+                            &**ring,
+                            &mut SimShort(&mut self.io),
+                            &self.shared,
+                        )
+                    } else {
+                        player.service::<STATS_FULL, RING_EVENTS, SimIo>(
+                            &**ring,
+                            &mut self.io,
+                            &self.shared,
+                        )
+                    }
                 }
             };
             if out == Outcome::Idle {
@@ -563,6 +634,15 @@ pub(crate) fn group_ring_limits(
 ) -> [u8; GROUPINGS] {
     let dirs = kiseki_fw_support::motor_group::group_dir_ports(dir_port, groups);
     grouping_limits(chip, driven, groups, &dirs)
+}
+
+/// `EventRing::arm_idle` through the family's view of the counter.
+fn arm_idle(ring: &EventRing<RING_EVENTS, PORTS>, io: &mut SimIo, lead: u32, short: bool) {
+    if short {
+        ring.arm_idle(&mut SimShort(io), lead);
+    } else {
+        ring.arm_idle(io, lead);
+    }
 }
 
 fn later(a: u32, b: u32) -> u32 {

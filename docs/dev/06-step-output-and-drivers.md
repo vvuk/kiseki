@@ -23,7 +23,7 @@ with one of them, chosen by the device's
 | output | chips | motion tick | how the steps reach the pins | state |
 |---|---|---|---|---|
 | `burst` | STM32G0, STM32F103, STM32H7, RP2040 | 10 kHz (G0, F103, RP2040), 20 kHz (H7) | the motion interrupt writes all of a tick's steps at the start of the tick | tested (RP2040: built) |
-| `precise-ring` | STM32G0, STM32H7, STM32F4 and GD32F425 | 5 kHz (G0), 10 kHz (H7, F4) | the motion tick merges every motor's steps into one ring of timed events, which a timer compare interrupt plays | built, experimental |
+| `precise-ring` | STM32G0, STM32H7, STM32F4, GD32F425 and STM32F103 | 5 kHz (G0, F103), 10 kHz (H7, F4) | the motion tick merges every motor's steps into one ring of timed events, which a timer compare interrupt plays | built, experimental |
 | `precise-dma` | STM32H7 | 20 kHz | the motion tick writes pin changes into rings in RAM; a timer-paced DMA copies one word per microsecond to each GPIO port | tested on the H750, built on the H723 |
 | `precise-pio` | RP2040 (at most four steppers) | 10 kHz | the motion tick encodes each sample into run words for one PIO state machine per motor, which plays STEP and DIR | built; tested on the bare board, not with motors |
 
@@ -167,6 +167,7 @@ evaluator's count. The motor then raises the fault `Late`.
 | `precise-ring` | Octopus H723, eight motors | 10 kHz | 1 | 10 000 |
 | `precise-ring` | Octopus F446, eight motors (estimate) | 10 kHz | 1 | 10 000 |
 | `precise-ring` | Sovol SV06 ACE main board (GD32F425, four motors; estimate) | 10 kHz | 4 | 40 000 |
+| `precise-ring` | Sovol SV08 main board (STM32F103VE, six motors, four STEP ports; estimate) | 5 kHz | 2 | 10 000 |
 | `precise-dma` | Sovol Zero main board | 20 kHz | 21 | 420 000 |
 | `precise-dma` | a board with every motor's DIR on its STEP's port | 20 kHz | 24 | 480 000 |
 
@@ -192,11 +193,13 @@ The models and their limits:
   stay estimates ("Burst cost model" in `docs/rp2040.md`). Its limit is
   25 for one to four motors, the cap of every build
   (`step::MAX_STEPS_PER_TICK`; `step::rp2040_max_steps_per_tick`, the simulator's limit too).
-* **`precise-ring`** (`step_event_ring::g0_ring`, `h7_ring` and
-  `f4_ring`: one `RingFamily` per chip family) adds the merge in the
+* **`precise-ring`** (`step_event_ring::g0_ring`, `h7_ring`, `f4_ring`
+  and `f1_ring`: one `RingFamily` per chip family) adds the merge in the
   motion tick and the player's events. Its costs are mostly estimates; on
   the H7 the cost of an event and of the fill was measured on the H750;
-  the F4's are all estimates, the G0's scaled by the core clock.
+  the F4's are all estimates, the G0's scaled by the core clock; the
+  F103's are the G0's with the cost of its split counter added. The SV08
+  main board's Z group joined gets 7 on the F103 (burst: 8).
 * **`precise-dma`** (`step_ring::h7_dma`) is the lowest of three rules,
   explained in [chapter 6a](06a-dma-step-output.md#limits).
 
@@ -218,7 +221,7 @@ entries differs; `precise-pio` encodes them into PIO run words
 
 The motion tick stages each sample's entry and, at the end of the tick,
 merges every motor's entries in time order into one ring of 256 events
-(`step_event_ring::Merger`). An event is a ready-made BSRR word per STEP
+(128 on the F103; `step_event_ring::Merger`). An event is a ready-made BSRR word per STEP
 port with the device tick at which to write it. A STEP event pulses every
 motor due within the group window (0.5 µs) whose least period and DIR
 setup have passed; a DIR change is an event of its own. The step event
@@ -236,10 +239,14 @@ full ring, a third sample of a motor in one tick) latch `InternalError`.
 
 An event carries one word per STEP port (up to five). What differs by
 chip family is in `chip/<family>.rs`: the family model
-(`RING_FAMILY`: costs, motion tick, run cap), the barrier after the stop's
-NVIC mask, and the interrupt priorities. On the H7 the ring, the player
-and its statistics live in the DTCM; on the F4 and the GD32F425 the code
-runs from flash as burst does. The code is
+(`RING_FAMILY`: costs, motion tick, run cap, counter width, ring size),
+the counter and compare it plays on, the barrier after the stop's NVIC
+mask, and the interrupt priorities. On the H7 the ring, the player and
+its statistics live in the DTCM; on the F4 and the GD32F425 the code
+runs from flash as burst does. The F103 has no 32-bit timer: its player
+reads the whole device clock (TIM2 cascaded into TIM3) once per entry and
+only TIM2's 16 bits inside a run, and its compare is 16 bits wide, armed
+at most three motion ticks ahead (`docs/motion.md` "Counter width"). The code is
 `fw/kiseki-fw-stm32/src/precise_ring.rs` and
 `fw/kiseki-fw-support/src/step_event_ring.rs`. The design is
 [`docs/proposals/h7-precise-ring-proposal.md`](../proposals/h7-precise-ring-proposal.md);

@@ -79,6 +79,13 @@
     neopixel "off"
     log "on"
 
+[f1-precise-ring] kiseki-fw-stm32 thumbv7m-none-eabi release-small features=stm32f103cb hash=0x01080484cf2cdf5b
+    board "fw/test-configs/boards/stm32f103cb-ring-check.board.kdl"
+    link "usb"
+    step-output "precise-ring"
+    neopixel "off"
+    log "off"
+
 [f1-usb] kiseki-fw-stm32 thumbv7m-none-eabi release-small features=stm32f103cb hash=0x00f804845f1cdf87
     board "fw/test-configs/boards/stm32f103-usb-check.board.kdl"
     link "usb"
@@ -473,6 +480,21 @@
     board "sovol-sv08-main"
     link "usb"
     unused-motors "X,Y,Z3"
+    neopixel "off"
+    log "on"
+
+[sv08-main-precise-ring] kiseki-fw-stm32 thumbv7m-none-eabi release features=stm32f103ve hash=0x00f40544df4e45e6
+    board "sovol-sv08-main"
+    link "usb"
+    step-output "precise-ring"
+    neopixel "off"
+    log "on"
+
+[sv08-main-precise-ring-groups] kiseki-fw-stm32 thumbv7m-none-eabi release features=stm32f103ve hash=0x00f4054454d02aab
+    board "sovol-sv08-main"
+    link "usb"
+    step-output "precise-ring"
+    motor-groups "Z1+Z2+Z3+Z4"
     neopixel "off"
     log "on"
 

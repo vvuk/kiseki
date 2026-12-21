@@ -79,6 +79,39 @@ pub fn usb_clock_ok() -> bool {
     true
 }
 
+/// The precise-ring player's counter and compare (`precise_ring.rs`
+/// `Io`) on the G0, H7 and F4: TIM2 is the 32-bit device clock, so a read
+/// is its CNT and the compare its CCR1, 32 bits wide; there is no short
+/// counter (`RING_FAMILY.counter_mask` is the whole counter, asserted).
+/// The F1's are in `f1.rs` (TIM2 is the low half of its device clock).
+#[cfg(all(step_precise_ring, not(chip_family = "f1")))]
+mod ring_counter {
+    use embassy_stm32::pac;
+
+    const _: () = assert!(super::RING_FAMILY.counter_mask == u32::MAX);
+
+    /// The device tick: TIM2's CNT (one load).
+    #[inline(always)]
+    pub fn ring_now() -> u32 {
+        pac::TIM2.cnt().read()
+    }
+
+    /// The same: the whole counter is one load here (the player never
+    /// calls it: `RING_FAMILY.counter_mask` is the whole counter).
+    #[inline(always)]
+    pub fn ring_now_short() -> u32 {
+        ring_now()
+    }
+
+    /// CCR1 = `at`, all 32 bits (taken at once: OC1PE is 0).
+    #[inline(always)]
+    pub fn ring_compare(at: u32) {
+        pac::TIM2.ccr(0).write_value(at);
+    }
+}
+#[cfg(all(step_precise_ring, not(chip_family = "f1")))]
+pub use ring_counter::*;
+
 /// The drive speed of the firmware's outputs (`hal::OutPin`): OSPEEDR
 /// "high" on the G0, H7 and F4.
 #[cfg(not(chip_family = "f1"))]

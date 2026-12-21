@@ -30,9 +30,9 @@
 # on one EBB36 image with the accelerometer (which has the accelerometer's
 # flush wake-up in the tick; the bounds are the SKR's, well above the
 # EBB36's counts), on an EBB36 image with no driven motor (below), on
-# the STM32F103 images (below) and on the burst images with STEP on
-# several ports (the G0 fixture and the SV08 main board, below), not on
-# the H7 or RP2040 images.
+# the STM32F103 images (below, burst and precise-ring) and on the burst
+# images with STEP on several ports (the G0 fixture and the SV08 main
+# board, below), not on the H7 or RP2040 images.
 #
 # Updating a bound deliberately: build, run this script, read the counts it
 # prints, and change the bound below in the same change that grew the code,
@@ -157,6 +157,29 @@ SysTick|3550|
 CHECKS_PORTS=$(printf '%s\n' "$CHECKS" | grep -v '^~::pulse_run_one::<' | sed 's/^\(<kiseki_fw_stm32::hal::BoardHal>::emit_pending\)|700|/\1|1300|/')
 CHECKS_F1_PORTS=$(printf '%s\n' "$CHECKS_F1" | grep -v '^~::pulse_run_one::<' | sed 's/^\(<kiseki_fw_stm32::hal::BoardHal>::emit_pending\)|700|/\1|950|/')
 
+# An STM32F103 precise-ring image (K-1236; it has `precise_ring::RING`):
+# the ring lists above for the v7-M (no 32-bit division helper allowed
+# anywhere: the M3 divides in hardware). TIM2 is the player with
+# `RingPlayer::service` and the short-counter reads inlined (code in
+# flash, no tick-in-ram); step_timed_out the hand-over; the merge
+# `Merger::tick_end` (plain) or `GroupMerger::tick_end` (groups). Bounds
+# from the SV08 main ring images with about 10 % room (2026-12-21,
+# sv08-main-precise-ring / -groups, opt-level 2): SysTick 2 799 / 2 801
+# (bound 3 100), TIM2 313 (345), step_timed_out 160 / 172 (180 / 190),
+# Merger 1 072 (1 180), GroupMerger 907 (1 000), recip_change 208 (230);
+# run_chore 1 251, start_segment 118, segment_done 105 under the F1
+# list's bounds. The F103CB fixture (full/f1-precise-ring, opt-level s)
+# is smaller in every function (TIM2 192, Merger 398).
+CHECKS_F1_RING='kiseki_fw_stm32::motion::run_chore|3200|__aeabi_lmul=9 __aeabi_uldivmod=10
+kiseki_fw_core::motion::start_segment|200|
+kiseki_fw_core::motion::segment_done|180|
+SysTick|3100|
+TIM2|345|
+~::step_timed_out::<|180|
+~step_event_ring::Merger<|1180|
+kiseki_fw_support::step_interval::recip_change|230|'
+CHECKS_F1_GROUP_RING=$(printf '%s\n' "$CHECKS_F1_RING" | sed 's/^~::step_timed_out::<|180|/~::step_timed_out::<|190|/; s/^~step_event_ring::Merger<|1180|/~motor_group::GroupMerger<*>::tick_end|1000|/')
+
 # An STM32F103 image with no driven motor (its extruder left unused, e.g.
 # the logging-on image with both sensors, which has no room for it):
 # no segment or step functions; checked are SysTick and the chore.
@@ -194,6 +217,14 @@ if "$READOBJ" -A "$ELF" | grep -A1 'TagName: CPU_arch$' | grep -q 'Description: 
   if "$NM" --defined-only "$ELF" | grep -q ' __kiseki_no_motors$'; then
     echo "check-tick-code: STM32F103 (ARMv7-M) image with no driven motor"
     CHECKS=$CHECKS_F1_NO_MOTORS
+  elif "$NM" -C --defined-only "$ELF" | grep -q 'kiseki_fw_stm32::precise_ring::RING$'; then
+    if "$NM" -C --defined-only "$ELF" | grep -q 'motor_group::GroupMerger<.*>::tick_end'; then
+      echo "check-tick-code: STM32F103 (ARMv7-M) precise-ring image with motor groups"
+      CHECKS=$CHECKS_F1_GROUP_RING
+    else
+      echo "check-tick-code: STM32F103 (ARMv7-M) precise-ring image"
+      CHECKS=$CHECKS_F1_RING
+    fi
   elif "$NM" --defined-only "$ELF" | grep -q ' __kiseki_burst_ports$'; then
     echo "check-tick-code: STM32F103 (ARMv7-M) burst image on several STEP ports"
     CHECKS=$CHECKS_F1_PORTS

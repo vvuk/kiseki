@@ -200,12 +200,14 @@ if [ "$full" = 1 ] && [ ${#names[@]} -eq 0 ] && stage images; then
         env "KISEKI_FW_BUILD_OPTIONS=$TC/refusals/f4-usb-uart-baud.options.kdl" DEFMT_LOG=info \
         cargo build --profile release -p kiseki-fw-stm32 --target thumbv7em-none-eabihf \
         --features stm32f446ze
-    # precise-ring on the STM32F103 (K-736, K-774, K-1235: G0, H7 and F4):
-    # refused by build.rs as by the plan.
-    expect_refusal 'step-output "precise-ring" is built for the STM32G0, STM32H7 and STM32F4 only' \
-        env "KISEKI_FW_BUILD_OPTIONS=$TC/refusals/f1-precise-ring.options.kdl" DEFMT_LOG=off \
-        cargo build --profile release-small -p kiseki-fw-stm32 --target thumbv7m-none-eabi \
-        --features stm32f103cb
+    # precise-ring on an STM32F103 whose statics leave the stack less
+    # than its 5 KiB floor (the Sovol Zero's toolhead: CB, 20 KiB):
+    # refused by the link with the reason.
+    cd "$ROOT"
+    expect_refusal 'step-output precise-ring (its event ring and merger) does not fit the RAM of this image' \
+        cargo fw build --board sovol-zero-toolhead \
+        --config-node 'firmware { step-output "precise-ring"; }'
+    cd "$ROOT/fw"
     # The SKR Pico with a `status-pin`: an option the RP2040 image does
     # not build yet (its LED chain in use passes).
     expect_refusal '`status-pin`: not built in kiseki-fw-rp yet' \

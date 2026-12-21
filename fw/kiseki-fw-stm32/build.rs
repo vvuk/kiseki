@@ -389,6 +389,14 @@ fn main() {
         } else {
             ""
         };
+        // A precise-ring image carries the event ring and the merger
+        // (about 5 KiB on the F103): the refusal says so (an F103 toolhead
+        // with its probe and accelerometer has no room for it).
+        let why = if opt(OptionKey::StepOutput).as_deref() == Some("precise-ring") {
+            ": step-output precise-ring (its event ring and merger) does not fit the RAM of this image; build it with burst"
+        } else {
+            ": the statics grew"
+        };
         format!(
             "/* The stack at the bottom of RAM, below the statics (K-618). */\n\
              SECTIONS\n{{\n  .kiseki_stack (NOLOAD) : ALIGN(8)\n  {{\n    \
@@ -402,7 +410,7 @@ fn main() {
              ASSERT(_stack_start % 8 == 0, \"stack top not 8-byte aligned\");\n\
              ASSERT(__sdata == _stack_start && __sbss >= _stack_start && __suninit >= _stack_start, \".data/.bss/.uninit not above the stack\");\n\
              ASSERT(__euninit <= ORIGIN(RAM) + LENGTH(RAM), \"statics past the end of RAM\");\n\
-             ASSERT(SIZEOF(.kiseki_stack) >= {STACK_MIN_BYTES}, \"stack below the statics smaller than {STACK_MIN_BYTES} bytes (STACK_MIN_BYTES, build.rs): the statics grew\");\n{slot}"
+             ASSERT(SIZEOF(.kiseki_stack) >= {STACK_MIN_BYTES}, \"stack below the statics smaller than {STACK_MIN_BYTES} bytes (STACK_MIN_BYTES, build.rs){why}\");\n{slot}"
         )
     } else {
         String::new()
@@ -446,12 +454,13 @@ fn main() {
     }
     // Step output (bean ksk-3kkc): `burst`
     // (default: every sample's steps as one burst in the motion tick),
-    // `precise-ring` (G0, H7 and F4:
+    // `precise-ring` (every family:
     // the motion tick merges every motor's steps into a ring of BSRR
     // writes a minimal TIM2 compare interrupt plays, `precise_ring.rs`,
     // K-736, docs/proposals/h7-precise-ring-proposal.md, K-764, and
     // docs/proposals/step-output-consolidation-proposal.md section 3,
-    // K-1235; motion tick 5 kHz on the G0, 10 kHz on the H7 and F4) or
+    // K-1235, and section 3.4 on the F103, K-1236; motion tick 5 kHz on
+    // the G0 and F103, 10 kHz on the H7 and F4) or
     // `precise-dma` (H7 only: timer-paced DMA playback of per-port rings,
     // `precise_dma.rs`; motion tick
     // 20 kHz).
@@ -468,13 +477,6 @@ fn main() {
             "step-output \"{v}\": expected `burst`, `precise-ring` or `precise-dma`"
         )),
     };
-    if precise_ring && !matches!(family, Family::G0 | Family::H7 | Family::F4) {
-        fail(format!(
-            "board {}: step-output \"precise-ring\" is built for the STM32G0, STM32H7 and STM32F4 only ({} family); build without it",
-            board.id,
-            family.name(),
-        ));
-    }
     if precise_dma && family != Family::H7 {
         fail(format!(
             "board {}: step-output \"precise-dma\" is built for the STM32H7 only ({} family{}); build without it",
@@ -1258,19 +1260,16 @@ fn main() {
         )
     } else if precise_ring {
         // The family's model (kiseki_fw_support::step_event_ring::
-        // RingFamily: the G0's and F4's ESTIMATES, the H7's event and fill
+        // RingFamily: the G0's, F4's and F103's ESTIMATES, the H7's event and fill
         // fitted) with every driven motor at the limit, the merger's
         // tracks every motor slot, an event a word per STEP port. The
         // limit 0 refusal is kept for safety.
-        use kiseki_fw_support::step_event_ring::{F4_RING, G0_RING, H7_RING};
+        use kiseki_fw_support::step_event_ring::{F1_RING, F4_RING, G0_RING, H7_RING};
         let (fam, name) = match family {
             Family::G0 => (G0_RING, "G0_RING"),
             Family::H7 => (H7_RING, "H7_RING"),
             Family::F4 => (F4_RING, "F4_RING"),
-            Family::F1 => fail(format!(
-                "board {}: step-output \"precise-ring\" is not built for the F1",
-                board.id
-            )),
+            Family::F1 => (F1_RING, "F1_RING"),
         };
         let ports = step_ports.len() as u32;
         let l = match motor_groups {
@@ -1299,6 +1298,9 @@ fn main() {
                 }
                 Family::F4 => {
                     "precise-ring: kiseki_fw_support::step_event_ring::F4_RING (ESTIMATES), the player's share and the tick budget with every motor at the limit"
+                }
+                Family::F1 => {
+                    "precise-ring: kiseki_fw_support::step_event_ring::F1_RING (ESTIMATES), the player's share and the tick budget with every motor at the limit"
                 }
                 _ => {
                     "precise-ring: kiseki_fw_support::step_event_ring::G0_RING (ESTIMATES), the player's share and the tick budget with every motor at the limit"

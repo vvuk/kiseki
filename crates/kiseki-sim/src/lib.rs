@@ -66,7 +66,7 @@ pub const SIM_MAX_STEPS_PER_TICK: u8 = 25;
 /// Zero, whose X is cross-port, and on its simulator board, whose Z is;
 /// 24 with every DIR on its STEP's port). Precise-ring: the chip
 /// family's model (`kiseki_fw_support::step_event_ring::G0_RING`,
-/// `H7_RING`, `F4_RING`) for the driven motors, the board's motor slots
+/// `H7_RING`, `F4_RING`, `F1_RING`) for the driven motors, the board's motor slots
 /// and the driven motors' STEP ports (SKR with four: 5; the Sovol Zero:
 /// 14). RP2040: burst only,
 /// `kiseki_fw_support::step::rp2040_max_steps_per_tick` for the driven
@@ -202,8 +202,8 @@ pub fn firmware_step_limit(
 /// `device` with step output `output` and the motors of `unavailable` not
 /// driven: the limit as [`firmware_step_limit`], the tick as the
 /// firmware's `motion::MOTION_HZ` (G0 burst 10 kHz, H7 burst and
-/// precise-dma 20 kHz, G0 precise-ring 5 kHz, H7 and F4 precise-ring
-/// 10 kHz; F103 burst 10 kHz). `None` for a chip or output
+/// precise-dma 20 kHz, G0 and F103 precise-ring 5 kHz, H7 and F4
+/// precise-ring 10 kHz; F103 burst 10 kHz). `None` for a chip or output
 /// the firmware does not build. `ks-printer check`'s motor group notes.
 pub fn firmware_rate(
     device: &kiseki_board::Device<'_>,
@@ -235,8 +235,9 @@ pub fn firmware_rate(
 
 /// The step output a firmware image for `device` has when a simulated
 /// printer asks for `output`: precise-dma only on an STM32H7, precise-ring
-/// on an STM32G0, STM32H7 or STM32F4 (with that family's model,
-/// [`SimTimedSpec::family`]; the firmware builds them for no other family),
+/// on every STM32 (with that family's model, [`SimTimedSpec::family`]; the
+/// firmware builds it for no other chip) whose ring image fits its RAM
+/// (not the Sovol Zero toolhead, [`RING_DOES_NOT_FIT`]),
 /// burst elsewhere and always on an RP2040; the others as asked.
 pub fn firmware_step_output(
     device: &kiseki_board::Device<'_>,
@@ -406,20 +407,32 @@ fn ring_step_ports(res: &SimResources) -> Vec<usize> {
         .collect()
 }
 
+/// Boards whose precise-ring image the firmware's link refuses: the
+/// event ring and merger do not fit their RAM beside the stack floor
+/// (`fw/README.md` "On the STM32F103"; `scripts/check-fw.sh` full pins
+/// the refusal). Neither the board file nor the build plan can tell
+/// (only the link knows the statics), so the simulator lists them.
+const RING_DOES_NOT_FIT: &[&str] = &["sovol-zero-toolhead"];
+
 /// The precise-ring model of the firmware for `device`'s chip family
 /// (`kiseki_fw_support::step_event_ring::G0_RING`, `H7_RING`, `F4_RING`
-/// for the STM32F4 and the GD32F425); `None` for a chip the firmware
-/// builds no precise-ring for.
+/// for the STM32F4 and the GD32F425, `F1_RING`); `None` for a chip the
+/// firmware builds no precise-ring for (the RP2040) and for a board whose
+/// ring image does not fit ([`RING_DOES_NOT_FIT`]): those run burst.
 fn firmware_ring_family(
     device: &kiseki_board::Device<'_>,
 ) -> Option<kiseki_fw_support::step_event_ring::RingFamily> {
     use kiseki_board::build_target::{ChipFamily, build_target};
-    use kiseki_fw_support::step_event_ring::{F4_RING, G0_RING, H7_RING};
+    use kiseki_fw_support::step_event_ring::{F1_RING, F4_RING, G0_RING, H7_RING};
+    if RING_DOES_NOT_FIT.contains(&device.board.id.as_str()) {
+        return None;
+    }
     match build_target(&device.mcu.chip)?.family {
         ChipFamily::G0 => Some(G0_RING),
         ChipFamily::H7 => Some(H7_RING),
         ChipFamily::F4 => Some(F4_RING),
-        _ => None,
+        ChipFamily::F1 => Some(F1_RING),
+        ChipFamily::Rp2040 => None,
     }
 }
 
@@ -4161,6 +4174,16 @@ mod tests {
         assert_eq!(
             ring("configs/boards/btt-manta-m8p-v2.0.board.kdl", 0).0,
             Some(1)
+        );
+        // The F103: the SV08 toolhead's ring image fits (F1 model); the
+        // Sovol Zero toolhead's does not (the link refuses it), so it runs
+        // burst and has no ring limit.
+        let sv08 = ring("configs/boards/sovol-sv08-toolhead.board.kdl", 0);
+        assert_eq!(sv08.1, SimStepOutput::PreciseRing(SimTimedSpec::F1));
+        assert!(sv08.0.is_some());
+        assert_eq!(
+            ring("configs/boards/sovol-zero-toolhead.board.kdl", 0),
+            (None, SimStepOutput::Burst)
         );
         assert_eq!(
             dma("configs/boards/btt-octopus-v1.1-h723.board.kdl", 0),

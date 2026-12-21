@@ -447,6 +447,33 @@ fn only_the_stack_below_statics_image_gets_the_frame_check() {
     assert!(!skr.describe().contains(line));
 }
 
+/// A precise-ring image on a 20 KiB STM32F103: `plan` cannot size the
+/// statics, so it says the link decides whether the ring fits (the Sovol
+/// Zero toolhead's link refuses it); a burst image, a high-density F103
+/// or a prebuilt image gets no such line.
+#[test]
+fn a_ring_on_a_small_f103_plans_with_the_ram_note() {
+    let line = "ram:      step-output precise-ring on an STM32F103 with 20 KiB of RAM";
+    let ring = toolhead_plan(&["firmware { step-output \"precise-ring\"; }"]).unwrap();
+    assert!(ring.describe().contains(line), "{}", ring.describe());
+    assert!(
+        ring.describe()
+            .contains("does not fit the RAM of this image; build it with burst")
+    );
+    let burst = toolhead_plan(&[]).unwrap();
+    assert!(!burst.describe().contains("ram:"), "{}", burst.describe());
+    let pre = plan::into_prebuilt(ring, PathBuf::from("x.elf"));
+    assert!(!pre.describe().contains(line));
+    let mut v: Vec<String> = ["sovol-sv08-main", "--board", "--config-node"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    v.push("firmware { step-output \"precise-ring\"; }".into());
+    let main = plan::plan(&parse(&v).unwrap(), &at()).unwrap();
+    assert!(main.frame_check);
+    assert!(!main.describe().contains("ram:"), "{}", main.describe());
+}
+
 fn text_has(p: &Plan, s: &str) -> bool {
     p.options_text.contains(s)
 }
@@ -1714,12 +1741,11 @@ fn precise_dma_is_an_h7_option() {
     );
 }
 
-/// K-736, K-774: `step-output "precise-ring"` reaches the build on an
-/// STM32G0 (the Ender 3's SKR Mini) and an STM32H7 (the Sovol Zero's
-/// H750), and is refused on the F103 (the Zero's toolhead) at the
-/// option's line.
+/// `step-output "precise-ring"` reaches the build on an STM32G0 (the
+/// Ender 3's SKR Mini), an STM32H7 (the Sovol Zero's H750) and an
+/// STM32F103 (the Zero's toolhead).
 #[test]
-fn precise_ring_is_a_g0_and_h7_option() {
+fn precise_ring_is_an_stm32_option() {
     let ender = std::fs::read_to_string(repo().join("configs/printers/ender3-skr-mini-eddy.kdl"))
         .unwrap()
         .replacen(
@@ -1748,14 +1774,11 @@ fn precise_ring_is_a_g0_and_h7_option() {
         1,
     );
     assert_ne!(tool, zero);
+    // The STM32F103 toolhead plans it too (every STM32 family builds the
+    // ring; whether the image fits its RAM is the link's check).
     let f = write("precise-ring-f103", &tool);
-    let e = plan_file(&f, "--device toolhead").unwrap_err();
-    assert!(
-        e.contains(
-            "`step-output \"precise-ring\"` is built for the STM32G0, STM32H7 and STM32F4 only"
-        ),
-        "{e}"
-    );
+    let p = plan_file(&f, "--device toolhead").unwrap();
+    assert_eq!(opt(&p, OptionKey::StepOutput), Some("precise-ring"));
 }
 
 /// `step-output "precise-pio"` on the SKR Pico: planned for a printer's

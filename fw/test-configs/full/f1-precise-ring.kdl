@@ -1,0 +1,14 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// precise-ring on the STM32F103CB fixture board (no real board: never
+// flash): one motor on one STEP port, the F103 player on TIM2's low half
+// and its 16-bit compare, the 5 kHz ring tick, the estimated limit 24
+// steps per tick (F1_RING_COST). Sizes the ring on 20 KiB of SRAM under
+// the 5 KiB stack floor.
+test-build board="../boards/stm32f103cb-ring-check.board.kdl" {
+    clippy
+    tick-code
+}
+firmware { step-output "precise-ring"; }
