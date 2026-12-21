@@ -66,28 +66,25 @@
 //! moving. The lines are taken at boot as inputs with pull-up
 //! (`board::driver_lines!`).
 
-use crate::hal::{TICK_HZ, TickTimer};
+use crate::hal::TickTimer;
 use core::sync::atomic::{AtomicU16, AtomicU32, Ordering, fence};
 use defmt::{debug, error, info};
 use embassy_stm32::Peri;
 use embassy_stm32::gpio::{Flex, Pull, Speed};
 use embassy_stm32::pac;
 use embassy_stm32::peripherals::{DMA2_CH3, DMA2_CH4, TIM6, TIM7};
-use embassy_time::{Duration, Timer};
 use kiseki_fw_core::tmc_uart;
 use kiseki_fw_support::sw_uart::{self, Timing};
 use kiseki_proto::DriverError;
 
-/// Line baud rate, as on the other lines and the board driver bus.
-pub const BAUD: u32 = 115_200;
+pub use crate::socket_bus_common::BAUD;
+use crate::socket_bus_common::{self as common, TX_CAP};
 
 /// DMA2 channels, 0-based: channel 4 (TIM7_UP, transmit) and channel 3
 /// (TIM6_UP, receive).
 const TX_CH: usize = 3;
 const RX_CH: usize = 2;
 
-/// Transmit words: the longest datagram (a write).
-const TX_CAP: usize = sw_uart::tx_len(tmc_uart::WRITE_LEN);
 /// Receive samples: the longest capture (a read and its reply).
 const RX_CAP: usize = sw_uart::rx_samples_bound(tmc_uart::READ_REQUEST_LEN, tmc_uart::REPLY_LEN);
 const _: () =
@@ -139,9 +136,7 @@ impl Hw {
 
     /// Timer-clock ticks to device ticks (rounded up).
     fn device_ticks(&self, ticks: u32) -> u32 {
-        let clk = u64::from(self.clk.max(1));
-        let d = (u64::from(ticks) * u64::from(TICK_HZ)).div_ceil(clk);
-        u32::try_from(d).unwrap_or(u32::MAX)
+        common::device_ticks(self.clk, ticks)
     }
 
     /// Program both channels (enabled, waiting for requests) and both
@@ -242,22 +237,12 @@ pub async fn transact(
 ) -> Result<u32, DriverError> {
     let d = tmc_uart::build(address, op)?;
     let tx = d.bytes();
-    let rx_n = match op {
-        tmc_uart::Op::Read { .. } => tmc_uart::REPLY_LEN,
-        tmc_uart::Op::Write { .. } => 0,
-    };
+    let rx_n = common::reply_len(op);
     let g = crate::chip::gpio_block(port).ok_or(DriverError::NoBus)?;
     if n > 15 {
         return Err(DriverError::NoBus);
     }
-    let (set, reset) = (1u32 << n, 1u32 << (n + 16));
-    let mut k = 0usize;
-    let tx_len = sw_uart::tx_levels(tx, |high| {
-        if let Some(w) = TX_BUF.get(k) {
-            w.store(if high { set } else { reset }, Ordering::Relaxed);
-        }
-        k = k.saturating_add(1);
-    });
+    let tx_len = common::fill_tx(&TX_BUF, n, tx, 0);
     let t = hw.timing;
     let samples = sw_uart::rx_samples(&t, tx.len(), rx_n);
     if tx_len > TX_CAP || samples > RX_CAP {
@@ -274,18 +259,7 @@ pub async fn transact(
     let tx_limit = hw
         .device_ticks(sw_uart::tx_ticks(&t, tx.len()))
         .saturating_mul(2);
-    let mut sent = true;
-    while left(TX_CH) != 0 {
-        if TickTimer::now_raw().wrapping_sub(t0) > tx_limit {
-            sent = false;
-            break;
-        }
-    }
-    // A preemption between the count and the time read can end the loop
-    // on a channel that has finished meanwhile.
-    if !sent && left(TX_CH) == 0 {
-        sent = true;
-    }
+    let sent = common::tx_wait(t0, tx_limit, 0, || left(TX_CH));
     if !sent {
         // A stalled channel must not write BSRR after the release.
         stop_all();
@@ -304,18 +278,7 @@ pub async fn transact(
         t.sample
             .saturating_mul(u32::try_from(samples).unwrap_or(u32::MAX)),
     );
-    let elapsed = TickTimer::now_raw().wrapping_sub(t0);
-    let rest_us = u64::from(total.saturating_sub(elapsed)) * 1_000_000 / u64::from(TICK_HZ);
-    Timer::after(Duration::from_micros(rest_us)).await;
-    let done = loop {
-        if left(RX_CH) == 0 {
-            break true;
-        }
-        if TickTimer::now_raw().wrapping_sub(t0) > total.saturating_mul(2) {
-            break false;
-        }
-        embassy_futures::yield_now().await;
-    };
+    let done = common::capture_wait(t0, total, || left(RX_CH)).await;
     let dma_fault = channel_error(RX_CH);
     stop_all();
     if !done || dma_fault {
@@ -329,18 +292,5 @@ pub async fn transact(
         .iter()
         .take(samples)
         .map(|s| s.load(Ordering::Relaxed) & mask != 0);
-    let (first, edges) = sw_uart::sample_edges(levels, t.sample);
-    let end = t
-        .sample
-        .saturating_mul(u32::try_from(samples).unwrap_or(u32::MAX));
-    let mut reply = [0u8; tmc_uart::REPLY_LEN];
-    let rx: &mut [u8] = match op {
-        tmc_uart::Op::Read { .. } => &mut reply,
-        tmc_uart::Op::Write { .. } => &mut [],
-    };
-    sw_uart::decode(&t, 0, end, first, edges, tx, rx)?;
-    match op {
-        tmc_uart::Op::Write { value, .. } => Ok(value),
-        tmc_uart::Op::Read { reg } => tmc_uart::parse_reply(reg, &reply),
-    }
+    common::decode_capture(&t, samples, levels, None, tx, op)
 }

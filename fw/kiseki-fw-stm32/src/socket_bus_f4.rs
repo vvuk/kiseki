@@ -118,8 +118,8 @@ use kiseki_fw_core::tmc_uart;
 use kiseki_fw_support::sw_uart::{self, Timing};
 use kiseki_proto::DriverError;
 
-/// Line baud rate, as on the H7 lines.
-pub const BAUD: u32 = 115_200;
+pub use crate::socket_bus_common::BAUD;
+use crate::socket_bus_common::{self as common, TX_CAP};
 
 /// DMA2 streams (RM0090 Rev 23 Table 44, p. 310): TIM1_UP on stream 5
 /// (transmit), TIM8_UP on stream 1 (receive). Their request channels (6
@@ -129,8 +129,6 @@ pub const BAUD: u32 = 115_200;
 const TX_STREAM: usize = 5;
 const RX_STREAM: usize = 1;
 
-/// Transmit words: the longest datagram (a write).
-const TX_CAP: usize = sw_uart::tx_len(tmc_uart::WRITE_LEN);
 /// Receive samples: the longest capture (a read and its reply).
 const RX_CAP: usize = sw_uart::rx_samples_bound(tmc_uart::READ_REQUEST_LEN, tmc_uart::REPLY_LEN);
 const _: () =
@@ -199,9 +197,7 @@ impl Hw {
 
     /// Timer-clock ticks to device ticks (rounded up).
     fn device_ticks(&self, ticks: u32) -> u32 {
-        let clk = u64::from(self.clk.max(1));
-        let d = (u64::from(ticks) * u64::from(TICK_HZ)).div_ceil(clk);
-        u32::try_from(d).unwrap_or(u32::MAX)
+        common::device_ticks(self.clk, ticks)
     }
 
     /// Program both streams (enabled, waiting for requests) and both
@@ -341,10 +337,7 @@ pub async fn transact(
 ) -> Result<u32, DriverError> {
     let d = tmc_uart::build(address, op)?;
     let tx = d.bytes();
-    let rx_n = match op {
-        tmc_uart::Op::Read { .. } => tmc_uart::REPLY_LEN,
-        tmc_uart::Op::Write { .. } => 0,
-    };
+    let rx_n = common::reply_len(op);
     let read = rx_n != 0;
     // A driven read holds the line HOLD_BITS past its last stop bit.
     let hold = if driven && read {
@@ -356,14 +349,7 @@ pub async fn transact(
     if n > 15 {
         return Err(DriverError::NoBus);
     }
-    let (set, reset) = (1u32 << n, 1u32 << (n + 16));
-    let mut k = 0usize;
-    let tx_len = sw_uart::tx_levels_held(tx, hold, |high| {
-        if let Some(w) = TX_BUF.get(k) {
-            w.store(if high { set } else { reset }, Ordering::Relaxed);
-        }
-        k = k.saturating_add(1);
-    });
+    let tx_len = common::fill_tx(&TX_BUF, n, tx, hold);
     let t = hw.timing;
     let samples = sw_uart::rx_samples(&t, tx.len(), rx_n);
     if tx_len > TX_CAP || samples > RX_CAP {
@@ -386,18 +372,7 @@ pub async fn transact(
         .device_ticks(sw_uart::tx_ticks(&t, tx.len()))
         .saturating_mul(2);
     let last = if driven { 0 } else { 1 };
-    let mut sent = true;
-    while left(TX_STREAM) > last {
-        if TickTimer::now_raw().wrapping_sub(t0) > tx_limit {
-            sent = false;
-            break;
-        }
-    }
-    // A preemption between the count and the time read can end the loop
-    // on a stream that has finished meanwhile.
-    if !sent && left(TX_STREAM) <= last {
-        sent = true;
-    }
+    let sent = common::tx_wait(t0, tx_limit, last, || left(TX_STREAM));
     if !sent {
         // A stalled stream must not write BSRR after the release.
         stop_all();
@@ -469,18 +444,7 @@ pub async fn transact(
         t.sample
             .saturating_mul(u32::try_from(samples).unwrap_or(u32::MAX)),
     );
-    let elapsed = TickTimer::now_raw().wrapping_sub(t0);
-    let rest_us = u64::from(total.saturating_sub(elapsed)) * 1_000_000 / u64::from(TICK_HZ);
-    Timer::after(Duration::from_micros(rest_us)).await;
-    let done = loop {
-        if left(RX_STREAM) == 0 {
-            break true;
-        }
-        if TickTimer::now_raw().wrapping_sub(t0) > total.saturating_mul(2) {
-            break false;
-        }
-        embassy_futures::yield_now().await;
-    };
+    let done = common::capture_wait(t0, total, || left(RX_STREAM)).await;
     let dma_fault = stream_error(RX_STREAM);
     stop_all();
     if released_at.is_some() {
@@ -502,25 +466,16 @@ pub async fn transact(
         .iter()
         .take(samples)
         .map(|s| s.load(Ordering::Relaxed) & mask != 0);
-    let (first, edges) = sw_uart::sample_edges(levels, t.sample);
-    let end = t
-        .sample
-        .saturating_mul(u32::try_from(samples).unwrap_or(u32::MAX));
-    let mut reply = [0u8; tmc_uart::REPLY_LEN];
-    let rx: &mut [u8] = match op {
-        tmc_uart::Op::Read { .. } => &mut reply,
-        tmc_uart::Op::Write { .. } => &mut [],
+    let released = match (driven, released_at) {
+        (false, _) => None,
+        // A driven write: never released; the whole capture was ours.
+        (true, None) => Some(
+            t.sample
+                .saturating_mul(u32::try_from(samples).unwrap_or(u32::MAX)),
+        ),
+        (true, Some(at)) => Some(at),
     };
-    match (driven, released_at) {
-        (false, _) => sw_uart::decode(&t, 0, end, first, edges, tx, rx)?,
-        // A driven write: never released.
-        (true, None) => sw_uart::decode_released(&t, 0, end, first, edges, tx, rx, end)?,
-        (true, Some(at)) => sw_uart::decode_released(&t, 0, end, first, edges, tx, rx, at)?,
-    }
-    match op {
-        tmc_uart::Op::Write { value, .. } => Ok(value),
-        tmc_uart::Op::Read { reg } => tmc_uart::parse_reply(reg, &reply),
-    }
+    common::decode_capture(&t, samples, levels, released, tx, op)
 }
 
 /// Drive a released line high again `at` device ticks after `t0`: no

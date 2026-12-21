@@ -72,20 +72,19 @@
 //! refuses a write while its motor is enabled or moving. The line is taken
 //! at boot as an input with pull-up (`board::driver_lines!`).
 
-use crate::hal::{TICK_HZ, TickTimer};
+use crate::hal::TickTimer;
 use core::sync::atomic::{AtomicU16, AtomicU32, Ordering, fence};
 use defmt::{debug, error, info};
 use embassy_stm32::Peri;
 use embassy_stm32::gpio::{Flex, Pull, Speed};
 use embassy_stm32::pac;
 use embassy_stm32::peripherals::{DMA1_CH2, DMA1_CH6, TIM1};
-use embassy_time::{Duration, Timer};
 use kiseki_fw_core::tmc_uart;
-use kiseki_fw_support::sw_uart::{self, resync};
+use kiseki_fw_support::sw_uart::resync;
 use kiseki_proto::DriverError;
 
-/// Line baud rate, as on the H7 lines and the board driver bus.
-pub const BAUD: u32 = 115_200;
+pub use crate::socket_bus_common::BAUD;
+use crate::socket_bus_common::{self as common, TX_CAP};
 
 /// The line's pin, (port, pin): PA12, TIM1_ETR (`tables::socket_lines`
 /// refuses any other on the F103).
@@ -99,8 +98,6 @@ const TX_CH: usize = 5;
 const RX_CC: usize = 0;
 const TX_CC: usize = 2;
 
-/// Transmit words: the longest datagram (a write).
-const TX_CAP: usize = sw_uart::tx_len(tmc_uart::WRITE_LEN);
 /// Receive samples: the longest capture (a read and its reply).
 const RX_CAP: usize = resync::samples(tmc_uart::READ_REQUEST_LEN, tmc_uart::REPLY_LEN);
 const _: () = assert!(resync::samples(tmc_uart::WRITE_LEN, 0) <= RX_CAP && RX_CAP <= 65_535);
@@ -161,9 +158,7 @@ impl Hw {
 
     /// Timer ticks to device ticks (rounded up).
     fn device_ticks(&self, ticks: u32) -> u32 {
-        let clk = u64::from(self.clk.max(1));
-        let d = (u64::from(ticks) * u64::from(TICK_HZ)).div_ceil(clk);
-        u32::try_from(d).unwrap_or(u32::MAX)
+        common::device_ticks(self.clk, ticks)
     }
 
     /// Program both channels (enabled, waiting for requests) and the timer
@@ -261,19 +256,9 @@ pub async fn transact(
     }
     let d = tmc_uart::build(address, op)?;
     let tx = d.bytes();
-    let rx_n = match op {
-        tmc_uart::Op::Read { .. } => tmc_uart::REPLY_LEN,
-        tmc_uart::Op::Write { .. } => 0,
-    };
+    let rx_n = common::reply_len(op);
     let g = crate::chip::gpio_block(port).ok_or(DriverError::NoBus)?;
-    let (set, reset) = (1u32 << n, 1u32 << (n + 16));
-    let mut k = 0usize;
-    let tx_len = sw_uart::tx_levels(tx, |high| {
-        if let Some(w) = TX_BUF.get(k) {
-            w.store(if high { set } else { reset }, Ordering::Relaxed);
-        }
-        k = k.saturating_add(1);
-    });
+    let tx_len = common::fill_tx(&TX_BUF, n, tx, 0);
     let samples = resync::samples(tx.len(), rx_n);
     if tx_len > TX_CAP || samples > RX_CAP {
         return Err(DriverError::Bus);
@@ -290,13 +275,7 @@ pub async fn transact(
     let tx_limit = hw
         .device_ticks(hw.bit.saturating_mul(bits))
         .saturating_mul(2);
-    let mut sent = true;
-    while left(TX_CH) != 0 {
-        if TickTimer::now_raw().wrapping_sub(t0) > tx_limit {
-            sent = false;
-            break;
-        }
-    }
+    let sent = common::tx_wait(t0, tx_limit, 0, || left(TX_CH));
     // Reset mode on, the transmit requests off, then the line released.
     let t = pac::TIM1;
     t.smcr()
@@ -321,18 +300,7 @@ pub async fn transact(
         hw.bit
             .saturating_mul(u32::try_from(samples).unwrap_or(u32::MAX)),
     );
-    let elapsed = TickTimer::now_raw().wrapping_sub(t0);
-    let rest_us = u64::from(total.saturating_sub(elapsed)) * 1_000_000 / u64::from(TICK_HZ);
-    Timer::after(Duration::from_micros(rest_us)).await;
-    let done = loop {
-        if left(RX_CH) == 0 {
-            break true;
-        }
-        if TickTimer::now_raw().wrapping_sub(t0) > total.saturating_mul(2) {
-            break false;
-        }
-        embassy_futures::yield_now().await;
-    };
+    let done = common::capture_wait(t0, total, || left(RX_CH)).await;
     let dma_fault = channel_error(RX_CH);
     stop_all();
     if !done || dma_fault {

@@ -84,6 +84,8 @@ mod ramtext;
 mod sites;
 #[cfg(all(driver_lines, chip_family = "h7"))]
 mod socket_bus;
+#[cfg(driver_lines)]
+mod socket_bus_common;
 // The F103CB: one line on PA12 (TIM1, DMA1); the high-density F103s:
 // any number (TIM6/TIM7, DMA2).
 #[cfg(all(
