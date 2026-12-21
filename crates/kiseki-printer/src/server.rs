@@ -2091,7 +2091,13 @@ fn firmware(
     drop(body);
     let size = match staged {
         Ok(n) => n,
-        Err(f) => return fail(&mut s, &f),
+        Err(f) => {
+            // Free the slot (and the staged file) before the answer: a
+            // client that sends its next upload on reading the refusal
+            // must not find it still taken.
+            drop(up);
+            return fail(&mut s, &f);
+        }
     };
     let origin = crate::firmware::origin(token, peer);
     let from = peer.map_or_else(|| "?".to_string(), |p| p.ip().to_string());
@@ -2100,7 +2106,10 @@ fn firmware(
     // one its plan named (held until the import has ended).
     let _gate = match h.images_gate() {
         Ok(g) => g,
-        Err(e) => return fail(&mut s, &Failure::flashing(&e)),
+        Err(e) => {
+            drop(up);
+            return fail(&mut s, &Failure::flashing(&e));
+        }
     };
     let result = up.import(&origin);
     // The staged file goes now, before the answer.
