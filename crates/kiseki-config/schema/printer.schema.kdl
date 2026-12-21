@@ -124,7 +124,7 @@ node "firmware" parent="device" {
     doc "config.md#device-ids-previous-id-and-the-firmware-node"
     value "watchdog" type="bool" default=#true help="The independent watchdog (on in every image by default)"
     value "tick-in-ram" type="bool" help="Motion tick code in RAM (default: the board file's, then on for STM32G0, off for H7)"
-    value "step-output" type="enum" enum="burst precise-interrupt precise-dma precise-ring precise-pio" default="burst" help="How steps are put out; the precise outputs are chip-specific (precise-interrupt: STM32G0; precise-ring: G0 and H7; precise-dma: H7; precise-pio: RP2040, a board of at most four steppers, STEP active high)"
+    value "step-output" type="enum" enum="burst precise-dma precise-ring precise-pio" default="burst" help="How steps are put out; the precise outputs are chip-specific (precise-ring: STM32G0 and H7; precise-dma: H7; precise-pio: RP2040, a board of at most four steppers, STEP active high)"
     value "status-pin" type="pin" help="Status LED pin (default: the board's `led`; or to free SWD)"
     value "spare-pins" type="pin" many=#true help="Header pins as host toggle pins 0, 1, ... (`\"IO.1\" \"EXP1.3\"`)"
     value "unused-motors" type="string" many=#true help="Board motors kept inert besides those no stepper uses (always inert)"

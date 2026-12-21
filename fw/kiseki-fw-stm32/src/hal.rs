@@ -280,8 +280,8 @@ pub fn force_safe_levels() {
     // Timed step output: no step event once `stop` returns (until reset;
     // on the H7 its barriers make the mask hold at once), before any pin
     // is forced (an event would raise STEP again).
-    #[cfg(step_event_irq)]
-    crate::step_irq::stop();
+    #[cfg(step_precise_ring)]
+    crate::precise_ring::stop();
     // precise-dma: the gate, the pacer and every ring's stream off.
     #[cfg(step_precise_dma)]
     crate::precise_dma::stop();
@@ -740,10 +740,9 @@ pub struct BoardHal {
     overrun_mon: step::OverrunMonitor,
     /// Per ADC channel: sequence number of the last conversion taken.
     adc_seen: [u16; board::ADC_COUNT],
-    /// Timed step output: the filler or merger side (`step_events.rs`,
-    /// `precise_ring.rs`).
-    #[cfg(step_event_irq)]
-    timed: crate::step_irq::TimedOut,
+    /// precise-ring: the merger side (`precise_ring.rs`).
+    #[cfg(step_precise_ring)]
+    timed: crate::precise_ring::TimedOut,
     /// precise-dma: the motion tick's side of the playback
     /// (`precise_dma.rs`).
     #[cfg(step_precise_dma)]
@@ -776,12 +775,12 @@ pub mod stat {
     /// Motor ticks still behind after the catch-up cap, since boot
     /// (fw-core's count, wrapping).
     pub const CATCH_UP: usize = LATE_OWN + 1;
-    /// `bench-stream` with timed step output: the filler's held, merged,
-    /// lost (since boot) and queue high-water (motors 0-3, a byte each),
+    /// `bench-stream` with precise-ring: the merger's held, merged, lost
+    /// (since boot) and high-water words (`precise_ring::TimedOut::stats`),
     /// then the fill cost since the last snapshot: minimum, median,
     /// maximum, ticks.
     pub const STEPS: usize = CATCH_UP + 1;
-    #[cfg(all(step_event_irq, feature = "bench-stream"))]
+    #[cfg(all(step_precise_ring, feature = "bench-stream"))]
     pub const STEP_WORDS: usize = 8;
     /// `bench-stream` with precise-dma: the renderer's steps, moved,
     /// late, DIR changes, not placed, dropped and high-water, then gate
@@ -932,14 +931,14 @@ struct BenchWindows {
     /// Host window: the fast path of moving ticks by kind.
     split: MotionSplit,
     /// Timed step output: the host window's step statistics.
-    #[cfg(step_event_irq)]
+    #[cfg(step_precise_ring)]
     steps: StepWindow,
 }
 
-/// Timed step output, host window: the counters at its start (the
-/// handler's and the filler's run since boot), the placement cost merged
+/// Precise-ring, host window: the counters at its start (the player's
+/// and the merger's since boot), the placement cost merged
 /// over the snapshots inside it (minimum, last median, maximum, ticks).
-#[cfg(all(step_event_irq, feature = "bench-stream"))]
+#[cfg(all(step_precise_ring, feature = "bench-stream"))]
 #[derive(Clone, Copy, Default)]
 struct StepWindow {
     play0: kiseki_fw_support::step_interval::PlayStats,
@@ -1071,8 +1070,8 @@ impl BoardHal {
             held,
             pwm_period,
             adc_seen: [0; board::ADC_COUNT],
-            #[cfg(step_event_irq)]
-            timed: crate::step_irq::TimedOut::new(),
+            #[cfg(step_precise_ring)]
+            timed: crate::precise_ring::TimedOut::new(),
             #[cfg(step_precise_dma)]
             dma: crate::precise_dma::DmaOut::new(),
         }
@@ -1110,7 +1109,7 @@ impl BoardHal {
     /// entries out and the pend owed (precise-ring: the merge into the
     /// ring and the compare owed; `TimedOut::tick_end`); `Some(lost)` when
     /// steps were lost.
-    #[cfg(step_event_irq)]
+    #[cfg(step_precise_ring)]
     #[inline(always)]
     pub fn timed_tick_end(&mut self) -> Option<u32> {
         self.timed.tick_end()
@@ -1152,7 +1151,7 @@ impl BoardHal {
             put(stat::BURSTS, core::mem::take(&mut self.burst.emits_max));
             put(stat::BURSTS + 1, core::mem::take(&mut self.burst.doubles));
         }
-        #[cfg(all(step_event_irq, feature = "bench-stream"))]
+        #[cfg(all(step_precise_ring, feature = "bench-stream"))]
         {
             let f = self.timed.stats();
             let c = self.timed.take_cost();
@@ -1253,8 +1252,8 @@ impl BoardHal {
     /// exposed output pin inactive, heaters and PWM outputs inactive (the status
     /// LED is the link half's: [`force_status_led_off`]).
     pub fn all_off(&mut self) {
-        #[cfg(step_event_irq)]
-        crate::step_irq::stop();
+        #[cfg(step_precise_ring)]
+        crate::precise_ring::stop();
         #[cfg(step_precise_dma)]
         crate::precise_dma::stop();
         for m in &mut self.motors {
@@ -1521,7 +1520,7 @@ impl BoardLink {
         let b = &mut self.windows;
         b.log.merge(&w);
         b.host.merge(&w);
-        #[cfg(step_event_irq)]
+        #[cfg(step_precise_ring)]
         {
             let w = &mut b.steps.cost;
             let [mn, med, mx, n] = [s.steps[4], s.steps[5], s.steps[6], s.steps[7]];
@@ -1866,18 +1865,18 @@ impl StepOutput for BoardHal {
     }
 
     /// Timed step output: fw-core evaluates every sample two motion ticks
-    /// ahead (`step_events::LEAD`, `precise_ring::LEAD`).
-    #[cfg(step_event_irq)]
+    /// ahead (`precise_ring::LEAD`).
+    #[cfg(step_precise_ring)]
     #[inline(always)]
     fn step_lead(&self) -> u32 {
-        crate::step_irq::LEAD
+        crate::precise_ring::LEAD
     }
 
     /// Timed step output: the sample's entry into its motor's queue
     /// (precise-ring: staged for the merge at the tick's end). A sample
     /// above the limit is still queued in full and recorded as an overrun
     /// (as the burst output).
-    #[cfg(step_event_irq)]
+    #[cfg(step_precise_ring)]
     #[inline(always)]
     fn step_timed(
         &mut self,
@@ -1905,20 +1904,20 @@ impl StepOutput for BoardHal {
     /// Timed step output: nothing to flush (each sample was queued by
     /// `step_timed`; the pend owed, and precise-ring's merge into the
     /// ring, are made at the tick's end, `timed_tick_end`).
-    #[cfg(step_event_irq)]
+    #[cfg(step_precise_ring)]
     #[inline(always)]
     fn flush_steps(&mut self) {}
 
     /// Timed step output: lock-out or `Shutdown` fault: every step not yet
     /// on the pins is dropped (precise-ring: the ring's events and the
     /// staged entries; every motor's next entry writes DIR first).
-    #[cfg(step_event_irq)]
+    #[cfg(step_precise_ring)]
     fn discard_steps(&mut self) {
         self.timed.discard();
     }
 
     /// precise-dma: fw-core evaluates every sample two motion ticks ahead
-    /// (`step_interval::LEAD_TICKS`, as the interval mechanism).
+    /// (`step_interval::LEAD_TICKS`).
     #[cfg(step_precise_dma)]
     #[inline(always)]
     fn step_lead(&self) -> u32 {
@@ -2173,10 +2172,10 @@ impl Clock for BoardLink {
             catch_up: s.catch_up,
             ..Default::default()
         };
-        #[cfg(step_event_irq)]
+        #[cfg(step_precise_ring)]
         let t = {
             let mut t = t;
-            let p = crate::step_irq::PLAY_STATS.read();
+            let p = crate::precise_ring::PLAY_STATS.read();
             let w = &self.windows.steps;
             let (p0, f0) = (w.play0, w.fill0);
             t.precise_interrupt = true;
@@ -2236,14 +2235,14 @@ impl Clock for BoardLink {
             b.host = Window::default();
             b.split = MotionSplit::default();
             b.host_ticks0 = now;
-            #[cfg(step_event_irq)]
+            #[cfg(step_precise_ring)]
             {
                 b.steps = StepWindow {
-                    play0: crate::step_irq::PLAY_STATS.read(),
+                    play0: crate::precise_ring::PLAY_STATS.read(),
                     fill0: [s.steps[0], s.steps[1], s.steps[2], s.steps[3]],
                     cost: [0; 4],
                 };
-                crate::step_irq::PLAY_STATS.request_reset();
+                crate::precise_ring::PLAY_STATS.request_reset();
             }
         }
         Some(t)

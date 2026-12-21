@@ -9,7 +9,7 @@
 //!
 //! | | G0 | H7 |
 //! |---|---|---|
-//! | motion tick | 5 kHz (`G0_TIMED_PERIOD`) | 10 kHz (`H7_RING_PERIOD`) |
+//! | motion tick | 5 kHz (`G0_RING_PERIOD`) | 10 kHz (`H7_RING_PERIOD`) |
 //! | limit | `g0_ring` | `h7_ring` (a word per STEP port, ESTIMATES) |
 //! | STEP ports per event (`W`) | 1 | `board::STEP_PORTS.len()`, at most 5 |
 //! | player rules | `RingTiming::for_tick` | `RingTiming::for_h7` (run cap 8, entry overhead 1) |
@@ -59,11 +59,9 @@
 //! `MotionStalled` is cleared by `ClearFault`, so motion could resume:
 //! [`TimedOut::tick_end`] then finds it not running ([`STOPPED`]) with steps
 //! handed over or waiting, drops them and reports them lost, and the
-//! board latches `InternalError` at once (K-736 review finding 1; the
-//! same in `step_events.rs`).
+//! board latches `InternalError` at once (K-736 review finding 1).
 //!
-//! The TIM2 register facts are `step_events.rs`'s (the precise-interrupt
-//! output drives the same channel the same way): RM0444 Rev 6, TIM2 NVIC
+//! The TIM2 register facts: RM0444 Rev 6, TIM2 NVIC
 //! position 15 (table 61, p. 313); CC1IF set on CNT = CCR1 (22.3.8,
 //! p. 639; 22.4.5, p. 671), raising the interrupt with CC1IE (22.4.4,
 //! p. 668), cleared by writing 0 (rc_w0); CCR1 taken at once with OC1PE = 0
@@ -265,7 +263,7 @@ pub const TIMING: RingTiming = RingTiming::for_h7(crate::hal::TICK_HZ);
 
 /// The motion tick this family's ring output runs at.
 #[cfg(not(chip_family = "h7"))]
-const RING_PERIOD: u32 = kiseki_fw_support::step_interval::G0_TIMED_PERIOD;
+const RING_PERIOD: u32 = kiseki_fw_support::step_interval::G0_RING_PERIOD;
 /// See the G0's.
 #[cfg(chip_family = "h7")]
 const RING_PERIOD: u32 = kiseki_fw_support::step_event_ring::H7_RING_PERIOD;
@@ -390,7 +388,7 @@ unsafe fn player() -> &'static mut RingPlayer<W> {
 
 /// The handler's statistics level: everything in the bench, the three
 /// cost counters in the lean bench, the busy total otherwise.
-const STATS: u8 = if cfg!(feature = "bench-precise-interrupt") {
+const STATS: u8 = if cfg!(feature = "bench-step-events") {
     STATS_LEAN
 } else if cfg!(feature = "bench-stream") {
     STATS_FULL
@@ -446,7 +444,7 @@ const DIR_GPIO: [pac::gpio::Gpio; DIR_PORTS] = {
 const SR_BITS: u32 = 0x1E5F;
 const CC1IF: u32 = 1 << 1;
 
-/// The player's counter, compare and pins (as `step_events.rs`).
+/// The player's counter, compare and pins.
 struct Io;
 
 impl StepIo for Io {
@@ -651,8 +649,8 @@ pub fn stop() {
     }
 }
 
-/// Evaluation lead: two motion ticks (`step_interval::LEAD_TICKS`, as
-/// precise-interrupt): 400 us on the G0, 200 us on the H7.
+/// Evaluation lead: two motion ticks (`step_interval::LEAD_TICKS`): 400
+/// us on the G0, 200 us on the H7.
 pub const LEAD: u32 = LEAD_TICKS * crate::motion::MOTION_TICK_TICKS;
 
 /// The motion interrupt's side of the ring output (owned by `BoardHal`):

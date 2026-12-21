@@ -4,15 +4,19 @@
 
 //! Precise-ring step output end to end (K-736): the Ender 3 example on a
 //! simulated device at 5 kHz with the precise-ring back end (the
-//! firmware's merger, event ring and player on a simulated counter), the scenarios of `timed.rs`: homing, a
-//! constant speed move and a real print fragment, in virtual time.
-//! Checked as for precise-interrupt: positions bit-exact (motors = host
+//! firmware's merger, event ring and player on a simulated counter), the
+//! scenarios of `timed.rs`: homing, a constant speed move and a real print
+//! fragment, in virtual time. Checked: positions bit-exact (motors = host
 //! mirror = targets), every step in its own sample's window, within the
 //! chord bound of the ideal trajectory, uniform cruise intervals; nothing
-//! lost; an ordinary halt plays out, a lock-out drops and counts.
+//! lost; an ordinary halt plays out, a lock-out drops and counts; the
+//! burst back end on the same scenario takes the same moves with whole-
+//! tick intervals.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
-use super::timed::{check_timed, halt_plays_out, lock_out_drops, scenario, scenario_with};
+use super::timed::{
+    MT, check_timed, cruise_spread, halt_plays_out, lock_out_drops, scenario, scenario_with,
+};
 use kiseki_sim::{SimStepOutput, SimTimedSpec};
 
 const RING: SimStepOutput = SimStepOutput::PreciseRing(SimTimedSpec::G0);
@@ -78,4 +82,38 @@ fn ring_lock_out_drops_pending_steps() {
         }),
         21,
     );
+}
+
+/// The burst back end on the ring's scenario: the same moves (homing may
+/// stop a microstep apart: the ring's simulator counts a step when the
+/// player plays it, up to one tick before its time), and its cruise
+/// intervals are whole motion ticks, which the precise output replaces.
+#[test]
+fn burst_takes_the_ring_scenarios_moves_in_whole_ticks() {
+    let t = scenario(RING);
+    let ideal = check_timed(&t, 0);
+    let b = scenario(SimStepOutput::Burst);
+    for i in 0..4 {
+        assert!(
+            (b.homed[i] - t.homed[i]).abs() <= 1,
+            "homed {:?} {:?}",
+            b.homed,
+            t.homed
+        );
+        assert_eq!(b.final_steps[i] - b.homed[i], t.final_steps[i] - t.homed[i]);
+    }
+    let mut bx = Vec::new();
+    for &(tick, motor, n) in &b.out.step_log {
+        if motor == 0 {
+            for _ in 0..n.unsigned_abs() {
+                bx.push(tick);
+            }
+        }
+    }
+    let (bspread, _) = cruise_spread(&bx, b.cruise);
+    println!(
+        "burst: X cruise intervals within {bspread} ticks of {ideal}; homed burst {:?} ring {:?}",
+        b.homed, t.homed
+    );
+    assert!(bspread >= f64::from(MT) / 2.0);
 }

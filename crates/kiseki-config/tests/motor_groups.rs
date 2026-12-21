@@ -306,7 +306,7 @@ fn the_errors_hold_whatever_the_step_output() {
         "    rotation-distance 8\n    invert-direction #true",
         "    rotation-distance 4\n    invert-direction #true",
     );
-    for out in ["burst", "precise-interrupt", "precise-ring"] {
+    for out in ["burst", "precise-ring"] {
         let src = bad.replace(
             "    jumper \"Z-DIAG\" off\n}",
             &format!("    jumper \"Z-DIAG\" off\n    firmware {{ step-output \"{out}\" }}\n}}"),

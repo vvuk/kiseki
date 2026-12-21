@@ -793,13 +793,15 @@ pub enum TimingPage {
         /// positions exact), since boot (wrapping).
         catch_up: u32,
     },
-    /// Timed step output (`step-output "precise-interrupt"`): the step event
-    /// interrupt in the window (all zero and `precise_interrupt` false otherwise). The
+    /// Precise-ring step output (`step-output "precise-ring"`): the step
+    /// event interrupt in the window (all zero and `precise_interrupt`
+    /// false otherwise; the flag keeps the name of the removed output that
+    /// first set it). The
     /// counters come from one consistent snapshot (one handler run's
     /// publish), so `busy / entries` is the mean cost per entry and never
     /// exceeds `run_max` plus the untimed entry overhead.
     StepEvents {
-        /// The image has timed step output.
+        /// The image has the step event interrupt (precise-ring).
         precise_interrupt: bool,
         /// Event interrupt entries.
         entries: u32,
@@ -933,7 +935,8 @@ pub struct TickTiming {
     pub rx_reset: u32,
     /// Motor ticks still behind after the catch-up cap, since boot.
     pub catch_up: u32,
-    /// Timed step output: see [`TimingPage::StepEvents`].
+    /// The image has the step event interrupt (precise-ring): see
+    /// [`TimingPage::StepEvents`].
     pub precise_interrupt: bool,
     /// Event interrupt entries.
     pub step_entries: u32,

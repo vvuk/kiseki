@@ -257,14 +257,6 @@
     neopixel "board"
     log "on"
 
-[skr-bench-precise-interrupt-mirror] kiseki-fw-stm32 thumbv6m-none-eabi release features=stm32g0b1re,bench-stream hash=0x015c0944b783428a
-    board "btt-skr-mini-e3-v3.0"
-    link "usb"
-    step-output "precise-interrupt"
-    neopixel "board"
-    log "on"
-    step-mirror "PB5,PB8,PB9"
-
 [skr-bench-precise-ring-mirror] kiseki-fw-stm32 thumbv6m-none-eabi release features=stm32g0b1re,bench-stream hash=0x015c0944badaa707
     board "btt-skr-mini-e3-v3.0"
     link "usb"
@@ -385,21 +377,6 @@
     log "on"
     step-mirror "GPIO29"
 
-[skr-precise-interrupt] kiseki-fw-stm32 thumbv6m-none-eabi release features=stm32g0b1re hash=0x015c09443ad93ca3
-    board "btt-skr-mini-e3-v3.0"
-    link "usb"
-    step-output "precise-interrupt"
-    neopixel "board"
-    log "on"
-
-[skr-precise-interrupt-mirror] kiseki-fw-stm32 thumbv6m-none-eabi release features=stm32g0b1re hash=0x015c0944d430fa31
-    board "btt-skr-mini-e3-v3.0"
-    link "usb"
-    step-output "precise-interrupt"
-    neopixel "board"
-    log "on"
-    step-mirror "PD6,PB8/PB9,-/PB5"
-
 [skr-precise-ring] kiseki-fw-stm32 thumbv6m-none-eabi release features=stm32g0b1re hash=0x015c09441ee2a04f
     board "btt-skr-mini-e3-v3.0"
     link "usb"
@@ -414,6 +391,14 @@
     motor-groups "X+Y"
     neopixel "board"
     log "on"
+
+[skr-precise-ring-mirror] kiseki-fw-stm32 thumbv6m-none-eabi release features=stm32g0b1re hash=0x015c0944931ac0b0
+    board "btt-skr-mini-e3-v3.0"
+    link "usb"
+    step-output "precise-ring"
+    neopixel "board"
+    log "on"
+    step-mirror "PD6,PB8/PB9,-/PB5"
 
 [sv06-ace-main] kiseki-fw-stm32 thumbv7em-none-eabihf release features=gd32f425re hash=0x0100000aae26e943
     board "sovol-sv06-ace-main"

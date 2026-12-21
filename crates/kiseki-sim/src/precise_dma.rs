@@ -52,7 +52,7 @@
 //! nowhere else. The decoder's slot line runs on across re-arms, so its
 //! rules (least period, hold, setup) span them.
 
-use kiseki_fw_support::step_interval::{Chord, Filler, PlayTiming};
+use kiseki_fw_support::step_interval::{Chord, Filler};
 use kiseki_fw_support::step_ring::{
     self, Decoder, EMPTY_RING, MAX_RINGS, MotorPins, Renderer, Ring, RingStats,
 };
@@ -250,7 +250,7 @@ impl DmaSim {
             r,
             rings: Box::new([const { EMPTY_RING }; P]),
             dec: Decoder::new(map),
-            filler: Filler::new(motion_tick_ticks, PlayTiming::for_tick(8_000_000))?,
+            filler: Filler::new(motion_tick_ticks)?,
             spec,
             lead: kiseki_fw_support::step_interval::LEAD_TICKS.saturating_mul(motion_tick_ticks),
             t_s: now,

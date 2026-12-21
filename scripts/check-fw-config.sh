@@ -199,8 +199,9 @@ expect_refusal 'used on board sovol-zero-main by input `TWINE_DET`' \
 expect_out 'step-mirror "PD6,PB8/PB9,PB5"' cargo fw plan --test-config fw/test-configs/skr-mirror.kdl
 
 # precise-dma (K-650): the STM32H7's precise step output (the Zero main
-# board and the Octopus H723); refused on the G0 and the F1, and
-# precise-interrupt refused on the H7.
+# board and the Octopus H723); refused on the G0 and the F1. The removed
+# precise-interrupt is refused on every board, with a pointer to
+# precise-ring.
 expect_out 'step-output "precise-dma"' \
     cargo fw plan --test-config fw/test-configs/zero-main-precise-dma.kdl
 expect_out 'step-output "precise-dma"' \
@@ -216,8 +217,11 @@ expect_refusal 'built for the STM32H7 only' \
     --config-node 'firmware { step-output "precise-dma"; }'
 expect_refusal 'built for the STM32H7 only' \
     cargo fw plan --board btt-ebb36-v1.2 --config-node 'firmware { step-output "precise-dma"; }'
-expect_refusal 'STM32G0 only' \
+expect_refusal 'step-output "precise-interrupt"` is removed' \
     cargo fw plan --board sovol-zero-main \
+    --config-node 'firmware { step-output "precise-interrupt"; }'
+expect_refusal 'step-output "precise-interrupt"` is removed' \
+    cargo fw plan --board configs/boards/btt-skr-mini-e3-v3.0.board.kdl \
     --config-node 'firmware { step-output "precise-interrupt"; }'
 
 # precise-ring (K-736, K-774): the ring step output on the STM32G0 (the
@@ -346,7 +350,7 @@ expect_out 'i2c-bus "LDC-I2C-BUS"' cargo fw plan --board btt-eddy-usb
 
 # Test config mode (fw/test-configs/): the header's checks and the
 # equivalent command; a test config refuses the flags it names itself.
-expect_out 'test:     clippy tick-code' cargo fw plan --test-config fw/test-configs/skr-precise-interrupt.kdl
+expect_out 'test:     clippy tick-code' cargo fw plan --test-config fw/test-configs/skr-precise-ring.kdl
 expect_out "same as:  cargo fw build --board btt-ebb36-v1.2 --config-node 'i2c-bus" \
     cargo fw plan --test-config fw/test-configs/ebb36-i2c-spi-adxl.kdl
 expect_out 'same as:  cargo fw build --config fw/test-configs/../../configs/printers/trident-manta-ebb36.kdl --device tool' \

@@ -542,12 +542,11 @@
           "default": "burst",
           "enum": [
             "burst",
-            "precise-interrupt",
             "precise-dma",
             "precise-ring",
             "precise-pio"
           ],
-          "help": "How steps are put out; the precise outputs are chip-specific (precise-interrupt: STM32G0; precise-ring: G0 and H7; precise-dma: H7; precise-pio: RP2040, a board of at most four steppers, STEP active high)",
+          "help": "How steps are put out; the precise outputs are chip-specific (precise-ring: STM32G0 and H7; precise-dma: H7; precise-pio: RP2040, a board of at most four steppers, STEP active high)",
           "many": false,
           "name": "step-output",
           "repeat": "single",

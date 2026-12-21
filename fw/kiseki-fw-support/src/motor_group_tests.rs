@@ -33,7 +33,7 @@ fn rng(s: &mut u64) -> u64 {
 const H7: RingTiming = RingTiming::for_h7(8_000_000);
 const G0: RingTiming = RingTiming::for_tick(8_000_000);
 const H7T: u32 = H7_RING_PERIOD;
-const G0T: u32 = crate::step_interval::G0_TIMED_PERIOD;
+const G0T: u32 = crate::step_interval::G0_RING_PERIOD;
 const ONE: i64 = 1 << CHORD_BITS;
 
 /// One sample from Q.24 position `p` moving `d1`: (whole steps, chord,

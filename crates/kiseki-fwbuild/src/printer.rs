@@ -86,23 +86,6 @@ pub fn resolve_stm32(
         ));
     }
     if let Some(s) = &fw.step_output
-        && s.value == "precise-interrupt"
-        && !g0
-    {
-        return Err(fail(
-            &s.origin,
-            format!(
-                "`step-output \"precise-interrupt\"` is built for the STM32G0 only (board {}); leave it out{}",
-                d.board.id,
-                if family == ChipFamily::H7 {
-                    " (the STM32H7's precise outputs are `step-output \"precise-dma\"` and `\"precise-ring\"`)"
-                } else {
-                    ""
-                }
-            ),
-        ));
-    }
-    if let Some(s) = &fw.step_output
         && s.value == "precise-ring"
         && !(g0 || family == ChipFamily::H7)
     {
@@ -125,7 +108,7 @@ pub fn resolve_stm32(
                 d.board.id,
                 if g0 {
                     ": the STM32G0's DMA cannot reach the GPIO ports (RM0444 Rev 6 pp. 58-59), \
-                     use `step-output \"precise-interrupt\"`"
+                     use `step-output \"precise-ring\"`"
                 } else {
                     ""
                 }

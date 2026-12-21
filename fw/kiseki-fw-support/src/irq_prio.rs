@@ -15,12 +15,12 @@
 //! | 3 | [`SPARE`]: reserved (a future interrupt executor for link work) |
 //!
 //!
-//! **Timed step output** (`step-output "precise-interrupt"`, G0 only; bean
-//! ksk-3kkc, user decision
-//! 2026-11-29): the step event interrupt (TIM2 compare) takes level 0
-//! and the motion tick moves to level 1 ([`Scheme::precise_interrupt`]):
+//! **Precise-ring step output** (`step-output "precise-ring"`, G0 and H7;
+//! user decision 2026-11-29): the step event interrupt (TIM2 compare)
+//! takes level 0 and the motion tick moves to level 1
+//! ([`Scheme::precise_ring`]):
 //!
-//! | level | what (timed) |
+//! | level | what (precise-ring) |
 //! |---|---|
 //! | 0 | [`STEP_EVENTS`]: the step event interrupt (TIM2 compare, one NVIC line) |
 //! | 1 | [`MOTION_TIMED`]: the motion tick (SysTick) |
@@ -53,9 +53,9 @@ pub const HAL: u8 = 2;
 /// Reserved below the HAL interrupts (not used yet).
 pub const SPARE: u8 = 3;
 
-/// Timed step output: the step event interrupt.
+/// Precise-ring step output: the step event interrupt.
 pub const STEP_EVENTS: u8 = 0;
-/// Timed step output: the motion tick, below the step events.
+/// Precise-ring step output: the motion tick, below the step events.
 pub const MOTION_TIMED: u8 = 1;
 
 /// The levels a build expects: SysTick's, and the one NVIC line above
@@ -76,10 +76,10 @@ impl Scheme {
         event_line: None,
     };
 
-    /// Timed step output with its event interrupt on NVIC line `line`:
+    /// Precise-ring step output with its event interrupt on NVIC line `line`:
     /// that line at [`STEP_EVENTS`], SysTick at [`MOTION_TIMED`], every
     /// other line at [`HAL`].
-    pub const fn precise_interrupt(line: u16) -> Scheme {
+    pub const fn precise_ring(line: u16) -> Scheme {
         Scheme {
             systick: MOTION_TIMED,
             event_line: Some((line, STEP_EVENTS)),
@@ -157,7 +157,7 @@ pub const fn decode(raw: u8, prio_bits: u8) -> u8 {
 /// boot (vector name in stm32-metapac 21.0.0 `stm32g0b1re`, line): USB
 /// link, DMA, embassy's time driver, CAN link (both FDCAN lines, shared
 /// with TIM16/TIM17), eddy-probe I2C, TMC UARTs. Every one must be at
-/// [`HAL`] in both schemes (the timed scheme's TIM2, line 15, is set by
+/// [`HAL`] in both schemes (the precise-ring scheme's TIM2, line 15, is set by
 /// boot only and is not a driver line). `chip/g0.rs` checks each line
 /// number against embassy-stm32's `Interrupt` at compile time; the tests
 /// below check a driver's own store on each against the scheme.
@@ -326,9 +326,9 @@ mod tests {
     }
 
     #[test]
-    fn timed_scheme() {
+    fn precise_ring_scheme() {
         const { assert!(STEP_EVENTS < MOTION_TIMED && MOTION_TIMED < HAL) };
-        let sch = Scheme::precise_interrupt(15);
+        let sch = Scheme::precise_ring(15);
         let mut raw = [0x80u8; 31];
         raw[15] = encode(STEP_EVENTS, 2);
         let good = Readback::from_raw_for(encode(MOTION_TIMED, 2), raw.into_iter(), 2, sch);
@@ -391,7 +391,7 @@ mod tests {
 
     #[test]
     fn g0_can_image_lines_after_driver_start() {
-        for scheme in [Scheme::BURST, Scheme::precise_interrupt(15)] {
+        for scheme in [Scheme::BURST, Scheme::precise_ring(15)] {
             for (name, line) in G0B1_DRIVER_LINES {
                 assert_eq!(scheme.line_level(line), HAL, "{name}");
                 let b = embassy_stm32_byte(HAL, 2).unwrap_or(0);

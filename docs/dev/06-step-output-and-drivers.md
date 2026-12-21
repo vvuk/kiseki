@@ -23,16 +23,16 @@ with one of them, chosen by the device's
 | output | chips | motion tick | how the steps reach the pins | state |
 |---|---|---|---|---|
 | `burst` | STM32G0, STM32F103, STM32H7, RP2040 | 10 kHz (G0, F103, RP2040), 20 kHz (H7) | the motion interrupt writes all of a tick's steps at the start of the tick | tested (RP2040: built) |
-| `precise-interrupt` | STM32G0 | 5 kHz | each step at its own time, from per-motor step queues, by a timer compare interrupt | built, experimental |
 | `precise-ring` | STM32G0, STM32H7 | 5 kHz (G0), 10 kHz (H7) | the motion tick merges every motor's steps into one ring of timed events, which a timer compare interrupt plays | built, experimental |
 | `precise-dma` | STM32H7 | 20 kHz | the motion tick writes pin changes into rings in RAM; a timer-paced DMA copies one word per microsecond to each GPIO port | tested on the H750, built on the H723 |
+| `precise-pio` | RP2040 (at most four steppers) | 10 kHz | the motion tick encodes each sample into run words for one PIO state machine per motor, which plays STEP and DIR | built; tested on the bare board, not with motors |
 
 The three *precise* outputs place each step at its proper instant inside
 the tick. `burst` places all of a tick's steps at the tick's start, so a
 step can be up to one motion tick early or late against its ideal time.
-`precise-interrupt` and `precise-ring` are experimental options: their
-cost models are partly estimated, the firmware says so in its boot log,
-and neither has yet been tested on a printer. The state column uses the
+`precise-ring` is an experimental option: its cost model is partly
+estimated, the firmware says so in its boot log, and it has not yet been
+tested on a printer. The state column uses the
 words of [chapter 12](12-status.md).
 
 The build refuses an output on a chip that does not have it, and a
@@ -158,8 +158,6 @@ evaluator's count. The motor then raises the fault `Late`.
 | `burst` | Sovol Zero main board (three STEP ports) | 20 kHz | 17 | 340 000 |
 | `burst` | Octopus V1.1 H723 (four STEP ports) | 20 kHz | 16 | 320 000 |
 | `burst` | SKR Pico V1.0 (RP2040, four motors) | 10 kHz | 25 | 250 000 |
-| `precise-interrupt` | SKR Mini E3 V3.0 | 5 kHz | 2 | 10 000 |
-| `precise-interrupt` | EBB36 | 5 kHz | 11 | 55 000 |
 | `precise-ring` | SKR Mini E3 V3.0 | 5 kHz | 5 | 25 000 |
 | `precise-ring` | EBB36 | 5 kHz | 26 | 130 000 |
 | `precise-ring` | Sovol Zero main board | 10 kHz | 14 | 140 000 |
@@ -183,9 +181,6 @@ The models and their limits:
   stay estimates ("Burst cost model" in `docs/rp2040.md`). Its limit is
   25 for one to four motors, the cap of every build
   (`step::MAX_STEPS_PER_TICK`; `step::rp2040_max_steps_per_tick`, the simulator's limit too).
-* **`precise-interrupt`** (`step_interval::g0_timed`) keeps the step
-  event interrupt within half the core and the whole tick within the
-  overrun guard's budget, with every step costed as its own entry.
 * **`precise-ring`** (`step_event_ring::g0_ring` and `h7_ring`) adds the
   merge in the motion tick and the player's events. Its costs are mostly
   estimates; on the H7 the cost of an event and of the fill was measured
@@ -204,29 +199,8 @@ two motion ticks early and hands it over with `step_timed`.
 device tick of the first step, the interval between steps (both with a
 16-bit fraction), the end of the sample's window and the signed count. An
 entry costs the same whatever the count. What the output does with the
-entries differs.
-
-### `precise-interrupt`
-
-Each motor has a queue of four entries, filled by the motion tick and
-emptied by the *step event interrupt*: the TIM2 compare interrupt, which
-runs at priority level 0, above the motion tick
-([chapter 5](05-firmware-architecture.md#interrupt-priorities)). The
-handler pulses every motor that is due within 0.5 µs in one BSRR write,
-advances each by its interval, and arms the compare for the earliest
-next step. It writes DIR changes as actions of their own, at least 1 µs
-after the motor's last STEP edge and 1 µs before its next. The least
-period of one motor's steps is 2 µs. A late handler fires what is due at
-once, in order, and drops nothing.
-
-A full queue holds one entry back and merges later entries of the same
-direction into it. Steps that still cannot be queued latch the lock-out
-`InternalError` (`INTERNAL_STEPS_LOST`).
-
-The code is `fw/kiseki-fw-stm32/src/step_events.rs` (the TIM2 glue) and
-`fw/kiseki-fw-support/src/step_interval.rs` (filler, queues, handler,
-cost model). "Precise-interrupt step output" in `docs/motion.md` and in
-`fw/README.md` have the full rules.
+entries differs; `precise-pio` encodes them into PIO run words
+([rp2040.md](../rp2040.md)).
 
 ### `precise-ring`
 
@@ -272,7 +246,7 @@ BSRR words, which timer-paced DMA plays at one word per microsecond
 behind a hardware dead-man gate. Nothing runs in an interrupt at step
 time. [Chapter 6a](06a-dma-step-output.md) explains it.
 
-### Stops in the interrupt-driven outputs
+### Stops in `precise-ring`
 
 The safe-level paths (panic, hard fault, an overrun guard trip, a refused
 tick, the motion stall supervisor, bootloader entry) first stop the step
@@ -289,7 +263,7 @@ image needs a reset before the next move.
 | the trait and its call sites | `crates/kiseki-fw-core/src/lib.rs` `StepOutput`; `crates/kiseki-fw-core/src/motion.rs` `step_out`, `MotionCore::fast_path` |
 | board glue for every output | [`fw/kiseki-fw-stm32/src/hal.rs`](../../fw/kiseki-fw-stm32/src/hal.rs): `BoardHal::emit_pending`, `impl StepOutput for BoardHal`; the RP2040's `burst`: [`fw/kiseki-fw-rp/src/stepper.rs`](../../fw/kiseki-fw-rp/src/stepper.rs) |
 | `burst`: pulse generation, slot words, limits, cost models | [`fw/kiseki-fw-support/src/step.rs`](../../fw/kiseki-fw-support/src/step.rs): `emit`, `emit_sio`, `pulse_run_one`, `plan`, `max_steps_per_tick`, `SlotCost`, `RP2040_BURST_COST`, `cycle_loop_iterations` |
-| entries, `precise-interrupt` | `fw/kiseki-fw-support/src/step_interval.rs`, `fw/kiseki-fw-stm32/src/step_events.rs` |
+| entries | `fw/kiseki-fw-support/src/step_interval.rs` |
 | `precise-ring`, motor groups | `fw/kiseki-fw-support/src/step_event_ring.rs`, `motor_group.rs`; `fw/kiseki-fw-stm32/src/precise_ring.rs` |
 | `precise-dma` | `fw/kiseki-fw-support/src/step_ring.rs`, `fw/kiseki-fw-stm32/src/precise_dma.rs` |
 | the simulator's outputs | `crates/kiseki-sim/src/timed.rs` (`SimStepOutput`), `crates/kiseki-sim/src/precise_dma.rs` |

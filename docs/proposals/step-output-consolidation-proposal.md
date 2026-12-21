@@ -10,6 +10,14 @@ has to take. Lific: design issue K-1230, plan K-PLAN-35; stages S0
 K-1231 (hwtest 488), S1 K-1232, S2 K-1223, S2b K-1233, S3 K-1234, S4
 K-1235, S5 K-1236, S6 K-1237.
 
+As built, stage 1 (section 5): `precise-interrupt` is removed as the
+table "What stays, what goes" lists, with three differences from the
+plan: `QUEUE` and `QUIET` go too (only the removed player read them),
+`RingTiming::play()` goes (its one use was `Filler::new`'s timing
+argument; `Filler::new` takes the motion tick only), and `kiseki-gcode`
+`integration/timed.rs` stays as the scenario harness the ring's
+end-to-end tests run on.
+
 Read first: `docs/motion.md` ("Step output and the step-rate limit" and
 the sections after it), `docs/dev/06-step-output-and-drivers.md`,
 `docs/proposals/h7-precise-ring-proposal.md` (sections 3 to 6),
@@ -321,12 +329,13 @@ None was found. What was weighed:
 
 | stays (shared with the ring and `precise-dma`, `precise-pio`) | goes |
 |---|---|
-| `step_interval`: `Chord`, `Recip`, `recip_change`, `Entry`, `Filler`, `MotorBits`, `StepIo` (timed), `PlayTiming`, statistics types, `EventIrqStop`, `LEAD_TICKS`, `MAX_MOTORS`, `QUIET` | `step_interval`: `Queues`, `Player`, `Arm`, `IntervalCost`, `Limits`, `G0_COST`, `g0_timed` |
+| `step_interval`: `Chord`, `Recip`, `recip_change`, `Entry`, `Filler`, `MotorBits`, `StepIo` (timed), `PlayTiming`, statistics types, `EventIrqStop`, `LEAD_TICKS`, `MAX_MOTORS` | `step_interval`: `Queues`, `Player`, `Arm`, `IntervalCost`, `Limits`, `G0_COST`, `g0_timed`, `QUEUE`, `QUIET`, `RingTiming::play()` (`Filler::new` takes the tick only) |
 | `G0_TIMED_PERIOD` (the G0 ring's 5 kHz), renamed `G0_RING_PERIOD` | `fw/kiseki-fw-stm32/src/step_events.rs` and its `unsafe` register row |
 | `cfg(step_event_irq)` merged into `cfg(step_precise_ring)`; the `step_irq` alias goes | `cfg(step_precise_interrupt)`, `RAMTEXT_TIMED`, `check-tick-code.sh`'s timed bounds |
 | the timing page's `precise_interrupt` flag (the ring sets it): kept with its name, no wire change | `irq_prio::Scheme::precise_interrupt` renamed (the ring's scheme) |
 | `fw/step-time-bench`'s fill scenarios | its handler scenarios |
-| the `bench-precise-interrupt` feature's lean counters, renamed `bench-step-events` | `SimStepOutput::PreciseInterrupt`, `timed.rs`'s interval backend, `kiseki-gcode` `integration/timed.rs` (its cases move to the ring's tests where they are not already there) |
+| the `bench-precise-interrupt` feature's lean counters, renamed `bench-step-events` | `SimStepOutput::PreciseInterrupt`, `timed.rs`'s interval backend |
+| `kiseki-gcode` `integration/timed.rs`, as the scenario harness of `precise_ring.rs` and `precise_ring_h7.rs` (its precise-interrupt cases run on the ring there) | |
 | | test configs `skr-precise-interrupt.kdl`, `full/skr-precise-interrupt-mirror.kdl`, `full/skr-bench-precise-interrupt-mirror.kdl` and their `check-fw-config.sh` lines |
 | | K-829 (its deviation question) closed as won't do |
 

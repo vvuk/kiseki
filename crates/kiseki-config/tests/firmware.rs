@@ -54,7 +54,7 @@ fn firmware_node_keys() {
     firmware {
         watchdog #false
         tick-in-ram #true
-        step-output "precise-interrupt"
+        step-output "precise-ring"
         status-pin "PB9"
         spare-pins "IO.1" "EXP1.3"
         unused-motors "MOTOR7"
@@ -67,7 +67,7 @@ fn firmware_node_keys() {
     let f = &d.firmware;
     assert!(!f.watchdog.as_ref().unwrap().value);
     assert!(f.tick_in_ram.as_ref().unwrap().value);
-    assert_eq!(f.step_output.as_ref().unwrap().value, "precise-interrupt");
+    assert_eq!(f.step_output.as_ref().unwrap().value, "precise-ring");
     assert_eq!(f.status_pin.as_ref().unwrap().value, "PB9");
     assert_eq!(f.spare_pins.as_ref().unwrap().value, ["IO.1", "EXP1.3"]);
     assert_eq!(f.unused_motors.as_ref().unwrap().value, ["MOTOR7"]);
@@ -102,7 +102,24 @@ fn firmware_node_errors_have_hints() {
         "word",
         "    link \"usb\" id=\"a\"\n    firmware {\n        step-output \"fast\"\n    }",
     );
-    assert!(e.contains("expected burst or precise-interrupt"), "{e}");
+    assert!(
+        e.contains("expected burst or precise-dma or precise-ring or precise-pio"),
+        "{e}"
+    );
+    // The removed `precise-interrupt` (user decision 2026-12-20): its own
+    // refusal, pointing to precise-ring.
+    let e = view_err(
+        "removed",
+        "    link \"usb\" id=\"a\"\n    firmware {\n        step-output \"precise-interrupt\"\n    }",
+    );
+    assert!(
+        e.contains("`step-output \"precise-interrupt\"` is removed")
+            && e.contains(
+                "use `step-output \"precise-ring\"` (STM32G0 and STM32H7) or `\"burst\"`"
+            ),
+        "{e}"
+    );
+    assert!(!e.contains("expected burst"), "{e}");
     let e = view_err(
         "word2",
         "    link \"usb\" id=\"a\"\n    firmware {\n        hardware-pwm \"board\"\n    }",
@@ -856,21 +873,10 @@ fn a_ninth_motor_no_stepper_uses_is_refused() {
     assert!(kiseki_config::firmware_options::derive(&v, 0).is_ok());
 }
 
-/// `step-output "precise-interrupt"` on a device whose image drives no motor is
+/// `step-output "precise-ring"` on a device whose image drives no motor is
 /// refused (the firmware has no step path to time).
 #[test]
 fn timed_step_output_without_a_driven_motor_is_refused() {
-    let v = view(
-        "precise-interrupt-none",
-        "    link \"usb\" id=\"a\"\n    firmware { step-output \"precise-interrupt\"; }",
-    )
-    .unwrap();
-    let e = kiseki_config::firmware_options::derive(&v, 0).unwrap_err();
-    assert!(
-        e.contains("`step-output \"precise-interrupt\"`") && e.contains("drives no motor"),
-        "{e}"
-    );
-    // precise-ring (K-736) likewise.
     let v = view(
         "precise-ring-none",
         "    link \"usb\" id=\"a\"\n    firmware { step-output \"precise-ring\"; }",
@@ -881,10 +887,9 @@ fn timed_step_output_without_a_driven_motor_is_refused() {
         e.contains("`step-output \"precise-ring\"`") && e.contains("drives no motor"),
         "{e}"
     );
-    let text = "format-version 1\ndevice \"main\" board=\"btt-skr-mini-e3-v3.0\" {\n    link \"usb\" id=\"a\"\n    firmware { step-output \"precise-interrupt\"; }\n}\nstepper \"e\" motor=\"main:E\" { }\n";
-    let v =
-        PrinterConfig::load_firmware(write("precise-interrupt-one", &[("p.kdl", text)]), &opts())
-            .unwrap();
+    let text = "format-version 1\ndevice \"main\" board=\"btt-skr-mini-e3-v3.0\" {\n    link \"usb\" id=\"a\"\n    firmware { step-output \"precise-ring\"; }\n}\nstepper \"e\" motor=\"main:E\" { }\n";
+    let v = PrinterConfig::load_firmware(write("precise-ring-one", &[("p.kdl", text)]), &opts())
+        .unwrap();
     assert!(kiseki_config::firmware_options::derive(&v, 0).is_ok());
 }
 

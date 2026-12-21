@@ -200,7 +200,7 @@ pub const FORMER_FLAGS: &[(&str, &str)] = &[
     ),
     (
         "step-output",
-        r#"--config-node 'firmware { step-output "precise-interrupt" }'"#,
+        r#"--config-node 'firmware { step-output "precise-ring" }'"#,
     ),
     (
         "status-pin",

@@ -117,7 +117,7 @@ fn ring_two_threads_pass_events_in_order() {
 
 // ------------------------------------------------------------ rig
 
-const T: u32 = crate::step_interval::G0_TIMED_PERIOD;
+const T: u32 = crate::step_interval::G0_RING_PERIOD;
 const TIMING: RingTiming = RingTiming::for_tick(8_000_000);
 /// The H7's: [`TIMING`]'s rules, its own run cap and entry overhead.
 const H7_TIMING: RingTiming = RingTiming::for_h7(8_000_000);
@@ -647,6 +647,37 @@ fn one_motor_plays_every_step_on_time() {
     assert_eq!(rig.merger.stats.lost, 0);
 }
 
+/// One motor at 0.1 step per tick for 20 000 ticks across the counter's
+/// wrap: a long run of kept reciprocals in `Filler::entry` (one step per
+/// ten samples). Every step on time, and every interval within 1 us (8
+/// device ticks) of the ideal ten motion ticks.
+#[test]
+fn one_slow_motor_keeps_its_interval() {
+    let base = u32::MAX - 1_000_000;
+    let mut rig = Rig::new(base, 0, 28);
+    let d1 = ((1i64 << CHORD_BITS) / 10) as i32;
+    let ideal = f64::from(T) * f64::from(1u32 << CHORD_BITS) / f64::from(d1);
+    let mut p = 0i64;
+    let ticks = 20_000u32;
+    for k in 0..ticks {
+        let now = base.wrapping_add(k * T);
+        p = rig.sample(0, p, d1, now.wrapping_add(LEAD));
+        rig.end_tick(now);
+    }
+    rig.drain(base.wrapping_add(ticks * T));
+    let (late, early) = check_steps(&rig, 0.0, 0.0);
+    assert!(late <= 1.0 && early <= 1.0, "{late} {early}");
+    let pins = decode(&rig);
+    let d: Vec<u32> = pins[0]
+        .windows(2)
+        .map(|w| w[1].rise.wrapping_sub(w[0].rise))
+        .collect();
+    assert!(d.len() > 1900, "{}", d.len());
+    for x in &d {
+        assert!((f64::from(*x) - ideal).abs() <= 8.0, "interval {x}, ideal {ideal}");
+    }
+}
+
 /// Coincident motors share one write; a motor due within the group joins
 /// only when its own least period allows (it never fires before that).
 #[test]
@@ -1037,8 +1068,6 @@ fn g0_ring_limits_come_from_the_model() {
             assert!(g0_ring(m + 1, m + 1).steps_per_tick <= l.steps_per_tick);
         }
     }
-    // Above the precise-interrupt output's limit on the SKR (2).
-    assert!(four.steps_per_tick > crate::step_interval::g0_timed(4).steps_per_tick);
     assert!(four.admits(-5) && !four.admits(6));
 }
 
@@ -1146,8 +1175,7 @@ fn the_armed_word_follows_the_player() {
 /// end ([`EventIrqStop::unplayable`]) refuses the first tick with steps
 /// handed over, or with events waiting, at once (not when the ring
 /// fills), and the drop counts every step not on the pins (review
-/// finding 1). Firmware side: `precise_ring.rs` and `step_events.rs`
-/// `TimedOut::tick_end`.
+/// finding 1). Firmware side: `precise_ring.rs` `TimedOut::tick_end`.
 #[test]
 fn a_stopped_player_refuses_the_next_steps_at_once() {
     let one = 1i64 << CHORD_BITS;

@@ -3,7 +3,7 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-# Instruction counts of the timed step fill and handler (kiseki_fw_support::step_interval)
+# Instruction counts of the precise outputs' shared fill (kiseki_fw_support::step_interval)
 # on QEMU's Cortex-M0 model (-M microbit): builds the bench for thumbv6m as
 # the firmware's release profile, runs it with one instruction per
 # translation block and the exec trace, and counts the instructions between
@@ -60,21 +60,9 @@ def cost(a, nxt):
     return 1
 names = {
     1: "fill: 1 motor x 1 step (same speed)",
-    2: "  tick end (no arm owed)",
     3: "fill: 1 motor x 3 steps (speed changed a lot: reseed)",
-    4: "  tick end",
     5: "fill: 4 motors x 3 steps (changing a little)",
-    6: "  tick end",
 }
-for base, lvl in ((10, "busy"), (20, "lean"), (30, "full")):
-    for k, n in ((1, "kick entry: take the idle motor's entry, one step"),
-                 (2, "one isolated step (inside an entry)"),
-                 (3, "entry's last step, next entry taken"),
-                 (4, "DIR write (reversal)"),
-                 (5, "two motors in one write"),
-                 (6, "four motors in one write"),
-                 (7, "four out of phase: one step")):
-        names[base + k] = f"handler [{lvl}]: {n}"
 pc = re.compile(r'\[[0-9a-f]+/([0-9a-f]+)/')
 state, cur, out = 0, [], []
 with open(sys.argv[4]) as f:

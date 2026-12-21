@@ -20,7 +20,7 @@
 // `deny`, not `forbid`: each `unsafe` use is allowed on its own item and
 // listed in the `unsafe` register in docs/decisions.md (the exception
 // handlers in panic.rs, the defmt logger and ring in logger.rs, the
-// step-event players in step_events.rs and precise_ring.rs, the chip priority switches in
+// step-event player in precise_ring.rs, the chip priority switches in
 // chip/g0.rs, chip/h7.rs, chip/f1.rs and chip/f4.rs, the RAM copy in ramtext.rs, and the
 // CAN bridge's CCU register and interrupt unmask in can_bridge.rs).
 #![deny(unsafe_code)]
@@ -79,8 +79,6 @@ mod panic;
 mod precise_dma;
 #[cfg(step_precise_ring)]
 mod precise_ring;
-#[cfg(step_precise_ring)]
-use precise_ring as step_irq;
 #[cfg(tick_in_ram)]
 mod ramtext;
 mod sites;
@@ -106,14 +104,6 @@ mod spi_bus;
 #[cfg(spi_open)]
 mod spi_open;
 mod status;
-#[cfg(step_precise_interrupt)]
-mod step_events;
-/// The G0's timed step output behind the TIM2 step event interrupt
-/// (`cfg(step_event_irq)`): `step_events` (precise-interrupt) or
-/// `precise_ring` (precise-ring), the same interface to `hal.rs`,
-/// `motion.rs` and `chip/g0.rs`.
-#[cfg(step_precise_interrupt)]
-use step_events as step_irq;
 #[cfg(link_uart)]
 mod uart_link;
 #[cfg(link_usb)]

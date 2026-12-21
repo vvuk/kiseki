@@ -112,7 +112,7 @@ step output it was built with:
 | chip | step output | motion tick | device ticks per motion tick |
 |---|---|---|---|
 | STM32G0, STM32F103 | `burst` | 10 kHz | 800 |
-| STM32G0 | `precise-interrupt`, `precise-ring` | 5 kHz | 1600 |
+| STM32G0 | `precise-ring` | 5 kHz | 1600 |
 | STM32H7 | `burst`, `precise-dma` | 20 kHz | 400 |
 | STM32H7 | `precise-ring` | 10 kHz | 800 |
 | RP2040 | none | 10 kHz | 100 |
@@ -271,7 +271,7 @@ terms below are the ones this guide relies on.
 | schema hash | a 64-bit FNV-1a hash of the whole protocol schema (`SCHEMA_HASH`); host and device must match |
 | segment | one polynomial piece, of order at most 3, of one motor's trajectory (`WireSegment`) |
 | step limit | the most steps one motor may take in one motion tick (`Capabilities::max_steps_per_tick`) |
-| step output | how an image puts steps on the pins: `burst`, `precise-interrupt`, `precise-ring` or `precise-dma` ([chapter 6](06-step-output-and-drivers.md)) |
+| step output | how an image puts steps on the pins: `burst`, `precise-ring`, `precise-dma` or `precise-pio` ([chapter 6](06-step-output-and-drivers.md)) |
 | stop group | a set of motors that stop together when a trigger fires |
 | stream | the segments of one motor from a start segment to an end segment |
 | topic | a one-way message without a reply, such as `kiseki/fault` or `kiseki/heater/set` |

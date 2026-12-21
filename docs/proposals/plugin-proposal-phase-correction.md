@@ -93,7 +93,7 @@ every sample tick:
    toolhead) have no hardware floating point. On the SKR, 4 moving motors
    already consume 176–187 of 400 device ticks (max 528–730) at 20 kHz
    (`docs/dev/12-status.md`), which forced G0 `burst` down to 10 kHz
-   (`800` ticks) and `precise-interrupt` to 5 kHz (`1600` ticks).
+   (`800` ticks) and `precise-ring` to 5 kHz (`1600` ticks).
    Running `smoothstep` fades, direction blending, 3–6 binary-search speed
    table lookups, and 3–6 `sin` LUT interpolations per motor per tick in
    soft-float or fixed-point would blow the tick budget (`TickOverrun`)
@@ -182,7 +182,7 @@ segments**:
 
 ### 4.2 Step-output mode compatibility
 
-- **`precise-dma` (H7) and `precise-interrupt` (G0):** ~1 µs sub-tick
+- **`precise-dma` (H7) and `precise-ring` (G0, H7):** ~1 µs sub-tick
   placement accurately renders the microsecond-scale phase shifts.
 - **`burst` (G0 10 kHz, H7 20 kHz):** At 20–60 mm/s (`156–625 µs` step
   interval), shifting steps across 50–100 µs ticks still tracks low

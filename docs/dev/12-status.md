@@ -99,7 +99,6 @@ Image sizes and their budgets are in "Size" in
 | CAN bridge in a main board, STM32H723 | built | `docs/gs-usb-interface.md` |
 | `burst` step output | tested | [chapter 6](06-step-output-and-drivers.md) |
 | `precise-dma` step output (STM32H7) | tested on the H750; built on the H723 | [chapter 6a](06a-dma-step-output.md) |
-| `precise-interrupt` step output (STM32G0, experimental) | built; timing measured on a bench with the drivers off | [chapter 6](06-step-output-and-drivers.md) |
 | `precise-pio` step output (RP2040) | built; tested on the bare SKR Pico (the exact halt, a lock-out during motion, the arm, step sweeps), not with drivers or motors, not on an analyser; the simulator runs it as `burst` | [rp2040.md](../rp2040.md) |
 | `precise-ring` step output (STM32G0 and H7, experimental) | built; tick cost measured on the H750 | `docs/proposals/h7-precise-ring-proposal.md` |
 | motor groups: the steppers of one axis on one step schedule (`precise-ring` only) | built | `docs/proposals/motor-groups-proposal.md` |

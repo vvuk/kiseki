@@ -462,7 +462,7 @@ pub struct InputArgs {
     /// such as `link` replaces the earlier one); `remove <type> [<name>]` takes one out.
     /// `plan` shows the config made. Examples:
     ///   --config-node 'link "usb" id="eddy"'
-    ///   --config-node 'firmware { step-output "precise-interrupt"; watchdog #false }'
+    ///   --config-node 'firmware { step-output "precise-ring"; watchdog #false }'
     ///   --config-node 'i2c-bus "b" scl="main:EXP1.4" sda="main:EXP1.5"'
     ///   --config-node 'eddy-probe "p" bus="b" {}'
     ///   --config-node 'spi-bus "s" from="main:SPI2-BUS"'

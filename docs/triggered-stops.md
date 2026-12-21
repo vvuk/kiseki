@@ -344,7 +344,7 @@ the steps put out trail the device clock. The input is read at the tick's
 
 ### Precisely timed step output
 
-With precise-interrupt, precise-ring, precise-dma or precise-pio steps a
+With precise-ring, precise-dma or precise-pio steps a
 triggered stop lets the steps already placed play out, as every ordinary
 stop does: the motor travels up to the two-tick lead past the trigger
 sample compared with the burst output. On the RP2040's precise-pio

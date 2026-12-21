@@ -218,7 +218,7 @@ the guard's budget is `tick_guard::budget(800)` = 700 device ticks.
 **Tick (decision 2, DECIDED by the user: 10 kHz).** 800 device ticks,
 T = 100 us; new constant `step_event_ring::H7_RING_PERIOD = 800`.
 `motion.rs`'s `MOTION_HZ` under `step_event_irq` becomes per family (G0
-`G0_TIMED_PERIOD` 1600, H7 `H7_RING_PERIOD` 800), reported as
+`G0_RING_PERIOD` 1600, H7 `H7_RING_PERIOD` 800), reported as
 `motion_tick_ticks` = 800; the host's planner reads it, as for the G0's
 5 kHz.
 
@@ -360,7 +360,7 @@ measures the busy per write at the new lead (profiles a and c) and
   catch-up <= 1 200, handler <= share, `limit * min_period <= 800`. In
   the firmware (`precise_ring.rs`): `MAX_STEPS_PER_TICK ==
   h7_ring(...).steps_per_tick` outside bench images,
-  `MOTION_TICK_TICKS == H7_RING_PERIOD` on the H7 (`G0_TIMED_PERIOD` on
+  `MOTION_TICK_TICKS == H7_RING_PERIOD` on the H7 (`G0_RING_PERIOD` on
   the G0), `LEAD == 2 * MOTION_TICK_TICKS`, `TIMING.valid()`, at most 5
   STEP ports.
 * Eight-motor H7 boards now build, with a limit of 2 as first built (**1 with
@@ -722,7 +722,7 @@ plan lines, the RAM placement check).
   `board::STEP_PORTS.len()` (the G0 asserts 1), `LIMITS` from `g0_ring`
   or `h7_ring(available motors, motor slots, W)`, `TIMING` from
   `RingTiming::for_tick` or `for_h7`, the motion period asserted per
-  family (`G0_TIMED_PERIOD`, `H7_RING_PERIOD`), `LEAD` = two ticks
+  family (`G0_RING_PERIOD`, `H7_RING_PERIOD`), `LEAD` = two ticks
   asserted. The merger is `Merger::with_ports(BITS, board::RING_STEP_WORDS,
   ...)` on both families (the G0's `Merger::new` was the same call with
   one port), its words from `tables::precise_ring_bits`, which `build.rs`

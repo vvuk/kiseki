@@ -216,7 +216,8 @@ representative and machine configs, `PROTOCOL_VERSION`).
     image; its toolhead images keep `burst`.
 - Step outputs (user, 2026-11-29/30, 2026-12-11, 2026-12-14; changed
   2026-12-20, above):
-  - `burst` is the default; `precise-interrupt` (G0 only) is experimental.
+  - `burst` is the default; `precise-interrupt` (G0 only) was
+    experimental and is removed (2026-12-20, above).
   - `precise-ring` (STM32G0 at a 5 kHz motion tick, K-736; STM32H7 at
     10 kHz, one BSRR word per STEP port, K-764): the grouping window widens
     above the event budget. Whether that coarsening stays is decided from
@@ -780,8 +781,7 @@ comment.
 | `fw/kiseki-fw-stm32/src/can_link/bxcan.rs` | `FovrLatch::on_interrupt` (embassy `Handler`) | the FIFO overrun flag must be read before embassy's handler clears it |
 | `fw/kiseki-fw-stm32/src/uart_link.rs` | `RxDmaIrq::on_interrupt` (embassy `Handler`) | the UART link's receive stream: the only handler on its line, it counts and clears the half and end flags; embassy's `Handler` trait method is `unsafe fn`. The index logic it feeds is `kiseki-fw-support`'s `uart_rx` (Miri-tested) |
 | `fw/kiseki-fw-stm32/src/uart_link.rs` | `LineIrq::on_interrupt` (embassy `Handler`) | the UART link's receive wake (RXNEIE and IDLEIE), ahead of embassy's USART handler on its line; embassy's `Handler` trait method is `unsafe fn`. Its decisions are `kiseki-fw-support`'s `uart_rx::arm` and `on_line_irq` (Miri-tested) |
-| `fw/kiseki-fw-stm32/src/step_events.rs` | `NVIC::unmask(TIM2)`; the handler's `UnsafeCell` state | no safe unmask; an `IrqCell` claim would cost every handler entry |
-| `fw/kiseki-fw-stm32/src/precise_ring.rs` | `NVIC::unmask(TIM2)`; the player's `UnsafeCell` state | as `step_events.rs` |
+| `fw/kiseki-fw-stm32/src/precise_ring.rs` | `NVIC::unmask(TIM2)`; the player's `UnsafeCell` state | no safe unmask; an `IrqCell` claim would cost every player entry |
 | `fw/kiseki-fw-stm32/src/can_bridge.rs` | `ccu_ccfg` register by address; `NVIC::unmask(FDCAN1_IT0)` | `stm32-metapac` has no CCU block; no safe unmask |
 | `fw/kiseki-fw-support/src/spsc.rs` | SPSC slot write and read, `Sync` (Miri-tested) | shared ring storage needs interior mutability |
 | `fw/kiseki-fw-support/src/irq_cell.rs` | `IrqCell` write, `&mut` in `with`, `Sync` with `single-core`, or with `pinned-core` for a cell pinned to cores (the `unsafe trait Core`: its id must be the calling core's) (Miri-tested, two threads as two cores) | the motion interrupt owns `MotionCtx` without a lock, on one core or pinned to core 1 of the RP2040 |
@@ -802,8 +802,8 @@ comment.
   commit, which holds only while those commits stay public (K-1137).
 
 Related backlog in Lific: axes that drop on
-release (K-140), driver-only reset detection (K-79), precise-interrupt
-deviation (K-829), `tick-in-ram` on the H723 (K-827), chip capability data
+release (K-140), driver-only reset detection (K-79), `tick-in-ram` on
+the H723 (K-827), chip capability data
 (K-7), link-delay asymmetry (K-14), lock hold and estop latency (K-830),
 an RP2040 bootloader (K-828), a USB VID/PID (K-8), the smallest targets
 (K-5), PS-ON (K-36), the MCU temperature sensor (K-114), saving the G-code

@@ -15,7 +15,7 @@
 )]
 
 use super::*;
-use crate::step_interval::{Chord, Filler, PlayTiming};
+use crate::step_interval::{Chord, Filler};
 extern crate std;
 use kiseki_motion_eval::{Evaluator, ONE as Q55, Prepared};
 use std::boxed::Box;
@@ -89,7 +89,7 @@ impl<const M: usize, const P: usize> Bench<M, P> {
             rings,
             r,
             dec: Decoder::new(pins),
-            filler: Filler::new(T, PlayTiming::for_tick(8_000_000)).unwrap(),
+            filler: Filler::new(T).unwrap(),
             t_s,
             played: 0,
             log: Vec::new(),

@@ -225,7 +225,7 @@ cost models, `max_steps_per_tick`; host-tested), `fw/kiseki-fw-stm32/src/hal.rs`
 - **Tick rates**: G0 burst 10 kHz (`G0_BURST_PERIOD` 800 device ticks;
   user decision 2026-11-30, because four motors could not step on every
   tick at 20 kHz), H723 burst 20 kHz (`H7_BURST_PERIOD` 400), G0
-  precise-interrupt and precise-ring 5 kHz, H7 precise-ring 10 kHz. The
+  precise-ring 5 kHz, H7 precise-ring 10 kHz. The
   simulator takes the board's firmware tick
   (`kiseki_sim::firmware_burst_motion_tick_ticks`).
 - **Limit**: `MAX_STEPS_PER_TICK` = 25 caps every build. A build's own
@@ -344,72 +344,6 @@ mask). The Octopus's MOTOR7 DIR is PA14 = SWCLK: an image that drives
 MOTOR7 has no SWD after init (build warning); `unused-motors "MOTOR7"`
 plus a `status-pin` off SWDIO keeps the debug port.
 
-## Precise-interrupt step output
-
-G0 only, behind `firmware { step-output "precise-interrupt" }`;
-experimental (the default is burst). Code:
-`fw/kiseki-fw-support/src/step_interval.rs` (filler, queues, handler, limit;
-host-tested), `fw/kiseki-fw-stm32/src/step_events.rs` (TIM2 glue), fw-core's
-`StepOutput::step_lead` / `step_timed` / `discard_steps`,
-`crates/kiseki-sim/src/timed.rs` (the same handler on a simulated counter).
-Bench results: `fw/README.md`.
-
-- **Tick 5 kHz** (1600 device ticks, user decision 2026-11-30). The step
-  lead is two ticks (400 us), so ordinary stops play out up to about
-  600 us. Housekeeping runs one chore per tick in eight slots, so every
-  chore runs at a quarter of the burst build's rate: PWM edge resolution
-  800 us, Credit latency up to 800 us, minimum sensor interval 1.6 ms; all
-  thermal bounds are hundreds of milliseconds.
-- **Entries.** fw-core evaluates every sample `LEAD_TICKS` = 2 ticks ahead
-  (`step_lead`); the evaluator's count is the truth. A sample with `n != 0`
-  steps becomes one `Entry`: first step at `at + u_1 T`, interval `T /
-  |d1|` in Q.16 device ticks from the motor's incremental reciprocal
-  (`Recip`), count with direction, window end `at + T`. O(1) per motor and
-  sample. Crossing convention (pinned against `Evaluator`): forward from `p
-  = w + f`, step `i` at `u_i = (i - f) / d1`; backward `u_i = (i - 1 + f) /
-  |d1|`. Nominal times are within 0.25 device ticks plus the chord bound
-  (a T² / 8).
-- **Handler.** Per event one pass collects the motors due within 0.5 us
-  (DIR writes first; STEP bits into one BSRR word), pulses (high and low
-  >= 3 ticks), advances each pulsed motor by its interval (nominal times
-  kept, actual ones clamped to the least period, 2 us), takes the next
-  entry at an entry's end, and arms CCR1 for the earliest motor (spinning
-  when within 2 us; at most 4 writes per run). DIR is its own action, >=
-  1 us after the motor's last STEP edge and >= 1 us before its next. A late
-  handler fires what is due at once, in order; nothing is dropped except by
-  a lock-out. A step after its window end plus 2.5 us counts in
-  `late_steps`.
-- **Idle time** (K-808). A motor's remembered last step counts for the
-  clamps while within 2^30 device ticks of the new entry, and
-  `Filler::tick_end` (every tick, idle too) bumps a motor's quiet epoch at
-  the first checkpoint (every 2^29 ticks) after a window in which it
-  queued nothing, so the handler forgets the instant when the motor starts
-  again. Without it a stale instant after a long idle looked up to 2^30
-  ticks ahead and held the next move.
-- **Queues and lead.** Four entries per motor (load/store atomics). With
-  the two-tick lead a motion tick up to one period late still queues in
-  time. A full queue holds one entry back and merges later same-direction
-  entries into it (count exact); a reversal takes a second held slot; a
-  third direction run while both are held loses steps and latches
-  `InternalError` (`INTERNAL_STEPS_LOST`).
-- **Arming.** For a motor the handler has idle, the fill arms CCR1 at the
-  tick's end (`Queues::arm_idle`, a short PRIMASK section) `lead_kick`
-  (2 us) before the entry's first action; the handler arms `lead` (1 us)
-  before its next. Either way it spins to the exact device tick, so every
-  step is written at its planned time plus a constant few cycles, unless
-  an interrupt-masked section delays the entry beyond the lead.
-- **Limit** `step_interval::g0_timed(motors)` from `G0_COST`: worst case
-  every step its own entry; the handler within 1/2 of the tick, the whole
-  tick within the guard's 7/8 (a compile-time assertion), `L * 2 us <= T`.
-  Above it a sample still plays in full and raises `Late`.
-- **Stops.** Ordinary stops (halt, host stop, session end, `StopMotion`,
-  triggered stops) let queued entries play out (at most the lead);
-  lock-outs and `Shutdown` faults drop them inside a critical section. The
-  terminal paths and the stall supervisor stop the event interrupt until
-  reset; since `MotionStalled` can be cleared, the first tick afterwards
-  with steps to play drops them and latches `InternalError`, so a motion
-  stall needs a reset before the next move.
-
 ## Precise-ring step output
 
 G0 and H7, behind `firmware { step-output "precise-ring" }`; experimental.
@@ -419,8 +353,24 @@ player, cost model; host-tested, run by the simulator), firmware glue
 `fw/kiseki-fw-stm32/src/precise_ring.rs` ([fw/README.md](../fw/README.md)
 "Precise-ring step output").
 
-- **Mechanism.** The motion tick (G0 5 kHz, H7 10 kHz; evaluation two
-  ticks ahead) turns each motor sample with steps into one entry (at most
+- **Tick** (G0 5 kHz, 1600 device ticks, user decision 2026-11-30; H7
+  10 kHz). The step lead is two ticks, so ordinary stops play out within
+  the lead plus the current tick. On the G0 housekeeping runs one chore
+  per tick in eight slots, so every chore runs at a quarter of the burst
+  build's rate: PWM edge resolution 800 us, Credit latency up to 800 us,
+  minimum sensor interval 1.6 ms; all thermal bounds are hundreds of
+  milliseconds.
+- **Entries.** fw-core evaluates every sample `LEAD_TICKS` = 2 ticks ahead
+  (`step_lead`); the evaluator's count is the truth. A sample with `n != 0`
+  steps becomes one entry (`step_interval::Filler`): first step at `at +
+  u_1 T`, interval `T / |d1|` in Q.16 device ticks from the motor's
+  incremental reciprocal (`Recip`), count with direction, window end `at +
+  T`. O(1) per motor and sample. Crossing convention (pinned against
+  `Evaluator`): forward from `p = w + f`, step `i` at `u_i = (i - f) /
+  d1`; backward `u_i = (i - 1 + f) / |d1|`. Nominal times are within 0.25
+  device ticks plus the chord bound (a T² / 8).
+- **Mechanism.** The motion tick turns each motor sample with steps into
+  one entry (at most
   two per motor and tick) and at the tick's end merges every motor's
   entries in time order into one ring of ready-to-write BSRR words with
   their device tick (256 events). A STEP event is one write per STEP port
@@ -455,8 +405,9 @@ player, cost model; host-tested, run by the simulator), firmware glue
   `Shutdown` faults drop every event and staged entry under PRIMASK and
   count them; every motor's next entry then writes DIR first. The terminal
   paths stop the event interrupt before forcing STEP inactive, until
-  reset; as above, a cleared `MotionStalled` makes the next tick with steps
-  latch `InternalError`.
+  reset; since `MotionStalled` can be cleared, the first tick afterwards
+  with steps to play drops them and latches `InternalError`, so a motion
+  stall needs a reset before the next move.
 - **Simulator.** `SimStepOutput::PreciseRing` runs the same merger and
   player on the simulated counter (G0 at 5 kHz; H7 at 10 kHz with the H7
   model and the board's STEP ports, `SimTimedSpec::h7`).

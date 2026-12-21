@@ -1356,7 +1356,7 @@ where
 /// their count and the longest tick as data. Also a failure, from the
 /// counters' change over the run: on a precise-dma image steps placed late,
 /// not placed, dropped, rings out of step and gate trips; on a
-/// precise-interrupt image steps lost (late steps are reported, not
+/// precise-ring image steps lost (late steps are reported, not
 /// judged); on any image the burst catch-up counter (steps late). `moved` stays data (clamps move
 /// steps at every reversal). `Err` names what failed.
 pub fn verdict(period: u32, t0: &TickTiming, t1: &TickTiming, v: &HostView) -> Result<u32, String> {
@@ -1429,9 +1429,9 @@ pub fn verdict(period: u32, t0: &TickTiming, t1: &TickTiming, v: &HostView) -> R
             }
         }
     }
-    // Timed step output (precise-interrupt): `step_lost` counts the run's
-    // window (the device resets it at `t0`), so no delta. `step_late_steps`
-    // is report-only: no threshold is agreed.
+    // Precise-ring (the timing page's `precise_interrupt` flag): `step_lost`
+    // counts the run's window (the device resets it at `t0`), so no delta.
+    // `step_late_steps` is report-only: no threshold is agreed.
     if t1.precise_interrupt && t1.step_lost > 0 {
         bad.push(format!("{} steps lost (not emitted)", t1.step_lost));
     }
@@ -1569,7 +1569,7 @@ pub struct SweepRow {
     /// Longest tick entry lateness (after the previous tick body ended).
     pub entry_late: u32,
     /// Steps late in this run: precise-dma steps placed after their window;
-    /// precise-interrupt steps written more than 1 us late (report only, no
+    /// precise-ring steps written more than 1 us late (report only, no
     /// verdict); otherwise the burst catch-up count (motor ticks behind).
     pub late_steps: u32,
 }
@@ -1631,7 +1631,7 @@ impl SweepRow {
 }
 
 /// Header of the sweep table.
-pub const SWEEP_HEADER: &str = "sweep table (device ticks; typ = running mean, highest and median over the samples; fast = fast path typical, highest; max = longest tick; over = ticks over the period while moving; entry-late = longest tick entry lateness; late-steps = steps late in the run: precise-dma steps placed after their window (FAIL), precise-interrupt steps written over 1 us late (report only: no agreed threshold; lost steps FAIL), else burst catch-up count (FAIL))\nkind      motors steps result     typ-max typ-med fast-typ tick-max   over entry-late late-steps";
+pub const SWEEP_HEADER: &str = "sweep table (device ticks; typ = running mean, highest and median over the samples; fast = fast path typical, highest; max = longest tick; over = ticks over the period while moving; entry-late = longest tick entry lateness; late-steps = steps late in the run: precise-dma steps placed after their window (FAIL), precise-ring steps written over 1 us late (report only: no agreed threshold; lost steps FAIL), else burst catch-up count (FAIL))\nkind      motors steps result     typ-max typ-med fast-typ tick-max   over entry-late late-steps";
 
 /// What follows a run of the sweep within its series.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2861,7 +2861,7 @@ mod tests {
         let e = verdict(400, &b0, &b1, &v).unwrap_err();
         assert!(e.contains("4 motor ticks still behind"), "{e}");
         assert!(verdict(400, &b1, &b1, &v).is_ok());
-        // Timed output (precise-interrupt): lost steps fail (the device's
+        // Timed output (precise-ring): lost steps fail (the device's
         // window value, no delta); late steps are shown, not judged.
         let pi = |late, lost| TickTiming {
             precise_interrupt: true,

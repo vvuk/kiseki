@@ -272,8 +272,8 @@ fn during_motion(page: u8, reset: bool) -> (u32, u32) {
 }
 
 /// precise-pio: the halt's self-test and the halts whose count was
-/// unknown, in the pages of the precise-interrupt output, which this image
-/// does not have (`precise_interrupt` stays false; the `StepDma` page made
+/// unknown, in the step event pages of the precise-ring output, which this
+/// image does not have (`precise_interrupt` stays false; the `StepDma` page made
 /// the same choice). `ks-device halt-test` reads them; the layout is
 /// `pio_halt_test::word`:
 ///

@@ -49,7 +49,7 @@ The same cores run in two arrangements:
 
 ```mermaid
 flowchart TB
-    E["Step event interrupt: TIM2, level 0<br/>precise-interrupt and precise-ring only"]:::irqctx
+    E["Step event interrupt: TIM2, level 0<br/>precise-ring only"]:::irqctx
     M["Motion interrupt: SysTick<br/>MotionCtx: M fast path, then one H chore"]:::motionctx
     I["Peripheral interrupts, level 2<br/>USB, FDCAN or bxCAN, timers, UART, I2C, DMA"]:::irqctx
     L["Thread mode: LinkCtx<br/>requests, jobs, transmit pump"]:::threadctx
@@ -63,7 +63,7 @@ flowchart TB
 | context | what runs | may be delayed by |
 |---|---|---|
 | **Motion interrupt** (SysTick) | `tick` in the firmware's `motion.rs`: M's fast path, H's intake and one chore, the overrun checks | a section that masks interrupts; the step event interrupt, where there is one |
-| **Step event interrupt** (TIM2 compare) | only with `step-output "precise-interrupt"` or `"precise-ring"`: plays the steps the motion tick queued ([chapter 6](06-step-output-and-drivers.md)) | a section that masks interrupts |
+| **Step event interrupt** (TIM2 compare) | only with `step-output "precise-ring"`: plays the steps the motion tick queued ([chapter 6](06-step-output-and-drivers.md)) | a section that masks interrupts |
 | **Peripheral interrupts** | Embassy's handlers for USB, FDCAN or bxCAN, its time driver (TIM4 on the G0B1 and the F103, TIM3 on the H723 and H750), the driver UART, I2C and DMA | the interrupts above |
 | **Thread mode** | the Embassy executor: link receive and transmit tasks, `link_work`, the supervisor, ADC sampling, the driver bus, the probe | everything above |
 
@@ -83,7 +83,7 @@ interleaved with another task.
 Housekeeping runs inside the motion interrupt, after M. In images with
 `burst` or `precise-dma` output, interrupt level 1 is kept free for a
 housekeeping interrupt of its own, which is designed but not built; with
-`precise-interrupt` or `precise-ring` the motion interrupt takes level 1
+`precise-ring` the motion interrupt takes level 1
 ("Interrupt priorities" below).
 
 **Memory on the STM32H7.** The motion interrupt's statics (`MOTION`,
@@ -236,7 +236,7 @@ Every lock-out goes through `MotionCore::lock_out`. All are severity
 | `TickOverrun` | the overrun guard tripped; `detail` is the last tick's cost in device ticks | `MotionSide::trip` |
 | `BootCheck` | a check at boot failed: the crystal, the TIM2 clock, the USB supply, the copy of the tick code; `detail` names the cause (`kiseki_proto::boot_check`) | `main`, latched before SysTick starts |
 | `InterruptPriority` | the priorities read back from the registers differ from the scheme, at boot or at the re-check 2 s after start | `status::check_priorities` |
-| `InternalError` | a self-check failed: a motion tick was refused its own state (`INTERNAL_TICK_REFUSED`), a `precise-interrupt` or `precise-ring` output could not queue steps it was handed (`INTERNAL_STEPS_LOST`), or on the RP2040 the armed watchdog's reset would not reset the pins (`INTERNAL_WATCHDOG_SCOPE`) | `latch_refused`, `steps_lost` in `motion.rs`; the RP2040's `main.rs` |
+| `InternalError` | a self-check failed: a motion tick was refused its own state (`INTERNAL_TICK_REFUSED`), a `precise-ring` output could not queue steps it was handed (`INTERNAL_STEPS_LOST`), or on the RP2040 the armed watchdog's reset would not reset the pins (`INTERNAL_WATCHDOG_SCOPE`) | `latch_refused`, `steps_lost` in `motion.rs`; the RP2040's `main.rs` |
 | `StepGateClosed` | `precise-dma`: the dead-man gate closed with motion in flight; `detail` is the placed steps not played, usually 0 | `DmaOut::begin`, at the next tick |
 | `StepStreamStopped` | `precise-dma`: a playback stream is out of step with the pacer (a transfer error, a lag of more than 2 slots); `detail` holds the stream's GPIO port in bits 31..24 (A = 0) and the steps dropped | `DmaOut::begin`, the per-tick position check |
 | `StepRingOverflow` | `precise-dma`: steps could not be placed in the rings (beyond the horizon, or more than 0x7FFF in one sample); `detail` is the count | `DmaOut::tick_end` |
@@ -306,7 +306,7 @@ every chip (`kiseki_fw_support::irq_prio`,
 level `k` as `k << (8 - n)`: the G0B1 has 2 bits, the H723, H750 and
 F103 have 4.
 
-| level | G0B1 | H7, F103 | burst and `precise-dma` | `precise-interrupt` and `precise-ring` |
+| level | G0B1 | H7, F103 | burst and `precise-dma` | `precise-ring` |
 |---|---|---|---|---|
 | 0 | 0x00 | 0x00 | SysTick, the motion tick | TIM2, the step event interrupt |
 | 1 | 0x40 | 0x10 | free (a future housekeeping interrupt) | SysTick, the motion tick |
@@ -420,8 +420,7 @@ authority.
 | `fw/kiseki-fw-stm32/src/chip/h7.rs` | `store_katapult_request_dtcm` (H750): stores to fixed DTCM addresses | the installed Katapult may read its request there, where no Rust object exists |
 | `fw/kiseki-fw-stm32/src/chip/h7.rs` | `dtcm_clear` (`__pre_init`, `global_asm!`) | DTCM words must be written whole before any read, and only code before Rust starts can zero the statics there |
 | `fw/kiseki-fw-stm32/src/can_link/bxcan.rs` | `FovrLatch::on_interrupt` (an Embassy `Handler`) | the FIFO overrun flag must be read before Embassy's handler clears it |
-| `fw/kiseki-fw-stm32/src/step_events.rs` | `NVIC::unmask(TIM2)`; the handler's state in an `UnsafeCell` | there is no safe unmask, and an `IrqCell` claim would cost every handler entry |
-| `fw/kiseki-fw-stm32/src/precise_ring.rs` | `NVIC::unmask(TIM2)`; the player's state in an `UnsafeCell` | as for `step_events.rs` |
+| `fw/kiseki-fw-stm32/src/precise_ring.rs` | `NVIC::unmask(TIM2)`; the player's state in an `UnsafeCell` | there is no safe unmask, and an `IrqCell` claim would cost every player entry |
 | `fw/kiseki-fw-stm32/src/can_bridge.rs` | the `ccu_ccfg` register by address; `NVIC::unmask(FDCAN1_IT0)` | `stm32-metapac` has no CCU block, and there is no safe unmask |
 | `fw/step-time-bench` | `no_mangle` and `link_section` items | a QEMU benchmark, not shipped |
 
@@ -448,7 +447,6 @@ to the DMA streams as integers. The ring and cell modules of
 | `ldc1612.rs`, `i2c_bus.rs` | the LDC1612 eddy probe's hand-off to fw-core and its I2C bus, for the shared task `kiseki_fw_support::ldc1612_task` |
 | `accel.rs`, `spi_bus.rs` | the accelerometer's hand-off and its SPI bus, for the shared accelerometer task |
 | `spi_open.rs` | a declared SPI bus that nothing in the image drives, opened and held idle |
-| `step_events.rs` | `precise-interrupt` step output (G0) |
 | `precise_ring.rs` | `precise-ring` step output (G0 and H7) |
 | `precise_dma.rs` | `precise-dma` step output (H7; [chapter 6a](06a-dma-step-output.md)) |
 | `neopixel.rs` | addressable LEDs on the G0: a timer in PWM mode fed by DMA ([chapter 7](07-thermal.md)) |

@@ -62,7 +62,7 @@ use crate::step_event_ring::{
     EventRing, G0_RING_COST, H7_RING_COST, MAX_STEP_PORTS, MergeStats, RingEvent, RingExtra,
     RingLimits, RingTiming, STAGE, STEP_EVENT, g0_ring, g0_ring_with, h7_ring, h7_ring_with,
 };
-use crate::step_interval::{Chord, Entry, Filler, MAX_MOTORS, MotorBits, PlayTiming, later};
+use crate::step_interval::{Chord, Entry, Filler, MAX_MOTORS, MotorBits, later};
 
 /// Most motor groups of one device: the joined-group mask is 4 bits and
 /// the limit table ([`grouping_limits`]) at most 16 entries.
@@ -748,10 +748,7 @@ impl<const M: usize, const W: usize> GroupMerger<M, W> {
         {
             return None;
         }
-        let mut p = PlayTiming::for_tick(t.ticks_per_us.saturating_mul(1_000_000));
-        p.group = t.group;
-        p.dir_setup = t.dir_setup;
-        let Some(filler) = Filler::new(period, p) else {
+        let Some(filler) = Filler::new(period) else {
             return None;
         };
         let wide = match period.checked_div(budget) {

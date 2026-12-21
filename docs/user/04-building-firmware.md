@@ -196,7 +196,6 @@ device "main" board="btt-skr-mini-e3-v3.0" {
 | `watchdog #false` | Builds without the hardware watchdog, for bench work. The build warns, and such an image refuses to heat unless the device has `heat-without-watchdog #true`; see [Safety and limits](02-safety-and-limits.md). |
 | `step-output "burst"` | The default way of producing steps. |
 | `step-output "precise-dma"` | Precise step timing by DMA, on STM32H7 boards: the Sovol Zero main board and the Octopus H723. The Sovol Zero's config uses it. The image can then not use TIM5 or TIM8 for a fan's hardware PWM. |
-| `step-output "precise-interrupt"` | Precise step timing from an interrupt, on the STM32G0. Experimental. |
 | `step-output "precise-pio"` | Precise step timing from the RP2040's PIO, on the SKR Pico (a board of at most four steppers). Each step at its own time instead of in groups at each motion tick; the tick then costs about the same at any speed. Tested on the bare board, not yet with motors: `burst` stays the default and is the further-tested choice. |
 | `step-output "precise-ring"` | Precise step timing from a ring of step events, on the STM32G0 and STM32H7. Experimental. On the STM32H7 its motion tick is 10 kHz, half the usual, so heaters and fans are also serviced at half the rate. |
 | `tick-in-ram`, `spare-pins`, `unused-motors`, `hardware-pwm`, `comm-pin-idle` | Rarely needed; see [`fw/README.md`](../../fw/README.md). |
@@ -348,7 +347,7 @@ board-mode config nodes:
 
 ```sh
 ks-fw plan --test-config fw/test-configs/ebb36-i2c-spi-adxl.kdl
-ks-fw build --test-config fw/test-configs/full/skr-bench-precise-interrupt-mirror.kdl --out /tmp/img
+ks-fw build --test-config fw/test-configs/full/skr-bench-precise-ring-mirror.kdl --out /tmp/img
 ```
 
 `plan` shows the image's options, its build hash and a `same as:` line,

@@ -549,9 +549,9 @@ config in `fw/test-configs/`:
 ```sh
 cargo fw build --board btt-skr-mini-e3-v3.0                # one board (board mode)
 cargo fw build --test-config fw/test-configs/eddy-usb.kdl                 # one test config (RP2040, BTT Eddy USB with its probe; docs/rp2040.md)
-cargo fw clippy --test-config fw/test-configs/skr-precise-interrupt.kdl               # clippy on it
-cargo fw plan --test-config fw/test-configs/skr-precise-interrupt.kdl                # its checks (`test:`) and the equivalent command (`same as:`)
-scripts/check-fw.sh skr-precise-interrupt eddy-usb                      # build and check some test configs as the firmware check does
+cargo fw clippy --test-config fw/test-configs/skr-precise-ring.kdl                    # clippy on it
+cargo fw plan --test-config fw/test-configs/skr-precise-ring.kdl                     # its checks (`test:`) and the equivalent command (`same as:`)
+scripts/check-fw.sh skr-precise-ring eddy-usb                           # build and check some test configs as the firmware check does
 (cd fw && cargo fmt --check && cargo test -p kiseki-fw-support --features build --target x86_64-unknown-linux-gnu)
 ```
 

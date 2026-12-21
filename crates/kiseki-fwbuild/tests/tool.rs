@@ -255,7 +255,7 @@ fn removed_flags_name_their_config_node() {
     ok("btt-skr-mini-e3-v3.0", "heat-without-watchdog #true");
     ok(
         "btt-skr-mini-e3-v3.0",
-        r#"firmware { watchdog #false; tick-in-ram #true; step-output "precise-interrupt"; hardware-pwm #false }"#,
+        r#"firmware { watchdog #false; tick-in-ram #true; step-output "precise-ring"; hardware-pwm #false }"#,
     );
 }
 
@@ -362,7 +362,7 @@ fn options_become_the_file_and_features_are_added() {
         &[
             r#"i2c-bus "b" scl="main:EXP1.8" sda="main:EXP1.6" { speed-khz 100 }"#,
             r#"eddy-probe "p" bus="b" {}"#,
-            r#"firmware { step-output "precise-interrupt" }"#,
+            r#"firmware { step-output "precise-ring" }"#,
         ],
         &[
             "--set",
@@ -376,7 +376,7 @@ fn options_become_the_file_and_features_are_added() {
     assert_eq!(
         p.options_text,
         "board \"btt-skr-mini-e3-v3.0\"\nlink \"usb\"\ni2c-bus \"@PA9,@PA10\"\n\
-         step-output \"precise-interrupt\"\n\
+         step-output \"precise-ring\"\n\
          neopixel \"off\"\nlog \"on\"\nstep-mirror \"PB5,PB8,PB9\"\n"
     );
     assert!(
@@ -401,7 +401,7 @@ fn options_become_the_file_and_features_are_added() {
     assert!(d.contains("step-mirror \"PB5,PB8,PB9\""));
     assert!(d.contains("config:   made by board mode"), "{d}");
     assert!(
-        d.contains("// --config-node #3\n    firmware { step-output \"precise-interrupt\" }"),
+        d.contains("// --config-node #3\n    firmware { step-output \"precise-ring\" }"),
         "{d}"
     );
     assert!(d.contains("// --config-node #1\n    i2c-bus \"b\""), "{d}");
@@ -932,7 +932,7 @@ fn config_node_diagnostics_and_files() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         dir.join("bench.kdl"),
-        "// bench image\nfirmware {\n    step-output \"precise-interrupt\"\n}\nlink \"usb\" id=\"bench\"\n",
+        "// bench image\nfirmware {\n    step-output \"precise-ring\"\n}\nlink \"usb\" id=\"bench\"\n",
     )
     .unwrap();
     let w = Where {
@@ -953,7 +953,7 @@ fn config_node_diagnostics_and_files() {
         &w,
     )
     .unwrap();
-    assert!(p.options_text.contains("step-output \"precise-interrupt\""));
+    assert!(p.options_text.contains("step-output \"precise-ring\""));
     assert!(p.options_text.contains("device-id \"bench\""));
     assert!(p.describe().contains("// bench.kdl"), "{}", p.describe());
     let e = plan::plan(

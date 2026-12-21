@@ -2,16 +2,15 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Precisely timed step output end to end (interval mechanism, user decision
-//! 2026-11-29): the Ender 3 example on a simulated device at 5 kHz (the
-//! G0 timed firmware's rate) with the G0 timed back end (per-motor
-//! entries, the firmware's event handler on a simulated counter), homing,
-//! a constant speed move and a real print fragment, in virtual time.
-//! Checked: every position the host sees is bit-exact (motors = host
-//! mirror = targets), every step lies in its own sample's window, step
-//! times are within the chord bound of the ideal trajectory, intervals at
-//! constant speed are uniform to 1 us, and the same scenario on the burst
-//! back end shows the intervals it replaces.
+//! The scenarios and checks of the precise step outputs end to end (the
+//! tests are `precise_ring.rs` and `precise_ring_h7.rs`): the Ender 3
+//! example on a simulated device at 5 kHz (the G0 precise-ring firmware's
+//! rate), homing, a constant speed move and a real print fragment, in
+//! virtual time. Checked: every position the host sees is bit-exact
+//! (motors = host mirror = targets), every step lies in its own sample's
+//! window, step times are within the chord bound of the ideal trajectory,
+//! intervals at constant speed are uniform to 1 us; a halt plays out, a
+//! lock-out drops and counts.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
 use kiseki_config::{LoadOptions, PrinterConfig};
@@ -23,7 +22,8 @@ use kiseki_motion_eval::{FRAC_BITS, ONE};
 use kiseki_sim::{SimOutputs, SimStepOutput, SimTimedSpec};
 use std::path::{Path, PathBuf};
 
-/// 5 kHz on the simulator's 10 MHz clock (the G0 timed firmware's rate).
+/// 5 kHz on the simulator's 10 MHz clock (the G0 precise-ring firmware's
+/// rate).
 pub(super) const MT: u32 = SimTimedSpec::G0_MOTION_TICK_TICKS;
 /// The tolerance unit: 1 us (the handler's group window and the counter's
 /// resolution are below it).
@@ -49,9 +49,9 @@ pub(super) struct Outcome {
     pub(super) cubics: usize,
     /// First and last step index of the X cruise (middle third of the
     /// constant-speed move).
-    cruise: (usize, usize),
-    homed: Vec<i64>,
-    final_steps: Vec<i64>,
+    pub(super) cruise: (usize, usize),
+    pub(super) homed: Vec<i64>,
+    pub(super) final_steps: Vec<i64>,
 }
 
 pub(super) fn scenario(output: SimStepOutput) -> Outcome {
@@ -181,7 +181,7 @@ pub(super) fn ideal_u(st: &kiseki_motion_eval::State, dir: i8, i: u32) -> f64 {
 }
 
 /// Worst |interval - ideal| over the X cruise, device ticks.
-fn cruise_spread(times: &[u32], cruise: (usize, usize)) -> (f64, f64) {
+pub(super) fn cruise_spread(times: &[u32], cruise: (usize, usize)) -> (f64, f64) {
     let ideal = 10_000_000.0 / 8_000.0;
     let mut worst = 0f64;
     for w in times[cruise.0..cruise.1].windows(2) {
@@ -190,8 +190,6 @@ fn cruise_spread(times: &[u32], cruise: (usize, usize)) -> (f64, f64) {
     }
     (worst, ideal)
 }
-
-const TIMED: SimStepOutput = SimStepOutput::PreciseInterrupt(SimTimedSpec::G0);
 
 /// The timed invariants of a finished scenario.
 pub(super) fn check_timed(t: &Outcome, late: u32) -> f64 {
@@ -295,80 +293,9 @@ pub(super) fn check_timed(t: &Outcome, late: u32) -> f64 {
     ideal
 }
 
-#[test]
-fn timed_steps_end_to_end_at_5_khz() {
-    let t = scenario(TIMED);
-    let ideal = check_timed(&t, 0);
-
-    // The burst back end on the same scenario: positions identical where
-    // the host compares them; intervals are whole ticks.
-    let b = scenario(SimStepOutput::Burst);
-    // Homing stops where the simulated switch saw the motor (the timed
-    // simulator counts a step when the handler plays it, up to one tick
-    // before its time): the stop may differ by a microstep; every move after it
-    // is identical.
-    for i in 0..4 {
-        assert!(
-            (b.homed[i] - t.homed[i]).abs() <= 1,
-            "homed {:?} {:?}",
-            b.homed,
-            t.homed
-        );
-        assert_eq!(b.final_steps[i] - b.homed[i], t.final_steps[i] - t.homed[i]);
-    }
-    let mut bx = Vec::new();
-    for &(tick, motor, n) in &b.out.step_log {
-        if motor == 0 {
-            for _ in 0..n.unsigned_abs() {
-                bx.push(tick);
-            }
-        }
-    }
-    let (bspread, _) = cruise_spread(&bx, b.cruise);
-    println!(
-        "burst: X cruise intervals within {bspread} ticks of {ideal}; homed burst {:?} timed {:?}",
-        b.homed, t.homed
-    );
-    assert!(bspread >= f64::from(MT) / 2.0);
-}
-
-/// A dense print fragment (0.1 mm chords: the fit sends cubic segments) on
-/// the timed back end: positions bit-exact (checked in the scenario), every
-/// step in its sample's window and within the chord bound of the ideal
-/// cubic, none lost.
-#[test]
-fn timed_steps_of_cubic_segments_are_bit_exact() {
-    let t = scenario_with(TIMED, 0.1);
-    println!("cubic segments received: {}", t.cubics);
-    assert!(t.cubics > 50, "{} cubic segments", t.cubics);
-    let _ = check_timed(&t, 0);
-    let st = t.out.timed_stats.unwrap();
-    assert_eq!((st.fill.lost, st.fill.held), (0, 0), "{st:?}");
-}
-
-/// The same scenario with every event interrupt entry 20 us late (an
-/// interrupt held off throughout): the pins carry every step, in its
-/// window shifted by the lateness, within the bound, nothing lost.
-#[test]
-fn timed_steps_with_a_late_handler() {
-    let t = scenario(SimStepOutput::PreciseInterrupt(SimTimedSpec {
-        handler_late: Some(200),
-        ..SimTimedSpec::G0
-    }));
-    let _ = check_timed(&t, 200);
-    let st = t.out.timed_stats.unwrap();
-    assert_eq!((st.fill.lost, st.fill.held), (0, 0), "{st:?}");
-}
-
-/// A halt mid-move on the timed back end (stop semantics DECIDED 2026-11-29): the
-/// steps already placed play out (none dropped), so the pins end where
-/// the device reports the motors, with an on-time player.
-#[test]
-fn halt_lets_pending_timed_steps_play_out() {
-    halt_plays_out(SimStepOutput::PreciseInterrupt(SimTimedSpec::G0), 9);
-}
-
-/// [`halt_lets_pending_timed_steps_play_out`] on `output`.
+/// An ordinary halt mid-move on `output` (stop semantics DECIDED
+/// 2026-11-29): the steps already placed play out (none dropped), so the
+/// pins end where the device reports the motors.
 pub(super) fn halt_plays_out(output: SimStepOutput, seed: u64) {
     let cfg = config();
     let (sim, links) = SimPrinter::spawn(
@@ -429,21 +356,9 @@ pub(super) fn halt_plays_out(output: SimStepOutput, seed: u64) {
     sim.stop();
 }
 
-/// The motion interrupt's overrun guard trips mid-move (a lock-out: the
-/// firmware no longer trusts itself): the steps not yet on the pins are
-/// dropped and counted; pins + dropped = every step counted.
-#[test]
-fn lock_out_drops_pending_timed_steps() {
-    lock_out_drops(
-        SimStepOutput::PreciseInterrupt(SimTimedSpec {
-            handler_late: Some(100),
-            ..SimTimedSpec::G0
-        }),
-        11,
-    );
-}
-
-/// [`lock_out_drops_pending_timed_steps`] on `output`.
+/// The motion interrupt's overrun guard trips mid-move on `output` (a
+/// lock-out: the firmware no longer trusts itself): the steps not yet on
+/// the pins are dropped and counted; pins + dropped = every step counted.
 pub(super) fn lock_out_drops(output: SimStepOutput, seed: u64) {
     let cfg = config();
     let (sim, links) = SimPrinter::spawn(

@@ -455,7 +455,7 @@ fn text_has(p: &Plan, s: &str) -> bool {
 fn the_firmware_node_keys_become_options() {
     let f = skr(
         "keys",
-        "    link \"usb\" id=\"a\"\n    heat-without-watchdog #true\n    firmware {\n        watchdog #false\n        tick-in-ram #false\n        step-output \"precise-interrupt\"\n        status-pin \"PC8\"\n        spare-pins \"IO.1\" \"EXP1.3\"\n        unused-motors \"E\"\n        hardware-pwm #false\n    }",
+        "    link \"usb\" id=\"a\"\n    heat-without-watchdog #true\n    firmware {\n        watchdog #false\n        tick-in-ram #false\n        step-output \"precise-ring\"\n        status-pin \"PC8\"\n        spare-pins \"IO.1\" \"EXP1.3\"\n        unused-motors \"E\"\n        hardware-pwm #false\n    }",
         // timed step output needs a driven motor
         "stepper \"x\" motor=\"main:X\" { }",
     );
@@ -464,7 +464,7 @@ fn the_firmware_node_keys_become_options() {
     assert!(e.contains("`status-pin`") && e.contains("p.kdl:9"), "{e}");
     let f = skr(
         "keys2",
-        "    link \"usb\" id=\"a\"\n    heat-without-watchdog #true\n    firmware {\n        watchdog #false\n        tick-in-ram #false\n        step-output \"precise-interrupt\"\n        spare-pins \"IO.1\" \"EXP1.3\"\n        hardware-pwm #false\n    }",
+        "    link \"usb\" id=\"a\"\n    heat-without-watchdog #true\n    firmware {\n        watchdog #false\n        tick-in-ram #false\n        step-output \"precise-ring\"\n        spare-pins \"IO.1\" \"EXP1.3\"\n        hardware-pwm #false\n    }",
         // timed step output needs a driven motor
         "stepper \"x\" motor=\"main:X\" { }",
     );
@@ -474,7 +474,7 @@ fn the_firmware_node_keys_become_options() {
         "heat-without-watchdog \"1\"",
         "watchdog \"off\"",
         "tick-in-ram \"off\"",
-        "step-output \"precise-interrupt\"",
+        "step-output \"precise-ring\"",
         "spare-pins \"IO.1,EXP1.3\"",
         "hardware-pwm \"off\"",
     ] {
@@ -1677,7 +1677,8 @@ fn a_bridge_is_derived_on_the_h723_and_h750_and_refused_elsewhere() {
 
 /// K-650: `step-output "precise-dma"` reaches the build on an STM32H7
 /// (the Sovol Zero's H750) and is refused on the G0, with the
-/// precise-interrupt hint, and the reverse on the H7.
+/// precise-ring hint; the removed `precise-interrupt` is refused on the H7
+/// as everywhere, with the same hint.
 #[test]
 fn precise_dma_is_an_h7_option() {
     // The Sovol Zero config: the option is its main board's default.
@@ -1696,7 +1697,7 @@ fn precise_dma_is_an_h7_option() {
     let f = write("precise-interrupt-h750", &with("precise-interrupt"));
     let e = plan_file(&f, "--device main").unwrap_err();
     assert!(
-        e.contains("STM32G0 only") && e.contains("precise-dma"),
+        e.contains("`step-output \"precise-interrupt\"` is removed") && e.contains("precise-ring"),
         "{e}"
     );
     // The Ender 3's SKR Mini (STM32G0B1).
@@ -1711,7 +1712,7 @@ fn precise_dma_is_an_h7_option() {
     let f = write("precise-dma-g0", &ender);
     let e = plan_file(&f, "--device main").unwrap_err();
     assert!(
-        e.contains("built for the STM32H7 only") && e.contains("precise-interrupt"),
+        e.contains("built for the STM32H7 only") && e.contains("precise-ring"),
         "{e}"
     );
 }

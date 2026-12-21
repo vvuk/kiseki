@@ -108,7 +108,7 @@ use embassy_rp::pac;
 use kiseki_fw_support::pio_gate::{ForceNote, Gate, LostWatch, Machines};
 use kiseki_fw_support::pio_run::{self as pr, Encoder, TxFifo};
 use kiseki_fw_support::step::OverrunMonitor;
-use kiseki_fw_support::step_interval::{Chord, Filler, LEAD_TICKS, PlayTiming};
+use kiseki_fw_support::step_interval::{Chord, Filler, LEAD_TICKS};
 use kiseki_fw_support::tick_grid::TickGrid;
 #[cfg(feature = "bench-stream")]
 use kiseki_fw_support::tick_stats::StepCounters;
@@ -126,7 +126,7 @@ const _: () = assert!(board::SYSCLK_HZ.is_multiple_of(TICK_HZ));
 // for a system clock they do not support.
 
 /// The filler of the precise outputs (ideal step times along the chord).
-const FILLER: Filler<N> = match Filler::new(MOTION_TICK_TICKS, PlayTiming::for_tick(TICK_HZ)) {
+const FILLER: Filler<N> = match Filler::new(MOTION_TICK_TICKS) {
     Some(f) => f,
     None => panic!("precise-pio: motion tick out of the filler's range"),
 };

@@ -542,7 +542,7 @@ pub fn after_init(
     // The image's limit (a bench image's `steps-per-tick-limit` included);
     // the fitted one too when they differ (K-774 review finding 3).
     #[cfg(step_precise_ring)]
-    if board::MAX_STEPS_PER_TICK == crate::step_irq::LIMITS.steps_per_tick {
+    if board::MAX_STEPS_PER_TICK == crate::precise_ring::LIMITS.steps_per_tick {
         defmt::warn!(
             "step output precise-ring on the STM32H7 is EXPERIMENTAL and not run on hardware: 10 kHz motion tick, limit {} steps per motor per motion tick (ESTIMATED costs), some steps late by a few us (Embassy critical sections); default builds use burst",
             board::MAX_STEPS_PER_TICK
@@ -551,7 +551,7 @@ pub fn after_init(
         defmt::warn!(
             "step output precise-ring on the STM32H7 is EXPERIMENTAL and not run on hardware: 10 kHz motion tick, limit {} steps per motor per motion tick (the image's steps-per-tick-limit; fitted {}, ESTIMATED costs), some steps late by a few us (Embassy critical sections); default builds use burst",
             board::MAX_STEPS_PER_TICK,
-            crate::step_irq::LIMITS.steps_per_tick
+            crate::precise_ring::LIMITS.steps_per_tick
         );
     }
     if crystal && board::HSE_HZ.is_some() {
@@ -1331,19 +1331,19 @@ pub fn hal_interrupt_config(config: &mut embassy_stm32::Config) {
 
 /// The priority scheme of this build (`kiseki_fw_support::irq_prio`):
 /// burst and precise-dma SysTick 0, every line 2; precise-ring (the G0's
-/// timed scheme, `docs/proposals/h7-precise-ring-proposal.md` section 5) TIM2 (the
+/// scheme, `docs/proposals/h7-precise-ring-proposal.md` section 5) TIM2 (the
 /// step event interrupt, NVIC position 28, RM0433 Rev 9 Table 147,
 /// p. 754) 0, SysTick 1, every other line 2.
-#[cfg(not(step_event_irq))]
+#[cfg(not(step_precise_ring))]
 pub const PRIO_SCHEME: kiseki_fw_support::irq_prio::Scheme =
     kiseki_fw_support::irq_prio::Scheme::BURST;
 /// See the burst build's.
-#[cfg(step_event_irq)]
+#[cfg(step_precise_ring)]
 pub const PRIO_SCHEME: kiseki_fw_support::irq_prio::Scheme =
-    kiseki_fw_support::irq_prio::Scheme::precise_interrupt(
+    kiseki_fw_support::irq_prio::Scheme::precise_ring(
         embassy_stm32::interrupt::Interrupt::TIM2 as u16,
     );
-#[cfg(step_event_irq)]
+#[cfg(step_precise_ring)]
 const _: () = assert!(embassy_stm32::interrupt::Interrupt::TIM2 as u16 == 28);
 
 /// Every NVIC line to its level, SysTick to the motion level

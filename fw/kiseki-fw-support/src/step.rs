@@ -259,7 +259,7 @@ pub struct BurstCost {
 /// could not step on every tick at 400 device ticks, hardware test #73).
 /// The firmware's `motion::MOTION_TICK_TICKS` equals it (compile-time
 /// check); the H723 burst build keeps 20 kHz, a G0 timed build 5 kHz
-/// ([`crate::step_interval::G0_TIMED_PERIOD`]).
+/// ([`crate::step_interval::G0_RING_PERIOD`]).
 pub const G0_BURST_PERIOD: u32 = 800;
 
 /// The H723's burst motion tick in device ticks (8 MHz): 400, 20 kHz. The

@@ -59,50 +59,14 @@ kiseki_fw_core::motion::segment_done|180|
 SysTick|3550|__aeabi_uidiv=1
 <kiseki_fw_stm32::hal::BoardHal>::emit_pending|700|
 ~::pulse_run_one::<|70|'
-# A timed step output image (`firmware { step-output "precise-interrupt" }`: it has the
-# `step_events::QUEUES`; every image has a `TIM2` symbol, the default
-# handler's alias) has no burst path; instead the step event interrupt and
-# the fill the motion tick calls are checked. Interval mechanism (ksk-3kkc,
-# user decision 2026-11-29): TIM2 is the whole handler with
-# `step_interval::Player::service` inlined (bench image: with the
-# statistics); step_timed_out is the hand-over with `Filler::push` inlined
-# (one entry per motor sample, no per-step work); recip_change the
-# reciprocal on a speed change (division-free since review C: a table
-# seed, two Newton steps, an exact ceiling). Hand-shaped (ksk-3380,
-# 2026-11-30): TIM2 is the entry, the kick check and the single-motor run
-# (one event, the next armed) in line; out of line, listed too: the rest
-# of a single-motor run (`run_one_more`), the run with several motors
-# (`run_many`, `event_many`), the next entry taken straight from the
-# queue (`take`), the kick's refill. Bounds cover the bench image
-# (2026-11-30: TIM2 338, step_timed_out 318, run_one_more 198, run_many
-# 110, event_many 284, take 95, refill 47, recip_change 263).
-# K-808 (2026-12-14, the quiet epoch that ages the handler's remembered
-# last step): refill 47 -> 58 (one word read per refill, the per-motor
-# epochs only after a checkpoint, in a cold callee), step_timed_out
-# 294 -> 302 and SysTick 3084 -> 3117 (the filler's quiet accounting at
-# every tick end); `take` unchanged. refill's bound raised 60 -> 65 (58
-# measured 2026-12-14: 3 % room was a tripwire, not a guard).
-# Run it on a
-# timed image too: `sh check-tick-code.sh <timed ELF>`.
-CHECKS_TIMED='kiseki_fw_stm32::motion::run_chore|3200|__aeabi_lmul=9 __aeabi_uldivmod=10
-kiseki_fw_core::motion::start_segment|200|
-kiseki_fw_core::motion::segment_done|180|
-SysTick|4100|__aeabi_uidiv=1
-TIM2|380|
-~::step_timed_out::<|420|
-~::run_one_more::<|230|
-~::run_many::<|130|
-~::event_many::<|330|
-~step_interval::Player<4>>::take::<|115|
-~::refill::<|65|
-kiseki_fw_support::step_interval::recip_change|300|'
 # A precise-ring image (`step-output "precise-ring"`, K-736: it has the
 # `precise_ring::RING`): TIM2 is the whole player with
 # `RingPlayer::service` inlined (the capped run's return `yield_at` out of
 # line, cold, in flash); step_timed_out is the hand-over with
 # `Merger::stage` inlined (one entry per motor sample); `Merger::tick_end`
 # the merge at the tick's end (out of line by `#[inline(never)]`, in SRAM
-# with tick-in-ram); recip_change as for precise-interrupt. Bounds from
+# with tick-in-ram); recip_change the reciprocal on a speed change
+# (division-free: a table seed, two Newton steps, an exact ceiling). Bounds from
 # the first build with about 10 % room (2026-12-14, skr-precise-ring:
 # SysTick 2881, TIM2 192, step_timed_out 207, Merger::tick_end 1322,
 # recip_change 263); Merger::tick_end 1346 since K-802 (expiry on every
@@ -221,9 +185,6 @@ if "$READOBJ" -A "$ELF" | grep -A1 'TagName: CPU_arch$' | grep -q 'Description: 
 elif "$NM" --defined-only "$ELF" | grep -q ' __kiseki_no_motors$'; then
   echo "check-tick-code: image with no driven motor"
   CHECKS=$CHECKS_NO_MOTORS
-elif "$NM" -C --defined-only "$ELF" | grep -q 'kiseki_fw_stm32::step_events::QUEUES$'; then
-  echo "check-tick-code: timed step output image"
-  CHECKS=$CHECKS_TIMED
 elif "$NM" -C --defined-only "$ELF" | grep -q 'kiseki_fw_stm32::precise_ring::RING$'; then
   if "$NM" -C --defined-only "$ELF" | grep -q 'motor_group::GroupMerger<.*>::tick_end'; then
     echo "check-tick-code: precise-ring step output image with motor groups"

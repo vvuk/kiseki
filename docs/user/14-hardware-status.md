@@ -113,7 +113,7 @@ Seven notes on these boards:
 | `SET_TMC_FIELD` (driver bridges off while steps run) | not tested |
 | `burst` step output | tested |
 | `precise-dma` step output | tested on the Sovol Zero |
-| `precise-interrupt` and `precise-ring` step output | experimental; not tested with motors |
+| `precise-ring` step output | experimental; not tested with motors |
 | `precise-pio` step output (RP2040) | not tested with motors: tested on the bare SKR Pico (exact halt on a fault, long step runs); its waveform and the printer image's first move not yet |
 | input shaping, pressure advance | not tested |
 | resonance measurement with an accelerometer | not tested |

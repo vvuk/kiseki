@@ -29,8 +29,8 @@
 //!
 //! SysTick (core clock / [`SYSTICK_RELOAD`]) is the motion interrupt: a
 //! system exception on every Cortex-M, at the highest priority set at boot
-//! (`chip/`, ksk-dhie step 1), except with a timed step output
-//! (precise-interrupt, precise-ring), where the step event interrupt
+//! (`chip/`, ksk-dhie step 1), except with the precise-ring step output,
+//! where the step event interrupt
 //! (TIM2) is one level above it. It is derived from the same SYSCLK as
 //! TIM2 (64 MHz on the G0, 400 MHz on the H723 and H750), so motion ticks
 //! and device ticks do not drift apart. fw-core decides what is due from
@@ -58,8 +58,8 @@ pub const SYSCLK_HZ: u32 = crate::chip::SYSCLK_HZ;
 /// family and step output. G0 burst: 10 kHz
 /// (`kiseki_fw_support::step::G0_BURST_PERIOD`, 800 device ticks; user
 /// decision 2026-11-30, replacing 20 kHz so that four motors fit, hardware
-/// test #73). G0 timed (`step-output "precise-interrupt"` or `"precise-ring"`): 5 kHz
-/// (`step_interval::G0_TIMED_PERIOD`; user decision 2026-11-30). F103 and F4 burst:
+/// test #73). G0 precise-ring (`step-output "precise-ring"`): 5 kHz
+/// (`step_interval::G0_RING_PERIOD`; user decision 2026-11-30). F103 and F4 burst:
 /// 10 kHz, the G0's (unmeasured on both; their hardware tests). H7
 /// burst and precise-dma: 20 kHz. H7 precise-ring: 10 kHz
 /// (`step_event_ring::H7_RING_PERIOD`; user decision 2026-12-14,
@@ -68,39 +68,39 @@ pub const SYSCLK_HZ: u32 = crate::chip::SYSCLK_HZ;
 /// precise-ring image runs every chore at half the burst image's rate).
 #[cfg(all(
     any(chip_family = "g0", chip_family = "f1", chip_family = "f4"),
-    not(step_event_irq)
+    not(step_precise_ring)
 ))]
 pub const MOTION_HZ: u32 = TICK_HZ / kiseki_fw_support::step::G0_BURST_PERIOD;
 /// Motion tick rate (H723 burst: 20 kHz).
 #[cfg(all(
     not(any(chip_family = "g0", chip_family = "f1", chip_family = "f4")),
-    not(step_event_irq)
+    not(step_precise_ring)
 ))]
 pub const MOTION_HZ: u32 = TICK_HZ / kiseki_fw_support::step::H7_BURST_PERIOD;
-/// Motion tick rate (G0 timed step output: 5 kHz).
-#[cfg(all(step_event_irq, not(chip_family = "h7")))]
-pub const MOTION_HZ: u32 = TICK_HZ / kiseki_fw_support::step_interval::G0_TIMED_PERIOD;
+/// Motion tick rate (G0 precise-ring: 5 kHz).
+#[cfg(all(step_precise_ring, not(chip_family = "h7")))]
+pub const MOTION_HZ: u32 = TICK_HZ / kiseki_fw_support::step_interval::G0_RING_PERIOD;
 /// Motion tick rate (H7 precise-ring: 10 kHz).
-#[cfg(all(step_event_irq, chip_family = "h7"))]
+#[cfg(all(step_precise_ring, chip_family = "h7"))]
 pub const MOTION_HZ: u32 = TICK_HZ / kiseki_fw_support::step_event_ring::H7_RING_PERIOD;
 
 /// Device ticks per motion tick, reported as `motion_tick_ticks` (G0 burst
-/// 800, G0 timed 1600, H7 burst and precise-dma 400, H7 precise-ring 800).
+/// 800, G0 precise-ring 1600, H7 burst and precise-dma 400, H7 precise-ring 800).
 pub const MOTION_TICK_TICKS: u32 = TICK_HZ / MOTION_HZ;
 
 #[cfg(all(
     any(chip_family = "g0", chip_family = "f1", chip_family = "f4"),
-    not(step_event_irq)
+    not(step_precise_ring)
 ))]
 const _: () = assert!(MOTION_TICK_TICKS == kiseki_fw_support::step::G0_BURST_PERIOD);
 #[cfg(all(
     not(any(chip_family = "g0", chip_family = "f1", chip_family = "f4")),
-    not(step_event_irq)
+    not(step_precise_ring)
 ))]
 const _: () = assert!(MOTION_TICK_TICKS == kiseki_fw_support::step::H7_BURST_PERIOD);
-#[cfg(all(step_event_irq, not(chip_family = "h7")))]
-const _: () = assert!(MOTION_TICK_TICKS == kiseki_fw_support::step_interval::G0_TIMED_PERIOD);
-#[cfg(all(step_event_irq, chip_family = "h7"))]
+#[cfg(all(step_precise_ring, not(chip_family = "h7")))]
+const _: () = assert!(MOTION_TICK_TICKS == kiseki_fw_support::step_interval::G0_RING_PERIOD);
+#[cfg(all(step_precise_ring, chip_family = "h7"))]
 const _: () = assert!(MOTION_TICK_TICKS == kiseki_fw_support::step_event_ring::H7_RING_PERIOD);
 
 /// SysTick reload for [`MOTION_HZ`] (period = reload + 1 core cycles) at
@@ -437,8 +437,8 @@ pub fn install(
     }
     // Timed step output: the step event interrupt starts (every motor
     // idle) before the motion interrupt that fills its queues.
-    #[cfg(step_event_irq)]
-    crate::step_irq::start();
+    #[cfg(step_precise_ring)]
+    crate::precise_ring::start();
     syst.set_clock_source(SystClkSource::Core);
     syst.set_reload(systick_reload());
     syst.clear_current();
@@ -586,8 +586,8 @@ impl MotionSide {
         crate::hal::mirror_marker_toggle();
         // Timed step output: the event interrupt's busy time at the start
         // (the guard takes its preemptions out of this body's cost).
-        #[cfg(step_event_irq)]
-        let busy0 = crate::step_irq::PLAY_STATS.busy();
+        #[cfg(step_precise_ring)]
+        let busy0 = crate::precise_ring::PLAY_STATS.busy();
         let (m, hal) = (&mut *self.ctx, &mut self.hal);
         #[cfg(feature = "tick-profile")]
         {
@@ -616,9 +616,9 @@ impl MotionSide {
         // `MotionCtx::tick` in two parts: the fast path inline (in SRAM
         // with `tick-in-ram`), the chore out of line (flash).
         let now = m.fast_path(hal);
-        // Timed step output: held entries out and the pend owed, every
-        // tick; lost steps latch.
-        #[cfg(step_event_irq)]
+        // Precise-ring: the tick's entries merged into the ring and the
+        // compare owed, every tick; lost steps latch.
+        #[cfg(step_precise_ring)]
         if let Some(lost) = hal.timed_tick_end() {
             steps_lost(m, hal, lost);
         }
@@ -675,16 +675,16 @@ impl MotionSide {
         // stays in it: conservative). Both judge the same quantity, the
         // tick's own work (wall time less the handler's preemptions; the
         // handler's share is bounded by construction,
-        // `step_interval::g0_timed`, which models the same split); wall
+        // `step_event_ring::RingLimits`, which models the same split); wall
         // time still counts in the guard's 64-tick window rule (the core
         // as a whole keeps a margin). PROPOSED.
-        #[cfg(step_event_irq)]
-        let (end, busy1) = crate::step_irq::PLAY_STATS.busy_at(crate::hal::TickTimer::now_raw);
-        #[cfg(step_event_irq)]
+        #[cfg(step_precise_ring)]
+        let (end, busy1) = crate::precise_ring::PLAY_STATS.busy_at(crate::hal::TickTimer::now_raw);
+        #[cfg(step_precise_ring)]
         let preempted = busy1.wrapping_sub(busy0);
-        #[cfg(not(step_event_irq))]
+        #[cfg(not(step_precise_ring))]
         let end = crate::hal::TickTimer::now_raw();
-        #[cfg(not(step_event_irq))]
+        #[cfg(not(step_precise_ring))]
         let preempted = 0;
         let cost = end.wrapping_sub(start);
         hal.note_tick_cost(cost);
@@ -777,13 +777,12 @@ impl MotionSide {
     }
 }
 
-/// Timed step output: the filler could not queue `lost` steps (a full
-/// queue holding an entry of the other direction; precise-ring: a full
-/// ring, a third sample of a motor in a tick, a sample above `i16::MAX`):
+/// Precise-ring: the merger could not place `lost` steps (a full ring, a
+/// third sample of a motor in a tick, a sample above `i16::MAX`):
 /// the count is wrong, so `InternalError`
 /// (`INTERNAL_STEPS_LOST`, low 16 bits the count) is latched like a boot
 /// lock-out, which also discards what is pending.
-#[cfg(step_event_irq)]
+#[cfg(step_precise_ring)]
 #[cold]
 #[inline(never)]
 fn steps_lost(m: &mut Motion, hal: &mut BoardHal, lost: u32) {

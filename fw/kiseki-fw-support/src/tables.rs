@@ -3833,61 +3833,6 @@ pub fn render(r: &Resources) -> String {
     s
 }
 
-/// Timed step output (`step-output "precise-interrupt"`): the board's DIR ports
-/// (A = 0, ascending) and per motor (STEP set word on the one STEP port,
-/// DIR port index into that list, DIR word forward, DIR word backward),
-/// all BSRR words; an unused motor is all zero. Rendered as
-/// `board::DIR_PORTS` and `board::TIMED_BITS`. `Err` when the STEP pins
-/// are not all on one port (the G0 player writes one STEP port).
-pub fn precise_interrupt_bits(r: &Resources) -> Result<String, String> {
-    let ports = step_ports(r);
-    if ports.len() > 1 {
-        return Err(format!(
-            "timed step output writes one STEP port; STEP pins are on {} ports",
-            ports.len()
-        ));
-    }
-    let mut dir_ports: Vec<u8> = r
-        .motors
-        .iter()
-        .filter(|m| !m.unused)
-        .filter_map(|m| port_pin(&m.dir.pin).map(|(p, _)| p))
-        .collect();
-    dir_ports.sort_unstable();
-    dir_ports.dedup();
-    let mut rows = Vec::new();
-    for m in &r.motors {
-        if m.unused {
-            rows.push("(0, 0, 0, 0)".to_string());
-            continue;
-        }
-        let (Some((_, sp)), Some((dp, dn))) = (port_pin(&m.step.pin), port_pin(&m.dir.pin)) else {
-            return Err(format!("stepper {}: STEP or DIR is not a GPIO pin", m.name));
-        };
-        let step: u32 = if m.step.active_low {
-            1 << (u32::from(sp) + 16)
-        } else {
-            1 << sp
-        };
-        let hi = 1u32 << dn;
-        let lo = 1u32 << (u32::from(dn) + 16);
-        // Forward is the DIR pin's inactive-low reading: high unless the
-        // board marks DIR active low (`OutPin::set(forward)`).
-        let (fwd, rev) = if m.dir.active_low { (lo, hi) } else { (hi, lo) };
-        let di = dir_ports.iter().position(|p| *p == dp).unwrap_or(0);
-        rows.push(format!("({step:#010x}, {di}, {fwd:#010x}, {rev:#010x})"));
-    }
-    Ok(format!(
-        "/// Timed step output: GPIO ports carrying a DIR pin (A = 0).\npub const DIR_PORTS: [u8; {}] = {:?};\n\
-         /// Timed step output per motor: (STEP set word, DIR port index, DIR word forward, DIR word backward); unused motor: 0.\n\
-         pub const TIMED_BITS: [(u32, u8, u32, u32); {}] = [{}];\n",
-        dir_ports.len(),
-        dir_ports,
-        rows.len(),
-        rows.join(", ")
-    ))
-}
-
 /// `step-output "precise-ring"` (`docs/proposals/h7-precise-ring-proposal.md`
 /// section 3): the board's DIR ports (A = 0, ascending) and per motor
 /// its STEP set word on each STEP port ([`step_ports`] order, at most
@@ -4016,8 +3961,8 @@ pub fn precise_ring_words(
         }
         let hi = 1u32 << dn;
         let lo = 1u32 << (u32::from(dn) + 16);
-        // Forward is the DIR pin's inactive-low reading, as
-        // `precise_interrupt_bits`.
+        // Forward is the DIR pin's inactive-low reading unless the board
+        // marks DIR active low.
         let (fwd, rev) = if m.dir.active_low { (lo, hi) } else { (hi, lo) };
         let di = dir_ports.iter().position(|p| *p == dp).unwrap_or(0);
         if let Some(row) = rows.get_mut(mi) {
@@ -4123,7 +4068,7 @@ pub fn precise_dma_timers(r: &Resources) -> Result<(), String> {
 /// `DMA_RING_PORTS` (each ring's port, A = 0) and `DMA_PINS` (per motor:
 /// STEP ring, pin, active low, DIR ring, pin, active low; `None` for an
 /// unused motor). Forward is the DIR pin's inactive level reading high
-/// unless the board marks DIR active low, as `precise_interrupt_bits`.
+/// unless the board marks DIR active low, as `precise_ring_bits`.
 pub fn precise_dma(r: &Resources) -> Result<String, String> {
     let mut ports: Vec<u8> = Vec::new();
     let mut ring = |p: u8| -> u8 {
@@ -6444,17 +6389,18 @@ mod tests {
     }
 
     #[test]
-    fn precise_interrupt_bits_and_mirror_on_the_skr() {
+    fn precise_ring_bits_and_mirror_on_the_skr() {
         let b = skr();
         let d = b.resolve(&DeviceChoices::default()).unwrap();
         let mut r = resources(&d, &[], None).unwrap();
-        let t = precise_interrupt_bits(&r).unwrap();
+        let t = precise_ring_bits(&r, &[]).unwrap();
         // DIR on PB (12, 2, 4) and PC (5); STEP all on PB.
         assert!(t.contains("pub const DIR_PORTS: [u8; 2] = [1, 2];"), "{t}");
         // X: STEP PB13, DIR PB12 (port index 0).
-        assert!(t.contains("(0x00002000, 0, 0x00001000, 0x10000000)"), "{t}");
+        assert!(t.contains("[[0x00002000], "), "{t}");
+        assert!(t.contains("[(0, 0, 0x00001000, 0x10000000), "), "{t}");
         // Z: DIR PC5 (port index 1).
-        assert!(t.contains("(0x00000001, 1, 0x00000020, 0x00200000)"), "{t}");
+        assert!(t.contains("(0, 1, 0x00000020, 0x00200000)"), "{t}");
         let m = step_mirror(&d, &mut r, "PB5,PB8,PB9", &[]).unwrap();
         assert!(
             m.contains("MIRROR_MARKER: Option<(u8, u8)> = Some((1, 5));"),
@@ -6692,8 +6638,7 @@ mod tests {
     /// ports A (Z), D (Y), E (X), DIR ports A and D (X's DIR on D, its
     /// STEP on E); X's STEP mirror on PA10 goes in port A's word
     /// (decision 7); a mirror off the STEP ports is refused; crankyfrank's
-    /// STEP and DIR mirrors all in the ring's words; the
-    /// precise-interrupt table keeps its one-port refusal.
+    /// STEP and DIR mirrors all in the ring's words.
     #[test]
     fn precise_ring_bits_on_the_zero_octopus_and_manta() {
         let b = board_file("sovol-zero-main");
@@ -6760,7 +6705,6 @@ mod tests {
         // A DIR mirror off the motor's DIR port (X's DIR is on D).
         let e = precise_ring_bits(&r, &[(0, true, "PA10")]).unwrap_err();
         assert!(e.contains("must be on that motor's DIR port (PD"), "{e}");
-        assert!(precise_interrupt_bits(&r).unwrap_err().contains("3 ports"));
         // Without X: X's slot all zero, two STEP ports.
         let mut r2 = r.clone();
         park_motors(&mut r2, &["X"]).unwrap();

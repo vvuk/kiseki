@@ -95,7 +95,7 @@ use core::sync::atomic::{AtomicBool, Ordering, fence};
 use embassy_stm32::Peri;
 use embassy_stm32::pac;
 use embassy_stm32::peripherals::{DMA1_CH0, DMA1_CH1, DMA1_CH2, DMA1_CH3, DMA1_CH4, TIM5, TIM8};
-use kiseki_fw_support::step_interval::{Chord, Filler, PlayTiming};
+use kiseki_fw_support::step_interval::{Chord, Filler};
 use kiseki_fw_support::step_ring::{
     self, EMPTY_RING, GATE_TICKS, H7_SLOT_TICKS, H7_TICK_SLOTS, MotorPins, RING, Renderer, Ring,
 };
@@ -497,10 +497,7 @@ impl DmaOut {
         }
         Self {
             r,
-            filler: Filler::new(
-                crate::motion::MOTION_TICK_TICKS,
-                PlayTiming::for_tick(TICK_HZ),
-            ),
+            filler: Filler::new(crate::motion::MOTION_TICK_TICKS),
             armed: false,
             retrig: 0,
             lost_extra: 0,

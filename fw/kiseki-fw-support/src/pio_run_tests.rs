@@ -18,7 +18,7 @@
 )]
 
 use super::*;
-use crate::step_interval::{Chord, Filler, LEAD_TICKS, PlayTiming};
+use crate::step_interval::{Chord, Filler, LEAD_TICKS};
 use kiseki_motion_eval::{Evaluator, FRAC_BITS, Prepared};
 extern crate std;
 use std::collections::VecDeque;
@@ -749,7 +749,7 @@ impl<const M: usize> Rig<M> {
         let mut r = Self {
             pio: Pio::new(&cfgs),
             enc: Encoder::new(),
-            filler: Filler::new(T, PlayTiming::for_tick(1_000_000)).unwrap(),
+            filler: Filler::new(T).unwrap(),
             // Half a step off the grid: no first step at a window's start.
             evals: [const { Evaluator::new(1 << (FRAC_BITS - 1)) }; M],
             segs: segs.map(VecDeque::from),

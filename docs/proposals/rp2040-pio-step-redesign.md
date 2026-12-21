@@ -4,7 +4,7 @@ Status: DECIDED (section 13), being built. This document replaces section
 6 of [rp2040-motion-proposal.md](rp2040-motion-proposal.md) ("Stage (c):
 a PIO step output") and its decisions 6 and 7 (section 14). Read that
 section, those decisions, [../motion.md](../motion.md) "Step output and the
-step-rate limit" and "Precise-interrupt step output", and
+step-rate limit" and "Precise-ring step output", and
 [../rp2040.md](../rp2040.md) "Two cores" first.
 
 The stage (c) output as built on the unlanded branch `pico-pio-step`

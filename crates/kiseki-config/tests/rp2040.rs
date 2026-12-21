@@ -240,11 +240,6 @@ fn rp2040_options_refused() {
             "step-output \"precise-ring\"",
             "is built for the STM32 only; an RP2040 image has `step-output \"burst\"` or `\"precise-pio\"`",
         ),
-        (
-            "precise-interrupt",
-            "step-output \"precise-interrupt\"",
-            "is built for the STM32 only",
-        ),
     ] {
         let p = pico(test, &format!("device \"main\" {{ firmware {{ {fw}; }} }}"));
         let e = refused(&p);

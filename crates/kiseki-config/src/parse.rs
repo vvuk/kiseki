@@ -1110,18 +1110,32 @@ fn firmware(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<FirmwareConfig> {
             "tick-in-ram" => {
                 child_bool(ctx, c).map(|b| f.tick_in_ram = Some(Setting { value: b, origin }))
             }
-            "step-output" => one_of(
-                ctx,
-                c,
-                &[
-                    "burst",
-                    "precise-interrupt",
-                    "precise-dma",
-                    "precise-ring",
-                    "precise-pio",
-                ],
-            )
-            .map(|s| f.step_output = Some(s)),
+            "step-output" => match c
+                .entries()
+                .iter()
+                .find(|e| e.name().is_none())
+                .filter(|e| e.value().as_string() == Some("precise-interrupt"))
+            {
+                // Removed (user decision 2026-12-20): a clear refusal, not
+                // the enumeration's "expected ...".
+                Some(e) => {
+                    ctx.err_help(
+                        e.span().offset(),
+                        "`step-output \"precise-interrupt\"` is removed",
+                        Some(
+                            "use `step-output \"precise-ring\"` (STM32G0 and STM32H7) or \
+                             `\"burst\"`, and rebuild the image",
+                        ),
+                    );
+                    None
+                }
+                None => one_of(
+                    ctx,
+                    c,
+                    &["burst", "precise-dma", "precise-ring", "precise-pio"],
+                )
+                .map(|s| f.step_output = Some(s)),
+            },
             "hardware-pwm" => {
                 child_bool(ctx, c).map(|b| f.hardware_pwm = Some(Setting { value: b, origin }))
             }

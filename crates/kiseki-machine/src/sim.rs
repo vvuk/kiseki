@@ -181,9 +181,10 @@ pub struct SimOptions {
     /// to an RP2040 device, which keeps its firmware's rates. `None`: the
     /// target firmware's rate: with burst steps the board's
     /// (`kiseki_sim::firmware_burst_motion_tick_ticks`: G0 1000 = 10 kHz,
-    /// H7 500 = 20 kHz, boards the firmware does not build 500), with timed steps
-    /// (precise-interrupt, precise-ring) the G0 timed firmware's 5 kHz
-    /// (`kiseki_sim::SimTimedSpec::G0_MOTION_TICK_TICKS`, 2000).
+    /// H7 500 = 20 kHz, boards the firmware does not build 500), with
+    /// precise-ring the G0 firmware's 5 kHz
+    /// (`kiseki_sim::SimTimedSpec::G0_MOTION_TICK_TICKS`, 2000) or the
+    /// H7's 10 kHz.
     pub motion_tick_ticks: Option<u32>,
     /// Every device's step output (`kiseki_sim::SimStepOutput`; default
     /// burst).
@@ -410,7 +411,6 @@ pub fn motor_group_notes(cfg: &PrinterConfig) -> Vec<String> {
             .as_ref()
             .map_or("burst", |s| s.value.as_str());
         let output = match name {
-            "precise-interrupt" => O::PreciseInterrupt(kiseki_sim::SimTimedSpec::G0),
             "precise-ring" => O::PreciseRing(kiseki_sim::SimTimedSpec::G0),
             "precise-dma" => O::PreciseDma(Default::default()),
             _ => O::Burst,
@@ -941,10 +941,6 @@ impl SimPrinter {
             // `step_event_ring::g0_ring` or `h7_ring`), unless the
             // options set one: a limit set from the bench later reaches the
             // simulator through `kiseki_sim::firmware_step_limit`.
-            // Precise-interrupt output keeps the simulator's default of 25:
-            // the G0 interrupt firmware's limit (`step_interval::g0_timed`,
-            // 2 steps per tick on the SKR at 5 kHz) is not modelled here
-            // (K-132).
             let rp = kiseki_sim::firmware_rp_ticks(&resolved);
             // An RP2040 device advertises its firmware's limit: 0 for a
             // probe-only device (it drives no motor), the burst
@@ -957,9 +953,6 @@ impl SimPrinter {
                         output,
                     )
                     .unwrap_or(0);
-                }
-                if matches!(output, kiseki_sim::SimStepOutput::PreciseInterrupt(_)) {
-                    return kiseki_sim::SIM_MAX_STEPS_PER_TICK;
                 }
                 kiseki_sim::firmware_step_limit(&resolved, res.unavailable_motors, output)
                     .filter(|n| *n > 0)
@@ -1110,9 +1103,6 @@ impl SimPrinter {
                         | kiseki_sim::SimStepOutput::PreciseDma(_) => {
                             kiseki_sim::firmware_burst_motion_tick_ticks(&resolved, unavailable)
                                 .unwrap_or(SimConfig::default().motion_tick_ticks)
-                        }
-                        kiseki_sim::SimStepOutput::PreciseInterrupt(_) => {
-                            kiseki_sim::SimTimedSpec::G0_MOTION_TICK_TICKS
                         }
                         // The G0's 5 kHz, the H7's 10 kHz (user decision
                         // 2026-12-14).

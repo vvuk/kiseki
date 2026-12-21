@@ -60,7 +60,7 @@ device logic can observe it:
 |---|---|---|
 | clock | a tick counter that drifts on purpose (75 ppm by default) and starts near the 32-bit wrap (`0xC000_0000`) | `SimConfig` |
 | step output | steps counted per motor, optionally every step recorded with its tick, a step limit enforced | `lib.rs` |
-| precise step output | the firmware's own `precise-interrupt`, `precise-ring` and `precise-dma` mechanisms from `kiseki-fw-support`, run against a simulated timer, recording a device tick per step | `timed.rs`, `precise_dma.rs` |
+| precise step output | the firmware's own `precise-ring` and `precise-dma` mechanisms from `kiseki-fw-support`, run against a simulated timer, recording a device tick per step | `timed.rs`, `precise_dma.rs` |
 | inputs | digital inputs set by the test, or by the simulated toolhead position | `lib.rs` |
 | TMC2209 | a register file per motor on the UART, with faults: no reply, reset, bad CRC | `tmc.rs` |
 | TMC5160 | the SPI datagrams with their pipelined replies and status byte, with faults | `tmc5160.rs` |

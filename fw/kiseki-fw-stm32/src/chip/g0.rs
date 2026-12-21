@@ -185,23 +185,8 @@ pub fn after_init(
     );
     // The image's limit (a bench image's `steps-per-tick-limit` included);
     // the fitted one too when they differ (K-774 review finding 3).
-    #[cfg(step_precise_interrupt)]
-    if board::MAX_STEPS_PER_TICK == crate::step_irq::LIMITS.steps_per_tick {
-        defmt::warn!(
-            "timed step output (step-output \"precise-interrupt\") is EXPERIMENTAL: limit {} steps per motor per motion tick, some steps late by a few us (Embassy critical sections); default builds use burst",
-            board::MAX_STEPS_PER_TICK
-        );
-    } else {
-        defmt::warn!(
-            "timed step output (step-output \"precise-interrupt\") is EXPERIMENTAL: limit {} steps per motor per motion tick (the image's steps-per-tick-limit; fitted {}), some steps late by a few us (Embassy critical sections); default builds use burst",
-            board::MAX_STEPS_PER_TICK,
-            crate::step_irq::LIMITS.steps_per_tick
-        );
-    }
-    // The image's limit (a bench image's `steps-per-tick-limit` included);
-    // the fitted one too when they differ (K-774 review finding 3).
     #[cfg(step_precise_ring)]
-    if board::MAX_STEPS_PER_TICK == crate::step_irq::LIMITS.steps_per_tick {
+    if board::MAX_STEPS_PER_TICK == crate::precise_ring::LIMITS.steps_per_tick {
         defmt::warn!(
             "timed step output (step-output \"precise-ring\") is EXPERIMENTAL and not run on hardware: limit {} steps per motor per motion tick, some steps late by a few us (Embassy critical sections); default builds use burst",
             board::MAX_STEPS_PER_TICK
@@ -210,7 +195,7 @@ pub fn after_init(
         defmt::warn!(
             "timed step output (step-output \"precise-ring\") is EXPERIMENTAL and not run on hardware: limit {} steps per motor per motion tick (the image's steps-per-tick-limit; fitted {}), some steps late by a few us (Embassy critical sections); default builds use burst",
             board::MAX_STEPS_PER_TICK,
-            crate::step_irq::LIMITS.steps_per_tick
+            crate::precise_ring::LIMITS.steps_per_tick
         );
     }
     [Ok(()), Ok(())]
@@ -436,16 +421,16 @@ const _: () = {
 };
 
 /// The priority scheme of this build (`kiseki_fw_support::irq_prio`):
-/// burst step output SysTick 0, every line 2; timed step output TIM2 (the
+/// burst step output SysTick 0, every line 2; precise-ring TIM2 (the
 /// step event interrupt, NVIC position 15, RM0444 Rev 6 table 61, p. 313)
 /// 0, SysTick 1, every other line 2.
-#[cfg(not(step_event_irq))]
+#[cfg(not(step_precise_ring))]
 pub const PRIO_SCHEME: kiseki_fw_support::irq_prio::Scheme =
     kiseki_fw_support::irq_prio::Scheme::BURST;
 /// See the burst build's.
-#[cfg(step_event_irq)]
+#[cfg(step_precise_ring)]
 pub const PRIO_SCHEME: kiseki_fw_support::irq_prio::Scheme =
-    kiseki_fw_support::irq_prio::Scheme::precise_interrupt(
+    kiseki_fw_support::irq_prio::Scheme::precise_ring(
         embassy_stm32::interrupt::Interrupt::TIM2 as u16,
     );
 
@@ -476,9 +461,8 @@ pub fn set_interrupt_priorities(cp: &mut cortex_m::Peripherals) {
         // priority applies from the next arbitration); main runs in thread
         // mode, so no line is active here, and a pending one is taken at
         // its new level. Every line gets the HAL level below SysTick
-        // (which is not running yet), except, with timed step output,
-        // TIM2 above it (not unmasked yet: `step_events::start` or
-        // `precise_ring::start`).
+        // (which is not running yet), except, with precise-ring, TIM2
+        // above it (not unmasked yet: `precise_ring::start`).
         #[allow(unsafe_code)]
         unsafe {
             ipr.write(word)

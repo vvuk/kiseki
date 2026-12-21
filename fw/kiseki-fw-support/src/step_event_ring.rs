@@ -467,15 +467,6 @@ impl RingTiming {
             && self.resume > self.near
             && self.max_events >= 1
     }
-
-    /// The [`PlayTiming`] the shared [`Filler`] is built with (it reads
-    /// only the motion tick and its reciprocal state from it).
-    const fn play(&self) -> PlayTiming {
-        let mut p = PlayTiming::for_tick(self.ticks_per_us.saturating_mul(1_000_000));
-        p.group = self.group;
-        p.dir_setup = self.dir_setup;
-        p
-    }
 }
 
 // ------------------------------------------------------------ merger
@@ -663,7 +654,7 @@ impl<const M: usize, const W: usize> Merger<M, W> {
         if M > MAX_MOTORS || W == 0 || W > MAX_STEP_PORTS || budget == 0 || budget > period {
             return None;
         }
-        let Some(filler) = Filler::new(period, t.play()) else {
+        let Some(filler) = Filler::new(period) else {
             return None;
         };
         let wide = match period.checked_div(budget) {
@@ -1540,8 +1531,9 @@ impl RingLimits {
 ///   the joined motors). [`g0_ring`] counts at least four tracks: a
 ///   smaller merger is not assumed cheaper until hwtest 390 measures one.
 /// * `push` 6 (48 cycles): three slot stores and the tail (a barrier).
-/// * `fill` 40, `other` 190: as [`crate::step_interval::G0_COST`]
-///   (measured for the interval filler, round C, and the four-motor tick).
+/// * `fill` 40, `other` 190: measured on the SKR for the same filler
+///   (`step_interval::Filler::entry`) and the four-motor tick, in the
+///   removed precise-interrupt output.
 pub const G0_RING_COST: RingCost = RingCost {
     event: 25,
     step: 5,
@@ -1554,7 +1546,7 @@ pub const G0_RING_COST: RingCost = RingCost {
 /// Tracks [`g0_ring`] counts at least: the anchor of the merge estimate.
 pub const G0_RING_MIN_TRACKS: u32 = 4;
 
-/// The G0B1 at 5 kHz ([`crate::step_interval::G0_TIMED_PERIOD`]) for
+/// The G0B1 at 5 kHz ([`crate::step_interval::G0_RING_PERIOD`]) for
 /// `motors` moving motors of a merger with `tracks` slots (the board's
 /// motor count; at least [`G0_RING_MIN_TRACKS`] is counted): the player
 /// takes at most 1/2 of the core, the whole tick at most 7/8 (the overrun
@@ -1576,7 +1568,7 @@ pub const fn g0_ring_with(motors: u32, tracks: u32, extra: RingExtra) -> RingLim
         } else {
             tracks
         },
-        crate::step_interval::G0_TIMED_PERIOD,
+        crate::step_interval::G0_RING_PERIOD,
         4,
         7,
         16,
@@ -1781,7 +1773,7 @@ const _: () = {
             let l = g0_ring(m, k);
             assert!(l.steps_per_tick >= 1);
             assert!(l.steps_per_tick <= l.event_budget);
-            assert!(l.budget == crate::tick_guard::budget(crate::step_interval::G0_TIMED_PERIOD));
+            assert!(l.budget == crate::tick_guard::budget(crate::step_interval::G0_RING_PERIOD));
             assert!(l.tick_cost <= l.budget);
             assert!(l.catch_up_cost <= l.catch_up_budget);
             assert!(l.handler <= l.share);

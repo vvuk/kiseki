@@ -196,7 +196,7 @@ with its config node, default and values.
 |---|---|
 | the device instance | `board`, `link` (`usb`, `can` or `uart`; one link per image), `bootloader` (`none` or `<kind>@<offset>`), `flash-kib`, `can-bitrate`, `uart-baud`, `can-bridge`, `device-id`, `device-id-suffix` |
 | what the image drives | `i2c-bus`, `spi-bus`, `accelerometer`, `socket-modules`, `comm-pin-idle`, `unused-motors`, `motor-groups`, `spare-pins`, `status-pin`, `neopixel`, `hardware-pwm` |
-| how it runs | `step-output` (`burst`, `precise-interrupt`, `precise-ring`, `precise-dma`), `tick-in-ram`, `watchdog`, `heat-without-watchdog`, `log` |
+| how it runs | `step-output` (`burst`, `precise-ring`, `precise-dma`), `tick-in-ram`, `watchdog`, `heat-without-watchdog`, `log` |
 | bench and test images only, set with `--set` | `test-pwm-outputs`, `test-neopixel`, `boot-marker`, `step-mirror`, `steps-per-tick-limit`, `motors-only`, `allow-placeholder`, `opt-level`, `size-budget-pct` |
 
 A few rules are worth knowing when you add or change an option:
@@ -215,7 +215,7 @@ A few rules are worth knowing when you add or change an option:
 Cargo features of the firmware crate select the chip (exactly one of
 `stm32g0b1re`, `stm32g0b1rc`, `stm32g0b1cb`, `stm32h723ze`, `stm32h750vb`,
 `stm32f103cb`; `rp2040` in `kiseki-fw-rp`), measurement images
-(`bench-stream`, `bench-lean`, `bench-precise-interrupt`, `tick-profile`;
+(`bench-stream`, `bench-lean`, `bench-step-events`, `tick-profile`;
 see [chapter 10](10-simulator-and-tests.md)) and hardware-test images
 that each inject one failure (`panic-test`, `watchdog-test`,
 `slow-tick-test`, `refused-tick-test`, the `boot-*-test` features,
@@ -261,7 +261,7 @@ works in this order:
    `build`), which is tested on the host.
 8. **Emit `cfg` flags** that select code: `chip_family` and `h7_part`,
    `link_usb` or `link_can`, `can_bxcan`, `can_bridge`, the step output
-   (`step_precise_interrupt`, `step_precise_ring`, `step_precise_dma`),
+   (`step_precise_ring`, `step_precise_dma`),
    the driver transports (`drivers`, `driver_uart`, `driver_lines`,
    `driver_spi`, `driver_spi_hw`), `eddy_probe_bus`, `accelerometer`,
    `neopixel`, `motor_groups`, `tick_in_ram`, `small_flash`,
@@ -454,8 +454,10 @@ The build refuses, among other things:
 * more than four heaters, four PWM outputs or four ADC channels on the
   wire (`THERMAL_WIRE_MAX`);
 * a `uart` link;
-* a step output the chip family does not have: `precise-interrupt` is for
-  the G0 only, `precise-ring` for the G0 and H7, `precise-dma` for the H7.
+* a step output the chip family does not have: `precise-ring` is for the
+  G0 and H7, `precise-dma` for the H7;
+* `step-output "precise-interrupt"`, which is removed (the refusal points
+  to `precise-ring`).
 
 ## Adding a chip family
 
