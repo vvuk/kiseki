@@ -562,6 +562,16 @@ ssyms=$("$NM" -S -C "$ELF") || fail "$NM -S $ELF failed"
 #  * after it, the hold: a wait loop whose register a `movs rN, #0x49`
 #    (HALT_HOLD + 1) loads after the machine loop's end;
 #  * the settle's count (HALT_SETTLE + 1 = 9) loaded by a `movs` in it.
+# With one driven motor the compiler unrolls the machine loop, and only
+# then is a halt without one accepted: no span holds a settle, and there
+# are exactly the settles before it, the one after the `push` (between it
+# and the settle before, the two forced instructions: two stores to one
+# register, `SMx_INSTR`) and, last, the hold (its count loaded after the
+# settle). How many motors the image drives is the absolute symbol
+# `__kiseki_driven_motors`, which fw/kiseki-fw-rp/build.rs (`motor_tables`)
+# writes from the table it makes `board::MOTORS` from; without it a
+# precise-pio image fails. Not checked in either form: that the FLEVEL
+# read comes after the settle that follows the `push`.
 # An image with any precise-pio code (a `pio_step` symbol) must have the
 # halt: not found (renamed, or inlined despite `#[inline(never)]`) fails.
 halt_sym=$("$NM" "$ELF" | awk '$3 ~ /pio_step.*Steps4halt$/ { print $3; exit }')
@@ -573,7 +583,12 @@ if [ -z "$halt_sym" ]; then
 else
     before_want=1
     [ "$bench_syms" -eq 0 ] || before_want=2
-    awk -v sym="$halt_sym" -v before_want="$before_want" '
+    driven=$("$NM" "$ELF" | awk '$3 == "__kiseki_driven_motors" && $2 == "A" { print $1 }')
+    case $driven in
+        *[!0-9a-f]* | "") fail "$ELF: precise-pio code without the absolute symbol __kiseki_driven_motors (fw/kiseki-fw-rp/build.rs motor_tables): how many motors its halt stops is not known" ;;
+    esac
+    driven=$((0x$driven))
+    awk -v sym="$halt_sym" -v before_want="$before_want" -v driven="$driven" '
         function hex(s,   i, v) { v = 0; s = tolower(s); sub(/^0x/, "", s); for (i = 1; i <= length(s); i++) v = v * 16 + index("0123456789abcdef", substr(s, i, 1)) - 1; return v }
         $0 ~ "^[0-9a-f]+ <" sym ">:$" { f = 1; next }
         /^[0-9a-f]+ <.*>:$/ { f = 0 }
@@ -612,7 +627,22 @@ else
                 else for (i = 1; i < wi[j]; i++) if (a[i] > me && op[i] == "movs" && r1[i] == wr[j] && r2[i] == "#0x49") hold = 1
             }
             ok = inner >= 1 && before == before_want && hold && settle
-            msg = sprintf("precise-pio halt: %d wait loops: %d before the machine loop (want %d: the settle after the stop%s), %d in it (want at least 1: the settle after each push), the hold after it with count 73 %s; settle count 9 %s", nw, before, before_want, before_want == 2 ? " and the level check" : "", inner, hold ? "found" : "missing", settle ? "loaded" : "missing")
+            msg = sprintf("precise-pio halt of %d driven motors: %d wait loops: %d before the machine loop (want %d: the settle after the stop%s), %d in it (want at least 1: the settle after each push), the hold after it with count 73 %s; settle count 9 %s", driven, nw, before, before_want, before_want == 2 ? " and the level check" : "", inner, hold ? "found" : "missing", settle ? "loaded" : "missing")
+            # One driven motor: no machine loop. The hold is the last wait,
+            # the one before it the settle after the push; no span holds
+            # another one.
+            if (!ok && driven == 1 && nw == before_want + 2) {
+                last = 0; unrolled = settle; forced = 0
+                for (i = wi[nw - 1]; i < wi[nw]; i++) if (op[i] == "movs" && r1[i] == wr[nw]) last = (r2[i] == "#0x49")
+                for (k = 1; k <= nl; k++) for (j = 1; j < nw; j++) if (wa[j] > ls[k] && wa[j] < le[k]) unrolled = 0
+                for (i = wi[nw - 2] + 2; i < wi[nw - 1]; i++)
+                    if (op[i] == "str" && r2[i] !~ /^\[sp/ && ++stores[r2[i] " " r3[i]] == 2) forced = 1
+                if (unrolled && last && forced) {
+                    ok = 1
+                    msg = sprintf("precise-pio halt of one driven motor (no machine loop): %d wait loops: %d settles, the last after the forced push, then the hold with count 73", nw, nw - 1)
+                } else
+                    msg = msg sprintf("; as one motor without a machine loop: %s, %s, the two forced instructions %s the settle after the push", unrolled ? "no settle in a loop" : "a settle in a loop or its count missing", last ? "the hold last" : "the hold not last", forced ? "before" : "not before")
+            }
             if (!ok) { printf "check-rp-ram: %s\n", msg > "/dev/stderr"; exit 1 }
             printf "check-rp-ram: %s\n", msg
         }

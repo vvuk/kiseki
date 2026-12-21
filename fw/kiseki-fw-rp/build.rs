@@ -711,6 +711,15 @@ fn motor_tables(
         .unwrap_or_else(|e| fail(format!("board {}: {e}", board.id)));
     let n = motors.len();
     let driven = motors.iter().filter(|m| !m.unused).count() as u32;
+    // For `fw/check-rp-ram.sh`: how many motors the image drives, an
+    // absolute symbol of the linked image (no byte of it).
+    let out = PathBuf::from(std::env::var("OUT_DIR").unwrap_or_default());
+    std::fs::write(
+        out.join("motors.x"),
+        format!("__kiseki_driven_motors = {driven};\n"),
+    )
+    .unwrap_or_else(|e| fail(e.to_string()));
+    println!("cargo:rustc-link-arg-bins=-Tmotors.x");
     let _ = writeln!(
         rs,
         "/// Motors (the board's steppers, file order; unused ones are inert slots).\npub const MOTOR_COUNT: usize = {n};"
