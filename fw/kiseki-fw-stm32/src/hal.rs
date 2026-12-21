@@ -1845,6 +1845,24 @@ impl StepOutput for BoardHal {
         Some(self.groups.grouping_limit(joined))
     }
 
+    /// Join or split in the precise-dma output (the motion core's intake,
+    /// this context, every motor idle; `precise_dma::DmaOut::switch`).
+    #[cfg(dma_groups)]
+    fn motor_group_switch(
+        &mut self,
+        group: u8,
+        join: Option<u8>,
+    ) -> Result<(), kiseki_proto::MotorGroupError> {
+        self.dma.switch(group, join)
+    }
+
+    /// The limit with the groups of `joined` joined (the build-time
+    /// `precise_dma::GROUP_LIMITS`).
+    #[cfg(dma_groups)]
+    fn grouping_limit(&self, joined: u8) -> Option<u8> {
+        Some(self.dma.grouping_limit(joined))
+    }
+
     /// `bench-stream`: the ENABLE pin keeps the inactive level it was
     /// given at boot (`safe_outputs_early`, `MotorPins::new`); nothing here
     /// writes it, whatever the host asked. The only other writers drive
@@ -1999,7 +2017,14 @@ impl StepOutput for BoardHal {
         if steps == 0 || !motor_available(motor) {
             return;
         }
+        #[cfg(not(dma_groups))]
         if steps.unsigned_abs() > board::MAX_STEPS_PER_TICK && self.overrun.is_none() {
+            self.overrun = Some((motor, steps));
+        }
+        // A motor group image: the limit of the grouping in force (a
+        // joined group's leader carries every member's steps).
+        #[cfg(dma_groups)]
+        if steps.unsigned_abs() > self.dma.limit() && self.overrun.is_none() {
             self.overrun = Some((motor, steps));
         }
         self.dma.push(motor, steps, at, eval);

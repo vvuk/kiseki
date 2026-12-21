@@ -162,7 +162,7 @@ pub fn resolve_stm32(
             .unwrap_or(&d.origin);
         fail(o, format!("`unused-motors`: board {}: {e}", d.board.id))
     })?;
-    // Motor groups (precise-ring, burst on an STM32; derived): the build script's group
+    // Motor groups (precise-ring, precise-dma, burst on an STM32; derived): the build script's group
     // table, refused here with the role's file and line.
     if let Some((_, v, from)) = derived
         .options

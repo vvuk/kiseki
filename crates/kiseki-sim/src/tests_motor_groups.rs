@@ -978,3 +978,244 @@ fn follower_driver_kept_while_burst_group_moves() {
     drop(host);
     let _ = h.stop();
 }
+
+// ------------------------------------------------------------ precise-dma
+
+/// The dma device's motion tick (the H7's 20 kHz in 10 MHz ticks).
+const DMA_MT: u32 = 500;
+
+/// A simulated precise-dma device with [`GROUP`]: each member on its own
+/// GPIO port, the leader's DIR on another port than its STEP (the group
+/// then keeps the cross-port skew), every motor enabled.
+fn spawn_dma_dev(seed: u64) -> (Host, SimHandle) {
+    let c = kiseki_time::World::new(seed);
+    let (a, b) = kiseki_link::vlink::link_pair(&c, 255, seed);
+    let mut cfg = SimConfig {
+        drift_ppm: 0.0,
+        motion_tick_ticks: DMA_MT,
+        step_output: SimStepOutput::PreciseDma(SimDmaSpec::H7),
+        motor_groups: [GROUP, 0, 0, 0],
+        ..SimConfig::default()
+    };
+    cfg.resources.motors = vec![None; 4];
+    cfg.resources.step_pins = vec![
+        SimMotorPins {
+            step: ('A', 0, false),
+            dir: ('A', 1),
+        },
+        SimMotorPins {
+            step: ('B', 2, false),
+            dir: ('C', 3),
+        },
+        SimMotorPins {
+            step: ('C', 4, true),
+            dir: ('C', 5),
+        },
+        SimMotorPins {
+            step: ('D', 6, false),
+            dir: ('D', 7),
+        },
+    ];
+    check_step_output(&cfg).unwrap();
+    let h = spawn_virtual(b, cfg);
+    let mut host = Host {
+        c,
+        link: a,
+        seq: 0,
+        faults: Vec::new(),
+        mt: DMA_MT,
+    };
+    for motor in 0..4 {
+        host.call::<MotorEnableEp>(&MotorEnable {
+            motor,
+            enable: true,
+        })
+        .unwrap();
+    }
+    (host, h)
+}
+
+impl Host {
+    /// [`Host::ok_mv`] starting 50 of this device's motion ticks from now.
+    fn ok_mv_dma(&mut self, motor: u8, n: u32, d1: i64) {
+        let [a, b] = self.mv_in(motor, 50, n, d1);
+        a.unwrap();
+        b.unwrap();
+    }
+}
+
+/// The played steps of motor `k` from log entry `from` on.
+fn played_of(h: &SimHandle, from: usize, k: u8) -> Vec<(Tick, i8)> {
+    h.outputs().timed_log[from..]
+        .iter()
+        .filter(|e| e.1 == k)
+        .map(|e| (e.0, e.2))
+        .collect()
+}
+
+/// Each follower played the leader's steps at the leader's instants, its
+/// direction the leader's (the opposite for one of `invert`).
+fn followers_follow(h: &SimHandle, from: usize, invert: u8, what: &str) -> usize {
+    let lead = played_of(h, from, 1);
+    for f in [2u8, 3] {
+        let want: Vec<_> = if invert & (1 << f) != 0 {
+            lead.iter().map(|(t, d)| (*t, -d)).collect()
+        } else {
+            lead.clone()
+        };
+        assert_eq!(played_of(h, from, f), want, "{what}: follower {f}");
+    }
+    lead.len()
+}
+
+/// precise-dma groups on the pins: limits per grouping from the
+/// firmware's table; a join and a split play nothing; joined, the
+/// members on three other ports step on the leader's slots (the inverted
+/// one's DIR opposite), every member's DIR setup and hold kept (the
+/// decoder's slot rules: no violation); split, each moves on its own; the
+/// mirror relation on every motor's played steps after each move.
+#[test]
+fn sim_group_dma_pins() {
+    let (mut host, h) = spawn_dma_dev(31);
+    let boot = host.call::<MotorGroupGetEp>(&());
+    assert_eq!(boot.groups, [GROUP, 0, 0, 0]);
+    let info = host.call::<Describe>(&());
+    assert_eq!(boot.limit, info.caps.max_steps_per_tick);
+    assert!(boot.limit > 0 && boot.limit_joined >= boot.limit);
+    host.ok_mv_dma(0, 4, ONE / 2);
+    host.ok_mv_dma(1, 21, ONE / 2);
+    host.ok_mv_dma(2, 13, -ONE / 4);
+    host.ok_mv_dma(3, 31, ONE / 4);
+    host.settle();
+    check_mirror(&mut host, &h);
+    for (inv, d1, n) in [
+        (0b1000u8, ONE / 3, 40u32),
+        (0b1000, -ONE / 2, 50),
+        (0b0100, 2 * ONE + 7, 30),
+        (0b1100, -5 * ONE - 3, 17),
+        (0, ONE, 9),
+    ] {
+        let at = h.outputs().timed_log.len();
+        let s = host.set(true, inv).unwrap();
+        assert_eq!((s.joined, s.invert, s.limit), (1, inv, boot.limit_joined));
+        host.settle();
+        assert_eq!(h.outputs().timed_log.len(), at, "a join plays nothing");
+        let [a, _] = host.mv_in(2, 50, 4, ONE);
+        assert_eq!(a, Err(EnqueueError::Grouped));
+        // Joined moves both ways (a reversal at the second).
+        host.ok_mv_dma(1, n, d1);
+        host.settle();
+        host.ok_mv_dma(1, n / 2 + 1, -d1 / 2);
+        host.settle();
+        check_mirror(&mut host, &h);
+        let k = followers_follow(&h, at, inv, &format!("mask {inv:#b}"));
+        assert!(k > 0);
+        assert!(played_of(&h, at, 0).is_empty());
+        let s = host.set(false, 0).unwrap();
+        assert_eq!(s.limit, boot.limit);
+        for m in 1..4u8 {
+            host.ok_mv_dma(m, 7, ONE / (1 + i64::from(m)));
+        }
+        host.settle();
+        check_mirror(&mut host, &h);
+    }
+    let st = h.outputs().dma_stats.unwrap();
+    assert_eq!((st.violations, st.ring.lost), (0, 0), "{st:?}");
+    assert!(host.faults.is_empty(), "{:?}", host.faults);
+    drop(host);
+    let _ = h.stop();
+}
+
+/// A halt mid joined move stops every member on the same slot: the
+/// followers' played steps are the leader's to the end, and every
+/// member's reported position is its played steps (the halt's exact
+/// count per member).
+#[test]
+fn sim_group_dma_halt_mid_move() {
+    for (seed, wait) in [(32u64, 3_100u64), (33, 7_450), (34, 12_020)] {
+        let (mut host, h) = spawn_dma_dev(seed);
+        host.set(true, 0b0100).unwrap();
+        let at = h.outputs().timed_log.len();
+        host.ok_mv_dma(1, 4000, 3 * ONE / 2);
+        host.c.sleep(Duration::from_micros(wait));
+        host.call::<HaltEp>(&Halt);
+        host.settle();
+        let k = followers_follow(&h, at, 0b0100, &format!("seed {seed}"));
+        assert!(k > 0 && k < 6000, "seed {seed}: {k}");
+        check_mirror(&mut host, &h);
+        let st = h.outputs().dma_stats.unwrap();
+        assert_eq!(st.violations, 0);
+        // Split and move on: positions stay consistent.
+        host.set(false, 0).unwrap();
+        host.ok_mv_dma(3, 9, -ONE / 2);
+        host.settle();
+        check_mirror(&mut host, &h);
+        drop(host);
+        let _ = h.stop();
+    }
+}
+
+/// A lock-out mid joined move: playback stops for every member at once
+/// and stays stopped (nothing more plays, the grouping can no longer
+/// change); what the rings dropped counts once per member.
+#[test]
+fn sim_group_dma_lock_out_stays_stopped() {
+    let (mut host, h) = spawn_dma_dev(35);
+    host.set(true, 0b1000).unwrap();
+    let before: Vec<i64> = (0..4).map(|m| whole_steps(host.pos(m).position)).collect();
+    let at = h.outputs().timed_log.len();
+    host.ok_mv_dma(1, 4000, ONE / 2);
+    host.c.sleep(Duration::from_millis(60));
+    h.inject_fault(
+        Fault {
+            source: FaultSource::System,
+            code: FaultCode::InternalError,
+            severity: Severity::Shutdown,
+            tick: 0,
+            detail: 0,
+        },
+        true,
+    );
+    host.c.sleep(Duration::from_millis(20));
+    let stopped = h.outputs().timed_log.len();
+    host.c.sleep(Duration::from_millis(100));
+    assert_eq!(
+        h.outputs().timed_log.len(),
+        stopped,
+        "nothing plays after a lock-out"
+    );
+    followers_follow(&h, at, 0b1000, "lock-out");
+    let after: Vec<i64> = (0..4).map(|m| whole_steps(host.pos(m).position)).collect();
+    let o = h.outputs();
+    let handed: u64 = (0..4).map(|m| after[m].abs_diff(before[m])).sum();
+    assert!(o.discarded_steps > 0, "a lock-out mid-move drops steps");
+    assert_eq!((o.timed_log.len() - at) as u64 + o.discarded_steps, handed);
+    assert_eq!(host.call::<MotorGroupGetEp>(&()).joined, 1);
+    assert_eq!(host.set(false, 0), Err(MotorGroupError::Faulted));
+    drop(host);
+    let _ = h.stop();
+}
+
+/// A hung motion tick mid joined move: the pacer's gate closes (the idle
+/// dead-man) and every member stops on the same slot; nothing plays
+/// afterwards.
+#[test]
+fn sim_group_dma_gate_trip() {
+    let (mut host, h) = spawn_dma_dev(36);
+    host.set(true, 0b0100).unwrap();
+    let at = h.outputs().timed_log.len();
+    host.ok_mv_dma(1, 4000, ONE);
+    host.c.sleep(Duration::from_millis(20));
+    h.dma().skip_ticks(200);
+    host.c.sleep(Duration::from_millis(30));
+    let st = h.outputs().dma_stats.unwrap();
+    assert!(st.gate_trips > 0, "{st:?}");
+    let stopped = h.outputs().timed_log.len();
+    host.c.sleep(Duration::from_millis(5));
+    // The hung ticks still skipped: nothing plays.
+    assert_eq!(h.outputs().timed_log.len(), stopped);
+    let k = followers_follow(&h, at, 0b0100, "gate trip");
+    assert!(k > 0);
+    drop(host);
+    let _ = h.stop();
+}

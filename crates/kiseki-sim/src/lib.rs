@@ -271,7 +271,7 @@ fn sim_driven_mask(res: &SimResources) -> u8 {
 /// 7): entry `j` the step limit with the groups of mask `j` joined, entry
 /// 0 the boot grouping (every group split), computed as the simulated
 /// device does ([`SimConfig::motor_groups`]). `None` for an output
-/// without groups (only precise-ring carries them), a chip the firmware
+/// without groups (precise-pio), a chip the firmware
 /// does not build, or groups the merger refuses (a member not driven, a
 /// motor in two groups).
 pub fn firmware_grouping_limits(
@@ -289,6 +289,40 @@ pub fn firmware_grouping_limits(
         }
         return Some(kiseki_fw_support::burst_group::burst_grouping_limits(
             model, driven, &groups,
+        ));
+    }
+    if let SimStepOutput::PreciseDma(_) = output {
+        // precise-dma on the H7: the image's table
+        // (`dma_group::dma_grouping_limits`, as `precise_dma.rs`).
+        if firmware_is_h7(device) != Some(true) {
+            return None;
+        }
+        let mut driven = 0u8;
+        let mut cross = false;
+        let mut ports: Vec<char> = Vec::new();
+        let mut step_ring = [kiseki_fw_support::dma_group::NO_RING; 8];
+        for (i, (_, st)) in device.board.steppers().enumerate().take(8) {
+            if unavailable & (1 << i) != 0 {
+                continue;
+            }
+            driven |= 1 << i;
+            let sp = st.step.pin.as_str().chars().nth(1).unwrap_or('?');
+            let dp = st.dir.pin.as_str().chars().nth(1).unwrap_or('?');
+            cross |= sp != dp;
+            let r = match ports.iter().position(|p| *p == sp) {
+                Some(r) => r,
+                None => {
+                    ports.push(sp);
+                    ports.len() - 1
+                }
+            };
+            step_ring[i] = r as u8;
+        }
+        if !kiseki_fw_support::motor_group::groups_valid(8, driven, &groups) {
+            return None;
+        }
+        return Some(kiseki_fw_support::dma_group::dma_grouping_limits(
+            &step_ring, driven, &groups, cross,
         ));
     }
     let SimStepOutput::PreciseRing(_) = output else {
@@ -2026,6 +2060,9 @@ impl StepOutput for SimHal {
         if let Some((g, _)) = &self.burst_groups {
             return g.groups();
         }
+        if let Some(g) = self.dma.as_ref().and_then(|d| d.motor_groups()) {
+            return g;
+        }
         self.timed
             .as_ref()
             .map_or([0; kiseki_proto::MAX_MOTOR_GROUPS], |t| t.motor_groups())
@@ -2043,6 +2080,10 @@ impl StepOutput for SimHal {
             self.max_steps = g.switch(group, join, idle)?;
             return Ok(());
         }
+        if let Some(d) = self.dma.as_mut() {
+            self.max_steps = d.motor_group_switch(group, join)?;
+            return Ok(());
+        }
         let t = self
             .timed
             .as_mut()
@@ -2053,6 +2094,9 @@ impl StepOutput for SimHal {
     fn grouping_limit(&self, joined: u8) -> Option<u8> {
         if let Some((g, _)) = &self.burst_groups {
             return Some(g.grouping_limit(joined));
+        }
+        if let Some(d) = self.dma.as_ref() {
+            return d.grouping_limit(joined);
         }
         self.timed.as_ref()?.grouping_limit(joined)
     }
@@ -2878,6 +2922,15 @@ impl<const M: usize, const Q: usize> CoreN<M, Q> {
             let g = kiseki_fw_support::burst_group::BurstGroups::new(cfg.motor_groups, limits);
             hal.max_steps = g.limit();
             hal.burst_groups = Some((g, kiseki_fw_support::step::StepBuffer::new()));
+        }
+        // precise-dma with groups: the firmware's group render and table.
+        if let (SimStepOutput::PreciseDma(_), true, Some(d)) = (
+            cfg.step_output,
+            cfg.motor_groups != [0; 4],
+            hal.dma.as_mut(),
+        ) && let Some(l) = d.set_groups(cfg.motor_groups, sim_driven_mask(&cfg.resources))
+        {
+            hal.max_steps = l;
         }
         let max_steps = hal.max_steps;
         // One `Shared` and one store of M's core per simulated device, split

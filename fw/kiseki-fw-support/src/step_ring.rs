@@ -162,6 +162,85 @@ pub const fn step_off_words<const M: usize, const P: usize>(pins: &[MotorPins; M
     out
 }
 
+/// A joined motor group's ring words ([`Renderer::render_group`]): per
+/// ring the OR of its members' STEP words, and the DIR words written for
+/// the group's two directions (the leader's forward: each member's
+/// forward word, an inverted member's backward word).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GroupPins<const P: usize> {
+    /// The members (bit per motor, the leader included).
+    pub members: u8,
+    /// The members inverted relative to the leader.
+    pub invert: u8,
+    /// Per ring, the members' STEP set words.
+    pub step_on: [u32; P],
+    /// Per ring, the members' STEP reset words.
+    pub step_off: [u32; P],
+    /// Per ring, the DIR words for the leader's forward direction.
+    pub dir_fwd: [u32; P],
+    /// Per ring, the DIR words for the leader's backward direction.
+    pub dir_rev: [u32; P],
+    /// [`SKEW`] when any member has its DIR pin on another ring than its
+    /// STEP pin, else 0: the group's DIR hold and setup.
+    pub skew: u32,
+}
+
+impl<const P: usize> GroupPins<P> {
+    /// The words of the motors of `members` (bit per motor of `pins`)
+    /// with those of `invert` inverted relative to the leader. `None`
+    /// when a member's ring is not below `P`, or when one DIR word would
+    /// set and reset the same pin (two members on one DIR pin, one
+    /// inverted relative to the other: refused as `BadInvert`).
+    #[allow(clippy::indexing_slicing)]
+    pub const fn new<const M: usize>(
+        pins: &[MotorPins; M],
+        members: u8,
+        invert: u8,
+    ) -> Option<Self> {
+        let mut g = Self {
+            members,
+            invert,
+            step_on: [0; P],
+            step_off: [0; P],
+            dir_fwd: [0; P],
+            dir_rev: [0; P],
+            skew: 0,
+        };
+        let mut m = 0;
+        while m < M && m < 8 {
+            if members & (1 << m) != 0 {
+                let p = pins[m];
+                let (sr, dr) = (p.step_ring as usize, p.dir_ring as usize);
+                if sr >= P || dr >= P {
+                    return None;
+                }
+                g.step_on[sr] |= p.step_on;
+                g.step_off[sr] |= p.step_off;
+                let (f, r) = if invert & (1 << m) != 0 {
+                    (p.dir_rev, p.dir_fwd)
+                } else {
+                    (p.dir_fwd, p.dir_rev)
+                };
+                g.dir_fwd[dr] |= f;
+                g.dir_rev[dr] |= r;
+                if sr != dr {
+                    g.skew = SKEW;
+                }
+            }
+            m += 1;
+        }
+        let mut r = 0;
+        while r < P {
+            if g.dir_fwd[r] & (g.dir_fwd[r] >> 16) != 0 || g.dir_rev[r] & (g.dir_rev[r] >> 16) != 0
+            {
+                return None;
+            }
+            r += 1;
+        }
+        Some(g)
+    }
+}
+
 /// Zero every word of every ring: one loop, kept out of line (a cold path:
 /// arm and stop; unrolled it costs kilobytes of flash in each caller).
 #[inline(never)]
@@ -912,6 +991,216 @@ impl<const M: usize, const P: usize, const ST: u32> Renderer<M, P, ST> {
         self.count(n, p.placed, p.moved, p.late)
     }
 
+    /// Render one sample of a joined motor group (`crate::dma_group`):
+    /// the sample's entry `e` is the leader's, placed once on the group's
+    /// line and written into every member's ring words (`g`). The group's
+    /// track is taken from its members' tracks: the latest last step of
+    /// any member (so every member keeps its least period and DIR hold),
+    /// and a DIR change when any member's DIR level differs from the one
+    /// the sample needs (the leader's direction, the opposite for an
+    /// inverted member). A DIR change writes every member's DIR word in
+    /// one slot, with the hold and setup widened by [`SKEW`] when any
+    /// member has DIR on another ring than STEP ([`GroupPins::skew`]).
+    /// The steps are placed with the same clamps as [`Renderer::render`],
+    /// once per ring that carries a member's STEP pin: the placement
+    /// depends only on the entry, the present, the horizon and the
+    /// group's last step, so every ring gets the same slots (a member on
+    /// the leader's ring rides in the same words). Afterwards every
+    /// member's track holds the group's last step and its own direction,
+    /// so a split needs no hand-over and [`Renderer::pending`] counts each
+    /// member's unplayed steps from its own pins. Returns the steps placed
+    /// (per schedule); the rest count in [`RingStats::lost`] once.
+    pub fn render_group(
+        &mut self,
+        rings: &[Ring; P],
+        g: &GroupPins<P>,
+        e: &Entry,
+        now: u32,
+    ) -> u32 {
+        let n = u32::from(e.steps.unsigned_abs());
+        if n == 0 {
+            return 0;
+        }
+        self.stats.entries = self.stats.entries.wrapping_add(1);
+        let base = self.base_slot;
+        let t = self.times(e, now, n);
+        let dir: i8 = if e.steps > 0 { 1 } else { -1 };
+        let want = |m: usize| {
+            if g.invert & (1u8 << (m & 7)) != 0 {
+                -dir
+            } else {
+                dir
+            }
+        };
+        let mut last = 0u32;
+        let mut has_last = false;
+        let mut change = false;
+        for (m, tr) in self.tracks.iter().enumerate().take(8) {
+            if g.members & (1u8 << m) == 0 {
+                continue;
+            }
+            change |= tr.dir != want(m);
+            if tr.has_last {
+                last = if has_last {
+                    later(last, tr.last)
+                } else {
+                    tr.last
+                };
+                has_last = true;
+            }
+        }
+        if change {
+            let mut d = t.earliest;
+            if has_last {
+                d = later(last.wrapping_add(MIN_PERIOD).wrapping_add(g.skew), d);
+            }
+            if !after(t.horizon, d) {
+                self.stats.lost = self.stats.lost.wrapping_add(n);
+                return 0;
+            }
+            for r in 0..P {
+                let bits = if dir > 0 {
+                    g.dir_fwd.get(r)
+                } else {
+                    g.dir_rev.get(r)
+                }
+                .copied()
+                .unwrap_or(0);
+                if bits != 0 {
+                    or_word(rings, r as u8, d, bits);
+                    self.mark(r as u8, d);
+                }
+            }
+            self.stats.dir_changes = self.stats.dir_changes.wrapping_add(1);
+            last = d
+                .wrapping_sub(MIN_PERIOD)
+                .wrapping_add(1)
+                .wrapping_add(g.skew);
+            has_last = true;
+        }
+        let top = i64::from(t.q0)
+            .wrapping_add(i64::from(n.wrapping_sub(1)).wrapping_mul(i64::from(t.step_q)));
+        let rel = |x: u32| x.wrapping_sub(base) as i32;
+        let near = |v: i32| (-FAST_SPAN..=FAST_SPAN).contains(&v);
+        let (e_r, h_r, end_r) = (rel(t.earliest), rel(t.horizon), rel(t.end));
+        let floor = if has_last {
+            let l = rel(last);
+            near(l).then(|| e_r.max(l.wrapping_add(MIN_PERIOD as i32)))
+        } else {
+            Some(e_r)
+        };
+        let b0 = (base & RMASK) as i32;
+        let mut fast = n <= FAST_STEPS
+            && top.wrapping_add(i64::from(b0) << 16) <= i64::from(i32::MAX)
+            && (0..=FAST_SPAN).contains(&e_r)
+            && (0..=FAST_SPAN).contains(&h_r)
+            && near(end_r);
+        for r in 0..P {
+            let (Some(&on), Some(&off), Some(&f)) =
+                (g.step_on.get(r), g.step_off.get(r), self.frontier.get(r))
+            else {
+                continue;
+            };
+            if on != 0 {
+                fast &= near(rel(f)) && off == on.rotate_left(16);
+            }
+        }
+        let floor = floor.filter(|_| fast);
+        // The first ring's result (every ring places the same slots).
+        let mut res: Option<(Placed, u32, bool)> = None;
+        for r in 0..P {
+            let (Some(ring), Some(&on), Some(&off), Some(&f)) = (
+                rings.get(r),
+                g.step_on.get(r),
+                g.step_off.get(r),
+                self.frontier.get(r),
+            ) else {
+                continue;
+            };
+            if on == 0 {
+                continue;
+            }
+            let out = if let Some(floor) = floor {
+                let (c, l) = place_fast(
+                    ring,
+                    floor.wrapping_add(b0),
+                    h_r.wrapping_add(b0),
+                    end_r.wrapping_add(b0),
+                    t.step_q,
+                    t.q0.wrapping_add(b0 << 16),
+                    on,
+                    n,
+                );
+                let l = l.wrapping_sub(b0);
+                let placed = n.wrapping_sub(c & FAST_STEPS);
+                let (mut nl, mut nh) = (last, has_last);
+                if placed != 0 {
+                    nl = base.wrapping_add(l as u32);
+                    nh = true;
+                    let next = l.wrapping_add(MIN_PERIOD as i32);
+                    if next > rel(f)
+                        && let Some(fr) = self.frontier.get_mut(r)
+                    {
+                        *fr = base.wrapping_add(next as u32);
+                    }
+                    let ahead = l.wrapping_add(1) as u32;
+                    if ahead > self.stats.ahead_max {
+                        self.stats.ahead_max = ahead;
+                    }
+                }
+                let p = Placed {
+                    placed,
+                    moved: (c >> 10) & FAST_STEPS,
+                    late: (c >> 20) & FAST_STEPS,
+                };
+                (p, nl, nh)
+            } else {
+                let mut k = Steps {
+                    base,
+                    earliest: t.earliest,
+                    horizon: t.horizon,
+                    end: t.end,
+                    step_q: t.step_q,
+                    n,
+                    on,
+                    off,
+                    last,
+                    has_last,
+                    frontier: f,
+                    ahead_max: self.stats.ahead_max,
+                };
+                let p = place_steps(ring, &mut k, t.q0);
+                if let Some(fr) = self.frontier.get_mut(r) {
+                    *fr = k.frontier;
+                }
+                self.stats.ahead_max = k.ahead_max;
+                (p, k.last, k.has_last)
+            };
+            if res.is_none() {
+                res = Some(out);
+            }
+        }
+        let (p, nl, nh) = res.unwrap_or((
+            Placed {
+                placed: 0,
+                moved: 0,
+                late: 0,
+            },
+            last,
+            has_last,
+        ));
+        for (m, tr) in self.tracks.iter_mut().enumerate().take(8) {
+            if g.members & (1u8 << m) != 0 {
+                *tr = Track {
+                    last: nl,
+                    has_last: nh,
+                    dir: want(m),
+                };
+            }
+        }
+        self.count(n, p.placed, p.moved, p.late)
+    }
+
     #[inline(always)]
     fn mark(&mut self, r: u8, s: u32) {
         if let Some(f) = self.frontier.get_mut(usize::from(r)) {
@@ -1329,6 +1618,54 @@ pub const fn h7_dma(motors: u32, cross_port: bool) -> RingLimit {
 pub const fn h7_dma_model(motors: u32) -> RingLimit {
     RingLimit::derive(H7_DMA_COST, motors, H7_TICK_SLOTS, H7_TICK_CYCLES, 3)
 }
+
+/// Per sample of a joined group (not per member), on top of the
+/// schedule's `sample` and `motor`, in cycles: an ESTIMATE, not measured.
+/// [`Renderer::render_group`]'s fixed work per group: the pass over the
+/// tracks collecting the members' last step and DIR (eight tracks, about
+/// 5 cycles each: 40), the DIR words ORed per ring on a change (five
+/// rings at about 8: 40) and the members' tracks set afterwards (about
+/// 20). The placement repeated per STEP ring is charged by `step` per
+/// placement ([`h7_dma_grouped`]).
+pub const H7_DMA_GROUP_SAMPLE: u32 = 100;
+
+/// The limit of an H7 precise-dma build in a grouping with `schedules`
+/// schedules (joined groups and ungrouped driven motors), `placements`
+/// step placements per step of every schedule (one per ring carrying a
+/// STEP pin of the schedule: a group whose members' STEP pins are on
+/// three ports places each step three times) and `joined` joined groups:
+/// the fill's model with `sample` and `motor` per schedule,
+/// [`H7_DMA_GROUP_SAMPLE`] per joined group and `step` per placement,
+/// within 3/4 of the period, capped by the pulse rule and the reversal
+/// rule ([`h7_dma`]'s rules; every schedule assumed to move at the
+/// limit, user decision 2026-12-20). With every motor its own schedule
+/// (`schedules = placements = motors`, `joined = 0`) it is
+/// [`h7_dma`]`(motors, cross_port)`.
+pub const fn h7_dma_grouped(schedules: u32, placements: u32, joined: u32, cross_port: bool) -> u32 {
+    let c = H7_DMA_COST;
+    let budget = (H7_TICK_CYCLES / 4).saturating_mul(3);
+    let base = c
+        .other
+        .saturating_add(schedules.saturating_mul(c.motor.saturating_add(c.sample)))
+        .saturating_add(joined.saturating_mul(H7_DMA_GROUP_SAMPLE));
+    let pulse = H7_TICK_SLOTS / MIN_PERIOD;
+    let rev = reversal_limit(H7_TICK_SLOTS, cross_port);
+    let mut l = if pulse < rev { pulse } else { rev };
+    while l > 0 && base.saturating_add(placements.saturating_mul(l).saturating_mul(c.step)) > budget
+    {
+        l -= 1;
+    }
+    l
+}
+
+const _: () = {
+    let mut m = 1;
+    while m <= MAX_MOTORS as u32 {
+        assert!(h7_dma_grouped(m, m, 0, true) == h7_dma(m, true).steps_per_tick);
+        assert!(h7_dma_grouped(m, m, 0, false) == h7_dma(m, false).steps_per_tick);
+        m += 1;
+    }
+};
 
 const _: () = assert!(h7_dma_model(3).steps_per_tick == 25);
 const _: () = assert!(reversal_limit(H7_TICK_SLOTS, true) == 21);

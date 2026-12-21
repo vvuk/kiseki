@@ -85,6 +85,14 @@
 //! **Debug halt:** DBG_TIM5 and DBG_TIM8 freeze both timers (set at
 //! [`take`]), so a probe halt stops playback.
 //!
+//! **Motor groups** (`cfg(dma_groups)`, an image built with
+//! `motor-groups`): a joined group's sample (the leader's, fw-core hands
+//! no other) takes one entry and one render for every member
+//! (`kiseki_fw_support::dma_group`, `Renderer::render_group`); the limit
+//! of the grouping in force comes from [`GROUP_LIMITS`]. A join or split
+//! (fw-core, every motor idle) changes two bytes and the group's words;
+//! the rings play on unchanged.
+//!
 //! No `unsafe`: registers through `embassy_stm32::pac`, the rings are
 //! `AtomicU32` statics whose addresses go to the streams as integers (as
 //! `socket_bus.rs`'s buffers).
@@ -224,6 +232,47 @@ const PINS: [MotorPins; M] = {
         i += 1;
     }
     out
+};
+
+/// The driven motors (bit per motor).
+#[cfg(dma_groups)]
+const DRIVEN: u8 = {
+    let mut d = 0u8;
+    let mut i = 0;
+    while i < M {
+        if board::MOTOR_AVAILABLE[i] {
+            d |= 1 << i;
+        }
+        i += 1;
+    }
+    d
+};
+
+/// The limit of every grouping (entry `j`: the groups of mask `j`
+/// joined; `kiseki_fw_support::dma_group::dma_grouping_limits`, the
+/// group's own terms ESTIMATES). Entry 0 is the advertised limit.
+#[cfg(dma_groups)]
+pub const GROUP_LIMITS: [u8; kiseki_fw_support::motor_group::GROUPINGS] =
+    kiseki_fw_support::dma_group::dma_grouping_limits(
+        &kiseki_fw_support::dma_group::step_rings(&PINS),
+        DRIVEN,
+        &board::MOTOR_GROUPS,
+        CROSS_PORT,
+    );
+
+#[cfg(dma_groups)]
+const _: () = {
+    assert!(GROUP_LIMITS[0] as u32 == board::MAX_STEPS_PER_TICK);
+    assert!(kiseki_fw_support::motor_group::groups_valid(
+        M,
+        DRIVEN,
+        &board::MOTOR_GROUPS
+    ));
+    let mut j = 0;
+    while j < GROUP_LIMITS.len() {
+        assert!(GROUP_LIMITS[j] >= 1);
+        j += 1;
+    }
 };
 
 /// Per ring, the BSRR word that drives every STEP pin on its port
@@ -481,6 +530,9 @@ pub struct DmaOut {
     lost_seen: u32,
     /// Statistics.
     pub stats: DmaStats,
+    /// The grouping (`cfg(dma_groups)`).
+    #[cfg(dma_groups)]
+    groups: kiseki_fw_support::dma_group::DmaGroups<M, P>,
     /// Fill cost per motion tick with samples (device ticks).
     #[cfg(feature = "bench-stream")]
     pub fill: kiseki_fw_support::tick_guard::CostStats,
@@ -503,6 +555,12 @@ impl DmaOut {
             lost_extra: 0,
             lost_seen: 0,
             stats: DmaStats::default(),
+            #[cfg(dma_groups)]
+            groups: kiseki_fw_support::dma_group::DmaGroups::new(
+                PINS,
+                board::MOTOR_GROUPS,
+                GROUP_LIMITS,
+            ),
             #[cfg(feature = "bench-stream")]
             fill: kiseki_fw_support::tick_guard::CostStats::new(),
             #[cfg(feature = "bench-stream")]
@@ -651,7 +709,11 @@ impl DmaOut {
                 let cut = n.saturating_sub(u32::from(e.steps.unsigned_abs()));
                 self.lost_extra = self.lost_extra.wrapping_add(cut);
                 let now = TickTimer::now_raw().wrapping_add(READ_AHEAD_TICKS);
+                #[cfg(not(dma_groups))]
                 r.render(&RINGS, m, &e, now);
+                // A joined group's leader renders for every member.
+                #[cfg(dma_groups)]
+                self.groups.render(r, &RINGS, m, &e, now);
             }
             _ => self.lost_extra = self.lost_extra.wrapping_add(n),
         }
@@ -661,6 +723,30 @@ impl DmaOut {
             let c = TickTimer::now_raw().wrapping_sub(t0).max(1);
             self.fill_acc = self.fill_acc.wrapping_add(c);
         }
+    }
+
+    /// Join or split (fw-core's motion intake, every motor idle): the
+    /// grouping's two bytes and the group's words; the rings play on.
+    #[cfg(dma_groups)]
+    pub fn switch(
+        &mut self,
+        group: u8,
+        join: Option<u8>,
+    ) -> Result<(), kiseki_proto::MotorGroupError> {
+        self.groups.switch(group, join).map(|_| ())
+    }
+
+    /// The limit with the groups of `joined` joined.
+    #[cfg(dma_groups)]
+    pub fn grouping_limit(&self, joined: u8) -> u8 {
+        self.groups.grouping_limit(joined)
+    }
+
+    /// The limit of the grouping in force.
+    #[cfg(dma_groups)]
+    #[inline(always)]
+    pub fn limit(&self) -> u32 {
+        u32::from(self.groups.limit())
     }
 
     /// Steps handed over another way than `push` (cannot reach the pins).

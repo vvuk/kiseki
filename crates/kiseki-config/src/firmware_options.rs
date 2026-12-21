@@ -67,13 +67,14 @@ pub fn refuse_unbuilt(d: &crate::DeviceConfig) -> Result<(), String> {
 }
 
 /// Whether an image on a chip of `family` with step output `output`
-/// (`None`: the default, burst) carries motor groups: precise-ring, and
-/// burst on an STM32 (the fan-out at the flush,
-/// `kiseki_fw_support::burst_group`). precise-dma, precise-pio and the
-/// RP2040's burst run a group ungrouped.
+/// (`None`: the default, burst) carries motor groups: precise-ring,
+/// precise-dma (one render per group, `kiseki_fw_support::dma_group`),
+/// and burst on an STM32 (the fan-out at the flush,
+/// `kiseki_fw_support::burst_group`). precise-pio and the RP2040's burst
+/// run a group ungrouped.
 pub fn carries_motor_groups(family: ChipFamily, output: Option<&str>) -> bool {
     match output.unwrap_or("burst") {
-        "precise-ring" => true,
+        "precise-ring" | "precise-dma" => true,
         "burst" => family != ChipFamily::Rp2040,
         _ => false,
     }
@@ -522,8 +523,9 @@ pub fn derive(view: &FirmwareView, index: usize) -> Result<Derived, String> {
     }
     // Motor groups (`docs/proposals/motor-groups-proposal.md` section 3,
     // `docs/proposals/step-output-consolidation-proposal.md` section 4):
-    // only on a device whose step output carries them (precise-ring, and
-    // burst on an STM32: `carries_motor_groups`); on every other output a
+    // only on a device whose step output carries them (precise-ring,
+    // precise-dma, and burst on an STM32: `carries_motor_groups`); on
+    // every other output a
     // group runs ungrouped and the image's options stay as without it.
     // Board order: groups by leader, members by motor index.
     let carries = carries_motor_groups(family, fw.step_output.as_ref().map(|s| s.value.as_str()));
@@ -538,9 +540,9 @@ pub fn derive(view: &FirmwareView, index: usize) -> Result<Derived, String> {
         && let Some(g) = groups.first()
     {
         return Err(format!(
-            "device `{}`: {} ({}): motor groups are built for `step-output \"burst\"` on an STM32 \
-             and `step-output \"precise-ring\"` only; set one of them in the firmware node, or \
-             delete the groups",
+            "device `{}`: {} ({}): motor groups are built for `step-output \"burst\"` on an STM32, \
+             `step-output \"precise-ring\"` and `step-output \"precise-dma\"` only; set one of \
+             them in the firmware node, or delete the groups",
             d.name,
             g.what,
             at(&g.origin)

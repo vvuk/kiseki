@@ -1058,26 +1058,25 @@ fn main() {
         .unwrap_or_else(|e| fail(format!("`unused-motors`: board {}: {e}", board.id)));
     // Motor groups (`motor-groups`, `docs/proposals/motor-groups-proposal.md`
     // section 7, `docs/proposals/step-output-consolidation-proposal.md`
-    // section 4): precise-ring and burst. The group table is
-    // `board::MOTOR_GROUPS`; `cfg(motor_groups)` selects the group merger
-    // and the limit per grouping (`precise_ring.rs`), with burst
-    // `cfg(burst_groups)` the fan-out and its limit table (`hal.rs`);
-    // without the option nothing of it is in the image (decision 10).
+    // section 4): every output. The group table is `board::MOTOR_GROUPS`;
+    // `cfg(motor_groups)` selects the group merger and the limit per
+    // grouping (`precise_ring.rs`), with burst `cfg(burst_groups)` the
+    // fan-out and its limit table (`hal.rs`), with precise-dma
+    // `cfg(dma_groups)` the group render and its limit table
+    // (`precise_dma.rs`); without the option nothing of it is in the
+    // image (decision 10).
     println!("cargo::rustc-check-cfg=cfg(motor_groups)");
     println!("cargo::rustc-check-cfg=cfg(burst_groups)");
+    println!("cargo::rustc-check-cfg=cfg(dma_groups)");
     let motor_groups = opt(OptionKey::MotorGroups).map(|spec| {
-        if precise_dma {
-            fail(format!(
-                "`motor-groups \"{spec}\"`: board {}: motor groups are built for step-output \"burst\" and \"precise-ring\", not \"precise-dma\"",
-                board.id
-            ));
-        }
         kiseki_fw_support::tables::motor_groups(&res.motors, &spec)
             .unwrap_or_else(|e| fail(format!("`motor-groups`: board {}: {e}", board.id)))
     });
     if let Some(g) = motor_groups {
         println!("cargo::rustc-cfg=motor_groups");
-        if !precise_ring {
+        if precise_dma {
+            println!("cargo::rustc-cfg=dma_groups");
+        } else if !precise_ring {
             println!("cargo::rustc-cfg=burst_groups");
         }
         let _ = writeln!(
@@ -1332,7 +1331,7 @@ fn main() {
     // slot-loop limit for every grouping). Entry 0, every group split, is
     // the image's limit; every entry at least 1, and a join never lowers
     // it (also asserted in `hal.rs`).
-    if let (Some(g), false) = (motor_groups, precise_ring) {
+    if let (Some(g), false, false) = (motor_groups, precise_ring, precise_dma) {
         use kiseki_fw_support::burst_group::{BurstModel, burst_grouping_limits};
         let ports = step_ports.len() as u32;
         let model = match family {

@@ -267,6 +267,14 @@
     neopixel "off"
     log "on"
 
+[octopus-precise-dma-groups] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h723ze hash=0x03700d5882152ecf
+    board "btt-octopus-v1.1-h723"
+    link "usb"
+    step-output "precise-dma"
+    motor-groups "MOTOR0+MOTOR1,MOTOR2+MOTOR3,MOTOR4+MOTOR5+MOTOR6+MOTOR7"
+    neopixel "off"
+    log "on"
+
 [octopus-precise-ring] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h723ze hash=0x03700d5860a152e6
     board "btt-octopus-v1.1-h723"
     link "usb"

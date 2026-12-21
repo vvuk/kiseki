@@ -230,6 +230,9 @@ pub(crate) struct DmaSim {
     /// port after every stop and before every arm, nothing more.
     step_off: [u32; P],
     stats: DmaStats,
+    /// A motor group image's grouping ([`DmaSim::set_groups`]): the
+    /// firmware's `dma_group`, one render per joined group.
+    groups: Option<kiseki_fw_support::dma_group::DmaGroups<M, P>>,
 }
 
 impl DmaSim {
@@ -264,9 +267,60 @@ impl DmaSim {
             ports,
             step_off: step_ring::step_off_words(&map),
             stats: DmaStats::default(),
+            groups: None,
         };
         s.arm(now);
         Some(s)
+    }
+
+    /// A motor group image: `groups` (member masks, the leader the lowest
+    /// bit) of the motors of `driven`, every group split; their limit
+    /// table as the firmware computes it (`dma_group::dma_grouping_limits`
+    /// with the reversal rule's flag from the pins of the driven motors).
+    /// Returns the boot grouping's limit; `None` (nothing set) for groups
+    /// the firmware's build refuses.
+    pub(crate) fn set_groups(
+        &mut self,
+        groups: [u8; kiseki_proto::MAX_MOTOR_GROUPS],
+        driven: u8,
+    ) -> Option<u8> {
+        use kiseki_fw_support::dma_group::{DmaGroups, dma_grouping_limits, step_rings};
+        if !kiseki_fw_support::motor_group::groups_valid(M, driven, &groups) {
+            return None;
+        }
+        let map = *self.r.pins();
+        let cross = map
+            .iter()
+            .enumerate()
+            .any(|(m, p)| driven & (1 << m) != 0 && p.step_ring != p.dir_ring);
+        let limits = dma_grouping_limits(&step_rings(&map), driven, &groups, cross);
+        let g = DmaGroups::new(map, groups, limits);
+        let l = g.limit();
+        self.groups = Some(g);
+        Some(l)
+    }
+
+    /// The image's groups (none without [`DmaSim::set_groups`]).
+    pub(crate) fn motor_groups(&self) -> Option<[u8; kiseki_proto::MAX_MOTOR_GROUPS]> {
+        self.groups.as_ref().map(|g| g.groups())
+    }
+
+    /// Join or split (fw-core's rewrite, every motor idle): the limit of
+    /// the new grouping.
+    pub(crate) fn motor_group_switch(
+        &mut self,
+        group: u8,
+        join: Option<u8>,
+    ) -> Result<u8, kiseki_proto::MotorGroupError> {
+        self.groups
+            .as_mut()
+            .ok_or(kiseki_proto::MotorGroupError::NoSuchGroup)?
+            .switch(group, join)
+    }
+
+    /// The limit with the groups of `joined` joined.
+    pub(crate) fn grouping_limit(&self, joined: u8) -> Option<u8> {
+        self.groups.as_ref().map(|g| g.grouping_limit(joined))
     }
 
     fn arm(&mut self, now: Tick) {
@@ -504,7 +558,10 @@ impl DmaSim {
                     .unsigned_abs()
                     .saturating_sub(u32::from(e.steps.unsigned_abs()));
                 self.r.stats.lost = self.r.stats.lost.wrapping_add(cut);
-                let n = self.r.render(&self.rings, m, &e, self.fill_t);
+                let n = match &self.groups {
+                    Some(g) => g.render(&mut self.r, &self.rings, m, &e, self.fill_t),
+                    None => self.r.render(&self.rings, m, &e, self.fill_t),
+                };
                 self.fill_t = self
                     .fill_t
                     .wrapping_add(n.saturating_mul(self.spec.step_cost));

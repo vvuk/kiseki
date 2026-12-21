@@ -206,7 +206,7 @@ impl<const M: usize, const W: usize> ScheduleTable<M, W> {
 /// The slot whose schedule motor `m` steps with: the leader of its group
 /// when that group is joined, else `m` itself.
 #[allow(clippy::indexing_slicing)]
-const fn schedule_of(m: u8, groups: &[u8; MAX_MOTOR_GROUPS], joined: u8) -> u8 {
+pub(crate) const fn schedule_of(m: u8, groups: &[u8; MAX_MOTOR_GROUPS], joined: u8) -> u8 {
     let mut g = 0;
     while g < MAX_MOTOR_GROUPS {
         let mask = groups[g];

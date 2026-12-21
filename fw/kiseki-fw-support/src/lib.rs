@@ -123,6 +123,7 @@ pub mod can_timing;
 #[cfg(feature = "build")]
 pub mod chip;
 pub mod clock;
+pub mod dma_group;
 pub mod driven_uart;
 pub mod driver_bus_probe;
 pub mod driver_route;

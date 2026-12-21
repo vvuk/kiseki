@@ -966,6 +966,100 @@ fn four_z_group_g0() {
     four_z(SimTimedSpec::G0);
 }
 
+/// The four-Z CoreXY on an STM32H723 variant of the simulator's mainboard
+/// (written next to the config: the same pins, an H7 chip, so the main
+/// device gets precise-dma), its four Z motors one group (two inverted).
+fn four_z_dma(test: &str) -> PrinterConfig {
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("machine-{test}-{}-{n}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let board = std::fs::read_to_string(root().join("configs/sim/kiseki-sim-mainboard.board.kdl"))
+        .unwrap()
+        .replace("mcu \"STM32G0B1RE\"", "mcu \"STM32H723ZE\"")
+        .replace("flash-kib 512", "flash-kib 1024");
+    assert!(board.contains("STM32H723ZE"));
+    std::fs::write(dir.join("kiseki-sim-mainboard-h7.board.kdl"), board).unwrap();
+    let t = std::fs::read_to_string(root().join("configs/sim/corexy-4z-ebb36.kdl"))
+        .unwrap()
+        .replace(
+            "board=\"kiseki-sim-mainboard\"",
+            "board=\"kiseki-sim-mainboard-h7\"",
+        );
+    let f = dir.join("printer.kdl");
+    std::fs::write(&f, t).unwrap();
+    let mut o = opts();
+    o.board_dirs.push(dir.clone());
+    o.board_dirs.push(root().join("configs/sim"));
+    kiseki_machine::sim::with_model_calibration(PrinterConfig::load(&f, &o).unwrap())
+}
+
+fn dma(groups: bool) -> SimOptions {
+    SimOptions {
+        step_output: SimStepOutput::PreciseDma(kiseki_sim::SimDmaSpec::H7),
+        motor_groups: groups,
+        ..sim_opts([150.0, 150.0, 40.0])
+    }
+}
+
+/// [`four_z`] on precise-dma: the group joined at `Ready`, its limit
+/// per grouping the firmware's (`dma_group::dma_grouping_limits`), Z
+/// homed on the toolhead's probe through the joined leader, Z moves and a
+/// print joined; every member's position its played steps and the bed
+/// level; the pacer saw no slot-rule violation (each member's DIR setup
+/// and hold) and lost nothing.
+#[test]
+fn four_z_group_dma() {
+    let cfg = four_z_dma("mg-4z-dma");
+    let (m, sim) = bring_up(&cfg, &dma(true));
+    let g = z_group(&m);
+    assert!(g.joined);
+    assert_eq!(g.members.len(), 4);
+    let (split, joined) = limits(&m);
+    println!("dma: split {split} joined {joined}");
+    assert!(split <= joined && split > 0);
+    m.home(&[]).unwrap();
+    mirror_holds(&m, &sim, "homed");
+    level(&m, &sim, "homed");
+    for z in [10.0, 3.3, 25.0] {
+        m.move_to([Some(120.0), Some(130.0), Some(z)], 200.0)
+            .unwrap();
+        mirror_holds(&m, &sim, &format!("Z {z}"));
+        level(&m, &sim, &format!("Z {z}"));
+    }
+    for layer in 1..=2 {
+        m.queue_move(
+            [Some(60.0), Some(60.0), Some(0.4 * f64::from(layer))],
+            None,
+            15.0,
+        )
+        .unwrap();
+        m.queue_move([Some(240.0), Some(240.0), None], None, 200.0)
+            .unwrap();
+    }
+    m.wait_idle().unwrap();
+    assert_eq!(m.state(), State::Ready);
+    mirror_holds(&m, &sim, "print");
+    level(&m, &sim, "print");
+    let st = sim.device(0).outputs().dma_stats.unwrap();
+    assert_eq!((st.violations, st.ring.lost), (0, 0), "{st:?}");
+    m.shutdown().unwrap();
+    sim.stop();
+}
+
+/// [`mid_print`] (host loss) with the group joined on precise-dma.
+#[test]
+fn host_loss_mid_print_with_a_joined_dma_group() {
+    mid_print_on(MidPrint::HostLoss, dma(true), four_z_dma("mg-mid-dma"));
+}
+
+/// [`mid_print`] (device reset) with the group joined on precise-dma.
+#[test]
+fn device_reset_mid_print_with_a_joined_dma_group() {
+    mid_print_on(MidPrint::Reset, dma(true), four_z_dma("mg-reset-dma"));
+}
+
 /// What ends session 1 in the middle of a print.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum MidPrint {
@@ -983,8 +1077,12 @@ enum MidPrint {
 /// counted from session 2's start: a reset device starts at 0) and the bed
 /// level.
 fn mid_print(how: MidPrint, so: SimOptions) {
+    mid_print_on(how, so, trident(&format!("mg-mid-{how:?}"), |t| t));
+}
+
+/// [`mid_print`] on `cfg`.
+fn mid_print_on(how: MidPrint, so: SimOptions, cfg: PrinterConfig) {
     use kiseki_machine::sim::Reattach;
-    let cfg = trident(&format!("mg-mid-{how:?}"), |t| t);
     let (sim, links) = SimPrinter::spawn(&cfg, &so).unwrap();
     let mut ports: Vec<Reattach> = links
         .into_iter()

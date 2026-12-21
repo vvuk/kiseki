@@ -1,0 +1,15 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// Octopus V1.1 H723 with precise-dma and three motor groups: the group
+// render (`kiseki_fw_support::dma_group`) with members' STEP and DIR pins
+// on several of the five rings, and its limit table (every grouping 21:
+// the reversal rule binds before the fill's model).
+test-build board="btt-octopus-v1.1-h723" {
+    clippy
+}
+firmware {
+    step-output "precise-dma"
+    motor-groups "MOTOR0+MOTOR1" "MOTOR2+MOTOR3" "MOTOR4+MOTOR5+MOTOR6+MOTOR7"
+}
