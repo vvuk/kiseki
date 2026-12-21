@@ -107,9 +107,9 @@ use kiseki_fw_support::uart_rx::{
 };
 use kiseki_link::cobs::{self, Decoder};
 
-/// Largest message the device accepts on this link, as on USB
-/// (`usb_link::MAX_MESSAGE`): the frame decoder is the only buffer it sizes.
-pub const MAX_MESSAGE: usize = 512;
+/// Largest message the device accepts on this link, reported at Identify
+/// as `max_message` (`outbox::MAX_MESSAGE`: the stream links share it).
+pub use crate::outbox::MAX_MESSAGE;
 
 /// Receive ring (DMA, circular), bytes.
 pub const RX_RING: usize = kiseki_fw_support::uart_link::RX_RING;

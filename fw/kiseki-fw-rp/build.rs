@@ -481,6 +481,9 @@ fn main() {
     // The shared outbox (`kiseki-fw-stm32/src/outbox.rs`) has link-specific
     // parts: this crate's only link is USB.
     println!("cargo::rustc-check-cfg=cfg(link_usb)");
+    // `usb_link_common.rs` (the STM32 crate's file) mentions the STM32-only
+    // CAN bridge; the cfg is never set here.
+    println!("cargo::rustc-check-cfg=cfg(can_bridge)");
     println!("cargo::rustc-check-cfg=cfg(link_can)");
     println!("cargo::rustc-check-cfg=cfg(link_uart)");
     println!("cargo::rustc-cfg=link_usb");

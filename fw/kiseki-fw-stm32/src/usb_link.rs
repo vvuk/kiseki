@@ -16,36 +16,25 @@
 //!   refused and counted (`Counters::tx_dropped`) and the receive loop
 //!   stops taking requests until a slot is free.
 
-use crate::outbox::{ChannelOutbox, TX_MESSAGE, TxChannel};
+use crate::outbox::{ChannelOutbox, TxChannel};
+use crate::usb_link_common::{self as common, PACKET, SESSION};
 use crate::{boot, motion};
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::Ordering;
 use defmt::{debug, info, warn};
 use embassy_futures::join::join3;
 use embassy_futures::select::{Either, select};
 use embassy_stm32::{Peri, usb};
 use embassy_usb::class::cdc_acm::{CdcAcmClass, State};
-use embassy_usb::class::cdc_acm::{ControlChanged, LineCoding, Receiver, Sender};
+use embassy_usb::class::cdc_acm::{ControlChanged, LineCoding, Receiver};
 use embassy_usb::driver::Driver;
 use kiseki_fw_support::boot::{LineEvent, TouchDetector};
 use kiseki_link::cobs::{self, Decoder};
 
-/// USB vendor id: pid.codes (0x1209). PLACEHOLDER: together with
-/// [`USB_PID`] this is pid.codes' shared test id, for private testing only;
-/// a real id is tracked by bean blt-pq1s.
-#[cfg(not(can_bridge))]
-const USB_VID: u16 = 0x1209;
-/// USB product id: pid.codes test PID 0x0001. PLACEHOLDER, see [`USB_VID`].
-#[cfg(not(can_bridge))]
-const USB_PID: u16 = 0x0001;
-/// A CAN bridge image (`cfg(can_bridge)`) presents 1d50:606f, an id in the
-/// kernel's gs_usb table, so gs_usb binds its interface 0 with no udev rule
-/// (user decision 2026-12-08). The
-/// strings stay Kiseki's: the host tells a Kiseki bridge by them.
-#[cfg(can_bridge)]
-const USB_VID: u16 = 0x1d50;
-/// See [`USB_VID`].
-#[cfg(can_bridge)]
-const USB_PID: u16 = 0x606f;
+/// Largest message the device accepts on this link, reported at Identify
+/// as `max_message` (`outbox::MAX_MESSAGE`: the stream links share it).
+pub use crate::outbox::MAX_MESSAGE;
+/// Whether a host has the serial port open (`usb_link_common`).
+pub use crate::usb_link_common::session_open;
 
 /// Bring up the USB device (the chip's driver, `chip::usb_driver`) and
 /// run the link forever.
@@ -65,12 +54,7 @@ pub async fn run(
     // OUT packet staging for cores that need it (`chip::USB_EP_OUT_BYTES`).
     let mut ep_out = [0u8; crate::chip::USB_EP_OUT_BYTES];
     let driver = crate::chip::usb_driver(periph, dp, dm, &mut ep_out);
-    let mut usb_config = embassy_usb::Config::new(USB_VID, USB_PID);
-    usb_config.manufacturer = Some("Kiseki");
-    usb_config.product = Some("Kiseki device");
-    usb_config.serial_number = Some(device_id.as_str());
-    usb_config.max_power = 100;
-    usb_config.max_packet_size_0 = 64;
+    let usb_config = common::usb_config(device_id);
 
     let mut config_descriptor = [0u8; 256];
     let mut bos_descriptor = [0u8; 256];
@@ -100,7 +84,7 @@ pub async fn run(
     let link = join3(
         usb.run(),
         rx_loop(rx, ctl, &motion::TX),
-        tx_loop(tx, &motion::TX),
+        common::tx_loop(tx, &motion::TX),
     );
     #[cfg(can_bridge)]
     embassy_futures::join::join(
@@ -124,24 +108,6 @@ impl embassy_usb::Handler for BusReset {
         crate::chip::usb_bus_reset();
     }
 }
-
-/// A host has the port open (DTR up), for the status LED.
-static SESSION: AtomicBool = AtomicBool::new(false);
-
-/// Whether a host has the serial port open (DTR up).
-pub fn session_open() -> bool {
-    SESSION.load(Ordering::Relaxed)
-}
-
-/// Full-speed bulk packet size.
-pub const PACKET: usize = 64;
-
-/// Largest message the device accepts on this link (header + body),
-/// reported at Identify as `max_message`. Above CAN's 255 so batched or
-/// variable-size messages (segment batches, dynamic calls) have room, small
-/// against the G0B1's 144 KiB RAM: the only buffer it sizes is the frame
-/// decoder (~520 bytes). Raise it when a message needs more.
-pub const MAX_MESSAGE: usize = 512;
 
 /// Called whenever the host changes the line coding or DTR/RTS.
 ///
@@ -332,56 +298,4 @@ pub async fn rx_loop<'d, D: Driver<'d>>(
             }
         }
     }
-}
-
-/// Transmit loop: frames queued datagrams onto the IN endpoint.
-pub async fn tx_loop<'d, D: Driver<'d>>(mut tx: Sender<'d, D>, ch: &TxChannel) -> ! {
-    let mut frame = [0u8; cobs::max_frame_len(TX_MESSAGE)];
-    loop {
-        tx.wait_connection().await;
-        loop {
-            let d = crate::outbox::receive(ch).await;
-            // No await since the receive: the datagram belongs to this session.
-            let session = crate::outbox::session();
-            let msg = d.bytes();
-            let Ok(n) = cobs::encode(msg, &mut frame) else {
-                continue;
-            };
-            // A host that closed the port without unplugging stops reading
-            // (the IN endpoint NAKs): the write would finish only in the
-            // next session. Its end drops the datagram mid-write instead.
-            // The session is looked at first on every poll, so a datagram
-            // of an ended session puts no packet on the new one's bus.
-            match select(
-                crate::outbox::session_ended(session),
-                write_frame(&mut tx, frame.get(..n).unwrap_or(&[])),
-            )
-            .await
-            {
-                Either::Second(Ok(())) | Either::First(()) => {}
-                Either::Second(Err(_)) => {
-                    // Disconnect or bus reset: the session is over. Drop
-                    // what is queued for it and end a receive loop's wait
-                    // for room (it then stops the old session's motion).
-                    crate::outbox::end_session(ch);
-                    break;
-                }
-            }
-        }
-    }
-}
-
-/// Write one frame as full packets plus a short (possibly empty) last one,
-/// so the host sees the transfer end and hands the bytes up immediately.
-async fn write_frame<'d, D: Driver<'d>>(
-    tx: &mut Sender<'d, D>,
-    frame: &[u8],
-) -> Result<(), embassy_usb::driver::EndpointError> {
-    for chunk in frame.chunks(PACKET) {
-        tx.write_packet(chunk).await?;
-    }
-    if frame.len().is_multiple_of(PACKET) {
-        tx.write_packet(&[]).await?;
-    }
-    Ok(())
 }

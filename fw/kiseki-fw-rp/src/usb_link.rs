@@ -6,16 +6,17 @@
 //! per datagram) to and from fw-core's `LinkCtx`, as the STM32 image's
 //! `usb_link.rs` (same ids, strings, packet size and session rules).
 //!
-//! Duplicated rather than shared: the STM32 module is written against
-//! embassy-stm32's USB pin types, Katapult's 1200-baud touch and the
-//! STM32 lateness sites. What differs here: no bootloader touch (the
-//! RP2040 is re-flashed through BOOTSEL; a software entry is OPEN), no
-//! site attribution, and a bus suspend ends the session (a pulled cable
-//! reads as one: no VBUS sensing; `docs/rp2040.md` "Host loss").
+//! The identity and transmit half is the shared `usb_link_common.rs`
+//! (the STM32 crate's file, by `#[path]`). The receive loop stays this
+//! crate's: no bootloader touch (the RP2040 is re-flashed through
+//! BOOTSEL; a software entry is OPEN), no site attribution, and a bus
+//! suspend ends the session (a pulled cable reads as one: no VBUS
+//! sensing; `docs/rp2040.md` "Host loss").
 
 use crate::motion;
-use crate::outbox::{ChannelOutbox, TX_MESSAGE, TxChannel};
-use core::sync::atomic::{AtomicBool, Ordering};
+use crate::outbox::{ChannelOutbox, TxChannel};
+use crate::usb_link_common::{self as common, PACKET, SESSION};
+use core::sync::atomic::Ordering;
 use defmt::{info, warn};
 use embassy_futures::join::join3;
 use embassy_futures::select::{Either, select};
@@ -23,7 +24,7 @@ use embassy_rp::Peri;
 use embassy_rp::peripherals::USB;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::signal::Signal;
-use embassy_usb::class::cdc_acm::{CdcAcmClass, ControlChanged, Receiver, Sender, State};
+use embassy_usb::class::cdc_acm::{CdcAcmClass, ControlChanged, Receiver, State};
 use embassy_usb::driver::Driver;
 use kiseki_fw_support::usb_session::{SuspendCount, UsbSession};
 use kiseki_link::cobs::{self, Decoder};
@@ -32,27 +33,11 @@ embassy_rp::bind_interrupts!(struct UsbIrqs {
     USBCTRL_IRQ => embassy_rp::usb::InterruptHandler<USB>;
 });
 
-/// USB vendor id: pid.codes (0x1209). PLACEHOLDER, as on the STM32 image:
-/// with [`USB_PID`] pid.codes' shared test id, for private testing only
-/// (bean blt-pq1s).
-const USB_VID: u16 = 0x1209;
-/// USB product id: pid.codes test PID 0x0001. PLACEHOLDER.
-const USB_PID: u16 = 0x0001;
-
-/// Full-speed bulk packet size.
-pub const PACKET: usize = 64;
-
-/// Largest message the device accepts (header + body), reported at
-/// Identify as `max_message`; the same as the STM32 image.
-pub const MAX_MESSAGE: usize = 512;
-
-/// A host has the port open (DTR up), for the status LED.
-static SESSION: AtomicBool = AtomicBool::new(false);
-
-/// Whether a host has the serial port open (DTR up).
-pub fn session_open() -> bool {
-    SESSION.load(Ordering::Relaxed)
-}
+/// Largest message the device accepts, reported at Identify as
+/// `max_message` (`outbox::MAX_MESSAGE`: the stream links share it).
+pub use crate::outbox::MAX_MESSAGE;
+/// Whether a host has the serial port open (`usb_link_common`).
+pub use crate::usb_link_common::session_open;
 
 /// Bus suspends seen (written by [`SuspendWatch`] only).
 static SUSPENDS: SuspendCount = SuspendCount::new();
@@ -80,12 +65,7 @@ impl embassy_usb::Handler for SuspendWatch {
 /// serial number (`/dev/serial/by-id/usb-Kiseki_Kiseki_device_<id>-if00`).
 pub async fn run(usb: Peri<'static, USB>, device_id: &kiseki_proto::DeviceId) {
     let driver = embassy_rp::usb::Driver::new(usb, UsbIrqs);
-    let mut usb_config = embassy_usb::Config::new(USB_VID, USB_PID);
-    usb_config.manufacturer = Some("Kiseki");
-    usb_config.product = Some("Kiseki device");
-    usb_config.serial_number = Some(device_id.as_str());
-    usb_config.max_power = 100;
-    usb_config.max_packet_size_0 = 64;
+    let usb_config = common::usb_config(device_id);
 
     let mut config_descriptor = [0u8; 256];
     let mut bos_descriptor = [0u8; 256];
@@ -107,7 +87,7 @@ pub async fn run(usb: Peri<'static, USB>, device_id: &kiseki_proto::DeviceId) {
     join3(
         usb.run(),
         rx_loop(rx, ctl, &motion::TX),
-        tx_loop(tx, &motion::TX),
+        common::tx_loop(tx, &motion::TX),
     )
     .await;
 }
@@ -235,45 +215,4 @@ async fn rx_loop<'d, D: Driver<'d>>(
             }
         }
     }
-}
-
-/// Transmit loop: frames queued datagrams onto the IN endpoint.
-async fn tx_loop<'d, D: Driver<'d>>(mut tx: Sender<'d, D>, ch: &TxChannel) -> ! {
-    let mut frame = [0u8; cobs::max_frame_len(TX_MESSAGE)];
-    loop {
-        tx.wait_connection().await;
-        loop {
-            let d = crate::outbox::receive(ch).await;
-            let session = crate::outbox::session();
-            let Ok(n) = cobs::encode(d.bytes(), &mut frame) else {
-                continue;
-            };
-            match select(
-                write_frame(&mut tx, frame.get(..n).unwrap_or(&[])),
-                crate::outbox::session_ended(session),
-            )
-            .await
-            {
-                Either::First(Ok(())) | Either::Second(()) => {}
-                Either::First(Err(_)) => {
-                    crate::outbox::end_session(ch);
-                    break;
-                }
-            }
-        }
-    }
-}
-
-/// One frame as full packets plus a short (possibly empty) last one.
-async fn write_frame<'d, D: Driver<'d>>(
-    tx: &mut Sender<'d, D>,
-    frame: &[u8],
-) -> Result<(), embassy_usb::driver::EndpointError> {
-    for chunk in frame.chunks(PACKET) {
-        tx.write_packet(chunk).await?;
-    }
-    if frame.len().is_multiple_of(PACKET) {
-        tx.write_packet(&[]).await?;
-    }
-    Ok(())
 }

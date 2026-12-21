@@ -71,6 +71,8 @@ mod stepper;
 #[cfg(feature = "bench-stream")]
 mod tick_stats;
 mod usb_link;
+#[path = "../../kiseki-fw-stm32/src/usb_link_common.rs"]
+mod usb_link_common;
 
 use defmt::info;
 use embassy_executor::Spawner;

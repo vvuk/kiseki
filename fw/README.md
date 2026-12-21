@@ -21,6 +21,8 @@ fw/
     src/motion.rs        execution contexts: MotionCtx owned by SysTick (no lock), LinkCtx in thread mode
     src/outbox.rs        outgoing datagram channel shared by every link
     src/usb_link.rs      CDC-ACM + stream framing <-> kiseki-fw-core LinkCtx (link "usb")
+    src/usb_link_common.rs
+                         the USB link's HAL-independent half (ids, strings, session flag, transmit path), shared with kiseki-fw-rp by #[path]
     src/can_link.rs      CAN framing/discovery via kiseki-fw-core CanPort (link "can"); the controller in can_link/fdcan.rs (G0, classic) or can_link/bxcan.rs (F103)
     src/entropy.rs       per-boot CAN twin-check nonce (ADC noise, LSI jitter)
     src/hal.rs           fw-core traits in two halves: BoardHal (motion interrupt), BoardLink (thread mode)
@@ -39,16 +41,18 @@ fw/
     src/ramtext.rs       boot copy of the motion tick's code into SRAM (`tick-in-ram`)
     src/sites.rs         lateness attribution: which thread-mode site held the motion interrupt off
     src/socket_bus.rs    H7 single-wire driver line transaction (Octopus, Manta sockets; Sovol Zero Z): TMC2209 per line by timer-paced DMA
+    src/socket_bus_common.rs
+                         the driver lines' chip-independent half (baud, fill, waits, decode), shared by every socket_bus*.rs
     src/driver_spi.rs    SPI driver transaction (TMC5160): hardware or bit-banged bus, two 40-bit datagrams per job
   kiseki-fw-rp/          RP2040 firmware crate (BTT Eddy USB; the SKR Pico; docs/rp2040.md)
     build.rs             board file -> memory.x (boot2 + flash + RAM), board.rs; refuses placeholder boards
     src/main.rs          clocks, flash unique id, priorities, task wiring
     src/motion.rs        fw-core contexts with no motors: MotionCtx on SysTick (10 kHz), LinkCtx in thread mode
     src/hal.rs           fw-core traits (no outputs), device tick = system timer (1 MHz)
-    src/usb_link.rs      CDC-ACM + stream framing (as the STM32 one, no bootloader touch)
+    src/usb_link.rs      CDC-ACM + stream framing: the receive loop (suspend ends the session); identity and transmit are the shared usb_link_common.rs
     src/ldc1612.rs       LDC1612 driver seams on embassy-rp I2C (bus port, fw-core hand-off) for fw-support's shared task
     src/status.rs        watchdog feed, LED, reset cause
-    (outbox.rs and logger.rs: the STM32 crate's files, by #[path])
+    (outbox.rs, usb_link_common.rs and logger.rs: the STM32 crate's files, by #[path])
   kiseki-fw-support/     host-testable: step timing, 1200-baud touch rule, CAN bit timing, nonce
                          mixer, LDC1612 registers + I2C bus recovery (no_std), board -> resource
                          tables and probe bus choice (feature `build`, used by build.rs)

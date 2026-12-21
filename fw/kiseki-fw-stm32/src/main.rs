@@ -110,6 +110,8 @@ mod status;
 mod uart_link;
 #[cfg(link_usb)]
 mod usb_link;
+#[cfg(link_usb)]
+mod usb_link_common;
 
 use defmt::{error, info};
 use embassy_executor::Spawner;

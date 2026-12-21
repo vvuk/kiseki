@@ -31,6 +31,16 @@ use kiseki_proto::MIN_LINK_MESSAGE;
 /// fixed-size and fits [`MIN_LINK_MESSAGE`] (unit-tested in kiseki-proto).
 pub const TX_MESSAGE: usize = MIN_LINK_MESSAGE;
 
+/// Largest message the device accepts on a stream link (USB CDC-ACM and
+/// the UART link; header + body), reported at Identify as `max_message`.
+/// Above CAN's 255 so batched or variable-size messages (segment batches,
+/// dynamic calls) have room, small against the G0B1's 144 KiB RAM: the
+/// only buffer it sizes is each link's frame decoder (~520 bytes). Raise
+/// it when a message needs more. The CAN link's bound is its own
+/// (`can_link::MAX_MESSAGE`), so a CAN image never reads this.
+#[cfg(any(link_usb, link_uart))]
+pub const MAX_MESSAGE: usize = 512;
+
 /// Outgoing datagrams buffered while the link is busy.
 pub const TX_SLOTS: usize = 8;
 const _: () = assert!(TX_SLOTS > REPLY_RESERVE + 1);
