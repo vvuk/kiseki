@@ -68,9 +68,14 @@ const _: () = {
 
 /// Motors: the board's steppers (`board::MOTOR_COUNT`; 0 on the Eddy USB).
 pub const MOTORS: usize = crate::board::MOTOR_COUNT;
-/// Segment queue depth per motor: 64 as on the STM32 images (48 B per
-/// slot, 12 KiB for four motors); fw-core's minimum without motors.
-pub const QUEUE_DEPTH: usize = if MOTORS == 0 { 2 } else { 64 };
+/// Segment queue depth per motor: the most a device may advertise (127),
+/// as on the STM32 images (48 B per slot, 24 KiB for four motors);
+/// fw-core's minimum without motors.
+pub const QUEUE_DEPTH: usize = if MOTORS == 0 {
+    2
+} else {
+    kiseki_proto::MAX_QUEUE_DEPTH as usize
+};
 /// Scheduled pin toggles held at once: none (no host pins; fw-core then
 /// compiles the `kiseki/pin/toggle` handler out).
 pub const PIN_SLOTS: usize = 0;

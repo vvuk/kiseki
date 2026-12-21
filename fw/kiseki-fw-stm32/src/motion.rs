@@ -133,9 +133,16 @@ const _: () = {
     assert!(SYSTICK_RELOAD < (1 << 24), "SysTick is 24-bit");
 };
 
-/// Segment queue depth per motor. PROPOSED 64 (48 B per slot: 12 KiB for
-/// four motors; the G0B1 has 144 KiB).
-pub const QUEUE_DEPTH: usize = 64;
+/// Segment queue depth per motor: the most a device may advertise
+/// (`kiseki_proto::MAX_QUEUE_DEPTH`, 127), the depth at which the host's
+/// planner spends its whole queue-time budget, except on the F103 (20 KiB
+/// of RAM), which keeps 64. 48 B per slot: 24 KiB for four motors, 48 KiB
+/// for eight (fw/README.md "Segment queue depth").
+pub const QUEUE_DEPTH: usize = if cfg!(chip_family = "f1") {
+    64
+} else {
+    kiseki_proto::MAX_QUEUE_DEPTH as usize
+};
 
 /// Scheduled pin toggles held at once (same as the simulator). Zero when
 /// the board exposes no host pins (`spare-pins`; `board::PIN_COUNT`

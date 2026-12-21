@@ -153,7 +153,8 @@ in the hwtest beans (`beans list -S hwtest`).
   tick. It wraps every 2^32 / 8 MHz = 536.9 s; the wire carries the raw `u32`
   and the host extends it, which only needs readings < 268 s apart.
 * Motors: one per board `stepper`, in board order (SKR: 0 X, 1 Y, 2 Z, 3 E).
-  Segment queue depth 64 per motor (`motion::QUEUE_DEPTH`).
+  Segment queue depth 127 per motor (`motion::QUEUE_DEPTH`; see "Segment
+  queue depth").
 * Motion tick: 10 kHz on the G0 with burst steps (`motion_tick_ticks`
   800, `kiseki_fw_support::step::G0_BURST_PERIOD`; user decision
   2026-11-30, was 20 kHz), 5 kHz on the G0 with precise-interrupt or precise-ring steps (1600), 20 kHz
@@ -1461,6 +1462,41 @@ STM32G0B1RCT6 (256 KiB)**, build with `flash-kib "256"`, or change
 `--no-default-features --features stm32g0b1rc`; that combination is verified to
 build). The RE and RC differ only
 in flash size, so either build runs on either chip as long as the image fits.
+
+## Segment queue depth
+
+Each motor's segment queue holds 127 segments (`motion::QUEUE_DEPTH`),
+the most a device may advertise (`kiseki_proto::MAX_QUEUE_DEPTH`: the
+8-bit sequence and completion counts stay unambiguous up to it). At that
+depth the host's planner spends a quarter of the queue time on a burst
+and the rest at a steady rate (`docs/host-architecture.md`, "Segment
+rate limits"); at 64 it charges more cautiously, and dense short moves
+run slower. The STM32F103 keeps 64: its 20 KiB of RAM leaves the Sovol
+Zero toolhead image 5.3 KiB of stack at that depth, and 127 would take
+another 3 KiB of it.
+
+A slot is 48 bytes; fw-core's shared state is 2200 bytes plus 6192 per
+motor at depth 127 (3168 at 64). Statics and the stack left beside them,
+from the linked test-config images (`llvm-nm`, `SHARED` and
+`_stack_start - _stack_end`):
+
+| image (test config) | chip | motors | `SHARED` | stack |
+|---|---|---|---|---|
+| `skr` | G0B1RE | 4 | 26.3 KiB | 98.1 KiB |
+| `trident-tool` | G0B1CB | 1 | 8.2 KiB | 122.8 KiB |
+| `manta-sockets` | H723 | 8 | 50.5 KiB (DTCM) | 74.2 KiB (DTCM) |
+| `zero-main-precise-dma` | H750 | 3 | 20.3 KiB (DTCM) | 105.1 KiB (DTCM) |
+| `skr-pico` | RP2040 | 4 | 26.3 KiB | 81.8 KiB |
+| `octopus-f446` | F446 | 8 | 50.5 KiB | 67.2 KiB |
+| `sv06-ace-main` | GD32F425 | 4 | 26.3 KiB, UART ring 32 KiB | 48.3 KiB |
+| `zero-toolhead-eddy-lis2dw` | F103 (depth 64) | 1 | 5.2 KiB | 5.3 KiB |
+
+On the H7 the queues sit in the DTCM with the stack ("H7 memory"). The
+UART link's receive ring is sized from the depth ("UART link"). The
+host's in-flight limit (`kiseki_proto::MAX_REQUESTS_IN_FLIGHT`, 128
+unanswered requests per device) does not bound the queue fill: credits
+do, and a request is answered within the link's round trip, long before
+the queue it filled drains.
 
 ## PWM outputs: hardware timer or software (ksk-l3nj)
 
@@ -4400,15 +4436,15 @@ identify (`Uart`).
   writing the ring. Every unread byte is a request or topic the host has
   no answer to. The host's queue runner keeps at most 128 tracked
   requests in flight per device; a triggered move (homing, probing) keeps
-  at most the queue depth, 64, per motor, for every motor of the board at
+  at most the queue depth, 127, per motor, for every motor of the board at
   once (four on the SV06 ACE; a UART board with more is refused at build
   time). Each is a segment enqueue of at most 45 bytes framed; with one
   request of the largest size and half a second of topics beside them
-  that is at most 12 551 bytes unanswered (triggered moves; 6791 for the
+  that is at most 23 891 bytes unanswered (triggered moves; 6791 for the
   queue runner): the ring holds that (a test checks the sums and the
-  receiver at that fill). RAM: the ring takes 16 KiB; the SV06 ACE main
-  image's statics (ring and driver lines included) are 51.4 KiB of the
-  128 KiB used.
+  receiver at that fill). RAM: the ring takes 32 KiB; the SV06 ACE main
+  image's statics (ring and driver lines included) are 79.7 KiB of the
+  128 KiB used, leaving 48.3 KiB of stack.
 * **Errors**: a line error (framing, noise, overrun, parity) is counted and
   logged (the first 16, then every 1024th) and nothing else: the DMA keeps
   receiving, the framing's CRC drops the one frame the bad byte is in, and
@@ -4669,7 +4705,7 @@ charge-only one). The board can be powered from USB alone for this.
            motion_tick_ticks: 800,
            max_segment_order: 3,
            motors: 4,
-           queue_depth: 64,
+           queue_depth: 127,
            pins: 0,
            pin_schedule_depth: 8,
            sensors: 0,

@@ -132,6 +132,7 @@ Image sizes and their budgets are in "Size" in
 | bit-exact segment streaming with credit | tested | `docs/motion.md` |
 | print-time queue with lookahead; the extruder as a motion axis | tested | `docs/host-architecture.md` |
 | cubic segments for dense stretches | tested | `docs/motion.md` |
+| queue-time segment budget per motor; device queues of 127 segments (64 on the STM32F103, which runs dense curves slower) | built | `docs/host-architecture.md` "Segment rate limits" |
 | input shaping (zv, mzv, zvd) | built | `docs/host-architecture.md` |
 | pressure advance | built | `docs/host-architecture.md` |
 | arcs (`G2`, `G3`) | built | user guide, [Supported G-code](../user/11-supported-gcode.md) |

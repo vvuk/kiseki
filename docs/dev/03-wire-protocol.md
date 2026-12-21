@@ -274,8 +274,9 @@ sequenceDiagram
   be the previous one plus one. A gap refuses the segment and raises a
   `SequenceGap` fault.
 * *Credit* is the number of free slots in the motor's queue on the
-  device. Its size is `Capabilities::queue_depth`: 64 on the STM32
-  firmware and in the simulator, 2 on the RP2040, which has no motors.
+  device. Its size is `Capabilities::queue_depth`: 127 on the STM32 and
+  RP2040 firmware and in the simulator, 64 on the STM32F103, 2 on an
+  RP2040 without motors (the Eddy USB).
   Every enqueue reply carries `free` and `completed`. The `Credit` topic
   only wakes the host up. The device sends it when the free slots have
   grown by a quarter of the queue since its last report, and when the

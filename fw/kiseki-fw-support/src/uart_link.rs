@@ -192,7 +192,7 @@ pub fn dma_stream(name: &str) -> Option<(u8, u8)> {
 }
 
 /// Bytes the device's receive ring holds (`kiseki-fw-stm32/src/
-/// uart_link.rs`, `crate::uart_rx`): 16 KiB of main SRAM. There is no flow
+/// uart_link.rs`, `crate::uart_rx`): 32 KiB of main SRAM. There is no flow
 /// control, so the ring must hold everything the host can have sent and
 /// the device not yet read. The device reads a request only once it has
 /// room for the reply, so unread bytes are requests (and topics) the host
@@ -200,21 +200,22 @@ pub fn dma_stream(name: &str) -> Option<(u8, u8)> {
 /// - the queue runner keeps at most `kiseki_proto::MAX_REQUESTS_IN_FLIGHT`
 ///   (128) tracked requests per device outstanding;
 /// - a triggered move's streams (homing, probing, `kiseki_host::motion`)
-///   keep at most the device's queue depth ([`STM32_QUEUE_DEPTH`], 64) per
+///   keep at most the device's queue depth ([`STM32_QUEUE_DEPTH`], 127) per
 ///   motor outstanding, for every motor of the device at once (at most
 ///   [`RING_MOTORS`]).
 ///
 /// Each is a segment enqueue of at most 45 bytes framed (every term at its
 /// widest; about 17 for a typical segment), plus the untracked traffic
-/// ([`UNTRACKED_ALLOWANCE`]). [`ring_bound`] of the larger: 4 x 64 x 45 +
-/// 1031 = 12 551 bytes; the test checks the ring covers it and that the
+/// ([`UNTRACKED_ALLOWANCE`]). [`ring_bound`] of the larger: 4 x 127 x 45 +
+/// 1031 = 23 891 bytes; the test checks the ring covers it and that the
 /// receiver loses nothing when all of it arrives unread.
-pub const RX_RING: usize = 16384;
+pub const RX_RING: usize = 32768;
 
 /// The STM32 firmware's per-motor segment queue depth
 /// (`kiseki-fw-stm32/src/motion.rs` `QUEUE_DEPTH`, which asserts it is
-/// this).
-pub const STM32_QUEUE_DEPTH: usize = 64;
+/// this; the UART link is built on the F4 family only, whose depth is
+/// 127).
+pub const STM32_QUEUE_DEPTH: usize = 127;
 
 /// Most motors of a board with a UART link the ring is sized for (the
 /// SV06 ACE main board drives four; `kiseki-fw-stm32/src/uart_link.rs`
@@ -351,7 +352,7 @@ mod tests {
         assert_eq!(MAX_REQUEST_FRAME, kiseki_link::cobs::max_frame_len(512));
         let runner = ring_bound(kiseki_proto::MAX_REQUESTS_IN_FLIGHT, frame);
         let streams = ring_bound(RING_MOTORS * STM32_QUEUE_DEPTH, frame);
-        assert_eq!((runner, streams), (6791, 12551));
+        assert_eq!((runner, streams), (6791, 23891));
         let bound = runner.max(streams);
         assert!(bound <= RX_RING, "{bound} > {RX_RING}");
         // The receiver at that fill: a DMA stream that wrote `bound` bytes
