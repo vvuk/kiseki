@@ -18,6 +18,20 @@ argument; `Filler::new` takes the motion tick only), and `kiseki-gcode`
 `integration/timed.rs` stays as the scenario harness the ring's
 end-to-end tests run on.
 
+As built, stage 2 (before hwtest 488, user decision 2026-12-21: the
+stages are built on estimates, refitted when measured): `BurstCost` has
+`slot_port` and `slot_ports` (`max(slot, slot_ports) + est(slot_port x
+(ports - 1))` on two or more ports, `BurstCost::at_ports`) and
+`step::F1_BURST_COST` takes every G0 term, 488 not having run, with
+`slot_ports` 29 and `slot_port` 3 from K-1223's count (the G0 `slot_port`
+10, a line through its `slot` and that count at four ports); the G0's and
+F103's one-port refusals and `tables::f1_step_ports` are gone;
+`fw/test-configs/sv08-main.kdl` drives all six motors (limit 1) and
+`full/sv08-main-port-d.kdl` keeps the three-motor port D image for 488
+(limit 24). The simulator keeps its own limit for a G0 board with STEP
+on several ports (its mainboard). The limit rule is unchanged
+(`BurstCost::advertised`).
+
 Read first: `docs/motion.md` ("Step output and the step-rate limit" and
 the sections after it), `docs/dev/06-step-output-and-drivers.md`,
 `docs/proposals/h7-precise-ring-proposal.md` (sections 3 to 6),

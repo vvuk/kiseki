@@ -1,0 +1,13 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// Burst on an STM32G0 with STEP pins on three GPIO ports (a build check
+// board): X on port B, Z on port D with its DIR on port B, E on port C.
+// The several-port slot loop inlined into `emit_pending` in RAM
+// (`tick-in-ram`), its size bounded by fw/check-tick-code.sh.
+test-build board="../boards/stm32g0b1-burst-ports-check.board.kdl" {
+    tick-code
+    clippy
+}
+firmware { unused-motors "Y" "M5" "M6" "M7" "M8"; }

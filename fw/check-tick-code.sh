@@ -29,8 +29,10 @@
 # resolved (rare on v6-M). scripts/check-fw.sh runs it on the SKR images,
 # on one EBB36 image with the accelerometer (which has the accelerometer's
 # flush wake-up in the tick; the bounds are the SKR's, well above the
-# EBB36's counts), on an EBB36 image with no driven motor (below), and on
-# the STM32F103 image (below), not on the H7 or RP2040 images.
+# EBB36's counts), on an EBB36 image with no driven motor (below), on
+# the STM32F103 images (below) and on the burst images with STEP on
+# several ports (the G0 fixture and the SV08 main board, below), not on
+# the H7 or RP2040 images.
 #
 # Updating a bound deliberately: build, run this script, read the counts it
 # prints, and change the bound below in the same change that grew the code,
@@ -141,6 +143,19 @@ SysTick|3550|
 <kiseki_fw_stm32::hal::BoardHal>::emit_pending|700|
 ~::pulse_run_one::<|70|'
 
+# Burst on several STEP ports (build.rs defines `__kiseki_burst_ports`):
+# the several-port slot loop (`step::pulse_run`) is inlined into
+# emit_pending, and there is no `pulse_run_one`. emit_pending must call
+# nothing (NOCALL below): an out-of-line slot loop, or a counter read or
+# wait that became a call, fails. Bounds from the first builds with about
+# 10 % room: the STM32G0 fixture fw/test-configs/full/g0-burst-ports.kdl
+# (three ports, eight motor slots, three driven) 1 180 (bound 1 300); the
+# SV08 main image fw/test-configs/sv08-main.kdl (STM32F103VE, four ports,
+# six motors, the three-load counter read in each wait) 1 217 (bound
+# 1 350).
+CHECKS_PORTS=$(printf '%s\n' "$CHECKS" | grep -v '^~::pulse_run_one::<' | sed 's/^\(<kiseki_fw_stm32::hal::BoardHal>::emit_pending\)|700|/\1|1300|/')
+CHECKS_F1_PORTS=$(printf '%s\n' "$CHECKS_F1" | grep -v '^~::pulse_run_one::<' | sed 's/^\(<kiseki_fw_stm32::hal::BoardHal>::emit_pending\)|700|/\1|1350|/')
+
 # An STM32F103 image with no driven motor (its extruder left unused, e.g.
 # the logging-on image with both sensors, which has no room for it):
 # no segment or step functions; checked are SysTick and the chore.
@@ -178,6 +193,10 @@ if "$READOBJ" -A "$ELF" | grep -A1 'TagName: CPU_arch$' | grep -q 'Description: 
   if "$NM" --defined-only "$ELF" | grep -q ' __kiseki_no_motors$'; then
     echo "check-tick-code: STM32F103 (ARMv7-M) image with no driven motor"
     CHECKS=$CHECKS_F1_NO_MOTORS
+  elif "$NM" --defined-only "$ELF" | grep -q ' __kiseki_burst_ports$'; then
+    echo "check-tick-code: STM32F103 (ARMv7-M) burst image on several STEP ports"
+    CHECKS=$CHECKS_F1_PORTS
+    NOCALL='<kiseki_fw_stm32::hal::BoardHal>::emit_pending'
   else
     echo "check-tick-code: STM32F103 (ARMv7-M) image"
     CHECKS=$CHECKS_F1
@@ -185,6 +204,10 @@ if "$READOBJ" -A "$ELF" | grep -A1 'TagName: CPU_arch$' | grep -q 'Description: 
 elif "$NM" --defined-only "$ELF" | grep -q ' __kiseki_no_motors$'; then
   echo "check-tick-code: image with no driven motor"
   CHECKS=$CHECKS_NO_MOTORS
+elif "$NM" --defined-only "$ELF" | grep -q ' __kiseki_burst_ports$'; then
+  echo "check-tick-code: burst step output image on several STEP ports"
+  CHECKS=$CHECKS_PORTS
+  NOCALL='<kiseki_fw_stm32::hal::BoardHal>::emit_pending'
 elif "$NM" -C --defined-only "$ELF" | grep -q 'kiseki_fw_stm32::precise_ring::RING$'; then
   if "$NM" -C --defined-only "$ELF" | grep -q 'motor_group::GroupMerger<.*>::tick_end'; then
     echo "check-tick-code: precise-ring step output image with motor groups"
@@ -195,6 +218,7 @@ elif "$NM" -C --defined-only "$ELF" | grep -q 'kiseki_fw_stm32::precise_ring::RI
   fi
 fi
 fail=0
+NOCALL=${NOCALL:-}
 echo "$CHECKS" | while IFS='|' read -r name max allow; do
   range=$(awk -v f="$name" '{
       s=$0; sub(/^[0-9a-f]+ [0-9a-f]+ [tT] /,"",s);
@@ -228,6 +252,13 @@ echo "$CHECKS" | while IFS='|' read -r name max allow; do
   echo "check-tick-code: $name: $n instructions (bound $max), wide calls: ${calls:-none} (allowed: ${allow:-none})"
   if [ "$n" -gt "$max" ]; then
     echo "check-tick-code: FAIL $name over its bound"; exit 1
+  fi
+  if [ "$name" = "$NOCALL" ]; then
+    any=$(printf '%s\n' "$body" | grep -cE '\sblx?\s' || true)
+    echo "check-tick-code: $name: $any calls (none allowed: the slot loop inlined)"
+    if [ "$any" -ne 0 ]; then
+      echo "check-tick-code: FAIL $name calls a function"; exit 1
+    fi
   fi
   # Allowed counts are maxima: fewer calls (an image with less
   # instrumentation, e.g. `bench-lean`) pass; a helper not listed, or

@@ -183,10 +183,10 @@ in the hwtest beans (`beans list -S hwtest`).
   back to back at the start of the burst, not spread across the tick.
   **Limit per motor and tick** from the burst cost model fitted by
   hardware test #73 (`kiseki_fw_support::step::G0_BURST_COST`,
-  `docs/motion.md` "Burst cost model"), for the driven motors: SKR (four)
-  **14 = 140 000 steps/s per motor**, EBB36 (one) 25 = 250 000 (PROPOSED,
-  pending hardware test #186; cap 25); a larger sample is emitted in full
-  (position stays right) and then raises a `Late` / `StopMotion` fault on
+  `docs/motion.md` "Burst cost model"), for the driven motors and STEP
+  ports: SKR (four) **12 = 120 000 steps/s per motor**, EBB36 (one) 25
+  = 250 000 (PROPOSED, pending hardware test #186; cap 25); a larger
+  sample is emitted in full (position stays right) and then raises a `Late` / `StopMotion` fault on
   that motor (detail = step count).
 * Tick overrun: a motion interrupt body longer than its period (G0 burst
   800, timed 1600, H723 400 device ticks) on 3 consecutive ticks while a
@@ -1739,7 +1739,11 @@ the drivers on board, each with its own EN pin.
 
 `fw/check-tick-code.sh <elf>` (in `scripts/check-fw.sh`, right after the
 build of each test config whose header names `tick-code`: the SKR images,
-the EBB36 eddy probe + accelerometer image, the Sovol Zero toolhead's)
+the EBB36 eddy probe + accelerometer image, the Sovol Zero toolhead's, and
+the burst images with STEP on several ports, the SV08 main board's and
+the G0 fixture `full/g0-burst-ports.kdl`, where it also fails an
+`emit_pending` that calls anything: the several-port slot loop must be
+inlined into it, in RAM on the G0)
 disassembles the image and fails if
 `motion::run_chore` (the chore of the tick, out of line; since ksk-dhie
 step 3 the fast path is inlined into `SysTick`), `motion::start_segment`,
@@ -3302,8 +3306,13 @@ cargo fw build --board sovol-zero-toolhead
   CAN nonce mixes ADC noise (temperature sensor and VREFINT) and the tick;
   the LSI jitter source of the G0 is not built for the F1 (only the
   high-density parts' TIM5 channel 4 can take the LSI; the xB has none).
-* **Motion tick** 10 kHz (the G0's burst period and step-slot cost model:
-  unmeasured on the F103). Interrupt priorities: 4 bits, the H723's
+* **Motion tick** 10 kHz (the G0's burst period; the burst cost model
+  `step::F1_BURST_COST` takes the G0's terms and a several-port slot
+  estimate, all unmeasured on the F103). Its one-port `slot` is the G0's
+  8 device ticks; by count of the F103's single-port loop it is about
+  18, so the limits of an image with two or more motors on one port are
+  above what the count supports (`docs/motion.md` "Burst cost model"); the
+  one-motor toolhead images are the least affected. Interrupt priorities: 4 bits, the H723's
   register values.
 * **USB link (ksk-pirk).** An F1 image runs USB (the USB FS device,
   CDC-ACM like the other STM32 images) or CAN, never both: the F103's USB
@@ -3480,7 +3489,7 @@ Board files `configs/boards/sovol-sv08-toolhead.board.kdl` and
 
 ```sh
 cargo fw build --board sovol-sv08-toolhead
-cargo fw build --test-config fw/test-configs/sv08-main.kdl   # port D's motors only (below)
+cargo fw build --test-config fw/test-configs/sv08-main.kdl   # all six motors (below)
 ```
 
 * **Toolhead.** An STM32F103CB (LQFP48, by its schematic sheet) behind
@@ -3504,20 +3513,21 @@ cargo fw build --test-config fw/test-configs/sv08-main.kdl   # port D's motors o
   F103's lines: TIM6/TIM7 and DMA2 channels 3/4 (`socket_bus_f1hd.rs`,
   `docs/tmc2209.md` "The STM32F103 high-density lines"); the line check
   of `cargo fw plan` accepts them.
-* **One STEP port.** The F103's burst step output writes one GPIO port
-  (the G0's counted loop and cost model, `step::max_steps_per_tick`);
-  the board's STEP pins are on four (PE2, PB8, PD3/PD7/PD11, PC0), so
-  `cargo fw plan` and `cargo fw build` both refuse the whole board (one
-  rule, `tables::f1_step_ports`, naming the ports and their motors), and
-  build it with the motors outside one port left unused (`firmware {
-  unused-motors ...; }`). `fw/test-configs/sv08-main.kdl` drives port D's
-  motors (Z1, Z2, Z4, three lines) with X, Y and Z3 unused; step output
-  on several STEP ports is still open (K-1223).
+* **Four STEP ports.** The board's STEP pins are on four GPIO ports
+  (X PE2, Y PB8, Z1/Z2/Z4 PD3/PD7/PD11, Z3 PC0); the F103's burst output
+  writes them in the several-port slot loop (`step::F1_BURST_COST` at
+  four ports, `docs/motion.md` "Several GPIO ports"). Its limit with all
+  six motors is **1 step per 10 kHz tick** (10 000 steps/s per motor,
+  125 mm/s at 80 steps/mm; ESTIMATE, the reversal catch-up tick
+  deciding); with fewer driven motors (`firmware { unused-motors ...;
+  }`) it rises: port D's three motors alone (X, Y and Z3 unused, the
+  single-port loop; `fw/test-configs/full/sv08-main-port-d.kdl`) 24. Its
+  most complete image is `fw/test-configs/sv08-main.kdl` (all six
+  motors and six lines; `check-tick-code.sh` bounds its `emit_pending`).
 * **Frames.** That image passes the stack frame check
   (`check-stack-frames.sh`, budget 1 536 bytes): the largest frame is the
-  boot step of the board halves (1 416 bytes, "Boot stack"), the main
-  task's poll 280 bytes. The driver lines reach the tasks through a
-  static ("The tasks' future").
+  boot step of the board halves (1 408 bytes, "Boot stack"). The driver
+  lines reach the tasks through a static ("The tasks' future").
 * **The VE build check.** `fw/test-configs/f1-ve-usb-katapult.kdl` on
   the fixture board `fw/test-configs/boards/stm32f103ve-usb-check.board.kdl`
   (no real board) compiles the `stm32f103ve` feature with one motor, a

@@ -1,0 +1,9 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// An options file (not a test config) for scripts/check-fw.sh full: burst
+// with eight motors on three STEP ports of an STM32G0, a limit of 0, which
+// the firmware's build.rs refuses. cargo fw plan refuses it earlier, so
+// the script feeds build.rs this file directly.
+board "fw/test-configs/boards/stm32g0b1-burst-ports-check.board.kdl"

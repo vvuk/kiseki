@@ -101,18 +101,26 @@ bfw --test-config fw/test-configs/full/f1-xe-usb-katapult.kdl
 bfw --test-config fw/test-configs/f1-ve-usb-katapult.kdl
 # The SV08 toolhead (STM32F103CB) on USB, its extruder driver on the
 # USART3 single wire. The SV08 main board (STM32F103VE, high density): six
-# driver lines on TIM6/TIM7 and DMA2; the whole board is refused for its
-# STEP pins on four ports (the F103 builds one; plan and build share the
-# rule), so its test config drives the port D motors only. When step output
-# on several ports is built, this refusal becomes a plan. The Mellow Fly
+# driver lines on TIM6/TIM7 and DMA2, its six motors' STEP pins on four
+# ports (burst over several ports). The Mellow Fly
 # SHT36 V3 (RP2040) is a board file without firmware: it plans, and only a
 # build shows its refusal (its driver line is not a UART pin;
 # kiseki-fw-support's test of the RP2040 motor table, `rp2040_motors`).
 bfw --board sovol-sv08-toolhead
 bfw --test-config fw/test-configs/sv08-toolhead.kdl
-expect_refusal 'builds step output for one STEP port only; build with the motors of the other ports unused' \
-    cargo fw plan --board sovol-sv08-main
+bfw --board sovol-sv08-main
 bfw --test-config fw/test-configs/sv08-main.kdl
+bfw --test-config fw/test-configs/full/sv08-main-port-d.kdl
+# Burst on an STM32G0 with STEP on three ports (a build check board):
+# three motors plan; all eight driven is a limit of 0, refused by the plan
+# as by the build; precise-ring there is refused (the G0 player writes one
+# STEP port).
+bfw --test-config fw/test-configs/full/g0-burst-ports.kdl
+expect_refusal 'burst step output: a motion tick with 8 motors on 3 STEP ports at one step per tick does not fit (G0_BURST_COST' \
+    cargo fw plan --board fw/test-configs/boards/stm32g0b1-burst-ports-check.board.kdl
+expect_refusal 'the STM32G0 player writes one STEP port; STEP pins are on 3 ports' \
+    cargo fw plan --board fw/test-configs/boards/stm32g0b1-burst-ports-check.board.kdl \
+    --config-node 'firmware { step-output "precise-ring"; unused-motors "Y" "M5" "M6" "M7" "M8"; }'
 
 # Every device of the representative printer configs.
 bfw --config configs/printers/ender3-skr-mini-test-fixture.kdl --device main

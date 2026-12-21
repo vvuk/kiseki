@@ -1,0 +1,79 @@
+// Board definition: STM32G0B1 burst on three STEP ports build check
+// (NOT A REAL BOARD).
+// Format: Kiseki board definition (docs/board-definition.md). KDL v2.
+//
+// A build-check fixture for the burst step output on an STM32G0 with STEP
+// pins on several GPIO ports: no repo G0 board has STEP on more than one
+// port. Eight motors with STEP on ports B, C and D; Z's DIR is on port B,
+// another port than its STEP. All eight driven is a burst limit of 0,
+// which the plan and the build refuse (scripts/check-fw-config.sh,
+// scripts/check-fw.sh full); fw/test-configs/full/g0-burst-ports.kdl
+// drives X, Z and E, three motors on the three ports. Never flash such an
+// image; it exists to compile, size and check the several-port slot loop.
+
+format-version 1
+
+board {
+    name "STM32G0B1 burst on three STEP ports build check (no real board)"
+    vendor "none"
+    revision "none"
+}
+
+mcu "STM32G0B1RE" {
+    hse-hz 8_000_000
+    bootloader "katapult" offset=0x2000
+    flash-kib 512
+    swd swdio="PA13" swclk="PA14"
+}
+
+link "usb" {
+    usb dp="PA12" dm="PA11"
+}
+
+stepper "X" connector="M1" {
+    step "PB13"
+    dir "PB12"
+    enable "PB14" active-low=#true
+}
+
+stepper "Y" connector="M2" {
+    step "PB10"
+    dir "PB2"
+    enable "PB11" active-low=#true
+}
+
+stepper "Z" connector="M3" {
+    step "PD2"
+    dir "PB4"
+    enable "PD1" active-low=#true
+}
+
+stepper "E" connector="M4" {
+    step "PC6"
+    dir "PC7"
+    enable "PC8" active-low=#true
+}
+
+stepper "M5" connector="M5" {
+    step "PC0"
+    dir "PC1"
+    enable "PC2" active-low=#true
+}
+
+stepper "M6" connector="M6" {
+    step "PC3"
+    dir "PC4"
+    enable "PC9" active-low=#true
+}
+
+stepper "M7" connector="M7" {
+    step "PD3"
+    dir "PD4"
+    enable "PD5" active-low=#true
+}
+
+stepper "M8" connector="M8" {
+    step "PD6"
+    dir "PD8"
+    enable "PD9" active-low=#true
+}

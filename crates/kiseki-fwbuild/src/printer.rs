@@ -220,13 +220,24 @@ pub fn resolve_stm32(
             )
         })?;
     }
-    // The STM32F103 step output writes one STEP port (the build script's
-    // check, the same function).
-    if kiseki_fw_support::chip::Family::of_chip(&d.board.mcu.chip)
-        == Some(kiseki_fw_support::chip::Family::F1)
-    {
-        tables::f1_step_ports(&res, &d.board.mcu.chip)
-            .map_err(|e| fail(&d.origin, format!("board {}: {e}", d.board.id)))?;
+    // Burst on the G0 and the F103: a limit of 0 (not one step per tick
+    // fits the period with the driven motors on their STEP ports) is
+    // refused, as the build script refuses it, with its message.
+    let burst = fw.step_output.as_ref().is_none_or(|s| s.value == "burst");
+    let burst_chip = match family {
+        ChipFamily::G0 => Some((kiseki_fw_support::step::BurstChip::G0, "G0_BURST_COST")),
+        ChipFamily::F1 => Some((kiseki_fw_support::step::BurstChip::F1, "F1_BURST_COST")),
+        _ => None,
+    };
+    if burst && let Some((chip, cost)) = burst_chip {
+        let ports = tables::step_ports(&res).len() as u32;
+        let driven = res.motors.iter().filter(|m| !m.unused).count() as u32;
+        if kiseki_fw_support::step::max_steps_per_tick(chip, ports, driven) == Some(0) {
+            return Err(format!(
+                "device `{}`: board {}: burst step output: a motion tick with {driven} motors on {ports} STEP ports at one step per tick does not fit ({cost}; kiseki_fw_support::step::max_steps_per_tick)",
+                d.name, d.board.id
+            ));
+        }
     }
     // The buses, with the spare pins and the motors settled as the build
     // script does: the accelerometer and its SPI bus, the drivers' bus, the

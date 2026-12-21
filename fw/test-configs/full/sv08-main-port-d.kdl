@@ -1,0 +1,13 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// The Sovol SV08 main board (STM32F103VE) with the motors whose STEP pins
+// are on port D only (Z1, Z2, Z4, three driver lines): the F103's
+// single-port slot loop with three motors (limit 24), the image the
+// F103 burst tick-bench sweep measures. X, Y and Z3 (ports E, B, C) are
+// unused.
+test-build board="sovol-sv08-main" {
+    clippy
+}
+firmware { unused-motors "X" "Y" "Z3"; }

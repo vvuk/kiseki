@@ -1770,34 +1770,6 @@ pub fn check_safe_ports(r: &Resources, ports: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-/// The STM32F103 step output writes one STEP port: refuse a board whose
-/// driven motors' STEP pins are on more. Names the ports with their motors
-/// and the way out (`unused-motors` for the motors of the other ports).
-/// The build script and `cargo fw plan` both call it, so they agree.
-pub fn f1_step_ports(r: &Resources, chip: &str) -> Result<(), String> {
-    let ports = step_ports(r);
-    if ports.len() <= 1 {
-        return Ok(());
-    }
-    let list: Vec<String> = ports
-        .iter()
-        .map(|p| {
-            let names: Vec<&str> = r
-                .motors
-                .iter()
-                .filter(|m| !m.unused && port_pin(&m.step.pin).map(|(q, _)| q) == Some(*p))
-                .map(|m| m.name.as_str())
-                .collect();
-            format!("port {}: {}", (b'A' + p) as char, names.join(", "))
-        })
-        .collect();
-    Err(format!(
-        "STEP pins on {} GPIO ports ({}): {chip} builds step output for one STEP port only; build with the motors of the other ports unused (`firmware {{ unused-motors ...; }}`; fw/test-configs/sv08-main.kdl drives port D's motors only; step output on several ports: docs/motion.md \"Step output\")",
-        ports.len(),
-        list.join("; ")
-    ))
-}
-
 /// The GPIO ports (A = 0) carrying a STEP pin of `r`'s motors, ascending:
 /// the build's STEP port list (`board::STEP_PORTS`; a motor's
 /// `StepPin::port` is its index here).
@@ -7258,31 +7230,6 @@ mod tests {
         );
         let r = table(&b, &[], None, "", H7).unwrap();
         assert_eq!(entries(&r), vec![None, None, Some((T2209, 3, Route::Line))]);
-    }
-
-    /// The F1 step-port rule, shared by `cargo fw plan` and the build.
-    #[test]
-    fn f1_step_ports_refuses_several_and_names_the_way_out() {
-        let b = board_file("sovol-sv08-main");
-        let mut r = table(&b, &[], None, "", F1).unwrap();
-        let e = f1_step_ports(&r, "STM32F103VE").unwrap_err();
-        assert!(
-            e.contains("STEP pins on 4 GPIO ports")
-                && e.contains("port D: ")
-                && e.contains("unused-motors")
-                && !e.contains("no such board"),
-            "{e}"
-        );
-        // The motors outside port D unused: one port, accepted.
-        let keep: Vec<String> = r
-            .motors
-            .iter()
-            .filter(|m| port_pin(&m.step.pin).map(|(p, _)| p) != Some(3))
-            .map(|m| m.name.clone())
-            .collect();
-        let keep: Vec<&str> = keep.iter().map(String::as_str).collect();
-        park_motors(&mut r, &keep).unwrap();
-        assert!(f1_step_ports(&r, "STM32F103VE").is_ok());
     }
 
     /// The Sovol SV08 main board (STM32F103VE, high density): its six

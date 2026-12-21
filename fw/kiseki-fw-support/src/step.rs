@@ -221,8 +221,14 @@ impl SlotCost {
 ///   segment (`segment`).
 ///
 /// `est(x)` = `x` plus [`BurstCost::margin_pct`] percent: the margin on the
-/// ESTIMATED terms (`plan`, `run`, `dir`). The MEASURED terms (`other`,
-/// `motor`, `emit`, `slot`) carry none.
+/// ESTIMATED terms (`plan`, `run`, `dir`, `slot_port`). The MEASURED terms
+/// (`other`, `motor`, `emit`, `slot`) carry none.
+///
+/// `slot` is one STEP port's slot; on `p` ports (`p` at least 2) a slot
+/// costs `max(slot, slot_ports) + est(slot_port x (p - 1))`
+/// ([`BurstCost::at_ports`], the model the limit of a `p`-port build comes
+/// from): `slot_ports` is the several-port loop's own fixed part where it
+/// costs more than the single-port loop.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BurstCost {
     /// Per tick, once (also in a catch-up tick): SysTick entry and exit,
@@ -243,8 +249,16 @@ pub struct BurstCost {
     pub run: u32,
     /// The DIR writes and the setup wait before the first slot.
     pub dir: u32,
-    /// One parallel step slot (high and low waits, pin writes, loop).
+    /// One parallel step slot on one STEP port (high and low waits, pin
+    /// writes, loop: the single-port loop).
     pub slot: u32,
+    /// Per slot and STEP port beyond the first: the slot loop over several
+    /// ports ([`BurstCost::at_ports`]). ESTIMATED: carries the margin.
+    pub slot_port: u32,
+    /// The several-port slot loop's slot before its per-port part (its
+    /// intercept), where it is above `slot` (0: `slot`). Like `slot`, no
+    /// margin.
+    pub slot_ports: u32,
     /// Per motor in a reversal catch-up tick: its segment end and start
     /// (`segment_done`, `start_segment`, out of line in flash).
     pub segment: u32,
@@ -301,6 +315,8 @@ pub const H7_BURST_PERIOD: u32 = 400;
 ///   possibly the thermal one (about 186), so a reversal tick from this
 ///   model already holds up to one chore. An estimate from one
 ///   measurement, no margin (a residual, not counted code); refit by #189.
+/// * `slot_port` 10: ESTIMATED ([`G0_SLOT_PORT`]); the one-port images
+///   (every G0 board here) do not use it.
 /// * `margin_pct` 25 on the ESTIMATED terms.
 /// * budget: one sample per motor within the overrun guard's window rule,
 ///   7/8 of the period ([`crate::tick_guard::budget`]: 700); a catch-up
@@ -333,10 +349,64 @@ pub const G0_BURST_COST: BurstCost = BurstCost {
     run: 27,
     dir: 10,
     slot: 8,
+    slot_port: G0_SLOT_PORT,
+    slot_ports: 0,
     segment: 37,
     margin_pct: 25,
     period: G0_BURST_PERIOD,
 };
+
+/// [`G0_BURST_COST`]'s `slot_port`, 10 device ticks per slot and STEP
+/// port beyond the first (13 with the margin): ESTIMATED, a line through
+/// the one-port `slot` (8) and the F103's count of the four-port loop
+/// (37: (37 - 8) / 3 = 9.7, rounded up), on the safe side for the G0. By
+/// count of a two-port G0 build (a scratch board, slot loop inlined into
+/// `emit_pending` in RAM): per edge and port about seven instructions (a
+/// bounds check, the GPIO base and the word from the stack, the store on
+/// the single-cycle IOPORT), about 13 cycles, and about 8 more per edge to
+/// pick the ports; the counter read is one load. A second port adds about
+/// 40 cycles per slot, 5 device ticks, against the model's 13. No G0 board
+/// here has STEP on several ports.
+const G0_SLOT_PORT: u32 = 10;
+
+/// STM32F103 at 72 MHz (Cortex-M3, code from flash at two wait states),
+/// burst output at 10 kHz ([`G0_BURST_PERIOD`], 8 MHz device tick: TIM2
+/// cascaded into TIM3). ESTIMATES until a tick-bench sweep on an F103
+/// measures them:
+///
+/// * `other`, `motor`, `emit`, `plan`, `run`, `dir`, `slot`, `segment`:
+///   [`G0_BURST_COST`]'s (an M3 at 72 MHz from flash does about as much
+///   per cycle as the G0's M0+ at 64 MHz from RAM). The one-port images
+///   keep the G0's limits with them. By count the F103's single-port slot
+///   (`pulse_run_one`: the BSRR store on APB2, the ODR read and DSB, the
+///   three-load counter read of `TickTimer::now_raw` on APB1 and the wait's
+///   poll read, about 80 core cycles per edge) is about 18 device ticks,
+///   not 8: the G0's figure is optimistic for the F103, and the one-port
+///   limits for two or more motors are above what the count supports.
+/// * `slot_ports` 29 and `slot_port` 3 ([`F1_SLOT_PORTS`],
+///   [`F1_SLOT_PORT`]): ESTIMATED from the count of the several-port loop
+///   in the SV08 main image (four STEP ports, opt-level 2): per edge six
+///   instructions per port with a pulse (10 to 13 cycles), the ODR read
+///   and DSB, and the three-load counter read that starts the wait and the
+///   one that ends it: about 2 x (130 + 12 p) cycles per slot on `p`
+///   ports, 29 device ticks plus about 2.7 per port beyond the first (32,
+///   34 and 37 on two, three and four ports). With the margin on the
+///   per-port part a slot costs 33, 37 and 41 ticks: at or above the count
+///   on every port count.
+///
+/// Six motors on four ports (the SV08 main board): 1 step per tick, the
+/// reversal catch-up tick deciding.
+pub const F1_BURST_COST: BurstCost = BurstCost {
+    slot_port: F1_SLOT_PORT,
+    slot_ports: F1_SLOT_PORTS,
+    ..G0_BURST_COST
+};
+
+/// [`F1_BURST_COST`]'s `slot_port`: ESTIMATED (see there).
+const F1_SLOT_PORT: u32 = 3;
+
+/// [`F1_BURST_COST`]'s `slot_ports`: ESTIMATED (see there).
+const F1_SLOT_PORTS: u32 = 29;
 
 /// The RP2040's burst motion tick in 125 ns units: 800, 10 kHz, as the
 /// G0's ([`G0_BURST_PERIOD`]). The RP2040's device tick is 1 MHz; the cost
@@ -380,6 +450,9 @@ pub const RP2040_BURST_COST: BurstCost = BurstCost {
     run: 18,
     dir: 8,
     slot: 7,
+    // One store to the SIO bank per edge whatever pins step (`emit_sio`).
+    slot_port: 0,
+    slot_ports: 0,
     segment: 20,
     margin_pct: 25,
     period: RP2040_BURST_PERIOD,
@@ -539,6 +612,32 @@ impl BurstCost {
             u32::MAX
         } else {
             v as u32
+        }
+    }
+
+    /// The model of a build whose STEP pins are on `ports` GPIO ports: a
+    /// slot costs `max(slot, slot_ports) + est(slot_port x (ports - 1))`
+    /// (0 and 1 port: `slot`). The result's `slot_port` and `slot_ports`
+    /// are 0 (they are already in `slot`).
+    pub const fn at_ports(&self, ports: u32) -> BurstCost {
+        if ports <= 1 {
+            return BurstCost {
+                slot_port: 0,
+                slot_ports: 0,
+                ..*self
+            };
+        }
+        let base = if self.slot_ports > self.slot {
+            self.slot_ports
+        } else {
+            self.slot
+        };
+        let extra = self.est(self.slot_port.saturating_mul(ports.saturating_sub(1)));
+        BurstCost {
+            slot: base.saturating_add(extra),
+            slot_port: 0,
+            slot_ports: 0,
+            ..*self
         }
     }
 
@@ -780,25 +879,32 @@ impl<const N: usize> Default for StepBuffer<N> {
     }
 }
 
-/// Step limit (whole steps per motor per motion tick) of a burst build:
-/// `h7` = STM32H723 at 400 MHz, else STM32G0B1 at 64 MHz; `ports` = GPIO
-/// ports carrying a STEP pin; `motors` = motors the build drives. `None`:
-/// not built. G0: one port only (the counted 73-cycle loop; no G0 board
-/// here spans ports, so a multi-port G0 loop would be unmeasured and
-/// unused: refused), [`G0_BURST_COST`]'s [`BurstCost::advertised`] for
-/// `motors` (PROPOSED; 0 when not one step fits: the build refuses that).
-/// H7: [`H7_SLOT_COST`] (ESTIMATE, not measured).
-pub const fn max_steps_per_tick(h7: bool, ports: u32, motors: u32) -> Option<u32> {
+/// The chip of a burst build whose limit [`max_steps_per_tick`] gives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BurstChip {
+    /// STM32G0B1 at 64 MHz: [`G0_BURST_COST`].
+    G0,
+    /// STM32F103 at 72 MHz: [`F1_BURST_COST`].
+    F1,
+    /// STM32H723 or H750 at 400 MHz: [`H7_SLOT_COST`].
+    H7,
+}
+
+/// Step limit (whole steps per motor per motion tick) of a burst build on
+/// `chip`; `ports` = GPIO ports carrying a STEP pin; `motors` = motors the
+/// build drives. `None`: more ports than [`PORTS`], not built. G0 and F1:
+/// [`BurstCost::advertised`] of the chip's model at `ports`
+/// ([`BurstCost::at_ports`]) for `motors` (0 when not one step fits: the
+/// build refuses that). H7: [`H7_SLOT_COST`] (ESTIMATE, not measured).
+pub const fn max_steps_per_tick(chip: BurstChip, ports: u32, motors: u32) -> Option<u32> {
     if ports > PORTS as u32 {
         return None;
     }
-    if h7 {
-        Some(H7_SLOT_COST.limit(if ports == 0 { 1 } else { ports }))
-    } else if ports <= 1 {
-        Some(G0_BURST_COST.advertised(motors))
-    } else {
-        None
-    }
+    Some(match chip {
+        BurstChip::H7 => H7_SLOT_COST.limit(if ports == 0 { 1 } else { ports }),
+        BurstChip::G0 => G0_BURST_COST.at_ports(ports).advertised(motors),
+        BurstChip::F1 => F1_BURST_COST.at_ports(ports).advertised(motors),
+    })
 }
 
 /// Device ticks of one step slot (high + low waits) at `tick_hz`, not
@@ -1159,6 +1265,11 @@ fn pulse_run_one<IO: StepIo>(io: &mut IO, w_on: u32, w_off: u32, n: u32, t: Step
 /// `n` step slots with fixed edge words. One port (P = 1: SKR Mini E3,
 /// EBB36) is one store per edge; several ports are one store per port with
 /// a pulse in this run (a port whose motors are all done is not written).
+/// Inlined into `emit` (and with it into the board's `emit_pending`) by
+/// the compiler's choice: `fw/check-tick-code.sh` fails a several-port
+/// image whose `emit_pending` calls anything, and a `tick-in-ram` build
+/// places an out-of-line copy in RAM too (`RAMTEXT_BURST_PORTS_OUT_OF_LINE`
+/// in the STM32 build script).
 fn pulse_run<const P: usize, IO: StepIo>(
     io: &mut IO,
     on: &PortWords<P>,
@@ -1492,6 +1603,87 @@ mod tests {
         assert_eq!(b.count, 1 << 31);
     }
 
+    /// The limits of every image built today, pinned: every G0 and F103
+    /// image has its STEP pins on one port (G0 and F103 one-port rule,
+    /// one to eight driven motors), the H7 its slot estimate for one to
+    /// eight ports and eight motors, the F4 its slot estimate, the RP2040
+    /// its fitted model. A cost model change must leave these as they are.
+    #[test]
+    fn todays_image_limits_are_pinned() {
+        for chip in [BurstChip::G0, BurstChip::F1] {
+            for ports in [0, 1] {
+                let one_port: Vec<u32> = (0..=8)
+                    .map(|m| max_steps_per_tick(chip, ports, m).unwrap())
+                    .collect();
+                assert_eq!(one_port, [25, 25, 25, 24, 12, 4, 2, 1, 0], "{chip:?}");
+            }
+        }
+        let h7: Vec<u32> = (1..=8)
+            .map(|p| max_steps_per_tick(BurstChip::H7, p, 8).unwrap())
+            .collect();
+        assert_eq!(h7, [20, 19, 17, 16, 15, 14, 13, 12]);
+        for p in 1..=4 {
+            assert_eq!(F4_SLOT_COST.limit(p), 25);
+        }
+        for m in 1..=4 {
+            assert_eq!(rp2040_max_steps_per_tick(m), 25);
+        }
+    }
+
+    /// Burst on several STEP ports (G0 and F103): the slot grows by the
+    /// estimated per-port term with its margin; one port is the one-port
+    /// model unchanged; the SV08 main board's six motors on four ports get
+    /// 1 step per tick, the reversal catch-up tick deciding.
+    #[test]
+    fn several_port_burst_model() {
+        for c in [G0_BURST_COST, F1_BURST_COST] {
+            let one = BurstCost {
+                slot_port: 0,
+                slot_ports: 0,
+                ..c
+            };
+            assert_eq!(c.at_ports(0), one);
+            assert_eq!(c.at_ports(1), one);
+            // `at_ports` is idempotent on its result.
+            assert_eq!(c.at_ports(4).at_ports(4), c.at_ports(4));
+        }
+        let slots = |c: BurstCost| -> Vec<u32> { (1..=5).map(|p| c.at_ports(p).slot).collect() };
+        assert_eq!(slots(G0_BURST_COST), [8, 21, 33, 46, 58]);
+        // The simulator's G0 mainboard: seven motors on three ports 0 (the
+        // build refuses it), the CoreXY printer's six on two ports 2.
+        assert_eq!(max_steps_per_tick(BurstChip::G0, 3, 7), Some(0));
+        assert_eq!(max_steps_per_tick(BurstChip::G0, 2, 6), Some(2));
+        // The G0 fixture board (fw/test-configs/boards/
+        // stm32g0b1-burst-ports-check): eight motors on three ports 0
+        // (refused), three 5.
+        assert_eq!(max_steps_per_tick(BurstChip::G0, 3, 8), Some(0));
+        assert_eq!(max_steps_per_tick(BurstChip::G0, 3, 3), Some(5));
+        assert_eq!(slots(F1_BURST_COST), [8, 33, 37, 41, 44]);
+        // At or above the count of the SV08 main image's several-port loop
+        // on every port count: 29 device ticks and about 2.7 per port
+        // beyond the first (32, 34, 37 on two, three, four ports).
+        for (p, count) in [(2, 32), (3, 34), (4, 37)] {
+            assert!(F1_BURST_COST.at_ports(p).slot >= count, "{p}");
+        }
+        let f1 = |p, m| max_steps_per_tick(BurstChip::F1, p, m).unwrap();
+        let l = |p| (1..=8).map(|m| f1(p, m)).collect::<Vec<u32>>();
+        assert_eq!(l(2), [10, 8, 5, 3, 2, 1, 0, 0]);
+        assert_eq!(l(3), [9, 7, 5, 3, 2, 1, 0, 0]);
+        assert_eq!(l(4), [8, 6, 4, 3, 2, 1, 0, 0]);
+        // SV08 main, six motors on ports E, B, D, C: 1 step per tick, the
+        // reversal catch-up tick deciding.
+        let c = F1_BURST_COST.at_ports(4);
+        assert_eq!(c.advertised(6), 1);
+        assert_eq!(c.reversal_cost(6, 1), 1130);
+        assert_eq!(c.reversal_cost(6, 2), 1280);
+        assert!(c.reversal_cost(6, 2) > c.catch_up_budget());
+        assert_eq!(c.tick_cost(6, 1), 509);
+        assert!(c.tick_cost(6, 1) <= c.advertised_budget());
+        assert!(c.catch_up_cost(6, 1) <= c.catch_up_budget());
+        // 10 000 steps/s per motor: 125 mm/s at 80 steps/mm.
+        assert_eq!(max_step_rate(10_000, 1), 10_000);
+    }
+
     #[test]
     fn burst_fits_tick_at_limit() {
         // Slot waits: 6 ticks (750 ns); with the cycle-counted loop
@@ -1697,9 +1889,8 @@ mod tests {
         assert_eq!(c.catch_up_cost(4, 14), 110 + 8 * 33 + 80 + 28 * 8 + 159);
         assert!(c.worst_catch_up_cost(4, 12) <= c.catch_up_budget());
         assert!(c.worst_catch_up_cost(3, 24) <= c.catch_up_budget());
-        assert_eq!(max_steps_per_tick(false, 1, 4), Some(12));
-        assert_eq!(max_steps_per_tick(false, 1, 1), Some(25));
-        assert_eq!(max_steps_per_tick(false, 2, 4), None);
+        assert_eq!(max_steps_per_tick(BurstChip::G0, 1, 4), Some(12));
+        assert_eq!(max_steps_per_tick(BurstChip::G0, 1, 1), Some(25));
         // SKR: 120 000 steps/s per motor = 1500 mm/s at 80 steps/mm.
         assert_eq!(max_step_rate(10_000, 12), 120_000);
         assert_eq!(c.sustained_pct(4, 14), 100);
@@ -2445,17 +2636,20 @@ mod tests {
 
     #[test]
     fn step_limits_per_chip_and_ports() {
-        // G0: one port only.
-        assert_eq!(max_steps_per_tick(false, 1, 1), Some(25));
-        assert_eq!(max_steps_per_tick(false, 0, 1), Some(25));
-        assert_eq!(max_steps_per_tick(false, 2, 1), None);
+        // G0 and F1: any port count up to `PORTS`.
+        assert_eq!(max_steps_per_tick(BurstChip::G0, 1, 1), Some(25));
+        assert_eq!(max_steps_per_tick(BurstChip::G0, 0, 1), Some(25));
+        assert!(max_steps_per_tick(BurstChip::G0, 2, 1).is_some());
+        assert!(max_steps_per_tick(BurstChip::F1, PORTS as u32, 1).is_some());
+        assert_eq!(max_steps_per_tick(BurstChip::F1, PORTS as u32 + 1, 1), None);
+        assert_eq!(max_steps_per_tick(BurstChip::G0, PORTS as u32 + 1, 1), None);
         // H7 estimates: slot = 750 ns waits + 2 edges of overhead.
         assert_eq!(H7_SLOT_COST.edge_overhead_ns(1), 448);
         assert_eq!(H7_SLOT_COST.edge_overhead_ns(4), 673);
         assert_eq!(H7_SLOT_COST.slot_ns(4), 750 + 1346);
         assert_eq!(H7_SLOT_COST.dir_setup_ns(), 375 + 373);
         let l: Vec<_> = (1..=8)
-            .map(|p| max_steps_per_tick(true, p, 8).unwrap())
+            .map(|p| max_steps_per_tick(BurstChip::H7, p, 8).unwrap())
             .collect();
         assert_eq!(l, [20, 19, 17, 16, 15, 14, 13, 12]);
         // The Octopus (4 STEP ports): 16 steps/tick = 320 000 steps/s.
@@ -2464,7 +2658,7 @@ mod tests {
         for (p, n) in (1..=8u32).zip(&l) {
             assert!(H7_SLOT_COST.dir_setup_ns() + n * H7_SLOT_COST.slot_ns(p) <= 35_000);
         }
-        assert_eq!(max_steps_per_tick(true, PORTS as u32 + 1, 8), None);
+        assert_eq!(max_steps_per_tick(BurstChip::H7, PORTS as u32 + 1, 8), None);
         // The F4's estimate: 25 (the cap) for one to four STEP ports (the
         // SV06 ACE has two, the Octopus V1.1 four); a slot within 3 us.
         for ports in 1..=4 {

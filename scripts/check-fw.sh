@@ -183,6 +183,18 @@ if [ "$full" = 1 ] && [ ${#names[@]} -eq 0 ] && stage images; then
         env "KISEKI_FW_BUILD_OPTIONS=$TC/refusals/g0-precise-interrupt.options.kdl" DEFMT_LOG=info \
         cargo build --profile release -p kiseki-fw-stm32 --target thumbv6m-none-eabi \
         --features stm32g0b1re
+    # Burst with eight motors on three STEP ports of an STM32G0: a limit
+    # of 0, refused by build.rs as by the plan.
+    expect_refusal 'burst step output: a motion tick with 8 motors on 3 STEP ports at one step per tick does not fit (G0_BURST_COST' \
+        env "KISEKI_FW_BUILD_OPTIONS=$TC/refusals/g0-burst-ports-limit-0.options.kdl" DEFMT_LOG=info \
+        cargo build --profile release -p kiseki-fw-stm32 --target thumbv6m-none-eabi \
+        --features stm32g0b1re
+    # precise-ring on an STM32G0 with STEP on several ports: refused by
+    # build.rs as by the plan (the G0 player writes one STEP port).
+    expect_refusal 'precise-ring: the STM32G0 player writes one STEP port; STEP pins are on 3 ports' \
+        env "KISEKI_FW_BUILD_OPTIONS=$TC/refusals/g0-precise-ring-ports.options.kdl" DEFMT_LOG=info \
+        cargo build --profile release -p kiseki-fw-stm32 --target thumbv6m-none-eabi \
+        --features stm32g0b1re
     # The UART host link on the STM32G0 (built for the F4 only so far).
     expect_refusal 'the UART link is built for the STM32F4 family only so far' \
         env "KISEKI_FW_BUILD_OPTIONS=$TC/refusals/g0-uart-link.options.kdl" DEFMT_LOG=info \

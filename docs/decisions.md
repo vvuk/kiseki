@@ -214,6 +214,10 @@ representative and machine configs, `PROTOCOL_VERSION`).
     Sovol SV08 main board) before the `precise-ring` ports.
   - The F103CB builds `precise-ring` and is gate-tested on a fixture
     image; its toolhead images keep `burst`.
+  - The stages are built without waiting for their hardware tests (user,
+    2026-12-21): new cost terms stay estimates until their hardware tests
+    run and refit them; the limit rule (`BurstCost::advertised`, the worst
+    case) stays as it is meanwhile.
 - Step outputs (user, 2026-11-29/30, 2026-12-11, 2026-12-14; changed
   2026-12-20, above):
   - `burst` is the default; `precise-interrupt` (G0 only) was

@@ -58,8 +58,9 @@ pub const SIM_MAX_STEPS_PER_TICK: u8 = 25;
 /// `output`. Burst: `kiseki_fw_support::step::max_steps_per_tick`, as the
 /// firmware's build script computes it from the STEP ports and the count
 /// of the driven motors: G0 from the measured burst cost model at 10 kHz
-/// (SKR with four motors 14, one motor 25; hardware test #73), H7 from the
-/// slot estimate. Precise-dma: STM32H7 only,
+/// (SKR with four motors 12, one motor 25; hardware test #73) for a board
+/// with one STEP port (a G0 board with several, only the simulator's own
+/// mainboard: `None`), H7 from the slot estimate. Precise-dma: STM32H7 only,
 /// `kiseki_fw_support::step_ring::h7_dma` for the driven motors and
 /// whether one has DIR on another port than STEP (21 on the real Sovol
 /// Zero, whose X is cross-port, and on its simulator board, whose Z is;
@@ -162,7 +163,21 @@ pub fn firmware_step_limit(
             ports.push(p);
         }
     }
-    kiseki_fw_support::step::max_steps_per_tick(h7, ports.len() as u32, driven)
+    let chip = if h7 {
+        kiseki_fw_support::step::BurstChip::H7
+    } else if ports.len() > 1 {
+        // A G0 board with STEP on several ports: only the simulator's own
+        // mainboard (no real G0 board here has one). The firmware's
+        // several-port model (an estimate) gives its seven motors on three
+        // ports 0, a build the firmware refuses, and the CoreXY printer's
+        // six motors on two ports 2 steps per tick; the simulated printers
+        // on it keep the simulator's limit instead (they plan faster than
+        // such an image would allow; they do not fault).
+        return None;
+    } else {
+        kiseki_fw_support::step::BurstChip::G0
+    };
+    kiseki_fw_support::step::max_steps_per_tick(chip, ports.len() as u32, driven)
         .and_then(|n| u8::try_from(n).ok())
 }
 
@@ -3844,9 +3859,10 @@ mod tests {
     /// board: SKR 12 with its four motors (24 with three), EBB36 and the
     /// Zero tool stand-in 25 (one motor), Octopus H723 16 (four STEP ports,
     /// estimate), the Zero main stand-in H723 20 (one port, estimate); the
-    /// simulator-only seven-motor G0 board is one the firmware would not
-    /// build for burst output (several STEP ports: the simulator keeps its
-    /// default). And its motion tick: G0 10 kHz, H7 20 kHz.
+    /// simulator-only seven-motor G0 board has its STEP pins on three
+    /// ports (the firmware's limit for all seven is 0, a build it
+    /// refuses): the simulator keeps its default. And its motion tick: G0
+    /// 10 kHz, H7 20 kHz.
     /// Precise-dma pins on more ports than the pacer has requests, or a
     /// motion tick too long for the ring: refused at spawn, never a silent
     /// burst device (review finding 6).

@@ -1172,7 +1172,9 @@ fn main() {
     }
     let ramtext_sections = if ram_tick {
         ramtext_sections(
-            if !precise_ring {
+            if !precise_ring && step_ports.len() > 1 {
+                StepPath::BurstPorts
+            } else if !precise_ring {
                 StepPath::Burst
             } else if motor_groups.is_some() {
                 StepPath::GroupRing
@@ -1186,6 +1188,8 @@ fn main() {
     };
     let no_motors = if driven == 0 {
         "/* No driven motor: no step path (check-tick-code.sh). */\n__kiseki_no_motors = 1;\n"
+    } else if !precise_ring && !precise_dma && step_ports.len() > 1 {
+        "/* Burst on several STEP ports: no single-port loop (check-tick-code.sh). */\n__kiseki_burst_ports = 1;\n"
     } else {
         ""
     };
@@ -1197,7 +1201,21 @@ fn main() {
     // the burst output's STEP-port refusal does not apply.
     // precise-ring on the H7 likewise: an event carries a word per STEP
     // port (`tables::precise_ring_bits` refuses more than five). The G0
-    // player writes one STEP port, refused here as for burst.
+    // player writes one STEP port (`cargo fw plan` refuses it the same);
+    // burst on any number of STEP ports.
+    if precise_ring && family == Family::G0 && step_ports.len() > 1 {
+        fail(format!(
+            "board {}: precise-ring: the STM32G0 player writes one STEP port; STEP pins are on {} ports",
+            board.id,
+            step_ports.len()
+        ));
+    }
+    let burst_chip = match family {
+        Family::G0 => kiseki_fw_support::step::BurstChip::G0,
+        Family::F1 => kiseki_fw_support::step::BurstChip::F1,
+        // The F4 takes its own slot estimate below.
+        Family::H7 | Family::F4 => kiseki_fw_support::step::BurstChip::H7,
+    };
     let Some(max_steps) = (if precise_dma || (precise_ring && family == Family::H7) {
         Some(0)
     } else if family == Family::F4 {
@@ -1206,22 +1224,13 @@ fn main() {
         (step_ports.len() <= kiseki_fw_support::step::PORTS)
             .then(|| kiseki_fw_support::step::F4_SLOT_COST.limit((step_ports.len() as u32).max(1)))
     } else {
-        kiseki_fw_support::step::max_steps_per_tick(
-            family == Family::H7,
-            step_ports.len() as u32,
-            driven,
-        )
+        kiseki_fw_support::step::max_steps_per_tick(burst_chip, step_ports.len() as u32, driven)
     }) else {
-        if family == Family::F1 {
-            if let Err(e) = kiseki_fw_support::tables::f1_step_ports(&res, &mcu.chip) {
-                fail(format!("board {}: {e}", board.id));
-            }
-        }
         fail(format!(
-            "board {}: STEP pins on {} GPIO ports: {} builds step output for one STEP port only (no such board needs more; docs/motion.md \"Step output\")",
+            "board {}: STEP pins on {} GPIO ports: the step output handles at most {} (docs/motion.md \"Step output\")",
             board.id,
             step_ports.len(),
-            mcu.chip
+            kiseki_fw_support::step::PORTS
         ))
     };
     // Precise outputs: what the step event interrupt or the playback can
@@ -1311,8 +1320,15 @@ fn main() {
     } else {
         if max_steps == 0 {
             fail(format!(
-                "board {}: burst step output: a motion tick with {driven} motors at one step per tick does not fit (kiseki_fw_support::step::G0_BURST_COST)",
-                board.id
+                "board {}: burst step output: a motion tick with {driven} motors on {} STEP ports at one step per tick does not fit ({}; kiseki_fw_support::step::max_steps_per_tick)",
+                board.id,
+                step_ports.len(),
+                match family {
+                    Family::G0 => "G0_BURST_COST",
+                    Family::F1 => "F1_BURST_COST",
+                    Family::H7 => "H7_SLOT_COST",
+                    Family::F4 => "F4_SLOT_COST",
+                }
             ));
         }
         (
@@ -2090,6 +2106,26 @@ const RAMTEXT_BURST: &[(&str, &str)] = &[
     ),
 ];
 
+/// `tick-in-ram`, burst step output on several STEP ports: the
+/// several-port slot loop is inlined into `emit_pending` (no
+/// `pulse_run_one`: the single-port loop is not built).
+const RAMTEXT_BURST_PORTS: &[(&str, &str)] = &[
+    (
+        "motion::step_out",
+        ".text*._R*14kiseki_fw_core6motion8step_out*",
+    ),
+    (
+        "BoardHal::emit_pending",
+        ".text*._R*15kiseki_fw_stm32*8BoardHal12emit_pending",
+    ),
+];
+
+/// `tick-in-ram`, burst on several STEP ports: functions placed in RAM if
+/// the compiler keeps them out of line, with no check that they exist
+/// (they are inlined into `emit_pending` today; `fw/check-tick-code.sh`
+/// fails an `emit_pending` that calls anything on these images).
+const RAMTEXT_BURST_PORTS_OUT_OF_LINE: &[&str] = &[".text*._R*17kiseki_fw_support4step9pulse_run*"];
+
 /// `tick-in-ram` with `step-output "precise-ring"`: the step event
 /// interrupt (TIM2, `RingPlayer::service` inlined into it) and the motion
 /// tick's out-of-line ring functions (the hand-over with `Merger::stage`
@@ -2155,6 +2191,7 @@ const RAMTEXT_GROUP_RING: &[(&str, &str)] = &[
 #[derive(Clone, Copy)]
 enum StepPath {
     Burst,
+    BurstPorts,
     Ring,
     GroupRing,
 }
@@ -2172,6 +2209,7 @@ fn ramtext_sections(path: StepPath, motors: bool) -> String {
         (true, StepPath::Ring) => RAMTEXT_RING,
         (true, StepPath::GroupRing) => RAMTEXT_GROUP_RING,
         (true, StepPath::Burst) => RAMTEXT_BURST,
+        (true, StepPath::BurstPorts) => RAMTEXT_BURST_PORTS,
     };
     let list = RAMTEXT_FUNCTIONS.iter().chain(step_path);
     for (i, (name, pat)) in list.enumerate() {
@@ -2183,6 +2221,11 @@ fn ramtext_sections(path: StepPath, motors: bool) -> String {
             checks,
             "ASSERT(__ramtext_{i}_end > __ramtext_{i}, \"tick-in-ram: {name} not found (renamed or inlined?); update RAMTEXT_FUNCTIONS in build.rs\");"
         );
+    }
+    if motors && matches!(path, StepPath::BurstPorts) {
+        for pat in RAMTEXT_BURST_PORTS_OUT_OF_LINE {
+            let _ = writeln!(body, "    *({pat})");
+        }
     }
     format!(
         "SECTIONS\n{{\n  .kiseki_ramtext : ALIGN(4)\n  {{\n    __sramtext = .;\n{body}    . = ALIGN(4);\n    __eramtext = .;\n  }} > RAM AT> FLASH\n}}\n\

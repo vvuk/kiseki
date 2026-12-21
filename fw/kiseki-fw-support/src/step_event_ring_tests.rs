@@ -674,7 +674,10 @@ fn one_slow_motor_keeps_its_interval() {
         .collect();
     assert!(d.len() > 1900, "{}", d.len());
     for x in &d {
-        assert!((f64::from(*x) - ideal).abs() <= 8.0, "interval {x}, ideal {ideal}");
+        assert!(
+            (f64::from(*x) - ideal).abs() <= 8.0,
+            "interval {x}, ideal {ideal}"
+        );
     }
 }
 

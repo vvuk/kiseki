@@ -99,6 +99,13 @@
     neopixel "off"
     log "on"
 
+[g0-burst-ports] kiseki-fw-stm32 thumbv6m-none-eabi release features=stm32g0b1re hash=0x00280944a7cf89bd
+    board "fw/test-configs/boards/stm32g0b1-burst-ports-check.board.kdl"
+    link "usb"
+    unused-motors "Y,M5,M6,M7,M8"
+    neopixel "off"
+    log "on"
+
 [g0-lis2dw] kiseki-fw-stm32 thumbv6m-none-eabi release-small features=stm32g0b1re hash=0x03b808851ba1dc89
     board "fw/test-configs/boards/stm32g0b1-lis2dw-check.board.kdl"
     link "can"
@@ -424,7 +431,13 @@
     neopixel "off"
     log "off"
 
-[sv08-main] kiseki-fw-stm32 thumbv7m-none-eabi release features=stm32f103ve hash=0x00f40544b7422c91
+[sv08-main] kiseki-fw-stm32 thumbv7m-none-eabi release features=stm32f103ve hash=0x00f405448cf9a180
+    board "sovol-sv08-main"
+    link "usb"
+    neopixel "off"
+    log "on"
+
+[sv08-main-port-d] kiseki-fw-stm32 thumbv7m-none-eabi release features=stm32f103ve hash=0x00f40544b7422c91
     board "sovol-sv08-main"
     link "usb"
     unused-motors "X,Y,Z3"

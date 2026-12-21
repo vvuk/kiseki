@@ -35,7 +35,7 @@ simple test objects. Both home Z with an eddy probe.
 | Sovol SV06 ACE main board | GD32F425 | not tested |
 | Sovol SV06 ACE toolhead | STM32F103CB | not tested |
 | BTT SKR Pico V1.0 | RP2040 | not tested |
-| Sovol SV08 main board | STM32F103VE | not tested; firmware for the port D motors only |
+| Sovol SV08 main board | STM32F103VE | not tested; firmware for all six motors, at most 1 step per motion tick (10 000 steps/s) per motor with all six driven |
 | Sovol SV08 toolhead | STM32F103CB | not tested; heater polarity, thermistor pull-up, crystal and driver values are placeholders: do not heat |
 | Mellow Fly SHT36 V3, Plus, Max | RP2040 | not tested; board file only, no firmware |
 
@@ -68,16 +68,15 @@ Seven notes on these boards:
   image is built for Katapult at 8 KiB and flashed through it over USB
   with `cargo fw flash`; neither has run on hardware.
 * The Sovol SV08 boards and the Mellow Fly SHT36 V3 have board files,
-  and no printer config. Only the SV08 toolhead's firmware builds, and
+  and no printer config. The SV08 toolhead's firmware builds, and
   its board file is not checked against the board: the heater's
   polarity, the thermistor's pull-up, the crystal, the bootloader
   offset and the driver's values are placeholders. Do not heat with it
   before those are measured: a wrong pull-up or an inverted heater
   output can overheat the hotend. The SV08 main board's firmware builds
-  only with the motors outside one GPIO port left unused (Z1, Z2 and Z4
-  on port D): the STM32F103 firmware drives step pins on one GPIO port,
-  and the board uses four (its six drivers' wires are handled). The
-  SHT36 V3's cannot either: its driver's wire is not on
+  with all six motors and their drivers' wires, its step pins on four
+  GPIO ports; its step-rate limit with all six driven is an estimate
+  (above). The SHT36 V3's firmware does not build: its driver's wire is not on
   a serial port of the RP2040, and the RP2040 firmware has no SPI (the
   accelerometer, the MAX31865 of the Plus and Max) and no CAN.
 

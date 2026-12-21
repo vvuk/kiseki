@@ -1561,10 +1561,7 @@ fn the_writable_window_is_the_same_in_plan_print_and_flash_target() {
             // on the STM32F4).
             Err(e)
                 if e.contains("has no firmware crate")
-                    || (id == "sovol-sv06-ace-main" && e.contains("a driver on its own line"))
-                    // The F103 builds one STEP port; the board uses four.
-                    || (id == "sovol-sv08-main"
-                        && e.contains("builds step output for one STEP port only")) =>
+                    || (id == "sovol-sv06-ace-main" && e.contains("a driver on its own line")) =>
             {
                 continue;
             }
