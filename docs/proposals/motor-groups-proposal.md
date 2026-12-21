@@ -57,9 +57,10 @@ built with the `motor-groups` option (section 3); every other image is a
   switch on their own (DECIDED).
 * **precise-ring only** (G0 and H7) carries groups in the first build
   (DECIDED; superseded 2026-12-20: burst on an STM32 carries them too,
-  "As built: burst"). On precise-dma, precise-pio and an RP2040's burst
-  a group **runs ungrouped**, as today, with no refusal; `check` says so
-  (DECIDED).
+  "As built: burst"; then every output, "As built: precise-dma,
+  precise-pio and the RP2040's burst"). On precise-dma, precise-pio and
+  an RP2040's burst a group **runs ungrouped**, as today, with no
+  refusal; `check` says so (DECIDED; superseded, as above).
 * **The limit follows the grouping** (DECIDED, finding 2): at every join
   or split the device returns the step limit of its new grouping, and the
   planner uses that value.
@@ -1562,3 +1563,25 @@ limit tables); kiseki-sim `sim_group_burst_mirror`,
 `halt_during_joined_burst_z_homing`,
 `host_loss_mid_print_with_a_joined_burst_group`,
 `device_reset_mid_print_with_a_joined_burst_group`. Not run on hardware.
+
+## As built: precise-dma, precise-pio and the RP2040's burst (K-1237)
+
+Every step output now carries groups
+(`docs/proposals/step-output-consolidation-proposal.md` section 4 and
+its "As built, stage 6"). The wire, fw-core and the host are unchanged.
+precise-dma renders a joined group's entry once
+(`step_ring::Renderer::render_group`, `dma_group::DmaGroups`) with the
+members' words in every STEP ring of the group; precise-pio encodes it
+once on the leader's track and writes the words into every member's
+FIFO (`pio_group`), after padding the members onto one cursor at the
+join; the RP2040's burst uses burst's fan-out. `cargo fw` derives
+`motor-groups` for every device with a group, and the `check` note for
+a group "not used by" its output is gone. No repo config has a group on
+a precise-dma or RP2040 device, so no image of the owner's machines
+changes. Tests: kiseki-fw-support `dma_group_tests` and
+`pio_run_tests::group_members_play_the_leaders_words`; kiseki-sim
+`sim_group_dma_pins`, `sim_group_dma_halt_mid_move`,
+`sim_group_dma_lock_out_stays_stopped`, `sim_group_dma_gate_trip`;
+kiseki-machine integration `four_z_group_dma`,
+`host_loss_mid_print_with_a_joined_dma_group`,
+`device_reset_mid_print_with_a_joined_dma_group`. Not run on hardware.

@@ -153,6 +153,7 @@ pub mod motor_group;
 pub mod neopixel;
 pub mod otg_in_abort;
 pub mod pio_gate;
+pub mod pio_group;
 pub mod pio_run;
 pub mod polled_tx;
 pub mod pwm;

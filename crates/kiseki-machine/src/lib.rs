@@ -44,6 +44,7 @@ pub use accel_record::{AccelRecordRequest, AccelRecording};
 pub use measure::{
     ALIGN_MAX_MS, AlignBound, MeasureCheck, MeasureProgress, MeasureRequest, MeasureResult,
 };
+pub use motor_groups::{JOIN_BUSY_TRIES, JOIN_BUSY_WAIT};
 pub mod mesh;
 pub mod neopixel;
 pub use mesh::{BedMesh, MeshArea, MeshEvent, MeshReadout, MeshRegion, MeshStats, mesh_region};

@@ -612,7 +612,67 @@ impl PioCost {
             0
         }
     }
+
+    /// [`PioCost::advertised`] of a motor group image's grouping:
+    /// `schedules` schedules (one evaluation, encode and sample each:
+    /// `motor`, `segment`, `second` per schedule) driving `driven` motors,
+    /// each joined member other than a leader adding
+    /// [`PIO_MEMBER_COST`] (with the margin) per sample to every tick:
+    /// its FIFO writes and the copy of the leader's encoder state. Every
+    /// schedule moving (no credit for idle ones, user decision
+    /// 2026-12-20). With `schedules == driven` it is
+    /// [`PioCost::advertised`].
+    pub const fn grouped_advertised(&self, schedules: u32, driven: u32) -> u32 {
+        if schedules == 0 {
+            return 0;
+        }
+        let members = driven.saturating_sub(schedules);
+        let m1 = members.saturating_mul(self.est(PIO_MEMBER_COST));
+        let tick = self.tick_cost(schedules).saturating_add(m1);
+        let seg = self.segment_cost(schedules).saturating_add(m1);
+        // A catch-up tick: two samples, so the members' writes twice.
+        let catch = self
+            .catch_up_cost(schedules)
+            .saturating_add(m1.saturating_mul(2));
+        if tick <= self.advertised_budget()
+            && seg <= self.catch_up_budget()
+            && catch <= self.catch_up_budget()
+        {
+            MAX_STEPS_PER_TICK
+        } else {
+            0
+        }
+    }
 }
+
+/// Per joined member other than the leader and per sample, in the
+/// precise-pio output (125 ns units): the group's words written into the
+/// member's own FIFO (`pio_group::FanOut::push`, a loop over the
+/// followers per word, an R word's DIR bit flipped for an opposite
+/// member) and the leader's encoder state copied to it twice per tick
+/// (`pio_run::Encoder::mirror`, after the sample and after the tick end's
+/// fill: the track and the whole sample queue, about 84 bytes, levels
+/// flipped, and a loop over the new tags). An ESTIMATE, not measured: the
+/// FIFO stores and copies alone come to about 250 cycles on the M0+; the
+/// loops and flips are counted as up to three times that, 750 cycles
+/// (6 us). With the margin a member then costs no more than a schedule's
+/// `motor` term, so a join never makes a tick dearer than the split one.
+pub const PIO_MEMBER_COST: u32 = 48;
+
+const _: () = {
+    // A joined member costs no more than a schedule: in the typical tick,
+    // the segment-start tick and the catch-up tick (charged twice there).
+    let c = RP2040_PIO_COST;
+    assert!(c.est(PIO_MEMBER_COST) <= c.motor);
+    let seg = c.motor.saturating_add(c.segment);
+    assert!(c.est(PIO_MEMBER_COST) <= seg);
+    assert!(c.est(PIO_MEMBER_COST).saturating_mul(2) <= seg.saturating_add(c.est(c.second)));
+    let mut m = 1;
+    while m <= 4 {
+        assert!(RP2040_PIO_COST.grouped_advertised(m, m) == RP2040_PIO_COST.advertised(m));
+        m += 1;
+    }
+};
 
 impl BurstCost {
     /// `x` with the margin on ESTIMATE terms, rounded up.

@@ -1,0 +1,16 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// SKR Pico with the run-word PIO step output and a motor group (a second
+// Z motor on the E driver): one encode per group, the words written into
+// every member's state machine (`kiseki_fw_support::pio_group`,
+// `pio_step.rs`); its check-rp-ram run and size budget with the group
+// code in.
+test-build board="btt-skr-pico-v1.0" {
+    clippy
+}
+firmware {
+    step-output "precise-pio"
+    motor-groups "Z+E"
+}

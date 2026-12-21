@@ -236,7 +236,18 @@ pub struct Steps {
     /// Overrunning ticks while moving (`OVERRUN_FAULT_TICKS` in a row: a
     /// `Late` fault).
     pub overrun_mon: OverrunMonitor,
+    /// A motor group image (`cfg(motor_groups)`): the grouping in force,
+    /// whose joined members get the leader's count at each burst
+    /// (`kiseki_fw_support::burst_group`, as the STM32 burst output).
+    #[cfg(motor_groups)]
+    groups: kiseki_fw_support::burst_group::BurstGroups,
 }
+
+/// The step limit of every grouping (entry `j`: the groups of mask `j`
+/// joined; `kiseki_fw_support::burst_group::burst_grouping_limits` with
+/// the RP2040's burst model, as `build.rs` checks).
+#[cfg(all(motor_groups, not(step_precise_pio)))]
+pub const GROUP_LIMITS: [u8; kiseki_fw_support::motor_group::GROUPINGS] = board::GROUP_LIMITS;
 
 #[cfg(not(step_precise_pio))]
 impl Steps {
@@ -247,7 +258,31 @@ impl Steps {
             forward: [None; N],
             overrun: None,
             overrun_mon: OverrunMonitor::new(),
+            #[cfg(motor_groups)]
+            groups: kiseki_fw_support::burst_group::BurstGroups::new(
+                board::MOTOR_GROUPS,
+                GROUP_LIMITS,
+            ),
         }
+    }
+
+    /// Join or split (fw-core's motion intake, core 1, every motor idle):
+    /// two bytes of the grouping. Refused `Busy` with anything buffered
+    /// (never between ticks: every poll that steps flushes).
+    #[cfg(motor_groups)]
+    pub fn switch(
+        &mut self,
+        group: u8,
+        join: Option<u8>,
+    ) -> Result<(), kiseki_proto::MotorGroupError> {
+        let idle = self.pending == StepBuffer::new();
+        self.groups.switch(group, join, idle).map(|_| ())
+    }
+
+    /// The limit with the groups of `joined` joined.
+    #[cfg(motor_groups)]
+    pub fn grouping_limit(&self, joined: u8) -> u8 {
+        self.groups.grouping_limit(joined)
     }
 
     /// Buffer a sample's steps (the STM32 burst output's rule: a second
@@ -257,7 +292,14 @@ impl Steps {
         if steps == 0 || !motor_available(motor) {
             return;
         }
+        #[cfg(not(motor_groups))]
         if steps.unsigned_abs() > board::MAX_STEPS_PER_TICK && self.overrun.is_none() {
+            self.overrun = Some((motor, steps));
+        }
+        // The limit of the grouping in force (a joined group's leader
+        // carries every member's steps).
+        #[cfg(motor_groups)]
+        if steps.unsigned_abs() > u32::from(self.groups.limit()) && self.overrun.is_none() {
             self.overrun = Some((motor, steps));
         }
         if let Some(old) = self.pending.push(usize::from(motor), steps) {
@@ -278,6 +320,10 @@ impl Steps {
     }
 
     fn emit(&mut self, mut pending: [i32; N]) {
+        // Every joined member gets its leader's count (negated when
+        // inverted) before the inert slots are cleared.
+        #[cfg(motor_groups)]
+        self.groups.fan_out(&mut pending);
         for (d, p) in board::MOTORS.iter().zip(pending.iter_mut()) {
             if !d.available {
                 *p = 0;

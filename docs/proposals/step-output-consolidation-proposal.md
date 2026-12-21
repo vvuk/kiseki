@@ -104,6 +104,35 @@ SV08 main board 2 split, 6 with Z joined (section 9: 5). The Sovol Zero's toolhe
 refuses with the reason); the SV08 toolhead's ring image does (one
 motor, 6.5 KiB of stack), and stays on burst in its printer.
 
+As built, stage 6 (section 4, precise-dma, precise-pio and the
+RP2040's burst; every stage of this proposal is now built):
+`step_ring::GroupPins` (built at join: every member's STEP words per
+ring, the DIR words for the leader's two directions, the cross-port skew;
+`BadInvert` for a DIR word that would set and reset one pin) and
+`Renderer::render_group`, which places the entry once and repeats the
+placement into every STEP ring of the group; after each render every
+member's track is the group's, so a join or split needs no idle-ring
+condition and `pending` stays exact per member. `dma_group::DmaGroups`
+reuses `BurstGroups` for the bytes and refusals;
+`step_ring::h7_dma_grouped` adds `H7_DMA_GROUP_SAMPLE` (100 cycles, an
+ESTIMATE) per joined group: the Octopus H723 gets 21 for every grouping
+(the reversal rule binds). precise-pio: `pio_group::FanOut` writes the
+leader's words into every member's FIFO (an R word's DIR bit flipped for
+a member whose DIR level is the leader's opposite), `Encoder::mirror`
+copies the leader's track to each member after every write, and
+`Encoder::align` pads the members onto one cursor with step-less runs at
+a join (`Busy` when a FIFO lacks room or a sample waits) or at the arm;
+`PioCost::grouped_advertised` adds `PIO_MEMBER_COST` (an ESTIMATE, at
+most a schedule's evaluation) per member: 25 for every grouping of the
+SKR Pico. The host asks a join refused `Busy` again (at most four
+requests, 5 ms apart), since precise-pio's `Busy` can outlast the
+motion core's idle by a tick. The RP2040's burst takes
+`BurstGroups` in `stepper.rs`. The switch runs on core 1 (the motion
+intake) on the RP2040, in the motion interrupt on the H7. The simulator
+runs precise-dma groups on its DMA model and the RP2040's (both outputs)
+burst-shaped with burst's table, which a test pins equal to
+precise-pio's.
+
 Read first: `docs/motion.md` ("Step output and the step-rate limit" and
 the sections after it), `docs/dev/06-step-output-and-drivers.md`,
 `docs/proposals/h7-precise-ring-proposal.md` (sections 3 to 6),

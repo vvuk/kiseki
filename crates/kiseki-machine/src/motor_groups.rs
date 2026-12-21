@@ -95,6 +95,13 @@ pub(crate) struct Groups {
     pub follow: Vec<Option<Follow>>,
 }
 
+/// Join requests sent at most while the device answers `Busy`
+/// ([`Inner::rejoin`]).
+pub const JOIN_BUSY_TRIES: usize = 4;
+/// The wait between two of them: three waits span 15 ms, several motion
+/// ticks of every image.
+pub const JOIN_BUSY_WAIT: std::time::Duration = std::time::Duration::from_millis(5);
+
 /// Why a switch did not happen.
 #[derive(Debug)]
 pub(crate) enum SwitchFail {
@@ -438,8 +445,29 @@ impl Inner {
         Ok(done)
     }
 
+    /// Join group `g`, asked again while the device answers `Busy`: at
+    /// most [`JOIN_BUSY_TRIES`] requests, [`JOIN_BUSY_WAIT`] apart. A
+    /// device refuses a join `Busy` while a member's last steps are still
+    /// leaving its step output (precise-pio: a sample in a member's encoder
+    /// queue, or no FIFO room for the join's pad), which outlives the
+    /// motion core's idle by up to a motion tick. Nothing changes on a
+    /// refusal, so asking again is safe; after the last refusal the join
+    /// fails as any refusal does.
+    fn join_retrying_busy(&mut self, g: usize) -> Result<(), SwitchFail> {
+        let mut r = self.group_switch(g, true);
+        for _ in 1..JOIN_BUSY_TRIES {
+            if !matches!(r, Err(SwitchFail::Refused(MotorGroupError::Busy))) {
+                break;
+            }
+            self.clock().sleep(JOIN_BUSY_WAIT);
+            r = self.group_switch(g, true);
+        }
+        r
+    }
+
     /// Join `groups` (Z tilt after a correction, [`Inner::join_all`]). A
-    /// lost reply is followed by `get` and the device's answer adopted.
+    /// `Busy` refusal is asked again a few times ([`Inner::join_retrying_busy`]);
+    /// a lost reply is followed by `get` and the device's answer adopted.
     /// After every join, also one the host believed already in force,
     /// every member's device position is checked against the host's.
     /// `Err(msg)`: the join was refused, its reply was lost and the device
@@ -447,7 +475,7 @@ impl Inner {
     pub(crate) fn rejoin(&mut self, groups: &[usize]) -> Result<(), String> {
         for &g in groups {
             let name = self.group_name(g);
-            match self.group_switch(g, true) {
+            match self.join_retrying_busy(g) {
                 Ok(()) => {}
                 Err(SwitchFail::NoReply(e)) => match self.group_read(g) {
                     Some(true) => {}

@@ -278,11 +278,11 @@ expect_refusal 'or of another STEP port of the device (precise-ring)' \
     --config-node 'firmware { step-output "precise-ring"; }' \
     --config-node 'stepper-mirror { stepper "X" step="main:EXP1.2"; }'
 
-# Motor groups: `motor-groups` for a device with a group whose step
-# output carries groups: precise-ring, precise-dma, and burst on an STM32 (the
+# Motor groups: `motor-groups` for a device with a group, on every step
+# output: precise-ring, precise-dma, precise-pio and burst (the
 # Trident's and bigfoot's Manta, the SV06 ACE's GD32F425 main board);
-# precise-dma; never on an RP2040's burst; board mode's firmware node in
-# board order, refused with an unused member.
+# precise-dma and the RP2040's burst and precise-pio; board mode's
+# firmware node in board order, refused with an unused member.
 expect_out 'motor-groups "M3+M4+M5"' \
     cargo fw plan --config configs/printers/trident-manta-ebb36-precise-ring.kdl --device main
 expect_out 'motor-groups "M3+M4+M5"' \
@@ -301,8 +301,11 @@ expect_out 'motor-groups "M3+M4"' \
 expect_out 'motor-groups "MOTOR3+MOTOR4"' \
     cargo fw plan --board btt-octopus-v1.1-h723 \
     --config-node 'firmware { step-output "precise-dma"; motor-groups "MOTOR3+MOTOR4"; }'
-expect_refusal 'on an STM32' \
+expect_out 'motor-groups "X+Y"' \
     cargo fw plan --board btt-skr-pico-v1.0 --config-node 'firmware { motor-groups "X+Y"; }'
+expect_out 'motor-groups "Y+Z"' \
+    cargo fw plan --board btt-skr-pico-v1.0 \
+    --config-node 'firmware { step-output "precise-pio"; motor-groups "Y+Z"; }'
 # The group images of the test configs: the Manta with bigfoot's Z group,
 # the SKR with a pair and the SV08 main board's Z group of four on burst
 # (normal set), the Octopus with three groups (full/).
@@ -316,6 +319,10 @@ expect_out 'motor-groups "MOTOR0+MOTOR1,MOTOR2+MOTOR3,MOTOR4+MOTOR5+MOTOR6+MOTOR
     cargo fw plan --test-config fw/test-configs/full/octopus-precise-ring-groups.kdl
 expect_out 'motor-groups "MOTOR0+MOTOR1,MOTOR2+MOTOR3,MOTOR4+MOTOR5+MOTOR6+MOTOR7"' \
     cargo fw plan --test-config fw/test-configs/full/octopus-precise-dma-groups.kdl
+expect_out 'motor-groups "Z+E"' \
+    cargo fw plan --test-config fw/test-configs/skr-pico-precise-pio-groups.kdl
+expect_out 'motor-groups "Z+E"' \
+    cargo fw plan --test-config fw/test-configs/full/skr-pico-groups.kdl
 expect_refusal 'motor `M4` is left unused' \
     cargo fw plan --board btt-manta-m8p-v2.0 \
     --config-node 'firmware { step-output "precise-ring"; unused-motors "M4"; motor-groups "M3+M4"; }'

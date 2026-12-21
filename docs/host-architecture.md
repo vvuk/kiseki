@@ -917,9 +917,11 @@ Tests: `crates/kiseki-machine/tests/integration/mesh.rs`,
 [motor-groups-proposal.md](proposals/motor-groups-proposal.md), config in
 `docs/config.md` "Motor groups". A config group is **in use** when its
 device's `kiseki/motor-group/get` reports a group with exactly its
-members; a device reporting none (every image without groups,
-precise-dma, an RP2040's burst) runs the role's motors as independent motors
-and gets no `set` request. A device that reports groups the config does
+members; a device reporting none (an image built without
+`motor-groups`, as one flashed before its config had the group, or
+before its step output carried groups) runs the role's motors as
+independent motors and gets no `set` request. Every step output
+carries groups (precise-ring, precise-dma, precise-pio, burst). A device that reports groups the config does
 not match: the config's group runs ungrouped, with a bring-up warning.
 
 * **Bring-up:** after every device's latched fault is cleared, one pass
@@ -936,8 +938,11 @@ not match: the config's group runs ungrouped, with a bring-up warning.
   `K` from the positions it holds (`floor(m) - floor(l)`, inverted
   `floor(m) + floor(l)`), then reads every member's device position and
   requires it to equal the derived one, after every join (also one the
-  host believed in force). A lost reply is followed by `get`. Refused,
-  unanswered or a member elsewhere: `enable` releases the motors and
+  host believed in force). A lost reply is followed by `get`. A `Busy`
+  refusal (a member's last steps still leaving the device's step output)
+  is asked again, at most four requests 5 ms apart
+  (`motor_groups::JOIN_BUSY_TRIES`, `JOIN_BUSY_WAIT`; Z tilt's join too).
+  Refused, unanswered or a member elsewhere: `enable` releases the motors and
   stays `Configured`; `recover` faults again. `disable` leaves the
   grouping. `enable` in `Ready` first waits for queued motion (a flush
   point, as `disable`).

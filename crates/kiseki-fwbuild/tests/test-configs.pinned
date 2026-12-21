@@ -346,6 +346,13 @@
     steps-per-tick-limit "25"
     motors-only "1"
 
+[skr-pico-groups] kiseki-fw-rp thumbv6m-none-eabi release features=rp2040 hash=0x01001440e22381c9
+    board "btt-skr-pico-v1.0"
+    link "usb"
+    motor-groups "Z+E"
+    neopixel "off"
+    log "on"
+
 [skr-pico-log-off] kiseki-fw-rp thumbv6m-none-eabi release features=rp2040 hash=0x01001440fecceae6
     board "btt-skr-pico-v1.0"
     link "usb"
@@ -386,6 +393,14 @@
     step-mirror "GPIO29,GPIO0/GPIO1"
     steps-per-tick-limit "25"
     motors-only "1"
+
+[skr-pico-precise-pio-groups] kiseki-fw-rp thumbv6m-none-eabi release features=rp2040 hash=0x010014404a12694d
+    board "btt-skr-pico-v1.0"
+    link "usb"
+    step-output "precise-pio"
+    motor-groups "Z+E"
+    neopixel "off"
+    log "on"
 
 [skr-pico-precise-pio-log-off] kiseki-fw-rp thumbv6m-none-eabi release features=rp2040 hash=0x010014406ae24ffc
     board "btt-skr-pico-v1.0"

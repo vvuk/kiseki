@@ -236,7 +236,6 @@ fn main() {
     for k in [
         OptionKey::StatusPin,
         OptionKey::SparePins,
-        OptionKey::MotorGroups,
         OptionKey::SocketModules,
         OptionKey::CommPinIdle,
         OptionKey::TestPwmOutputs,
@@ -698,6 +697,7 @@ fn motor_tables(
     println!("cargo::rustc-check-cfg=cfg(motors)");
     println!("cargo::rustc-check-cfg=cfg(driver_uart)");
     println!("cargo::rustc-check-cfg=cfg(step_mirror)");
+    println!("cargo::rustc-check-cfg=cfg(motor_groups)");
     let unused_opt = opts.get(OptionKey::UnusedMotors).unwrap_or_default();
     let unused: Vec<&str> = unused_opt
         .split(',')
@@ -780,6 +780,56 @@ fn motor_tables(
         rs,
         "/// Most whole steps per motor per motion tick ({why}).\npub const MAX_STEPS_PER_TICK: u32 = {max_steps};"
     );
+    // Motor groups (`motor-groups`, docs/proposals/step-output-consolidation-proposal.md
+    // section 4): burst fans the leader's count out to the joined members
+    // (`kiseki_fw_support::burst_group`, `stepper.rs`); precise-pio encodes
+    // a joined group once and writes the words into every member's state
+    // machine (`pio_step.rs`). The group table is `board::MOTOR_GROUPS`,
+    // the limit of every grouping `board::GROUP_LIMITS`; without the
+    // option nothing of it is in the image.
+    if let Some(spec) = opts.get(OptionKey::MotorGroups) {
+        let g = kiseki_fw_support::tables::motor_groups(&motors, spec)
+            .unwrap_or_else(|e| fail(format!("`motor-groups`: board {}: {e}", board.id)));
+        if opts.get(OptionKey::StepsPerTickLimit).is_some() {
+            fail(
+                "`steps-per-tick-limit` with `motor-groups`: a motor group image's limit follows the grouping in force (its build-time table); build the bench image without groups",
+            );
+        }
+        let driven_mask = motors
+            .iter()
+            .take(8)
+            .enumerate()
+            .filter(|(_, m)| !m.unused)
+            .fold(0u8, |a, (i, _)| a | (1u8 << i));
+        let t: [u8; 16] = if precise_pio {
+            kiseki_fw_support::pio_group::pio_grouping_limits(driven_mask, &g)
+        } else {
+            use kiseki_fw_support::burst_group::{BurstModel, burst_grouping_limits};
+            burst_grouping_limits(
+                BurstModel::Cost(kiseki_fw_support::step::RP2040_BURST_COST),
+                driven_mask,
+                &g,
+            )
+        };
+        if u32::from(t[0]) != max_steps {
+            fail(format!(
+                "board {}: motor groups: the split grouping's limit {} is not the image's {max_steps}",
+                board.id, t[0]
+            ));
+        }
+        if let Some(j) = (0..t.len()).find(|&j| t[j] == 0) {
+            fail(format!(
+                "board {}: motor groups: grouping {j:#06b} cannot step (limit 0)",
+                board.id
+            ));
+        }
+        println!("cargo::rustc-cfg=motor_groups");
+        let _ = writeln!(
+            rs,
+            "/// Motor groups of this image (`motor-groups`): one motor mask per group, the leader the lowest bit; 0 unused.\npub const MOTOR_GROUPS: [u8; 4] = [{:#04x}, {:#04x}, {:#04x}, {:#04x}];\n/// The step limit of every grouping (entry j: the groups of mask j joined; ESTIMATES for the group terms).\npub const GROUP_LIMITS: [u8; 16] = {t:?};",
+            g[0], g[1], g[2], g[3]
+        );
+    }
     let mirror = match opts.get(OptionKey::StepMirror) {
         None => None,
         Some(spec) => {

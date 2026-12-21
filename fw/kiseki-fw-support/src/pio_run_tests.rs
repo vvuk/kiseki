@@ -3040,3 +3040,304 @@ fn quick_path_matches_the_old_sample_path() {
     assert!(full > 100, "{full} lost");
     assert!(slips > 1_000, "{slips} slips");
 }
+
+// ------------------------------------------------------------ groups
+
+/// One motion tick of a precise-pio group image (`kiseki-fw-rp`'s order
+/// with `crate::pio_group`): the levels read, each joined leader's room
+/// the least of its group's, each schedule's samples encoded once through
+/// the fan-out and its members mirrored, then every schedule filled the
+/// same way. Joined members get no sample of their own (fw-core).
+fn group_tick<const M: usize>(r: &mut Rig<M>, g: &crate::pio_group::PioGroups, now: u32) {
+    let now_c = u64::from(r.cyc(now));
+    r.advance(now_c);
+    let levels: [u32; M] = core::array::from_fn(|m| r.pio.sm[m].fifo.len() as u32);
+    let due = now.wrapping_add(LEAD_TICKS * T);
+    r.enc.deadline(r.cyc(due.wrapping_add(T)));
+    r.enc.begin(levels);
+    g.after_begin(&mut r.enc);
+    let fol = g.all_followers();
+    for m in 0..M {
+        if g.is_follower(m) {
+            continue;
+        }
+        let wc = r.read_and_store(now.wrapping_add(r.write_lag + 3 * m as u32));
+        let mut n = 0;
+        while (due.wrapping_sub(r.next[m]) as i32) >= 0 && n < 2 && r.arrived(m, now) {
+            n += 1;
+            if r.evals[m].is_idle() {
+                let Some(p) = r.segs[m].pop_front() else {
+                    break;
+                };
+                r.evals[m].load_prepared(&p).unwrap();
+            }
+            let steps = r.evals[m].advance();
+            let at = r.next[m];
+            if steps != 0 {
+                let (f, d) = r.evals[m].chord_before_last();
+                let e = r.filler.entry(m, steps, Chord::from_q55(f, d), at).unwrap();
+                let first =
+                    f64::from(r.cyc(e.first)) + f64::from(e.frac) * f64::from(CPT) / 65536.0;
+                let iv = f64::from(e.interval) * f64::from(CPT) / 65536.0;
+                let ideal: Vec<f64> = (0..steps.unsigned_abs())
+                    .map(|i| first + f64::from(i) * iv)
+                    .collect();
+                let p = place(&e, r.t0, 0, CPT);
+                let since = r.enc.wr(m);
+                let ok = r
+                    .enc
+                    .sample(&mut g.fan_out(&mut r.pio), m, &p, steps > 0, wc);
+                g.sync(&mut r.enc, m, since);
+                // The leader and its members, each with its direction.
+                for k in 0..M {
+                    let mine = k == m || (fol & (1 << k) != 0 && group_of(g, k) == Some(m));
+                    if !mine {
+                        continue;
+                    }
+                    let s = if g_flip(g, k) { -steps } else { steps };
+                    if ok {
+                        r.written[k] += i64::from(s);
+                        r.handed.push(Handed {
+                            motor: k,
+                            at,
+                            steps: s,
+                            ideal: ideal.clone(),
+                        });
+                    }
+                }
+            }
+            r.next[m] = r.next[m].wrapping_add(T);
+        }
+    }
+    for m in 0..M {
+        if g.is_follower(m) {
+            continue;
+        }
+        let wc = r.read_and_store(now.wrapping_add(r.write_lag + 3 * (M + m) as u32));
+        let busy = r.busy(m, now);
+        let to = Encoder::<M, 125>::horizon(
+            busy.then(|| r.cyc(r.next[m])),
+            busy,
+            r.cyc(due),
+            r.cyc(due.wrapping_add(T)),
+        );
+        let since = r.enc.wr(m);
+        r.enc.fill(&mut g.fan_out(&mut r.pio), m, to, wc);
+        g.sync(&mut r.enc, m, since);
+    }
+}
+
+/// The leader of the joined group motor `k` follows in.
+fn group_of(g: &crate::pio_group::PioGroups, k: usize) -> Option<usize> {
+    g.groups().iter().enumerate().find_map(|(i, &mask)| {
+        (g.joined() & (1 << i) != 0 && mask & (1 << k) != 0).then(|| mask.trailing_zeros() as usize)
+    })
+}
+
+/// Motor `k` is a joined member inverted relative to its leader (the rig's
+/// motors all have DIR high forward).
+fn g_flip(g: &crate::pio_group::PioGroups, k: usize) -> bool {
+    group_of(g, k).is_some_and(|l| l != k) && FLIP.with(|f| f.get() & (1 << k) != 0)
+}
+
+std::thread_local!(static FLIP: core::cell::Cell<u8> = const { core::cell::Cell::new(0) });
+
+/// Three machines: motors 1 and 2 move on their own first (their DIR
+/// levels then differ from what the group needs, and motor 1's cursor is
+/// moved apart), then the group
+/// of all three is joined with motor 2 inverted and the leader moves
+/// with a reversal; then split, and each moves on its own again. Every
+/// machine keeps the pulse and DIR rules (`check_rules`, which also
+/// checks each machine's steps and DIR levels against what it was given),
+/// the members' rising edges after the join are the leader's to the
+/// cycle (motor 2's DIR the opposite level), and a halt at any probed
+/// cycle counts every machine exactly (`check_halt`: the members' records
+/// are mirrored).
+#[test]
+fn group_members_play_the_leaders_words() {
+    use crate::pio_group::{PioGroups, pio_grouping_limits};
+    const GROUPS: [u8; 4] = [0b111, 0, 0, 0];
+    for (seed, late) in [(0u32, 0u32), (1, 37), (2, 91)] {
+        let t0 = 1_000 + seed * 7;
+        let mut r: Rig<3> = Rig::new(
+            t0,
+            t0 + 500,
+            [
+                vec![seg(3.3, 0.0, 12)],
+                vec![seg(-5.7, 0.0, 30)],
+                vec![seg(7.2, -0.1, 25)],
+            ],
+        );
+        r.probe = Some(211);
+        let mut g = PioGroups::new(GROUPS, pio_grouping_limits(0b111, &GROUPS), 0);
+        let mut now = r.run(t0, 45 + late % 7);
+        // Join with every motor idle in fw-core's sense (no stream), the
+        // machines still running their idle fills.
+        assert!((0..3).all(|m| !r.busy(m, now)));
+        FLIP.with(|f| f.set(0b100));
+        let wc = r.read_and_store(now);
+        // The machines' cursors apart, as after a stream that ended in
+        // the last tick (filled to its window, the others to the idle
+        // horizon) or a stall: motor 1 further by a few hundred cycles
+        // to over a period.
+        let c1 = r.enc.cursor(1).unwrap();
+        r.enc
+            .fill(&mut r.pio, 1, c1.wrapping_add(1_700 + 97 * late), wc);
+        assert_ne!(r.enc.cursor(1), r.enc.cursor(0));
+        // DIR: motor 0 high (forward last), motor 1 low, motor 2 high
+        // (inverted: the group needs it low).
+        assert!(r.enc.tracks[0].level && !r.enc.tracks[1].level && r.enc.tracks[2].level);
+        assert_eq!(
+            g.switch(&mut r.enc, &mut r.pio, true, 0, Some(0b100), wc),
+            Ok(25)
+        );
+        let join = r.pio.cycle;
+        r.segs[0].extend([seg(9.6, 0.0, 30), seg(-11.3, 0.0, 25), seg(4.1, -0.05, 20)]);
+        r.next[0] = now.wrapping_add(LEAD_TICKS * T);
+        for _ in 0..110 {
+            group_tick(&mut r, &g, now);
+            now = now.wrapping_add(T);
+        }
+        assert!((0..3).all(|m| !r.busy(m, now)));
+        let wc = r.read_and_store(now);
+        assert_eq!(g.switch(&mut r.enc, &mut r.pio, true, 0, None, wc), Ok(25));
+        let split = r.pio.cycle;
+        for m in 0..3 {
+            r.next[m] = now.wrapping_add(LEAD_TICKS * T);
+        }
+        r.segs[1].push_back(seg(-6.4, 0.0, 15));
+        r.segs[2].push_back(seg(8.1, 0.0, 15));
+        now = r.run(now, 40);
+        let _ = now;
+        r.drain();
+        r.check_rules();
+        // Between the join and the split, the members' rising edges are
+        // the leader's, motor 2's DIR the opposite level at each.
+        let between = |m: usize| -> Vec<u64> {
+            r.pio
+                .rises(step_pin(m))
+                .into_iter()
+                .filter(|c| *c > join && *c < split)
+                .collect()
+        };
+        let lead = between(0);
+        assert!(lead.len() > 400, "seed {seed}: {} steps", lead.len());
+        assert_eq!(between(1), lead, "seed {seed}");
+        assert_eq!(between(2), lead, "seed {seed}");
+        for c in &lead {
+            let l = r.pio.level_at(dir_pin(0), *c);
+            assert_eq!(r.pio.level_at(dir_pin(1), *c), l);
+            assert_eq!(r.pio.level_at(dir_pin(2), *c), !l);
+        }
+        assert!(r.halts > 100, "seed {seed}");
+        let st = r.enc.stats();
+        assert_eq!(st.lost, 0, "seed {seed}");
+    }
+}
+
+/// Join before the first arm: `switch(armed = false)` writes nothing; the
+/// arm (`PioGroups::after_arm`, then each schedule's fill through the
+/// fan-out, as `pio_step::Steps::prepare`) pads the members; then the
+/// leader's stream plays on every member, rising edges to the cycle,
+/// motor 2 inverted, the pulse rules per machine, halts exact.
+#[test]
+fn group_join_before_the_first_arm_pads_at_the_arm() {
+    use crate::pio_group::{PioGroups, pio_grouping_limits};
+    const GROUPS: [u8; 4] = [0b111, 0, 0, 0];
+    let t0 = 1_000;
+    let mut r: Rig<3> = Rig::new(t0, t0 + 500, [vec![], vec![], vec![]]);
+    let mut g = PioGroups::new(GROUPS, pio_grouping_limits(0b111, &GROUPS), 0);
+    FLIP.with(|f| f.set(0b100));
+    let before: Vec<usize> = (0..3).map(|m| r.pio.sm[m].fifo.len()).collect();
+    assert_eq!(
+        g.switch(&mut r.enc, &mut r.pio, false, 0, Some(0b100), 0),
+        Ok(25)
+    );
+    let after: Vec<usize> = (0..3).map(|m| r.pio.sm[m].fifo.len()).collect();
+    assert_eq!(before, after, "a join not armed wrote words");
+    // Re-arm as `prepare` does with groups (the rig's own arm has none).
+    for m in 0..3 {
+        r.pio.sm[m].enabled = false;
+        assert!(r.pio.drain(m));
+    }
+    let now = t0.wrapping_sub(3);
+    r.enc.arm([false; 3]);
+    let due = r.cyc(now.wrapping_add(LEAD_TICKS * T));
+    let now_c = r.cyc(now);
+    g.after_arm(&mut r.enc, &mut r.pio, now_c);
+    let fol = g.all_followers();
+    for m in 0..3 {
+        if fol & (1 << m) == 0 {
+            let since = r.enc.wr(m);
+            r.enc.fill(&mut g.fan_out(&mut r.pio), m, due, now_c);
+            g.sync(&mut r.enc, m, since);
+        }
+    }
+    for s in &mut r.pio.sm {
+        s.enabled = true;
+    }
+    r.probe = Some(173);
+    r.segs[0].extend([seg(9.6, 0.0, 30), seg(-11.3, 0.0, 25), seg(4.1, -0.05, 20)]);
+    let mut now = t0;
+    r.next[0] = now.wrapping_add(LEAD_TICKS * T);
+    for _ in 0..110 {
+        group_tick(&mut r, &g, now);
+        now = now.wrapping_add(T);
+    }
+    r.drain();
+    r.check_rules();
+    let lead = r.pio.rises(step_pin(0));
+    assert!(lead.len() > 400, "{} steps", lead.len());
+    assert_eq!(r.pio.rises(step_pin(1)), lead);
+    assert_eq!(r.pio.rises(step_pin(2)), lead);
+    for c in &lead {
+        let l = r.pio.level_at(dir_pin(0), *c);
+        assert_eq!(r.pio.level_at(dir_pin(1), *c), l);
+        assert_eq!(r.pio.level_at(dir_pin(2), *c), !l);
+    }
+    assert!(r.halts > 100);
+    assert_eq!(r.enc.stats().lost, 0);
+}
+
+/// An armed join refused `Busy` (a member's FIFO reads full at the tick's
+/// start): nothing written to any FIFO, the grouping unchanged; the
+/// encoder's tracks unchanged apart from a re-anchor of a stalled one.
+#[test]
+fn group_join_refused_busy_writes_nothing() {
+    use crate::pio_group::{PioGroups, pio_grouping_limits};
+    const GROUPS: [u8; 4] = [0b111, 0, 0, 0];
+    let t0 = 1_000;
+    let mut r: Rig<3> = Rig::new(
+        t0,
+        t0 + 500,
+        [vec![seg(3.3, 0.0, 12)], vec![seg(-5.7, 0.0, 30)], vec![]],
+    );
+    let mut g = PioGroups::new(GROUPS, pio_grouping_limits(0b111, &GROUPS), 0);
+    let now = r.run(t0, 45);
+    let wc = r.read_and_store(now);
+    // Member 1's FIFO claimed full (room 0) at this tick's start.
+    let mut lv: [u32; 3] = core::array::from_fn(|m| r.pio.sm[m].fifo.len() as u32);
+    lv[1] = FIFO;
+    r.enc.begin(lv);
+    let fifos: Vec<Vec<u32>> = (0..3)
+        .map(|m| r.pio.sm[m].fifo.iter().copied().collect())
+        .collect();
+    let tracks = r.enc.tracks;
+    assert_eq!(
+        g.switch(&mut r.enc, &mut r.pio, true, 0, Some(0b100), wc),
+        Err(kiseki_proto::MotorGroupError::Busy)
+    );
+    assert_eq!(g.joined(), 0);
+    let fifos2: Vec<Vec<u32>> = (0..3)
+        .map(|m| r.pio.sm[m].fifo.iter().copied().collect())
+        .collect();
+    assert_eq!(fifos, fifos2, "a refused join wrote words");
+    for m in 0..3 {
+        let (a, b) = (tracks[m], r.enc.tracks[m]);
+        assert_eq!(
+            (a.level, a.wr, a.room, a.tags),
+            (b.level, b.wr, b.room, b.tags),
+            "motor {m}"
+        );
+    }
+}

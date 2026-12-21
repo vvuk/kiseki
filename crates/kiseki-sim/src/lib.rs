@@ -270,8 +270,8 @@ fn sim_driven_mask(res: &SimResources) -> u8 {
 /// of [`firmware_step_limit`], `docs/proposals/motor-groups-proposal.md` section
 /// 7): entry `j` the step limit with the groups of mask `j` joined, entry
 /// 0 the boot grouping (every group split), computed as the simulated
-/// device does ([`SimConfig::motor_groups`]). `None` for an output
-/// without groups (precise-pio), a chip the firmware
+/// device does ([`SimConfig::motor_groups`]; an RP2040's precise-pio
+/// runs burst-shaped, with burst's table). `None` for a chip the firmware
 /// does not build, or groups the merger refuses (a member not driven, a
 /// motor in two groups).
 pub fn firmware_grouping_limits(
@@ -363,8 +363,7 @@ pub fn firmware_grouping_limits(
 /// of `unavailable` not driven, and the driven motors 0..8 (mask), as its
 /// build computes them: the G0 (one STEP port) and the F103 from their
 /// whole-tick models at the STEP ports of the driven motors, the H7 from
-/// its slot estimate. `None`: an RP2040 (its burst carries no groups), an
-/// F4, a chip the firmware does not build, or a G0 board with STEP on
+/// its slot estimate; the RP2040 from its burst model. `None`: an F4, a chip the firmware does not build, or a G0 board with STEP on
 /// several ports (only the simulator's own mainboard; the simulated
 /// printers on it keep the simulator's limit).
 fn burst_model(
@@ -374,6 +373,19 @@ fn burst_model(
     use kiseki_board::build_target::{ChipFamily, build_target};
     use kiseki_fw_support::burst_group::BurstModel;
     let family = build_target(&device.mcu.chip)?.family;
+    if family == ChipFamily::Rp2040 {
+        // The RP2040's burst: one cost model for any pins (its SIO bank).
+        // A precise-pio image's table is the same for the boards the
+        // firmware builds (a test pins it): the simulator runs it
+        // burst-shaped.
+        let driven = (0..device.board.steppers().count().min(8))
+            .filter(|&i| unavailable & (1 << i) == 0)
+            .fold(0u8, |a, i| a | (1 << i));
+        return Some((
+            BurstModel::Cost(kiseki_fw_support::step::RP2040_BURST_COST),
+            driven,
+        ));
+    }
     let mut ports: Vec<char> = Vec::new();
     let mut driven = 0u8;
     for (i, (_, s)) in device.board.steppers().enumerate() {
@@ -4186,6 +4198,29 @@ mod tests {
             );
         }
         assert_eq!(dma(pico, 0), None);
+        // A motor group on the SKR Pico: burst's table (the simulator's,
+        // for both RP2040 outputs) equals the precise-pio image's
+        // (`pio_group::pio_grouping_limits`) for every grouping.
+        {
+            let p = format!("{}/../../{pico}", env!("CARGO_MANIFEST_DIR"));
+            let b = kiseki_board::Board::load(&p).unwrap();
+            let d = b.resolve(&Default::default()).unwrap();
+            for (groups, unused) in [
+                ([0b1100u8, 0, 0, 0], 0u8),
+                ([0b0011, 0b1100, 0, 0], 0),
+                ([0b0110, 0, 0, 0], 0b1001),
+                ([0b1111, 0, 0, 0], 0),
+            ] {
+                let t = firmware_grouping_limits(&d, unused, SimStepOutput::Burst, groups).unwrap();
+                let driven = 0b1111 & !unused;
+                assert_eq!(
+                    t,
+                    kiseki_fw_support::pio_group::pio_grouping_limits(driven, &groups),
+                    "{groups:?}"
+                );
+                assert_eq!(t[0], 25);
+            }
+        }
         assert_eq!(lim("configs/boards/btt-eddy-usb.board.kdl", 0), Some(0));
         {
             let p = format!("{}/../../{pico}", env!("CARGO_MANIFEST_DIR"));

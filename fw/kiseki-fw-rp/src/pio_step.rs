@@ -64,6 +64,20 @@
 //!   leaves STEP on PIO0 ([`force_recoverable`]). The boot's safe levels
 //!   (`safe::after_init`) are not a force and leave the output armable.
 //!
+//! **Motor groups** (`cfg(motor_groups)`, an image built with
+//! `motor-groups`; `kiseki_fw_support::pio_group`): a joined group's
+//! sample (the leader's, fw-core hands no other) is placed and encoded
+//! once on the leader's track and every word goes into each member's TX
+//! FIFO too (an R word's DIR bit flipped for a member whose DIR level is
+//! the leader's opposite); the members' tracks then mirror the leader's,
+//! so each member's machine plays the leader's runs at the same cycles,
+//! its dead-man is the leader's and the exact halt counts it from its own
+//! record. A join (fw-core's intake on core 1, every motor idle) first
+//! pads every member onto one cursor with runs without steps at the
+//! group's DIR levels (refused `Busy` if a FIFO has no room or a sample
+//! waits); not armed, the next arm pads them before its first fill. A
+//! split writes nothing. Only core 1 runs any of it: no lock.
+//!
 //! The entry points are out of line: inlined into the SysTick handler, the
 //! compiler laid out a jump table whose target it spilled to the stack,
 //! which `fw/check-rp-ram.sh` cannot follow (as `motion.rs`'s
@@ -161,6 +175,20 @@ const DIR_LOW: [bool; N] = {
     let mut i = 0;
     while i < N {
         d[i] = board::MOTORS[i].dir_low;
+        i += 1;
+    }
+    d
+};
+
+/// Bit per motor whose DIR is active low (a motor group image's flips).
+#[cfg(motor_groups)]
+const DIR_LOW_MASK: u8 = {
+    let mut d = 0u8;
+    let mut i = 0;
+    while i < N {
+        if DIR_LOW[i] {
+            d |= 1 << i;
+        }
         i += 1;
     }
     d
@@ -611,6 +639,9 @@ pub struct Steps {
     /// the last one seen since then not yet taken ([`Steps::take_overdue`]).
     overdue_seen: u32,
     overdue_late: Option<(u8, u32)>,
+    /// The grouping (`cfg(motor_groups)`).
+    #[cfg(motor_groups)]
+    groups: kiseki_fw_support::pio_group::PioGroups,
     /// Bench: `SMx_ADDR` values seen at halts (bit per address), and
     /// those seen with the STEP level high (`DBG_PADOUT`).
     #[cfg(feature = "bench-stream")]
@@ -646,6 +677,12 @@ impl Steps {
             overdue_seen: 0,
             overdue_late: None,
             work: 0,
+            #[cfg(motor_groups)]
+            groups: kiseki_fw_support::pio_group::PioGroups::new(
+                board::MOTOR_GROUPS,
+                board::GROUP_LIMITS,
+                DIR_LOW_MASK,
+            ),
             #[cfg(feature = "bench-stream")]
             seen_addr: 0,
             #[cfg(feature = "bench-stream")]
@@ -738,6 +775,9 @@ impl Steps {
         let lv = pio.flevel().read().0;
         self.enc
             .begin(core::array::from_fn(|m| (lv >> (8 * m)) & 0xF));
+        // A joined leader's room: the least of its group's FIFOs.
+        #[cfg(motor_groups)]
+        self.groups.after_begin(&mut self.enc);
     }
 
     /// The arm's words (module doc; after [`drain`]): the encoder's
@@ -757,9 +797,25 @@ impl Steps {
         self.t0 = now.wrapping_add(2);
         let due = self.cyc(self.tick_at.wrapping_add(LEAD_TICKS * MOTION_TICK_TICKS));
         let now_c = self.cyc(now);
+        #[cfg(not(motor_groups))]
         for m in 0..N {
             if SM_MASK & (1 << m) != 0 {
                 self.enc.fill(&mut Fifos, m, due, now_c);
+            }
+        }
+        // Every joined group padded onto one cursor first, then each
+        // schedule filled through the fan-out.
+        #[cfg(motor_groups)]
+        {
+            self.groups.after_arm(&mut self.enc, &mut Fifos, now_c);
+            let fol = self.groups.all_followers();
+            for m in 0..N {
+                if SM_MASK & !fol & (1 << m) != 0 {
+                    let since = self.enc.wr(m);
+                    self.enc
+                        .fill(&mut self.groups.fan_out(&mut Fifos), m, due, now_c);
+                    self.groups.sync(&mut self.enc, m, since);
+                }
             }
         }
         let mut n = 0;
@@ -797,8 +853,22 @@ impl Steps {
         let bit = 1u8.checked_shl(u32::from(motor)).unwrap_or(0);
         if steps != 0 && m < N && SM_MASK & bit != 0 {
             let n = steps.unsigned_abs();
+            #[cfg(not(motor_groups))]
             if n > board::MAX_STEPS_PER_TICK && self.overrun.is_none() {
                 self.overrun = Some((motor, steps));
+            }
+            // The limit of the grouping in force (a joined group's leader
+            // carries every member's steps).
+            #[cfg(motor_groups)]
+            if n > u32::from(self.groups.limit()) && self.overrun.is_none() {
+                self.overrun = Some((motor, steps));
+            }
+            // A joined member never gets a sample of its own (fw-core):
+            // one could not reach its machine, counted lost.
+            #[cfg(motor_groups)]
+            if self.groups.is_follower(m) {
+                self.enc.not_written(n);
+                return;
             }
             let e = if self.gate.writable() {
                 let (f, d1) = eval.chord_before_last();
@@ -819,7 +889,15 @@ impl Steps {
                     // The present cycle right before the encoder (the
                     // re-anchor's estimate counts from it).
                     let now = self.cyc(TickTimer::now_raw());
+                    #[cfg(not(motor_groups))]
                     self.enc.sample(&mut Fifos, m, &p, level, now);
+                    #[cfg(motor_groups)]
+                    {
+                        let since = self.enc.wr(m);
+                        self.enc
+                            .sample(&mut self.groups.fan_out(&mut Fifos), m, &p, level, now);
+                        self.groups.sync(&mut self.enc, m, since);
+                    }
                 }
                 None => self.enc.not_written(n),
             }
@@ -857,8 +935,24 @@ impl Steps {
             *slot = Encoder::<N, CPT>::horizon(nx.map(cyc), nx.is_none() && busy(i), due, due_idle);
         }
         // The present cycle per motor, right before its store.
+        #[cfg(not(motor_groups))]
         self.enc
             .fill_each(&mut Fifos, SM_MASK, &to, move || cyc(TickTimer::now_raw()));
+        // Each schedule through the fan-out, its members mirrored after.
+        #[cfg(motor_groups)]
+        {
+            let since: [u8; N] = core::array::from_fn(|m| self.enc.wr(m));
+            let mask = SM_MASK & !self.groups.all_followers();
+            self.enc
+                .fill_each(&mut self.groups.fan_out(&mut Fifos), mask, &to, move || {
+                    cyc(TickTimer::now_raw())
+                });
+            for (m, s) in since.iter().enumerate() {
+                if mask & (1 << m) != 0 {
+                    self.groups.sync(&mut self.enc, m, *s);
+                }
+            }
+        }
         self.work = self.work.wrapping_add(cycles_between(a, cycles_now()));
     }
 
@@ -1031,6 +1125,28 @@ impl Steps {
     /// starts): the gate `Off`, so the machines are never armed.
     pub fn refuse(&mut self) {
         self.gate.refuse();
+    }
+
+    /// Join or split (fw-core's intake on core 1, every motor idle):
+    /// with the machines running, a join first pads every member onto
+    /// one cursor (`kiseki_fw_support::pio_group`; `Busy` when it cannot).
+    #[cfg(motor_groups)]
+    pub fn switch(
+        &mut self,
+        group: u8,
+        join: Option<u8>,
+    ) -> Result<(), kiseki_proto::MotorGroupError> {
+        let armed = self.gate.writable();
+        let now = self.cyc(TickTimer::now_raw());
+        self.groups
+            .switch(&mut self.enc, &mut Fifos, armed, group, join, now)
+            .map(|_| ())
+    }
+
+    /// The limit with the groups of `joined` joined.
+    #[cfg(motor_groups)]
+    pub fn grouping_limit(&self, joined: u8) -> u8 {
+        self.groups.grouping_limit(joined)
     }
 
     /// Take the recorded step overrun.

@@ -212,6 +212,50 @@ tick calls `DmaOut` in this order:
 
 4. **`retrigger`**, the last thing in the tick: TIM8's counter back to 0.
 
+## Motor groups
+
+An image built with `motor-groups` (`docs/config.md` "Motor groups")
+runs a joined group as one schedule (`kiseki_fw_support::dma_group`,
+`step_ring::GroupPins` and `Renderer::render_group`; `precise_dma.rs`
+under `cfg(dma_groups)`).
+
+* **One render.** fw-core evaluates a joined group's stream once and
+  hands the sample to `push` under the leader's index; a joined member
+  never gets one of its own (one would count as lost).
+  `Renderer::render_group` takes the leader's entry once and places its
+  steps with the group's words, computed at join: every member's
+  `step_on` and `step_off` per ring, and per ring the DIR words for the
+  leader's two directions, each member's own DIR level (an inverted
+  member the other one). The ring writes stay per ring: the same slots go
+  into every STEP ring of the group, since the placement does not depend
+  on the ring.
+* **DIR.** The group changes DIR when any member's DIR differs from what
+  the sample needs, and writes every member's DIR word in the same slot.
+  The hold after the last STEP set and the setup before the next take
+  the latest of the members' last steps, and the `SKEW` slots when any
+  member has its DIR on another port than its STEP. A join that would
+  set and reset the same DIR pin in one word (two members on one pin,
+  one inverted) is refused `BadInvert`.
+* **No handover.** After each group render every member's track holds
+  the group's last step and its own DIR, so a member's track is always
+  its pins' state: a join or split changes only the grouping bytes
+  (fw-core's intake, every motor idle) and the words already in the rings
+  play out unchanged. `pending` and `drop_all` count each member's own
+  steps, so a halt, a lock-out or a gate trip counts every member exactly:
+  every member stops when the pacer stops, each at its own ring's
+  position (a ring may lag the others by up to `SKEW` slots, "Ring
+  skew" below).
+* **Limits.** `step_ring::h7_dma_grouped` costs a grouping of `s`
+  schedules: per schedule the motor and sample terms, per joined group
+  `H7_DMA_GROUP_SAMPLE` (100 cycles, an ESTIMATE: `render_group`'s pass
+  over the members' tracks, its DIR words per ring and the members'
+  tracks set afterwards), and the step term per STEP ring placed (which
+  charges the placement repeated per ring); capped by the
+  pulse and reversal rules. `dma_group::dma_grouping_limits` writes the
+  table of the 16 groupings at build time; entry 0 is the image's
+  `MAX_STEPS_PER_TICK` and a const assert checks it. On the Octopus H723
+  the reversal rule binds: 21 for every grouping.
+
 ## Details the code has to get right
 
 **DMA read-ahead.** In direct mode, a memory-to-peripheral stream fetches
@@ -303,9 +347,15 @@ each word as BSRR would and counts every breach of the slot rules.
 `render_golden_digest` pins the ring contents across refactors, so that
 `place_fast` and `place_steps` stay equal. The reversal tests pin the
 limit, and `a_long_idle_leaves_no_stale_slot` pins the idle-tick rule.
+`dma_group_tests.rs` checks a group's pins against its leader's (random
+streams, joins and splits, lock-outs), a group of one against the plain
+render word for word, and a lagging ring within `SKEW` with a cross-port
+member.
 
 The simulator (`kiseki_sim::precise_dma`) runs the same renderer with a
 simulated pacer that plays one word per slot in virtual time. It has
 switches for a late tick, a skipped retrigger (the gate) and a stopped
 stream. `crates/kiseki-gcode/tests/integration/precise_dma.rs` runs the
-Sovol Zero's config end to end on it.
+Sovol Zero's config end to end on it; `kiseki-sim`'s `sim_group_dma_*`
+and `kiseki-machine`'s `four_z_group_dma` and the dma host-loss and reset
+tests run a joined group on it.

@@ -1,0 +1,11 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// SKR Pico on burst with a motor group (a second Z motor on the E
+// driver): the fan-out of the leader's count at each burst
+// (`kiseki_fw_support::burst_group`, `stepper.rs`) and its limit table.
+test-build board="btt-skr-pico-v1.0" {
+    clippy
+}
+firmware { motor-groups "Z+E"; }

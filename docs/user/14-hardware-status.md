@@ -113,7 +113,7 @@ Seven notes on these boards:
 | `burst` step output | tested |
 | `precise-dma` step output | tested on the Sovol Zero |
 | `precise-ring` step output | experimental; not tested with motors |
-| motor groups (the Z motors on one step schedule; `precise-ring`, and `burst` on an STM32) | not tested |
+| motor groups (the Z motors on one step schedule; every step output) | not tested |
 | `precise-pio` step output (RP2040) | not tested with motors: tested on the bare SKR Pico (exact halt on a fault, long step runs); its waveform and the printer image's first move not yet |
 | input shaping, pressure advance | not tested |
 | resonance measurement with an accelerometer | not tested |

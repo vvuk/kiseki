@@ -1469,12 +1469,12 @@ fn motor_groups_option_only_on_devices_whose_output_carries_them() {
         from.starts_with("kinematics role `z` (") && from.contains("trident-manta-ebb36.kdl:"),
         "{from}"
     );
-    // No RP2040 device carries a group on burst.
+    // No RP2040 printer config has a motor group (its images unchanged).
     assert!(got.iter().all(|(f, ..)| !f.contains("pico")), "{got:?}");
 }
 
-/// A group on an output without groups leaves the options as without
-/// it; the same group on burst, precise-ring or precise-dma derives the option in board order (groups by
+/// A group on burst, precise-ring or precise-dma derives the option in
+/// board order (groups by
 /// their leader, members ascending, whatever the role lines' order); a
 /// role with `group=#false` is no group; a fifth group is refused.
 #[test]
@@ -1492,8 +1492,6 @@ fn motor_groups_option_per_output_and_order() {
         PrinterConfig::load_firmware(write(test, &[("p.kdl", text)]), &opts()).unwrap()
     };
     let roles = "    a \"s6\" \"s2\"\n    b \"s1\"\n    z \"s5\" \"s3\" \"s4\"\n}\ntoolhead \"t0\" {\n    extruder { stepper \"s7\" \"s8\" group=#false; }\n";
-    let v = load("mg-precise-pio", &cfg("precise-pio", roles));
-    assert_eq!(option_of(&v, 0, MotorGroups), None);
     for out in ["burst", "precise-ring", "precise-dma"] {
         let v = load(&format!("mg-{out}"), &cfg(out, roles));
         assert_eq!(
@@ -1515,7 +1513,8 @@ fn motor_groups_option_per_output_and_order() {
 
 /// Board mode's `firmware { motor-groups }` (test configs): one argument
 /// per group, the option in board order; with burst (the default) on an
-/// STM32 and with precise-dma; refused on an RP2040's burst, outside board mode, and for an unknown motor, a motor above 7, a motor
+/// STM32, with precise-dma and on the RP2040 (burst and precise-pio);
+/// refused outside board mode, and for an unknown motor, a motor above 7, a motor
 /// in two groups, a group of one, a fifth group.
 #[test]
 fn motor_groups_in_board_mode() {
@@ -1552,12 +1551,16 @@ fn motor_groups_in_board_mode() {
         option_of(&v, 0, MotorGroups).as_deref(),
         Some("MOTOR3+MOTOR4")
     );
-    for (board, fw) in [("btt-skr-pico-v1.0", r#"motor-groups "X+Y""#)] {
-        let e =
-            kiseki_config::firmware_options::derive(&layers(board, fw).unwrap(), 0).unwrap_err();
-        assert!(
-            e.contains("built for `step-output \"burst\"` on an STM32"),
-            "{board} {fw}: {e}"
+    // The RP2040's burst and precise-pio carry groups too.
+    for fw in [
+        r#"motor-groups "Y+X""#,
+        r#"step-output "precise-pio"; motor-groups "Y+X""#,
+    ] {
+        let v = layers("btt-skr-pico-v1.0", fw).unwrap();
+        assert_eq!(
+            option_of(&v, 0, MotorGroups).as_deref(),
+            Some("X+Y"),
+            "{fw}"
         );
     }
     let e = kiseki_config::firmware_options::derive(

@@ -2513,16 +2513,14 @@ or the 20 KiB below the Katapult slot; bytes):
 
 ### Motor groups (`motor-groups`; EXPERIMENTAL, not run on hardware)
 
-A precise-ring image, or a burst image on an STM32, may carry **motor
-groups**
+An image of any step output (precise-ring, precise-dma, precise-pio,
+burst; STM32 and RP2040) may carry **motor groups**
 (`docs/proposals/motor-groups-proposal.md`, `docs/config.md` "Motor
 groups"): motors that always get identical steps (bigfoot's three Z)
 share one schedule when the host joins them. `cargo fw` derives the
 option from the config, `motor-groups "M3+M4+M5"` (board motor names,
-groups by `,`, members by `+`, board order), for a device with
-`step-output "precise-ring"`, or with `burst` (the default) on an STM32;
-not on precise-dma or an RP2040 (a group there runs ungrouped); a test
-config or board
+groups by `,`, members by `+`, board order), for a device with a group,
+whatever its step output; a test config or board
 mode writes `firmware { motor-groups "M3+M4+M5" }`. An image without the
 option is a **plain image** and has none of what follows (decision 10).
 
@@ -2534,12 +2532,15 @@ cargo fw build --test-config fw/test-configs/full/gd32f425-precise-ring-groups.k
 cargo fw build --config configs/printers/trident-manta-ebb36-precise-ring.kdl --device main   # the Trident on precise-ring
 cargo fw build --test-config fw/test-configs/sv08-main-groups.kdl                 # SV08 main (F103, burst), Z1+Z2+Z3+Z4 (normal set)
 cargo fw build --config configs/printers/trident-manta-ebb36.kdl --device main    # the Trident on burst, Z group M3+M4+M5
+cargo fw build --test-config fw/test-configs/full/octopus-precise-dma-groups.kdl  # Octopus H723 on precise-dma, four groups
+cargo fw build --test-config fw/test-configs/skr-pico-precise-pio-groups.kdl      # SKR Pico on precise-pio, Z+E (normal set)
+cargo fw build --test-config fw/test-configs/full/skr-pico-groups.kdl             # SKR Pico on burst, Z+E
 ```
 
 * **build.rs** reads the option (`tables::motor_groups`, which `cargo fw`
   runs too, with the config's line): at most four groups, each of two or
   more driven motors 0 to 7, each motor in one group, board order;
-  refused on precise-dma, and with `steps-per-tick-limit` (a group
+  refused with `steps-per-tick-limit` (a group
   image's `Late` check follows its table, so a bench limit by hand would
   be advertised and not checked; `cargo fw plan` refuses it too). It
   writes `board::MOTOR_GROUPS` (a motor mask per group) and
@@ -2559,6 +2560,31 @@ cargo fw build --config configs/printers/trident-manta-ebb36.kdl --device main  
   runs in the motion interrupt's intake, the fan-out and the check in its
   flush: one context, no lock. An image without the option builds none of
   this.
+* **precise_dma.rs** under `cfg(dma_groups)` (precise-dma with the
+  option): `DmaOut` holds a `dma_group::DmaGroups` (the grouping's bytes
+  and refusals as burst's, each joined group's pin words built at join by
+  `step_ring::GroupPins`); `push` renders a joined group's sample once
+  (`Renderer::render_group`), its words in every member's rings, and
+  counts a joined member's own sample lost (fw-core never hands one).
+  `GROUP_LIMITS` (`dma_group::dma_grouping_limits` with the driven
+  motors' STEP rings and the cross-port flag) is computed at compile time
+  with const asserts: entry 0 is `MAX_STEPS_PER_TICK`, no zero entry. The
+  `Late` check in `hal.rs` uses the limit in force; `motor_group_switch`
+  needs no idle-ring condition (every member's renderer track is its
+  pins' state after each render: `docs/dev/06a-dma-step-output.md` "Motor
+  groups"). The switch, the render and the check run in the motion
+  interrupt: one context, no lock.
+* **The RP2040** (`fw/kiseki-fw-rp`, `cfg(motor_groups)`): `build.rs`
+  writes `board::MOTOR_GROUPS` and `board::GROUP_LIMITS`
+  (`burst_group::burst_grouping_limits` with `RP2040_BURST_COST` on
+  burst, `pio_group::pio_grouping_limits` on precise-pio; entry 0 checked
+  against `MAX_STEPS_PER_TICK`). `stepper.rs` fans burst's counts out as
+  the STM32's `hal.rs` does; `pio_step.rs` encodes a joined group once
+  and writes its words into every member's FIFO (`pio_group::FanOut`),
+  padding the members onto one cursor at a join or an arm. `hal.rs`
+  implements the hooks on the motion half (core 1); the link half
+  answers `NoSuchGroup` to a switch, which fw-core never sends it
+  (`docs/rp2040.md` "Precise step output", "Motor groups").
 * **precise_ring.rs** under `cfg(motor_groups)` on precise-ring: the merger is
   `motor_group::GroupMerger` (live tracks: one per schedule) built with
   the group table, every group split, and the limit table; `GROUP_LIMITS`, the limit of each

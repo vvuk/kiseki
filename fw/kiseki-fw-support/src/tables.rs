@@ -1824,6 +1824,33 @@ pub fn park_motors(r: &mut Resources, names: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
+/// A board motor as `motor_groups` reads it: its resource name and
+/// whether the build leaves it unused.
+pub trait GroupMotor {
+    /// The resource name (`"M3"`).
+    fn group_name(&self) -> &str;
+    /// Left unused by this build (`unused-motors`).
+    fn group_unused(&self) -> bool;
+}
+
+impl GroupMotor for Motor {
+    fn group_name(&self) -> &str {
+        &self.name
+    }
+    fn group_unused(&self) -> bool {
+        self.unused
+    }
+}
+
+impl GroupMotor for Rp2040Motor {
+    fn group_name(&self) -> &str {
+        &self.name
+    }
+    fn group_unused(&self) -> bool {
+        self.unused
+    }
+}
+
 /// The motor groups of a `motor-groups` value (`"M3+M4+M5,M1+M2"`:
 /// groups separated by `,`, members by `+`, board motor names;
 /// `docs/proposals/motor-groups-proposal.md` section 3) as the image's
@@ -1836,12 +1863,12 @@ pub fn park_motors(r: &mut Resources, names: &[&str]) -> Result<(), String> {
 /// one build hash). The image's merger takes exactly these groups
 /// ([`crate::motor_group::groups_valid`]). `motors` is the board's motor
 /// table after [`park_motors`].
-pub fn motor_groups(motors: &[Motor], spec: &str) -> Result<[u8; 4], String> {
+pub fn motor_groups<T: GroupMotor>(motors: &[T], spec: &str) -> Result<[u8; 4], String> {
     use crate::motor_group::MAX_MOTOR_GROUPS;
     let names = || {
         motors
             .iter()
-            .map(|m| m.name.as_str())
+            .map(|m| m.group_name())
             .collect::<Vec<_>>()
             .join(", ")
     };
@@ -1880,7 +1907,7 @@ pub fn motor_groups(motors: &[Motor], spec: &str) -> Result<[u8; 4], String> {
             ));
         }
         for n in members {
-            let Some(i) = motors.iter().position(|m| m.name == n) else {
+            let Some(i) = motors.iter().position(|m| m.group_name() == n) else {
                 return Err(format!(
                     "motor group `{g}`: no motor `{n}` (motors: {})",
                     names()
@@ -1891,7 +1918,7 @@ pub fn motor_groups(motors: &[Motor], spec: &str) -> Result<[u8; 4], String> {
                     "motor group `{g}`: motor `{n}` is motor {i}; motor groups hold motors 0 to 7"
                 ));
             }
-            if motors.get(i).is_some_and(|m| m.unused) {
+            if motors.get(i).is_some_and(|m| m.group_unused()) {
                 return Err(format!(
                     "motor group `{g}`: motor `{n}` is left unused (`unused-motors`); every member is driven"
                 ));
@@ -1926,7 +1953,7 @@ pub fn motor_groups(motors: &[Motor], spec: &str) -> Result<[u8; 4], String> {
         .iter()
         .take(8)
         .enumerate()
-        .filter(|(_, m)| !m.unused)
+        .filter(|(_, m)| !m.group_unused())
         .fold(0u8, |a, (i, _)| a | (1u8 << i));
     if !crate::motor_group::groups_valid(motors.len().min(8), driven, &out) {
         return Err(format!(

@@ -430,9 +430,13 @@ only go down. The H7 catch-up tick is not modelled.
 ### Motor groups on burst
 
 A burst image built with `motor-groups` (`docs/config.md` "Motor
-groups"; STM32 only) runs a joined group as one schedule. Code:
+groups") runs a joined group as one schedule. Code:
 `kiseki-fw-support` `burst_group` (host-tested, run by the simulator),
-`fw/kiseki-fw-stm32/src/hal.rs` under `cfg(burst_groups)`.
+`fw/kiseki-fw-stm32/src/hal.rs` under `cfg(burst_groups)`, and on the
+RP2040 `fw/kiseki-fw-rp/src/stepper.rs` under `cfg(motor_groups)` (the
+same fan-out before its SIO bank's `emit_sio`, the same switch rule; the
+table from `RP2040_BURST_COST`, 25 for every grouping of the SKR Pico's
+four motors).
 
 - **Fan-out at the flush.** fw-core evaluates a joined group's stream
   once and hands the sample to the step output under the leader's index;
@@ -629,9 +633,27 @@ count (about 41 us median at four moving motors); the limit is the cap,
   step is counted as played or dropped, and the position stays exact.
   After a real force (a stalled motion tick) the output stays off until
   reset, where `burst` resumes after a cleared `MotionStalled`.
+- **Motor groups.** An image built with `motor-groups` encodes a
+  joined group's sample once, on the leader's encoder track, and writes
+  every word into each member's FIFO as well (one state machine per
+  motor stays), the DIR bit of an R word flipped for a member whose DIR
+  level is the leader's opposite (inverted, or its DIR pin active the
+  other way). The members' tracks then copy the leader's (cursor, holds,
+  room, the record of the words), so every member's machine plays the
+  leader's runs on the same cycles, its dead-man and late handling are
+  the leader's, and the exact halt counts each machine from its own
+  record. A join first pads every member onto one cursor with runs
+  without steps, the last at the member's DIR level for the group (DIR
+  hold and setup kept); `Busy` if a FIFO lacks room or a sample waits.
+  Not armed, the next arm pads them. A split writes nothing. The limit
+  table is `PioCost::grouped_advertised` per grouping (a per-member
+  ESTIMATE for the extra FIFO writes); 25 for every grouping of the SKR
+  Pico. Code: `kiseki_fw_support::pio_group`, `pio_run::Encoder`
+  (`mirror`, `align`, `group_room`), `fw/kiseki-fw-rp/src/pio_step.rs`.
 - **Simulator.** A `precise-pio` device runs as `burst` under
-  `kiseki-sim` (same positions and limit); its step timing is not
-  modelled.
+  `kiseki-sim` (same positions and limit, groups by burst's fan-out,
+  whose table equals the precise-pio image's for the SKR Pico); its step
+  timing is not modelled.
 
 Details, faults and costs: [rp2040.md](rp2040.md) "Precise step output".
 

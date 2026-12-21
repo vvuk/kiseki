@@ -176,6 +176,41 @@ impl<const LINK: bool> StepOutput for Hal<LINK> {
 /// steps and enables.
 #[cfg(motors)]
 impl<const LINK: bool> StepOutput for Hal<LINK> {
+    /// A motor group image (`motor-groups`, `cfg(motor_groups)`): fw-core's
+    /// group code compiled in on both halves (the link half forwards the
+    /// requests to the motion half).
+    #[cfg(motor_groups)]
+    const MOTOR_GROUPS: bool = true;
+
+    /// The image's group table (`board::MOTOR_GROUPS`, checked at build
+    /// time: disjoint, driven, leader the lowest bit).
+    #[cfg(motor_groups)]
+    fn motor_groups(&self) -> [u8; kiseki_proto::MAX_MOTOR_GROUPS] {
+        crate::board::MOTOR_GROUPS
+    }
+
+    /// Join or split in the step output (the motion half on core 1, in
+    /// the motion tick's intake, every motor idle; the link half never
+    /// gets the call).
+    #[cfg(motor_groups)]
+    fn motor_group_switch(
+        &mut self,
+        group: u8,
+        join: Option<u8>,
+    ) -> Result<(), kiseki_proto::MotorGroupError> {
+        if LINK {
+            return Err(kiseki_proto::MotorGroupError::NoSuchGroup);
+        }
+        self.steps.switch(group, join)
+    }
+
+    /// The limit with the groups of `joined` joined (the build-time
+    /// table).
+    #[cfg(motor_groups)]
+    fn grouping_limit(&self, joined: u8) -> Option<u8> {
+        Some(self.steps.grouping_limit(joined))
+    }
+
     #[cfg(not(step_precise_pio))]
     fn step(&mut self, motor: u8, steps: i32) {
         self.steps.step(motor, steps);

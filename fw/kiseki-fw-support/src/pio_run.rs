@@ -1014,6 +1014,194 @@ impl<const M: usize, const CPT: u32> Encoder<M, CPT> {
         self.tracks.get(m).map(|t| t.cursor)
     }
 
+    /// Words written to motor `m`'s FIFO since the arm (wrapping): the
+    /// `since` of [`Encoder::mirror`].
+    pub fn wr(&self, m: usize) -> u8 {
+        self.tracks.get(m).map_or(0, |t| t.wr)
+    }
+
+    /// A joined motor group (`crate::pio_group`): `member`'s machine got
+    /// every word written to `leader`'s since the leader's word count was
+    /// `since` ([`Encoder::wr`]), the DIR level of each R word flipped
+    /// when `flip`. Its track takes the leader's timeline, holds, room and
+    /// DIR level (flipped), its record of the words those words' tags (the
+    /// level flipped), and its queue the leader's waiting samples (the
+    /// level flipped), so the exact halt counts the member's machine
+    /// from its own record ([`Encoder::unplayed`]) and a split leaves the
+    /// member's own state as its machine is.
+    pub fn mirror(&mut self, leader: usize, member: usize, flip: bool, since: u8) {
+        if leader == member {
+            return;
+        }
+        let (Some(&lt), Some(&lq)) = (self.tracks.get(leader), self.queues.get(leader)) else {
+            return;
+        };
+        let Some(mt) = self.tracks.get_mut(member) else {
+            return;
+        };
+        let n = u32::from(lt.wr.wrapping_sub(since)).min(HIST as u32);
+        for k in (0..n).rev() {
+            let mut tag = lt.tag_back(k);
+            if flip && tag & TAG_R != 0 {
+                tag ^= TAG_HIGH;
+            }
+            mt.rec(tag);
+        }
+        mt.cursor = lt.cursor;
+        mt.rise_hold = lt.rise_hold;
+        mt.dir_hold = lt.dir_hold;
+        mt.room = lt.room;
+        mt.level = lt.level != flip;
+        if let Some(mq) = self.queues.get_mut(member) {
+            *mq = lq;
+            for w in &mut mq.q {
+                w.level = w.level != flip;
+            }
+        }
+    }
+
+    /// A joined group's room: the leader's FIFO room the least of its
+    /// members' (`members`, bit per motor, the leader included), after
+    /// [`Encoder::begin`]. The machines take the same words at the same
+    /// cycles, so the levels differ by a word at most around a `pull`.
+    pub fn group_room(&mut self, leader: usize, members: u8) {
+        let mut room = FIFO;
+        for (m, t) in self.tracks.iter().enumerate().take(8) {
+            if members & (1u8 << m) != 0 {
+                room = room.min(t.room);
+            }
+        }
+        if let Some(t) = self.tracks.get_mut(leader) {
+            t.room = room;
+        }
+    }
+
+    /// The members of a group about to be joined (`members`, bit per
+    /// motor, the leader its lowest) brought onto one timeline: each
+    /// machine gets runs without steps up to the same cursor `T`, the last
+    /// of them at the DIR level the group's words will give it (the
+    /// leader's own level, a member's flipped where `flip` has its bit),
+    /// so the group's first word finds every machine at the same `pull`
+    /// and at its DIR level. `T` is the latest member's cursor plus
+    /// [`Rules::min_run`] (and at least each member's DIR hold plus a run
+    /// without steps), so every pad run is a valid run, a DIR change in
+    /// it keeps its hold (the DIR point after the hold) and the next
+    /// rising edge its setup (the members' holds afterwards at least
+    /// [`Rules::dir_setup`]). A stalled machine is re-anchored first
+    /// ("Stall": the timelines then agree to within the restart estimate,
+    /// about 0.6 us). Afterwards the leader's track holds the latest
+    /// holds and the least room of the members, and every member's track
+    /// is the leader's ([`Encoder::mirror`]). `false` (nothing written;
+    /// a stalled member may have been re-anchored, which the room check
+    /// needs and its next write would do anyway) when a member has
+    /// samples waiting or its FIFO lacks room for its pad: the join is
+    /// refused `Busy`.
+    pub fn align<F: TxFifo>(&mut self, io: &mut F, members: u8, flip: u8, now: u32) -> bool {
+        let r = Self::RULES;
+        let lead = members.trailing_zeros() as usize;
+        let Some(level) = self.tracks.get(lead).map(|t| t.level) else {
+            return false;
+        };
+        let each = |f: &mut dyn FnMut(usize)| {
+            for m in 0..M.min(8) {
+                if members & (1u8 << m) != 0 {
+                    f(m);
+                }
+            }
+        };
+        let mut ok = true;
+        each(&mut |m| ok &= !self.waiting(m));
+        if !ok {
+            return false;
+        }
+        // Re-anchor any stalled machine, then the target cycle as a
+        // distance from the leader's cursor (every cursor within a few
+        // milliseconds of it).
+        let stats = &mut self.counted;
+        let tracks = &mut self.tracks;
+        each(&mut |m| {
+            if let Some(t) = tracks.get_mut(m) {
+                let _ = Self::reanchor(t, stats, now);
+            }
+        });
+        let base = self.tracks.get(lead).map_or(0, |t| t.cursor);
+        let mut target = 0i32;
+        each(&mut |m| {
+            if let Some(t) = self.tracks.get(m) {
+                let pad = r.min_run.max(t.dir_hold.saturating_add(RUN_IDLE));
+                let at = (t.cursor.wrapping_sub(base) as i32).saturating_add(pad as i32);
+                target = target.max(at);
+            }
+        });
+        let to = base.wrapping_add(target as u32);
+        // Words per machine: runs of at most one word's length, the last
+        // at least `min_run` long.
+        let words = |gap: u32| -> u32 {
+            let one = W_MAX.wrapping_add(RUN_IDLE);
+            if gap <= one {
+                1
+            } else {
+                gap.wrapping_sub(r.min_run).div_ceil(one).saturating_add(1)
+            }
+        };
+        each(&mut |m| {
+            if let Some(t) = self.tracks.get(m) {
+                ok &= words(to.wrapping_sub(t.cursor)) <= t.room;
+            }
+        });
+        if !ok {
+            return false;
+        }
+        let (mut rise, mut hold, mut room) = (0u32, 0u32, FIFO);
+        let tracks = &mut self.tracks;
+        each(&mut |m| {
+            let Some(t) = tracks.get_mut(m) else { return };
+            let want = level != (flip & (1u8 << m) != 0 && m != lead);
+            let one = W_MAX.wrapping_add(RUN_IDLE);
+            let mut gap = to.wrapping_sub(t.cursor);
+            while gap > one {
+                let len = one.min(gap.wrapping_sub(r.min_run));
+                let lv = t.level;
+                Self::put(
+                    t,
+                    io,
+                    m,
+                    r_word(len.wrapping_sub(RUN_IDLE), lv, 0),
+                    tag_r(lv, 0),
+                );
+                t.advance(len);
+                gap = gap.wrapping_sub(len);
+            }
+            Self::put(
+                t,
+                io,
+                m,
+                r_word(gap.wrapping_sub(RUN_IDLE), want, 0),
+                tag_r(want, 0),
+            );
+            t.advance(gap);
+            if t.level != want {
+                t.level = want;
+                t.rise_hold = t.rise_hold.max(r.dir_setup);
+            }
+            rise = rise.max(t.rise_hold);
+            hold = hold.max(t.dir_hold);
+            room = room.min(t.room);
+        });
+        if let Some(t) = self.tracks.get_mut(lead) {
+            t.rise_hold = rise;
+            t.dir_hold = hold;
+            t.room = room;
+        }
+        let since = self.wr(lead);
+        for m in 0..M.min(8) {
+            if members & (1u8 << m) != 0 && m != lead {
+                self.mirror(lead, m, flip & (1u8 << m) != 0, since);
+            }
+        }
+        true
+    }
+
     /// Steps not written another way (the output not armed).
     pub fn not_written(&mut self, n: u32) {
         self.counted.lost = self.counted.lost.wrapping_add(n);

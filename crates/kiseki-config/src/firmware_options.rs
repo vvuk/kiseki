@@ -69,15 +69,14 @@ pub fn refuse_unbuilt(d: &crate::DeviceConfig) -> Result<(), String> {
 /// Whether an image on a chip of `family` with step output `output`
 /// (`None`: the default, burst) carries motor groups: precise-ring,
 /// precise-dma (one render per group, `kiseki_fw_support::dma_group`),
-/// and burst on an STM32 (the fan-out at the flush,
-/// `kiseki_fw_support::burst_group`). precise-pio and the RP2040's burst
-/// run a group ungrouped.
-pub fn carries_motor_groups(family: ChipFamily, output: Option<&str>) -> bool {
-    match output.unwrap_or("burst") {
-        "precise-ring" | "precise-dma" => true,
-        "burst" => family != ChipFamily::Rp2040,
-        _ => false,
-    }
+/// precise-pio (one encode per group, `kiseki_fw_support::pio_group`)
+/// and burst (the fan-out at the flush, `kiseki_fw_support::burst_group`):
+/// every output; `false` only for an unknown output name.
+pub fn carries_motor_groups(_family: ChipFamily, output: Option<&str>) -> bool {
+    matches!(
+        output.unwrap_or("burst"),
+        "precise-ring" | "precise-dma" | "precise-pio" | "burst"
+    )
 }
 
 /// The options the config assigns to device `index`: a pure function of the
@@ -523,9 +522,8 @@ pub fn derive(view: &FirmwareView, index: usize) -> Result<Derived, String> {
     }
     // Motor groups (`docs/proposals/motor-groups-proposal.md` section 3,
     // `docs/proposals/step-output-consolidation-proposal.md` section 4):
-    // only on a device whose step output carries them (precise-ring,
-    // precise-dma, and burst on an STM32: `carries_motor_groups`); on
-    // every other output a
+    // on a device whose step output carries them (every output:
+    // `carries_motor_groups`); otherwise a
     // group runs ungrouped and the image's options stay as without it.
     // Board order: groups by leader, members by motor index.
     let carries = carries_motor_groups(family, fw.step_output.as_ref().map(|s| s.value.as_str()));
@@ -540,9 +538,9 @@ pub fn derive(view: &FirmwareView, index: usize) -> Result<Derived, String> {
         && let Some(g) = groups.first()
     {
         return Err(format!(
-            "device `{}`: {} ({}): motor groups are built for `step-output \"burst\"` on an STM32, \
-             `step-output \"precise-ring\"` and `step-output \"precise-dma\"` only; set one of \
-             them in the firmware node, or delete the groups",
+            "device `{}`: {} ({}): motor groups are not built for this step output; set \
+             `step-output` to `burst`, `precise-ring`, `precise-dma` or `precise-pio`, or delete \
+             the groups",
             d.name,
             g.what,
             at(&g.origin)

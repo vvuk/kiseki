@@ -447,11 +447,11 @@ fn ztilt_split_reply_lost_reads_state() {
     sim.stop();
 }
 
-/// Z tilt, the join after a correction refused: the machine faults, the
-/// correction stays applied and is named, Z is unhomed, the group split;
-/// `recover` joins it again (a new `K` from the members' positions) and
-/// joined moves keep every member's pins exact. A lost join that `get`
-/// reads split faults the same way.
+/// Z tilt, the join after a correction refused (`Busy` at every retry):
+/// the machine faults, the correction stays applied and is named, Z is
+/// unhomed, the group split; `recover` joins it again (a new `K` from the
+/// members' positions) and joined moves keep every member's pins exact. A
+/// lost join that `get` reads split faults the same way.
 #[test]
 fn ztilt_join_refused_faults() {
     let cfg = trident("mg-join-refused", |t| t);
@@ -459,20 +459,18 @@ fn ztilt_join_refused_faults() {
     m.home(&[]).unwrap();
     let (zs, _) = z_members(&m);
     let before = skew(&sim, &zs);
-    for (k, fate) in [refuse(MotorGroupError::Busy), RequestFate::Lose]
-        .into_iter()
-        .enumerate()
-    {
-        let sc = Script::install(
-            &sim,
-            vec![(MotorGroupSetEp::REQ_ID, vec![RequestFate::Pass, fate])],
-        );
+    let busy = vec![refuse(MotorGroupError::Busy); JOIN_BUSY_TRIES];
+    for (k, fates) in [busy, vec![RequestFate::Lose]].into_iter().enumerate() {
+        let joins = fates.len();
+        let mut script = vec![RequestFate::Pass];
+        script.extend(fates);
+        let sc = Script::install(&sim, vec![(MotorGroupSetEp::REQ_ID, script)]);
         let e = m.z_tilt_adjust(&mut |_| {}).unwrap_err();
         println!("{e}");
         assert!(sc.used_up());
         let s = sc.sets();
-        assert_eq!(s.len(), 2, "{s:?}");
-        assert!(!s[0].joined && s[1].joined);
+        assert_eq!(s.len(), 1 + joins, "{s:?}");
+        assert!(!s[0].joined && s[1..].iter().all(|x| x.joined));
         assert!(faulted(&m), "{e}");
         let t = e.to_string();
         let why = if k == 0 {
@@ -1487,6 +1485,39 @@ fn recover_after_a_lost_join_reply_and_get() {
     sim.stop();
 }
 
+/// Z tilt's join refused `Busy` once or a few times (a member's last
+/// steps still leaving the step output): the host asks again, a few
+/// milliseconds apart, and the round succeeds, `Ready` and joined, every
+/// member's pins exact.
+#[test]
+fn ztilt_join_busy_is_asked_again() {
+    for busy in [1, JOIN_BUSY_TRIES - 1] {
+        let cfg = trident(&format!("mg-join-busy-{busy}"), |t| t);
+        let (m, sim) = bring_up(&cfg, &steep());
+        m.home(&[]).unwrap();
+        let (zs, _) = z_members(&m);
+        let before = skew(&sim, &zs);
+        let mut script = vec![RequestFate::Pass];
+        script.extend(vec![refuse(MotorGroupError::Busy); busy]);
+        let sc = Script::install(&sim, vec![(MotorGroupSetEp::REQ_ID, script)]);
+        let t0 = m.clock().now();
+        m.z_tilt_adjust(&mut |_| {}).unwrap();
+        assert!(sc.used_up());
+        let s = sc.sets();
+        // The split, the refused joins, the join that passed (and any
+        // further rounds' switches, unscripted).
+        assert!(s.len() >= 2 + busy, "{s:?}");
+        assert!(!s[0].joined && s[1..=busy + 1].iter().all(|x| x.joined));
+        assert!(m.clock().elapsed(t0) >= JOIN_BUSY_WAIT * busy as u32);
+        assert_eq!(m.state(), State::Ready);
+        assert!(z_group(&m).joined);
+        mirror_holds(&m, &sim, "join asked again");
+        assert_ne!(skew(&sim, &zs), before, "the corrections ran");
+        m.shutdown().unwrap();
+        sim.stop();
+    }
+}
+
 /// Z tilt's join refused (faults, split), then `recover`'s own join reply
 /// lost (review finding 1 c): `recover` reads `get`, finds the group
 /// joined and succeeds; with its `get` lost too it fails, and the next
@@ -1508,11 +1539,11 @@ fn recover_after_its_own_join_reply_lost() {
             vec![
                 (
                     MotorGroupSetEp::REQ_ID,
-                    vec![
-                        RequestFate::Pass,
-                        refuse(MotorGroupError::Busy),
-                        RequestFate::LoseReply,
-                    ],
+                    [RequestFate::Pass]
+                        .into_iter()
+                        .chain(vec![refuse(MotorGroupError::Busy); JOIN_BUSY_TRIES])
+                        .chain([RequestFate::LoseReply])
+                        .collect(),
                 ),
                 (MotorGroupGetEp::REQ_ID, gets),
             ],
