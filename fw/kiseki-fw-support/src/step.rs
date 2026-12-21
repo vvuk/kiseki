@@ -1007,6 +1007,8 @@ pub enum BurstChip {
     F1,
     /// STM32H723 or H750 at 400 MHz: [`H7_SLOT_COST`].
     H7,
+    /// STM32F407, F446, F429 or GD32F425 at 144 MHz: [`F4_SLOT_COST`].
+    F4,
 }
 
 /// Step limit (whole steps per motor per motion tick) of a burst build on
@@ -1014,13 +1016,15 @@ pub enum BurstChip {
 /// build drives. `None`: more ports than [`PORTS`], not built. G0 and F1:
 /// [`BurstCost::advertised`] of the chip's model at `ports`
 /// ([`BurstCost::at_ports`]) for `motors` (0 when not one step fits: the
-/// build refuses that). H7: [`H7_SLOT_COST`] (ESTIMATE, not measured).
+/// build refuses that). H7 and F4: the chip's slot cost ([`H7_SLOT_COST`],
+/// [`F4_SLOT_COST`]; ESTIMATES, not measured).
 pub const fn max_steps_per_tick(chip: BurstChip, ports: u32, motors: u32) -> Option<u32> {
     if ports > PORTS as u32 {
         return None;
     }
     Some(match chip {
         BurstChip::H7 => H7_SLOT_COST.limit(if ports == 0 { 1 } else { ports }),
+        BurstChip::F4 => F4_SLOT_COST.limit(if ports == 0 { 1 } else { ports }),
         BurstChip::G0 => G0_BURST_COST.at_ports(ports).advertised(motors),
         BurstChip::F1 => F1_BURST_COST.at_ports(ports).advertised(motors),
     })
@@ -1836,6 +1840,12 @@ mod tests {
         for p in 1..=4 {
             assert_eq!(F4_SLOT_COST.limit(p), 25);
         }
+        // Through the build's own path: zero ports maps to one, the port
+        // bound refuses.
+        for p in 0..=4 {
+            assert_eq!(max_steps_per_tick(BurstChip::F4, p, 8), Some(25));
+        }
+        assert_eq!(max_steps_per_tick(BurstChip::F4, PORTS as u32 + 1, 8), None);
         for m in 1..=4 {
             assert_eq!(rp2040_max_steps_per_tick(m), 25);
         }

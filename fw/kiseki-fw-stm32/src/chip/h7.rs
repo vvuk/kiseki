@@ -170,6 +170,19 @@ use kiseki_proto::boot_check as cause;
 /// Core clock (SYSCLK), set by [`rcc_config`].
 pub const SYSCLK_HZ: u32 = kiseki_fw_support::clock::H7_SYSCLK_HZ;
 
+/// The core clock the image runs at: always [`SYSCLK_HZ`] (the fallback
+/// tree keeps the same SYSCLK; the F1's fallback does not, `f1.rs`).
+#[inline(always)]
+pub fn sysclk_hz() -> u32 {
+    SYSCLK_HZ
+}
+
+/// The burst step output's motion tick period in device ticks
+/// (`kiseki_fw_support::step::H7_BURST_PERIOD`, 20 kHz; precise-dma keeps
+/// the same period).
+#[cfg_attr(step_precise_ring, allow(dead_code))]
+pub const BURST_PERIOD: u32 = kiseki_fw_support::step::H7_BURST_PERIOD;
+
 /// APB1 timer clock (TIM2): HCLK 200 MHz, APB1 / 2, timers x 2.
 pub const TIM2_CLOCK_HZ: u32 = 200_000_000;
 const _: () = assert!(TIM2_CLOCK_HZ.is_multiple_of(crate::hal::TICK_HZ));

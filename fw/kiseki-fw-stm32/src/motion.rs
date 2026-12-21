@@ -54,12 +54,13 @@ use kiseki_proto::{Fault, FaultCode, FaultSource, Severity};
 /// Core clock (SYSCLK), set by `chip::rcc_config`.
 pub const SYSCLK_HZ: u32 = crate::chip::SYSCLK_HZ;
 
-/// Motion tick rate: one evaluator sample per motor per tick, per chip
-/// family and step output. G0 burst: 10 kHz
-/// (`kiseki_fw_support::step::G0_BURST_PERIOD`, 800 device ticks; user
+/// Motion tick rate: one evaluator sample per motor per tick, the chip
+/// family's period for the step output. Burst and precise-dma:
+/// `chip::BURST_PERIOD` (G0 10 kHz,
+/// `kiseki_fw_support::step::G0_BURST_PERIOD`, 800 device ticks; user
 /// decision 2026-11-30, replacing 20 kHz so that four motors fit, hardware
-/// test #73). F103 and F4 burst: 10 kHz, the G0's (unmeasured on both;
-/// their hardware tests). H7 burst and precise-dma: 20 kHz. Precise-ring
+/// test #73; F103 and F4 the G0's, unmeasured on both, their hardware
+/// tests; H7 burst and precise-dma 20 kHz). Precise-ring
 /// (`step-output "precise-ring"`): the family's ring period
 /// (`chip::RING_FAMILY`): G0 5 kHz (`step_interval::G0_RING_PERIOD`; user
 /// decision 2026-11-30), H7 10 kHz (`step_event_ring::H7_RING_PERIOD`;
@@ -68,17 +69,8 @@ pub const SYSCLK_HZ: u32 = crate::chip::SYSCLK_HZ;
 /// decision 2026-12-20). The
 /// housekeeping rotation's rates follow the motion tick (so an H7
 /// precise-ring image runs every chore at half the burst image's rate).
-#[cfg(all(
-    any(chip_family = "g0", chip_family = "f1", chip_family = "f4"),
-    not(step_precise_ring)
-))]
-pub const MOTION_HZ: u32 = TICK_HZ / kiseki_fw_support::step::G0_BURST_PERIOD;
-/// Motion tick rate (H723 burst: 20 kHz).
-#[cfg(all(
-    not(any(chip_family = "g0", chip_family = "f1", chip_family = "f4")),
-    not(step_precise_ring)
-))]
-pub const MOTION_HZ: u32 = TICK_HZ / kiseki_fw_support::step::H7_BURST_PERIOD;
+#[cfg(not(step_precise_ring))]
+pub const MOTION_HZ: u32 = TICK_HZ / crate::chip::BURST_PERIOD;
 /// Motion tick rate (precise-ring: the family's ring period).
 #[cfg(step_precise_ring)]
 pub const MOTION_HZ: u32 = TICK_HZ / crate::chip::RING_FAMILY.period;
@@ -88,16 +80,8 @@ pub const MOTION_HZ: u32 = TICK_HZ / crate::chip::RING_FAMILY.period;
 /// precise-ring 800).
 pub const MOTION_TICK_TICKS: u32 = TICK_HZ / MOTION_HZ;
 
-#[cfg(all(
-    any(chip_family = "g0", chip_family = "f1", chip_family = "f4"),
-    not(step_precise_ring)
-))]
-const _: () = assert!(MOTION_TICK_TICKS == kiseki_fw_support::step::G0_BURST_PERIOD);
-#[cfg(all(
-    not(any(chip_family = "g0", chip_family = "f1", chip_family = "f4")),
-    not(step_precise_ring)
-))]
-const _: () = assert!(MOTION_TICK_TICKS == kiseki_fw_support::step::H7_BURST_PERIOD);
+#[cfg(not(step_precise_ring))]
+const _: () = assert!(MOTION_TICK_TICKS == crate::chip::BURST_PERIOD);
 #[cfg(step_precise_ring)]
 const _: () = assert!(MOTION_TICK_TICKS == crate::chip::RING_FAMILY.period);
 
@@ -105,18 +89,12 @@ const _: () = assert!(MOTION_TICK_TICKS == crate::chip::RING_FAMILY.period);
 /// [`SYSCLK_HZ`]; the reload the image uses is [`systick_reload`].
 pub const SYSTICK_RELOAD: u32 = SYSCLK_HZ / MOTION_HZ - 1;
 
-/// The core clock now: [`SYSCLK_HZ`], except on an F1 that runs its
-/// crystal-free fallback tree (`chip::sysclk_hz`, 64 MHz).
+/// The core clock now (`chip::sysclk_hz`): [`SYSCLK_HZ`], except on an F1
+/// that runs its crystal-free fallback tree (64 MHz; the other families'
+/// fallback trees keep their SYSCLK, so theirs return the constant).
 #[inline(always)]
 pub fn sysclk_hz() -> u32 {
-    #[cfg(chip_family = "f1")]
-    {
-        crate::chip::sysclk_hz()
-    }
-    #[cfg(not(chip_family = "f1"))]
-    {
-        SYSCLK_HZ
-    }
+    crate::chip::sysclk_hz()
 }
 
 /// SysTick reload for [`MOTION_HZ`] at the core clock the image runs at

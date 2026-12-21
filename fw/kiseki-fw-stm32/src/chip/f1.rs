@@ -55,6 +55,12 @@ use kiseki_proto::{ResetCause, Tick};
 /// Core clock (SYSCLK), set by [`rcc_config`]: 72 MHz.
 pub const SYSCLK_HZ: u32 = 72_000_000;
 
+/// The burst step output's motion tick period in device ticks: the G0's
+/// (`kiseki_fw_support::step::G0_BURST_PERIOD`, 10 kHz; the F103's own
+/// burst model `F1_BURST_COST` keeps the same period, unmeasured).
+#[cfg_attr(step_precise_ring, allow(dead_code))]
+pub const BURST_PERIOD: u32 = kiseki_fw_support::step::G0_BURST_PERIOD;
+
 /// Core clock of [`fallback_rcc_config`]: 64 MHz.
 pub const FALLBACK_SYSCLK_HZ: u32 = 64_000_000;
 const _: () = assert!(

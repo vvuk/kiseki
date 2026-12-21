@@ -1212,16 +1212,11 @@ fn main() {
     let burst_chip = match family {
         Family::G0 => kiseki_fw_support::step::BurstChip::G0,
         Family::F1 => kiseki_fw_support::step::BurstChip::F1,
-        // The F4 takes its own slot estimate below.
-        Family::H7 | Family::F4 => kiseki_fw_support::step::BurstChip::H7,
+        Family::H7 => kiseki_fw_support::step::BurstChip::H7,
+        Family::F4 => kiseki_fw_support::step::BurstChip::F4,
     };
     let Some(max_steps) = (if precise_dma || precise_ring {
         Some(0)
-    } else if family == Family::F4 {
-        // The F4 burst output on any number of STEP ports, from the
-        // estimated slot cost (kiseki_fw_support::step::F4_SLOT_COST).
-        (step_ports.len() <= kiseki_fw_support::step::PORTS)
-            .then(|| kiseki_fw_support::step::F4_SLOT_COST.limit((step_ports.len() as u32).max(1)))
     } else {
         kiseki_fw_support::step::max_steps_per_tick(burst_chip, step_ports.len() as u32, driven)
     }) else {

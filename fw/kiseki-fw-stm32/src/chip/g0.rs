@@ -23,6 +23,18 @@ use kiseki_proto::ResetCause;
 /// Core clock (SYSCLK), set by [`rcc_config`].
 pub const SYSCLK_HZ: u32 = 64_000_000;
 
+/// The core clock the image runs at: always [`SYSCLK_HZ`] (the fallback
+/// tree keeps the same SYSCLK; the F1's fallback does not, `f1.rs`).
+#[inline(always)]
+pub fn sysclk_hz() -> u32 {
+    SYSCLK_HZ
+}
+
+/// The burst step output's motion tick period in device ticks: the G0's
+/// measured model (`kiseki_fw_support::step::G0_BURST_PERIOD`, 10 kHz).
+#[cfg_attr(step_precise_ring, allow(dead_code))]
+pub const BURST_PERIOD: u32 = kiseki_fw_support::step::G0_BURST_PERIOD;
+
 /// TIM2's clock (APB timer clock = SYSCLK at these prescalers).
 pub const TIM2_CLOCK_HZ: u32 = 64_000_000;
 

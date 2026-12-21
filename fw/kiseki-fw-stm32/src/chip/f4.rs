@@ -121,6 +121,19 @@ use kiseki_proto::ResetCause;
 /// link's baud check uses its APB clocks).
 pub const SYSCLK_HZ: u32 = kiseki_fw_support::f4_clock::SYSCLK_HZ;
 
+/// The core clock the image runs at: always [`SYSCLK_HZ`] (the fallback
+/// tree keeps the same SYSCLK; the F1's fallback does not, `f1.rs`).
+#[inline(always)]
+pub fn sysclk_hz() -> u32 {
+    SYSCLK_HZ
+}
+
+/// The burst step output's motion tick period in device ticks: the G0's
+/// (`kiseki_fw_support::step::G0_BURST_PERIOD`, 10 kHz; the F4's slot
+/// cost `F4_SLOT_COST` is an ESTIMATE at that period).
+#[cfg_attr(step_precise_ring, allow(dead_code))]
+pub const BURST_PERIOD: u32 = kiseki_fw_support::step::G0_BURST_PERIOD;
+
 /// TIM2's clock: APB1 36 MHz (/ 4), timers on an APB with a prescaler
 /// other than 1 at twice it.
 pub const TIM2_CLOCK_HZ: u32 = 72_000_000;
@@ -245,6 +258,23 @@ fn usb_core_reset() {
     rcc.ahb2enr().modify(|w| w.set_usb_otg_fsen(false));
 }
 
+// Every F4 part feature must be named in the per-part decisions of this
+// file: the timer-multiplier write below would touch a register that is
+// reserved on some parts, and [`OTG_IN_ENDPOINTS`] differs per part. A
+// positive list each, with this guard so a new part fails to build until
+// both are decided for it.
+#[cfg(not(any(
+    feature = "stm32f407ze",
+    feature = "stm32f446ze",
+    feature = "stm32f429zg",
+    feature = "gd32f425re"
+)))]
+compile_error!(
+    "new F4 part: decide the timer-clock multiplier register (clear_timer_multiplier, \
+     timer_multiplier_set) and the OTG IN endpoint count (OTG_IN_ENDPOINTS) in chip/f4.rs, \
+     then add the part's feature to their lists"
+);
+
 /// Clear the timer-clock multiplier a bootloader may have set: TIMPRE
 /// (RCC_DCKCFGR bit 24, RM0090 Rev 23, section 6.3.25, p. 208) on the
 /// F446 and F429, TIMERSEL (RCU_CFG1 bit 24 at the same offset, 0x8C,
@@ -254,7 +284,11 @@ fn usb_core_reset() {
 /// value 0 is what [`TIM2_CLOCK_HZ`] assumes, and embassy does not write
 /// it. [`after_init`] checks the result.
 fn clear_timer_multiplier() {
-    #[cfg(not(feature = "stm32f407ze"))]
+    #[cfg(any(
+        feature = "stm32f446ze",
+        feature = "stm32f429zg",
+        feature = "gd32f425re"
+    ))]
     pac::RCC
         .dckcfgr()
         .modify(|w| w.set_timpre(pac::rcc::vals::Timpre::MUL2));
@@ -262,7 +296,11 @@ fn clear_timer_multiplier() {
 
 /// The timer-clock multiplier bit as the register holds it.
 fn timer_multiplier_set() -> bool {
-    #[cfg(not(feature = "stm32f407ze"))]
+    #[cfg(any(
+        feature = "stm32f446ze",
+        feature = "stm32f429zg",
+        feature = "gd32f425re"
+    ))]
     return pac::RCC.dckcfgr().read().timpre() == pac::rcc::vals::Timpre::MUL4;
     #[cfg(feature = "stm32f407ze")]
     false
@@ -667,7 +705,14 @@ pub fn usb_driver<'d>(
 /// Device IN endpoints of the OTG_FS core: 4 on the STM32F407 and F429
 /// (embassy-stm32 0.6.0 `usb/otg.rs`, `ENDPOINT_COUNT`) and on the
 /// GD32F425 (User Manual Rev 2.8, p. 919), 6 on the STM32F446.
-#[cfg(all(link_usb, not(feature = "stm32f446ze")))]
+#[cfg(all(
+    link_usb,
+    any(
+        feature = "stm32f407ze",
+        feature = "stm32f429zg",
+        feature = "gd32f425re"
+    )
+))]
 const OTG_IN_ENDPOINTS: usize = 4;
 #[cfg(all(link_usb, feature = "stm32f446ze"))]
 const OTG_IN_ENDPOINTS: usize = 6;
