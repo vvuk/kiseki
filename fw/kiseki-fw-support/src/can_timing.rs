@@ -34,15 +34,15 @@
 //!
 //! A crystal (tens of ppm) is far inside every one of these.
 //!
-//! **bxCAN** ([`nominal_bxcan`]; STM32F1, RM0008 Rev 21, section 24.7.7
+//! **bxCAN** ([`nominal_bxcan`]; STM32F1 and F4, RM0008 Rev 21, section 24.7.7
 //! "Bit timing", p. 670, and "CAN bit timing register (CAN_BTR)", p. 683):
 //! the same bit layout (sync, BS1 = TSEG1, BS2 = TSEG2), but narrower
 //! fields: BRP 1..=1024, TS1 1..=16, TS2 1..=8, SJW 1..=4. Of the
 //! prescalers with 8..=25 quanta whose segments fit those fields, the one
 //! whose sample point is closest to the same target is taken (ties: the
 //! smaller prescaler), and SJW is TSEG2 capped at 4. From the F103's
-//! 36 MHz APB1 clock (its 72 MHz tree) and from the 32 MHz of its
-//! crystal-free fallback tree:
+//! 36 MHz APB1 clock (its 72 MHz tree; the F4's is 36 MHz too) and from the
+//! 32 MHz of its crystal-free fallback tree:
 //!
 //! | clock | rate | prescaler | quanta (sync+TSEG1+TSEG2) | SP | SJW | tolerance |
 //! |---|---|---|---|---|---|---|

@@ -23,7 +23,7 @@ fw/
     src/usb_link.rs      CDC-ACM + stream framing <-> kiseki-fw-core LinkCtx (link "usb")
     src/usb_link_common.rs
                          the USB link's HAL-independent half (ids, strings, session flag, transmit path), shared with kiseki-fw-rp by #[path]
-    src/can_link.rs      CAN framing/discovery via kiseki-fw-core CanPort (link "can"); the controller in can_link/fdcan.rs (G0, classic) or can_link/bxcan.rs (F103)
+    src/can_link.rs      CAN framing/discovery via kiseki-fw-core CanPort (link "can"); the controller in can_link/fdcan.rs (G0, classic) or can_link/bxcan.rs (F103, F4)
     src/entropy.rs       per-boot CAN twin-check nonce (ADC noise, LSI jitter)
     src/hal.rs           fw-core traits in two halves: BoardHal (motion interrupt), BoardLink (thread mode)
     src/drivers.rs       the one driver task: every driver job dispatched by the driver table's route (UART bus, line, SPI); the drivers' pins at boot
@@ -504,7 +504,7 @@ body); `cargo fw` writes them to the options file `build.rs` reads:
 | `link` | `link "usb"` | first `link` in the board file | link to build: `usb`, `can` or `uart` (one link per image; `uart` on the STM32F4 only, other families fail the build) |
 | `bootloader` | `bootloader "none"`, `bootloader "katapult" offset=0x2000` | board file | `none` or `<kind>@<offset>`, e.g. `sd-card@0x2000`, `katapult@0x2000` |
 | `flash-kib` | `flash-kib 256` | board file | total flash in KiB (an RC part: `flash-kib 256`) |
-| `can-bitrate` | `link "can" ... bitrate=500000` | `1000000` | CAN bit rate for CAN links (10000..=1000000); must be hit exactly from the crystal with 8..25 quanta per bit (8 MHz: 1000000, 800000, 500000, 250000, 125000, ...; others fail the build); must match `ip link set <if> type can bitrate ...` |
+| `can-bitrate` | `link "can" ... bitrate=500000` | `1000000` | CAN bit rate for CAN links (10000..=1000000); must be hit exactly with 8..25 quanta per bit from the CAN clock: the crystal on the G0 (8 MHz: 1000000, 800000, 500000, 250000, 125000, ...), 36 MHz on the F103 and F4 (1000000, 800000, 500000, 250000, 125000, ...); others fail the build; must match `ip link set <if> type can bitrate ...` |
 | `uart-baud` | `link "uart" ... baud=1000000` | `250000` | baud rate of a UART link (8N1, no flow control); the USART's clock must hit it within 1 % (`kiseki_fw_support::uart_link::check_baud`; the F4's 72 MHz USART1 and USART6 are exact at 72 MHz / n: 250000, 500000, 1000000, 1500000, ...), else the build fails; the host opens the port at the same rate |
 | `device-id` | `link "usb" id="eddy"` | derived from the MCU UID (12 base-32 characters) | device id: USB serial number and identify; 1 to 20 of `a-z 0-9 -` (checked); for boards whose UID is unusable or for readable names |
 | `device-id-suffix` | `link ... id="tool-0000" id-suffix="chip"` | none | `chip`: `device-id` is a prefix (at most 15 characters) and the id is `<prefix>-xxxx`, `xxxx` the first 4 hex digits of the chip's Katapult CAN UUID (`-none` on a chip without a usable unique id: none, or all 0x00 / all 0xFF bytes, as an RP2040 whose flash unique id cannot be read): one image for identical boards (`docs/config.md`) |
@@ -4383,10 +4383,10 @@ board), each with its own chip feature (`stm32f407ze`, `stm32f446ze`,
 summary. The F407 and F429 board files take the F446's 12 MHz crystal
 without a document for those variants, and nothing measures it (below).
 
-* **Link**: USB, the OTG_FS core on PA11/PA12, no VBUS sensing, or a
-  UART (USART1, USART2, USART3 or USART6 with DMA; "UART link" below).
-  CAN (bxCAN), the I2C bus, the accelerometer, hardware SPI, the UART
-  driver bus and the timed step outputs are not built for the F4:
+* **Link**: USB, the OTG_FS core on PA11/PA12, no VBUS sensing, a
+  UART (USART1, USART2, USART3 or USART6 with DMA; "UART link" below) or
+  CAN ("CAN" below). The I2C bus, the accelerometer, hardware SPI, the UART
+  driver bus and the `precise-dma` step output are not built for the F4:
   `build.rs` and the printer config refuse them.
 * **Driver single-wire lines** (TMC2209s on a line of their own, any
   number, any pins: the SV06 ACE main board's four, the Octopus sockets):
@@ -4407,9 +4407,23 @@ without a document for those variants, and nothing measures it (below).
   start leaves the image on the same tree from the HSI, locked out, with
   no USB link (the HSI is far from USB's 0.25 %): the LED says why, as on
   the F103.
+* **CAN** (`link "can"`; the STM32 parts, not the GD32F425): CAN1, the
+  F103's bxCAN and backend (`src/can_link/bxcan.rs`), on any of its pins;
+  the Octopus's CAN port is PD0/PD1. Its clock is APB1, 36 MHz as on the
+  F103, so the bit timing is the same: 1 Mbit/s is prescaler 3,
+  1 + 8 + 3 quanta, 75 %. The CAN has its own interrupt lines and shares
+  no memory with USB. The nonce mixes ADC1's temperature sensor and VREFINT
+  (also when ADC3 reads the thermistors) with the LSI captured by TIM5
+  channel 4. On the crystal-free fallback tree the link is started, but at
+  1 Mbit/s the timing tolerates 0.98 % and the HSI is off by up to 1 % at
+  25 °C and 4 % from -10 to 85 °C: the node may be unreachable and disturb
+  the bus with error frames. A crystal other than `hse-hz` gives a
+  wrong bit rate, and the node then disturbs the bus with error frames.
 * **Bootloader state**: before init the boot resets the USB core (a
   bootloader's own USB device and its D+ pull-up are gone, so on the
-  fallback tree the host sees no device), stops the PLL and clears the
+  fallback tree the host sees no device) and the CAN controllers (a
+  controller left on the bus would run at a wrong bit rate once the PLL
+  stops), stops the PLL and clears the
   timer-clock multiplier (TIMPRE on the F446 and F429, TIMERSEL on the
   GD32F425). After init a boot check compares TIM2's clock as the RCC
   registers give it with 72 MHz, and reads back the prescalers of TIM2
@@ -4463,7 +4477,8 @@ build-check board with a USB link (never flash it). A debug probe
 by probe on the SV06's UART link is refused (no come-back check over it);
 `debug-run --dead-board` writes and runs it. The Octopus F4
 variants build with `link "usb"` (`fw/test-configs/octopus-f446.kdl`, the
-F407 and F429 and an F446 with two TMC2209 modules on lines in `full/`).
+F407 and F429 and an F446 with two TMC2209 modules on lines in `full/`)
+and with `link "can"` (`octopus-f446-can.kdl`, `full/octopus-f407-can.kdl`).
 
 ## UART link (STM32F4) -- not run on hardware
 

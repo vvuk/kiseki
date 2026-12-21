@@ -2125,6 +2125,20 @@ pub fn stm32f1_bxcan_irqs(periph: &str) -> Option<[&'static str; 4]> {
     }
 }
 
+/// The interrupt lines (TX, RX0, RX1, SCE) of the CAN link's bxCAN on
+/// `chip`, an STM32F4 (stm32-metapac 21.0.0 `Interrupt`, positions 19 to
+/// 22 on the F407, F446 and F429). CAN1 only: CAN2 is its slave, its filter
+/// banks are in CAN1's registers (RM0090 Rev 23, Figure 335, p. 1072), and
+/// no board uses it. `None` for the GD32F425: its CAN is not checked
+/// against the bxCAN, and its one board has no CAN port.
+pub fn stm32f4_bxcan_irqs(chip: &str, periph: &str) -> Option<[&'static str; 4]> {
+    use crate::chip::F4Part;
+    match (F4Part::of_chip(chip)?, periph) {
+        (F4Part::Stm32, "CAN1") => Some(["CAN1_TX", "CAN1_RX0", "CAN1_RX1", "CAN1_SCE"]),
+        _ => None,
+    }
+}
+
 /// The I2C bus of this build (`i2c-bus`), the eddy probe's.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EddyProbeBus {
@@ -6041,6 +6055,13 @@ mod tests {
         assert_eq!(stm32g0_usart_irq("UART9"), None);
         assert_eq!(stm32g0_fdcan_irqs("FDCAN2").unwrap().0, "TIM16_FDCAN_IT0");
         assert_eq!(stm32g0_fdcan_irqs("CAN1"), None);
+        assert_eq!(
+            stm32f4_bxcan_irqs("STM32F446ZE", "CAN1").unwrap()[0],
+            "CAN1_TX"
+        );
+        assert_eq!(stm32f4_bxcan_irqs("STM32F446ZE", "CAN2"), None);
+        assert_eq!(stm32f4_bxcan_irqs("GD32F425RE", "CAN1"), None);
+        assert_eq!(stm32f4_bxcan_irqs("STM32F103CB", "CAN1"), None);
     }
 
     fn eddy_probe_bus_g0(

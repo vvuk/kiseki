@@ -233,6 +233,13 @@
     neopixel "off"
     log "on"
 
+[octopus-f407-can] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32f407ze hash=0x02101d51eac9ff2d
+    board "btt-octopus-v1.1-f407"
+    link "can"
+    can-bitrate "1000000"
+    neopixel "off"
+    log "on"
+
 [octopus-f429] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32f429zg hash=0x00cc21d0aaf41f9c
     board "btt-octopus-v1.1-f429"
     link "usb"
@@ -242,6 +249,13 @@
 [octopus-f446] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32f446ze hash=0x037c25505cd75178
     board "btt-octopus-v1.1-f446"
     link "usb"
+    neopixel "off"
+    log "on"
+
+[octopus-f446-can] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32f446ze hash=0x037c25516ff59898
+    board "btt-octopus-v1.1-f446"
+    link "can"
+    can-bitrate "1000000"
     neopixel "off"
     log "on"
 

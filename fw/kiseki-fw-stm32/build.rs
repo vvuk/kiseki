@@ -777,7 +777,7 @@ fn main() {
     println!("cargo::rustc-check-cfg=cfg(link_usb)");
     println!("cargo::rustc-check-cfg=cfg(link_can)");
     println!("cargo::rustc-check-cfg=cfg(link_uart)");
-    // The CAN controller: FDCAN (G0) unless `can_bxcan` (F1).
+    // The CAN controller: FDCAN (G0) unless `can_bxcan` (F1, F4).
     println!("cargo::rustc-check-cfg=cfg(can_bxcan)");
     // `uart-baud` belongs to a UART link: refused on any other (the
     // printer config sets it only for one).
@@ -815,28 +815,41 @@ fn main() {
                 "/// Takes the USB peripheral and the D+ and D- pins out of the peripherals.\nmacro_rules! usb_parts {{ ($p:ident) => {{ ($p.{periph}, $p.{dp}, $p.{dm}) }}; }}\npub(crate) use usb_parts;"
             );
         }
-        LinkKind::Can { periph, rx, tx } if family == Family::F1 => {
+        LinkKind::Can { periph, rx, tx } if matches!(family, Family::F1 | Family::F4) => {
             println!("cargo::rustc-cfg=link_can");
             println!("cargo::rustc-cfg=can_bxcan");
-            let Some(irqs) = kiseki_fw_support::tables::stm32f1_bxcan_irqs(periph) else {
+            use kiseki_fw_support::{f4_clock, tables};
+            // bxCAN clock: APB1. F1: 36 MHz on the 72 MHz tree, 32 MHz on
+            // the crystal-free fallback tree (chip/f1.rs); F4: 36 MHz on
+            // both (chip/f4.rs). Both timings are built; the fallback one
+            // is used after a failed crystal check.
+            let (irqs, wants, clock, fb_clock) = if family == Family::F4 {
+                let irqs = tables::stm32f4_bxcan_irqs(&mcu.chip, periph);
+                (
+                    irqs,
+                    "CAN1 of an STM32F4",
+                    f4_clock::APB1_HZ,
+                    f4_clock::APB1_HZ,
+                )
+            } else {
+                let irqs = tables::stm32f1_bxcan_irqs(periph);
+                (irqs, "CAN", 36_000_000, 32_000_000)
+            };
+            let Some(irqs) = irqs else {
                 fail(format!(
-                    "link \"{}\" of board {}: {periph} is not a bxCAN this build supports (CAN)",
-                    device.link.name, board.id
+                    "link \"{}\" of board {}: {periph} on {} is not a bxCAN this build supports ({wants})",
+                    device.link.name, board.id, mcu.chip
                 ))
             };
-            // bxCAN clock: APB1 (36 MHz on the 72 MHz tree, 32 MHz on the
-            // crystal-free fallback tree; chip/f1.rs). Both timings are
-            // built; the fallback one is used after a failed crystal check.
             let timing = |clock: u32| {
                 kiseki_fw_support::can_timing::nominal_bxcan(clock, can_bitrate).unwrap_or_else(|e| {
                     fail(format!(
-                        "can-bitrate \"{can_bitrate}\": {e:?}: no bxCAN bit timing with {} to {} quanta per bit hits it exactly from the {clock} Hz APB1 clock (try 1000000, 500000, 250000 or 125000)",
+                        "can-bitrate \"{can_bitrate}\": {e:?}: no bxCAN bit timing with {} to {} quanta per bit hits it exactly from the {clock} Hz APB1 clock (try 1000000, 800000, 500000, 250000 or 125000)",
                         kiseki_fw_support::can_timing::MIN_QUANTA,
                         kiseki_fw_support::can_timing::MAX_QUANTA
                     ))
                 })
             };
-            let (clock, fb_clock) = (36_000_000u32, 32_000_000u32);
             let (t, f) = (timing(clock), timing(fb_clock));
             let [tx_irq, rx0, rx1, sce] = irqs;
             let _ = writeln!(
@@ -863,15 +876,9 @@ fn main() {
             );
         }
         LinkKind::Can { periph, rx, tx } => {
-            if family == Family::F4 {
-                fail(format!(
-                    "link \"{}\" of board {}: the CAN link (bxCAN) is not built for the STM32F4 yet ({}); build it with `link \"usb\"`",
-                    device.link.name, board.id, mcu.chip
-                ));
-            }
             if family != Family::G0 {
                 fail(format!(
-                    "link \"{}\" of board {}: the CAN link is built for the STM32G0 only so far (FDCAN on {}: bean ksk-no9u); build it with `link \"usb\"`",
+                    "link \"{}\" of board {}: the CAN link is built for the STM32G0, STM32F103 and STM32F4 only so far (FDCAN on {}: K-74); build it with `link \"usb\"`",
                     device.link.name, board.id, mcu.chip
                 ));
             }

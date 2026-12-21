@@ -40,8 +40,9 @@ impl Fail {
     /// Whether the link can run after this failure. Every clock failure
     /// leaves a valid link clock: USB runs from HSI48 trimmed by the CRS
     /// (no crystal involved), the crystal-free fallback tree keeps that,
-    /// and CAN (G0 only) takes the crystal, which no G0 check fails. Only
-    /// a missing USB transceiver supply leaves no link.
+    /// and CAN takes the crystal on the G0, which no G0 check fails, and
+    /// APB1 on the F103 and F4, which the fallback tree clocks. Only a
+    /// missing USB transceiver supply leaves no link.
     pub const fn link_ok(&self) -> bool {
         self.cause != cause::USB_SUPPLY
     }

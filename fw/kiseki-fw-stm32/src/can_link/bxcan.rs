@@ -2,11 +2,15 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The bxCAN backend of the CAN link (STM32F1; later the F4, ksk-rm47).
+//! The bxCAN backend of the CAN link (STM32F103 `CAN`, STM32F4 `CAN1`).
 //! The link logic is `can_link.rs`; this file holds what the bxCAN does
 //! differently from the FDCAN. RM0008 Rev 21, section 24 "Controller area
-//! network (bxCAN)", pp. 652-698. Not run on hardware (hardware test
-//! beans of ksk-ve3r).
+//! network (bxCAN)", pp. 652-698, cited below; the F4's is the same
+//! controller (RM0090 Rev 23, section 32). Not run on an F4.
+//!
+//! On the F4, CAN1 is the master of a pair and holds the filter banks of
+//! both (28; CAN1's are those below FMR.CAN2SB, 14 at reset). The link uses
+//! banks 0 and 1, and CAN2 stays off.
 //!
 //! * **Clock and bit timing**: the bxCAN runs from APB1 (36 MHz on the
 //!   F103's 72 MHz tree). `board::CAN_TIMING` comes from
@@ -15,13 +19,18 @@
 //!   closest to the target: 1 Mbit/s is prescaler 3, 1 + 8 + 3 quanta,
 //!   sample point 75 % (as on the G0 and the host adapter), SJW 3. After a
 //!   failed crystal check APB1 is 32 MHz and `board::CAN_TIMING_FALLBACK`
-//!   is used (prescaler 2, 1 + 11 + 4, 75 %, SJW 4).
+//!   is used (prescaler 2, 1 + 11 + 4, 75 %, SJW 4). On the F4 APB1 is
+//!   36 MHz on both trees, and so is the timing.
 //! * **Driver**: embassy-stm32 0.6's bxCAN driver for bring-up (pins and
 //!   the AFIO remap, clock and reset, init/sleep sequencing, automatic
 //!   bus-off management ABOM, its RX0/RX1 interrupts draining both FIFOs
 //!   into [`RX_BUF`]). Automatic retransmission stays on (MCR.NART = 0,
 //!   the driver's reset state; its `set_automatic_retransmit(true)` would
-//!   set NART, i.e. turn retransmission OFF, so it is not called).
+//!   set NART, i.e. turn retransmission OFF, so it is not called). The
+//!   driver sets MCR.TTCM (time-triggered mode), which the errata say must
+//!   stay clear (ES096 Rev 15, 2.11.1, p. 23, for the F103; ES0182 Rev 19,
+//!   2.13.1, p. 29, for the F407): [`start`] clears it, and the frames'
+//!   timestamps are not used.
 //! * **Filters** (RM0008 section 24.7.4 "Identifier filtering", pp.
 //!   662-667), written here by register: bank 0 in 32-bit identifier-list
 //!   mode holds the discovery id `0x7E0` twice and feeds RX FIFO 1; bank 1,
@@ -88,7 +97,8 @@ pub type Raw = Can<'static>;
 /// `kiseki_fw_support::irq_prio`), before `Can::new` enables them. Boot
 /// already set every line there (`chip::set_interrupt_priorities`); set
 /// again so this link does not depend on boot's order. TX and RX0 are the
-/// lines the F103 shares with the USB device, which is never enabled.
+/// lines the F103 shares with the USB device, which is never enabled (the
+/// F4's lines are the CAN's own).
 pub(crate) fn set_can_priorities() {
     for irq in board::CAN_IRQS {
         irq.set_priority(crate::chip::hal_priority());
@@ -175,6 +185,8 @@ pub async fn start(mut can: Can<'static>, port: &Port) -> Option<(BufferedCanRec
         core::num::NonZeroU8::new(u8::try_from(v).unwrap_or(u8::MAX))
             .unwrap_or(core::num::NonZeroU8::MIN)
     };
+    // Time-triggered mode off (module docs, "Driver").
+    board::CAN_REGS.mcr().modify(|w| w.set_ttcm(false));
     // Enters init mode; leaving it (the drop) puts the controller to sleep
     // until `enable`.
     can.modify_config().set_bit_timing(NominalBitTiming {
@@ -220,7 +232,7 @@ pub async fn start(mut can: Can<'static>, port: &Port) -> Option<(BufferedCanRec
         board::CAN_SAMPLE_PERMILLE,
         board::CAN_TOLERANCE_PPM,
         if fallback {
-            " (fallback clock: sample point and tolerance differ)"
+            " (crystal-free fallback clock)"
         } else {
             ""
         }

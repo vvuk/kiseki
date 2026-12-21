@@ -46,7 +46,7 @@ the next target. Its config runs on the simulator and its images build.
 | BTT Manta M8P V2.0 | STM32H723 | USB, with a CAN bridge | built |
 | BTT Octopus V1.1 | STM32H723 | USB, with a CAN bridge | built |
 | none (a build-check fixture) | STM32H743 | USB, with a CAN bridge | built |
-| BTT Octopus V1.1 | STM32F407, F446, F429 | USB | built; the F407's and F429's 12 MHz crystal is unverified, and the firmware does not measure it |
+| BTT Octopus V1.1 | STM32F407, F446, F429 | USB or CAN | built; the F407's and F429's 12 MHz crystal is unverified, and the firmware does not measure it |
 | Sovol SV06 ACE main board | GD32F425 | UART | built |
 | Sovol SV06 ACE toolhead | STM32F103CB | USB | built |
 | BTT SKR Pico V1.0 | RP2040 | USB | built |
@@ -94,6 +94,7 @@ Image sizes and their budgets are in "Size" in
 | USB link (STM32G0, STM32H7, RP2040) | tested | [chapter 3](03-wire-protocol.md) |
 | CAN link on the STM32F103 | tested | [chapter 3](03-wire-protocol.md) |
 | CAN link on the STM32G0 (EBB36) | built | [chapter 3](03-wire-protocol.md) |
+| CAN link on the STM32F4 (Octopus V1.1 F407, F446, F429) | built | `fw/README.md` "STM32F4 and GD32F425" |
 | USB link on the STM32F103 (SV06 ACE toolhead) | built | `fw/README.md` |
 | UART link on the STM32F4 (SV06 ACE main board) | built | `fw/README.md` "UART link" |
 | CAN bridge in a main board, STM32H750 | tested | `docs/gs-usb-interface.md` |
@@ -275,7 +276,6 @@ the complete list under the label `bug`.
 | K-378 | The EBB36 image with the eddy probe bus does not fit beside Katapult. |
 | K-514 | A Manta reset into Katapult sometimes does not enumerate on USB. |
 | K-597 | On the H750 the clock recovery system never locks to USB start-of-frame. |
-| K-953 | The STM32F4 has no CAN link (bxCAN); the Octopus V1.1 F4 runs on USB only. |
 | K-991 | The UART host link is built for the STM32F4 only. |
 | K-994 | A UART has no session signal: each start, reload or reconnect of `ks-printer` waits the UART board's host-loss timeout plus 2 s (7 s by default) before bring-up, and with `host-loss-timeout "off"` a new host meets the old session. |
 | K-954 | The STM32F4 does not measure its crystal; a wrong `hse-hz` shows only as a wrong tick rate. |

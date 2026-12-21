@@ -80,6 +80,9 @@ bfw --board sovol-zero-toolhead
 bfw --board btt-octopus-v1.1-f446
 bfw --board btt-octopus-v1.1-f407
 bfw --board btt-octopus-v1.1-f429
+# The same boards on their CAN port (bxCAN).
+bfw --test-config fw/test-configs/octopus-f446-can.kdl
+bfw --test-config fw/test-configs/full/octopus-f407-can.kdl
 bfw --test-config fw/test-configs/gd32f425-usb.kdl
 bfw --board sovol-sv06-ace-main
 bfw --test-config fw/test-configs/sv06-ace-main.kdl

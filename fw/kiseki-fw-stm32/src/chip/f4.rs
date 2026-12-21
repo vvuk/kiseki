@@ -6,8 +6,9 @@
 //! variants (STM32F407ZE, STM32F446ZE, STM32F429ZG) and the GigaDevice
 //! GD32F425, an STM32F407 clone (Sovol SV06 ACE main board), built with
 //! embassy-stm32's STM32F407 (`cfg(f4_part = "stm32" | "gd32f425")`). The
-//! host link is USB (OTG_FS); a UART link slots in beside it (the link
-//! cfgs of `build.rs`; this module's clock tree serves both).
+//! host link is USB (OTG_FS), a UART or, on the STM32 parts, CAN (CAN1,
+//! `can_link/bxcan.rs`), one per image (the link cfgs of `build.rs`; this
+//! module's clock tree serves all three).
 //!
 //! References: DS8626 Rev 12 (`stm32f407_datasheet_ds8626_rev12.pdf`,
 //! STM32F405/407), GD32F4xx User Manual Rev 2.8
@@ -31,8 +32,9 @@
 //!   start is waited for with a bound ([`before_init`]); a wrong `hse-hz`
 //!   shows as a wrong device tick rate against the host.
 //! * **What a bootloader leaves** (Katapult runs the F4 from its PLL with
-//!   its own USB device): [`before_init`] resets the OTG core, stops the
-//!   PLL and clears the timer-clock multiplier, and [`after_init`] checks
+//!   its own USB device or CAN): [`before_init`] resets the OTG core and
+//!   the CAN controllers, stops the PLL and clears the timer-clock
+//!   multiplier, and [`after_init`] checks
 //!   TIM2's clock as the RCC registers give it
 //!   (`kiseki_fw_support::f4_clock`), not as embassy computed it.
 //! * **Fallback tree** (after a failed crystal start): the same 144 MHz
@@ -41,6 +43,10 @@
 //!   DS8626; -1.73..+1.1 % over temperature on the GD32F425, its datasheet
 //!   Table 4-17, p. 76), far outside USB's 0.25 %, so the USB link is not
 //!   started there ([`usb_clock_ok`]; locked out, LED only), as on the F1.
+//!   A CAN link is started, as on the F1: at 1 Mbit/s the bit timing
+//!   tolerates 0.98 % per node and the HSI is off by up to 1 % at 25 degC and
+//!   4 % over -10..85 degC (DS8626 Rev 12, Table 34, p. 105), so the node may
+//!   be unreachable and disturb the bus with error frames.
 //! * **IWDG** from the LSI of 17..47 kHz (DS8626 Rev 12, Table 35, p. 105);
 //!   the GD32F425's FWDGT has the same registers, keys and prescaler codes
 //!   (GD32F4xx User Manual Rev 2.8, section 16.1.4, pp. 324-326) and an
@@ -199,11 +205,11 @@ const _: () = assert!(POLL_MS_MIN >= 15);
 // Under half the IWDG's shortest period (4000 counts at 47 kHz / 4).
 const _: () = assert!(POLL_MS_MAX * 2 < 340);
 
-/// Before `embassy_stm32::init`: reset the USB core ([`usb_core_reset`]),
-/// stop a PLL a bootloader left running (Katapult runs the F4 from its
-/// PLL), clear the timer-clock multiplier, then start the crystal with a
-/// bounded wait ([`POLLS`]). `Err` = run from [`fallback_rcc_config`],
-/// locked out (`BootCheck`).
+/// Before `embassy_stm32::init`: reset the USB core ([`usb_core_reset`])
+/// and the CAN controllers ([`can_reset`]), stop a PLL a bootloader left
+/// running (Katapult runs the F4 from its PLL), clear the timer-clock
+/// multiplier, then start the crystal with a bounded wait ([`POLLS`]).
+/// `Err` = run from [`fallback_rcc_config`], locked out (`BootCheck`).
 ///
 /// embassy-stm32 0.6's F4 RCC (`src/rcc/f247.rs`) waits without a bound
 /// for HSERDY, HSIRDY, the SYSCLK switch, PLLRDY and the flash latency
@@ -218,6 +224,7 @@ const _: () = assert!(POLL_MS_MAX * 2 < 340);
 /// (section 5.1.4, p. 123).
 pub fn before_init() -> Result<(), Fail> {
     usb_core_reset();
+    can_reset();
     stop_pll()?;
     clear_timer_multiplier();
     if board::HSE_HZ.is_none() {
@@ -260,9 +267,9 @@ fn usb_core_reset() {
 
 // Every F4 part feature must be named in the per-part decisions of this
 // file: the timer-multiplier write below would touch a register that is
-// reserved on some parts, and [`OTG_IN_ENDPOINTS`] differs per part. A
-// positive list each, with this guard so a new part fails to build until
-// both are decided for it.
+// reserved on some parts, and [`OTG_IN_ENDPOINTS`] and [`ADC_TEMPERATURE`]
+// differ per part. This guard makes a new part fail to build until all
+// three are decided for it.
 #[cfg(not(any(
     feature = "stm32f407ze",
     feature = "stm32f446ze",
@@ -271,9 +278,27 @@ fn usb_core_reset() {
 )))]
 compile_error!(
     "new F4 part: decide the timer-clock multiplier register (clear_timer_multiplier, \
-     timer_multiplier_set) and the OTG IN endpoint count (OTG_IN_ENDPOINTS) in chip/f4.rs, \
+     timer_multiplier_set), the OTG IN endpoint count (OTG_IN_ENDPOINTS) and the temperature \
+     sensor's channel (ADC_TEMPERATURE) in chip/f4.rs, \
      then add the part's feature to their lists"
 );
+
+/// Reset CAN1 and CAN2 (RCC_APB1RSTR CAN1RST and CAN2RST, bits 25 and 26,
+/// RM0090 Rev 23, sections 6.3.8 and 7.3.8; the GD32F425's RCU_APB1RST
+/// CAN0RST and CAN1RST, the same bits). A bootloader reached over CAN may
+/// jump to the image with its controller on the bus; [`stop_pll`] then
+/// changes APB1, its bit clock, and it would answer the other nodes'
+/// frames with error flags. (The F446's bits as stm32-metapac 21.0.0 has
+/// them; its RM0390 was not read.) Out of reset it sleeps until the link starts.
+fn can_reset() {
+    let rst = pac::RCC.apb1rstr();
+    for on in [true, false] {
+        rst.modify(|w| {
+            w.set_can1rst(on);
+            w.set_can2rst(on);
+        });
+    }
+}
 
 /// Clear the timer-clock multiplier a bootloader may have set: TIMPRE
 /// (RCC_DCKCFGR bit 24, RM0090 Rev 23, section 6.3.25, p. 208) on the
@@ -828,22 +853,61 @@ impl Thermistors {
     /// power (User Manual Rev 2.8, section 14.4.1, p. 277) and is
     /// calibrated again ([`power_up`]).
     fn convert(&mut self, ch: u8) -> Option<u16> {
-        ADC.sqr3().write(|w| w.set_sq(0, ch));
-        // Clear EOC and OVR from any earlier conversion, then start.
-        ADC.sr().modify(|w| {
-            w.set_eoc(false);
-            w.set_ovr(false);
+        let v = conversion(ADC, ch);
+        if v.is_none() {
+            ADC.cr2().modify(|w| w.set_adon(false));
+            power_up();
+        }
+        v
+    }
+
+    /// The ADC, for the CAN nonce's noise samples (before sampling starts).
+    #[cfg(link_can)]
+    pub fn adc_mut(&mut self) -> &mut Self {
+        self
+    }
+
+    /// `n` pairs of conversions of ADC1's temperature sensor and VREFINT
+    /// channels at the shortest sample time (3 ADC clocks), each handed to
+    /// `add`: noise for the CAN nonce (`entropy.rs`). Always ADC1, the only
+    /// ADC with these channels (RM0090 Rev 23, section 13.10, p. 414),
+    /// whichever ADC the image's thermistors use; no thermistor is on them,
+    /// so their sample time stays as set here. Stops at the first conversion
+    /// that does not end, so a dead ADC costs one bounded wait; the ADC is
+    /// powered off at the end, so that conversion cannot end later and be
+    /// read as a thermistor's.
+    #[cfg(link_can)]
+    pub fn noise(&mut self, n: usize, mut add: impl FnMut(u16)) {
+        let (rcc, adc) = (pac::RCC, pac::ADC1);
+        rcc.apb2enr().modify(|w| w.set_adc1en(true));
+        let _ = rcc.apb2enr().read();
+        // VBATE stays 0 (its reset value): on the F446 and F429 it would
+        // put VBAT on the temperature sensor's channel (p. 429).
+        let ccr = pac::ADC123_COMMON.ccr();
+        ccr.modify(|w| w.set_tsvrefe(true));
+        adc.smpr1().modify(|w| {
+            for ch in [ADC_TEMPERATURE, ADC_VREFINT] {
+                w.set_smp(usize::from(ch) - 10, pac::adc::vals::SampleTime::CYCLES3);
+            }
         });
-        ADC.cr2().modify(|w| w.set_swstart(true));
-        for _ in 0..ADC_POLLS {
-            if ADC.sr().read().eoc() {
-                // Reading DR clears EOC.
-                return Some(ADC.dr().read().0 as u16 & 0x0FFF);
+        adc.cr2().modify(|w| w.set_adon(true));
+        // tSTAB (3 us) and the sensor's start-up (10 us).
+        cortex_m::asm::delay(SYSCLK_HZ / 1_000_000 * 20);
+        'pairs: for _ in 0..n {
+            for ch in [ADC_TEMPERATURE, ADC_VREFINT] {
+                let Some(v) = conversion(adc, ch) else {
+                    break 'pairs;
+                };
+                add(v);
             }
         }
-        ADC.cr2().modify(|w| w.set_adon(false));
+        ccr.modify(|w| w.set_tsvrefe(false));
+        adc.cr2().modify(|w| w.set_adon(false));
+        // On again when it is the thermistors' ADC.
+        #[cfg(f4_adc = "adc1")]
         power_up();
-        None
+        #[cfg(not(f4_adc = "adc1"))]
+        rcc.apb2enr().modify(|w| w.set_adc1en(false));
     }
 
     /// One conversion of thermistor `i` (12 bit). A conversion that does
@@ -868,6 +932,38 @@ impl Thermistors {
         }
         v
     }
+}
+
+/// ADC1's temperature sensor channel (RM0090 Rev 23, section 13.10,
+/// p. 414): 16 on the STM32F407, 18 on the F429 and the F446 (the F446's as
+/// embassy-stm32 0.6.0 has it, `src/adc/v2.rs`; its RM0390 was not read).
+#[cfg(link_can)]
+const ADC_TEMPERATURE: u8 = if cfg!(feature = "stm32f407ze") {
+    16
+} else {
+    18
+};
+/// ADC1's VREFINT channel (the same section).
+#[cfg(link_can)]
+const ADC_VREFINT: u8 = 17;
+
+/// One conversion of `adc`'s channel `ch` (12 bit), `None` if it does not
+/// end within [`ADC_POLLS`].
+fn conversion(adc: pac::adc::Adc, ch: u8) -> Option<u16> {
+    adc.sqr3().write(|w| w.set_sq(0, ch));
+    // Clear EOC and OVR from any earlier conversion, then start.
+    adc.sr().modify(|w| {
+        w.set_eoc(false);
+        w.set_ovr(false);
+    });
+    adc.cr2().modify(|w| w.set_swstart(true));
+    for _ in 0..ADC_POLLS {
+        if adc.sr().read().eoc() {
+            // Reading DR clears EOC.
+            return Some(adc.dr().read().0 as u16 & 0x0FFF);
+        }
+    }
+    None
 }
 
 /// Power the ADC up (ADON), wait for it to settle (tSTAB, 3 us; on the

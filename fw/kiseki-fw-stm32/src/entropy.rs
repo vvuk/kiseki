@@ -30,6 +30,15 @@
 //! skipped and the nonce's entropy is lower; the
 //! hardware test of the nonce covers it.
 //!
+//! **STM32F4** (`chip_family = "f4"`): all three. The internal channels are
+//! ADC1's whichever ADC reads the thermistors (`chip::Thermistors::noise`,
+//! 3 ADC clocks of sample time), and the LSI is captured by TIM5 channel 4
+//! (TIM5_OR.TI4_RMP = 01, RM0090 Rev 23, section 18.4.20, p. 643) at 72 MHz
+//! from the crystal's PLL (the F446's remap is taken to be the same, its
+//! RM0390 was not read; a wrong one shows as 0 LSI captures in the boot
+//! log). The F407 and F429 also have an RNG; the F446 has
+//! none, so no part's is used.
+//!
 //! **Not used: uninitialised RAM.** cortex-m-rt zeroes `.bss` and copies
 //! `.data` before `main`, and reading RAM outside a Rust object needs a raw
 //! pointer (`unsafe`), which this crate forbids. So the power-on RAM
@@ -55,11 +64,11 @@
 //! (error frames, framing loss, supervision faults) rather than running
 //! quietly. That is a likely symptom, not a guaranteed detection.
 
-#[cfg(not(chip_family = "f1"))]
+#[cfg(chip_family = "g0")]
 use embassy_stm32::adc::{Adc, SampleTime};
 #[cfg(not(chip_family = "f1"))]
 use embassy_stm32::pac;
-#[cfg(not(chip_family = "f1"))]
+#[cfg(chip_family = "g0")]
 use embassy_stm32::peripherals::ADC1;
 use kiseki_fw_support::entropy::Entropy;
 
@@ -87,7 +96,7 @@ pub fn nonce(adc: &mut crate::chip::Thermistors, uid: &[u8]) -> (u32, u32) {
 }
 
 /// Gather the nonce (about 3 ms at boot).
-#[cfg(not(chip_family = "f1"))]
+#[cfg(chip_family = "g0")]
 pub fn nonce(adc: &mut Adc<'_, ADC1>, uid: &[u8]) -> (u32, u32) {
     let mut e = Entropy::new();
     e.add_bytes(uid);
@@ -107,7 +116,7 @@ pub fn nonce(adc: &mut Adc<'_, ADC1>, uid: &[u8]) -> (u32, u32) {
 }
 
 /// TIM16 channel 1 captures of LSI edges; returns how many were taken.
-#[cfg(not(chip_family = "f1"))]
+#[cfg(chip_family = "g0")]
 fn lsi_jitter(e: &mut Entropy) -> u32 {
     pac::RCC.csr().modify(|w| w.set_lsion(true));
     // LSI start-up is at most a few hundred microseconds (datasheet
@@ -146,5 +155,59 @@ fn lsi_jitter(e: &mut Entropy) -> u32 {
     t.cr1().modify(|w| w.set_cen(false));
     t.ccer().modify(|w| w.set_cce(0, false));
     pac::RCC.apbenr2().modify(|w| w.set_tim16en(false));
+    taken
+}
+
+/// Gather the nonce (F4: under 1 ms of ADC noise and 2 ms of LSI captures).
+#[cfg(chip_family = "f4")]
+pub fn nonce(adc: &mut crate::chip::Thermistors, uid: &[u8]) -> (u32, u32) {
+    let mut e = Entropy::new();
+    e.add_bytes(uid);
+    adc.noise(ADC_SAMPLES, |v| {
+        e.add(u32::from(v));
+        e.add(crate::hal::TickTimer::now_raw());
+    });
+    let lsi = lsi_jitter(&mut e);
+    (e.finish(), lsi)
+}
+
+/// TIM5 channel 4 captures of LSI edges; returns how many were taken.
+/// TIM5 is used by nothing else in the image; it is reset before (a
+/// bootloader may have used it) and after, and off again at the end.
+#[cfg(chip_family = "f4")]
+fn lsi_jitter(e: &mut Entropy) -> u32 {
+    // On already when the IWDG runs; it starts within 40 us (DS8626 Rev 12,
+    // Table 35, p. 105). Without it no edge arrives and the loop ends.
+    pac::RCC.csr().modify(|w| w.set_lsion(true));
+    pac::RCC.apb1enr().modify(|w| w.set_tim5en(true));
+    let _ = pac::RCC.apb1enr().read();
+    let reset = || {
+        for on in [true, false] {
+            pac::RCC.apb1rstr().modify(|w| w.set_tim5rst(on));
+        }
+    };
+    reset();
+    let t = pac::TIM5;
+    // TI4 input: LSI (TIM5_OR.TI4_RMP, bits 7:6, = 01).
+    t.or().write_value(0b01 << 6);
+    // CC4 as input capture on TI4, no filter, rising edge, no prescaler;
+    // the counter runs freely over its 32 bits at 72 MHz.
+    t.ccmr_input(1)
+        .modify(|w| w.set_ccs(1, pac::timer::vals::CcmrInputCcs::TI4));
+    t.ccer().modify(|w| w.set_cce(3, true));
+    t.cr1().modify(|w| w.set_cen(true));
+    let mut taken: u32 = 0;
+    for _ in 0..LSI_SAMPLES {
+        // One LSI period is ~2250 counts, 4500 core cycles; a pass takes
+        // at least about 5, so this gives up after 20 periods or more.
+        if !(0..20_000u32).any(|_| t.sr().read().ccif(3)) {
+            break;
+        }
+        // Reading CCR4 clears CC4IF.
+        e.add(t.ccr(3).read());
+        taken = taken.saturating_add(1);
+    }
+    reset();
+    pac::RCC.apb1enr().modify(|w| w.set_tim5en(false));
     taken
 }

@@ -8,8 +8,8 @@
 //!
 //! Two controllers behind one boundary, chosen by the chip: the G0's FDCAN
 //! (`can_link/fdcan.rs`, run in classic mode: no FD frames, no bit-rate
-//! switching) and the F1's bxCAN (`can_link/bxcan.rs`; also the F4's later,
-//! ksk-rm47). This file holds what does not depend on the controller: the
+//! switching) and the bxCAN of the F1 and the F4 (`can_link/bxcan.rs`).
+//! This file holds what does not depend on the controller: the
 //! port, the receive and transmit loops, the session handling and the
 //! monitor. A backend provides `Raw` (the driver `main` creates), `start`
 //! (bit timing, filters, buffered receive), `Ctl` (`set_filters`,

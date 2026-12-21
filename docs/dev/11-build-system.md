@@ -426,11 +426,8 @@ priorities.
 | `g0` | `chip/g0.rs` | STM32G0B1 | 64 MHz, device tick 8 MHz, USB from HSI48, CAN through the FDCAN |
 | `h7` | `chip/h7.rs` | STM32H723, STM32H743, STM32H750 (`cfg(h7_part)` selects the differences) | 400 MHz, device tick 8 MHz, USB link (CAN only as a USB-to-CAN bridge), STEP pins on several GPIO ports, stack and motion statics in the DTCM |
 | `f1` | `chip/f1.rs` | STM32F103, built as the CB (128 KiB flash, 20 KiB RAM) | 72 MHz from a required crystal; device tick 8 MHz from TIM2 cascaded into TIM3 (no 32-bit timer); CAN through the bxCAN or a USB link, one per image, because both share the packet SRAM; software PWM only; stack below the statics |
+| `f4` | `chip/f4.rs` | STM32F407, STM32F446, STM32F429, and the GD32F425 (`cfg(f4_part)` selects the differences) | 144 MHz, device tick 8 MHz; one link per image: USB, a UART, or CAN through the bxCAN (not on the GD32F425); software PWM only |
 | own crate | `fw/kiseki-fw-rp` | RP2040 | device tick 1 MHz, probe only (no motors), USB; [`docs/rp2040.md`](../rp2040.md) |
-
-Board files for the Octopus V1.1 with STM32F407, F429 and F446 chips
-exist in `configs/boards/`, but there is no F4 chip family, so they
-cannot be built.
 
 ## Adding a board
 

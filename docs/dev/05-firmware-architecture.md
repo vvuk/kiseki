@@ -64,7 +64,7 @@ flowchart TB
 |---|---|---|
 | **Motion interrupt** (SysTick) | `tick` in the firmware's `motion.rs`: M's fast path, H's intake and one chore, the overrun checks | a section that masks interrupts; the step event interrupt, where there is one |
 | **Step event interrupt** (TIM2 compare) | only with `step-output "precise-ring"`: plays the steps the motion tick queued ([chapter 6](06-step-output-and-drivers.md)) | a section that masks interrupts |
-| **Peripheral interrupts** | Embassy's handlers for USB, FDCAN or bxCAN, its time driver (TIM4 on the G0B1 and the F103, TIM3 on the H7), the driver UART, I2C and DMA | the interrupts above |
+| **Peripheral interrupts** | Embassy's handlers for USB, FDCAN or bxCAN, its time driver (TIM4 on the G0B1 and the F103, TIM3 on the H7 and the F4), the driver UART, I2C and DMA | the interrupts above |
 | **Thread mode** | the Embassy executor: link receive and transmit tasks, `link_work`, the supervisor, ADC sampling, the driver bus, the probe | everything above |
 
 The motion interrupt owns `MotionSide`: a `&'static mut` to the
@@ -438,7 +438,7 @@ to the DMA streams as integers. The ring and cell modules of
 | `motion.rs` | the motion interrupt, the two contexts, `link_work`, the overrun guard wiring |
 | `hal.rs` | fw-core's traits for this board in two halves, `BoardHal` (motion interrupt) and `BoardLink` (thread mode); the step output glue; the safe levels; tick statistics |
 | `chip/mod.rs`, `chip/g0.rs`, `chip/h7.rs`, `chip/f1.rs` | the chip boundary: clock trees, GPIO blocks and pin modes for the early safe levels, watchdog, reset cause, USB, ADC, boot checks, priorities; on the F103 also the device tick (TIM2 cascaded into TIM3, as it has no 32-bit timer) |
-| `usb_link.rs`, `can_link.rs`, `outbox.rs` | the link tasks and the transmit queue; `can_link.rs` is the controller-independent part, `can_link/fdcan.rs` (G0) and `can_link/bxcan.rs` (F103) the controllers |
+| `usb_link.rs`, `can_link.rs`, `outbox.rs` | the link tasks and the transmit queue; `can_link.rs` is the controller-independent part, `can_link/fdcan.rs` (G0) and `can_link/bxcan.rs` (F103, F4) the controllers |
 | `can_bridge.rs` | the USB-to-CAN bridge of an H7 main board |
 | `status.rs` | the supervisor: watchdog feed, status LED patterns, reset cause, delayed reboot, statistics log |
 | `adc.rs` | thermistor sampling |

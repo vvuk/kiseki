@@ -57,9 +57,8 @@
 //!
 //! The Katapult request slot is placed by `build.rs` (memory.x) from the
 //! family's RAM (`kiseki_fw_support::chip::ram`); the CAN link exists for
-//! the G0 (FDCAN) and the F1 (bxCAN; an F1 image has USB or CAN, never
-//! both), the eddy probe bus for the G0 and the F1
-//! (build.rs refuses them elsewhere).
+//! the G0 (FDCAN), the F1 and the F4 (bxCAN), the eddy probe bus for the
+//! G0 and the F1 (build.rs refuses them elsewhere).
 
 #[cfg(chip_family = "g0")]
 mod g0;

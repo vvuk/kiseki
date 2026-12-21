@@ -77,14 +77,14 @@ built the same way in the same directory gives the same image id.
 | BTT Octopus V1.1 with the H723 | STM32H723ZE |
 | BTT Manta M8P V2.0 | STM32H723ZE |
 | Sovol Zero main board | STM32H750VB, built for 1 MiB of flash |
+| BTT Octopus V1.1 with the F407, F446 or F429 | STM32F407ZE, STM32F446ZE, STM32F429ZG; linked by USB or by the board's CAN port |
 | Sovol Zero toolhead | STM32F103, built as the STM32F103CB (128 KiB of flash, 20 KiB of RAM) |
 | BTT SKR Pico V1.0 | RP2040; one core, the burst step output |
 | BTT Eddy USB | RP2040; the image only probes |
 
 The Sovol Zero toolhead has no status LED that Kiseki knows of, so its
-image has none. The Octopus V1.1 with an F407, F429 or F446 cannot be
-built: Kiseki has no STM32F4 support. Which of these boards have run on
-a printer is in [Hardware status](14-hardware-status.md).
+image has none. Which of these boards have run on a printer is in
+[Hardware status](14-hardware-status.md).
 
 ## Building from a printer config
 

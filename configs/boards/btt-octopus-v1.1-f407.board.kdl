@@ -40,7 +40,7 @@ mcu "STM32F407ZE" {
 // [SCH sheet 2] J42 pins 3/4 = CAN_H/CAN_L, shield through R59 100K and C28 10nF.
 // ST open pin data lists CAN1_RX on PD0 and CAN1_TX on PD1 for this chip family
 // (STM32_open_pin_data, mcu/STM32F4xx...Tx.xml, read 2026-11-27).
-// UNVERIFIED: the alternate-function number (datasheet table not read).
+// Alternate function 9 (DS8626 Rev 12, Table 9, p. 67).
 // bxCAN CAN1, as on the F446.
 link "can" {
     can "CAN1" rx="PD0" tx="PD1"

@@ -161,7 +161,7 @@ pub fn can_bridge_refusal(chip: &str) -> Option<String> {
         // A bridge is USB and CAN at once, which the F103 cannot run.
         Some(ChipFamily::F1) => usb_can_refusal(chip, true, true),
         Some(ChipFamily::F4) => Some(format!(
-            "the USB-to-CAN bridge is built for the STM32H723, STM32H743 and STM32H750 only ({chip} is an STM32F4: no CAN in its firmware yet)"
+            "the USB-to-CAN bridge is built for the STM32H723, STM32H743 and STM32H750 only ({chip} is an STM32F4)"
         )),
         Some(ChipFamily::Rp2040) => {
             Some("the RP2040 has no CAN controller; no RP2040 image bridges CAN".to_string())

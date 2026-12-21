@@ -10,7 +10,7 @@
 //! (`link`): USB as a CDC-ACM serial device carrying the Kiseki
 //! stream framing (`usb_link.rs`), a USART carrying the same framing
 //! (`uart_link.rs`, F4 only), or CAN, the FDCAN in classic mode or
-//! the F1's bxCAN carrying the Kiseki CAN framing and discovery
+//! the F1's and F4's bxCAN carrying the Kiseki CAN framing and discovery
 //! (`can_link.rs`); only the
 //! chosen link is compiled in. A supervisor task
 //! (`status.rs`) feeds the independent watchdog and shows the device state
@@ -675,10 +675,10 @@ async fn main(_spawner: Spawner) {
                 }
             }
         };
-        // CAN (G0: FDCAN, F1: bxCAN): every boot check leaves its link
-        // runnable (G0: FDCAN from the crystal, which no G0 check fails; F1:
-        // the bxCAN on APB1, with its own timing on the fallback tree;
-        // `Fail::link_ok`).
+        // CAN (G0: FDCAN, F1 and F4: bxCAN): every boot check leaves its
+        // link runnable (G0: FDCAN from the crystal, which no G0 check
+        // fails; F1 and F4: the bxCAN on APB1, with the fallback tree's
+        // timing there; `Fail::link_ok`).
         #[cfg(link_can)]
         let link_task = {
             let (periph, rx_pin, tx_pin) = board::can_parts!(p);
