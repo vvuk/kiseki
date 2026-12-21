@@ -248,7 +248,7 @@ fn line_irq() {
         request: 0,
         usart,
     };
-    let (new, line, _) = look(&port);
+    let (new, line) = look(&port);
     let bits = flag_bits(new);
     if bits != 0 {
         IRQ_NEW.fetch_or(bits, Ordering::Relaxed);
@@ -270,9 +270,9 @@ fn line_irq() {
 }
 
 /// One look at the line: the status register, then the write count, into
-/// the shared count ([`WATCH`]) in one critical section. The new errors,
-/// the line state for the wake enables, and the count after the look.
-fn look(port: &Stream) -> (LineFlags, LineState, LineWatch) {
+/// the shared count ([`WATCH`]) in one critical section. The new errors
+/// and the line state for the wake enables.
+fn look(port: &Stream) -> (LineFlags, LineState) {
     WATCH.lock(|cell| {
         let sr = port.usart.sr().read();
         let t = uart_rx::write_count(port, RX_RING as u32);
@@ -282,7 +282,7 @@ fn look(port: &Stream) -> (LineFlags, LineState, LineWatch) {
         if new.any() {
             // The reported totals follow the shared count in the same
             // critical section, so they cannot lag a look another
-            // context made (the reader's copy may be older).
+            // context made.
             for (a, v) in LINE_ERRORS.iter().zip(w.counts()) {
                 a.store(v, Ordering::Relaxed);
             }
@@ -293,7 +293,6 @@ fn look(port: &Stream) -> (LineFlags, LineState, LineWatch) {
                 idle: sr.idle(),
                 overrun: sr.ore(),
             },
-            w,
         )
     })
 }
@@ -496,7 +495,7 @@ async fn rx_loop(mut port: Stream, _rx: RxParts, ch: &'static TxChannel) -> ! {
     }
     loop {
         // Status register first, then the count (`LineWatch::observe`).
-        let (new, line, watch) = look(&port);
+        let (new, line) = look(&port);
         let t = crate::hal::TickTimer::now_raw();
         let gap = t.wrapping_sub(last_read);
         last_read = t;
@@ -555,7 +554,7 @@ async fn rx_loop(mut port: Stream, _rx: RxParts, ch: &'static TxChannel) -> ! {
             parity: new.parity || irq_new.parity,
         };
         if new.any() {
-            line_error(&watch, new);
+            line_error(new);
         }
         if rd.n == 0 {
             if !armed {
@@ -672,7 +671,7 @@ fn note_reset<const N: usize>(dec: &Decoder<N>) {
 
 /// New line errors: counted and logged; the receiver goes on (the CRC
 /// drops the frame a bad byte landed in).
-fn line_error(watch: &LineWatch, new: LineFlags) {
+fn line_error(new: LineFlags) {
     // The totals in `sites::LINE_ERRORS` are stored by `look`. The log
     // line takes the shared count as it is now.
     let watch = &WATCH.lock(|cell| cell.get());
