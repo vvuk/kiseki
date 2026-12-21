@@ -461,6 +461,11 @@ Order: 394 blocks 395 and 396; 395 blocks 396.
 
 ## 10. The F103 toolhead (fact 7)
 
+Later direction (user, 2026-12-20): `precise-ring` is to be built for
+every STM32 family, the F103 included, and `precise-interrupt` is
+removed; `docs/proposals/step-output-consolidation-proposal.md`
+section 3. The F103 toolhead images keep `burst` there too.
+
 The extruder's stepper is on the toolhead (F103, CAN), which keeps burst
 at its 10 kHz tick in every arm (with precise-ring the main board runs the
 same 10 kHz; with precise-dma it runs 20 kHz). So:

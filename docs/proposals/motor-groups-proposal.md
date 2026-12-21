@@ -540,6 +540,11 @@ steps per tick):
 
 ### The other outputs (later slices, not planned in detail)
 
+Superseded by the user's decision of 2026-12-20 (groups in every
+output): `docs/proposals/step-output-consolidation-proposal.md` section
+4 designs groups for `burst`, `precise-dma` and `precise-pio` and
+replaces the table below; `precise-interrupt` is removed.
+
 A group runs ungrouped on them. What groups would give each, for the
 record (not recomputed in the review: read from the cost models' doc
 comments):

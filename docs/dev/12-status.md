@@ -236,6 +236,7 @@ Image sizes and their budgets are in "Size" in
 | lighter USB traffic on a shared hub | `docs/proposals/usb-traffic-proposal.md` |
 | a firmware backup of an RP2040 through its ROM bootloader | `docs/proposals/firmware-backup-proposal.md` |
 | config overlays and conditionals | `docs/config.md` |
+| step outputs consolidated: `burst` on several STEP ports on the STM32F103, `precise-ring` on the F103 and F4, motor groups in every output, `precise-interrupt` removed | `docs/proposals/step-output-consolidation-proposal.md` |
 
 ## Known problems
 

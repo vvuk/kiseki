@@ -143,7 +143,8 @@ representative and machine configs, `PROTOCOL_VERSION`).
   the step limit of its current grouping at each join or split and the
   planner uses it; `Capabilities` gains no field. Only `precise-ring`
   carries groups at first; elsewhere a group runs ungrouped with no
-  refusal. Images without `motor-groups` keep today's merger and limits
+  refusal (extended 2026-12-20: groups in every step output, "Firmware
+  and step output"). Images without `motor-groups` keep today's merger and limits
   until a measurement justifies unifying them. A `motor-offset` plugin
   stage on a grouped role is refused at configure (user, 2026-12-14).
   Images without a group compile the group code out and only answer the
@@ -185,7 +186,26 @@ representative and machine configs, `PROTOCOL_VERSION`).
   above. `docs/proposals/rp2040-pio-step-redesign.md`.
 - RP2040 `burst` step cap: 25 steps per tick, up from 16, on the strength
   of the measured cost model (user, 2026-12-17).
-- Step outputs (user, 2026-11-29/30, 2026-12-11, 2026-12-14):
+- Step outputs consolidated (user, 2026-12-20;
+  `docs/proposals/step-output-consolidation-proposal.md`), superseding
+  the entry below where they differ:
+  - `burst` is built on every chip: the most straightforward output.
+  - `precise-ring` is built for every STM32 family (G0, H7, F4, F103 low
+    and high density). Chip-specific step output modes stay few: each is
+    a maintenance and testing burden.
+  - `precise-dma` stays, the best path on the higher-performance chips;
+    `precise-pio` stays, its RP2040 counterpart (the PIO output, not a
+    `precise-ring` port, still holds).
+  - `precise-interrupt` (G0 only, an early experiment) is removed.
+  - Motor groups are a baseline concept: every step output understands
+    them and uses them to save work (one evaluation, one plan, one
+    schedule per joined group), or at least does not duplicate work.
+    This extends the 2026-12-14 rule that only `precise-ring` carries
+    groups at first.
+  - Open: whether `precise-ring` can later replace `burst` as the
+    default, and what must be measured first (the proposal, decision 1).
+- Step outputs (user, 2026-11-29/30, 2026-12-11, 2026-12-14; changed
+  2026-12-20, above):
   - `burst` is the default; `precise-interrupt` (G0 only) is experimental.
   - `precise-ring` (STM32G0 at a 5 kHz motion tick, K-736; STM32H7 at
     10 kHz, one BSRR word per STEP port, K-764): the grouping window widens
