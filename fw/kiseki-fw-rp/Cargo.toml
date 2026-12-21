@@ -35,6 +35,7 @@ defmt = "1.0.1"
 embassy-usb = { version = "0.6.0", default-features = false, features = ["defmt"] }
 embassy-sync = "0.8.0"
 embassy-futures = "0.1.2"
+embedded-io-async = "0.7.0"
 static_cell = "2.1.1"
 portable-atomic = { version = "1.15.0", features = ["critical-section"] }
 kiseki-fw-core = { path = "../../crates/kiseki-fw-core", features = ["uart-bus"] }
@@ -44,7 +45,7 @@ kiseki-proto = { path = "../../crates/kiseki-proto", default-features = false, f
 kiseki-link = { path = "../../crates/kiseki-link", default-features = false, features = ["defmt"] }
 # `pinned-core`: the motion state is pinned to core 1, which runs the
 # motion tick (docs/rp2040.md, "Two cores").
-kiseki-fw-support = { path = "../kiseki-fw-support", features = ["defmt", "tx-room", "pinned-core", "ldc1612-task"] }
+kiseki-fw-support = { path = "../kiseki-fw-support", features = ["defmt", "tx-room", "pinned-core", "ldc1612-task", "pio-line"] }
 
 [build-dependencies]
 kiseki-proto = { path = "../../crates/kiseki-proto", default-features = false }

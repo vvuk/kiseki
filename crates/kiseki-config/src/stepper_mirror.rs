@@ -21,7 +21,9 @@ const CHILDREN: &str = "motion-tick, stepper";
 
 /// The pins an RP2040 image may drive as mirrors: GPIO0, GPIO1 (Pi
 /// header) and GPIO29 (servo header), the SKR Pico's only free GPIOs
-/// (`docs/proposals/rp2040-motion-proposal.md`, decision 5).
+/// (`docs/proposals/rp2040-motion-proposal.md`, decision 5). On another
+/// board, only those of them its file has on a `header`: the rest may be
+/// another chip's output (the Mellow Fly SHT36 V3's all are).
 pub const RP2040_MIRROR_PINS: [&str; 3] = ["GPIO0", "GPIO1", "GPIO29"];
 
 /// One stepper's mirrors.
@@ -377,8 +379,10 @@ pub(crate) fn resolve(
     let (device, _) = device?;
     // An RP2040 image mirrors on the three header pins it keeps free for
     // the analyser only: GPIO0 and GPIO1 (Pi header), GPIO29 (servo
-    // header) (docs/proposals/rp2040-motion-proposal.md, decision 5).
-    let chip = &devices[device].board.mcu.chip;
+    // header) (docs/proposals/rp2040-motion-proposal.md, decision 5), and
+    // only those the board has on a header (`Board::on_header`).
+    let board = &devices[device].board;
+    let chip = &board.mcu.chip;
     if kiseki_board::build_target::build_target(chip)
         .is_some_and(|t| t.family == kiseki_board::build_target::ChipFamily::Rp2040)
     {
@@ -386,7 +390,7 @@ pub(crate) fn resolve(
             .iter()
             .chain(out.iter().flat_map(|s| s.step.iter().chain(s.dir.iter())));
         let bad: Vec<&String> = pins
-            .filter(|p| !RP2040_MIRROR_PINS.contains(&p.as_str()))
+            .filter(|p| !RP2040_MIRROR_PINS.contains(&p.as_str()) || !board.on_header(p.as_str()))
             .collect();
         if !bad.is_empty() {
             e.at(
@@ -400,8 +404,10 @@ pub(crate) fn resolve(
                         .join(", ")
                 ),
                 Some(format!(
-                    "an RP2040 image mirrors on {} only",
-                    RP2040_MIRROR_PINS.join(", ")
+                    "an RP2040 image mirrors on {} only, and only on those board {} has on a header \
+                     (another may be driven by a chip on the board)",
+                    RP2040_MIRROR_PINS.join(", "),
+                    board.id
                 )),
             );
             return None;

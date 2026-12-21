@@ -1,0 +1,11 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// Mellow Fly SHT36 V3 (RP2040) with precise-pio on its one motor, beside
+// PIO1's LED chain (state machine 0) and the TMC2209's line (3).
+test-build board="mellow-fly-sht36-v3" {
+    clippy
+}
+neopixel "led" output="main:RGB" { count 1; }
+firmware { step-output "precise-pio"; }

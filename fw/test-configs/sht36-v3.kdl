@@ -1,0 +1,15 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// Mellow Fly SHT36 V3 (RP2040, USB), the most complete image: the
+// extruder on the burst step output with its TMC2209 on a line of its own
+// (GPIO15, PIO1 state machine 3), the heater on software PWM, FAN0 and FAN1
+// on PWM slices 6 and 2, the thermistors on the ADC, the endstop and
+// BLTouch header inputs, the RGB chain on GPIO26 (PIO1 state machine 0),
+// the LDC1612 eddy probe on I2C1 (board mode builds it in), logging on.
+// The board's SPI devices (LIS2DW12, MAX31865) are not built on the RP2040.
+test-build board="mellow-fly-sht36-v3" {
+    clippy
+}
+neopixel "led" output="main:RGB" { count 1; }

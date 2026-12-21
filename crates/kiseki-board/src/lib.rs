@@ -397,6 +397,17 @@ impl Board {
             .and_then(|i| u8::try_from(i).ok())
     }
 
+    /// Whether the board brings `pin` out on a `header`. A pin on none may
+    /// be driven by something the board file only describes in words.
+    pub fn on_header(&self, pin: &str) -> bool {
+        self.resources.iter().any(|r| match &r.kind {
+            ResourceKind::Header(h) => h.pins.iter().any(
+                |p| matches!(&p.kind, HeaderPinKind::Signal { pin: x, .. } if x.as_str() == pin),
+            ),
+            _ => false,
+        })
+    }
+
     /// The steppers in firmware motor order.
     pub fn steppers(&self) -> impl Iterator<Item = (&Resource, &Stepper)> {
         self.resources.iter().filter_map(|r| match &r.kind {

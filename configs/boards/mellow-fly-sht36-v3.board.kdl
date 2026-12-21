@@ -74,7 +74,7 @@ link "usb" {
 
 // SPI0: GPIO2 SCK, GPIO3 MOSI (TX), GPIO4 MISO (RX) [SCH] ([DS] GPIO function table: GPIO2 SPI0 SCK,
 // GPIO3 SPI0 TX, GPIO4 SPI0 RX). It carries the LIS2DW12 and the MAX31865 (own chip selects).
-// The RP2040 firmware has no SPI yet (docs/rp2040.md "Not built on the RP2040").
+// The RP2040 firmware has no SPI (docs/rp2040.md "Not built on the RP2040"): an image leaves both out.
 spi-bus "SPI0-BUS" peripheral="SPI0" sck="GPIO2" miso="GPIO4" mosi="GPIO3"
 
 // I2C1: GPIO18 SDA, GPIO19 SCL [SCH] ([DS]: GPIO18 I2C1 SDA, GPIO19 I2C1 SCL). It reaches the LDC1612
@@ -96,9 +96,8 @@ i2c-bus "I2C1-BUS" peripheral="I2C1" scl="GPIO19" sda="GPIO18" {
 // R9 and R10, 0.11 ohm each [SCH]; [CFG] uses 0.110. DIAG is not routed to the MCU [SCH] (it
 // reaches only R3, greyed out, towards MCP_INT).
 // GPIO15 is not a UART transmit or receive pin of the RP2040 ([DS]: it is UART0 RTS), so the line is
-// described as a driver line of its own (`comm-pin`, docs/tmc2209.md "Socket lines"). The RP2040 firmware
-// drives its drivers over a hardware UART only (docs/rp2040.md "Driver bus"), so an image for this
-// stepper is not built until that exists. UNVERIFIED: the driver answering (hardware test).
+// described as a driver line of its own (`comm-pin`); the RP2040 firmware drives it with a PIO state
+// machine (docs/rp2040.md "A driver's own line"). UNVERIFIED: the driver answering (hardware test).
 stepper "E" connector="Motor" {
     step "GPIO7"
     dir "GPIO6"

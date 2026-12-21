@@ -318,6 +318,21 @@
     neopixel "off"
     log "on"
 
+[sht36-v3] kiseki-fw-rp thumbv6m-none-eabi release features=rp2040 hash=0x02d01440163301b4
+    board "mellow-fly-sht36-v3"
+    link "usb"
+    i2c-bus "I2C1-BUS"
+    neopixel "board"
+    log "on"
+
+[sht36-v3-precise-pio] kiseki-fw-rp thumbv6m-none-eabi release features=rp2040 hash=0x02d014400903f0c1
+    board "mellow-fly-sht36-v3"
+    link "usb"
+    i2c-bus "I2C1-BUS"
+    step-output "precise-pio"
+    neopixel "board"
+    log "on"
+
 [sht36-v3-unused-e] kiseki-fw-rp thumbv6m-none-eabi release features=rp2040 hash=0x02d014401b5e7588
     board "mellow-fly-sht36-v3"
     link "usb"

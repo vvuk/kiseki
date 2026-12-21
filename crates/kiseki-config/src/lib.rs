@@ -1562,7 +1562,8 @@ impl PrinterConfig {
     /// Load only what a firmware build needs (`cargo fw`): the devices
     /// with their `firmware` nodes, the eddy probe's bus, clock and pull-ups,
     /// and the `neopixel` nodes. Every other top-level node is skipped
-    /// unread, so a config whose measured values are still PLACEHOLDERs (the
+    /// unread (of a heater or temperature sensor only which input it names
+    /// is looked at), so a config whose measured values are still PLACEHOLDERs (the
     /// firmware is needed to measure them) loads; this is not a validation of
     /// the config, [`PrinterConfig::load`] is. What it does read is parsed and
     /// resolved by the same code as the full load.
@@ -2585,6 +2586,7 @@ fn build_firmware(
     let mut raw_spi = Vec::new();
     let mut raw_steppers = Vec::new();
     let mut raw_mirror = None;
+    let mut sensor_uses: Vec<(String, Ref)> = Vec::new();
     let mut raw_roles: Vec<RawRole> = Vec::new();
     let mut raw_toolheads: Vec<RawToolhead> = Vec::new();
     for it in items {
@@ -2600,6 +2602,10 @@ fn build_firmware(
             Top::I2cBus(b) => raw_buses.push(b),
             Top::Accelerometer(a) => raw_accels.push(a),
             Top::LoadCell(l) => raw_load_cells.push(l),
+            Top::Skipped(Some(r)) => {
+                let name = it.name.unwrap_or_default();
+                sensor_uses.push((format!("{} `{name}`", it.ty), r));
+            }
             _ => {}
         }
     }
@@ -2614,6 +2620,9 @@ fn build_firmware(
         board_mode,
         &mut e,
     );
+    for (node, r) in &sensor_uses {
+        thermal::refuse_rp2040_rtd(&mut e, &devices, node, r);
+    }
     let dev_names: Vec<String> = devices.iter().map(|d| d.name.clone()).collect();
     let mut find = |e: &mut Errs, r: &Ref| -> Option<usize> {
         let i = devices.iter().position(|d| d.name == r.device);
@@ -4163,7 +4172,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             Top::Plugin(p) => raw_plugins.extend(p.map(|b| *b)),
             Top::SpiBus(b) => raw_spi_buses.push(b),
             Top::StepperMirror(m) => raw_mirror = Some(m),
-            Top::Skipped => {}
+            Top::Skipped(_) => {}
         }
     }
 

@@ -108,14 +108,26 @@ bfw --test-config fw/test-configs/h743.kdl
 # The SV08 toolhead (STM32F103CB) on USB, its extruder driver on the
 # USART3 single wire. The SV08 main board (STM32F103VE, high density): six
 # driver lines on TIM6/TIM7 and DMA2, its six motors' STEP pins on four
-# ports (burst over several ports). The Mellow Fly
-# SHT36 V3 (RP2040) with its extruder unused.
-bfw --test-config fw/test-configs/full/sht36-v3-unused-e.kdl
+# ports (burst over several ports).
 bfw --board sovol-sv08-toolhead
 bfw --test-config fw/test-configs/sv08-toolhead.kdl
 bfw --board sovol-sv08-main
 bfw --test-config fw/test-configs/sv08-main.kdl
 bfw --test-config fw/test-configs/full/sv08-main-port-d.kdl
+# The Mellow Fly SHT36 V3 (RP2040): its extruder's TMC2209 on a PIO line,
+# from the board and with the LED chain; precise-pio; the extruder unused.
+# Its SPI devices are refused when a config names them; so is an analyser
+# mirror (the RP2040's candidate pins are on no header here: chips on the
+# board drive two of them).
+bfw --board mellow-fly-sht36-v3
+expect_out 'neopixel "board"' \
+    cargo fw plan --test-config fw/test-configs/sht36-v3.kdl
+bfw --test-config fw/test-configs/full/sht36-v3-precise-pio.kdl
+bfw --test-config fw/test-configs/full/sht36-v3-unused-e.kdl
+expect_refusal 'the RP2040 image has no SPI bus' \
+    cargo fw plan --board mellow-fly-sht36-v3 --config-node 'spi-bus "s" from="main:SPI0-BUS"'
+expect_refusal 'GPIO29 cannot be a mirror pin' \
+    cargo fw plan --board mellow-fly-sht36-v3 --config-node 'stepper-mirror { motion-tick "main:@GPIO29"; }'
 # Burst on an STM32G0 with STEP on three ports (a build check board):
 # three motors plan; all eight driven is a limit of 0, refused by the plan
 # as by the build.

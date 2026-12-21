@@ -13,7 +13,8 @@
 //! trigger check and housekeeping, `motion.rs`, `core1.rs`; core 0 runs
 //! everything else), the USB CDC-ACM link with the
 //! Kiseki stream framing (`usb_link.rs`), the driver bus task
-//! (`drivers.rs`), the eddy probe sampling task (`ldc1612.rs`), the
+//! (`drivers.rs`; on a UART, or by PIO on a driver's own line,
+//! `pio_line.rs`), the eddy probe sampling task (`ldc1612.rs`), the
 //! thermistor ADC task (`adc.rs`, shared source), the LED chain
 //! (`neopixel.rs`) and the supervisor (`status.rs`: watchdog, LED, reboot
 //! into the ROM's USB bootloader). defmt logs go over RTT through the
@@ -33,7 +34,7 @@
 #[path = "../../kiseki-fw-stm32/src/adc.rs"]
 mod adc;
 mod core1;
-#[cfg(driver_uart)]
+#[cfg(any(driver_uart, driver_line))]
 mod drivers;
 mod hal;
 #[cfg(inputs)]
@@ -59,6 +60,8 @@ mod neopixel;
 #[path = "../../kiseki-fw-stm32/src/outbox.rs"]
 mod outbox;
 mod panic;
+#[cfg(driver_line)]
+mod pio_line;
 #[cfg(step_precise_pio)]
 mod pio_step;
 #[cfg(power)]
@@ -370,7 +373,7 @@ async fn main(_spawner: Spawner) {
             kiseki_fw_support::step::cycle_loop_min_cycles(stepper::TIMING.high_ticks),
             board::SYSCLK_HZ
         ),
-        cfg!(driver_uart)
+        cfg!(any(driver_uart, driver_line))
     );
     #[cfg(power)]
     info!(
@@ -490,10 +493,15 @@ async fn main(_spawner: Spawner) {
     // The LED chain's frame sequencing (neopixel.rs), beside the ADC task.
     #[cfg(neopixel)]
     let adc_task = embassy_futures::join::join(adc_task, neopixel::run());
-    #[cfg(driver_uart)]
+    #[cfg(any(driver_uart, driver_line))]
     {
-        let (u, tx, rx) = board::driver_uart_parts!(p);
-        let driver_task = drivers::run(u, tx, rx, board::DriverUartIrqs);
+        #[cfg(driver_uart)]
+        let driver_task = {
+            let (u, tx, rx) = board::driver_uart_parts!(p);
+            drivers::run(u, tx, rx, board::DriverUartIrqs)
+        };
+        #[cfg(driver_line)]
+        let driver_task = drivers::run_line(board::driver_line_pin!(p));
         embassy_futures::join::join3(
             join4(link_task, supervisor, eddy_probe_task, motion::link_work()),
             adc_task,
@@ -501,7 +509,7 @@ async fn main(_spawner: Spawner) {
         )
         .await;
     }
-    #[cfg(not(driver_uart))]
+    #[cfg(not(any(driver_uart, driver_line)))]
     embassy_futures::join::join(
         join4(link_task, supervisor, eddy_probe_task, motion::link_work()),
         adc_task,

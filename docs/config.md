@@ -1308,8 +1308,8 @@ stepper-mirror {
 * The node gives the `step-mirror` build option (a normal image; in the
   build hash: changing it means a new image). On an RP2040 the mirror
   pins are GPIO0, GPIO1 and GPIO29 only (the SKR Pico's free header
-  pins); its image does not drive mirrors yet, so `cargo fw build`
-  refuses the option there.
+  pins), and only those the board file has on a `header`: the Mellow Fly
+  SHT36 V3 has none, because chips on the board use them.
 * Layering: a later layer's node merges into the included one (its
   `stepper` entries keyed by name); `remove stepper-mirror` drops it. An
   empty `stepper-mirror {}` changes nothing over an included mirror and is

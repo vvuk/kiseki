@@ -27,6 +27,8 @@ ldc1612-task = ["dep:embassy-time", "dep:embedded-hal", "dep:embedded-hal-async"
 # The accelerometer sampling task (`accel_task`, `adxl345_task`): async
 # over `embedded_hal_async::spi::SpiDevice`, embassy-time timers.
 accel-task = ["dep:embassy-time", "dep:embedded-hal-async"]
+# `pio_line::Line` as an `embedded-io-async` UART (the RP2040 firmware).
+pio-line = ["dep:embassy-time", "dep:embedded-io-async"]
 
 [dependencies]
 defmt = { version = "1.0.1", optional = true }
@@ -34,6 +36,7 @@ embassy-sync = { version = "0.8.0", optional = true }
 embassy-time = { version = "0.5.1", optional = true }
 embedded-hal = { version = "1.0.0", optional = true }
 embedded-hal-async = { version = "1.0.0", optional = true }
+embedded-io-async = { version = "0.7.0", optional = true }
 kiseki-board = { path = "../../crates/kiseki-board", optional = true }
 kiseki-proto = { path = "../../crates/kiseki-proto", default-features = false }
 
@@ -45,8 +48,9 @@ embassy-time = { version = "0.5.1", features = ["mock-driver", "generic-queue-8"
 critical-section = { version = "1.2.0", features = ["std"] }
 embedded-hal = "1.0.0"
 embedded-hal-async = "1.0.0"
-# Datagram codec for the software UART tests (host only).
-kiseki-fw-core = { path = "../../crates/kiseki-fw-core" }
+embedded-io-async = "0.7.0"
+# Datagram codec and driver transaction for the UART tests (host only).
+kiseki-fw-core = { path = "../../crates/kiseki-fw-core", features = ["uart-bus"] }
 # The CAN receive path's frame type (`can_rx` tests, host only).
 kiseki-link = { path = "../../crates/kiseki-link" }
 # Timed step placement tests against the evaluator (host only).

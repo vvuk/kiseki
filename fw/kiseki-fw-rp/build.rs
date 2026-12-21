@@ -19,6 +19,7 @@ use kiseki_board::build_options::{BuildOptions, OptionKey, extra_features};
 use kiseki_board::build_target::ChipFamily;
 use kiseki_board::build_target::chip_features;
 use kiseki_board::model::{BusKind, LinkKind, ResourceKind};
+use kiseki_fw_support::tables::Rp2040Drivers;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -685,9 +686,10 @@ fn main() {
 
 /// The motors (`stepper.rs`): the board's steppers in file order
 /// (`kiseki_fw_support::tables::rp2040_motors`, host-tested against the
-/// board files), the TMC2209 driver table and bus, the step limit and the
+/// board files), the TMC2209 driver table and its bus or line, the step limit and the
 /// analyser mirrors. Emits `cfg(motors)` when the board has a stepper,
-/// `cfg(driver_uart)` when a driven motor has a TMC2209 on the bus and
+/// `cfg(driver_uart)` or `cfg(driver_line)` when a driven motor has a TMC2209
+/// on the bus or on a line of its own, and
 /// `cfg(step_mirror)` with the `step-mirror` option. Returns the pins it
 /// takes (bit n = `GPIOn`).
 fn motor_tables(
@@ -699,6 +701,7 @@ fn motor_tables(
     let board = device.board;
     println!("cargo::rustc-check-cfg=cfg(motors)");
     println!("cargo::rustc-check-cfg=cfg(driver_uart)");
+    println!("cargo::rustc-check-cfg=cfg(driver_line)");
     println!("cargo::rustc-check-cfg=cfg(step_mirror)");
     println!("cargo::rustc-check-cfg=cfg(motor_groups)");
     let unused_opt = opts.get(OptionKey::UnusedMotors).unwrap_or_default();
@@ -857,11 +860,31 @@ fn motor_tables(
                 .filter_map(|p| kiseki_fw_support::tables::bank_pin(p.as_str()))
                 .fold(0u32, |w, b| w | 1 << b);
             Some(
-                kiseki_fw_support::tables::rp2040_step_mirror(&motors, spec, reserved)
-                    .unwrap_or_else(|e| fail(format!("step-mirror \"{spec}\": {e}"))),
+                kiseki_fw_support::tables::rp2040_step_mirror(
+                    &motors,
+                    spec,
+                    reserved,
+                    kiseki_fw_support::tables::rp2040_header_pins(board),
+                )
+                .unwrap_or_else(|e| {
+                    fail(format!("step-mirror \"{spec}\": board {}: {e}", board.id))
+                }),
             )
         }
     };
+    // PIO1's state machines: the LED chain's, precise-pio's mirrors
+    // (`pio_step::mirrors`), its bench image's pulse counter and the
+    // driver line.
+    let line = match &bus {
+        Some(Rp2040Drivers::Line(n)) => Some(*n),
+        _ => None,
+    };
+    let copies = mirror
+        .as_ref()
+        .map_or(0, |x| x.step_pairs.len() + x.dir.iter().flatten().count());
+    let bench = std::env::var_os("CARGO_FEATURE_BENCH_STREAM").is_some();
+    kiseki_fw_support::tables::rp2040_pio1_check(precise_pio, bench, copies, line)
+        .unwrap_or_else(|e| fail(e));
     if n == 0 {
         return 0;
     }
@@ -915,23 +938,6 @@ fn motor_tables(
     let (marker, pairs, dir_mirror, mirror_pins) = match &mirror {
         Some(x) => {
             println!("cargo::rustc-cfg=step_mirror");
-            // precise-pio: each STEP or DIR mirror is a PIO1 state machine
-            // (`pio_step::mirrors`): SM1 and SM2, and SM3 unless a bench
-            // image's pulse counter has it (SM0 is the LED chain's).
-            let precise_pio = opts
-                .get(OptionKey::StepOutput)
-                .is_some_and(|v| v.trim() == "precise-pio");
-            let copies = x.step_pairs.len() + x.dir.iter().flatten().count();
-            let free = if std::env::var_os("CARGO_FEATURE_BENCH_STREAM").is_some() {
-                2
-            } else {
-                3
-            };
-            if precise_pio && copies > free {
-                fail(format!(
-                    "step-mirror: {copies} STEP and DIR mirrors with step-output \"precise-pio\": one PIO1 state machine each, {free} free in this image"
-                ));
-            }
             for b in 0..30u8 {
                 if x.pins() & 1 << b != 0 {
                     taken.push(b);
@@ -969,7 +975,15 @@ fn motor_tables(
             .collect::<Vec<_>>()
             .join(", ")
     );
-    if let Some(b) = bus {
+    if let Some(n) = line {
+        println!("cargo::rustc-cfg=driver_line");
+        let _ = writeln!(
+            rs,
+            "/// The TMC2209's own line (`comm-pin`): its pin.\npub const DRIVER_LINE: u8 = {n};\n\
+             /// The line's pin.\nmacro_rules! driver_line_pin {{ ($p:ident) => {{ $p.PIN_{n} }}; }}\npub(crate) use driver_line_pin;"
+        );
+    }
+    if let Some(Rp2040Drivers::Uart(b)) = bus {
         println!("cargo::rustc-cfg=driver_uart");
         let periph = format!("UART{}", b.block);
         let _ = writeln!(

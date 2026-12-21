@@ -52,7 +52,7 @@ the next target. Its config runs on the simulator and its images build.
 | BTT SKR Pico V1.0 | RP2040 | USB | built |
 | Sovol SV08 main board | STM32F103VE | USB | built: all six motors on four STEP ports and their driver lines; burst limit 2 steps per tick with six motors, 8 with the four Z as a joined motor group (estimates) |
 | Sovol SV08 toolhead | STM32F103CB | USB | partly built: the image builds; its board facts (heater polarity, thermistor pull-up, crystal, Katapult offset, driver values) are placeholders |
-| Mellow Fly SHT36 V3, Plus, Max | RP2040 | USB | partly built: the board file only; no image builds (its driver's line is a GPIO that is not a UART pin, which the RP2040 image cannot drive) |
+| Mellow Fly SHT36 V3, Plus, Max | RP2040 | USB | partly built: the extruder and its TMC2209, the heater, fans, thermistors, inputs, RGB chain and LDC1612; not its accelerometer and MAX31865 (no SPI) or CAN |
 
 The two SV06 ACE boards have board files and a printer config that runs
 on the simulator. The main board's image builds from that config: its
@@ -80,8 +80,9 @@ several ports, 1 step per 10 kHz tick with all six driven: an estimate,
 unmeasured). The whole board's image builds within the F103 frame and
 size budgets ([`fw/README.md`](../../fw/README.md) "Sovol SV08
 boards"). The SHT36
-V3's RP2040 image is refused for its driver line; it has no SPI and no
-CAN either ([`docs/rp2040.md`](../rp2040.md) "What the image drives").
+V3's image builds from its board file over USB, its extruder's driver on
+a PIO line; it has no SPI and no CAN
+([`docs/rp2040.md`](../rp2040.md) "What the image drives").
 
 Image sizes and their budgets are in "Size" in
 [`fw/README.md`](../../fw/README.md).

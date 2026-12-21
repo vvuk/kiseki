@@ -3852,6 +3852,9 @@ cargo fw build --test-config fw/test-configs/full/skr-pico-precise-pio-bench-mir
 cargo fw build --test-config fw/test-configs/full/skr-pico-precise-pio-mirror.kdl  # precise-pio motors-only, PIO1 mirrors of X STEP (GPIO0) and X DIR (GPIO1), marker GPIO29
 cargo fw build --test-config fw/test-configs/full/skr-pico-precise-pio-log-off.kdl  # precise-pio with logging off
 cargo fw build --test-config fw/test-configs/full/skr-pico-precise-pio-software-pwm.kdl  # precise-pio, fans on software PWM
+cargo fw build --test-config fw/test-configs/sht36-v3.kdl               # Mellow Fly SHT36 V3, the most complete image (driver on a PIO line, LDC1612, log on), with clippy
+cargo fw build --test-config fw/test-configs/full/sht36-v3-precise-pio.kdl  # its precise-pio image: one motor, LED chain and driver line on PIO1
+cargo fw build --test-config fw/test-configs/full/sht36-v3-unused-e.kdl  # its extruder left unused
 ```
 
 `step-output "precise-pio"` (`docs/rp2040.md` "Precise step output")

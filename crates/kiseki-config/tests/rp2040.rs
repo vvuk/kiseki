@@ -285,6 +285,81 @@ fn rp2040_stepper_mirror_pins() {
     );
 }
 
+/// The Mellow Fly SHT36 V3 alone, with `extra`.
+fn sht36(test: &str, extra: &str) -> PathBuf {
+    write(
+        test,
+        &format!(
+            "format-version 1\ndevice \"main\" board=\"mellow-fly-sht36-v3\" {{ link \"usb\" id=\"sht36\"; }}\n{extra}\n"
+        ),
+    )
+}
+
+/// The SHT36 V3's GPIO0, GPIO1 and GPIO29 are on no header: chips on the
+/// board drive GPIO29 (the LDC1612) and GPIO1 (the transceiver).
+#[test]
+fn rp2040_mirrors_need_a_header_pin() {
+    for pin in ["GPIO0", "GPIO1", "GPIO29"] {
+        let p = sht36(
+            "mirror-sht36",
+            &format!("stepper-mirror {{ motion-tick \"main:@{pin}\"; }}"),
+        );
+        let e = PrinterConfig::load_firmware(&p, &opts())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains(&format!("is an RP2040: {pin} cannot be a mirror pin"))
+                && e.contains("only on those board mellow-fly-sht36-v3 has on a header"),
+            "{e}"
+        );
+    }
+}
+
+/// A heater or a temperature sensor on the MAX31865: refused by both
+/// loads, so by `cargo fw plan` and `build` too; on a thermistor taken.
+#[test]
+fn an_rp2040_reads_no_rtd() {
+    let heater = |sensor: &str| {
+        format!(
+            r#"heater "hotend" output="main:HE0" sensor="main:{sensor}" {{
+    sensor-type "pt1000"
+    max-temp 275
+    max-target 260
+    min-temp 0
+    control "bang-bang" {{ hysteresis 2; }}
+}}"#
+        )
+    };
+    let probe = r#"temperature-sensor "chamber" sensor="main:PT100" { sensor-type "pt1000"; min-temp 0; max-temp 100; }"#;
+    for (extra, want) in [
+        (
+            heater("PT100"),
+            "heater `hotend`: `main:PT100` is an rtd input",
+        ),
+        (
+            probe.to_string(),
+            "temperature-sensor `chamber`: `main:PT100` is an rtd input",
+        ),
+    ] {
+        let p = sht36("rtd", &extra);
+        let e = PrinterConfig::load_firmware(&p, &opts())
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains(want) && e.contains("cannot read it"), "{e}");
+        let e = PrinterConfig::load(&p, &opts()).unwrap_err().to_string();
+        assert!(e.contains("not a thermistor"), "{e}");
+    }
+    // Nothing else of the node is read: placeholders stay buildable.
+    for extra in [
+        heater("TH0"),
+        heater("TH0").replace("275", "\"PLACEHOLDER\""),
+        r#"heater "hotend" output="main:HE0" sensor="PLACEHOLDER""#.to_string(),
+    ] {
+        let p = sht36("rtd-thermistor", &extra);
+        PrinterConfig::load_firmware(&p, &opts()).unwrap();
+    }
+}
+
 /// The Eddy USB's build hash changes once: `neopixel "off"` now enters
 /// it, as on every STM32 device (user decision 4, 2026-12-16; hwtest 438
 /// reflashes the Eddy). Both values pinned: the old one is what an Eddy

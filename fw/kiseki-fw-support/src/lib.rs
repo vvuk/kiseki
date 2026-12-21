@@ -70,6 +70,8 @@
 //! * [`pio_gate`] (no_std): when that step output may run: its state
 //!   machine (boot, arm, halt, forces) and the force note shared by the
 //!   two cores.
+//! * [`pio_line`] (no_std): a TMC2209's single-wire UART on any RP2040
+//!   GPIO: the PIO program, frame words, echo check and receive buffer.
 //! * [`pio_run`] (no_std): the RP2040's run-word step output: its PIO
 //!   program, word format and encoder.
 //! * [`polled_tx`] (no_std): sending a few bytes through a USART by
@@ -154,6 +156,7 @@ pub mod neopixel;
 pub mod otg_in_abort;
 pub mod pio_gate;
 pub mod pio_group;
+pub mod pio_line;
 pub mod pio_run;
 pub mod polled_tx;
 pub mod pwm;

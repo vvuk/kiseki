@@ -2,10 +2,15 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The TMC2209 driver task on the board's single-wire UART
-//! (`uart-bus` mode `"single-wire-resistor"`; the SKR Pico: UART1, GPIO8
-//! TX through 1 kOhm onto the drivers' PDN_UART line, GPIO9 RX tapping it,
-//! addresses X 0, Y 2, Z 1, E 3; `docs/tmc2209.md`).
+//! The TMC2209 driver task, on one of (`docs/tmc2209.md`):
+//!
+//! * the board's single-wire UART ([`run`]; `uart-bus` mode
+//!   `"single-wire-resistor"`; the SKR Pico: UART1, GPIO8 TX through
+//!   1 kOhm onto the drivers' PDN_UART line, GPIO9 RX tapping it,
+//!   addresses X 0, Y 2, Z 1, E 3);
+//! * a line of the driver's own on any GPIO, by PIO ([`run_line`];
+//!   `comm-pin`; the Mellow Fly SHT36 V3: GPIO15, address 0;
+//!   `pio_line.rs`).
 //!
 //! The same scheme as the STM32 images' `drivers.rs` and `driver_bus.rs`:
 //! one task takes a job from fw-core (`LinkCtx::take_driver_job`, under
@@ -14,12 +19,13 @@
 //! back and compared, the reply with its timeout) **without** the lock,
 //! then hands the result back (`LinkCtx::finish_driver_job`), which
 //! sends the reply. The motion interrupt never waits for the bus. The
-//! UART runs in ordinary full-duplex mode (embassy-rp `BufferedUart`,
+//! hardware UART runs in ordinary full-duplex mode (embassy-rp `BufferedUart`,
 //! 8N1 at [`BAUD`]): the echo of every byte sent is in the receive
 //! buffer, as on the STM32G0.
 
 use crate::motion;
 use crate::outbox::ChannelOutbox;
+#[cfg(driver_uart)]
 use embassy_rp::uart::{BufferedUart, Config};
 use embassy_time::{Duration, Timer};
 use kiseki_fw_core::tmc_uart_bus;
@@ -33,11 +39,14 @@ const POLL: Duration = Duration::from_micros(500);
 
 /// Receive and transmit buffers: a datagram is 8 bytes, its echo and a
 /// reply 12 (the transaction drains at most 4 x 16 stale bytes).
+#[cfg(driver_uart)]
 static TX_BUF: static_cell::StaticCell<[u8; 32]> = static_cell::StaticCell::new();
+#[cfg(driver_uart)]
 static RX_BUF: static_cell::StaticCell<[u8; 32]> = static_cell::StaticCell::new();
 
 /// Open the bus (a UART block and its TX and RX pins,
 /// `board::driver_uart_parts!`) and serve driver jobs forever.
+#[cfg(driver_uart)]
 pub async fn run<T: embassy_rp::uart::Instance>(
     uart: embassy_rp::Peri<'static, T>,
     tx: embassy_rp::Peri<'static, impl embassy_rp::uart::TxPin<T>>,
@@ -62,6 +71,40 @@ pub async fn run<T: embassy_rp::uart::Instance>(
         BAUD,
         crate::board::DRIVER
     );
+    serve(&mut uart, None, None).await;
+}
+
+/// Open the driver's own line (`board::driver_line_pin!`) and serve driver
+/// jobs forever.
+#[cfg(driver_line)]
+pub async fn run_line(pin: embassy_rp::Peri<'static, impl embassy_rp::gpio::Pin>) {
+    use kiseki_fw_support::pio_line::{GAP_BITS, Line, QUIET_BITS, SM, bits_us};
+    let Some(regs) = crate::pio_line::Regs::new(pin) else {
+        defmt::error!("no clock divider for {} baud: no driver line", BAUD);
+        return;
+    };
+    let mut line = Line::new(regs);
+    defmt::info!(
+        "driver line GPIO{} (PIO1 SM{}) at {} baud, addresses {=[?]}",
+        crate::board::DRIVER_LINE,
+        SM,
+        BAUD,
+        crate::board::DRIVER
+    );
+    // A failed read can end before the chip's reply has: the line, driven
+    // for the next datagram, stays released until it must be over.
+    let quiet = Duration::from_micros(bits_us(QUIET_BITS, BAUD));
+    let gap = Duration::from_micros(bits_us(GAP_BITS, BAUD));
+    serve(&mut line, Some(gap), Some(quiet)).await;
+}
+
+/// Take driver jobs from fw-core and run them on `uart`, one at a time,
+/// forever; `gap`: wait that long before each (before its deadline is
+/// set); `quiet`: wait that long after a failed one.
+async fn serve<U>(uart: &mut U, gap: Option<Duration>, quiet: Option<Duration>)
+where
+    U: embedded_io_async::Read + embedded_io_async::ReadReady + embedded_io_async::Write,
+{
     loop {
         let _ = crate::outbox::wait_room(&motion::TX).await;
         let job = motion::with_link(|l| l.ctx.take_driver_job()).flatten();
@@ -69,7 +112,10 @@ pub async fn run<T: embassy_rp::uart::Instance>(
             Timer::after(POLL).await;
             continue;
         };
-        let r = tmc_uart_bus::transact::<_, BAUD>(&mut uart, job.driver.address, job.op()).await;
+        if let Some(g) = gap {
+            Timer::after(g).await;
+        }
+        let r = tmc_uart_bus::transact::<_, BAUD>(uart, job.driver.address, job.op()).await;
         if let Err(e) = r {
             defmt::debug!("driver: motor {} reg {:#x}: {}", job.motor, job.reg, &e);
         }
@@ -78,5 +124,8 @@ pub async fn run<T: embassy_rp::uart::Instance>(
             let mut out = ChannelOutbox::new(&motion::TX);
             l.ctx.finish_driver_job(&l.hal, r, &mut out);
         });
+        if let (Err(_), Some(q)) = (r, quiet) {
+            Timer::after(q).await;
+        }
     }
 }

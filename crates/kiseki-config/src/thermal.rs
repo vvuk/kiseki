@@ -6,7 +6,7 @@
 //! parsing, resolution against the board files and validation, including
 //! the sensor-resolution warnings.
 
-use crate::{Errs, Origin, Ref, parse};
+use crate::{DeviceConfig, Errs, Origin, Ref, parse};
 use kiseki_board::model::ResourceKind;
 use kiseki_kdl::kdl::KdlNode;
 use kiseki_kdl::*;
@@ -730,6 +730,32 @@ pub(crate) struct RawSensor {
     max_temp: f64,
     origin: Origin,
     spots: Spots,
+}
+
+/// The firmware view's check of a heater's or temperature sensor's input
+/// `r` (`node`: its type and name): refused when it is an `rtd` amplifier
+/// on an RP2040 device, whose image has no SPI bus to read it on.
+/// Everything else about the node is the full load's.
+pub(crate) fn refuse_rp2040_rtd(e: &mut Errs, devices: &[DeviceConfig], node: &str, r: &Ref) {
+    let Some(d) = devices.iter().find(|d| d.name == r.device) else {
+        return;
+    };
+    let rp = kiseki_board::build_target::build_target(&d.board.mcu.chip)
+        .is_some_and(|t| t.family == kiseki_board::build_target::ChipFamily::Rp2040);
+    let rtd = d
+        .board
+        .resource(&r.resource)
+        .is_some_and(|x| matches!(x.kind, ResourceKind::Rtd(_)));
+    if rp && rtd {
+        e.at(
+            &r.origin,
+            format!(
+                "{node}: `{}:{}` is an rtd input: the RP2040 image has no SPI bus and cannot read it",
+                r.device, r.resource
+            ),
+            Some(format!("use a thermistor input of board {}", d.board.id)),
+        );
+    }
 }
 
 /// A `max-power` child: above 0 up to 1. 0 is an error, not a silent

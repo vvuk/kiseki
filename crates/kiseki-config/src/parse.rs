@@ -50,8 +50,9 @@ pub(crate) enum Top {
     ResonanceTest(crate::accelerometer::RawResonanceTest),
     StepperMirror(crate::stepper_mirror::RawStepperMirror),
     /// A named node a firmware build does not read: kept by name only, so the
-    /// one-namespace check sees it (`Mode::Firmware`).
-    Skipped,
+    /// one-namespace check sees it (`Mode::Firmware`), with the `sensor=` of
+    /// a heater or temperature sensor (`thermal::refuse_rp2040_rtd`).
+    Skipped(Option<Ref>),
 }
 
 /// A top-level node with its identity and origin.
@@ -267,10 +268,20 @@ pub(crate) fn parse_items(ctx: &mut Ctx<'_>, nodes: &[KdlNode], mode: Mode) -> V
                         .find(|e| e.name().is_none())
                         .and_then(|e| e.value().as_string())
                 {
+                    // Not an error when it is no reference: the full load's.
+                    let sensor = node
+                        .entry("sensor")
+                        .filter(|_| matches!(ty, "heater" | "temperature-sensor"))
+                        .and_then(|e| Some((e, e.value().as_string()?.split_once(':')?)))
+                        .map(|(e, (d, r))| Ref {
+                            device: d.to_string(),
+                            resource: r.to_string(),
+                            origin: ctx.origin(e.span().offset()),
+                        });
                     out.push(Item {
                         ty: nt,
                         name: Some(name.to_string()),
-                        top: Top::Skipped,
+                        top: Top::Skipped(sensor),
                         origin: ctx.origin(off),
                     });
                 }
