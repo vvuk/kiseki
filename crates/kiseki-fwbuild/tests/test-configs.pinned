@@ -115,6 +115,14 @@
     neopixel "off"
     log "off"
 
+[g0-precise-ring-ports] kiseki-fw-stm32 thumbv6m-none-eabi release features=stm32g0b1re hash=0x00800944c8b6c848
+    board "fw/test-configs/boards/stm32g0b1-ring-ports-check.board.kdl"
+    link "usb"
+    step-output "precise-ring"
+    status-pin "PC13"
+    neopixel "off"
+    log "on"
+
 [g0-uart-spi] kiseki-fw-stm32 thumbv6m-none-eabi release features=stm32g0b1re hash=0x0390094452984ccd
     board "fw/test-configs/boards/stm32g0b1-uart-spi-check.board.kdl"
     link "usb"

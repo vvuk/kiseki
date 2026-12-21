@@ -446,12 +446,7 @@ impl RingTiming {
     ///   entry and exit, about 30 M7 cycles; a larger value would make
     ///   the overrun monitor see the tick cheaper than it is.
     pub const fn for_h7(tick_hz: u32) -> Self {
-        let t = Self::for_tick(tick_hz);
-        Self {
-            max_events: H7_RING_MAX_EVENTS,
-            overhead: 1,
-            ..t
-        }
+        H7_RING.timing(tick_hz)
     }
 
     /// The rules hold together: every rule the player's catch-up keeps is
@@ -1513,79 +1508,14 @@ impl RingLimits {
     }
 }
 
-/// The G0B1's costs at 64 MHz, 8 cycles per device tick: **ESTIMATES**,
-/// deliberately conservative, the one block to update from a hardware run
-/// (slice 3, the bench's fill and handler costs):
-///
-/// * `event` 25 (200 cycles): exception entry and exit (28), pushes and
-///   pops, the head read (an acquire: a barrier), the target and the wait,
-///   the set write and counter read, the 3-tick high time (24 cycles, part
-///   overlapped), the reset write, the pop (a barrier), the next event's
-///   read, the compare written and checked, the armed word, the busy total.
-///   A count of the instructions gives about 150-180 cycles.
-/// * `step` 5 and `step_track` 2 (per merged step 5 + 2 per track: 13,
-///   about 100 cycles, with four tracks, the upper end of the builder's
-///   60-100 cycle estimate for four motors; the split is an estimate too):
-///   the advance and the push's bookkeeping, and per track the three
-///   passes (the earliest action, the group collection, the advance of
-///   the joined motors). [`g0_ring`] counts at least four tracks: a
-///   smaller merger is not assumed cheaper until hwtest 390 measures one.
-/// * `push` 6 (48 cycles): three slot stores and the tail (a barrier).
-/// * `fill` 40, `other` 190: measured on the SKR for the same filler
-///   (`step_interval::Filler::entry`) and the four-motor tick, in the
-///   removed precise-interrupt output.
-pub const G0_RING_COST: RingCost = RingCost {
-    event: 25,
-    step: 5,
-    step_track: 2,
-    push: 6,
-    fill: 40,
-    other: 190,
-};
+// ------------------------------------------------------------ families
 
-/// Tracks [`g0_ring`] counts at least: the anchor of the merge estimate.
-pub const G0_RING_MIN_TRACKS: u32 = 4;
-
-/// The G0B1 at 5 kHz ([`crate::step_interval::G0_RING_PERIOD`]) for
-/// `motors` moving motors of a merger with `tracks` slots (the board's
-/// motor count; at least [`G0_RING_MIN_TRACKS`] is counted): the player
-/// takes at most 1/2 of the core, the whole tick at most 7/8 (the overrun
-/// guard's window rule, [`crate::tick_guard::budget`]), a catch-up tick
-/// at most 3/2 of the period, least step period 2 us. With
-/// [`G0_RING_COST`]: four motors 5 steps per tick (25 000 steps/s per
-/// motor), one motor 26.
-pub const fn g0_ring(motors: u32, tracks: u32) -> RingLimits {
-    g0_ring_with(motors, tracks, RingExtra::NONE)
-}
-
-/// [`g0_ring`] with `extra` added ([`RingLimits::derive_with`]).
-pub const fn g0_ring_with(motors: u32, tracks: u32, extra: RingExtra) -> RingLimits {
-    RingLimits::derive_with(
-        G0_RING_COST,
-        motors,
-        if tracks < G0_RING_MIN_TRACKS {
-            G0_RING_MIN_TRACKS
-        } else {
-            tracks
-        },
-        crate::step_interval::G0_RING_PERIOD,
-        4,
-        7,
-        16,
-        extra,
-    )
-}
-
-/// The H7 precise-ring motion tick: 800 device ticks of 8 MHz, 10 kHz
-/// (user decision 2026-12-14, `docs/proposals/h7-precise-ring-proposal.md`
-/// decision 2).
-pub const H7_RING_PERIOD: u32 = 800;
-
-/// The H7's precise-ring cost terms whose value depends on the build:
-/// [`RingCost`] for a number of STEP ports and moving motors
-/// ([`H7RingCost::at`]).
+/// The precise-ring cost terms of a chip family in device ticks, whose
+/// [`RingCost`] depends on the build: an event costs `event` plus
+/// `event_per_port` per STEP port, the rest of the tick `other` plus
+/// `other_per_motor` per moving motor ([`RingCostTerms::at`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct H7RingCost {
+pub struct RingCostTerms {
     /// [`RingCost::event`] = `event` + `event_per_port` x STEP ports.
     pub event: u32,
     /// Per STEP port of an event: its set and reset writes.
@@ -1604,7 +1534,7 @@ pub struct H7RingCost {
     pub other_per_motor: u32,
 }
 
-impl H7RingCost {
+impl RingCostTerms {
     /// The [`RingCost`] of a build with `ports` STEP ports and `motors`
     /// moving motors.
     pub const fn at(&self, motors: u32, ports: u32) -> RingCost {
@@ -1622,6 +1552,153 @@ impl H7RingCost {
         }
     }
 }
+
+/// What the precise-ring output takes from a chip family: its cost terms
+/// and the few constants that differ between families. Everything else
+/// (the merger, the ring, the player, the limit rule) is shared. The
+/// families: [`G0_RING`], [`H7_RING`], [`F4_RING`].
+///
+/// Every family's limit follows one rule ([`RingFamily::limits`]): the
+/// player takes at most 1/2 of the core, the whole tick at most 7/8 (the
+/// overrun guard's window rule, [`crate::tick_guard::budget`]), a
+/// catch-up tick at most 3/2 of the period, least step period 2 us at the
+/// 8 MHz device tick.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RingFamily {
+    /// The cost terms.
+    pub cost: RingCostTerms,
+    /// Tracks counted at least: a smaller merger is not assumed cheaper
+    /// than the board the terms were estimated or fitted on.
+    pub min_tracks: u32,
+    /// The motion tick in device ticks (8 MHz).
+    pub period: u32,
+    /// [`RingTiming::max_events`]: STEP writes per player run.
+    pub max_events: u32,
+    /// [`RingTiming::overhead`]: entry and exit ticks the player cannot
+    /// time itself (a larger value would make the overrun monitor see the
+    /// tick cheaper than it is).
+    pub overhead: u32,
+    /// The player's ticks for each DIR event a joined motor group pushes
+    /// beyond one per schedule (`crate::motor_group::group_extra`): it
+    /// shares the first one's due and pass, so no entry and no wait falls
+    /// on it.
+    pub group_dir: u32,
+    /// The group merger resets every track each tick, not only the live
+    /// ones (ARMv6-M, no divide instruction:
+    /// `crate::motor_group::GroupMerger`); the limits count the
+    /// difference (`crate::motor_group::group_extra`).
+    pub resets_every_track: bool,
+}
+
+/// Share of the period the player may take, in eighths.
+const SHARE_EIGHTHS: u32 = 4;
+/// Share of the period the whole tick may take, in eighths (the guard's).
+const BUDGET_EIGHTHS: u32 = 7;
+/// Least step period in device ticks: 2 us at 8 MHz.
+const MIN_PERIOD: u32 = 16;
+
+impl RingFamily {
+    /// The limit for `motors` moving motors of a merger with `tracks`
+    /// slots (at least [`RingFamily::min_tracks`] counted) on `ports`
+    /// STEP ports.
+    pub const fn limits(&self, motors: u32, tracks: u32, ports: u32) -> RingLimits {
+        self.limits_with(motors, tracks, ports, RingExtra::NONE)
+    }
+
+    /// [`RingFamily::limits`] with `extra` added
+    /// ([`RingLimits::derive_with`]).
+    pub const fn limits_with(
+        &self,
+        motors: u32,
+        tracks: u32,
+        ports: u32,
+        extra: RingExtra,
+    ) -> RingLimits {
+        RingLimits::derive_with(
+            self.cost.at(motors, ports),
+            motors,
+            if tracks < self.min_tracks {
+                self.min_tracks
+            } else {
+                tracks
+            },
+            self.period,
+            SHARE_EIGHTHS,
+            BUDGET_EIGHTHS,
+            MIN_PERIOD,
+            extra,
+        )
+    }
+
+    /// The player's rules at a device tick of `tick_hz`:
+    /// [`RingTiming::for_tick`]'s with this family's run cap and entry
+    /// overhead.
+    pub const fn timing(&self, tick_hz: u32) -> RingTiming {
+        let t = RingTiming::for_tick(tick_hz);
+        RingTiming {
+            max_events: self.max_events,
+            overhead: self.overhead,
+            ..t
+        }
+    }
+}
+
+/// The G0B1's costs at 64 MHz, 8 cycles per device tick: **ESTIMATES**,
+/// deliberately conservative, the one block to update from a hardware run
+/// (hwtest 390, the bench's fill and handler costs):
+///
+/// * `event` 23 + 2 per STEP port (25, 200 cycles, at one port):
+///   exception entry and exit (28), pushes and pops, the head read (an
+///   acquire: a barrier), the target and the wait, the set write and
+///   counter read, the 3-tick high time (24 cycles, part overlapped), the
+///   reset write, the pop (a barrier), the next event's read, the compare
+///   written and checked, the armed word, the busy total. A count of the
+///   instructions gives about 150-180 cycles. Each further STEP port adds
+///   a set and a reset store on the single-cycle IOPORT and their word
+///   loads: well under the 16 cycles counted (estimate).
+/// * `step` 5 and `step_track` 2 (per merged step 5 + 2 per track: 13,
+///   about 100 cycles, with four tracks, the upper end of the builder's
+///   60-100 cycle estimate for four motors; the split is an estimate too):
+///   the advance and the push's bookkeeping, and per track the three
+///   passes (the earliest action, the group collection, the advance of
+///   the joined motors). At least four tracks are counted
+///   ([`G0_RING`]'s `min_tracks`): a smaller merger is not assumed cheaper
+///   until hwtest 390 measures one.
+/// * `push` 6 (48 cycles): three slot stores and the tail (a barrier).
+/// * `fill` 40, `other` 190: measured on the SKR for the same filler
+///   (`step_interval::Filler::entry`) and the four-motor tick, in the
+///   removed precise-interrupt output.
+pub const G0_RING_COST: RingCostTerms = RingCostTerms {
+    event: 23,
+    event_per_port: 2,
+    step: 5,
+    step_track: 2,
+    push: 6,
+    fill: 40,
+    other: 190,
+    other_per_motor: 0,
+};
+
+/// The STM32G0B1 at 5 kHz ([`crate::step_interval::G0_RING_PERIOD`]):
+/// [`G0_RING_COST`], at least four tracks, the M0+'s run cap of 4 and
+/// entry overhead of 5 ([`RingTiming::for_tick`]); a joined group's extra
+/// DIR event charged a whole one-port event (25, conservative); the
+/// group merger resets every track (ARMv6-M). With these: four motors 5
+/// steps per tick (25 000 steps/s per motor), one motor 26.
+pub const G0_RING: RingFamily = RingFamily {
+    cost: G0_RING_COST,
+    min_tracks: 4,
+    period: crate::step_interval::G0_RING_PERIOD,
+    max_events: 4,
+    overhead: 5,
+    group_dir: 25,
+    resets_every_track: true,
+};
+
+/// The H7 precise-ring motion tick: 800 device ticks of 8 MHz, 10 kHz
+/// (user decision 2026-12-14, `docs/proposals/h7-precise-ring-proposal.md`
+/// decision 2).
+pub const H7_RING_PERIOD: u32 = 800;
 
 /// The STM32H7's costs at 400 MHz, 50 cycles per device tick. `event` and
 /// `fill` are fitted to hwtest 394 (K-766, H750 on the Sovol Zero,
@@ -1652,7 +1729,7 @@ impl H7RingCost {
 ///   the tick 1000 cycles, evaluation 300 per motor; K-703); the
 ///   measured tick wall (maximum 432 device ticks at the old limit)
 ///   stays under the model's.
-pub const H7_RING_COST: H7RingCost = H7RingCost {
+pub const H7_RING_COST: RingCostTerms = RingCostTerms {
     event: 16,
     event_per_port: 2,
     step: 1,
@@ -1669,22 +1746,99 @@ pub const H7_RING_COST: H7RingCost = H7RingCost {
 /// capped on the bench).
 pub const H7_RING_MAX_EVENTS: u32 = 8;
 
-/// Device ticks of one DIR write in a player run (ESTIMATE, not
-/// measured: only the capped-run bound uses it).
-const H7_RING_DIR_WRITE: u32 = 6;
+/// The STM32H7 at 10 kHz ([`H7_RING_PERIOD`]): [`H7_RING_COST`], at least
+/// three tracks (the Sovol Zero's), run cap [`H7_RING_MAX_EVENTS`], entry
+/// overhead 1 (exception entry and exit, about 30 M7 cycles, not
+/// measurable without a probe); a joined group's extra DIR event charged
+/// `event_per_port` (user decision 2026-12-15); the group merger resets
+/// the live tracks only (hardware divide). With these: the Sovol Zero
+/// (three motors, three ports) 14 steps per tick (140 000 steps/s per
+/// motor), event budget 14 (hwtest 394 refit).
+pub const H7_RING: RingFamily = RingFamily {
+    cost: H7_RING_COST,
+    min_tracks: 3,
+    period: H7_RING_PERIOD,
+    max_events: H7_RING_MAX_EVENTS,
+    overhead: 1,
+    group_dir: H7_RING_COST.event_per_port,
+    resets_every_track: false,
+};
 
-/// Tracks [`h7_ring`] counts at least (the Sovol Zero's three).
-pub const H7_RING_MIN_TRACKS: u32 = 3;
+/// The F4 precise-ring motion tick: 800 device ticks of 8 MHz, 10 kHz
+/// (user decision 2026-12-20,
+/// `docs/proposals/step-output-consolidation-proposal.md` decision 4).
+pub const F4_RING_PERIOD: u32 = 800;
 
-/// The STM32H7 at 10 kHz ([`H7_RING_PERIOD`]) for `motors` moving motors
-/// of a merger with `tracks` slots (at least [`H7_RING_MIN_TRACKS`]
-/// counted) on `step_ports` STEP ports: the player takes at most 1/2 of
-/// the core, the whole tick at most 7/8, a catch-up tick at most 3/2 of
-/// the period, least step period 2 us. With [`H7_RING_COST`]: the Sovol
-/// Zero (three motors, three ports) 14 steps per tick (140 000 steps/s
-/// per motor), event budget 14 (hwtest 394 refit).
+/// The STM32F4's and GD32F425's costs at 144 MHz (both run that clock,
+/// `chip/f4.rs`), 18 cycles per device tick: **ESTIMATES**, none measured
+/// (hwtest 491 measures `event` and `fill` on the tick bench). Derived
+/// from [`G0_RING_COST`] by the clock: the same work at 8/18 of the
+/// G0's device ticks (64 MHz, 8 cycles per tick), the Cortex-M4 counted
+/// as doing no more per cycle than the M0+ (it does more: 32-bit
+/// Thumb-2, single-cycle multiply, hardware divide), which covers the
+/// flash wait states (ST: 4 with the ART accelerator on; the GD32F425
+/// has no wait-state cache but runs its code area without wait states)
+/// and the AHB1 GPIO stores' settle (an ODR read and a DSB per run of
+/// stores, `chip::settle_gpio`), rounded up:
+///
+/// * `event` 15 + 2 per STEP port (the G0's 25 at one port scaled to 11,
+///   raised to 17: the two settles per STEP event, ODR reads over AHB1,
+///   that the G0's IOPORT does not need).
+/// * `step` 3, `step_track` 1, `push` 3, `fill` 18 (the G0's 5, 2, 6, 40
+///   scaled and rounded up).
+/// * `other` 26 + 15 per moving motor: the G0's four-motor tick of 190
+///   scaled (85), split into a base and a per-motor evaluation (the G0's
+///   burst `motor` term, 33, scaled: 15) so that the Octopus's eight
+///   motors are charged eight evaluations; at four motors 86.
+pub const F4_RING_COST: RingCostTerms = RingCostTerms {
+    event: 15,
+    event_per_port: 2,
+    step: 3,
+    step_track: 1,
+    push: 3,
+    fill: 18,
+    other: 26,
+    other_per_motor: 15,
+};
+
+/// The STM32F4 and GD32F425 at 10 kHz ([`F4_RING_PERIOD`]):
+/// [`F4_RING_COST`] (ESTIMATES), at least four tracks (the G0's anchor,
+/// whose terms these scale), the H7's run cap of 8 (a capped run at the
+/// widest event, five ports, is 8 x 25 + 8 DIR writes x 6 + 1 = 249
+/// ticks, 31 us, under the 40 us bound below; 4 would lose steps when
+/// the player is late, as on the H7), entry overhead 1 (exception entry
+/// and exit, about 24 M4 cycles: under 2 ticks; the smaller value is the
+/// overrun monitor's conservative side); a joined group's extra DIR event
+/// charged `event_per_port`, as on the H7 (the same player); the group
+/// merger resets the live tracks only (ARMv7E-M). With these: four
+/// motors on four STEP ports 4 steps per tick (40 000 steps/s per
+/// motor), eight motors 1, one motor 19.
+pub const F4_RING: RingFamily = RingFamily {
+    cost: F4_RING_COST,
+    min_tracks: 4,
+    period: F4_RING_PERIOD,
+    max_events: 8,
+    overhead: 1,
+    group_dir: F4_RING_COST.event_per_port,
+    resets_every_track: false,
+};
+
+/// [`G0_RING`]'s limit for `motors` moving motors of a merger with
+/// `tracks` slots on one STEP port (every G0 ring image before the
+/// family table had one).
+pub const fn g0_ring(motors: u32, tracks: u32) -> RingLimits {
+    G0_RING.limits(motors, tracks, 1)
+}
+
+/// [`g0_ring`] with `extra` added ([`RingLimits::derive_with`]).
+pub const fn g0_ring_with(motors: u32, tracks: u32, extra: RingExtra) -> RingLimits {
+    G0_RING.limits_with(motors, tracks, 1, extra)
+}
+
+/// [`H7_RING`]'s limit for `motors` moving motors of a merger with
+/// `tracks` slots on `step_ports` STEP ports.
 pub const fn h7_ring(motors: u32, tracks: u32, step_ports: u32) -> RingLimits {
-    h7_ring_with(motors, tracks, step_ports, RingExtra::NONE)
+    H7_RING.limits(motors, tracks, step_ports)
 }
 
 /// [`h7_ring`] with `extra` added ([`RingLimits::derive_with`]).
@@ -1694,93 +1848,78 @@ pub const fn h7_ring_with(
     step_ports: u32,
     extra: RingExtra,
 ) -> RingLimits {
-    RingLimits::derive_with(
-        H7_RING_COST.at(motors, step_ports),
-        motors,
-        if tracks < H7_RING_MIN_TRACKS {
-            H7_RING_MIN_TRACKS
-        } else {
-            tracks
-        },
-        H7_RING_PERIOD,
-        4,
-        7,
-        16,
-        extra,
-    )
+    H7_RING.limits_with(motors, tracks, step_ports, extra)
 }
 
-// For every motor, track and STEP port count an H7 board can have: a
-// limit of at least 1 within the event budget, the tick at the limit
-// within the guard's window budget (700), a catch-up tick within 3/2 of
-// the period (1 200), the player within its share (400), the least
-// period kept.
-const _: () = {
+/// [`F4_RING`]'s limit for `motors` moving motors of a merger with
+/// `tracks` slots on `step_ports` STEP ports (ESTIMATES).
+pub const fn f4_ring(motors: u32, tracks: u32, step_ports: u32) -> RingLimits {
+    F4_RING.limits(motors, tracks, step_ports)
+}
+
+/// Device ticks of one DIR write in a player run (ESTIMATE, not
+/// measured: only the capped-run bound uses it).
+const RING_DIR_WRITE: u32 = 6;
+
+/// `f`'s limits hold for every motor, track and STEP port count a board
+/// can have: a limit of at least 1 within the event budget, the tick at
+/// the limit within the guard's window budget, a catch-up tick within
+/// 3/2 of the period, the player within its share, the least period
+/// kept; and a capped run at the widest event under 40 us at priority 0
+/// (320 device ticks): shorter than the shortest classic CAN frame at
+/// 1 Mbit/s (about 47 us), so a CAN receive FIFO never waits on it for a
+/// whole frame, and USB endpoints NAK until serviced. The run: the cap in
+/// STEP events at the widest event, one DIR write per motor at
+/// [`RING_DIR_WRITE`] ticks (an ESTIMATE: pop, store, settle, a counter
+/// read) and the entry overhead (the Zero's: 8 x 22 + 3 x 6 + 1 = 195
+/// ticks, 24 us). Run in const evaluation only, where an overflow is a
+/// compile error.
+#[allow(clippy::arithmetic_side_effects)]
+const fn family_valid(f: &RingFamily) -> bool {
     let mut m = 1;
-    while m <= 8 {
-        let mut k = if m < H7_RING_MIN_TRACKS {
-            H7_RING_MIN_TRACKS
-        } else {
-            m
-        };
-        while k <= 8 {
+    while m <= MAX_MOTORS as u32 {
+        let mut k = m;
+        while k <= MAX_MOTORS as u32 {
             let mut p = 1;
             while p <= MAX_STEP_PORTS as u32 {
-                let l = h7_ring(m, k, p);
-                assert!(l.steps_per_tick >= 1);
-                assert!(l.steps_per_tick <= l.event_budget);
-                assert!(l.budget == crate::tick_guard::budget(H7_RING_PERIOD));
-                assert!(l.tick_cost <= l.budget);
-                assert!(l.catch_up_budget == 1_200);
-                assert!(l.catch_up_cost <= l.catch_up_budget);
-                assert!(l.share == 400);
-                assert!(l.handler <= l.share);
-                assert!(l.steps_per_tick * 16 <= H7_RING_PERIOD);
+                let l = f.limits(m, k, p);
+                if !(l.steps_per_tick >= 1
+                    && l.steps_per_tick <= l.event_budget
+                    && l.budget == crate::tick_guard::budget(f.period)
+                    && l.tick_cost <= l.budget
+                    && l.catch_up_budget == f.period + f.period / 2
+                    && l.catch_up_cost <= l.catch_up_budget
+                    && l.share == f.period / 2
+                    && l.handler <= l.share
+                    && l.steps_per_tick * MIN_PERIOD <= f.period)
+                {
+                    return false;
+                }
                 p += 1;
             }
             k += 1;
         }
         m += 1;
     }
-    assert!(crate::tick_guard::budget(H7_RING_PERIOD) == 700);
-    // A capped run at the widest event stays under 40 us at priority 0
-    // (320 device ticks): shorter than the shortest classic CAN frame at
-    // 1 Mbit/s (about 47 us), so the FDCAN receive FIFO never waits on it
-    // for a whole frame, and USB endpoints NAK until serviced; well under
-    // the 100 us tick. The run: the cap in STEP events at the widest
-    // event, one DIR write per motor at `H7_RING_DIR_WRITE` ticks (an
-    // ESTIMATE: pop, store, settle, a counter read) and the entry
-    // overhead. The Zero's: 8 x 22 + 3 x 6 + 1 = 195 ticks (24 us).
-    assert!(
-        H7_RING_MAX_EVENTS
-            * H7_RING_COST
-                .at(MAX_MOTORS as u32, MAX_STEP_PORTS as u32)
-                .event
-            + MAX_MOTORS as u32 * H7_RING_DIR_WRITE
-            + 1
-            < 321
-    );
-};
+    f.max_events * f.cost.at(MAX_MOTORS as u32, MAX_STEP_PORTS as u32).event
+        + MAX_MOTORS as u32 * RING_DIR_WRITE
+        + f.overhead
+        < 321
+        && f.timing(8_000_000).valid()
+}
 
-// The modelled tick at the limit is within the guard's window budget, a
-// catch-up tick within 3/2 of the period and the player within its share,
-// for every motor and track count a G0 board can have.
 const _: () = {
-    let mut m = 1;
-    while m <= 8 {
-        let mut k = m;
-        while k <= 8 {
-            let l = g0_ring(m, k);
-            assert!(l.steps_per_tick >= 1);
-            assert!(l.steps_per_tick <= l.event_budget);
-            assert!(l.budget == crate::tick_guard::budget(crate::step_interval::G0_RING_PERIOD));
-            assert!(l.tick_cost <= l.budget);
-            assert!(l.catch_up_cost <= l.catch_up_budget);
-            assert!(l.handler <= l.share);
-            k += 1;
-        }
-        m += 1;
-    }
+    assert!(family_valid(&G0_RING));
+    assert!(family_valid(&H7_RING));
+    assert!(family_valid(&F4_RING));
+    // The G0's timing is the M0+'s rules unchanged, the H7's the run cap
+    // and overhead hwtest 394 was measured at.
+    let g = G0_RING.timing(8_000_000);
+    let t = RingTiming::for_tick(8_000_000);
+    assert!(g.max_events == t.max_events && g.overhead == t.overhead);
+    assert!(G0_RING_COST.at(4, 1).event == 25);
+    assert!(H7_RING.period == 800 && G0_RING.period == 1600 && F4_RING.period == 800);
+    assert!(crate::tick_guard::budget(H7_RING_PERIOD) == 700);
     assert!(RingTiming::for_tick(8_000_000).valid());
     assert!(RingTiming::for_h7(8_000_000).valid());
     assert!(RING_EVENTS.is_power_of_two());

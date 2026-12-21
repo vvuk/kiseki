@@ -58,12 +58,14 @@ pub const SYSCLK_HZ: u32 = crate::chip::SYSCLK_HZ;
 /// family and step output. G0 burst: 10 kHz
 /// (`kiseki_fw_support::step::G0_BURST_PERIOD`, 800 device ticks; user
 /// decision 2026-11-30, replacing 20 kHz so that four motors fit, hardware
-/// test #73). G0 precise-ring (`step-output "precise-ring"`): 5 kHz
-/// (`step_interval::G0_RING_PERIOD`; user decision 2026-11-30). F103 and F4 burst:
-/// 10 kHz, the G0's (unmeasured on both; their hardware tests). H7
-/// burst and precise-dma: 20 kHz. H7 precise-ring: 10 kHz
-/// (`step_event_ring::H7_RING_PERIOD`; user decision 2026-12-14,
-/// `docs/proposals/h7-precise-ring-proposal.md` decision 2). The
+/// test #73). F103 and F4 burst: 10 kHz, the G0's (unmeasured on both;
+/// their hardware tests). H7 burst and precise-dma: 20 kHz. Precise-ring
+/// (`step-output "precise-ring"`): the family's ring period
+/// (`chip::RING_FAMILY`): G0 5 kHz (`step_interval::G0_RING_PERIOD`; user
+/// decision 2026-11-30), H7 10 kHz (`step_event_ring::H7_RING_PERIOD`;
+/// user decision 2026-12-14, `docs/proposals/h7-precise-ring-proposal.md`
+/// decision 2), F4 10 kHz (`step_event_ring::F4_RING_PERIOD`; user
+/// decision 2026-12-20). The
 /// housekeeping rotation's rates follow the motion tick (so an H7
 /// precise-ring image runs every chore at half the burst image's rate).
 #[cfg(all(
@@ -77,15 +79,13 @@ pub const MOTION_HZ: u32 = TICK_HZ / kiseki_fw_support::step::G0_BURST_PERIOD;
     not(step_precise_ring)
 ))]
 pub const MOTION_HZ: u32 = TICK_HZ / kiseki_fw_support::step::H7_BURST_PERIOD;
-/// Motion tick rate (G0 precise-ring: 5 kHz).
-#[cfg(all(step_precise_ring, not(chip_family = "h7")))]
-pub const MOTION_HZ: u32 = TICK_HZ / kiseki_fw_support::step_interval::G0_RING_PERIOD;
-/// Motion tick rate (H7 precise-ring: 10 kHz).
-#[cfg(all(step_precise_ring, chip_family = "h7"))]
-pub const MOTION_HZ: u32 = TICK_HZ / kiseki_fw_support::step_event_ring::H7_RING_PERIOD;
+/// Motion tick rate (precise-ring: the family's ring period).
+#[cfg(step_precise_ring)]
+pub const MOTION_HZ: u32 = TICK_HZ / crate::chip::RING_FAMILY.period;
 
 /// Device ticks per motion tick, reported as `motion_tick_ticks` (G0 burst
-/// 800, G0 precise-ring 1600, H7 burst and precise-dma 400, H7 precise-ring 800).
+/// 800, G0 precise-ring 1600, H7 burst and precise-dma 400, H7 and F4
+/// precise-ring 800).
 pub const MOTION_TICK_TICKS: u32 = TICK_HZ / MOTION_HZ;
 
 #[cfg(all(
@@ -98,10 +98,8 @@ const _: () = assert!(MOTION_TICK_TICKS == kiseki_fw_support::step::G0_BURST_PER
     not(step_precise_ring)
 ))]
 const _: () = assert!(MOTION_TICK_TICKS == kiseki_fw_support::step::H7_BURST_PERIOD);
-#[cfg(all(step_precise_ring, not(chip_family = "h7")))]
-const _: () = assert!(MOTION_TICK_TICKS == kiseki_fw_support::step_interval::G0_RING_PERIOD);
-#[cfg(all(step_precise_ring, chip_family = "h7"))]
-const _: () = assert!(MOTION_TICK_TICKS == kiseki_fw_support::step_event_ring::H7_RING_PERIOD);
+#[cfg(step_precise_ring)]
+const _: () = assert!(MOTION_TICK_TICKS == crate::chip::RING_FAMILY.period);
 
 /// SysTick reload for [`MOTION_HZ`] (period = reload + 1 core cycles) at
 /// [`SYSCLK_HZ`]; the reload the image uses is [`systick_reload`].

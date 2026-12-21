@@ -113,14 +113,10 @@ bfw --test-config fw/test-configs/sv08-main.kdl
 bfw --test-config fw/test-configs/full/sv08-main-port-d.kdl
 # Burst on an STM32G0 with STEP on three ports (a build check board):
 # three motors plan; all eight driven is a limit of 0, refused by the plan
-# as by the build; precise-ring there is refused (the G0 player writes one
-# STEP port).
+# as by the build.
 bfw --test-config fw/test-configs/full/g0-burst-ports.kdl
 expect_refusal 'burst step output: a motion tick with 8 motors on 3 STEP ports at one step per tick does not fit (G0_BURST_COST' \
     cargo fw plan --board fw/test-configs/boards/stm32g0b1-burst-ports-check.board.kdl
-expect_refusal 'the STM32G0 player writes one STEP port; STEP pins are on 3 ports' \
-    cargo fw plan --board fw/test-configs/boards/stm32g0b1-burst-ports-check.board.kdl \
-    --config-node 'firmware { step-output "precise-ring"; unused-motors "Y" "M5" "M6" "M7" "M8"; }'
 
 # Every device of the representative printer configs.
 bfw --config configs/printers/ender3-skr-mini-test-fixture.kdl --device main
@@ -233,7 +229,8 @@ expect_refusal 'step-output "precise-interrupt"` is removed' \
     --config-node 'firmware { step-output "precise-interrupt"; }'
 
 # precise-ring (K-736, K-774): the ring step output on the STM32G0 (the
-# SKR image in the normal set, the bench image and the EBB36 in full/)
+# SKR image in the normal set, the bench image, the EBB36 and a build
+# check board with STEP on two ports in full/)
 # and the STM32H7 (the Zero main image in the normal set; its bench image
 # with crankyfrank's mirrors and X STEP on PA10, another STEP port, its
 # sweep image and the Octopus H723 in full/); refused on the F103 (the
@@ -244,6 +241,8 @@ expect_out 'step-mirror "PB5,PB8,PB9"' \
     cargo fw plan --test-config fw/test-configs/full/skr-bench-precise-ring-mirror.kdl
 expect_out 'step-output "precise-ring"' \
     cargo fw plan --test-config fw/test-configs/full/ebb36-precise-ring.kdl
+expect_out 'step-output "precise-ring"' \
+    cargo fw plan --test-config fw/test-configs/full/g0-precise-ring-ports.kdl
 expect_out 'step-output "precise-ring"' \
     cargo fw plan --test-config fw/test-configs/zero-main-precise-ring.kdl
 expect_out 'step-mirror "PC9,PA10/PD10,PD8/PD9,PA8/PA9"' \

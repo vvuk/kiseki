@@ -182,9 +182,9 @@ pub struct SimOptions {
     /// target firmware's rate: with burst steps the board's
     /// (`kiseki_sim::firmware_burst_motion_tick_ticks`: G0 and F103 1000 = 10 kHz,
     /// H7 500 = 20 kHz, boards the firmware does not build 500), with
-    /// precise-ring the G0 firmware's 5 kHz
-    /// (`kiseki_sim::SimTimedSpec::G0_MOTION_TICK_TICKS`, 2000) or the
-    /// H7's 10 kHz.
+    /// precise-ring the family's: the G0 firmware's 5 kHz
+    /// (`kiseki_sim::SimTimedSpec::G0_MOTION_TICK_TICKS`, 2000), the H7's
+    /// and the F4's 10 kHz.
     pub motion_tick_ticks: Option<u32>,
     /// Every device's step output (`kiseki_sim::SimStepOutput`; default
     /// burst).
@@ -448,24 +448,6 @@ pub fn motor_group_notes(cfg: &PrinterConfig) -> Vec<String> {
                 .filter(|(_, m)| **m != 0)
                 .fold(0usize, |a, (k, _)| a | (1 << k));
             let dev = resolved.as_ref()?;
-            // The G0 player writes one STEP port: precise-ring is not
-            // built for a G0 board whose driven STEP pins are on several.
-            if matches!(out, O::PreciseRing(_))
-                && dev.mcu.chip.to_ascii_uppercase().starts_with("STM32G0")
-            {
-                let mut ports: Vec<char> = dev
-                    .board
-                    .steppers()
-                    .enumerate()
-                    .filter(|(m, _)| *m >= 8 || unavailable & (1 << m) == 0)
-                    .filter_map(|(_, (_, s))| s.step.pin.as_str().chars().nth(1))
-                    .collect();
-                ports.sort_unstable();
-                ports.dedup();
-                if ports.len() > 1 {
-                    return None;
-                }
-            }
             let l = kiseki_sim::firmware_grouping_limits(dev, unavailable, out, t)?;
             let (_, hz) = kiseki_sim::firmware_rate(dev, unavailable, out)?;
             Some((l[0], l[all], hz))
@@ -946,12 +928,12 @@ impl SimPrinter {
                 if v.is_empty() { dflt } else { v[i % v.len()] }
             };
             // The step output of this device's image: precise-dma on an
-            // STM32H7 only, precise-ring on an STM32G0 or STM32H7 (with
-            // that family's model), burst on the others.
+            // STM32H7 only, precise-ring on an STM32G0, STM32H7 or STM32F4
+            // (with that family's model), burst on the others.
             let output = kiseki_sim::firmware_step_output(&resolved, opts.step_output);
             // The firmware's own limit for this board (burst: G0 25, H7 slot
             // estimate; precise-dma: `step_ring::h7_dma`; precise-ring:
-            // `step_event_ring::g0_ring` or `h7_ring`), unless the
+            // the family's `step_event_ring::RingFamily`), unless the
             // options set one: a limit set from the bench later reaches the
             // simulator through `kiseki_sim::firmware_step_limit`.
             let rp = kiseki_sim::firmware_rp_ticks(&resolved);

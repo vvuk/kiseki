@@ -64,10 +64,11 @@ pub const SIM_MAX_STEPS_PER_TICK: u8 = 25;
 /// `kiseki_fw_support::step_ring::h7_dma` for the driven motors and
 /// whether one has DIR on another port than STEP (21 on the real Sovol
 /// Zero, whose X is cross-port, and on its simulator board, whose Z is;
-/// 24 with every DIR on its STEP's port). Precise-ring: STM32G0
-/// `kiseki_fw_support::step_event_ring::g0_ring` for the driven motors
-/// (SKR with four: 5), STM32H7 `step_event_ring::h7_ring` for the driven
-/// motors and their STEP ports (the Sovol Zero: 17). RP2040: burst only,
+/// 24 with every DIR on its STEP's port). Precise-ring: the chip
+/// family's model (`kiseki_fw_support::step_event_ring::G0_RING`,
+/// `H7_RING`, `F4_RING`) for the driven motors, the board's motor slots
+/// and the driven motors' STEP ports (SKR with four: 5; the Sovol Zero:
+/// 14). RP2040: burst only,
 /// `kiseki_fw_support::step::rp2040_max_steps_per_tick` for the driven
 /// motors (25 for one to four), 0 with no motor. A `precise-pio` printer
 /// runs burst-shaped here (the simulator does not model its timing yet);
@@ -118,34 +119,31 @@ pub fn firmware_step_limit(
             kiseki_fw_support::burst_group::BurstModel::Slot(l) => u8::try_from(l).ok(),
         };
     }
+    if let SimStepOutput::PreciseRing(_) = output {
+        let family = firmware_ring_family(device)?;
+        let driven: Vec<_> = device
+            .board
+            .steppers()
+            .enumerate()
+            .filter(|(i, _)| *i >= 8 || unavailable & (1 << i) == 0)
+            .map(|(_, (_, s))| s)
+            .collect();
+        let n = (driven.len() as u32).max(1);
+        // The merger's tracks: every motor slot of the board.
+        let tracks = device.board.steppers().count() as u32;
+        // The STEP ports of the driven motors (`tables::step_ports`).
+        let mut ports: Vec<char> = driven
+            .iter()
+            .filter_map(|s| s.step.pin.as_str().chars().nth(1))
+            .collect();
+        ports.sort_unstable();
+        ports.dedup();
+        let l = family.limits(n, tracks, (ports.len() as u32).max(1));
+        return u8::try_from(l.steps_per_tick).ok();
+    }
     let h7 = firmware_is_h7(device)?;
     match output {
-        SimStepOutput::Burst => {}
-        SimStepOutput::PreciseRing(_) => {
-            let driven: Vec<_> = device
-                .board
-                .steppers()
-                .enumerate()
-                .filter(|(i, _)| *i >= 8 || unavailable & (1 << i) == 0)
-                .map(|(_, (_, s))| s)
-                .collect();
-            let n = (driven.len() as u32).max(1);
-            // The merger's tracks: every motor slot of the board.
-            let tracks = device.board.steppers().count() as u32;
-            let l = if h7 {
-                // The STEP ports of the driven motors (`tables::step_ports`).
-                let mut ports: Vec<char> = driven
-                    .iter()
-                    .filter_map(|s| s.step.pin.as_str().chars().nth(1))
-                    .collect();
-                ports.sort_unstable();
-                ports.dedup();
-                kiseki_fw_support::step_event_ring::h7_ring(n, tracks, ports.len() as u32)
-            } else {
-                kiseki_fw_support::step_event_ring::g0_ring(n, tracks)
-            };
-            return u8::try_from(l.steps_per_tick).ok();
-        }
+        SimStepOutput::Burst | SimStepOutput::PreciseRing(_) => {}
         SimStepOutput::PreciseDma(_) => {
             if !h7 {
                 return None;
@@ -204,8 +202,8 @@ pub fn firmware_step_limit(
 /// `device` with step output `output` and the motors of `unavailable` not
 /// driven: the limit as [`firmware_step_limit`], the tick as the
 /// firmware's `motion::MOTION_HZ` (G0 burst 10 kHz, H7 burst and
-/// precise-dma 20 kHz, G0 precise-ring 5 kHz, H7
-/// precise-ring 10 kHz; F103 burst 10 kHz). `None` for a chip or output
+/// precise-dma 20 kHz, G0 precise-ring 5 kHz, H7 and F4 precise-ring
+/// 10 kHz; F103 burst 10 kHz). `None` for a chip or output
 /// the firmware does not build. `ks-printer check`'s motor group notes.
 pub fn firmware_rate(
     device: &kiseki_board::Device<'_>,
@@ -219,13 +217,16 @@ pub fn firmware_rate(
         let limit = firmware_step_limit(device, unavailable, output)?;
         return Some((limit, 8_000_000 / kiseki_fw_support::step::G0_BURST_PERIOD));
     }
+    if let SimStepOutput::PreciseRing(_) = output {
+        let period = firmware_ring_family(device)?.period;
+        let limit = firmware_step_limit(device, unavailable, output)?;
+        return Some((limit, 8_000_000 / period));
+    }
     let h7 = firmware_is_h7(device)?;
     let period = match output {
         SimStepOutput::Burst if h7 => kiseki_fw_support::step::H7_BURST_PERIOD,
         SimStepOutput::Burst => kiseki_fw_support::step::G0_BURST_PERIOD,
         SimStepOutput::PreciseDma(_) if h7 => kiseki_fw_support::step::H7_BURST_PERIOD,
-        SimStepOutput::PreciseRing(_) if h7 => kiseki_fw_support::step_event_ring::H7_RING_PERIOD,
-        SimStepOutput::PreciseRing(_) => kiseki_fw_support::step_interval::G0_RING_PERIOD,
         _ => return None,
     };
     let limit = firmware_step_limit(device, unavailable, output)?;
@@ -234,8 +235,8 @@ pub fn firmware_rate(
 
 /// The step output a firmware image for `device` has when a simulated
 /// printer asks for `output`: precise-dma only on an STM32H7, precise-ring
-/// on an STM32G0 or STM32H7 (with that family's model,
-/// [`SimTimedSpec::h7`]; the firmware builds them for no other family),
+/// on an STM32G0, STM32H7 or STM32F4 (with that family's model,
+/// [`SimTimedSpec::family`]; the firmware builds them for no other family),
 /// burst elsewhere and always on an RP2040; the others as asked.
 pub fn firmware_step_output(
     device: &kiseki_board::Device<'_>,
@@ -249,8 +250,8 @@ pub fn firmware_step_output(
         SimStepOutput::PreciseDma(_) if firmware_is_h7(device) != Some(true) => {
             SimStepOutput::Burst
         }
-        SimStepOutput::PreciseRing(spec) => match firmware_is_h7(device) {
-            Some(h7) => SimStepOutput::PreciseRing(SimTimedSpec { h7, ..spec }),
+        SimStepOutput::PreciseRing(spec) => match firmware_ring_family(device) {
+            Some(family) => SimStepOutput::PreciseRing(SimTimedSpec { family, ..spec }),
             None => SimStepOutput::Burst,
         },
         o => o,
@@ -292,7 +293,7 @@ pub fn firmware_grouping_limits(
     let SimStepOutput::PreciseRing(_) = output else {
         return None;
     };
-    let h7 = firmware_is_h7(device)?;
+    let family = firmware_ring_family(device)?;
     let n = device.board.steppers().count().min(8);
     let driven = (0..n)
         .filter(|&i| unavailable & (1 << i) == 0)
@@ -314,7 +315,7 @@ pub fn firmware_grouping_limits(
         (0..cs.len()).collect()
     };
     let tracks = device.board.steppers().count() as u32;
-    let (chip, _) = timed::group_ring_model(h7, driven, &ports, tracks);
+    let (chip, _) = timed::group_ring_model(family, driven, &ports, tracks);
     // Each motor's DIR port (its letter), as the image's words have it.
     let mut dir_port = [0u8; 8];
     for (p, (_, s)) in dir_port.iter_mut().zip(device.board.steppers()) {
@@ -403,6 +404,21 @@ fn ring_step_ports(res: &SimResources) -> Vec<usize> {
             }
         })
         .collect()
+}
+
+/// The precise-ring model of the firmware for `device`'s chip family
+/// (`kiseki_fw_support::step_event_ring::G0_RING`, `H7_RING`); `None`
+/// for a chip the firmware builds no precise-ring for.
+fn firmware_ring_family(
+    device: &kiseki_board::Device<'_>,
+) -> Option<kiseki_fw_support::step_event_ring::RingFamily> {
+    use kiseki_board::build_target::{ChipFamily, build_target};
+    use kiseki_fw_support::step_event_ring::{G0_RING, H7_RING};
+    match build_target(&device.mcu.chip)?.family {
+        ChipFamily::G0 => Some(G0_RING),
+        ChipFamily::H7 => Some(H7_RING),
+        _ => None,
+    }
 }
 
 /// `Some(true)` for an STM32H7 board, `Some(false)` for an STM32G0 one,

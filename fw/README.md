@@ -2163,8 +2163,10 @@ cargo fw build --test-config fw/test-configs/full/octopus-precise-ring.kdl      
 
 Refused (by `cargo fw` at the option's line, and by `build.rs`) off
 the STM32G0 and the STM32H7 (the F103 toolhead), with no driven motor,
-on the G0 with STEP pins on more than one port, and on the H7 with STEP
-pins on more than five (`tables::precise_ring_bits`).
+and with STEP pins on more than five ports (`tables::precise_ring_bits`).
+Every family writes an event word per STEP port (below, "On the
+STM32H7"); `fw/test-configs/full/g0-precise-ring-ports.kdl` builds a G0
+check board with STEP on two ports.
 `fw/test-configs/refusals/f1-precise-ring.options.kdl` proves
 `build.rs`'s own refusal (`check-fw.sh full`). Both families take their
 pin words from `tables::precise_ring_bits` (`board::RING_STEP_WORDS`, a
@@ -2193,14 +2195,15 @@ What a precise-ring image runs (`src/precise_ring.rs`, `cfg(step_precise_ring)`)
   burst build's rate (PWM edge resolution 800 us, credit kicks 800 us,
   minimum sensor interval 1.6 ms).
   `MAX_STEPS_PER_TICK` = `step_event_ring::g0_ring(available motors,
-  motor slots)`: SKR 5 (25 000 steps/s per motor, four motors), EBB36 26,
-  from cost ESTIMATES (`G0_RING_COST`; the merge grows with the motor
-  slots) until hwtest 390 measures them. Compile-time asserts: the build's
+  motor slots, STEP ports)`: SKR 5 (25 000 steps/s per motor, four
+  motors), EBB36 26, from cost ESTIMATES (`G0_RING_COST`: the event 23
+  ticks plus 2 per STEP port, the per-port 2 an estimate of its own; the
+  merge grows with the motor slots) until hwtest 390 measures them. Compile-time asserts: the build's
   limit is `g0_ring`'s (bench images may set `steps-per-tick-limit`),
   within the event budget, the player within its share, the modelled tick
   within the overrun guard's budget, a catch-up tick within 3/2 of the
-  period, the least period at the limit within the tick, one STEP port,
-  the merger constructible. Above the limit a sample still plays in full
+  period, the least period at the limit within the tick, the merger
+  constructible. Above the limit a sample still plays in full
   and `Late` is raised.
 * **Motion tick's side** (`TimedOut`, owned by `BoardHal`): `step_timed`
   stages one entry per motor sample (`Merger::stage`, O(1)); after the

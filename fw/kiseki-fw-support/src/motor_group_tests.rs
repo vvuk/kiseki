@@ -16,7 +16,10 @@
 )]
 
 use super::*;
-use crate::step_event_ring::{H7_RING_PERIOD, Merger, RING_EVENTS, RingPlayer};
+use crate::step_event_ring::{
+    F4_RING, G0_RING, H7_RING, H7_RING_PERIOD, Merger, RING_EVENTS, RingPlayer, f4_ring, g0_ring,
+    g0_ring_with, h7_ring, h7_ring_with,
+};
 use crate::step_interval::{CHORD_BITS, LEAD_TICKS, STATS_FULL, SharedPlayStats, StepIo};
 extern crate std;
 use core::cell::Cell;
@@ -1163,7 +1166,7 @@ fn dirs_of<const M: usize, const P: usize>(map: &Map<M, P>, groups: &[u8; 4]) ->
 /// every track.
 #[test]
 fn group_limits_per_grouping() {
-    let h7 = |ports| RingChip::H7 { step_ports: ports };
+    let h7 = |ports| RingChip::new(H7_RING, 8, ports);
     // bigfoot: five motors on three STEP ports, Z of three on two DIR
     // ports (B, G). The plain image counts eight slots: 3.
     let bfg = [BIGFOOT_Z, 0, 0, 0];
@@ -1193,7 +1196,7 @@ fn group_limits_per_grouping() {
     assert_eq!(octo[..8], [1, 1, 1, 2, 3, 7, 7, 12]);
     assert_eq!(manta[8..], manta[..8]);
     // A G0 with four motors, one pair (the SKR's X+Y: one DIR port).
-    let g0c = RingChip::G0 { tracks: 4 };
+    let g0c = RingChip::new(G0_RING, 4, 1);
     let g0 = grouping_limits(g0c, 0b1111, &[0b0011, 0, 0, 0], &[1, 0, 0, 0]);
     assert_eq!((g0[0], g0[1]), (5, 8));
     assert_eq!(g0[0], g0_ring(4, 4).steps_per_tick as u8, "boot = plain");
@@ -1217,7 +1220,7 @@ fn group_limits_per_grouping() {
 /// whole event and push; the G0's `tracks - s` track passes per tick.
 #[test]
 fn group_extra_terms() {
-    let h7 = RingChip::H7 { step_ports: 3 };
+    let h7 = RingChip::new(H7_RING, 8, 3);
     assert_eq!(group_extra(h7, 3, 0), RingExtra::NONE);
     assert_eq!(
         group_extra(h7, 3, 2),
@@ -1227,7 +1230,7 @@ fn group_extra_terms() {
             tick: 0
         }
     );
-    let g0 = RingChip::G0 { tracks: 8 };
+    let g0 = RingChip::new(G0_RING, 8, 1);
     assert_eq!(
         group_extra(g0, 3, 1),
         RingExtra {
@@ -1237,7 +1240,7 @@ fn group_extra_terms() {
         }
     );
     assert_eq!(
-        group_extra(RingChip::G0 { tracks: 4 }, 4, 0),
+        group_extra(RingChip::new(G0_RING, 4, 1), 4, 0),
         RingExtra::NONE
     );
     // Extra DIR events: joined groups only, one less than the ports.
@@ -1643,17 +1646,13 @@ fn group_hostile_inputs_never_panic() {
             rng(&mut s) as u8,
         ];
         let _ = grouping_limits(
-            RingChip::H7 {
-                step_ports: (rng(&mut s) % 7) as u32,
-            },
+            RingChip::new(H7_RING, 8, (rng(&mut s) % 7) as u32),
             driven,
             &groups,
             &dirs,
         );
         let _ = grouping_limits(
-            RingChip::G0 {
-                tracks: rng(&mut s) as u32,
-            },
+            RingChip::new(G0_RING, rng(&mut s) as u32, 1),
             driven,
             &groups,
             &dirs,
@@ -1873,7 +1872,7 @@ fn group_limit_in_force_follows_the_grouping() {
     use kiseki_proto::MotorGroupError as E;
     let map = map_of::<8, 5>(MANTA);
     let awd = [0b0000_0011, 0b0000_1100, 0b1111_0000, 0];
-    let chip = RingChip::H7 { step_ports: 5 };
+    let chip = RingChip::new(H7_RING, 8, 5);
     let dirs = group_dir_ports(&motor_dir_ports(&map.bits), &awd);
     let limits = grouping_limits(chip, 0xFF, &awd, &dirs);
     let budget = grouping_limit(chip, 0xFF, &awd, &dirs, 0).event_budget;
@@ -2000,7 +1999,7 @@ fn firmware_glue_on_bigfoots_manta() {
     for m in 5..8 {
         assert_eq!(map.step[m], [0; 3]);
     }
-    let chip = RingChip::H7 { step_ports: 3 };
+    let chip = RingChip::new(H7_RING, 8, 3);
     let dirs = group_dir_ports(&motor_dir_ports(&map.bits), &groups);
     let limits = grouping_limits(chip, driven, &groups, &dirs);
     assert_eq!((limits[0], limits[1]), (3, 13));
@@ -2129,7 +2128,7 @@ fn firmware_glue_on_bigfoots_manta() {
 fn firmware_glue_on_the_skr_with_a_pair() {
     let (map, driven, groups) = board_map::<4, 1>("btt-skr-mini-e3-v3.0.board.kdl", &[], "X+Y");
     assert_eq!((driven, groups), (0b1111, [0b11, 0, 0, 0]));
-    let chip = RingChip::G0 { tracks: 4 };
+    let chip = RingChip::new(G0_RING, 4, 1);
     let dirs = group_dir_ports(&motor_dir_ports(&map.bits), &groups);
     assert_eq!(dirs, [1, 0, 0, 0], "X and Y DIR on port B");
     let limits = grouping_limits(chip, driven, &groups, &dirs);
@@ -2196,7 +2195,7 @@ fn firmware_glue_on_the_octopus_with_three_groups() {
         );
         assert_eq!(map.step[m], hand.step[m], "MOTOR{m} STEP");
     }
-    let chip = RingChip::H7 { step_ports: 4 };
+    let chip = RingChip::new(H7_RING, 8, 4);
     let dirs = group_dir_ports(&motor_dir_ports(&map.bits), &groups);
     assert_eq!(dirs, [2, 2, 3, 0]);
     let limits = grouping_limits(chip, driven, &groups, &dirs);
@@ -2252,4 +2251,137 @@ fn firmware_glue_on_the_octopus_with_three_groups() {
     assert_eq!(pins[1].steps, pins[0].steps);
     assert_eq!(pins[3].steps, pins[2].steps);
     assert_eq!(rig.merger.stats.lost, 0);
+}
+
+// ------------------------------------------------------------ pinned limits
+
+/// FNV-1a over 32-bit words.
+fn fnv(h: &mut u64, v: u32) {
+    for b in v.to_le_bytes() {
+        *h ^= u64::from(b);
+        *h = h.wrapping_mul(0x100_0000_01b3);
+    }
+}
+
+fn fnv_limits(h: &mut u64, l: &RingLimits) {
+    for v in [
+        l.steps_per_tick,
+        l.motors,
+        l.event_budget,
+        l.share,
+        l.budget,
+        l.handler,
+        l.tick_cost,
+        l.catch_up_budget,
+        l.catch_up_cost,
+    ] {
+        fnv(h, v);
+    }
+}
+
+/// Group shapes the pinned tables cover (driven mask, groups, DIR port
+/// per motor).
+const PIN_SHAPES: [(u8, [u8; 4], [u8; 8]); 5] = [
+    (0b1111, [0b1100, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0, 0]),
+    (0b1111, [0b1100, 0, 0, 0], [0, 0, 1, 2, 0, 0, 0, 0]),
+    (
+        0b0011_1111,
+        [0b0011_1100, 0, 0, 0],
+        [0, 1, 2, 3, 2, 3, 0, 0],
+    ),
+    (
+        0b1111_1111,
+        [0b0000_0011, 0b0000_1100, 0b0011_0000, 0b1100_0000],
+        [0, 1, 2, 3, 4, 0, 1, 2],
+    ),
+    (0b0111, [0b0110, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0, 0]),
+];
+
+/// The G0 and H7 precise-ring limits as built before the family table
+/// (stage 4 of the step-output consolidation): every field of every
+/// plain limit for every motor, track and STEP port count a board can
+/// have, and every grouping table of the shapes above, hashed. A change
+/// of any G0 or H7 limit changes the hash.
+#[test]
+fn g0_and_h7_ring_limits_are_pinned() {
+    let mut g = 0xcbf2_9ce4_8422_2325u64;
+    let mut h = g;
+    for m in 1..=8u32 {
+        for k in m..=8u32 {
+            fnv_limits(&mut g, &g0_ring(m, k));
+            for p in 1..=MAX_STEP_PORTS as u32 {
+                fnv_limits(&mut h, &h7_ring(m, k, p));
+            }
+        }
+    }
+    let mut gg = 0xcbf2_9ce4_8422_2325u64;
+    let mut hg = gg;
+    for (driven, groups, dir_port) in PIN_SHAPES {
+        let dirs = group_dir_ports(&dir_port, &groups);
+        for tracks in 4..=8u32 {
+            for j in 0..GROUPINGS as u8 {
+                fnv_limits(
+                    &mut gg,
+                    &grouping_limit(RingChip::new(G0_RING, tracks, 1), driven, &groups, &dirs, j),
+                );
+            }
+        }
+        for p in 1..=MAX_STEP_PORTS as u32 {
+            for j in 0..GROUPINGS as u8 {
+                fnv_limits(
+                    &mut hg,
+                    &grouping_limit(RingChip::new(H7_RING, 8, p), driven, &groups, &dirs, j),
+                );
+            }
+        }
+    }
+    // Readable anchors: the SKR (four motors, four tracks) 5, the EBB36
+    // (one motor) 26, the Sovol Zero (three motors, three ports) 14.
+    assert_eq!(g0_ring(4, 4).steps_per_tick, 5);
+    assert_eq!(g0_ring(1, 1).steps_per_tick, 26);
+    assert_eq!(h7_ring(3, 3, 3).steps_per_tick, 14);
+    assert_eq!(h7_ring(3, 3, 3).event_budget, 14);
+    assert_eq!(
+        [g, h, gg, hg],
+        [
+            0x70f6104ce3088b82,
+            0xdd6af13137ca7c55,
+            0x281614578490d36b,
+            0xfaffd013e2e54d55
+        ]
+    );
+}
+
+/// The F4 and GD32F425 ring limits (ESTIMATES, `F4_RING_COST`): the
+/// proposal's figures. A four-motor board with four STEP ports and four
+/// tracks 4 steps per 10 kHz tick; eight motors 1; the SV06 ACE main
+/// (X, Y and a Z group of two on two ports, three schedules) 6; one motor
+/// 19. Every grouping of the SV06 shape and of the Octopus's AWD shape at
+/// least 1, a join never lower.
+#[test]
+fn f4_ring_limits_are_pinned() {
+    assert_eq!(f4_ring(4, 4, 4).steps_per_tick, 4);
+    assert_eq!(f4_ring(4, 4, 4).event_budget, 13);
+    assert_eq!(f4_ring(8, 8, 4).steps_per_tick, 1);
+    assert_eq!(f4_ring(3, 3, 2).steps_per_tick, 6);
+    assert_eq!(f4_ring(1, 1, 1).steps_per_tick, 19);
+    // Four motors on an eight-slot merger (the Octopus board with four
+    // driven): 3.
+    assert_eq!(f4_ring(4, 8, 4).steps_per_tick, 3);
+    let l = f4_ring(4, 4, 4);
+    assert_eq!((l.share, l.budget, l.catch_up_budget), (400, 700, 1_200));
+    assert!(l.handler <= l.share && l.tick_cost <= l.budget);
+    // SV06 ACE main: X, Y, Z1 + Z2 joined on two DIR ports.
+    let sv06 = [0b1100, 0, 0, 0];
+    let t = grouping_limits(RingChip::new(F4_RING, 4, 2), 0b1111, &sv06, &[2, 0, 0, 0]);
+    assert_eq!((t[0], t[1]), (4, 6));
+    let awd = [0b0000_0011, 0b0000_1100, 0b1111_0000, 0];
+    let t = grouping_limits(RingChip::new(F4_RING, 8, 4), 0xFF, &awd, &[2, 2, 3, 0]);
+    for j in 0..GROUPINGS {
+        assert!(t[j] >= 1);
+        for g in 0..4 {
+            assert!(t[j | (1 << g)] >= t[j]);
+        }
+    }
+    std::println!("octopus awd f4 {t:?}");
 }

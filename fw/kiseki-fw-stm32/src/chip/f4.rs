@@ -501,6 +501,24 @@ pub fn settle_gpio(g: pac::gpio::Gpio) {
     cortex_m::asm::dsb();
 }
 
+/// The precise-ring model of this family (`step_event_ring::F4_RING`:
+/// ESTIMATES until hwtest 491, 10 kHz motion tick, run cap 8; the same
+/// on the GD32F425, which runs the same 144 MHz).
+#[cfg(step_precise_ring)]
+pub const RING_FAMILY: kiseki_fw_support::step_event_ring::RingFamily =
+    kiseki_fw_support::step_event_ring::F4_RING;
+
+/// After `precise_ring::stop`'s NVIC mask: a DSB then an ISB, so a TIM2
+/// request already pending cannot be taken after the caller's next
+/// instruction (ARM DAI 0321A, AN321, section 4.6; K-774 review finding
+/// 1).
+#[cfg(step_precise_ring)]
+#[inline(always)]
+pub fn ring_mask_barrier() {
+    cortex_m::asm::dsb();
+    cortex_m::asm::isb();
+}
+
 /// GPIO register block of port `port` (A = 0).
 pub const fn gpio_block(port: u8) -> Option<pac::gpio::Gpio> {
     Some(match port {

@@ -1,0 +1,40 @@
+// Board definition: STM32G0B1 precise-ring on two STEP ports build check
+// (NOT A REAL BOARD).
+// Format: Kiseki board definition (docs/board-definition.md). KDL v2.
+//
+// A build-check fixture for the precise-ring output on an STM32G0 with
+// STEP pins on two GPIO ports (an event word per STEP port): no repo G0
+// board has STEP on more than one port. X is the SKR Mini E3 V3.0's
+// (port B), Y's STEP and DIR free port C pins of that board. Never flash
+// such an image; it exists to compile and size the two-port player.
+
+format-version 1
+
+board {
+    name "STM32G0B1 precise-ring two STEP ports build check (no real board)"
+    vendor "none"
+    revision "none"
+}
+
+mcu "STM32G0B1RE" {
+    hse-hz 8_000_000
+    bootloader "katapult" offset=0x2000
+    flash-kib 512
+    swd swdio="PA13" swclk="PA14"
+}
+
+link "usb" {
+    usb dp="PA12" dm="PA11"
+}
+
+stepper "X" connector="XM" {
+    step "PB13"
+    dir "PB12"
+    enable "PB14" active-low=#true
+}
+
+stepper "Y" connector="YM" {
+    step "PC5"
+    dir "PC6"
+    enable "PC7" active-low=#true
+}

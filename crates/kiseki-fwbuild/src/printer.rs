@@ -199,21 +199,12 @@ pub fn resolve_stm32(
                 )
             })?;
     }
-    // precise-ring: at most five STEP ports (an event's words), and the G0
-    // player writes one (the build script's checks; mirrors are checked
-    // there).
+    // precise-ring: at most five STEP ports (an event's words; the build
+    // script's check; mirrors are checked there).
     if let Some(s) = &fw.step_output
         && s.value == "precise-ring"
     {
-        let ports = tables::step_ports(&res).len();
-        let r = if g0 && ports > 1 {
-            Err(format!(
-                "the STM32G0 player writes one STEP port; STEP pins are on {ports} ports"
-            ))
-        } else {
-            tables::precise_ring_bits(&res, &[]).map(|_| ())
-        };
-        r.map_err(|e| {
+        tables::precise_ring_bits(&res, &[]).map_err(|e| {
             fail(
                 &s.origin,
                 format!("`step-output \"precise-ring\"`: board {}: {e}", d.board.id),

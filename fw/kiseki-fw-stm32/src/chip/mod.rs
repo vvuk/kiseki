@@ -33,7 +33,12 @@
 //! * USB: `UsbIrqs`, `UsbPeriph`, `UsbDriver<'d>`, `usb_driver(...)`;
 //! * thermistor ADC: `Thermistors` (`new(adc, channels)`, `read(i)` as a
 //!   12-bit value, the wire's scale), plus `AnalogIn` where the family
-//!   needs its own channel type.
+//!   needs its own channel type;
+//! * the step outputs: `settle_gpio(port)` (posted GPIO stores performed
+//!   before the next counter read), `PRIO_SCHEME`; with precise-ring (the
+//!   G0, H7 and F4) `RING_FAMILY` (the ring's cost terms and constants,
+//!   `kiseki_fw_support::step_event_ring::RingFamily`) and
+//!   `ring_mask_barrier()` (after `precise_ring::stop`'s NVIC mask).
 //!
 //! The F1 has no 32-bit timer; it also provides the device tick
 //! (`TickTimer`, a cascaded TIM2/TIM3 pair) that `hal.rs` builds on TIM2

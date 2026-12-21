@@ -446,12 +446,12 @@ fn main() {
     }
     // Step output (bean ksk-3kkc): `burst`
     // (default: every sample's steps as one burst in the motion tick),
-    // `precise-ring` (G0 and H7:
+    // `precise-ring` (G0, H7 and F4:
     // the motion tick merges every motor's steps into a ring of BSRR
     // writes a minimal TIM2 compare interrupt plays, `precise_ring.rs`,
-    // K-736, and
-    // docs/proposals/h7-precise-ring-proposal.md, K-764; motion tick 5 kHz on the
-    // G0, 10 kHz on the H7) or
+    // K-736, docs/proposals/h7-precise-ring-proposal.md, K-764, and
+    // docs/proposals/step-output-consolidation-proposal.md section 3,
+    // K-1235; motion tick 5 kHz on the G0, 10 kHz on the H7 and F4) or
     // `precise-dma` (H7 only: timer-paced DMA playback of per-port rings,
     // `precise_dma.rs`; motion tick
     // 20 kHz).
@@ -499,8 +499,9 @@ fn main() {
     if precise_ring {
         println!("cargo::rustc-cfg=step_precise_ring");
     }
-    // (The H7 has no tick-in-ram: its code runs from flash through the
-    // I-cache, docs/proposals/h7-precise-ring-proposal.md decision 3.)
+    // (The H7 and F4 have no tick-in-ram: their code runs from flash,
+    // through the I-cache on the H7, docs/proposals/h7-precise-ring-proposal.md
+    // decision 3, and as the F4's burst image does.)
     if precise_ring && !ram_tick && family == Family::G0 {
         println!(
             "cargo::warning=step-output \"precise-ring\" without tick-in-ram: the step event interrupt runs from flash (wait states; not the measured configuration)"
@@ -1204,25 +1205,16 @@ fn main() {
         &format!("{memory_x}{stack_x}{ramtext_sections}{no_motors}"),
     );
     // precise-dma plays each port's ring, not one burst per STEP port:
-    // the burst output's STEP-port refusal does not apply.
-    // precise-ring on the H7 likewise: an event carries a word per STEP
-    // port (`tables::precise_ring_bits` refuses more than five). The G0
-    // player writes one STEP port (`cargo fw plan` refuses it the same);
-    // burst on any number of STEP ports.
-    if precise_ring && family == Family::G0 && step_ports.len() > 1 {
-        fail(format!(
-            "board {}: precise-ring: the STM32G0 player writes one STEP port; STEP pins are on {} ports",
-            board.id,
-            step_ports.len()
-        ));
-    }
+    // the burst output's STEP-port refusal does not apply. precise-ring
+    // likewise on every family: an event carries a word per STEP port
+    // (`tables::precise_ring_bits` refuses more than five).
     let burst_chip = match family {
         Family::G0 => kiseki_fw_support::step::BurstChip::G0,
         Family::F1 => kiseki_fw_support::step::BurstChip::F1,
         // The F4 takes its own slot estimate below.
         Family::H7 | Family::F4 => kiseki_fw_support::step::BurstChip::H7,
     };
-    let Some(max_steps) = (if precise_dma || (precise_ring && family == Family::H7) {
+    let Some(max_steps) = (if precise_dma || precise_ring {
         Some(0)
     } else if family == Family::F4 {
         // The F4 burst output on any number of STEP ports, from the
@@ -1264,64 +1256,54 @@ fn main() {
                 "precise-dma: kiseki_fw_support::step_ring::h7_dma, the fill's cost model and the reversal rule (every driven motor's DIR on its STEP's port)"
             },
         )
-    } else if precise_ring && family == Family::H7 {
-        // The H7's estimated cost model (10 kHz tick, a word per STEP
-        // port; kiseki_fw_support::step_event_ring::h7_ring). The limit 0
-        // refusal is kept for safety: no H7 board reaches it.
-        let l = match motor_groups {
-            // A group image: the boot grouping (every group split), live
-            // tracks only (`motor_group::grouping_limit`).
-            Some(g) => kiseki_fw_support::motor_group::grouping_limit(
-                kiseki_fw_support::motor_group::RingChip::H7 {
-                    step_ports: step_ports.len() as u32,
-                },
-                driven_mask(&res),
-                &g,
-                &group_dirs(&res, &g),
-                0,
-            ),
-            None => kiseki_fw_support::step_event_ring::h7_ring(
-                driven,
-                res.motors.len() as u32,
-                step_ports.len() as u32,
-            ),
-        };
-        if l.steps_per_tick == 0 {
-            fail(format!(
-                "board {}: precise-ring: a motion tick with {driven} motors on {} STEP ports at one step per tick does not fit the period (kiseki_fw_support::step_event_ring::h7_ring)",
-                board.id,
-                step_ports.len()
-            ));
-        }
-        (
-            l.steps_per_tick,
-            "precise-ring: kiseki_fw_support::step_event_ring::h7_ring (ESTIMATES), the player's share and the tick budget with every motor at the limit",
-        )
     } else if precise_ring {
-        // The merger's and the player's cost model with every driven motor
-        // at the limit, the merger's tracks every motor slot
-        // (kiseki_fw_support::step_event_ring::g0_ring).
+        // The family's model (kiseki_fw_support::step_event_ring::
+        // RingFamily: the G0's and F4's ESTIMATES, the H7's event and fill
+        // fitted) with every driven motor at the limit, the merger's
+        // tracks every motor slot, an event a word per STEP port. The
+        // limit 0 refusal is kept for safety.
+        use kiseki_fw_support::step_event_ring::{F4_RING, G0_RING, H7_RING};
+        let (fam, name) = match family {
+            Family::G0 => (G0_RING, "G0_RING"),
+            Family::H7 => (H7_RING, "H7_RING"),
+            Family::F4 => (F4_RING, "F4_RING"),
+            Family::F1 => fail(format!(
+                "board {}: step-output \"precise-ring\" is not built for the F1",
+                board.id
+            )),
+        };
+        let ports = step_ports.len() as u32;
         let l = match motor_groups {
+            // A group image: the boot grouping (every group split)
+            // (`motor_group::grouping_limit`).
             Some(g) => kiseki_fw_support::motor_group::grouping_limit(
-                kiseki_fw_support::motor_group::RingChip::G0 {
-                    tracks: res.motors.len() as u32,
-                },
+                kiseki_fw_support::motor_group::RingChip::new(fam, res.motors.len() as u32, ports),
                 driven_mask(&res),
                 &g,
                 &group_dirs(&res, &g),
                 0,
             ),
-            None => kiseki_fw_support::step_event_ring::g0_ring(driven, res.motors.len() as u32),
+            None => fam.limits(driven, res.motors.len() as u32, ports),
         };
         if l.steps_per_tick == 0 {
             fail(format!(
-                "board {}: precise-ring: a motion tick with {driven} motors at one step per tick does not fit the period (kiseki_fw_support::step_event_ring::g0_ring)",
+                "board {}: precise-ring: a motion tick with {driven} motors on {ports} STEP ports at one step per tick does not fit the period (kiseki_fw_support::step_event_ring::{name})",
                 board.id
             ));
         }
         (
             l.steps_per_tick,
-            "precise-ring: kiseki_fw_support::step_event_ring::g0_ring, the player's share and the tick budget with every motor at the limit",
+            match family {
+                Family::H7 => {
+                    "precise-ring: kiseki_fw_support::step_event_ring::H7_RING (event and fill fitted, the rest ESTIMATES), the player's share and the tick budget with every motor at the limit"
+                }
+                Family::F4 => {
+                    "precise-ring: kiseki_fw_support::step_event_ring::F4_RING (ESTIMATES), the player's share and the tick budget with every motor at the limit"
+                }
+                _ => {
+                    "precise-ring: kiseki_fw_support::step_event_ring::G0_RING (ESTIMATES), the player's share and the tick budget with every motor at the limit"
+                }
+            },
         )
     } else {
         if max_steps == 0 {

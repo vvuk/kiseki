@@ -1,0 +1,11 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// precise-ring on an STM32G0 with STEP pins on two GPIO ports (a build
+// check board): the player's event words per STEP port on the G0.
+test-build board="../boards/stm32g0b1-ring-ports-check.board.kdl" {
+    tick-code
+    clippy
+}
+firmware { step-output "precise-ring"; status-pin "PC13"; }

@@ -6,8 +6,9 @@
 //! in virtual time against a simulated counter, recording a device tick
 //! per step ([`crate::SimOutputs::timed_log`]):
 //! `kiseki_fw_support::step_event_ring` (the merger, the event ring, the
-//! ring player; the G0's one STEP port or the H7's several,
-//! `docs/proposals/h7-precise-ring-proposal.md`), or with motor groups
+//! ring player; a word per STEP port, the family's model:
+//! `docs/proposals/step-output-consolidation-proposal.md` section 3), or
+//! with motor groups
 //! `kiseki_fw_support::motor_group`. Selected by
 //! [`crate::SimConfig::step_output`]; the burst recording stays the
 //! default.
@@ -25,8 +26,8 @@ use kiseki_fw_support::motor_group::{
     GROUPINGS, GroupMerger, MAX_MOTOR_GROUPS, RingChip, grouping_limits,
 };
 use kiseki_fw_support::step_event_ring::{
-    EventRing, MAX_STEP_PORTS, MergeStats, Merger, RING_EVENTS, RingPlayer, RingTiming, g0_ring,
-    h7_ring,
+    EventRing, F4_RING, G0_RING, H7_RING, MAX_STEP_PORTS, MergeStats, Merger, RING_EVENTS,
+    RingFamily, RingPlayer, RingTiming,
 };
 use kiseki_fw_support::step_interval::{
     Chord, LEAD_TICKS, MotorBits, Outcome, PlayStats, STATS_FULL, SharedPlayStats, StepIo,
@@ -40,23 +41,28 @@ pub struct SimTimedSpec {
     /// `None`: the handler runs at each armed instant; `Some(x)`: every
     /// entry runs `x` device ticks after it (a late interrupt).
     pub handler_late: Option<u32>,
-    /// Precise-ring: the STM32H7's model (`step_event_ring::h7_ring`'s
-    /// event budget, a 10 kHz motion tick), else the G0's. A simulated
-    /// printer sets it for its STM32H7 devices
-    /// ([`crate::firmware_step_output`]).
-    pub h7: bool,
+    /// Precise-ring: the chip family's model (`step_event_ring::G0_RING`,
+    /// `H7_RING` or `F4_RING`: the event budget, the run cap and entry
+    /// overhead, the motion tick). A simulated printer sets it from each
+    /// device's chip ([`crate::firmware_step_output`]).
+    pub family: RingFamily,
 }
 
 impl SimTimedSpec {
     /// As the G0 firmware, the handler on time.
     pub const G0: SimTimedSpec = SimTimedSpec {
         handler_late: None,
-        h7: false,
+        family: G0_RING,
     };
     /// As the H7 precise-ring firmware, the player on time.
     pub const H7: SimTimedSpec = SimTimedSpec {
         handler_late: None,
-        h7: true,
+        family: H7_RING,
+    };
+    /// As the F4 (and GD32F425) precise-ring firmware, the player on time.
+    pub const F4: SimTimedSpec = SimTimedSpec {
+        handler_late: None,
+        family: F4_RING,
     };
     /// The G0 precise-ring firmware's motion tick on the simulator's 10 MHz
     /// clock: 5 kHz (the firmware's 1600 device ticks at 8 MHz; user
@@ -68,14 +74,15 @@ impl SimTimedSpec {
     /// device ticks at 8 MHz; user decision 2026-12-14).
     pub const H7_MOTION_TICK_TICKS: u32 = 1000;
 
+    /// The F4 precise-ring firmware's motion tick on the simulator's
+    /// 10 MHz clock: 10 kHz (`step_event_ring::F4_RING_PERIOD`, 800 device
+    /// ticks at 8 MHz; user decision 2026-12-20).
+    pub const F4_MOTION_TICK_TICKS: u32 = 1000;
+
     /// The motion tick a simulated device with this spec runs unless told
-    /// otherwise (10 MHz ticks).
+    /// otherwise (10 MHz ticks): the family's period at 8 MHz, scaled.
     pub const fn motion_tick_ticks(&self) -> u32 {
-        if self.h7 {
-            Self::H7_MOTION_TICK_TICKS
-        } else {
-            Self::G0_MOTION_TICK_TICKS
-        }
+        self.family.period / 4 * 5
     }
 }
 
@@ -89,8 +96,9 @@ pub enum SimStepOutput {
     /// Precisely timed steps merged into one event ring in the motion
     /// tick and played by a minimal compare interrupt
     /// (`docs/proposals/h7-precise-ring-proposal.md`). A simulated printer
-    /// gives it to its STM32G0 and STM32H7 devices (the H7 ones with [`SimTimedSpec::h7`]), as the
-    /// firmware builds it for those; [`SimTimedSpec::handler_late`]
+    /// gives it to its STM32G0, STM32H7 and STM32F4 devices, each with its
+    /// family's model ([`SimTimedSpec::family`]), as the firmware builds
+    /// it for those; [`SimTimedSpec::handler_late`]
     /// delays every player entry.
     PreciseRing(SimTimedSpec),
     /// Precise steps by DMA playback of per-port rings
@@ -219,9 +227,8 @@ pub(crate) struct TimedSim {
 
 impl TimedSim {
     /// Precise-ring with the firmware's rules (8 MHz widths) and the event
-    /// budget of `g0_ring`,
-    /// or with [`SimTimedSpec::h7`] `h7_ring`, for the device's `motors`
-    /// (the driven ones). `step_port`: per motor its STEP port index
+    /// budget of the family's model ([`SimTimedSpec::family`]) for the
+    /// device's `motors` (the driven ones). `step_port`: per motor its STEP port index
     /// (`tables::step_ports` order; missing motors: 0), each motor's
     /// STEP bit in that port's word of the event. `None` when the motion
     /// tick does not fit or a port index is out of range.
@@ -243,21 +250,15 @@ impl TimedSim {
             w[port[m]] = b[m].step;
             w
         });
-        // The H7's run cap and entry overhead (`RingTiming::for_h7`), the
-        // rules the same.
-        let timing = if spec.h7 {
-            RingTiming::for_h7(8_000_000)
-        } else {
-            RingTiming::for_tick(8_000_000)
-        };
+        // The family's run cap and entry overhead, the rules the same.
+        let timing = ring_timing(spec.family);
         // The event budget depends on the player's cost only (not on the
-        // track count); the H7's on the STEP ports too.
+        // track count): the STEP ports.
         let ports = step_port.iter().max().map_or(1, |p| *p as u32 + 1);
-        let budget = if spec.h7 {
-            h7_ring(motors.max(1), MOTORS as u32, ports).event_budget
-        } else {
-            g0_ring(motors.max(1), MOTORS as u32).event_budget
-        };
+        let budget = spec
+            .family
+            .limits(motors.max(1), MOTORS as u32, ports)
+            .event_budget;
         let mut t = Self::with(
             Backend::Ring {
                 merger: Merger::with_ports(b, words, motion_tick_ticks, timing, budget)?,
@@ -321,12 +322,8 @@ impl TimedSim {
             w[port[m]] = b[m].step;
             w
         });
-        let timing = if spec.h7 {
-            RingTiming::for_h7(8_000_000)
-        } else {
-            RingTiming::for_tick(8_000_000)
-        };
-        let (chip, budget) = group_ring_model(spec.h7, driven, step_port, tracks);
+        let timing = ring_timing(spec.family);
+        let (chip, budget) = group_ring_model(spec.family, driven, step_port, tracks);
         let merger =
             GroupMerger::with_ports(b, words, driven, groups, motion_tick_ticks, timing, budget)?
                 .with_limits(group_ring_limits(chip, driven, dir_port, &groups));
@@ -535,21 +532,22 @@ impl TimedSim {
 /// chip for the limit table and the merger's event budget (the player's
 /// cost and the STEP ports only, the same for every grouping: section 7).
 pub(crate) fn group_ring_model(
-    h7: bool,
+    family: RingFamily,
     driven: u8,
     step_port: &[usize],
     tracks: u32,
 ) -> (RingChip, u32) {
     let n = driven.count_ones().max(1);
-    if h7 {
-        let ports = step_port.iter().max().map_or(1, |p| *p as u32 + 1);
-        (
-            RingChip::H7 { step_ports: ports },
-            h7_ring(n, n, ports).event_budget,
-        )
-    } else {
-        (RingChip::G0 { tracks }, g0_ring(n, n).event_budget)
-    }
+    let ports = step_port.iter().max().map_or(1, |p| *p as u32 + 1);
+    (
+        RingChip::new(family, tracks, ports),
+        family.limits(n, n, ports).event_budget,
+    )
+}
+
+/// The player's rules of `family` at the firmware's 8 MHz widths.
+fn ring_timing(family: RingFamily) -> RingTiming {
+    family.timing(8_000_000)
 }
 
 /// The limit table of a group image (`precise_ring::GROUP_LIMITS`): the

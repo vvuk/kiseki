@@ -48,10 +48,11 @@
 //!   Events already in the ring carry ready-made port words and play
 //!   unchanged across a rewrite.
 //! * **Limits per grouping** ([`grouping_limits`]): the limit for every
-//!   joined-group mask, `h7_ring(s, s, ports)` or `g0_ring(s, s)` with `s`
-//!   the schedules of that grouping, plus the group merger's own costs
-//!   ([`group_extra`], ESTIMATES: a joined group's extra DIR events, the
-//!   G0's reset of every track). The merger holds the table; the limit in
+//!   joined-group mask, the family's limit
+//!   (`step_event_ring::RingFamily::limits`) with `s` the schedules of
+//!   that grouping, plus the group merger's own costs ([`group_extra`],
+//!   ESTIMATES: a joined group's extra DIR events, the G0's reset of
+//!   every track). The merger holds the table; the limit in
 //!   force is its entry of the joined mask ([`GroupMerger::limit`]).
 //!
 //! The firmware's precise-ring output instantiates it in an image built
@@ -59,9 +60,11 @@
 //! 4); the simulator's group ring (`kiseki-sim`) likewise.
 
 use crate::step_event_ring::{
-    EventRing, G0_RING_COST, H7_RING_COST, MAX_STEP_PORTS, MergeStats, RingEvent, RingExtra,
-    RingLimits, RingTiming, STAGE, STEP_EVENT, g0_ring, g0_ring_with, h7_ring, h7_ring_with,
+    EventRing, MAX_STEP_PORTS, MergeStats, RingEvent, RingExtra, RingFamily, RingLimits,
+    RingTiming, STAGE, STEP_EVENT,
 };
+#[cfg(doc)]
+use crate::step_event_ring::{F4_RING, G0_RING, H7_RING};
 use crate::step_interval::{Chord, Entry, Filler, MAX_MOTORS, MotorBits, later};
 
 /// Most motor groups of one device: the joined-group mask is 4 bits and
@@ -269,21 +272,31 @@ pub const fn groups_valid(m: usize, driven: u8, groups: &[u8; MAX_MOTOR_GROUPS])
 
 // ------------------------------------------------------------ limits
 
-/// The precise-ring flavour a limit table is for.
+/// The precise-ring image a limit table is for: its family (the cost
+/// terms and constants, `step_event_ring::RingFamily`), the merger's
+/// track array (`M`, the board's motor count) and its STEP ports.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RingChip {
-    /// The G0B1 ([`g0_ring`]).
-    G0 {
-        /// The merger's track array (`M`, the board's motor count):
-        /// the G0's `tick_end` resets every one of them each tick
-        /// ([`group_extra`]).
-        tracks: u32,
-    },
-    /// The STM32H7 with this many STEP ports ([`h7_ring`]).
-    H7 {
-        /// STEP ports of the image.
-        step_ports: u32,
-    },
+pub struct RingChip {
+    /// The chip family's model ([`G0_RING`], [`H7_RING`], [`F4_RING`]).
+    pub family: RingFamily,
+    /// The merger's track array: a family whose group merger resets
+    /// every track each tick ([`RingFamily::resets_every_track`], the
+    /// G0) pays for the idle ones ([`group_extra`]).
+    pub tracks: u32,
+    /// STEP ports of the image.
+    pub step_ports: u32,
+}
+
+impl RingChip {
+    /// The image of `family` with `tracks` merger tracks on `step_ports`
+    /// STEP ports.
+    pub const fn new(family: RingFamily, tracks: u32, step_ports: u32) -> Self {
+        Self {
+            family,
+            tracks,
+            step_ports,
+        }
+    }
 }
 
 /// Per group, the DIR ports its members' DIR pins are on (distinct
@@ -384,26 +397,25 @@ pub const fn extra_dir_events(
 ///   costed as a track pass of a merged step (`step_track`). The H7 resets
 ///   the live tracks only (hardware divide), as the model counts.
 pub const fn group_extra(chip: RingChip, s: u32, extra_dirs: u32) -> RingExtra {
-    match chip {
-        RingChip::G0 { tracks } => RingExtra {
-            player: extra_dirs.saturating_mul(G0_RING_COST.event),
-            merge: extra_dirs.saturating_mul(G0_RING_COST.push),
-            tick: tracks
+    let f = chip.family;
+    RingExtra {
+        player: extra_dirs.saturating_mul(f.group_dir),
+        merge: extra_dirs.saturating_mul(f.cost.push),
+        tick: if f.resets_every_track {
+            chip.tracks
                 .saturating_sub(s)
-                .saturating_mul(G0_RING_COST.step_track),
-        },
-        RingChip::H7 { .. } => RingExtra {
-            player: extra_dirs.saturating_mul(H7_RING_COST.event_per_port),
-            merge: extra_dirs.saturating_mul(H7_RING_COST.push),
-            tick: 0,
+                .saturating_mul(f.cost.step_track)
+        } else {
+            0
         },
     }
 }
 
-/// The limit of one grouping: [`h7_ring`] / [`g0_ring`] with every
-/// schedule a moving motor and a live track (`s`, `s`; the functions'
-/// floors of three and four tracks stay), plus [`group_extra`] for the
-/// group merger's own costs. `dir_ports` per group: [`group_dir_ports`].
+/// The limit of one grouping: the family's limit
+/// ([`RingFamily::limits_with`]) with every schedule a moving motor and
+/// a live track (`s`, `s`; the family's floor of tracks stays), plus
+/// [`group_extra`] for the group merger's own costs. `dir_ports` per
+/// group: [`group_dir_ports`].
 pub const fn grouping_limit(
     chip: RingChip,
     driven: u8,
@@ -413,10 +425,7 @@ pub const fn grouping_limit(
 ) -> RingLimits {
     let s = schedules(driven, groups, joined);
     let extra = group_extra(chip, s, extra_dir_events(groups, dir_ports, joined));
-    match chip {
-        RingChip::G0 { .. } => g0_ring_with(s, s, extra),
-        RingChip::H7 { step_ports } => h7_ring_with(s, s, step_ports, extra),
-    }
+    chip.family.limits_with(s, s, chip.step_ports, extra)
 }
 
 /// The limit table of a group image: entry `j` the steps per tick with
@@ -474,34 +483,39 @@ pub fn switch_grouping<const M: usize, const W: usize>(
 // against in `step_event_ring`), and never lower with fewer schedules (a
 // join never lowers the limit).
 const _: () = {
+    assert!(family_groups_valid(crate::step_event_ring::G0_RING));
+    assert!(family_groups_valid(crate::step_event_ring::H7_RING));
+    assert!(family_groups_valid(crate::step_event_ring::F4_RING));
+    assert!(GROUPINGS <= 16 && MAX_MOTOR_GROUPS <= 4);
+};
+
+/// The rules above for family `f` at every schedule and STEP port count.
+/// Run in const evaluation only, where an overflow is a compile error.
+#[allow(clippy::arithmetic_side_effects)]
+const fn family_groups_valid(f: RingFamily) -> bool {
     let mut s = 1;
     while s <= MAX_MOTORS as u32 {
         let mut p = 1;
         while p <= MAX_STEP_PORTS as u32 {
-            let l = h7_ring(s, s, p);
-            assert!(l.steps_per_tick >= 1 && l.steps_per_tick <= 127);
-            assert!(l.steps_per_tick <= l.event_budget);
-            assert!(l.tick_cost <= l.budget);
-            assert!(l.catch_up_cost <= l.catch_up_budget);
-            assert!(l.handler <= l.share);
-            if s > 1 {
-                assert!(h7_ring(s - 1, s - 1, p).steps_per_tick >= l.steps_per_tick);
+            let l = f.limits(s, s, p);
+            if !(l.steps_per_tick >= 1
+                && l.steps_per_tick <= 127
+                && l.steps_per_tick <= l.event_budget
+                && l.tick_cost <= l.budget
+                && l.catch_up_cost <= l.catch_up_budget
+                && l.handler <= l.share)
+            {
+                return false;
+            }
+            if s > 1 && f.limits(s - 1, s - 1, p).steps_per_tick < l.steps_per_tick {
+                return false;
             }
             p += 1;
         }
-        let g = g0_ring(s, s);
-        assert!(g.steps_per_tick >= 1 && g.steps_per_tick <= 127);
-        assert!(g.steps_per_tick <= g.event_budget);
-        assert!(g.tick_cost <= g.budget);
-        assert!(g.catch_up_cost <= g.catch_up_budget);
-        assert!(g.handler <= g.share);
-        if s > 1 {
-            assert!(g0_ring(s - 1, s - 1).steps_per_tick >= g.steps_per_tick);
-        }
         s += 1;
     }
-    assert!(GROUPINGS <= 16 && MAX_MOTOR_GROUPS <= 4);
-};
+    true
+}
 
 // The handover's instants and the shipped timings (K-810 review 6): a
 // rewrite leaves the changed tracks DIR unknown, so their next step is

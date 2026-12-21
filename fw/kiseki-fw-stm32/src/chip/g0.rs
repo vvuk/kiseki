@@ -218,6 +218,20 @@ pub fn enable_gpio_clocks() {
 #[inline(always)]
 pub fn settle_gpio(_g: pac::gpio::Gpio) {}
 
+/// The precise-ring model of this family (`step_event_ring::G0_RING`:
+/// ESTIMATES, 5 kHz motion tick, the M0+'s run cap and entry overhead).
+#[cfg(step_precise_ring)]
+pub const RING_FAMILY: kiseki_fw_support::step_event_ring::RingFamily =
+    kiseki_fw_support::step_event_ring::G0_RING;
+
+/// After `precise_ring::stop`'s NVIC mask: nothing on the G0 (its code
+/// kept as hwtest 390 measures it; the first pin write is past the
+/// window in which a pending request can still be taken,
+/// `precise_ring::stop`).
+#[cfg(step_precise_ring)]
+#[inline(always)]
+pub fn ring_mask_barrier() {}
+
 /// GPIO register block of port `port` (A = 0).
 pub const fn gpio_block(port: u8) -> Option<pac::gpio::Gpio> {
     Some(match port {
