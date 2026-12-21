@@ -6,8 +6,8 @@
 # RAM placement guard for the STM32H7 images (K-665), no hardware needed.
 #
 # Usage: fw/check-h7-ram.sh <ELF> (scripts/check-fw.sh passes the ELF of
-# every test config). Only ARMv7E-M images with the H7 layout (the H723
-# and H750) are checked; ARMv6-M (G0), ARMv7-M (F103) and STM32F4
+# every test config). Only ARMv7E-M images with the H7 layout (the H723,
+# H743 and H750) are checked; ARMv6-M (G0), ARMv7-M (F103) and STM32F4
 # (ARMv7E-M without that layout) images pass with a note.
 #
 # Why. The H7 images link the stack and four motion statics in the DTCM

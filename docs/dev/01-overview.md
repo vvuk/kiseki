@@ -74,8 +74,8 @@ pulses. It also switches heater and PWM outputs, samples sensors,
 watches trigger inputs, and applies the device-side safety rules. Two
 firmware crates exist, in the separate workspace under `fw/`:
 
-* `kiseki-fw-stm32` for the STM32G0B1, STM32H723, STM32H750 and
-  STM32F103;
+* `kiseki-fw-stm32` for the STM32G0B1, STM32H723, STM32H743, STM32H750
+  and STM32F103;
 * `kiseki-fw-rp` for the RP2040, which runs as a probe-only device
   without motors (the BTT Eddy USB).
 

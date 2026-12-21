@@ -51,6 +51,9 @@ fn table_rows_are_what_the_aliases_build() {
     // built as the 1 MiB part of the board file (user decision 2026-12-08)
     assert_eq!(h750.profile.profile(1024), "release");
     assert_eq!(h750.build_feature(), "stm32h750vb");
+    let h743 = row("STM32H743VI");
+    assert_eq!(h743.build_feature(), "stm32h743vi");
+    assert_eq!(h743.profile.profile(2048), "release");
     let rp = row("RP2040");
     assert_eq!(rp.crate_name(), "kiseki-fw-rp");
     assert_eq!(rp.target(), "thumbv6m-none-eabi");
@@ -74,24 +77,26 @@ fn table_rows_are_what_the_aliases_build() {
 }
 
 #[test]
-fn the_can_bridge_is_built_for_the_stm32h723_and_h750_only() {
+fn the_can_bridge_is_built_for_the_h7_parts_only() {
     assert_eq!(can_bridge_refusal("STM32H723ZE"), None);
     assert_eq!(can_bridge_refusal("stm32h723zg"), None);
     // The Sovol Zero's H750 (ksk-px0s).
     assert_eq!(can_bridge_refusal("STM32H750VB"), None);
     assert_eq!(can_bridge_refusal("stm32h750vb"), None);
+    // The H743, the same die.
+    assert_eq!(can_bridge_refusal("STM32H743VI"), None);
     // An H7 the firmware does not build has no bridge either.
-    assert!(can_bridge_refusal("STM32H743ZI").is_some());
+    assert!(can_bridge_refusal("STM32H753XI").is_some());
     // Another H7 part that `of_chip` may one day accept for a plain image is
     // not accepted for a bridge until it is named in `h7_bridge_part`.
     assert!(h7_bridge_part("STM32H723ZE") && h7_bridge_part("STM32H750VB"));
-    for chip in ["STM32H743ZI", "STM32H753XI", "STM32H7A3ZI", "STM32H725IG"] {
+    for chip in ["STM32H742VI", "STM32H753XI", "STM32H7A3ZI", "STM32H725IG"] {
         assert!(!h7_bridge_part(chip), "{chip}");
     }
     for chip in ["STM32G0B1RE", "STM32G0B1CB"] {
         let e = can_bridge_refusal(chip).unwrap();
         assert!(
-            e.contains("STM32H723 and STM32H750 only") && e.contains("STM32G0"),
+            e.contains("STM32H723, STM32H743 and STM32H750 only") && e.contains("STM32G0"),
             "{e}"
         );
     }
@@ -129,7 +134,8 @@ fn family_is_by_prefix_and_agrees_with_the_rows() {
     assert_eq!(ChipFamily::of_chip("stm32g0b1ke"), Some(ChipFamily::G0));
     assert_eq!(ChipFamily::of_chip("STM32H723VG"), Some(ChipFamily::H7));
     assert_eq!(ChipFamily::of_chip("stm32h750vb"), Some(ChipFamily::H7));
-    assert_eq!(ChipFamily::of_chip("STM32H743ZI"), None);
+    assert_eq!(ChipFamily::of_chip("STM32H743ZI"), Some(ChipFamily::H7));
+    assert_eq!(ChipFamily::of_chip("STM32H753XI"), None);
     assert_eq!(ChipFamily::of_chip("RP2040"), Some(ChipFamily::Rp2040));
     assert_eq!(ChipFamily::of_chip("RP2350"), None);
     assert_eq!(ChipFamily::of_chip("STM32F4"), None);
@@ -185,6 +191,7 @@ fn chip_features_per_crate_and_fits() {
             "stm32g0b1cb",
             "stm32h723ze",
             "stm32h750vb",
+            "stm32h743vi",
             "stm32f103cb",
             "stm32f103re",
             "stm32f103ve",

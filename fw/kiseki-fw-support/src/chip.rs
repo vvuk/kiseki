@@ -26,7 +26,7 @@ use kiseki_board::build_target::ChipFamily;
 pub enum Family {
     /// STM32G0B1 (Cortex-M0+): SKR Mini E3 V3.0, EBB36.
     G0,
-    /// STM32H723 and STM32H750 (Cortex-M7): Octopus V1.1 H723, Manta M8P
+    /// STM32H723, STM32H743 and STM32H750 (Cortex-M7): Octopus V1.1 H723, Manta M8P
     /// V2.0; Sovol Zero main board. The parts differ in a few places
     /// ([`H7Part`], `cfg(h7_part)`).
     H7,
@@ -73,13 +73,13 @@ impl F4Part {
 }
 
 /// A part of the H7 family: what `chip/h7.rs` does differently per part
-/// (`cfg(h7_part = "h723" | "h750")`, set by `build.rs`).
+/// (`cfg(h7_part = "h723" | "h743")`, set by `build.rs`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum H7Part {
     /// STM32H723 (RM0468, DS13313).
     H723,
-    /// STM32H750 (RM0433, DS12556): the H742/H743/H753 die.
-    H750,
+    /// STM32H743 and STM32H750 (RM0433, DS12556): one die.
+    H743,
 }
 
 impl H7Part {
@@ -88,8 +88,8 @@ impl H7Part {
         let c = chip.to_ascii_uppercase();
         if c.starts_with("STM32H723") {
             Some(H7Part::H723)
-        } else if c.starts_with("STM32H750") {
-            Some(H7Part::H750)
+        } else if c.starts_with("STM32H743") || c.starts_with("STM32H750") {
+            Some(H7Part::H743)
         } else {
             None
         }
@@ -99,7 +99,7 @@ impl H7Part {
     pub fn cfg(self) -> &'static str {
         match self {
             H7Part::H723 => "h723",
-            H7Part::H750 => "h750",
+            H7Part::H743 => "h743",
         }
     }
 
@@ -107,13 +107,13 @@ impl H7Part {
     ///
     /// * H723: the OTG_HS core with its internal full-speed PHY (it has no
     ///   OTG_FS; RM0468), run full speed only.
-    /// * H750: the OTG_FS core (OTG2): PA11 is OTG_FS_DM, PA12 OTG_FS_DP
+    /// * H743, H750: the OTG_FS core (OTG2): PA11 is OTG_FS_DM, PA12 OTG_FS_DP
     ///   (DS12556 Rev 8, Table 7 "STM32H750xB pin/ball definition", p. 72);
     ///   its OTG_HS core is on PB14/PB15 or ULPI.
     pub fn usb_periph(self) -> &'static str {
         match self {
             H7Part::H723 => "USB_OTG_HS",
-            H7Part::H750 => "USB_OTG_FS",
+            H7Part::H743 => "USB_OTG_FS",
         }
     }
 }
@@ -205,7 +205,7 @@ pub fn usb_periph(chip: &str) -> Option<&'static str> {
 ///   reach it, unlike the DTCM. `.data`, `.bss` and everything a DMA
 ///   master or the USB core touches link here; the stack and the motion
 ///   statics are in the DTCM instead ([`dtcm`], K-665).
-/// * STM32H750: the same 128 KiB at 0x2400_0000, the first quarter of its
+/// * STM32H743, STM32H750: the same 128 KiB at 0x2400_0000, the first quarter of its
 ///   512 KiB AXI SRAM, "accessible by all system masters except BDMA"
 ///   (RM0433 Rev 9, section 2.4 "Embedded SRAM", p. 135), so the Katapult
 ///   request slot is where Katapult's H7 default puts it. The stock
@@ -249,8 +249,8 @@ pub fn f103_high_density(chip: &str) -> bool {
 }
 
 /// The DTCM, as origin and size in KiB, on the chips whose images link
-/// their stack (and the motion statics) there (K-665): the STM32H723 and
-/// STM32H750, 128 KiB at 0x2000_0000 (RM0433 Rev 9 §2.4 "Embedded SRAM",
+/// their stack (and the motion statics) there (K-665): the STM32H723,
+/// STM32H743 and STM32H750, 128 KiB at 0x2000_0000 (RM0433 Rev 9 §2.4 "Embedded SRAM",
 /// pp. 136-137; RM0468 Rev 3 §2.4, pp. 139-140).
 ///
 /// Why: the AXI SRAM ([`ram`]) is reached over the AXI bus with the
@@ -481,7 +481,7 @@ impl H7Adc {
 /// order), from the pins: all on ADC3 inputs, or all on ADC1 inputs. A pin
 /// that is neither, or a mix of the two, is refused (one ADC per image; a
 /// mix would need both brought up). No thermistors: ADC3 on the H723
-/// (nothing converts), ADC1 on the H750.
+/// (nothing converts), ADC1 on the H743 and H750.
 ///
 /// The ADC3 code is the H723's separate 12-bit ADC3; the H750's ADC3 is a
 /// third 16-bit ADC like ADC1 and is not built, so on the H750 only the
@@ -496,12 +496,12 @@ pub fn h7_thermistor_adc(
     let mut on3 = Vec::new();
     let mut on1 = Vec::new();
     for (name, pin) in adc {
-        if part == H7Part::H750 {
+        if part == H7Part::H743 {
             match h723_adc12_channel(pin) {
                 Some(ch) => on1.push((name, pin, ch)),
                 None => {
                     return Err(format!(
-                        "thermistor `{name}` on {pin}: not an ADC1 input this build supports on the STM32H750 (PA7, PB0, PB1, PC4, PC5)"
+                        "thermistor `{name}` on {pin}: not an ADC1 input this build supports on the STM32H743 or STM32H750 (PA7, PB0, PB1, PC4, PC5)"
                     ));
                 }
             }
@@ -517,7 +517,7 @@ pub fn h7_thermistor_adc(
             ));
         }
     }
-    if part == H7Part::H750 {
+    if part == H7Part::H743 {
         return Ok((H7Adc::Adc1, on1.iter().map(|c| c.2).collect()));
     }
     match (on3.first(), on1.first()) {
@@ -792,7 +792,7 @@ mod tests {
         // The Sovol Zero main board file's order: TB (PC5), TC (PC4).
         let zero = named(&[("TB", "PC5"), ("TC", "PC4")]);
         assert_eq!(
-            h7_thermistor_adc(H7Part::H750, &zero).unwrap(),
+            h7_thermistor_adc(H7Part::H743, &zero).unwrap(),
             (H7Adc::Adc1, vec![8, 4])
         );
         let s = adc_parts("STM32H750VB", &zero).unwrap();
@@ -801,11 +801,11 @@ mod tests {
         ));
         // No thermistors: ADC1 on the H750 (its ADC3 code is the H723's).
         assert_eq!(
-            h7_thermistor_adc(H7Part::H750, &[]).unwrap(),
+            h7_thermistor_adc(H7Part::H743, &[]).unwrap(),
             (H7Adc::Adc1, vec![])
         );
         // An H723 ADC3 pin is refused on the H750, naming the pins it takes.
-        let e = h7_thermistor_adc(H7Part::H750, &named(&[("T", "PF3")])).unwrap_err();
+        let e = h7_thermistor_adc(H7Part::H743, &named(&[("T", "PF3")])).unwrap_err();
         assert!(e.contains("`T` on PF3") && e.contains("STM32H750"), "{e}");
         assert!(adc_parts("STM32H750VB", &named(&[("T", "PF3")])).is_err());
     }
@@ -813,11 +813,15 @@ mod tests {
     #[test]
     fn h7_parts_and_usb_peripherals() {
         assert_eq!(H7Part::of_chip("STM32H723ZE"), Some(H7Part::H723));
-        assert_eq!(H7Part::of_chip("stm32h750vb"), Some(H7Part::H750));
+        assert_eq!(H7Part::of_chip("stm32h750vb"), Some(H7Part::H743));
+        assert_eq!(H7Part::of_chip("STM32H743VI"), Some(H7Part::H743));
         assert_eq!(H7Part::of_chip("STM32G0B1RE"), None);
-        assert_eq!(H7Part::H750.cfg(), "h750");
+        assert_eq!(H7Part::H743.cfg(), "h743");
         assert_eq!(usb_periph("STM32H723ZE"), Some("USB_OTG_HS"));
         assert_eq!(usb_periph("STM32H750VB"), Some("USB_OTG_FS"));
+        assert_eq!(usb_periph("STM32H743VI"), Some("USB_OTG_FS"));
+        assert_eq!(ram("STM32H743VI"), Some((0x2400_0000, 128)));
+        assert_eq!(dtcm("STM32H743VI"), Some((0x2000_0000, 128)));
         assert_eq!(usb_periph("STM32G0B1CB"), Some("USB"));
         assert_eq!(Family::of_chip("STM32H750VB"), Some(Family::H7));
         assert_eq!(ram("STM32H750VB"), Some((0x2400_0000, 128)));
@@ -999,7 +1003,7 @@ mod rp_tests {
 /// reports the hash a bridge config expects: a build script that ignored it
 /// would make an image that claims the bridge without having it.
 ///
-/// The rule (the STM32H723 and the STM32H750) is `kiseki_board::build_target::
+/// The rule (the STM32H723, STM32H743 and STM32H750) is `kiseki_board::build_target::
 /// can_bridge_refusal`, which the printer config's derivation reads too, so
 /// the config and the build scripts cannot disagree. The board-level
 /// checks are [`can_bridge_link`].
@@ -1103,7 +1107,7 @@ mod can_bridge_tests {
     use kiseki_board::model::{Link, LinkKind, Pin};
 
     #[test]
-    fn the_bridge_is_built_for_the_h723_and_h750_only() {
+    fn the_bridge_is_built_for_the_h7_only() {
         for chip in ["STM32G0B1RE", "STM32G0B1CB", "STM32H723ZE", "RP2040"] {
             assert_eq!(can_bridge_refusal(chip, None), Ok(()), "{chip}");
         }
@@ -1111,7 +1115,7 @@ mod can_bridge_tests {
         for chip in ["STM32G0B1RE", "STM32G0B1CB"] {
             let e = can_bridge_refusal(chip, Some("can")).unwrap_err();
             assert!(e.contains("can-bridge \"can\""), "{e}");
-            assert!(e.contains("STM32H723 and STM32H750 only"), "{e}");
+            assert!(e.contains("STM32H723, STM32H743 and STM32H750 only"), "{e}");
         }
         let e = can_bridge_refusal("RP2040", Some("can")).unwrap_err();
         assert!(e.contains("no CAN controller"), "{e}");
@@ -1120,6 +1124,7 @@ mod can_bridge_tests {
         // The other H7 part: the Sovol Zero's H750 (ksk-px0s).
         assert_eq!(ChipFamily::of_chip("STM32H750VB"), Some(ChipFamily::H7));
         assert_eq!(can_bridge_refusal("STM32H750VB", Some("can")), Ok(()));
+        assert_eq!(can_bridge_refusal("STM32H743VI", Some("can")), Ok(()));
         // ksk-pirk: the F103's USB and CAN share the packet SRAM (the
         // build option level: `link "usb"` with `can-bridge`).
         let e = can_bridge_refusal("STM32F103CB", Some("can")).unwrap_err();

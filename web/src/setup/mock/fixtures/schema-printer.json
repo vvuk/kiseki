@@ -443,7 +443,7 @@
       "children": [],
       "doc": "config.md#devices-and-links",
       "example": "bridge \"can\" interface=\"can0\"",
-      "help": "The image forwards a board CAN link to the host as a gs_usb interface on this device's USB. At most one; STM32H723 and STM32H750 only.",
+      "help": "The image forwards a board CAN link to the host as a gs_usb interface on this device's USB. At most one; STM32H723, STM32H743 and STM32H750 only.",
       "name": "bridge",
       "open": false,
       "parent": "device",

@@ -10,8 +10,8 @@ goes wrong. Read [chapter 6](06-step-output-and-drivers.md) first, and
 "One motion tick" in
 [chapter 5](05-firmware-architecture.md#one-motion-tick).
 
-The option is built for the H723 and the H750. The build refuses it
-elsewhere; on the STM32G0 the DMA cannot reach the GPIO ports (RM0444
+The option is built for the STM32H7 (H723, H743, H750). The build
+refuses it elsewhere; on the STM32G0 the DMA cannot reach the GPIO ports (RM0444
 Rev 6 pp. 58-59). It has run only on the Sovol Zero's main board, an
 H750. Per-board notes and image sizes are in "Precise-dma step output" in
 [`fw/README.md`](../../fw/README.md).

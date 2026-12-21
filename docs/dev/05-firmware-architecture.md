@@ -64,7 +64,7 @@ flowchart TB
 |---|---|---|
 | **Motion interrupt** (SysTick) | `tick` in the firmware's `motion.rs`: M's fast path, H's intake and one chore, the overrun checks | a section that masks interrupts; the step event interrupt, where there is one |
 | **Step event interrupt** (TIM2 compare) | only with `step-output "precise-ring"`: plays the steps the motion tick queued ([chapter 6](06-step-output-and-drivers.md)) | a section that masks interrupts |
-| **Peripheral interrupts** | Embassy's handlers for USB, FDCAN or bxCAN, its time driver (TIM4 on the G0B1 and the F103, TIM3 on the H723 and H750), the driver UART, I2C and DMA | the interrupts above |
+| **Peripheral interrupts** | Embassy's handlers for USB, FDCAN or bxCAN, its time driver (TIM4 on the G0B1 and the F103, TIM3 on the H7), the driver UART, I2C and DMA | the interrupts above |
 | **Thread mode** | the Embassy executor: link receive and transmit tasks, `link_work`, the supervisor, ADC sampling, the driver bus, the probe | everything above |
 
 The motion interrupt owns `MotionSide`: a `&'static mut` to the
@@ -303,7 +303,7 @@ config asks for it.
 Priorities are set explicitly at boot, with the same logical levels on
 every chip (`kiseki_fw_support::irq_prio`,
 `chip::set_interrupt_priorities`). A chip with `n` priority bits stores
-level `k` as `k << (8 - n)`: the G0B1 has 2 bits, the H723, H750 and
+level `k` as `k << (8 - n)`: the G0B1 has 2 bits, the H7 and
 F103 have 4.
 
 | level | G0B1 | H7, F103 | burst and `precise-dma` | `precise-ring` |
@@ -360,7 +360,7 @@ dependency upgrade, verify that nothing in Embassy sets a priority after
 
 **Boot checks never stop the boot.** A failure is logged and latches
 `BootCheck`, and the link still comes up so the board can be recovered.
-There is one exception: an H723 or H750 without its USB supply cannot run
+There is one exception: an H7 without its USB supply cannot run
 USB at all, and shows the fault on the status LED only.
 
 ## Panic path
@@ -417,7 +417,7 @@ authority.
 | `fw/kiseki-fw-stm32/src/ramtext.rs` | the linker symbols and the word copy and read-back in `init` | code must be in RAM before it runs |
 | `fw/kiseki-fw-stm32/src/chip/g0.rs`, `h7.rs`, `f1.rs`; `fw/kiseki-fw-rp/src/main.rs` | NVIC priority register stores and `SCB::set_priority` | no safe API sets priorities |
 | `fw/kiseki-fw-stm32/src/chip/h7.rs` | `store_katapult_request`: one `STRD` | the AXI SRAM's 64-bit ECC word needs one 64-bit store, and the M7 has no `AtomicU64` |
-| `fw/kiseki-fw-stm32/src/chip/h7.rs` | `store_katapult_request_dtcm` (H750): stores to fixed DTCM addresses | the installed Katapult may read its request there, where no Rust object exists |
+| `fw/kiseki-fw-stm32/src/chip/h7.rs` | `store_katapult_request_dtcm` (H743, H750): stores to fixed DTCM addresses | the installed Katapult may read its request there, where no Rust object exists |
 | `fw/kiseki-fw-stm32/src/chip/h7.rs` | `dtcm_clear` (`__pre_init`, `global_asm!`) | DTCM words must be written whole before any read, and only code before Rust starts can zero the statics there |
 | `fw/kiseki-fw-stm32/src/can_link/bxcan.rs` | `FovrLatch::on_interrupt` (an Embassy `Handler`) | the FIFO overrun flag must be read before Embassy's handler clears it |
 | `fw/kiseki-fw-stm32/src/precise_ring.rs` | `NVIC::unmask(TIM2)`; the player's state in an `UnsafeCell` | there is no safe unmask, and an `IrqCell` claim would cost every player entry |

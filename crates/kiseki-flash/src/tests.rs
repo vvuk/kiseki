@@ -2838,6 +2838,10 @@ fn probe_rs_is_refused_for_an_h750_image_past_its_flash_map() {
         plan(h750(0x0800_0000), probe_req()).unwrap().method,
         Method::ProbeRs
     );
+    // The H743, the same die, is not limited: probe-rs knows its 2 MiB.
+    let mut h743 = h750(0x0802_0000);
+    h743.chip = "STM32H743VI".into();
+    assert_eq!(plan(h743, probe_req()).unwrap().method, Method::ProbeRs);
 }
 
 /// An STM32H750 image built without a bootloader starts at 0x08000000,

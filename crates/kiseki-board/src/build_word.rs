@@ -114,6 +114,12 @@ pub const CPUS: &[Cpu] = &[
         variant: VariantKind::Flash,
     },
     Cpu {
+        code: 10,
+        name: "STM32H743",
+        prefix: "STM32H743",
+        variant: VariantKind::Flash,
+    },
+    Cpu {
         code: 255,
         name: "simulator",
         prefix: "",

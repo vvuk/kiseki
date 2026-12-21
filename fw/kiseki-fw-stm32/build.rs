@@ -89,19 +89,19 @@ fn main() {
     // Chip family (kiseki_fw_support::chip): the code in src/chip/<family>.rs.
     let Some(family) = Family::of_chip(&mcu.chip) else {
         fail(format!(
-            "board {}: mcu \"{}\" is not a chip family this crate supports (STM32G0B1, STM32H723, STM32H750, STM32F103, STM32F407, STM32F446, STM32F429, GD32F425)",
+            "board {}: mcu \"{}\" is not a chip family this crate supports (STM32G0B1, STM32H723, STM32H743, STM32H750, STM32F103, STM32F407, STM32F446, STM32F429, GD32F425)",
             board.id, mcu.chip
         ))
     };
     // The CAN bridge (`can-bridge`, in the build hash): the chip-level
-    // refusal first (STM32H723 and STM32H750); the board-level checks are with the link
+    // refusal first (STM32H723, STM32H743 and STM32H750); the board-level checks are with the link
     // below (kiseki_fw_support::chip::can_bridge_link).
     kiseki_fw_support::chip::can_bridge_refusal(&mcu.chip, opts.get(OptionKey::CanBridge))
         .unwrap_or_else(|e| fail(e));
     println!("cargo::rustc-check-cfg=cfg(chip_family, values(\"g0\", \"h7\", \"f1\", \"f4\"))");
     println!("cargo::rustc-cfg=chip_family=\"{}\"", family.name());
     // The H7 part (`chip/h7.rs` differs per part in a few places).
-    println!("cargo::rustc-check-cfg=cfg(h7_part, values(\"h723\", \"h750\"))");
+    println!("cargo::rustc-check-cfg=cfg(h7_part, values(\"h723\", \"h743\"))");
     let h7_part = kiseki_fw_support::chip::H7Part::of_chip(&mcu.chip);
     if let Some(part) = h7_part {
         println!("cargo::rustc-cfg=h7_part=\"{}\"", part.cfg());
@@ -1868,7 +1868,7 @@ fn main() {
             .unwrap_or_else(|e| fail(format!("board {}: {e}", board.id)));
         println!("cargo::rustc-cfg=f4_adc=\"{}\"", which.cfg());
     }
-    // H7: the thermistor ADC (ADC3 or ADC1 on the H723, ADC1 on the H750)
+    // H7: the thermistor ADC (ADC3 or ADC1 on the H723, ADC1 on the H743 and H750)
     // from the pins (adc_parts has refused a mix above).
     println!("cargo::rustc-check-cfg=cfg(h7_adc, values(\"adc1\", \"adc3\"))");
     if let Some(part) = h7_part {

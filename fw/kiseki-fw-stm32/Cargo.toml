@@ -30,6 +30,14 @@ stm32h723ze = ["dep:embassy-stm32", "embassy-stm32/stm32h723ze", "embassy-stm32/
 # STM32H750VB (Sovol Zero main board), thumbv7em-none-eabihf. Same family
 # code as the H723 (src/chip/h7.rs, `cfg(h7_part)`).
 stm32h750vb = ["dep:embassy-stm32", "embassy-stm32/stm32h750vb", "embassy-stm32/time-driver-tim3"]
+# STM32H743VI (no board uses it; a build-check fixture): the H750's die with
+# 2 MiB of flash, the same code (`cfg(h7_part = "h743")`), built with embassy's
+# STM32H750VB. Not `embassy-stm32/stm32h743vi`: embassy-stm32 0.6.0 computes that
+# part's PLL in `f32`, and an H7 image must hold no FP instruction (K-681,
+# fw/check-h7-ram.sh). stm32-metapac 21.0.0 describes the two alike (pins, DMA,
+# clocks, interrupt numbers) except the H750's CRYP and HASH, which nothing here
+# uses, and the flash size, which memory.x takes from the board file.
+stm32h743vi = ["dep:embassy-stm32", "embassy-stm32/stm32h750vb", "embassy-stm32/time-driver-tim3"]
 # STM32F103CB (Sovol Zero toolhead, an F103xB: 128 KiB / 20 KiB, hwtest
 # 333, K-549), thumbv7m-none-eabi.
 # TIM2 and TIM3 are the device tick (cascaded 16-bit

@@ -209,13 +209,13 @@ fn the_bridge_firmware_is_for_the_stm32h723_and_h750_only() {
     .unwrap();
     let e = firmware_options::derive(&v, 0).unwrap_err();
     assert!(
-        e.contains("built for the STM32H723 and STM32H750 only"),
+        e.contains("built for the STM32H723, STM32H743 and STM32H750 only"),
         "{e}"
     );
     let b = firmware_options::expected_build(&v, 0);
     assert!(
         b.error
-            .is_some_and(|e| e.contains("STM32H723 and STM32H750 only"))
+            .is_some_and(|e| e.contains("STM32H723, STM32H743 and STM32H750 only"))
     );
 }
 

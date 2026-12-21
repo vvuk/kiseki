@@ -1240,7 +1240,7 @@ fn check_reports_what_a_real_start_refuses() {
     let err = String::from_utf8_lossy(&o.stderr);
     assert!(
         err.contains("device `extra`")
-            && err.contains("STM32H723 and STM32H750 only")
+            && err.contains("STM32H723, STM32H743 and STM32H750 only")
             && err.contains("STM32G0")
             && err.contains("a real start refuses it"),
         "{}",

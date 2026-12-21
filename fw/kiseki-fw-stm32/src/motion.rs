@@ -32,7 +32,7 @@
 //! (`chip/`, ksk-dhie step 1), except with the precise-ring step output,
 //! where the step event interrupt
 //! (TIM2) is one level above it. It is derived from the same SYSCLK as
-//! TIM2 (64 MHz on the G0, 400 MHz on the H723 and H750), so motion ticks
+//! TIM2 (64 MHz on the G0, 400 MHz on the H7), so motion ticks
 //! and device ticks do not drift apart. fw-core decides what is due from
 //! TIM2, so a late SysTick delays work but loses nothing: the next tick
 //! catches up.

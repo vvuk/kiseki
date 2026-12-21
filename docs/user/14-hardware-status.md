@@ -39,6 +39,9 @@ simple test objects. Both home Z with an eddy probe.
 | Sovol SV08 toolhead | STM32F103CB | not tested; heater polarity, thermistor pull-up, crystal and driver values are placeholders: do not heat |
 | Mellow Fly SHT36 V3, Plus, Max | RP2040 | not tested; board file only, no firmware |
 
+The firmware also builds for the STM32H743VI, for which there is no board
+file yet. It has not been tested.
+
 Seven notes on these boards:
 
 * The Eddy USB has a thermistor beside its coil. It reads about 11 °C

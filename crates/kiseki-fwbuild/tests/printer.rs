@@ -1686,7 +1686,7 @@ fn a_bridge_is_derived_on_the_h723_and_h750_and_refused_elsewhere() {
         "format-version 1\ndevice \"main\" board=\"btt-ebb36-v1.2\" {\n    link \"usb\" id=\"e\"\n    bridge \"can\" interface=\"can0\"\n}\n",
     );
     let e = plan_file(&f, "").unwrap_err();
-    assert!(e.contains("STM32H723 and STM32H750 only"), "{e}");
+    assert!(e.contains("STM32H723, STM32H743 and STM32H750 only"), "{e}");
     // The Sovol Zero's H750 (ksk-px0s): its FDCAN1 link bridged, from a
     // config and in board mode.
     let f = write(

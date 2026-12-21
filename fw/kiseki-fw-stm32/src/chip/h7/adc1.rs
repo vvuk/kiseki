@@ -3,16 +3,16 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Thermistors on ADC1 (16 bit; boards whose thermistor pins are
-//! ADC12_INPx inputs: the Manta M8P V2.0, every STM32H750 board: the Sovol
-//! Zero main board). Built when `build.rs` sets `cfg(h7_adc = "adc1")`
+//! ADC12_INPx inputs: the Manta M8P V2.0, every STM32H743 and
+//! STM32H750 board: the Sovol Zero main board). Built when `build.rs` sets `cfg(h7_adc = "adc1")`
 //! (`kiseki_fw_support::chip::h7_thermistor_adc`).
 //!
-//! **STM32H750** (RM0433 Rev 9, chapter 25 "Analog-to-digital converters
-//! (ADC)"; DS12556 Rev 8): the H750 build reads DBGMCU_IDC.REV_ID first
+//! **STM32H743 and STM32H750** (one die; RM0433 Rev 9, chapter 25 "Analog-to-digital converters
+//! (ADC)"; DS12556 Rev 8): their build reads DBGMCU_IDC.REV_ID first
 //! (§60.5.8, p. 3195: 0x1003 revision Y, 0x2003 revision V) and leaves
 //! ADC1 out of service on any other value. On both revisions every
 //! register and bit used below is as on the H723 except BOOST
-//! (`kiseki_fw_support::adc_seq::h7_adc12_cr::h750_boost`, host-tested):
+//! (`kiseki_fw_support::adc_seq::h7_adc12_cr::h743_boost`, host-tested):
 //! RES = 000 is 16 bit (§25.6.4, p. 1016); SMP = 101 is 64.5 clocks
 //! (§25.6.6, p. 1019); CCR CKMODE = 00 and PRESC as below (§25.7.2,
 //! p. 1039); the linearity calibration with ADCALLIN (bit 16) and
@@ -100,8 +100,8 @@ const ISR_ADRDY: u32 = 1 << 0;
 const ISR_LDORDY: u32 = 1 << 12;
 const CR_ADEN: u32 = h7_adc12_cr::ADEN;
 /// BOOST = 10: ADC clock 12.5 to 25 MHz (see the module docs); the
-/// STM32H750 picks its own by silicon revision.
-#[cfg(not(h7_part = "h750"))]
+/// STM32H743 and H750 pick their own by silicon revision.
+#[cfg(not(h7_part = "h743"))]
 const CR_BOOST: h7_adc12_cr::Boost = h7_adc12_cr::BOOST_2BIT_10;
 const CR_ADCALLIN: u32 = 1 << 16;
 const CR_ADVREGEN: u32 = 1 << 28;
@@ -173,26 +173,26 @@ impl Thermistors {
     }
 
     fn init(&mut self) -> Result<(), &'static str> {
-        // STM32H750: ADC_CR's BOOST by silicon revision, V or Y only
+        // STM32H743/H750: ADC_CR's BOOST by silicon revision, V or Y only
         // (module docs).
-        #[cfg(h7_part = "h750")]
+        #[cfg(h7_part = "h743")]
         let boost = {
             let rev = pac::DBGMCU.idc().read().rev_id();
-            match h7_adc12_cr::h750_boost(rev) {
+            match h7_adc12_cr::h743_boost(rev) {
                 Some(b) => {
-                    defmt::info!("ADC1: STM32H750 silicon revision {=u16:#06x}", rev);
+                    defmt::info!("ADC1: STM32H743/H750 silicon revision {=u16:#06x}", rev);
                     b
                 }
                 None => {
                     defmt::error!(
-                        "ADC1: STM32H750 silicon revision {=u16:#06x}, neither Y (0x1003) nor V (0x2003): ADC_CR layout unknown",
+                        "ADC1: STM32H743/H750 silicon revision {=u16:#06x}, neither Y (0x1003) nor V (0x2003): ADC_CR layout unknown",
                         rev
                     );
-                    return Err("STM32H750 silicon revision is neither Y nor V");
+                    return Err("STM32H743/H750 silicon revision is neither Y nor V");
                 }
             }
         };
-        #[cfg(not(h7_part = "h750"))]
+        #[cfg(not(h7_part = "h743"))]
         let boost = CR_BOOST;
         let rcc = pac::RCC;
         rcc.ahb1enr().modify(|w| w.set_adc12en(true));

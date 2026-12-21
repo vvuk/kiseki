@@ -1,0 +1,11 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// The STM32H743VI behind Katapult at 128 KiB, on its fixture board (no real
+// board: never flash): the `stm32h743vi` chip feature with a motor on a
+// driver line, a heater, a fan, two thermistors, an input and the CAN bridge.
+test-build board="boards/stm32h743vi-check.board.kdl" {
+    clippy
+}
+bridge "can" interface="can0"

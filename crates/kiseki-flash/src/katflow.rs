@@ -1047,6 +1047,9 @@ mod tests {
         assert!(mcu_matches("STM32H750VB", "stm32h750xx"));
         assert!(mcu_matches("STM32H750VB", "stm32h743xx"));
         assert!(mcu_matches("STM32H750VB", "STM32H753"));
+        // The H743 takes its own string, not the H750's.
+        assert!(mcu_matches("STM32H743VI", "stm32h743xx"));
+        assert!(!mcu_matches("STM32H743VI", "stm32h750xx"));
         // Other chips stay refused for the H750 ...
         assert!(!mcu_matches("STM32H750VB", "stm32h723xx"));
         assert!(!mcu_matches("STM32H750VB", "stm32g0b1xx"));

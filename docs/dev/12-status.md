@@ -45,6 +45,7 @@ the next target. Its config runs on the simulator and its images build.
 | BTT EBB36 CAN V1.2 | STM32G0B1 | CAN or USB | built |
 | BTT Manta M8P V2.0 | STM32H723 | USB, with a CAN bridge | built |
 | BTT Octopus V1.1 | STM32H723 | USB, with a CAN bridge | built |
+| none (a build-check fixture) | STM32H743 | USB, with a CAN bridge | built |
 | BTT Octopus V1.1 | STM32F407, F446, F429 | USB | built; the F407's and F429's 12 MHz crystal is unverified, and the firmware does not measure it |
 | Sovol SV06 ACE main board | GD32F425 | UART | built |
 | Sovol SV06 ACE toolhead | STM32F103CB | USB | built |

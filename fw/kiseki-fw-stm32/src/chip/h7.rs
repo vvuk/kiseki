@@ -2,10 +2,11 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! STM32H723 and STM32H750 (Cortex-M7): Octopus V1.1 H723, Manta M8P
-//! V2.0; Sovol Zero main board (H750). `cfg(h7_part = "h723" | "h750")`
+//! STM32H723, STM32H743 and STM32H750 (Cortex-M7): Octopus V1.1 H723, Manta M8P
+//! V2.0; Sovol Zero main board (H750). `cfg(h7_part = "h723" | "h743")`
 //! (`build.rs`, `kiseki_fw_support::chip::H7Part`) selects what differs;
-//! the H750 notes are in the "STM32H750" section below.
+//! `h743` is the die of the H743 and the H750, whose notes are in the
+//! "STM32H750 and STM32H743" section below.
 //!
 //! References: RM0468 (STM32H723/733, H725/735, H730 reference manual),
 //! DS13313 (STM32H723xE/G datasheet). Section names are given, not page
@@ -98,11 +99,15 @@
 //!   (DBGMCU_APB4FZ1.WDGLSD1).
 //! * **Reset cause**: RCC_RSR, cleared with RMVF.
 //!
-//! ## STM32H750
+//! ## STM32H750 and STM32H743
 //!
 //! References: RM0433 Rev 9 (STM32H742, H743/753, H750 reference manual),
-//! DS12556 Rev 8 (STM32H750xB datasheet). The H750 is the H743 die. What
-//! is the same as above, checked against those:
+//! DS12556 Rev 8 (STM32H750xB datasheet). The H750 is the H743 die, so
+//! everything below is built for the H743 too (no board uses one, never
+//! run; its datasheet, DS12110, was not read: where only DS12556 is cited,
+//! the H743 is taken as the same). Only its flash is larger (last item).
+//! It is built with embassy's `stm32h750vb` (`Cargo.toml` says why).
+//! What is the same as above, checked against those:
 //!
 //! * **Clocks**: the same tree. VOS1 allows a 400 MHz CPU and 200 MHz AHB
 //!   (DS12556 Rev 8 Table 110 "General operating conditions", rev V,
@@ -147,7 +152,9 @@
 //! * **Flash**: 128 KiB by DS12556; built as 1 MiB (flash bank 1, the H743
 //!   die; bank 2 "is not available on STM32H750xB devices", RM0433 Table 3
 //!   note 3) by the board file's `flash-kib` (user decision 2026-12-08).
-//!   The image only runs from it; nothing here writes flash.
+//!   The image only runs from it; nothing here writes flash. The H743xI
+//!   has 2 MiB, two contiguous banks of 1 MiB from 0x0800_0000 (RM0433
+//!   Rev 9 Table 15, p. 153).
 
 use crate::board;
 use crate::hal::TickTimer;
@@ -288,7 +295,7 @@ fn pll1_tree(rcc: &mut embassy_stm32::rcc::Config, source: PllSource, m: u8, n: 
     rcc.apb3_pre = APBPrescaler::DIV2;
     rcc.apb4_pre = APBPrescaler::DIV2;
     rcc.voltage_scale = VoltageScale::Scale1;
-    // H723: LDO, chosen here. H750: embassy-stm32 0.6.0 has no supply
+    // H723: LDO, chosen here. H743, H750: embassy-stm32 0.6.0 has no supply
     // choice for RM0433 parts and always writes SCUEN = 1, LDOEN = 1 (the
     // LDO; `src/rcc/h.rs`, `cfg(pwr_h7rm0433)`).
     #[cfg(h7_part = "h723")]
@@ -844,11 +851,11 @@ pub fn store_katapult_request(slot: &crate::boot::RequestSlot, [lo, hi]: [u32; 2
     // drops the store (seen in the disassembly).
     core::hint::black_box(&AXI_FLUSH).store(lo, Ordering::SeqCst);
     cortex_m::asm::dsb();
-    #[cfg(h7_part = "h750")]
+    #[cfg(h7_part = "h743")]
     store_katapult_request_dtcm([lo, hi]);
 }
 
-/// H750 only: the request also at the end of the DTCM, `0x2001_FFF8`.
+/// H743 and H750: the request also at the end of the DTCM, `0x2001_FFF8`.
 ///
 /// Katapult's slot is the last 8 bytes of the RAM it was built with
 /// (docs/katapult-interface.md). Its H7 default is the AXI SRAM
@@ -874,7 +881,7 @@ pub fn store_katapult_request(slot: &crate::boot::RequestSlot, [lo, hi]: [u32; 2
 /// SRAM and ITCM), so both words of the `STRD` are complete ECC words;
 /// the dummy write to `0x2001_FFF0` follows p. 137's rule for a reset
 /// after a write anyway.
-#[cfg(h7_part = "h750")]
+#[cfg(h7_part = "h743")]
 fn store_katapult_request_dtcm([lo, hi]: [u32; 2]) {
     /// The last 8 bytes of the 128 KiB DTCM.
     const DTCM_SLOT: usize = 0x2001_FFF8;
@@ -948,17 +955,17 @@ pub type UsbPeriph = peripherals::USB_OTG_HS;
 #[cfg(all(link_usb, h7_part = "h723"))]
 const USB_REGS: pac::otg::Otg = pac::USB_OTG_HS;
 
-#[cfg(all(link_usb, h7_part = "h750"))]
+#[cfg(all(link_usb, h7_part = "h743"))]
 bind_interrupts!(pub struct UsbIrqs {
     OTG_FS => usb::InterruptHandler<peripherals::USB_OTG_FS>;
 });
 
-/// The USB device peripheral on the H750's PA11/PA12: OTG_FS (module docs).
-#[cfg(all(link_usb, h7_part = "h750"))]
+/// The USB device peripheral on the H743's and H750's PA11/PA12: OTG_FS (module docs).
+#[cfg(all(link_usb, h7_part = "h743"))]
 pub type UsbPeriph = peripherals::USB_OTG_FS;
 
 /// Its registers (for [`usb_bus_reset`]).
-#[cfg(all(link_usb, h7_part = "h750"))]
+#[cfg(all(link_usb, h7_part = "h743"))]
 const USB_REGS: pac::otg::Otg = pac::USB_OTG_FS;
 
 /// The USB device driver.
@@ -975,14 +982,14 @@ pub fn usb_driver<'d>(
     dm: Peri<'d, impl usb::DmPin<UsbPeriph>>,
     ep_out: &'d mut [u8],
 ) -> UsbDriver<'d> {
-    #[cfg(h7_part = "h750")]
+    #[cfg(h7_part = "h743")]
     crs_sync_from_otg_fs();
     let mut config = usb::Config::default();
     config.vbus_detection = false;
     usb::Driver::new_fs(periph, UsbIrqs, dp, dm, ep_out, config)
 }
 
-/// H750: point the CRS (HSI48 trimming, the USB clock) at the SOFs of the
+/// H743 and H750: point the CRS (HSI48 trimming, the USB clock) at the SOFs of the
 /// core that is actually used, before the USB driver starts.
 ///
 /// embassy-stm32 0.6.0 (`Hsi48Config { sync_from_usb: true }`,
@@ -997,7 +1004,7 @@ pub fn usb_driver<'d>(
 /// (§9.7.2 CRS_CFGR, p. 512), so: counter off, source 00 (metapac calls
 /// it `GPIO`, the name of input 0 on other parts), counter and automatic
 /// trimming on again. The H723 (one OTG core, USB1) keeps embassy's 10.
-#[cfg(all(link_usb, h7_part = "h750"))]
+#[cfg(all(link_usb, h7_part = "h743"))]
 fn crs_sync_from_otg_fs() {
     use embassy_stm32::pac::crs::vals::Syncsrc;
     let crs = pac::CRS;
@@ -1283,11 +1290,12 @@ impl kiseki_fw_support::adc_seq::AdcRegs for Adc3Regs {
 pub const NVIC_LINES: u16 = 163;
 #[cfg(h7_part = "h723")]
 const _: () = assert!(embassy_stm32::interrupt::Interrupt::TIM24 as u16 + 1 == NVIC_LINES);
-/// NVIC lines on the STM32H750: positions 0 to 149 (stm32-metapac 21.0.0
-/// `stm32h750vb` `Interrupt`, last `WAKEUP_PIN = 149`).
-#[cfg(h7_part = "h750")]
+/// NVIC lines on the STM32H743 and H750: positions 0 to 149 (stm32-metapac
+/// 21.0.0 `stm32h750vb`, whose PAC both use, `Interrupt`, last
+/// `WAKEUP_PIN = 149`; `stm32h743vi` has the same).
+#[cfg(h7_part = "h743")]
 pub const NVIC_LINES: u16 = 150;
-#[cfg(h7_part = "h750")]
+#[cfg(h7_part = "h743")]
 const _: () = assert!(embassy_stm32::interrupt::Interrupt::WAKEUP_PIN as u16 + 1 == NVIC_LINES);
 
 /// Implemented priority bits (4 on the H723: 16 levels; the scheme uses

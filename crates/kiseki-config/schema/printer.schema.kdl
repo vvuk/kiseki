@@ -99,7 +99,7 @@ node "jumper" parent="device" repeat="keyed" {
 }
 
 node "bridge" parent="device" {
-    help "The image forwards a board CAN link to the host as a gs_usb interface on this device's USB. At most one; STM32H723 and STM32H750 only."
+    help "The image forwards a board CAN link to the host as a gs_usb interface on this device's USB. At most one; STM32H723, STM32H743 and STM32H750 only."
     doc "config.md#devices-and-links"
     arg "link" type="string" required=#true help="The board's CAN link to bridge (\"can\")"
     prop "interface" type="string" required=#true help="The host's name of the bridged bus (1 to 15 characters, no `/`, `:` or space); CAN devices whose link names it go through it"

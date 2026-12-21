@@ -16,7 +16,7 @@ fw/
   .cargo/config.toml     target thumbv6m-none-eabi (G0; rust-analyzer, step-time bench), rustc wrapper, DEFMT_LOG; no aliases or runners
   kiseki-fw-stm32/       the STM32 firmware crate, several chip families (Embassy HAL)
     build.rs             board file -> chip family, memory.x + board.rs (constants, pin tables)
-    src/chip/            the chip boundary: mod.rs (what each family provides), g0.rs (STM32G0B1), h7.rs (STM32H723, STM32H750), f1.rs (STM32F103)
+    src/chip/            the chip boundary: mod.rs (what each family provides), g0.rs (STM32G0B1), h7.rs (STM32H723, STM32H743, STM32H750), f1.rs (STM32F103)
     src/main.rs          init order, pins, link choice, task wiring
     src/motion.rs        execution contexts: MotionCtx owned by SysTick (no lock), LinkCtx in thread mode
     src/outbox.rs        outgoing datagram channel shared by every link
@@ -64,8 +64,8 @@ One crate for every **STM32 chip family** (`kiseki-fw-stm32`; another vendor
 would get its own crate, e.g. `kiseki-fw-rp2040`), not per board: boards
 differ in data, and the data comes from the board file (`board`)
 through `kiseki-board` in `build.rs`. `build.rs` maps the board's `mcu` to a
-family (`kiseki_fw_support::chip::Family`: G0 = STM32G0B1, H7 = STM32H723
-and STM32H750, told apart by `cfg(h7_part)`, F1 = STM32F103, F4 =
+family (`kiseki_fw_support::chip::Family`: G0 = STM32G0B1, H7 = STM32H723,
+STM32H743 and STM32H750, told apart by `cfg(h7_part)`, F1 = STM32F103, F4 =
 STM32F407, F446, F429 and the GD32F425, told apart by `cfg(f4_part)`)
 and sets `cfg(chip_family = "g0" | "h7" | "f1" | "f4")`; everything chip-specific is in
 `src/chip/<family>.rs` behind the items listed in `src/chip/mod.rs` (clock
@@ -74,7 +74,7 @@ cause, USB driver, thermistor ADC, post-init checks), the rest is shared.
 The Rust target and the chip Cargo feature must be chosen before `build.rs`
 runs, so `cargo fw` picks them from the board's `mcu`
 (`kiseki_board::build_target`): G0 `thumbv6m-none-eabi` with `stm32g0b1re`,
-H7 `thumbv7em-none-eabihf` with `stm32h723ze` or `stm32h750vb`, F1
+H7 `thumbv7em-none-eabihf` with `stm32h723ze`, `stm32h750vb` or `stm32h743vi`, F1
 `thumbv7m-none-eabi` with `stm32f103cb` ("Sovol Zero toolhead (STM32F103)"
 below), F4 `thumbv7em-none-eabihf` with `stm32f407ze`, `stm32f446ze`,
 `stm32f429zg` or `gd32f425re` ("STM32F4 and GD32F425" below). `build.rs` checks target and feature against the board file and, if
@@ -122,8 +122,8 @@ in the hwtest beans (`beans list -S hwtest`).
   identifies Kiseki boards by the strings below, never by VID:PID.
   Manufacturer "Kiseki", product "Kiseki device", serial number = the
   device id (`docs/protocol.md` "Device id"; a printer config's
-  `link "usb" id="..."`). `can-bridge` builds on the H723 and
-  the H750 (the G0, the F1 and the RP2040 refuse it).
+  `link "usb" id="..."`). `can-bridge` builds on the H723,
+  the H743 and the H750 (the G0, the F1 and the RP2040 refuse it).
 * Thermal (`docs/thermal.md`): every board `thermistor` is converted on
   ADC1 once per millisecond by a thread-mode task (`adc.rs`, 12 bit,
   160.5-cycle sample time, ~11 µs busy wait per conversion, never in the
@@ -2699,7 +2699,7 @@ fw-core's group code.
 
 ## Precise-dma step output (`step-output "precise-dma"`, STM32H7) -- run on the Sovol Zero only
 
-Built for the H723 and the H750 (`src/precise_dma.rs`, K-650; how it works,
+Built for the H723, the H743 and the H750 (`src/precise_dma.rs`, K-650; how it works,
 `docs/dev/06a-dma-step-output.md`). Run on the Sovol Zero's H750 only:
 bench hardware tests 374 to 376 and 380, mostly with the drivers released;
 the Zero's config uses it (user, 2026-12-11), and the owner has printed
@@ -4148,7 +4148,7 @@ The Octopus H723 image is unchanged in size by the ADC1 path (137 520).
 Before the first Kiseki power-up: hardware test 270 (board facts), then
 271 (first boot).
 
-## H7 memory (H723, H750; K-665) -- not run on hardware
+## H7 memory (H723, H743, H750; K-665) -- not run on hardware
 
 Every H7 image links two RAM regions (`build.rs` writes `memory.x` from
 `kiseki_fw_support::chip::ram` and `chip::dtcm`):
@@ -4214,7 +4214,7 @@ an H7 image, and where it lives.**
 |---|---|---|
 | precise-dma playback (DMA1 streams 0..4, TIM5 requests) | `precise_dma::RINGS` (`AtomicU32` static) | AXI SRAM `.bss` |
 | socket lines (DMA2 streams 0/1, TIM7/TIM6) | `socket_bus::TX_BUF`, `RX_BUF` (statics) | AXI SRAM `.bss` |
-| USB (OTG_HS on the H723, OTG_FS on the H750; embassy-usb-synopsys-otg 0.3.3) | none: the device driver runs the core in slave mode, the CPU copies every packet through the FIFO registers (it never sets GAHBCFG.DMAEN or a DIEPDMA/DOEPDMA address) | - |
+| USB (OTG_HS on the H723, OTG_FS on the H743 and H750; embassy-usb-synopsys-otg 0.3.3) | none: the device driver runs the core in slave mode, the CPU copies every packet through the FIFO registers (it never sets GAHBCFG.DMAEN or a DIEPDMA/DOEPDMA address) | - |
 | CAN bridge (FDCAN1) | the FDCAN message RAM (a peripheral, 0x4000_AC00), copied by the CPU (`can_bridge.rs`); its rings are CPU-only statics | peripheral / AXI SRAM |
 | thermistors (ADC1, or ADC3 on the Octopus) | none: DR read by the CPU (CFGR.DMNGT = 00) | - |
 | driver UART (`BufferedUart`) | none: interrupt-driven, CPU copies | - |
@@ -4252,8 +4252,8 @@ Board file `configs/boards/sovol-zero-main.board.kdl`, built with `cargo
 fw build sovol-zero-main --board` (chip feature `stm32h750vb`, target
 `thumbv7em-none-eabihf`). The H750 is the H743 die (RM0433 Rev 9, DS12556
 Rev 8); it shares `src/chip/h7.rs` with the H723, and `build.rs` sets
-`cfg(h7_part = "h750")` for what differs (`kiseki_fw_support::chip::H7Part`;
-`src/chip/h7.rs` module docs, section "STM32H750", has the sources):
+`cfg(h7_part = "h743")` (the die) for what differs (`kiseki_fw_support::chip::H7Part`;
+`src/chip/h7.rs` module docs, section "STM32H750 and STM32H743", has the sources):
 
 * **Clock tree**: the H723's, 400 MHz at VOS1 from PLL1; the board's 25 MHz
   crystal / 4 x 128 = 800 MHz VCO, / 2. TIM2 200 MHz, the 8 MHz device
@@ -4346,6 +4346,31 @@ past `0x0804_0000`. That region is what hardware test 327 is about, and
 the first boot (hardware test 324) now writes it first. The
 hardware tests are 323 to 328 (epic `hwtest: Sovol Zero main board
 (H750)`), the way back to the stock firmware first.
+
+## STM32H743 -- not run on hardware
+
+No supported board uses the STM32H743. It is the H750's die (RM0433 Rev 9
+covers both) and builds the H750's code, `cfg(h7_part = "h743")`: everything
+in "STM32H750" above holds except the flash. The STM32H743VI (chip feature
+`stm32h743vi`) has 2 MiB, which probe-rs knows, so a debug probe can write
+an image behind Katapult; Katapult is accepted when it reports `stm32h743`.
+As on the H750, thermistors are on PA7, PB0, PB1, PC4 and PC5 only, and
+there is no timer-channel table: a board's `pwm=` is refused and fans run
+software PWM. Pins and electrical limits are taken from the H750's datasheet
+(DS12556); the H743's own (DS12110) has not been read.
+
+The build check is `fw/test-configs/h743.kdl` on a fixture board
+(`fw/test-configs/boards/stm32h743vi-check.board.kdl`; never flash it).
+It is compiled with embassy's `stm32h750vb`: embassy's own `stm32h743vi`
+computes the PLL in `f32`, and `fw/check-h7-ram.sh` refuses FP code in an H7
+image (K-681).
+
+Another 2 MiB part (xI) in the V, Z, I or X package needs a row in
+`kiseki_board::build_target::BUILD_TARGETS` and a Cargo feature on embassy's
+H750 of the same package; the A and B packages have no H750 there. The 1 MiB
+parts (xG) have two banks of 512 KiB with a hole between them (0x0800_0000
+and 0x0810_0000, RM0433 Rev 9 Table 16, p. 154): their board file would have
+to say `flash-kib 512`.
 
 ## STM32F4 and GD32F425 -- not run on hardware
 
@@ -4612,9 +4637,9 @@ identify (`Uart`).
   1200-baud touch: a board that answers neither is refused
   (`docs/user/05-flashing.md`, "Katapult over a UART").
 
-## CAN bridge (`can-bridge`, H723 and H750) -- not run on hardware
+## CAN bridge (`can-bridge`, H723, H743 and H750) -- not run on hardware
 
-An H723 or H750 image can also be the host's CAN adapter: the board's CAN
+An H723, H743 or H750 image can also be the host's CAN adapter: the board's CAN
 link (FDCAN1; on the Manta PD0/PD1 through its SN65HVD1050, on the Sovol
 Zero main board PB8/PB9, transceiver not documented) as a gs_usb
 interface beside the CDC-ACM link, so Linux's `gs_usb` driver makes it

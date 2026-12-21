@@ -99,6 +99,9 @@ bfw --test-config fw/test-configs/full/f1-xe-usb-katapult.kdl
 # The STM32F103VE (LQFP-100; fixture board, the SV08 main board's chip):
 # its own chip feature, a motor and outputs on ports D and E.
 bfw --test-config fw/test-configs/f1-ve-usb-katapult.kdl
+# The STM32H743VI (no board uses it; a fixture), the H750's die: a motor on
+# a driver line and the CAN bridge.
+bfw --test-config fw/test-configs/h743.kdl
 # The SV08 toolhead (STM32F103CB) on USB, its extruder driver on the
 # USART3 single wire. The SV08 main board (STM32F103VE, high density): six
 # driver lines on TIM6/TIM7 and DMA2, its six motors' STEP pins on four

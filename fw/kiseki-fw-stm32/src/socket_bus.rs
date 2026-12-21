@@ -6,7 +6,7 @@
 //! socket's (board `driver "socket" { comm-pin }`: Octopus H723 DRIVERn_CS,
 //! Manta M8P V2.0 Mn_CS) or a soldered TMC2209's own (`driver "tmc2209" {
 //! comm-pin address= }`: Sovol Zero Z on PA6), STM32H7 only (the driver
-//! table's `Line` route, `build.rs`): the H723 and the H750. The one driver
+//! table's `Line` route, `build.rs`): the H723, the H743 and the H750. The one driver
 //! task (`drivers.rs`) runs [`transact`] for every job the table routes to
 //! a line, beside the SPI and UART jobs of the same image.
 //!

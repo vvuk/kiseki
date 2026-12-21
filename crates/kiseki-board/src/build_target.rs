@@ -15,7 +15,7 @@
 pub enum ChipFamily {
     /// STM32G0B1 (Cortex-M0+): `kiseki-fw-stm32`.
     G0,
-    /// STM32H723 and STM32H750 (Cortex-M7): `kiseki-fw-stm32`.
+    /// STM32H723, STM32H743 and STM32H750 (Cortex-M7): `kiseki-fw-stm32`.
     H7,
     /// STM32F103 (Cortex-M3): `kiseki-fw-stm32`.
     F1,
@@ -33,7 +33,10 @@ impl ChipFamily {
         let c = chip.to_ascii_uppercase();
         if c.starts_with("STM32G0B1") {
             Some(ChipFamily::G0)
-        } else if c.starts_with("STM32H723") || c.starts_with("STM32H750") {
+        } else if ["STM32H723", "STM32H743", "STM32H750"]
+            .iter()
+            .any(|p| c.starts_with(p))
+        {
             Some(ChipFamily::H7)
         } else if c.starts_with("STM32F103") {
             Some(ChipFamily::F1)
@@ -84,7 +87,7 @@ impl ChipFamily {
     /// STM32G0B1: RM0444 Rev 6, section 41.1 "Unique device ID register
     /// (96 bits)", p. 1368: base 0x1FFF 7590. STM32H723: RM0468 Rev 3,
     /// section 66.1 "Unique device ID register (96 bits)", p. 3315: base
-    /// 0x1FF1 E800. STM32H750: RM0433 Rev 9, section 61.1 "Unique device
+    /// 0x1FF1 E800. STM32H743 and H750: RM0433 Rev 9, section 61.1 "Unique device
     /// ID register (96 bits)", p. 3276: the same base. STM32F103: RM0008
     /// Rev 21, section 30.2 "Unique device ID register (96 bits)", p. 1077:
     /// base 0x1FFF F7E8. STM32F4: base 0x1FFF 7A10 (stm32-metapac 21.0.0's
@@ -127,7 +130,9 @@ impl ChipFamily {
 /// accepted for a bridge until someone decides.
 pub(crate) fn h7_bridge_part(chip: &str) -> bool {
     let c = chip.to_ascii_uppercase();
-    c.starts_with("STM32H723") || c.starts_with("STM32H750")
+    ["STM32H723", "STM32H743", "STM32H750"]
+        .iter()
+        .any(|p| c.starts_with(p))
 }
 
 /// Why no firmware for `chip` (a board file `mcu`) can be the host's
@@ -138,25 +143,25 @@ pub(crate) fn h7_bridge_part(chip: &str) -> bool {
 /// node, so `ks-printer check` and `cargo fw` refuse what no image
 /// can be built for).
 ///
-/// The bridge firmware exists for the two H7 parts the firmware builds,
-/// the STM32H723 and the STM32H750 (`kiseki-fw-stm32` `can_bridge.rs`;
-/// the H750 port: bean ksk-px0s); the STM32G0 is refused for now (no G0
+/// The bridge firmware exists for the H7 parts the firmware builds, the
+/// STM32H723, the STM32H743 and the STM32H750 (`kiseki-fw-stm32`
+/// `can_bridge.rs`; RM0433 covers the last two); the STM32G0 is refused for now (no G0
 /// board needs a bridge, and its FDCAN driver differs); the STM32F103
 /// cannot run USB and CAN at once; the RP2040 has no CAN controller.
 pub fn can_bridge_refusal(chip: &str) -> Option<String> {
     match ChipFamily::of_chip(chip) {
         Some(ChipFamily::H7) if h7_bridge_part(chip) => None,
         Some(ChipFamily::H7) => Some(format!(
-            "the USB-to-CAN bridge is built for the STM32H723 and STM32H750 only ({chip} is another H7 part; \
+            "the USB-to-CAN bridge is built for the STM32H723, STM32H743 and STM32H750 only ({chip} is another H7 part; \
              its FDCAN and OTG facts are not checked)"
         )),
         Some(ChipFamily::G0) => Some(format!(
-            "the USB-to-CAN bridge is built for the STM32H723 and STM32H750 only ({chip} is an STM32G0)"
+            "the USB-to-CAN bridge is built for the STM32H723, STM32H743 and STM32H750 only ({chip} is an STM32G0)"
         )),
         // A bridge is USB and CAN at once, which the F103 cannot run.
         Some(ChipFamily::F1) => usb_can_refusal(chip, true, true),
         Some(ChipFamily::F4) => Some(format!(
-            "the USB-to-CAN bridge is built for the STM32H723 and STM32H750 only ({chip} is an STM32F4: no CAN in its firmware yet)"
+            "the USB-to-CAN bridge is built for the STM32H723, STM32H743 and STM32H750 only ({chip} is an STM32F4: no CAN in its firmware yet)"
         )),
         Some(ChipFamily::Rp2040) => {
             Some("the RP2040 has no CAN controller; no RP2040 image bridges CAN".to_string())
@@ -292,6 +297,14 @@ pub const BUILD_TARGETS: &[BuildTarget] = &[
         family: ChipFamily::H7,
         feature: "stm32h750vb",
         profile: ProfileRule::SmallAtMost128Kib,
+    },
+    // STM32H743VI (2 MiB flash, LQFP100): no board uses it; a build-check
+    // fixture. The H750's die and code.
+    BuildTarget {
+        chip: "STM32H743VI",
+        family: ChipFamily::H7,
+        feature: "stm32h743vi",
+        profile: ProfileRule::Release,
     },
     // STM32F103CB (128 KiB flash, 20 KiB RAM): the Sovol Zero toolhead,
     // an F103xB by its flash size register (hwtest 333, K-549; package not

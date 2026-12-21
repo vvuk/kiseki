@@ -467,6 +467,9 @@ mod tests {
         // Sovol Zero main board (STM32H750): none.
         let (m, _) = methods("katapult", usb, "STM32H750VB", false, true);
         assert_eq!(ids(&m), [("katapult-usb", true)]);
+        // The H743, the same die: probe-rs knows its 2 MiB.
+        let (m, _) = methods("katapult", usb, "STM32H743VI", false, true);
+        assert_eq!(ids(&m), [("katapult-usb", true), ("probe-rs", false)]);
         // EBB36, Sovol Zero toolhead: Katapult over CAN, none.
         let (m, _) = methods("katapult", can, "STM32G0B1CB", false, true);
         assert_eq!(ids(&m), [("katapult-can", true)]);

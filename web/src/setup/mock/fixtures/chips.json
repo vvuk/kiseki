@@ -2,7 +2,7 @@
   "chips": [
     {
       "build_feature": "stm32g0b1re",
-      "can_bridge": "the USB-to-CAN bridge is built for the STM32H723 and STM32H750 only (STM32G0B1RE is an STM32G0)",
+      "can_bridge": "the USB-to-CAN bridge is built for the STM32H723, STM32H743 and STM32H750 only (STM32G0B1RE is an STM32G0)",
       "chip": "STM32G0B1RE",
       "crate_name": "kiseki-fw-stm32",
       "family": "g0",
@@ -14,7 +14,7 @@
     },
     {
       "build_feature": "stm32g0b1re",
-      "can_bridge": "the USB-to-CAN bridge is built for the STM32H723 and STM32H750 only (STM32G0B1RC is an STM32G0)",
+      "can_bridge": "the USB-to-CAN bridge is built for the STM32H723, STM32H743 and STM32H750 only (STM32G0B1RC is an STM32G0)",
       "chip": "STM32G0B1RC",
       "crate_name": "kiseki-fw-stm32",
       "family": "g0",
@@ -26,7 +26,7 @@
     },
     {
       "build_feature": "stm32g0b1re",
-      "can_bridge": "the USB-to-CAN bridge is built for the STM32H723 and STM32H750 only (STM32G0B1CB is an STM32G0)",
+      "can_bridge": "the USB-to-CAN bridge is built for the STM32H723, STM32H743 and STM32H750 only (STM32G0B1CB is an STM32G0)",
       "chip": "STM32G0B1CB",
       "crate_name": "kiseki-fw-stm32",
       "family": "g0",
@@ -57,6 +57,18 @@
       "feature": "stm32h750vb",
       "pins_exact": false,
       "profile": "release-small at 128 KiB of flash or less, else release",
+      "rust_target": "thumbv7em-none-eabihf",
+      "usb_and_can": null
+    },
+    {
+      "build_feature": "stm32h743vi",
+      "can_bridge": null,
+      "chip": "STM32H743VI",
+      "crate_name": "kiseki-fw-stm32",
+      "family": "h7",
+      "feature": "stm32h743vi",
+      "pins_exact": false,
+      "profile": "release",
       "rust_target": "thumbv7em-none-eabihf",
       "usb_and_can": null
     },
@@ -98,7 +110,7 @@
     },
     {
       "build_feature": "stm32f407ze",
-      "can_bridge": "the USB-to-CAN bridge is built for the STM32H723 and STM32H750 only (STM32F407ZE is an STM32F4: no CAN in its firmware yet)",
+      "can_bridge": "the USB-to-CAN bridge is built for the STM32H723, STM32H743 and STM32H750 only (STM32F407ZE is an STM32F4: no CAN in its firmware yet)",
       "chip": "STM32F407ZE",
       "crate_name": "kiseki-fw-stm32",
       "family": "f4",
@@ -110,7 +122,7 @@
     },
     {
       "build_feature": "stm32f446ze",
-      "can_bridge": "the USB-to-CAN bridge is built for the STM32H723 and STM32H750 only (STM32F446ZE is an STM32F4: no CAN in its firmware yet)",
+      "can_bridge": "the USB-to-CAN bridge is built for the STM32H723, STM32H743 and STM32H750 only (STM32F446ZE is an STM32F4: no CAN in its firmware yet)",
       "chip": "STM32F446ZE",
       "crate_name": "kiseki-fw-stm32",
       "family": "f4",
@@ -122,7 +134,7 @@
     },
     {
       "build_feature": "stm32f429zg",
-      "can_bridge": "the USB-to-CAN bridge is built for the STM32H723 and STM32H750 only (STM32F429ZG is an STM32F4: no CAN in its firmware yet)",
+      "can_bridge": "the USB-to-CAN bridge is built for the STM32H723, STM32H743 and STM32H750 only (STM32F429ZG is an STM32F4: no CAN in its firmware yet)",
       "chip": "STM32F429ZG",
       "crate_name": "kiseki-fw-stm32",
       "family": "f4",
@@ -134,7 +146,7 @@
     },
     {
       "build_feature": "gd32f425re",
-      "can_bridge": "the USB-to-CAN bridge is built for the STM32H723 and STM32H750 only (GD32F425RE is an STM32F4: no CAN in its firmware yet)",
+      "can_bridge": "the USB-to-CAN bridge is built for the STM32H723, STM32H743 and STM32H750 only (GD32F425RE is an STM32F4: no CAN in its firmware yet)",
       "chip": "GD32F425RE",
       "crate_name": "kiseki-fw-stm32",
       "family": "f4",
@@ -179,7 +191,7 @@
       ],
       "info": {
         "build_feature": "stm32g0b1re",
-        "can_bridge": "the USB-to-CAN bridge is built for the STM32H723 and STM32H750 only (STM32G0B1RE is an STM32G0)",
+        "can_bridge": "the USB-to-CAN bridge is built for the STM32H723, STM32H743 and STM32H750 only (STM32G0B1RE is an STM32G0)",
         "chip": "STM32G0B1RE",
         "crate_name": "kiseki-fw-stm32",
         "family": "g0",
@@ -389,7 +401,7 @@
       ],
       "info": {
         "build_feature": "stm32g0b1re",
-        "can_bridge": "the USB-to-CAN bridge is built for the STM32H723 and STM32H750 only (STM32G0B1RC is an STM32G0)",
+        "can_bridge": "the USB-to-CAN bridge is built for the STM32H723, STM32H743 and STM32H750 only (STM32G0B1RC is an STM32G0)",
         "chip": "STM32G0B1RC",
         "crate_name": "kiseki-fw-stm32",
         "family": "g0",
@@ -599,7 +611,7 @@
       ],
       "info": {
         "build_feature": "stm32g0b1re",
-        "can_bridge": "the USB-to-CAN bridge is built for the STM32H723 and STM32H750 only (STM32G0B1CB is an STM32G0)",
+        "can_bridge": "the USB-to-CAN bridge is built for the STM32H723, STM32H743 and STM32H750 only (STM32G0B1CB is an STM32G0)",
         "chip": "STM32G0B1CB",
         "crate_name": "kiseki-fw-stm32",
         "family": "g0",
@@ -969,6 +981,55 @@
       ]
     },
     {
+      "chip": "STM32H743VI",
+      "firmware_timers": [
+        {
+          "timer": 2,
+          "what": "device tick and step timer",
+          "when": null
+        },
+        {
+          "timer": 3,
+          "what": "Embassy time driver (`time-driver-tim3` from the chip feature)",
+          "when": null
+        },
+        {
+          "timer": 5,
+          "what": "precise-dma step pacing timer (`step-output \"precise-dma\"`)",
+          "when": "step-output \"precise-dma\""
+        },
+        {
+          "timer": 8,
+          "what": "precise-dma dead-man gate (`step-output \"precise-dma\"`)",
+          "when": "step-output \"precise-dma\""
+        }
+      ],
+      "info": {
+        "build_feature": "stm32h743vi",
+        "can_bridge": null,
+        "chip": "STM32H743VI",
+        "crate_name": "kiseki-fw-stm32",
+        "family": "h7",
+        "feature": "stm32h743vi",
+        "pins_exact": false,
+        "profile": "release",
+        "rust_target": "thumbv7em-none-eabihf",
+        "usb_and_can": null
+      },
+      "known": true,
+      "notation": "P<port><n>, port A to K and n 0 to 15: the names Kiseki accepts for an STM32; which of them this chip has is not in Kiseki's tables",
+      "pins": [],
+      "pins_exact": false,
+      "sources": [],
+      "unknown": [
+        "timer channels (no hardware PWM table)",
+        "the chip's pin list",
+        "ADC inputs",
+        "UART, SPI, I2C, CAN and USB pins",
+        "debug (SWD) pins"
+      ]
+    },
+    {
       "chip": "STM32F103CB",
       "firmware_timers": [
         {
@@ -1141,7 +1202,7 @@
       ],
       "info": {
         "build_feature": "stm32f407ze",
-        "can_bridge": "the USB-to-CAN bridge is built for the STM32H723 and STM32H750 only (STM32F407ZE is an STM32F4: no CAN in its firmware yet)",
+        "can_bridge": "the USB-to-CAN bridge is built for the STM32H723, STM32H743 and STM32H750 only (STM32F407ZE is an STM32F4: no CAN in its firmware yet)",
         "chip": "STM32F407ZE",
         "crate_name": "kiseki-fw-stm32",
         "family": "f4",
@@ -1190,7 +1251,7 @@
       ],
       "info": {
         "build_feature": "stm32f446ze",
-        "can_bridge": "the USB-to-CAN bridge is built for the STM32H723 and STM32H750 only (STM32F446ZE is an STM32F4: no CAN in its firmware yet)",
+        "can_bridge": "the USB-to-CAN bridge is built for the STM32H723, STM32H743 and STM32H750 only (STM32F446ZE is an STM32F4: no CAN in its firmware yet)",
         "chip": "STM32F446ZE",
         "crate_name": "kiseki-fw-stm32",
         "family": "f4",
@@ -1239,7 +1300,7 @@
       ],
       "info": {
         "build_feature": "stm32f429zg",
-        "can_bridge": "the USB-to-CAN bridge is built for the STM32H723 and STM32H750 only (STM32F429ZG is an STM32F4: no CAN in its firmware yet)",
+        "can_bridge": "the USB-to-CAN bridge is built for the STM32H723, STM32H743 and STM32H750 only (STM32F429ZG is an STM32F4: no CAN in its firmware yet)",
         "chip": "STM32F429ZG",
         "crate_name": "kiseki-fw-stm32",
         "family": "f4",
@@ -1288,7 +1349,7 @@
       ],
       "info": {
         "build_feature": "gd32f425re",
-        "can_bridge": "the USB-to-CAN bridge is built for the STM32H723 and STM32H750 only (GD32F425RE is an STM32F4: no CAN in its firmware yet)",
+        "can_bridge": "the USB-to-CAN bridge is built for the STM32H723, STM32H743 and STM32H750 only (GD32F425RE is an STM32F4: no CAN in its firmware yet)",
         "chip": "GD32F425RE",
         "crate_name": "kiseki-fw-stm32",
         "family": "f4",

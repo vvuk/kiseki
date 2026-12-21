@@ -1,0 +1,49 @@
+// Board definition: STM32H743VI build check behind Katapult (NOT A REAL BOARD).
+// Format: Kiseki board definition (docs/board-definition.md). KDL v2.
+//
+// A build-check fixture for the STM32H743VI (LQFP-100, 2 MiB of flash), a
+// chip no supported board uses: the STM32H750's die and code. Everything here
+// is the chip's, not a board's: the USB device's pins (OTG_FS, D+ PA12, D-
+// PA11), FDCAN1 on PB8/PB9 for the CAN bridge, two ADC12_INPx inputs, a 25 MHz
+// crystal, Katapult at 128 KiB; the other pins are free GPIOs of the LQFP-100
+// package. The motor's driver is on a line of its own, so that the socket-line
+// code compiles. Never flash such an image; it exists to compile, link and
+// size the H743.
+
+format-version 1
+
+board {
+    name "STM32H743VI build check behind Katapult (no real board)"
+    vendor "none"
+    revision "none"
+}
+
+mcu "STM32H743VI" {
+    hse-hz 25_000_000
+    bootloader "katapult" offset=0x20000
+    flash-kib 2048
+    swd swdio="PA13" swclk="PA14"
+}
+
+link "usb" {
+    usb dp="PA12" dm="PA11"
+}
+link "can" {
+    can "FDCAN1" rx="PB8" tx="PB9"
+}
+
+stepper "X" connector="X" {
+    step "PE1"
+    dir "PD7"
+    enable "PD5" active-low=#true
+    driver "tmc2209" {
+        comm-pin "PA6" address=0
+        sense-ohm 0.110
+    }
+}
+
+heater "BED" pin="PD12" active-low=#false
+pwm-output "FAN" pin="PE11" active-low=#false
+thermistor "TB" pin="PC5" pullup-ohm=4700
+thermistor "T0" pin="PC4" pullup-ohm=4700
+input "IN-PE7" pin="PE7" external-pull="none"

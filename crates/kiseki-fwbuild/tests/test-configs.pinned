@@ -161,6 +161,13 @@
     neopixel "off"
     log "on"
 
+[h743] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h743vi hash=0x01842a58eb8bf8b4
+    board "fw/test-configs/boards/stm32h743vi-check.board.kdl"
+    link "usb"
+    can-bridge "can"
+    neopixel "off"
+    log "on"
+
 [manta] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h723ze hash=0x00740d58c8df989f
     board "btt-manta-m8p-v2.0"
     link "usb"

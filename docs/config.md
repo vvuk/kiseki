@@ -178,7 +178,7 @@ machine".
   bridges name one interface; no `bitrate=` (the OS sets the rate; the
   toolhead's must agree). `cargo fw` derives `can-bridge "<link>"` and
   refuses a board without `hse-hz`, a CAN link on FDCAN other than FDCAN1,
-  and pins shared with USB. Built for the STM32H723 and STM32H750; any
+  and pins shared with USB. Built for the STM32H723, STM32H743 and STM32H750; any
   other chip is refused by `cargo fw`, every real bring-up and `ks-printer
   check` without `--sim` (`kiseki_board::build_target::can_bridge_refusal`).
   Bring-up opens the bridging device first and waits up to 5 s for the

@@ -64,7 +64,7 @@ H723 stays a supported board without a printer.
 | `crates/kiseki-flash` | the `ks-fw flash` step: probe-rs, Katapult over USB and CAN, RP2040 PICOBOOT |
 | `crates/kiseki-uf2` | UF2 files for the RP2040 ROM bootloader |
 | `crates/kiseki-term` | terminal output of the programs: styles, `Message`, the `Term` trait |
-| `fw/` | separate firmware workspace: `kiseki-fw-stm32` (G0B1, H723, H750, F103), `kiseki-fw-rp` (RP2040), `kiseki-fw-support` (host-testable pieces); `fw/test-configs/` one image per file |
+| `fw/` | separate firmware workspace: `kiseki-fw-stm32` (G0B1, H723, H743, H750, F103), `kiseki-fw-rp` (RP2040), `kiseki-fw-support` (host-testable pieces); `fw/test-configs/` one image per file |
 | `web/` | web front end (Svelte 5, TypeScript, Vite, uPlot) |
 | `configs/boards/` | real board files `<id>.board.kdl` |
 | `configs/printers/` | representative printer configs (pinned by tests, run under `--sim`) |

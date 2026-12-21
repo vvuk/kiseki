@@ -214,7 +214,7 @@ A few rules are worth knowing when you add or change an option:
 
 Cargo features of the firmware crate select the chip (exactly one of
 `stm32g0b1re`, `stm32g0b1rc`, `stm32g0b1cb`, `stm32h723ze`, `stm32h750vb`,
-`stm32f103cb`; `rp2040` in `kiseki-fw-rp`), measurement images
+`stm32h743vi`, `stm32f103cb`; `rp2040` in `kiseki-fw-rp`), measurement images
 (`bench-stream`, `bench-lean`, `bench-step-events`, `tick-profile`;
 see [chapter 10](10-simulator-and-tests.md)) and hardware-test images
 that each inject one failure (`panic-test`, `watchdog-test`,
@@ -354,6 +354,7 @@ byte-identical and have the same id.
 | STM32G0B1CB (EBB36) | `kiseki-fw-stm32` | `thumbv6m-none-eabi` | `stm32g0b1re` | `release-small` |
 | STM32H723ZE | `kiseki-fw-stm32` | `thumbv7em-none-eabihf` | `stm32h723ze` | `release` |
 | STM32H750VB (Sovol Zero main board) | `kiseki-fw-stm32` | `thumbv7em-none-eabihf` | `stm32h750vb` | `release`, or `release-small` at 128 KiB or less |
+| STM32H743VI (no board) | `kiseki-fw-stm32` | `thumbv7em-none-eabihf` | `stm32h743vi` | `release` |
 | STM32F103CB (Sovol Zero toolhead) | `kiseki-fw-stm32` | `thumbv7m-none-eabi` | `stm32f103cb` | `release-small` at 128 KiB or less, else `release` |
 | RP2040 (BTT Eddy USB) | `kiseki-fw-rp` | `thumbv6m-none-eabi` | `rp2040` | `release` |
 
@@ -423,7 +424,7 @@ priorities.
 | family | file | chips | notes |
 |---|---|---|---|
 | `g0` | `chip/g0.rs` | STM32G0B1 | 64 MHz, device tick 8 MHz, USB from HSI48, CAN through the FDCAN |
-| `h7` | `chip/h7.rs` | STM32H723, STM32H750 (`cfg(h7_part)` selects the differences) | 400 MHz, device tick 8 MHz, USB link (CAN only as a USB-to-CAN bridge), STEP pins on several GPIO ports, stack and motion statics in the DTCM |
+| `h7` | `chip/h7.rs` | STM32H723, STM32H743, STM32H750 (`cfg(h7_part)` selects the differences) | 400 MHz, device tick 8 MHz, USB link (CAN only as a USB-to-CAN bridge), STEP pins on several GPIO ports, stack and motion statics in the DTCM |
 | `f1` | `chip/f1.rs` | STM32F103, built as the CB (128 KiB flash, 20 KiB RAM) | 72 MHz from a required crystal; device tick 8 MHz from TIM2 cascaded into TIM3 (no 32-bit timer); CAN through the bxCAN or a USB link, one per image, because both share the packet SRAM; software PWM only; stack below the statics |
 | own crate | `fw/kiseki-fw-rp` | RP2040 | device tick 1 MHz, probe only (no motors), USB; [`docs/rp2040.md`](../rp2040.md) |
 
