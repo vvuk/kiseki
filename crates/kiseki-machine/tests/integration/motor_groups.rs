@@ -27,6 +27,16 @@ fn trident(test: &str, edit: impl Fn(String) -> String) -> PrinterConfig {
     config_text(test, &edit(t))
 }
 
+/// The Trident's devices on burst carrying their groups (the main
+/// board's H7 slot-loop limit for every grouping).
+fn burst_groups() -> SimOptions {
+    SimOptions {
+        motor_groups: true,
+        bed_tilt: [0.0, 0.004, -0.003],
+        ..sim_opts([150.0, 150.0, 50.0])
+    }
+}
+
 fn ring(groups: bool) -> SimOptions {
     SimOptions {
         step_output: SimStepOutput::PreciseRing(SimTimedSpec::H7),
@@ -972,10 +982,10 @@ enum MidPrint {
 /// Z moves and a print keep every member where the host says (positions
 /// counted from session 2's start: a reset device starts at 0) and the bed
 /// level.
-fn mid_print(how: MidPrint) {
+fn mid_print(how: MidPrint, so: SimOptions) {
     use kiseki_machine::sim::Reattach;
     let cfg = trident(&format!("mg-mid-{how:?}"), |t| t);
-    let (sim, links) = SimPrinter::spawn(&cfg, &ring(true)).unwrap();
+    let (sim, links) = SimPrinter::spawn(&cfg, &so).unwrap();
     let mut ports: Vec<Reattach> = links
         .into_iter()
         .map(|l| Reattach::new(l).unwrap())
@@ -1069,12 +1079,23 @@ fn mid_print(how: MidPrint) {
 
 #[test]
 fn host_loss_mid_print_with_a_joined_group() {
-    mid_print(MidPrint::HostLoss);
+    mid_print(MidPrint::HostLoss, ring(true));
+}
+
+/// [`mid_print`] with the group on the burst output.
+#[test]
+fn host_loss_mid_print_with_a_joined_burst_group() {
+    mid_print(MidPrint::HostLoss, burst_groups());
+}
+
+#[test]
+fn device_reset_mid_print_with_a_joined_burst_group() {
+    mid_print(MidPrint::Reset, burst_groups());
 }
 
 #[test]
 fn device_reset_mid_print_with_a_joined_group() {
-    mid_print(MidPrint::Reset);
+    mid_print(MidPrint::Reset, ring(true));
 }
 
 /// A device without groups (here burst, the Trident's three Z motors an
@@ -1140,8 +1161,18 @@ fn device_without_groups_gets_no_group_request() {
 /// re-home and Z moves keep every member's position its played steps.
 #[test]
 fn halt_during_joined_z_homing() {
+    halt_during_joined_z_homing_on(ring(true));
+}
+
+/// [`halt_during_joined_z_homing`] with the group on the burst output.
+#[test]
+fn halt_during_joined_burst_z_homing() {
+    halt_during_joined_z_homing_on(burst_groups());
+}
+
+fn halt_during_joined_z_homing_on(so: SimOptions) {
     let cfg = trident("mg-halt-home", |t| t);
-    let (m, sim) = bring_up(&cfg, &ring(true));
+    let (m, sim) = bring_up(&cfg, &so);
     m.home(&[]).unwrap();
     m.move_to([Some(150.0), Some(150.0), Some(9.0)], 200.0)
         .unwrap();
@@ -1639,4 +1670,118 @@ fn two_queue_runs_with_z() {
     mirror_holds(&m, &sim, "after");
     m.shutdown().unwrap();
     sim.stop();
+}
+
+/// The Sovol SV08's boards (`configs/sim/sovol-sv08-burst-groups.kdl`):
+/// the STM32F103 main board on burst at its 10 kHz motion tick with the
+/// four Z motors as one group (Z3 inverted relative to the leader Z1; the
+/// simulator checks each member's net steps, not pins or ports), the
+/// firmware's limit table (2 split, 8 joined,
+/// ESTIMATES). Homing (Z on the main board's probe input, a triggered stop
+/// of the joined leader), Z moves, `Z_TILT_ADJUST` on a tilted bed (each
+/// correction split, the members moving apart, capped at the split limit;
+/// joined after) and a print (belt samples above the split limit, at most
+/// the joined one): every motor's host position is the steps its pins
+/// played, the members move together while joined, no fault.
+#[test]
+fn sv08_burst_group_homes_tilts_and_prints() {
+    let t =
+        std::fs::read_to_string(root().join("configs/sim/sovol-sv08-burst-groups.kdl")).unwrap();
+    // Belts faster than the split limit allows: only the joined limit
+    // (8 per tick) runs them.
+    let t = t.replacen("    max-velocity 240\n", "    max-velocity 300\n", 1);
+    assert!(t.contains("max-velocity 300"));
+    let cfg = config_text("mg-sv08", &t);
+    let so = SimOptions {
+        motor_groups: true,
+        record_steps: true,
+        bed_tilt: [0.0, 0.003, -0.002],
+        ..sim_opts([175.0, 175.0, 40.0])
+    };
+    let (m, sim) = bring_up(&cfg, &so);
+    let g = z_group(&m);
+    assert!(g.joined);
+    assert_eq!(g.members, ["z1", "z2", "z3", "z4"]);
+    assert_eq!(limits(&m), (2, 8));
+    m.home(&[]).unwrap();
+    mirror_holds(&m, &sim, "homed");
+    level(&m, &sim, "homed");
+    let (zs, _) = z_members(&m);
+    // Z3 turns the other way: its played steps count against the leader's.
+    let skew = |sim: &SimPrinter, zs: &[usize]| -> Vec<i64> {
+        let s = sim.motor_steps();
+        let sign = |i: usize| {
+            if m.position().motors[i].stepper == "z3" {
+                -1
+            } else {
+                1
+            }
+        };
+        zs.iter().map(|&i| sign(i) * s[i] - s[zs[0]]).collect()
+    };
+    for z in [10.0, 3.3, 25.0] {
+        m.move_to([Some(120.0), Some(130.0), Some(z)], 200.0)
+            .unwrap();
+        mirror_holds(&m, &sim, &format!("Z {z}"));
+        level(&m, &sim, &format!("Z {z}"));
+    }
+    // Z tilt: the corrections move the members apart (split), capped at
+    // the split limit.
+    let before = skew(&sim, &zs);
+    let from = sim.device(0).outputs().step_log.len();
+    let r = m.z_tilt_adjust(&mut |_| {}).unwrap();
+    println!("{r:?}");
+    assert!(r.total.iter().any(|(_, d)| *d != 0.0), "no correction ran");
+    assert!(z_group(&m).joined);
+    let tilted = skew(&sim, &zs);
+    assert_ne!(tilted, before, "the members moved apart");
+    let peak = burst_peak(&sim, from);
+    let dev = |i: usize| usize::from(m.position().motors[i].index);
+    for &i in &zs[1..] {
+        assert!(
+            peak[dev(i)] > 0,
+            "follower {i} did not step split: {peak:?}"
+        );
+        assert!(
+            peak[dev(i)] <= 2,
+            "follower sample above the split limit: {peak:?}"
+        );
+    }
+    mirror_holds(&m, &sim, "Z tilt");
+    // A print joined: belt samples above the split limit, the members
+    // together.
+    let from = sim.device(0).outputs().step_log.len();
+    for layer in 1..=3 {
+        m.queue_move(
+            [Some(60.0), Some(60.0), Some(0.3 * f64::from(layer))],
+            None,
+            15.0,
+        )
+        .unwrap();
+        m.queue_move([Some(290.0), Some(290.0), None], None, 300.0)
+            .unwrap();
+        m.queue_move([Some(290.0), Some(60.0), None], None, 300.0)
+            .unwrap();
+    }
+    m.wait_idle().unwrap();
+    assert_eq!(m.state(), State::Ready);
+    mirror_holds(&m, &sim, "print");
+    assert_eq!(skew(&sim, &zs), tilted, "joined: the members together");
+    let peak = burst_peak(&sim, from);
+    let belts = peak[0].max(peak[1]);
+    assert!(belts > 2 && belts <= 8, "{peak:?}");
+    m.shutdown().unwrap();
+    sim.stop();
+}
+
+/// The largest sample per device motor handed to the burst output since
+/// log entry `from` (a joined group's under its leader).
+fn burst_peak(sim: &SimPrinter, from: usize) -> Vec<i32> {
+    let o = sim.device(0).outputs();
+    let mut peak = vec![0; o.steps.len()];
+    for &(_, motor, steps) in &o.step_log[from.min(o.step_log.len())..] {
+        let p = &mut peak[usize::from(motor)];
+        *p = (*p).max(steps.abs());
+    }
+    peak
 }

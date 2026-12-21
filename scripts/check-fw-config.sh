@@ -263,24 +263,36 @@ expect_refusal 'or of another STEP port of the device (precise-ring)' \
     --config-node 'firmware { step-output "precise-ring"; }' \
     --config-node 'stepper-mirror { stepper "X" step="main:EXP1.2"; }'
 
-# Motor groups (K-809 slice 4): `motor-groups` only for a precise-ring
-# device with a group (the precise-ring Trident's Z role), never on
-# burst (bigfoot, the Trident); board mode's firmware node in board
-# order, refused without precise-ring and with an unused member.
+# Motor groups: `motor-groups` for a device with a group whose step
+# output carries groups: precise-ring, and burst on an STM32 (the
+# Trident's and bigfoot's Manta, the SV06 ACE's GD32F425 main board);
+# never on an RP2040's burst or on precise-dma; board mode's firmware
+# node in board order, refused on precise-dma and with an unused member.
 expect_out 'motor-groups "M3+M4+M5"' \
     cargo fw plan --config configs/printers/trident-manta-ebb36-precise-ring.kdl --device main
-expect_no_out 'motor-groups' \
+expect_out 'motor-groups "M3+M4+M5"' \
     cargo fw plan --config configs/machines/bigfoot.kdl --device main
-expect_no_out 'motor-groups' \
+expect_out 'motor-groups "M3+M4+M5"' \
     cargo fw plan --config configs/printers/trident-manta-ebb36.kdl --device main
+expect_out 'motor-groups "Z1+Z2+Z3+Z4"' \
+    cargo fw plan --config configs/sim/sovol-sv08-burst-groups.kdl --device main
+expect_no_out 'motor-groups' \
+    cargo fw plan --config configs/printers/sovol-zero.kdl --device main
 expect_out 'motor-groups "M1+M2,M3+M4+M5"' \
     cargo fw plan --board btt-manta-m8p-v2.0 \
     --config-node 'firmware { step-output "precise-ring"; motor-groups "M3+M4+M5" "M1+M2"; }'
-expect_refusal 'built for `step-output "precise-ring"` only' \
+expect_out 'motor-groups "M3+M4"' \
     cargo fw plan --board btt-manta-m8p-v2.0 --config-node 'firmware { motor-groups "M3+M4"; }'
-# The group images of the test configs: the Manta with bigfoot's Z group
-# and the SKR with a pair (normal set), the Octopus with three groups
-# (full/).
+expect_refusal 'on an STM32 and `step-output "precise-ring"` only' \
+    cargo fw plan --board btt-manta-m8p-v2.0 \
+    --config-node 'firmware { step-output "precise-dma"; motor-groups "M3+M4"; }'
+expect_refusal 'on an STM32' \
+    cargo fw plan --board btt-skr-pico-v1.0 --config-node 'firmware { motor-groups "X+Y"; }'
+# The group images of the test configs: the Manta with bigfoot's Z group,
+# the SKR with a pair and the SV08 main board's Z group of four on burst
+# (normal set), the Octopus with three groups (full/).
+expect_out 'motor-groups "Z1+Z2+Z3+Z4"' \
+    cargo fw plan --test-config fw/test-configs/sv08-main-groups.kdl
 expect_out 'motor-groups "M3+M4+M5"' \
     cargo fw plan --test-config fw/test-configs/manta-precise-ring-groups.kdl
 expect_out 'motor-groups "X+Y"' \

@@ -8,6 +8,10 @@
 //! mirror relation is checked on the played pins: every motor's net
 //! played steps equal the whole microsteps of the position the device
 //! reports, before, while and after a join, with an inverted member.
+//! Motor groups on the simulated burst device
+//! (`docs/proposals/step-output-consolidation-proposal.md` section 4): the
+//! firmware's step buffer and fan-out (`burst_group`), the same relation
+//! on the counts each burst played per motor.
 
 use super::*;
 use kiseki_link::{BlockingLink, Link};
@@ -374,13 +378,13 @@ fn lock_out_drops_counted_per_member() {
     let _ = h.stop();
 }
 
-/// Without groups configured, or on another output, the device has none
-/// (`set` refused `NoSuchGroup`) and keeps its limits.
+/// Without groups configured the device has none (`set` refused
+/// `NoSuchGroup`) and keeps its limits.
 #[test]
 fn plain_sims_have_no_groups() {
     for (out, groups) in [
         (SimStepOutput::PreciseRing(SimTimedSpec::H7), [0; 4]),
-        (SimStepOutput::Burst, [GROUP, 0, 0, 0]),
+        (SimStepOutput::Burst, [0; 4]),
     ] {
         let c = kiseki_time::World::new(15);
         let (a, b) = kiseki_link::vlink::link_pair(&c, 255, 15);
@@ -689,4 +693,288 @@ fn request_hook_answers_loses_and_drops_replies() {
     h.hook_requests(None);
     assert!(host.set(true, 0).is_ok());
     assert_eq!(joined(&mut host), 1);
+}
+
+/// The burst limit table of [`spawn_burst_dev`]: 3 split, 6 joined.
+const BURST_LIMITS: [u8; 16] = [3, 6, 3, 6, 3, 6, 3, 6, 3, 6, 3, 6, 3, 6, 3, 6];
+
+/// A simulated burst device with [`GROUP`] and [`BURST_LIMITS`], every
+/// motor enabled.
+fn spawn_burst_dev(seed: u64) -> (Host, SimHandle) {
+    spawn_burst_dev_with(seed, vec![None; 4])
+}
+
+fn spawn_burst_dev_with(seed: u64, motors: Vec<Option<SimDriver>>) -> (Host, SimHandle) {
+    let c = kiseki_time::World::new(seed);
+    let (a, b) = kiseki_link::vlink::link_pair(&c, 255, seed);
+    let mut cfg = SimConfig {
+        drift_ppm: 0.0,
+        motion_tick_ticks: MT,
+        step_output: SimStepOutput::Burst,
+        motor_groups: [GROUP, 0, 0, 0],
+        burst_group_limits: Some(BURST_LIMITS),
+        ..SimConfig::default()
+    };
+    cfg.resources.motors = motors.clone();
+    let h = spawn_virtual(b, cfg);
+    let mut host = Host {
+        c,
+        link: a,
+        seq: 0,
+        faults: Vec::new(),
+        mt: MT,
+    };
+    for (motor, e) in motors.iter().enumerate() {
+        if e.is_some() {
+            let motor = motor as u8;
+            host.call::<DriverRegEp>(&DriverReg {
+                motor,
+                reg: 0,
+                write: Some(0x1C0),
+            })
+            .unwrap();
+            host.call::<DriverConfiguredEp>(&DriverConfigured {
+                motor,
+                configured: true,
+            })
+            .unwrap();
+        }
+    }
+    for motor in 0..4 {
+        host.call::<MotorEnableEp>(&MotorEnable {
+            motor,
+            enable: true,
+        })
+        .unwrap();
+    }
+    (host, h)
+}
+
+/// Burst: joins and splits with each inversion mask, joined moves both
+/// ways across integers (the followers' own streams refused), split moves
+/// of each member: the mirror relation on every motor's played steps
+/// after every move; while joined, each follower played exactly its
+/// leader's steps (the inverted one the opposite); a join and a split
+/// play nothing; the limit follows the grouping.
+#[test]
+fn sim_group_burst_mirror() {
+    let (mut host, h) = spawn_burst_dev(21);
+    let info = host.call::<Describe>(&());
+    let boot = host.call::<MotorGroupGetEp>(&());
+    assert_eq!(boot.groups, [GROUP, 0, 0, 0]);
+    assert_eq!((boot.limit, boot.limit_joined), (3, 6));
+    assert_eq!(info.caps.max_steps_per_tick, 3);
+    host.ok_mv(0, 4, ONE / 2);
+    host.ok_mv(1, 21, ONE / 2);
+    host.ok_mv(2, 13, ONE / 4);
+    host.ok_mv(3, 31, -ONE / 4);
+    host.settle();
+    check_mirror(&mut host, &h);
+    let steps = |h: &SimHandle| h.outputs().steps.clone();
+    for (inv, d1, n) in [
+        (0b1000u8, ONE / 3, 40u32),
+        (0b1000, -ONE / 2, 50),
+        (0b0100, 2 * ONE + 7, 30),
+        (0b1100, -5 * ONE - 3, 17),
+        (0, ONE, 9),
+    ] {
+        let at = steps(&h);
+        let s = host.set(true, inv).unwrap();
+        assert_eq!((s.joined, s.invert, s.limit), (1, inv, 6));
+        host.settle();
+        assert_eq!(steps(&h), at, "a join plays nothing");
+        check_mirror(&mut host, &h);
+        let [a, _] = host.mv(2, 4, ONE);
+        assert_eq!(a, Err(EnqueueError::Grouped));
+        host.ok_mv(1, n, d1);
+        host.settle();
+        check_mirror(&mut host, &h);
+        let now = steps(&h);
+        let lead = now[1] - at[1];
+        assert_ne!(lead, 0);
+        for f in [2usize, 3] {
+            let want = if inv & (1 << f) != 0 { -lead } else { lead };
+            assert_eq!(now[f] - at[f], want, "follower {f}, mask {inv:#b}");
+        }
+        assert_eq!(now[0], at[0]);
+        let s = host.set(false, 0).unwrap();
+        assert_eq!((s.joined, s.limit), (0, 3));
+        assert_eq!(steps(&h), now, "a split plays nothing");
+        host.ok_mv(2, 9, ONE / 3);
+        host.ok_mv(3, 5, -ONE / 2);
+        host.ok_mv(1, 3, ONE / 2);
+        host.settle();
+        check_mirror(&mut host, &h);
+    }
+    assert!(host.faults.is_empty(), "{:?}", host.faults);
+    drop(host);
+    let _ = h.stop();
+}
+
+/// Burst: the `Late` check follows the grouping in force: joined, a move
+/// above the split limit at the joined one is on time; split, the same
+/// move on one motor is late.
+#[test]
+fn late_against_current_limit_burst() {
+    let (mut host, h) = spawn_burst_dev(22);
+    host.set(true, 0).unwrap();
+    host.ok_mv(1, 20, 6 * ONE);
+    host.settle();
+    assert!(host.faults.is_empty(), "{:?}", host.faults);
+    check_mirror(&mut host, &h);
+    host.set(false, 0).unwrap();
+    host.ok_mv(2, 20, 6 * ONE);
+    host.settle();
+    host.now();
+    assert!(
+        host.faults.iter().any(|f| f.code == FaultCode::Late),
+        "{:?}",
+        host.faults
+    );
+    drop(host);
+    let _ = h.stop();
+}
+
+/// Burst: a lock-out mid joined move: every member stops on the same
+/// sample (burst has nothing in flight, nothing is dropped), each
+/// member's played steps the whole microsteps of its reported position;
+/// the grouping stays and every switch is refused `Faulted`.
+#[test]
+fn lock_out_mid_joined_burst_move() {
+    let (mut host, h) = spawn_burst_dev(23);
+    host.set(true, 0b0100).unwrap();
+    host.ok_mv(1, 2000, ONE / 2);
+    host.c.sleep(Duration::from_millis(60));
+    h.inject_fault(
+        Fault {
+            source: FaultSource::System,
+            code: FaultCode::InternalError,
+            severity: Severity::Shutdown,
+            tick: 0,
+            detail: 0,
+        },
+        true,
+    );
+    host.c.sleep(Duration::from_millis(20));
+    let o = h.outputs();
+    assert_eq!(o.discarded_steps, 0);
+    let moved = o.steps[1];
+    assert!(moved > 0 && moved < 1000, "stopped mid-move: {moved}");
+    assert_eq!((o.steps[2], o.steps[3]), (-moved, moved));
+    for m in 0..4u8 {
+        let p = host.pos(m);
+        assert!(!p.moving);
+        assert_eq!(
+            o.steps[usize::from(m)],
+            whole_steps(p.position),
+            "motor {m}"
+        );
+    }
+    assert_eq!(host.call::<MotorGroupGetEp>(&()).joined, 1);
+    assert_eq!(host.set(false, 0), Err(MotorGroupError::Faulted));
+    drop(host);
+    let _ = h.stop();
+}
+
+/// Burst: random joins and splits, moves of every motor below the split
+/// limit (followers refused while joined), switch attempts mid-move
+/// (`Busy`, nothing changes) and halts: the mirror relation after every
+/// action, no fault.
+#[test]
+fn random_group_burst() {
+    for seed in 400..404u64 {
+        let (mut host, h) = spawn_burst_dev(seed);
+        let mut s = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        let mut rnd = move |n: u64| {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            s % n
+        };
+        let (mut joined, mut invert) = (false, 0u8);
+        for step in 0..30 {
+            let ctx = format!("seed {seed} step {step}");
+            match rnd(7) {
+                0 | 1 => {
+                    let inv = [0u8, 0b0100, 0b1000, 0b1100][rnd(4) as usize];
+                    match host.set(true, inv) {
+                        Ok(st) => {
+                            assert!(!joined || inv == invert, "{ctx}");
+                            joined = true;
+                            invert = inv;
+                            assert_eq!(st.invert, inv);
+                        }
+                        Err(MotorGroupError::Mismatch) => assert!(joined && inv != invert),
+                        Err(e) => panic!("{ctx}: join {e:?}"),
+                    }
+                }
+                2 => {
+                    host.set(false, 0).unwrap();
+                    joined = false;
+                }
+                _ => {
+                    let m = rnd(4) as u8;
+                    let n = 1 + rnd(80) as u32;
+                    let num = rnd(6) as i64 - 2;
+                    let den = 1 + rnd(5) as i64;
+                    let d1 = num * ONE / den / 2 + rnd(1 << 20) as i64;
+                    let [a, b] = host.mv_in(m, 5 + rnd(20) as u32, n, d1);
+                    if joined && (m == 2 || m == 3) {
+                        assert_eq!(a, Err(EnqueueError::Grouped), "{ctx}");
+                        assert_eq!(b, Err(EnqueueError::Grouped), "{ctx}");
+                        continue;
+                    }
+                    a.unwrap();
+                    b.unwrap();
+                    if rnd(5) == 0 {
+                        host.c.sleep(Duration::from_micros(rnd(3000)));
+                        if host.pos(m).moving {
+                            let before = host.call::<MotorGroupGetEp>(&());
+                            assert_eq!(host.set(!joined, 0), Err(MotorGroupError::Busy), "{ctx}");
+                            assert_eq!(host.call::<MotorGroupGetEp>(&()), before);
+                        }
+                        if rnd(2) == 0 {
+                            host.call::<HaltEp>(&Halt);
+                        }
+                    }
+                    host.settle();
+                }
+            }
+            check_mirror(&mut host, &h);
+        }
+        assert!(host.faults.is_empty(), "seed {seed}: {:?}", host.faults);
+        drop(host);
+        let _ = h.stop();
+    }
+}
+
+/// Burst: a follower's driver (UART) cannot be unconfigured or written
+/// while its group moves (`MotorActive`), stays enabled to the end of the
+/// leader's stream, and can be after it.
+#[test]
+fn follower_driver_kept_while_burst_group_moves() {
+    let motors = vec![None, None, Some(SimDriver::uart(0, 2)), None];
+    let (mut host, h) = spawn_burst_dev_with(24, motors);
+    host.set(true, 0).unwrap();
+    host.ok_mv(1, 400, ONE / 2);
+    host.c.sleep(Duration::from_millis(5));
+    assert!(host.pos(2).moving);
+    let r = host.call::<DriverConfiguredEp>(&DriverConfigured {
+        motor: 2,
+        configured: false,
+    });
+    assert_eq!(r, Err(DriverError::MotorActive));
+    assert!(h.outputs().enabled[2]);
+    host.settle();
+    assert!(h.outputs().enabled[2], "kept to the end of the stream");
+    check_mirror(&mut host, &h);
+    let r = host.call::<DriverConfiguredEp>(&DriverConfigured {
+        motor: 2,
+        configured: false,
+    });
+    assert_eq!(r, Ok(()));
+    assert!(!h.outputs().enabled[2]);
+    assert!(host.faults.is_empty(), "{:?}", host.faults);
+    drop(host);
+    let _ = h.stop();
 }

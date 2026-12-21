@@ -1,0 +1,171 @@
+// A CoreXY with four Z motors on the Sovol SV08's boards: the main board
+// (STM32F103VE: X, Y and Z1 to Z4, STEP on ports E, B, D and C) and the
+// toolhead board (STM32F103CB: the extruder), both on USB. The main board
+// runs the burst step output with the four Z motors as one motor group
+// (`docs/config.md` "Motor groups"): one schedule joined, four split for
+// Z tilt corrections.
+//
+// A simulator config, not the owner's SV08: the boards' pins are the board
+// files', every printer value here (rotation distances, currents, limits,
+// positions, pivots, the probe on the Z limit input) is a stand-in chosen
+// for the simulator, not read from a real SV08.
+//
+// Run it on the simulator:  ks-printer serve --config configs/sim/sovol-sv08-burst-groups.kdl --sim
+format-version 1
+
+device "main" board="sovol-sv08-main" {
+    link "usb" id="sv08-main"
+}
+device "tool" board="sovol-sv08-toolhead" {
+    link "usb" id="sv08-tool"
+}
+
+kinematics "corexy" {
+    // 240 mm/s = 19 200 steps/s on the belts: within the main board's
+    // split limit (2 steps per 10 kHz tick), so the config also runs on a
+    // simulated board without groups (`ks-printer --sim`). Joined, the
+    // firmware allows 8 per tick (the motor group tests raise this).
+    max-velocity 240
+    max-accel 3000
+    a "belt-a"
+    b "belt-b"
+    z "z1" "z2" "z3" "z4"           // one motor group of four
+}
+
+stepper "belt-a" motor="main:X" {
+    rotation-distance 40
+    microsteps 16
+    run-current 0.8
+}
+stepper "belt-b" motor="main:Y" {
+    rotation-distance 40
+    microsteps 16
+    run-current 0.8
+}
+// Z3's DIR is on port E, the others' on port D; Z3 turns the other way
+// (inverted relative to the group's leader, Z1).
+stepper "z1" motor="main:Z1" {
+    rotation-distance 8
+    microsteps 16
+    run-current 0.6
+}
+stepper "z2" motor="main:Z2" {
+    rotation-distance 8
+    microsteps 16
+    run-current 0.6
+}
+stepper "z3" motor="main:Z3" {
+    rotation-distance 8
+    microsteps 16
+    run-current 0.6
+    invert-direction #true
+}
+stepper "z4" motor="main:Z4" {
+    rotation-distance 8
+    microsteps 16
+    run-current 0.6
+}
+
+stepper "extruder" motor="tool:E" {
+    rotation-distance 5.7
+    microsteps 16
+    run-current 0.5
+}
+toolhead "t0" {
+    heater "hotend"
+    part-fan "part"
+    extruder {
+        stepper "extruder"
+        max-velocity 30
+        max-accel 5000
+        max-extrude-only-velocity 60
+        max-extrude-only-accel 5000
+        filament-diameter 1.75
+        nozzle-diameter 0.4
+        min-extrude-temp 170
+    }
+}
+
+axis "x" {
+    position-min 0
+    position-max 350
+    endstop "main:LIMIT_X" trigger="low"
+    homing {
+        direction "max"
+        speed 60
+        second-speed 10
+        retract 5
+    }
+}
+axis "y" {
+    position-min 0
+    position-max 350
+    endstop "main:LIMIT_Y" trigger="low"
+    homing {
+        direction "max"
+        speed 60
+        second-speed 10
+        retract 5
+    }
+}
+axis "z" {
+    position-min 0
+    position-max 340
+    max-velocity 15
+    max-accel 200
+    // The Z probe on the main board's Z limit input.
+    endstop "main:LIMIT_Z" trigger="low" pull="up"
+    probe-offset x=0 y=0
+    homing {
+        direction "min"
+        position 0
+        speed 8
+        second-speed 2
+        retract 3
+        xy-position 175 175
+    }
+}
+
+probing {
+    speed 200
+    lift 5
+    probe-speed 5
+    samples 2
+    sample-retract 2
+    sample-tolerance 0.02
+}
+
+// The bed on four lead screws, one per corner.
+z-tilt {
+    pivot "z1" -10 -10
+    pivot "z2" -10 360
+    pivot "z3" 360 360
+    pivot "z4" 360 -10
+    point 30 30
+    point 30 320
+    point 320 320
+    point 320 30
+    tolerance 0.025
+    max-iterations 5
+    max-correction 2
+    max-total-correction 4
+    max-skew 4
+}
+
+heater "hotend" output="tool:HE" sensor="tool:TH" {
+    sensor-type "epcos-b57560g104f"
+    max-temp 285
+    max-target 270
+    control "bang-bang" { hysteresis 2; }
+}
+heater "bed" output="main:BED" sensor="main:TB" {
+    sensor-type "ntc-100k-3950"
+    max-temp 120
+    max-target 110
+    control "bang-bang" { hysteresis 1; }
+}
+fan "part" output="tool:FAN1"
+fan "hotend-fan" output="tool:FAN2" {
+    heater "hotend"
+    on-above 50
+}

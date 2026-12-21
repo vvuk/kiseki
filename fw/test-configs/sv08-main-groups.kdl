@@ -1,0 +1,13 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// The Sovol SV08 main board (STM32F103VE) on burst with its Z motors as
+// one motor group: all six motors (STEP on ports E, B, D, C; the Z
+// group's members on D and C, their DIR pins on D and E), the six TMC2209
+// lines, the Z group Z1+Z2+Z3+Z4 (the burst fan-out at the flush, the
+// limit per grouping: 2 steps per tick split, 8 joined, ESTIMATES).
+test-build board="sovol-sv08-main" {
+    clippy
+}
+firmware { motor-groups "Z1+Z2+Z3+Z4"; }

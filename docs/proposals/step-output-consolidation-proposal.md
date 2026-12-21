@@ -42,6 +42,24 @@ below is the plan; as built the SV08's six motors get 2 steps per tick
 motors 16 (not 24), the toolheads stay at 25, and stage 3's figures are
 at the four-port slot of 20 (not 23).
 
+As built, stage 3 (section 4, burst only): `kiseki-fw-support`
+`burst_group` (`BurstGroups`: the group masks, the joined and inversion
+masks, `switch`, `fan_out`; `burst_grouping_limits`), `BurstCost`'s
+`grouped_*` costs (`s` schedules, `d` driven motors; the old functions
+are `s = d`), `cfg(burst_groups)` and `board::BURST_GROUP_LIMITS` from
+`build.rs`, the fan-out in `hal.rs`'s `emit_pending`. The per-member
+copy is not a cost term (a few cycles per member, inside the margin on
+`plan`). The H7 and F4 tables are flat (`BurstModel::Slot`). `cargo fw`
+derives `motor-groups` for burst on every STM32
+(`firmware_options::carries_motor_groups`); an RP2040's burst and
+precise-dma run a group ungrouped (stage 6), and `build.rs` refuses
+`motor-groups` with precise-dma. ESTIMATED limits: SV08 main 2 split, 8
+with Z joined; the Manta 17 for every grouping. The simulator runs the
+firmware's buffer and fan-out (`configs/sim/sovol-sv08-burst-groups.kdl`,
+`fw/test-configs/sv08-main-groups.kdl`). Section 9's SV08 burst joined
+figure was 4; the built table (stage 2b's `F1_BURST_COST`, four ports,
+a slot of 20) gives 8.
+
 Read first: `docs/motion.md` ("Step output and the step-rate limit" and
 the sections after it), `docs/dev/06-step-output-and-drivers.md`,
 `docs/proposals/h7-precise-ring-proposal.md` (sections 3 to 6),

@@ -180,7 +180,7 @@ pub struct SimOptions {
     /// runs (the simulator's clock is 10 MHz: 500 = 20 kHz); not applied
     /// to an RP2040 device, which keeps its firmware's rates. `None`: the
     /// target firmware's rate: with burst steps the board's
-    /// (`kiseki_sim::firmware_burst_motion_tick_ticks`: G0 1000 = 10 kHz,
+    /// (`kiseki_sim::firmware_burst_motion_tick_ticks`: G0 and F103 1000 = 10 kHz,
     /// H7 500 = 20 kHz, boards the firmware does not build 500), with
     /// precise-ring the G0 firmware's 5 kHz
     /// (`kiseki_sim::SimTimedSpec::G0_MOTION_TICK_TICKS`, 2000) or the
@@ -191,8 +191,8 @@ pub struct SimOptions {
     pub step_output: kiseki_sim::SimStepOutput,
     /// Give every device the config's motor groups on it
     /// (`kiseki_sim::SimConfig::motor_groups`, as a `motor-groups` image
-    /// would carry them; used only on precise-ring). Default off: no
-    /// device carries a group.
+    /// would carry them; used on precise-ring and on burst off an RP2040).
+    /// Default off: no device carries a group.
     pub motor_groups: bool,
     /// The simulated accelerometer's model, for a config with an
     /// `accelerometer` (default [`kiseki_sim::SimAccelSpec::default`]; its
@@ -378,10 +378,11 @@ impl EndstopWiring {
 /// `ks-printer check`'s notes on motor groups
 /// (`docs/proposals/motor-groups-proposal.md` section 3; hints, never
 /// errors): a group on a device whose step output does not carry groups
-/// (only precise-ring does) is not used, with the output's rate and, where
-/// the board builds precise-ring, the rates the group would have there;
-/// a role with `group=#false` on a precise-ring device, with its limit as
-/// independent motors and as a group. Rates in steps/s per motor, so
+/// (precise-dma, burst on an RP2040) is not used, with the output's rate
+/// and, where the board builds precise-ring, the rates the group would
+/// have there; a role with `group=#false` on a device whose output carries
+/// groups, with its limit as independent motors and as a group (none
+/// where the group would not change it: burst on an H7 or F4). Rates in steps/s per motor, so
 /// outputs with different motion ticks compare; the limits are the
 /// firmware build's (`kiseki_sim::firmware_rate`,
 /// `kiseki_sim::firmware_grouping_limits`). A device on a simulated board
@@ -434,7 +435,7 @@ pub fn motor_group_notes(cfg: &PrinterConfig) -> Vec<String> {
             }
         }
         // Every limit-table entry with the groups of `table` (and `extra`).
-        let limits = |extra: Option<u8>| {
+        let limits = |out: O, extra: Option<u8>| {
             let mut t = table;
             if let Some(m) = extra
                 && let Some(slot) = t.iter_mut().find(|s| **s == 0)
@@ -449,7 +450,9 @@ pub fn motor_group_notes(cfg: &PrinterConfig) -> Vec<String> {
             let dev = resolved.as_ref()?;
             // The G0 player writes one STEP port: precise-ring is not
             // built for a G0 board whose driven STEP pins are on several.
-            if dev.mcu.chip.to_ascii_uppercase().starts_with("STM32G0") {
+            if matches!(out, O::PreciseRing(_))
+                && dev.mcu.chip.to_ascii_uppercase().starts_with("STM32G0")
+            {
                 let mut ports: Vec<char> = dev
                     .board
                     .steppers()
@@ -463,11 +466,17 @@ pub fn motor_group_notes(cfg: &PrinterConfig) -> Vec<String> {
                     return None;
                 }
             }
-            let l = kiseki_sim::firmware_grouping_limits(dev, unavailable, ring, t)?;
-            let (_, hz) = kiseki_sim::firmware_rate(dev, unavailable, ring)?;
+            let l = kiseki_sim::firmware_grouping_limits(dev, unavailable, out, t)?;
+            let (_, hz) = kiseki_sim::firmware_rate(dev, unavailable, out)?;
             Some((l[0], l[all], hz))
         };
-        if name != "precise-ring" {
+        // Whether this device's image carries the groups (precise-ring,
+        // burst on an STM32).
+        let carries =
+            kiseki_board::build_target::build_target(&d.board.mcu.chip).is_some_and(|t| {
+                kiseki_config::firmware_options::carries_motor_groups(t.family, Some(name))
+            });
+        if !carries {
             for g in &groups {
                 let n = g.members().len();
                 let mut s = format!(
@@ -489,7 +498,7 @@ pub fn motor_group_notes(cfg: &PrinterConfig) -> Vec<String> {
                 // On precise-ring: every group of the device joined (what
                 // `Ready` runs at), and every group split (the boot
                 // grouping).
-                if let Some((split, joined, hz)) = limits(None) {
+                if let Some((split, joined, hz)) = limits(ring, None) {
                     s.push_str(&format!(
                         "; on \"precise-ring\" it would be one schedule: {joined} per {} tick = {} steps/s joined, {} split",
                         tick(hz),
@@ -502,20 +511,24 @@ pub fn motor_group_notes(cfg: &PrinterConfig) -> Vec<String> {
         } else {
             for g in &opted {
                 // Without any group the image is a plain one: today's
-                // merger and limit (every motor slot a track).
+                // merger and limit (precise-ring: every motor slot a
+                // track).
                 let now = if groups.is_empty() {
                     resolved
                         .as_ref()
-                        .and_then(|dev| kiseki_sim::firmware_rate(dev, unavailable, ring))
+                        .and_then(|dev| kiseki_sim::firmware_rate(dev, unavailable, output))
                 } else {
-                    limits(None).map(|(_, joined, hz)| (joined, hz))
+                    limits(output, None).map(|(_, joined, hz)| (joined, hz))
                 };
                 let Some((now, hz)) = now else {
                     continue;
                 };
-                let Some((_, grouped, _)) = limits(Some(mask(g))) else {
+                let Some((_, grouped, _)) = limits(output, Some(mask(g))) else {
                     continue;
                 };
+                if grouped == now {
+                    continue;
+                }
                 notes.push(format!(
                     "{} ({}): group=#false: {} independent schedules on device `{}`, limit {now} per tick ({} steps/s); as a group: {grouped} ({})",
                     g.label,
@@ -1074,7 +1087,14 @@ impl SimPrinter {
                 step_output: output,
                 motor_groups: {
                     let mut g = [0u8; kiseki_proto::MAX_MOTOR_GROUPS];
-                    if opts.motor_groups {
+                    // The outputs whose images carry groups: precise-ring,
+                    // and burst on an STM32 (not an RP2040's).
+                    let carries = match output {
+                        kiseki_sim::SimStepOutput::PreciseRing(_) => true,
+                        kiseki_sim::SimStepOutput::Burst => rp.is_none(),
+                        kiseki_sim::SimStepOutput::PreciseDma(_) => false,
+                    };
+                    if opts.motor_groups && carries {
                         for (k, mg) in cfg
                             .motor_groups
                             .iter()
@@ -1111,6 +1131,21 @@ impl SimPrinter {
                 },
                 ..SimConfig::default()
             };
+            // A burst motor group image's limit per grouping, as its build
+            // computes it (unless the options set the limit).
+            let mut sc = sc;
+            if let (kiseki_sim::SimStepOutput::Burst, None, true) = (
+                output,
+                opts.max_steps_per_tick,
+                sc.motor_groups != [0; kiseki_proto::MAX_MOTOR_GROUPS],
+            ) {
+                sc.burst_group_limits = kiseki_sim::firmware_grouping_limits(
+                    &resolved,
+                    unavailable,
+                    output,
+                    sc.motor_groups,
+                );
+            }
             kiseki_sim::check_step_output(&sc).map_err(|e| format!("device `{}`: {e}", d.name))?;
             reported_ids.push(sc.reported_device_id().to_string());
             let cycle = |v: &[Duration]| {
@@ -2031,10 +2066,11 @@ mod tests {
         assert_eq!(spi_modules, 2, "the Octopus's TMC5160 modules were checked");
     }
 
-    /// `ks-printer check`'s motor group notes (motor groups slice 4): a
-    /// group on burst is unused, with both outputs' rates; none on
-    /// precise-ring, where the group is used; an opted-out role on
-    /// precise-ring gets its limit with and without the group.
+    /// `ks-printer check`'s motor group notes: a group on precise-dma is
+    /// unused, with both outputs' rates; none on precise-ring or burst,
+    /// where the group is used; an opted-out role on precise-ring gets its
+    /// limit with and without the group, on the H7's burst (one limit for
+    /// every grouping) nothing.
     #[test]
     fn motor_group_notes_per_output() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -2058,16 +2094,21 @@ mod tests {
             std::fs::write(&p, t).unwrap();
             motor_group_notes(&PrinterConfig::load(&p, &o).unwrap())
         };
-        let burst = notes("burst.kdl", &text);
+        assert_eq!(notes("burst.kdl", &text), Vec::<String>::new());
+        let dma = text.replace(
+            "device \"main\" board=\"btt-manta-m8p-v2.0\" {",
+            "device \"main\" board=\"btt-manta-m8p-v2.0\" {\n    firmware { step-output \"precise-dma\"; }",
+        );
+        let burst = notes("dma.kdl", &dma);
         assert_eq!(burst.len(), 1, "{burst:?}");
         assert!(
-            burst[0].starts_with("kinematics role `z` (") && burst[0].contains("burst.kdl:85): "),
+            burst[0].starts_with("kinematics role `z` (") && burst[0].contains("dma.kdl:86): "),
             "{}",
             burst[0]
         );
         assert!(
             burst[0].ends_with(
-                "motor group of 3 on device `main` is not used by step-output \"burst\" (3 independent schedules, 17 steps per 50 us tick = 340 000 steps/s per motor); on \"precise-ring\" it would be one schedule: 13 per 100 us tick = 130 000 steps/s joined, 30 000 split"
+                "motor group of 3 on device `main` is not used by step-output \"precise-dma\" (3 independent schedules, 24 steps per 50 us tick = 480 000 steps/s per motor); on \"precise-ring\" it would be one schedule: 13 per 100 us tick = 130 000 steps/s joined, 30 000 split"
             ),
             "{}",
             burst[0]

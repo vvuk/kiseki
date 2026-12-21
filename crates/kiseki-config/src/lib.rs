@@ -2525,7 +2525,8 @@ pub struct FirmwareView {
     /// The motor groups (`docs/config.md` "Motor groups"): a printer
     /// config's kinematics roles of two or more steppers without
     /// `group=#false`, or board mode's `firmware { motor-groups }`; build
-    /// option `motor-groups` of a precise-ring device.
+    /// option `motor-groups` of a device whose step output carries groups
+    /// (`firmware_options::carries_motor_groups`).
     pub motor_groups: Vec<FirmwareMotorGroup>,
 }
 

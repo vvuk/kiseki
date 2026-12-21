@@ -152,8 +152,8 @@ pub(crate) enum Mode {
 
 /// Top-level node types a firmware build reads (`kinematics` and
 /// `toolhead` for their steppers: a role or an extruder of two or more
-/// steppers is a motor group, build option `motor-groups` of a
-/// precise-ring device).
+/// steppers is a motor group, build option `motor-groups` of a device
+/// whose step output carries groups).
 const FIRMWARE_TYPES: &[&str] = &[
     "device",
     "stepper",

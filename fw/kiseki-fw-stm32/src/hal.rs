@@ -679,6 +679,12 @@ pub struct BoardHal {
     /// (sign = direction); emitted by `flush_steps`.
     #[cfg_attr(step_precise_dma, allow(dead_code))] // the burst path is not built
     pending: step::StepBuffer<{ board::MOTOR_COUNT }>,
+    /// A burst motor group image (`cfg(burst_groups)`): the grouping in
+    /// force (joined groups, inversion) and the limit of every grouping;
+    /// each burst's counts are fanned out to the joined members
+    /// (`kiseki_fw_support::burst_group`).
+    #[cfg(burst_groups)]
+    groups: kiseki_fw_support::burst_group::BurstGroups,
     /// Input levels (`Pins::read_input`): IDR reads of the link half's
     /// input slots.
     inputs: [Option<RawPin>; board::INPUT_COUNT],
@@ -1041,6 +1047,11 @@ impl BoardHal {
             pins,
             overrun: None,
             pending: step::StepBuffer::new(),
+            #[cfg(burst_groups)]
+            groups: kiseki_fw_support::burst_group::BurstGroups::new(
+                board::MOTOR_GROUPS,
+                board::BURST_GROUP_LIMITS,
+            ),
             tick_cost: kiseki_fw_support::tick_guard::CostStats::new(),
             #[cfg(feature = "tick-profile")]
             profile: Profile::new(),
@@ -1224,6 +1235,11 @@ impl BoardHal {
             *p = m.step_pin;
             *f = m.forward;
         }
+        // A burst motor group image: every joined member gets its
+        // leader's count (negated when inverted relative to it); its STEP
+        // bit and its own DIR then follow in `emit` as for any motor.
+        #[cfg(burst_groups)]
+        self.groups.fan_out(&mut pending);
         // An inert slot's `step_pin` is a placeholder (port 0, pin 0):
         // never let a count reach `emit` for it, whatever happens above.
         for (m, p) in self.motors.iter().zip(pending.iter_mut()) {
@@ -1792,7 +1808,7 @@ impl StepOutput for BoardHal {
     /// Join or split in the precise-ring output's group merger (the
     /// motion core's intake, this context, every motor idle;
     /// `precise_ring::TimedOut::switch`).
-    #[cfg(motor_groups)]
+    #[cfg(all(motor_groups, step_precise_ring))]
     fn motor_group_switch(
         &mut self,
         group: u8,
@@ -1803,9 +1819,30 @@ impl StepOutput for BoardHal {
 
     /// The limit with the groups of `joined` joined (the merger's table,
     /// the build-time `precise_ring::GROUP_LIMITS`).
-    #[cfg(motor_groups)]
+    #[cfg(all(motor_groups, step_precise_ring))]
     fn grouping_limit(&self, joined: u8) -> Option<u8> {
         self.timed.grouping_limit(joined)
+    }
+
+    /// Join or split in the burst output (the motion core's intake, this
+    /// context, every motor idle): two bytes of `BurstGroups`. Refused
+    /// `Busy` with anything buffered (never between ticks: every poll
+    /// that steps flushes).
+    #[cfg(burst_groups)]
+    fn motor_group_switch(
+        &mut self,
+        group: u8,
+        join: Option<u8>,
+    ) -> Result<(), kiseki_proto::MotorGroupError> {
+        let idle = self.pending == step::StepBuffer::new();
+        self.groups.switch(group, join, idle).map(|_| ())
+    }
+
+    /// The limit with the groups of `joined` joined (the build-time
+    /// `board::BURST_GROUP_LIMITS`).
+    #[cfg(burst_groups)]
+    fn grouping_limit(&self, joined: u8) -> Option<u8> {
+        Some(self.groups.grouping_limit(joined))
     }
 
     /// `bench-stream`: the ENABLE pin keeps the inactive level it was
@@ -1849,7 +1886,14 @@ impl StepOutput for BoardHal {
         if steps == 0 || !self.motor_available(motor) {
             return;
         }
+        #[cfg(not(burst_groups))]
         if steps.unsigned_abs() > board::MAX_STEPS_PER_TICK && self.overrun.is_none() {
+            self.overrun = Some((motor, steps));
+        }
+        // A burst motor group image: the limit of the grouping in force
+        // (a joined group's leader carries every member's steps).
+        #[cfg(burst_groups)]
+        if steps.unsigned_abs() > u32::from(self.groups.limit()) && self.overrun.is_none() {
             self.overrun = Some((motor, steps));
         }
         #[cfg(feature = "bench-stream")]
@@ -2323,6 +2367,27 @@ const _: () = assert!(
     <BoardHal as StepOutput>::MOTOR_GROUPS == cfg!(motor_groups)
         && <BoardLink as StepOutput>::MOTOR_GROUPS == cfg!(motor_groups)
 );
+
+// A burst motor group image's limit table (`build.rs` checks it too): the
+// boot grouping's entry is the advertised limit, every grouping can step
+// within the step buffer's cap, and a join never lowers the limit.
+#[cfg(burst_groups)]
+const _: () = {
+    let t = board::BURST_GROUP_LIMITS;
+    assert!(t[0] as u32 == board::MAX_STEPS_PER_TICK);
+    let mut j = 0;
+    while j < t.len() {
+        assert!(t[j] >= 1 && t[j] as u32 <= step::MAX_STEPS_PER_TICK);
+        let mut g = 0;
+        while g < kiseki_proto::MAX_MOTOR_GROUPS {
+            if board::MOTOR_GROUPS[g] != 0 {
+                assert!(t[j | (1 << g)] >= t[j]);
+            }
+            g += 1;
+        }
+        j += 1;
+    }
+};
 
 impl DeviceIdentity for BoardLink {
     fn unique_id(&self) -> &[u8] {

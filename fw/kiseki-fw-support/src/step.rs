@@ -652,15 +652,19 @@ impl BurstCost {
         }
     }
 
-    /// The `emit` of one sample per motor of `motors` (at most `slots`
-    /// slots), with the margin on its ESTIMATED part. Runs of slots: the
-    /// distinct counts, at most `min(motors, slots)` (counts are between 1
-    /// and `slots`).
-    const fn emit_cost(&self, motors: u32, slots: u32) -> u32 {
-        let m = if motors == 0 { 1 } else { motors };
-        let runs = if m < slots { m } else { slots };
+    /// The `emit` of one sample per schedule of `schedules` driving
+    /// `driven` motors (at most `slots` slots), with the margin on its
+    /// ESTIMATED part: `plan` per driven motor (a joined group's members
+    /// each have their count, DIR and STEP bit in the burst), runs of
+    /// slots the distinct counts, at most `min(schedules, slots)` (a joined
+    /// group's members share the leader's count; counts are between 1 and
+    /// `slots`).
+    const fn emit_cost_of(&self, schedules: u32, driven: u32, slots: u32) -> u32 {
+        let s = if schedules == 0 { 1 } else { schedules };
+        let d = if driven < s { s } else { driven };
+        let runs = if s < slots { s } else { slots };
         let runs = if runs == 0 { 1 } else { runs };
-        let estimated = m
+        let estimated = d
             .saturating_mul(self.plan)
             .saturating_add(runs.saturating_sub(1).saturating_mul(self.run))
             .saturating_add(self.dir);
@@ -672,22 +676,37 @@ impl BurstCost {
     /// Modelled cost (device ticks, margin included) of a tick with
     /// `motors` stepping, at most `steps` each, with a DIR change and as
     /// many different counts as the step limit allows (`min(motors,
-    /// steps)` runs).
+    /// steps)` runs): [`BurstCost::grouped_tick_cost`] with every motor its
+    /// own schedule.
     pub const fn tick_cost(&self, motors: u32, steps: u32) -> u32 {
-        let m = if motors == 0 { 1 } else { motors };
+        self.grouped_tick_cost(motors, motors, steps)
+    }
+
+    /// [`BurstCost::tick_cost`] of `schedules` schedules driving `driven`
+    /// motors (a joined motor group is one schedule: one evaluation, one
+    /// count; each member its own `plan`): `other + s motor + emit + n slot
+    /// + est(d plan + (r - 1) run + dir)`, `r = min(s, n)`.
+    pub const fn grouped_tick_cost(&self, schedules: u32, driven: u32, steps: u32) -> u32 {
+        let s = if schedules == 0 { 1 } else { schedules };
         self.other
-            .saturating_add(m.saturating_mul(self.motor))
-            .saturating_add(self.emit_cost(m, steps))
+            .saturating_add(s.saturating_mul(self.motor))
+            .saturating_add(self.emit_cost_of(s, driven, steps))
     }
 
     /// Modelled cost (device ticks, margin included) of a catch-up tick:
     /// two samples per motor, each motor's merged into one burst of at
     /// most `2 * steps`.
     pub const fn catch_up_cost(&self, motors: u32, steps: u32) -> u32 {
-        let m = if motors == 0 { 1 } else { motors };
+        self.grouped_catch_up_cost(motors, motors, steps)
+    }
+
+    /// [`BurstCost::catch_up_cost`] of `schedules` schedules driving
+    /// `driven` motors: two samples per schedule.
+    pub const fn grouped_catch_up_cost(&self, schedules: u32, driven: u32, steps: u32) -> u32 {
+        let s = if schedules == 0 { 1 } else { schedules };
         self.other
-            .saturating_add(m.saturating_mul(self.motor).saturating_mul(2))
-            .saturating_add(self.emit_cost(m, steps.saturating_mul(2)))
+            .saturating_add(s.saturating_mul(self.motor).saturating_mul(2))
+            .saturating_add(self.emit_cost_of(s, driven, steps.saturating_mul(2)))
     }
 
     /// Modelled cost (device ticks, margin included) of a reversal
@@ -695,19 +714,37 @@ impl BurstCost {
     /// them at a segment boundary, so two bursts of at most `steps` each
     /// ([`StepBuffer`]) and a segment end and start per motor.
     pub const fn reversal_cost(&self, motors: u32, steps: u32) -> u32 {
-        let m = if motors == 0 { 1 } else { motors };
+        self.grouped_reversal_cost(motors, motors, steps)
+    }
+
+    /// [`BurstCost::reversal_cost`] of `schedules` schedules driving
+    /// `driven` motors: a segment end and start per schedule (a joined
+    /// group is one segment stream), two bursts of every driven motor.
+    pub const fn grouped_reversal_cost(&self, schedules: u32, driven: u32, steps: u32) -> u32 {
+        let s = if schedules == 0 { 1 } else { schedules };
         self.other
-            .saturating_add(m.saturating_mul(self.motor).saturating_mul(2))
-            .saturating_add(m.saturating_mul(self.segment))
-            .saturating_add(self.emit_cost(m, steps).saturating_mul(2))
+            .saturating_add(s.saturating_mul(self.motor).saturating_mul(2))
+            .saturating_add(s.saturating_mul(self.segment))
+            .saturating_add(self.emit_cost_of(s, driven, steps).saturating_mul(2))
     }
 
     /// The costlier catch-up tick at `motors` x `steps`: merging
     /// ([`BurstCost::catch_up_cost`]) or reversing
     /// ([`BurstCost::reversal_cost`]).
     pub const fn worst_catch_up_cost(&self, motors: u32, steps: u32) -> u32 {
-        let a = self.catch_up_cost(motors, steps);
-        let b = self.reversal_cost(motors, steps);
+        self.grouped_worst_catch_up_cost(motors, motors, steps)
+    }
+
+    /// [`BurstCost::worst_catch_up_cost`] of `schedules` schedules driving
+    /// `driven` motors.
+    pub const fn grouped_worst_catch_up_cost(
+        &self,
+        schedules: u32,
+        driven: u32,
+        steps: u32,
+    ) -> u32 {
+        let a = self.grouped_catch_up_cost(schedules, driven, steps);
+        let b = self.grouped_reversal_cost(schedules, driven, steps);
         if a > b { a } else { b }
     }
 
@@ -748,10 +785,21 @@ impl BurstCost {
     /// fits [`BurstCost::catch_up_budget`], merging or reversing.
     /// PROPOSED (beans ksk-afus, ksk-dphk).
     pub const fn advertised(&self, motors: u32) -> u32 {
+        self.grouped_advertised(motors, motors)
+    }
+
+    /// [`BurstCost::advertised`] of `schedules` schedules driving `driven`
+    /// motors: the limit of a motor group image's grouping, every schedule
+    /// moving at it (no credit for idle schedules; user decision
+    /// 2026-12-20). With every motor its own schedule it is
+    /// [`BurstCost::advertised`].
+    pub const fn grouped_advertised(&self, schedules: u32, driven: u32) -> u32 {
         let mut n = 0;
         while n < MAX_STEPS_PER_TICK
-            && self.tick_cost(motors, n.saturating_add(1)) <= self.advertised_budget()
-            && self.worst_catch_up_cost(motors, n.saturating_add(1)) <= self.catch_up_budget()
+            && self.grouped_tick_cost(schedules, driven, n.saturating_add(1))
+                <= self.advertised_budget()
+            && self.grouped_worst_catch_up_cost(schedules, driven, n.saturating_add(1))
+                <= self.catch_up_budget()
         {
             n = n.saturating_add(1);
         }
@@ -1998,7 +2046,8 @@ mod tests {
         // #186 basis of `segment`: the old single buffer ran that tick as
         // five bursts of 14 (motors 1, 2, 2, 2, 1): 1589 modelled, 1738
         // measured, (1738 - 1589) / 4 = 37.
-        let old = c.other + 8 * c.motor + 2 * c.emit_cost(1, 14) + 3 * c.emit_cost(2, 14);
+        let old =
+            c.other + 8 * c.motor + 2 * c.emit_cost_of(1, 1, 14) + 3 * c.emit_cost_of(2, 2, 14);
         assert_eq!(old, 1589);
         assert_eq!((1738 - old) / 4, c.segment);
         // Advertised (3/4 of the period, catch-up ticks within 1200): SKR

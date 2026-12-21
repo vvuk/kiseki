@@ -49,7 +49,7 @@ the next target. Its config runs on the simulator and its images build.
 | Sovol SV06 ACE main board | GD32F425 | UART | built |
 | Sovol SV06 ACE toolhead | STM32F103CB | USB | built |
 | BTT SKR Pico V1.0 | RP2040 | USB | built |
-| Sovol SV08 main board | STM32F103VE | USB | built: all six motors on four STEP ports and their driver lines; burst limit 2 steps per tick with six motors (estimate) |
+| Sovol SV08 main board | STM32F103VE | USB | built: all six motors on four STEP ports and their driver lines; burst limit 2 steps per tick with six motors, 8 with the four Z as a joined motor group (estimates) |
 | Sovol SV08 toolhead | STM32F103CB | USB | partly built: the image builds; its board facts (heater polarity, thermistor pull-up, crystal, Katapult offset, driver values) are placeholders |
 | Mellow Fly SHT36 V3, Plus, Max | RP2040 | USB | partly built: the board file only; no image builds (its driver's line is a GPIO that is not a UART pin, which the RP2040 image cannot drive) |
 
@@ -101,7 +101,7 @@ Image sizes and their budgets are in "Size" in
 | `precise-dma` step output (STM32H7) | tested on the H750; built on the H723 | [chapter 6a](06a-dma-step-output.md) |
 | `precise-pio` step output (RP2040) | built; tested on the bare SKR Pico (the exact halt, a lock-out during motion, the arm, step sweeps), not with drivers or motors, not on an analyser; the simulator runs it as `burst` | [rp2040.md](../rp2040.md) |
 | `precise-ring` step output (STM32G0 and H7, experimental) | built; tick cost measured on the H750 | `docs/proposals/h7-precise-ring-proposal.md` |
-| motor groups: the steppers of one axis on one step schedule (`precise-ring` only) | built | `docs/proposals/motor-groups-proposal.md` |
+| motor groups: the steppers of one axis on one step schedule (`precise-ring`, and `burst` on an STM32) | built | `docs/proposals/motor-groups-proposal.md` |
 | TMC2209 on a shared UART | tested | `docs/tmc2209.md` |
 | TMC2209 on a USART single wire (STM32F103) | tested | `docs/tmc2209.md` "Single wire on the STM32F103" |
 | TMC2209 on a line of its own (H750, F103) | tested | `docs/tmc2209.md` "Socket lines" |

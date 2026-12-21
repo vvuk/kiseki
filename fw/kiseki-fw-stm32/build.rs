@@ -1054,15 +1054,18 @@ fn main() {
     kiseki_fw_support::tables::park_motors(&mut res, &unused)
         .unwrap_or_else(|e| fail(format!("`unused-motors`: board {}: {e}", board.id)));
     // Motor groups (`motor-groups`, `docs/proposals/motor-groups-proposal.md`
-    // section 7): precise-ring only (user decision 7). The group table is
-    // `board::MOTOR_GROUPS` and `cfg(motor_groups)` selects the group
-    // merger and the limit per grouping (`precise_ring.rs`); without the
-    // option nothing of it is in the image (decision 10).
+    // section 7, `docs/proposals/step-output-consolidation-proposal.md`
+    // section 4): precise-ring and burst. The group table is
+    // `board::MOTOR_GROUPS`; `cfg(motor_groups)` selects the group merger
+    // and the limit per grouping (`precise_ring.rs`), with burst
+    // `cfg(burst_groups)` the fan-out and its limit table (`hal.rs`);
+    // without the option nothing of it is in the image (decision 10).
     println!("cargo::rustc-check-cfg=cfg(motor_groups)");
+    println!("cargo::rustc-check-cfg=cfg(burst_groups)");
     let motor_groups = opt(OptionKey::MotorGroups).map(|spec| {
-        if !precise_ring {
+        if precise_dma {
             fail(format!(
-                "`motor-groups \"{spec}\"`: board {}: motor groups are built for step-output \"precise-ring\" only",
+                "`motor-groups \"{spec}\"`: board {}: motor groups are built for step-output \"burst\" and \"precise-ring\", not \"precise-dma\"",
                 board.id
             ));
         }
@@ -1071,6 +1074,9 @@ fn main() {
     });
     if let Some(g) = motor_groups {
         println!("cargo::rustc-cfg=motor_groups");
+        if !precise_ring {
+            println!("cargo::rustc-cfg=burst_groups");
+        }
         let _ = writeln!(
             rs,
             "/// Motor groups of this image (`motor-groups`): one motor mask per group, the leader the lowest bit; 0 unused.\npub const MOTOR_GROUPS: [u8; 4] = [{:#04x}, {:#04x}, {:#04x}, {:#04x}];",
@@ -1336,6 +1342,38 @@ fn main() {
             "chip, STEP port count and driven motors; kiseki_fw_support::step::max_steps_per_tick",
         )
     };
+    // A burst motor group image: the limit of every grouping
+    // (`burst_group::burst_grouping_limits`: the chip's burst model with
+    // the grouping's schedules and every driven motor; the H7's and F4's
+    // slot-loop limit for every grouping). Entry 0, every group split, is
+    // the image's limit; every entry at least 1, and a join never lowers
+    // it (also asserted in `hal.rs`).
+    if let (Some(g), false) = (motor_groups, precise_ring) {
+        use kiseki_fw_support::burst_group::{BurstModel, burst_grouping_limits};
+        let ports = step_ports.len() as u32;
+        let model = match family {
+            Family::G0 => BurstModel::Cost(kiseki_fw_support::step::G0_BURST_COST.at_ports(ports)),
+            Family::F1 => BurstModel::Cost(kiseki_fw_support::step::F1_BURST_COST.at_ports(ports)),
+            Family::H7 | Family::F4 => BurstModel::Slot(max_steps),
+        };
+        let t = burst_grouping_limits(model, driven_mask(&res), &g);
+        if u32::from(t[0]) != max_steps {
+            fail(format!(
+                "board {}: burst motor groups: the split grouping's limit {} is not the image's {max_steps} (kiseki_fw_support::burst_group)",
+                board.id, t[0]
+            ));
+        }
+        if let Some(j) = (0..t.len()).find(|&j| t[j] == 0) {
+            fail(format!(
+                "board {}: burst motor groups: grouping {j:#06b} cannot step (limit 0)",
+                board.id
+            ));
+        }
+        let _ = writeln!(
+            rs,
+            "/// The step limit of every grouping of this burst motor group image (entry j: the groups of mask j joined; `kiseki_fw_support::burst_group::burst_grouping_limits`, ESTIMATES).\npub const BURST_GROUP_LIMITS: [u8; 16] = {t:?};"
+        );
+    }
     // Bench images only: a steps-per-tick limit set by hand (1..=25) for
     // any step output, to find the real limit on hardware (`tick-bench
     // --profile s`, hardware test #73; K-697: where the overrun guard

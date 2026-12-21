@@ -94,7 +94,12 @@ probe. An older issue that spells a `KISEKI_X=v` variable means the config
 node or `--set` of the same option (`KISEKI_WATCHDOG=on` is
 `--config-node 'firmware { watchdog #true }'`,
 `KISEKI_STEPS_PER_TICK_LIMIT=25` is `--set steps-per-tick-limit=25`); the
-variables themselves are no longer read.
+variables themselves are no longer read. `steps-per-tick-limit` is
+refused on an image with motor groups, which a printer config derives
+for burst on an STM32 when a kinematics role or an extruder has two or
+more steppers on one device (bigfoot's main board, the SV06 ACE's): build
+such a bench image in board mode, or with `group=#false` on the role, or
+sweep at the image's own limit.
 
 **Trident** (main board: a BTT Manta M8P V2.0 (STM32H723) with the host, a
 Raspberry Pi CM5, on it, ssh host `bigfoot`; toolhead: an EBB36 V1.2 on CAN

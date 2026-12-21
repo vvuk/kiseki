@@ -465,34 +465,41 @@ role line), the members' motor mask and the inversion mask relative to
 the leader (a member whose `invert-direction` differs from the
 leader's).
 
-**Firmware** (slice 4). Only a device with `step-output "precise-ring"`
-carries its groups: `cargo fw` derives the build option `motor-groups`
+**Firmware.** A device whose step output carries groups gets them:
+`precise-ring` (G0, H7) and `burst` on an STM32 (G0, F1, F4, H7).
+`cargo fw` derives the build option `motor-groups`
 for it (`motor-groups "M3+M4+M5"`: board motor names, groups separated
 by `,`, members by `+`, in board order; in the build hash), and the
-image builds the group merger and a limit per grouping. A group on any
-other output leaves the image's options and build hash as without it
-and runs as independent motors (user decision 7). At most four groups
+image builds the group code and a limit per grouping. A group on
+`precise-dma` or on an RP2040's `burst` leaves the image's options and
+build hash as without it and runs as independent motors. At most four groups
 per device (refused naming them); the firmware view (`cargo fw`)
 reads `kinematics` for this and derives what the full load does. Board
 mode (test configs, `cargo fw build --board`) names groups in the
 firmware node: `firmware { step-output "precise-ring"; motor-groups
 "M3+M4+M5" "M1+M2"; }` (each argument a group of two or more motors 0
-to 7, each motor once; refused without precise-ring and outside board
-mode). `configs/printers/trident-manta-ebb36-precise-ring.kdl` is the
-Trident with its main device on precise-ring: the one repo config whose
-image carries a group.
+to 7, each motor once; refused on precise-dma, on an RP2040 and outside
+board mode). The repo configs whose images carry a group: the Trident's
+main board on burst and on precise-ring
+(`configs/printers/trident-manta-ebb36-precise-ring.kdl`), the SV06
+ACE's main board (its two Z) and
+`configs/sim/sovol-sv08-burst-groups.kdl` (the SV08's F103 main board,
+four Z on burst).
 
 `ks-printer check` prints a note (never an error), with the rates in
 steps/s per motor from the firmware build's own limits:
 
 * a group on a device whose output does not carry groups: ``note:
-  kinematics role `z` (printer.kdl:85): motor group of 3 on device
-  `main` is not used by step-output "burst" (3 independent schedules,
-  17 steps per 50 us tick = 340 000 steps/s per motor); on
+  kinematics role `z` (printer.kdl:86): motor group of 3 on device
+  `main` is not used by step-output "precise-dma" (3 independent
+  schedules, 24 steps per 50 us tick = 480 000 steps/s per motor); on
   "precise-ring" it would be one schedule: 13 per 100 us tick = 130 000
   steps/s joined, 30 000 split`` (the precise-ring part only where the
   board builds precise-ring);
-* a role with `group=#false` on a precise-ring device: ``note:
+* a role with `group=#false` on a device whose output carries groups,
+  where a group would change the limit (precise-ring; burst on a G0 or
+  F103, not on an H7 or F4, whose burst limit is one for every
+  grouping): ``note:
   kinematics role `z` (printer.kdl:85): group=#false: 3 independent
   schedules on device `main`, limit 3 per tick (30 000 steps/s); as a
   group: 13 (130 000)``.

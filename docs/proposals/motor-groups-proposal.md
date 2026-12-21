@@ -56,7 +56,8 @@ built with the `motor-groups` option (section 3); every other image is a
   only with every motor of the device idle; devices boot split and never
   switch on their own (DECIDED).
 * **precise-ring only** (G0 and H7) carries groups in the first build
-  (DECIDED). On every other output (burst, precise-dma, precise-interrupt)
+  (DECIDED; superseded 2026-12-20: burst on an STM32 carries them too,
+  "As built: burst"). On precise-dma, precise-pio and an RP2040's burst
   a group **runs ungrouped**, as today, with no refusal; `check` says so
   (DECIDED).
 * **The limit follows the grouping** (DECIDED, finding 2): at every join
@@ -1538,3 +1539,26 @@ K-870 to K-877) is pending.
   `step_timed`; `kiseki-fw-stm32` builds only for the device targets
   (Embassy HAL and PAC), so no host test reaches it. Its logic is the
   merger's, host-tested.
+
+## As built: burst (K-1234)
+
+Groups in the burst output on STM32 images
+(`docs/proposals/step-output-consolidation-proposal.md` section 4 and
+its "As built, stage 3"; `docs/motion.md` "Motor groups on burst").
+The wire, fw-core and the host are unchanged: fw-core hands a joined
+group's sample under the leader's index, the burst output copies it to
+each joined member at the flush (`burst_group::BurstGroups::fan_out`),
+and the limit table per grouping is `BurstCost::grouped_advertised`
+(every schedule assumed moving). `cargo fw` derives `motor-groups` for
+burst devices on an STM32, so the Trident's main board on burst
+(bigfoot) and the SV06 ACE's main board carry their groups; precise-dma
+and an RP2040's burst still run a group ungrouped. Tests: kiseki-fw-support
+`burst_group_tests` (every member's STEP and DIR pins, an inverted member,
+members on different ports, random joins and splits, switch refusals, the
+limit tables); kiseki-sim `sim_group_burst_mirror`,
+`late_against_current_limit_burst`, `lock_out_mid_joined_burst_move`,
+`random_group_burst`; kiseki-machine integration
+`sv08_burst_group_homes_tilts_and_prints`,
+`halt_during_joined_burst_z_homing`,
+`host_loss_mid_print_with_a_joined_burst_group`,
+`device_reset_mid_print_with_a_joined_burst_group`. Not run on hardware.

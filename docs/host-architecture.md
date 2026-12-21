@@ -917,8 +917,8 @@ Tests: `crates/kiseki-machine/tests/integration/mesh.rs`,
 [motor-groups-proposal.md](proposals/motor-groups-proposal.md), config in
 `docs/config.md` "Motor groups". A config group is **in use** when its
 device's `kiseki/motor-group/get` reports a group with exactly its
-members; a device reporting none (every image without groups, every
-output but precise-ring) runs the role's motors as independent motors
+members; a device reporting none (every image without groups,
+precise-dma, an RP2040's burst) runs the role's motors as independent motors
 and gets no `set` request. A device that reports groups the config does
 not match: the config's group runs ungrouped, with a bring-up warning.
 
@@ -988,7 +988,11 @@ not match: the config's group runs ungrouped, with a bring-up warning.
   failure paths through the simulator's request hook
   (`kiseki_sim::SimHandle::hook_requests`: a request lost, its reply lost,
   or answered with a refusal of the test's choosing; off by default) and
-  its fault injector (`SimHandle::fault_injector`).
+  its fault injector (`SimHandle::fault_injector`), on precise-ring and
+  on burst (the Trident's H7 main board; the SV08's F103 main board with
+  four Z, one inverted, from `configs/sim/sovol-sv08-burst-groups.kdl`).
+  The host side is the same on both outputs: only the device's limit
+  table differs.
 
 ## Print-time queue
 

@@ -20,7 +20,10 @@
 //! * [`motor_group`] (no_std): motor groups on the precise-ring output:
 //!   the schedule table, `GroupMerger` beside the unchanged `Merger` (live
 //!   tracks, DIR per port of a group, join and split with the track
-//!   handover), the limit of every grouping. Not used by any image yet.
+//!   handover), the limit of every grouping.
+//! * [`burst_group`] (no_std): motor groups in the burst output: the
+//!   leader's count fanned out to the members at the flush, join and
+//!   split, the limit of every grouping.
 //! * [`step_ring`] (no_std): precise step output by DMA playback: the
 //!   interval entries rendered into per-port rings of BSRR words with the
 //!   slot clamps, clearing, the exact unplayed-step count at a stop, the
@@ -114,6 +117,7 @@ pub mod adxl345;
 pub mod adxl345_task;
 pub mod boot;
 pub mod boot_check;
+pub mod burst_group;
 pub mod can_rx;
 pub mod can_timing;
 #[cfg(feature = "build")]

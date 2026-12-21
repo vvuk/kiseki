@@ -1374,14 +1374,17 @@ fn shipped_configs() -> Vec<PathBuf> {
     files
 }
 
-/// `motor-groups` is derived only for a device on precise-ring that has a
-/// group (decision 7); every other device's options and build hash are
-/// what they are without the option, so no shipped config changes hash
-/// except the precise-ring Trident, the one with a precise-ring device and
-/// a group. The firmware view (`cargo fw`) derives exactly what the full
-/// load's view (the host's expected hash) does.
+/// `motor-groups` is derived only for a device that has a group and whose
+/// step output carries groups (precise-ring, burst on an STM32:
+/// `carries_motor_groups`); every other device's options and build hash
+/// are what they are without the option. The shipped configs with such a
+/// device: the Trident's main board (burst and precise-ring), the SV06
+/// ACE's GD32F425 main board, the four-Z simulator configs (the
+/// simulator's main board and the SV08's). The firmware view (`cargo fw`)
+/// derives exactly what the full load's view (the host's expected hash)
+/// does.
 #[test]
-fn motor_groups_option_only_on_precise_ring_devices() {
+fn motor_groups_option_only_on_devices_whose_output_carries_them() {
     use kiseki_board::build_options::{BuildOptions, OptionKey};
     let o = LoadOptions {
         board_dirs: vec![root().join("configs/sim"), root().join("configs/boards")],
@@ -1404,11 +1407,12 @@ fn motor_groups_option_only_on_precise_ring_devices() {
                 d.name
             );
             let Ok(derived) = derived else { continue };
-            let ring = d
-                .firmware
-                .step_output
-                .as_ref()
-                .is_some_and(|s| s.value == "precise-ring");
+            let ring = kiseki_config::firmware_options::carries_motor_groups(
+                kiseki_board::build_target::build_target(&d.board.mcu.chip)
+                    .unwrap()
+                    .family,
+                d.firmware.step_output.as_ref().map(|s| s.value.as_str()),
+            );
             let has_group = full.motor_groups.iter().any(|g| g.device == i);
             let opt = derived
                 .options
@@ -1443,15 +1447,32 @@ fn motor_groups_option_only_on_precise_ring_devices() {
             }
         }
     }
-    assert_eq!(with_groups.len(), 1, "{with_groups:?}");
-    let (file, dev, val, from) = &with_groups[0];
-    assert_eq!(file, "trident-manta-ebb36-precise-ring.kdl");
-    assert_eq!(dev, "main");
-    assert_eq!(val, "M3+M4+M5");
+    with_groups.sort();
+    let got: Vec<(String, &str, &str)> = with_groups
+        .iter()
+        .map(|(f, d, v, _)| (f.to_string_lossy().into_owned(), d.as_str(), v.as_str()))
+        .collect();
+    println!("{got:?}");
+    for (file, dev, val) in [
+        ("trident-manta-ebb36-precise-ring.kdl", "main", "M3+M4+M5"),
+        ("trident-manta-ebb36.kdl", "main", "M3+M4+M5"),
+        ("sovol-sv08-burst-groups.kdl", "main", "Z1+Z2+Z3+Z4"),
+    ] {
+        assert!(
+            got.contains(&(file.to_string(), dev, val)),
+            "{file} {dev}: {got:?}"
+        );
+    }
+    let (_, _, _, from) = with_groups
+        .iter()
+        .find(|(f, ..)| f == "trident-manta-ebb36-precise-ring.kdl")
+        .unwrap();
     assert!(
         from.starts_with("kinematics role `z` (") && from.contains("trident-manta-ebb36.kdl:"),
         "{from}"
     );
+    // No RP2040 device carries a group on burst.
+    assert!(got.iter().all(|(f, ..)| !f.contains("pico")), "{got:?}");
 }
 
 /// A group on another output leaves the options as without it; the same
@@ -1473,15 +1494,16 @@ fn motor_groups_option_per_output_and_order() {
         PrinterConfig::load_firmware(write(test, &[("p.kdl", text)]), &opts()).unwrap()
     };
     let roles = "    a \"s6\" \"s2\"\n    b \"s1\"\n    z \"s5\" \"s3\" \"s4\"\n}\ntoolhead \"t0\" {\n    extruder { stepper \"s7\" \"s8\" group=#false; }\n";
-    for out in ["burst", "precise-dma"] {
+    let v = load("mg-precise-dma", &cfg("precise-dma", roles));
+    assert_eq!(option_of(&v, 0, MotorGroups), None);
+    for out in ["burst", "precise-ring"] {
         let v = load(&format!("mg-{out}"), &cfg(out, roles));
-        assert_eq!(option_of(&v, 0, MotorGroups), None, "{out}");
+        assert_eq!(
+            option_of(&v, 0, MotorGroups).as_deref(),
+            Some("M2+M6,M3+M4+M5"),
+            "{out}"
+        );
     }
-    let v = load("mg-ring", &cfg("precise-ring", roles));
-    assert_eq!(
-        option_of(&v, 0, MotorGroups).as_deref(),
-        Some("M2+M6,M3+M4+M5")
-    );
     // A toolhead extruder's two steppers are a group as a role's are.
     let v = load(
         "mg-ring-e",
@@ -1494,8 +1516,8 @@ fn motor_groups_option_per_output_and_order() {
 }
 
 /// Board mode's `firmware { motor-groups }` (test configs): one argument
-/// per group, the option in board order; refused without precise-ring,
-/// outside board mode, and for an unknown motor, a motor above 7, a motor
+/// per group, the option in board order; with burst (the default) on an
+/// STM32; refused on precise-dma, on an RP2040's burst, outside board mode, and for an unknown motor, a motor above 7, a motor
 /// in two groups, a group of one, a fifth group.
 #[test]
 fn motor_groups_in_board_mode() {
@@ -1521,15 +1543,19 @@ fn motor_groups_in_board_mode() {
         option_of(&v, 0, MotorGroups).as_deref(),
         Some("M1+M2,M3+M4+M5")
     );
-    let e = kiseki_config::firmware_options::derive(
-        &layers(manta, r#"motor-groups "M3+M4""#).unwrap(),
-        0,
-    )
-    .unwrap_err();
-    assert!(
-        e.contains("built for `step-output \"precise-ring\"` only"),
-        "{e}"
-    );
+    let v = layers(manta, r#"motor-groups "M3+M4""#).unwrap();
+    assert_eq!(option_of(&v, 0, MotorGroups).as_deref(), Some("M3+M4"));
+    for (board, fw) in [
+        (manta, r#"step-output "precise-dma"; motor-groups "M3+M4""#),
+        ("btt-skr-pico-v1.0", r#"motor-groups "X+Y""#),
+    ] {
+        let e =
+            kiseki_config::firmware_options::derive(&layers(board, fw).unwrap(), 0).unwrap_err();
+        assert!(
+            e.contains("built for `step-output \"burst\"` on an STM32"),
+            "{board} {fw}: {e}"
+        );
+    }
     let e = kiseki_config::firmware_options::derive(
         &layers(
             "btt-octopus-v1.1-h723",

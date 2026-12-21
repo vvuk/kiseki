@@ -102,6 +102,22 @@ pub fn firmware_step_limit(
         }
         return u8::try_from(kiseki_fw_support::step::rp2040_max_steps_per_tick(driven)).ok();
     }
+    if let SimStepOutput::Burst = output
+        && let Some((model, _)) = burst_model(device, unavailable)
+    {
+        let driven = device
+            .board
+            .steppers()
+            .enumerate()
+            .filter(|(i, _)| *i >= 8 || unavailable & (1 << i) == 0)
+            .count() as u32;
+        return match model {
+            kiseki_fw_support::burst_group::BurstModel::Cost(c) => {
+                u8::try_from(c.advertised(driven)).ok()
+            }
+            kiseki_fw_support::burst_group::BurstModel::Slot(l) => u8::try_from(l).ok(),
+        };
+    }
     let h7 = firmware_is_h7(device)?;
     match output {
         SimStepOutput::Burst => {}
@@ -189,13 +205,20 @@ pub fn firmware_step_limit(
 /// driven: the limit as [`firmware_step_limit`], the tick as the
 /// firmware's `motion::MOTION_HZ` (G0 burst 10 kHz, H7 burst and
 /// precise-dma 20 kHz, G0 precise-ring 5 kHz, H7
-/// precise-ring 10 kHz). `None` for a chip or output the firmware does
-/// not build. `ks-printer check`'s motor group notes.
+/// precise-ring 10 kHz; F103 burst 10 kHz). `None` for a chip or output
+/// the firmware does not build. `ks-printer check`'s motor group notes.
 pub fn firmware_rate(
     device: &kiseki_board::Device<'_>,
     unavailable: u8,
     output: SimStepOutput,
 ) -> Option<(u8, u32)> {
+    if let SimStepOutput::Burst = output
+        && kiseki_board::build_target::build_target(&device.mcu.chip)
+            .is_some_and(|t| t.family == kiseki_board::build_target::ChipFamily::F1)
+    {
+        let limit = firmware_step_limit(device, unavailable, output)?;
+        return Some((limit, 8_000_000 / kiseki_fw_support::step::G0_BURST_PERIOD));
+    }
     let h7 = firmware_is_h7(device)?;
     let period = match output {
         SimStepOutput::Burst if h7 => kiseki_fw_support::step::H7_BURST_PERIOD,
@@ -255,6 +278,17 @@ pub fn firmware_grouping_limits(
     output: SimStepOutput,
     groups: [u8; kiseki_proto::MAX_MOTOR_GROUPS],
 ) -> Option<[u8; kiseki_fw_support::motor_group::GROUPINGS]> {
+    if let SimStepOutput::Burst = output {
+        // Burst on an STM32 the model covers: the image's table
+        // (`burst_group::burst_grouping_limits`, as `build.rs`).
+        let (model, driven) = burst_model(device, unavailable)?;
+        if !kiseki_fw_support::motor_group::groups_valid(8, driven, &groups) {
+            return None;
+        }
+        return Some(kiseki_fw_support::burst_group::burst_grouping_limits(
+            model, driven, &groups,
+        ));
+    }
     let SimStepOutput::PreciseRing(_) = output else {
         return None;
     };
@@ -287,6 +321,51 @@ pub fn firmware_grouping_limits(
         *p = s.dir.pin.as_str().as_bytes().get(1).copied().unwrap_or(0);
     }
     Some(timed::group_ring_limits(chip, driven, &dir_port, &groups))
+}
+
+/// The burst cost model of the STM32 firmware for `device` with the motors
+/// of `unavailable` not driven, and the driven motors 0..8 (mask), as its
+/// build computes them: the G0 (one STEP port) and the F103 from their
+/// whole-tick models at the STEP ports of the driven motors, the H7 from
+/// its slot estimate. `None`: an RP2040 (its burst carries no groups), an
+/// F4, a chip the firmware does not build, or a G0 board with STEP on
+/// several ports (only the simulator's own mainboard; the simulated
+/// printers on it keep the simulator's limit).
+fn burst_model(
+    device: &kiseki_board::Device<'_>,
+    unavailable: u8,
+) -> Option<(kiseki_fw_support::burst_group::BurstModel, u8)> {
+    use kiseki_board::build_target::{ChipFamily, build_target};
+    use kiseki_fw_support::burst_group::BurstModel;
+    let family = build_target(&device.mcu.chip)?.family;
+    let mut ports: Vec<char> = Vec::new();
+    let mut driven = 0u8;
+    for (i, (_, s)) in device.board.steppers().enumerate() {
+        if i < 8 && unavailable & (1 << i) != 0 {
+            continue;
+        }
+        if i < 8 {
+            driven |= 1 << i;
+        }
+        if let Some(p) = s.step.pin.as_str().chars().nth(1)
+            && !ports.contains(&p)
+        {
+            ports.push(p);
+        }
+    }
+    let n = ports.len() as u32;
+    if n > kiseki_fw_support::step::PORTS as u32 {
+        return None;
+    }
+    let model = match family {
+        ChipFamily::H7 => BurstModel::Slot(kiseki_fw_support::step::H7_SLOT_COST.limit(n.max(1))),
+        ChipFamily::G0 if n <= 1 => {
+            BurstModel::Cost(kiseki_fw_support::step::G0_BURST_COST.at_ports(n))
+        }
+        ChipFamily::F1 => BurstModel::Cost(kiseki_fw_support::step::F1_BURST_COST.at_ports(n)),
+        _ => return None,
+    };
+    Some((model, driven))
 }
 
 /// Each motor's DIR port of a simulated device (its letter; the synthetic
@@ -360,22 +439,24 @@ pub const RP_TICK_HZ: u32 = 1_000_000;
 pub const SIM_TICK_HZ: u32 = 10_000_000;
 
 /// The motion tick (in the simulator's 10 MHz device ticks) of the STM32
-/// firmware's burst build for `device`: G0 10 kHz (1000; the firmware's
-/// `kiseki_fw_support::step::G0_BURST_PERIOD` of 800 at 8 MHz, user
-/// decision 2026-11-30), H7 20 kHz (500). `None`: a board the firmware
-/// does not build for burst output ([`firmware_step_limit`] is `None`: a
-/// chip it does not support, or a G0 with STEP pins on several ports, like
-/// the simulator-only seven-motor board); the simulator then keeps
+/// firmware's burst build for `device`: G0 and F103 10 kHz (1000; the
+/// firmware's `kiseki_fw_support::step::G0_BURST_PERIOD` of 800 at 8 MHz,
+/// user decision 2026-11-30), H7 20 kHz (500). `None`: a board the
+/// firmware does not build for burst output, or whose limit the simulator
+/// does not take ([`firmware_step_limit`] is `None`: a chip it does not
+/// model, or a G0 with STEP pins on several ports, like the
+/// simulator-only seven-motor board); the simulator then keeps
 /// [`SimConfig::default`]'s 500.
 pub fn firmware_burst_motion_tick_ticks(
     device: &kiseki_board::Device<'_>,
     unavailable: u8,
 ) -> Option<u32> {
+    use kiseki_board::build_target::{ChipFamily, build_target};
     firmware_step_limit(device, unavailable, SimStepOutput::Burst)?;
-    let period = if firmware_is_h7(device)? {
-        kiseki_fw_support::step::H7_BURST_PERIOD
-    } else {
-        kiseki_fw_support::step::G0_BURST_PERIOD
+    let period = match build_target(&device.mcu.chip)?.family {
+        ChipFamily::H7 => kiseki_fw_support::step::H7_BURST_PERIOD,
+        ChipFamily::G0 | ChipFamily::F1 => kiseki_fw_support::step::G0_BURST_PERIOD,
+        _ => return None,
     };
     let hz = 8_000_000 / period;
     Some(SIM_TICK_HZ / hz)
@@ -858,14 +939,22 @@ pub struct SimConfig {
     pub neopixel: bool,
     /// Motor groups (`docs/proposals/motor-groups-proposal.md`; motor masks, the
     /// leader the lowest bit, at most four, none sharing a motor): used
-    /// only with [`SimStepOutput::PreciseRing`], where the device runs
-    /// them as a group image does (the group merger, every group split at
-    /// boot, the limit of the grouping in force reported and enforced,
+    /// with [`SimStepOutput::PreciseRing`] and [`SimStepOutput::Burst`],
+    /// where the device runs them as a group image does (precise-ring: the
+    /// group merger; burst: the leader's count fanned out to the members
+    /// at the flush, `kiseki_fw_support::burst_group`), every group split
+    /// at boot, the limit of the grouping in force reported and enforced,
     /// `Capabilities::max_steps_per_tick` the boot grouping's in place of
-    /// [`SimConfig::max_steps_per_tick`]). All zero (default): none; on
-    /// every other output the groups are ignored, as the firmware builds
-    /// them for precise-ring only.
+    /// [`SimConfig::max_steps_per_tick`]. All zero (default): none; on
+    /// precise-dma the groups are ignored, as the firmware builds them for
+    /// precise-ring and burst only. Groups the output refuses (a member
+    /// not driven, a motor in two groups) leave the device without them.
     pub motor_groups: [u8; kiseki_proto::MAX_MOTOR_GROUPS],
+    /// Burst with [`SimConfig::motor_groups`]: the limit of every grouping
+    /// (entry `j`: the groups of mask `j` joined), as the firmware's build
+    /// computes it ([`firmware_grouping_limits`]). `None` (default): every
+    /// grouping at [`SimConfig::max_steps_per_tick`].
+    pub burst_group_limits: Option<[u8; kiseki_fw_support::motor_group::GROUPINGS]>,
     /// The firmware's transmit path (a bounded queue drained at a limited
     /// rate, as USB CDC-ACM's IN endpoint drains `TX_SLOTS`), or `None`
     /// (default): everything a service produced is sent at once.
@@ -1038,6 +1127,7 @@ impl Default for SimConfig {
             step_output: SimStepOutput::Burst,
             neopixel: false,
             motor_groups: [0; kiseki_proto::MAX_MOTOR_GROUPS],
+            burst_group_limits: None,
         }
     }
 }
@@ -1325,6 +1415,13 @@ pub struct SimHal {
     tick_rate: f64,
     /// Timed step output, when selected.
     timed: Option<Box<timed::TimedSim>>,
+    /// Burst with motor groups ([`SimConfig::motor_groups`]): the
+    /// firmware's buffer and grouping; each flush fans the leader's count
+    /// out to the joined members.
+    burst_groups: Option<(
+        kiseki_fw_support::burst_group::BurstGroups,
+        kiseki_fw_support::step::StepBuffer<MAX_SIM_MOTORS>,
+    )>,
     /// The timed output's lost-steps fault was latched.
     timed_latched: bool,
     /// DMA playback, when selected.
@@ -1337,6 +1434,24 @@ pub struct SimHal {
 }
 
 impl SimHal {
+    /// Burst with motor groups: one burst's counts (every joined member's
+    /// already fanned out) reach the pins, counted per motor as the
+    /// ungrouped burst counts its samples ([`SimOutputs::steps`]). An
+    /// unavailable slot gets nothing (the firmware's `emit_pending` clears
+    /// it).
+    fn play_burst(&mut self, p: &[i32; MAX_SIM_MOTORS]) {
+        if let Ok(mut o) = self.outputs.lock() {
+            for (m, &c) in p.iter().enumerate() {
+                if c == 0 || (m < 8 && self.resources.unavailable_motors & (1 << m) != 0) {
+                    continue;
+                }
+                if let Some(s) = o.steps.get_mut(m) {
+                    *s += i64::from(c);
+                }
+            }
+        }
+    }
+
     /// Timed output: run the event handler for what is due before the
     /// next motion tick (the board's tick hook; also after every fill).
     fn timed_service(&mut self) {
@@ -1756,6 +1871,18 @@ impl StepOutput for SimHal {
         }
     }
     fn flush_steps(&mut self) {
+        if let Some((g, buf)) = self.burst_groups.as_mut() {
+            // The firmware's flush: at most two bursts, each fanned out to
+            // the joined members before it is played.
+            let mut bursts = Vec::new();
+            while let Some(mut p) = buf.take() {
+                g.fan_out(&mut p);
+                bursts.push(p);
+            }
+            for p in bursts {
+                self.play_burst(&p);
+            }
+        }
         let now = self.clock.now();
         if let Some(t) = self.timed.as_mut() {
             t.fill(now);
@@ -1796,6 +1923,22 @@ impl StepOutput for SimHal {
     fn step(&mut self, motor: u8, steps: i32) {
         if steps.unsigned_abs() > u32::from(self.max_steps) && self.overrun.is_none() {
             self.overrun = Some((motor, steps));
+        }
+        if self.burst_groups.is_some() && self.record_steps {
+            // The samples handed over (a joined group's under its leader).
+            let tick = self.clock.now();
+            if let Ok(mut o) = self.outputs.lock() {
+                o.step_log.push((tick, motor, steps));
+            }
+        }
+        if let Some((g, buf)) = self.burst_groups.as_mut() {
+            // As the firmware's `BoardHal::step`: buffered for the flush;
+            // a third direction in one poll emits the first burst now.
+            if let Some(mut p) = buf.push(usize::from(motor), steps) {
+                g.fan_out(&mut p);
+                self.play_burst(&p);
+            }
+            return;
         }
         let tick = if self.record_steps {
             self.clock.now()
@@ -1846,20 +1989,29 @@ impl StepOutput for SimHal {
         motor >= 8 || self.resources.unavailable_motors & (1 << motor) == 0
     }
     /// The simulator is one image for every config: the groups follow
-    /// [`SimConfig::motor_groups`] (precise-ring only).
+    /// [`SimConfig::motor_groups`] (precise-ring and burst).
     const MOTOR_GROUPS: bool = true;
     fn motor_groups(&self) -> [u8; kiseki_proto::MAX_MOTOR_GROUPS] {
+        if let Some((g, _)) = &self.burst_groups {
+            return g.groups();
+        }
         self.timed
             .as_ref()
             .map_or([0; kiseki_proto::MAX_MOTOR_GROUPS], |t| t.motor_groups())
     }
-    /// The group merger's rewrite; the `Late` check follows the new
-    /// grouping's limit, as a group image's board code.
+    /// The group merger's rewrite, or the burst grouping's; the `Late`
+    /// check follows the new grouping's limit, as a group image's board
+    /// code.
     fn motor_group_switch(
         &mut self,
         group: u8,
         join: Option<u8>,
     ) -> Result<(), kiseki_proto::MotorGroupError> {
+        if let Some((g, buf)) = self.burst_groups.as_mut() {
+            let idle = *buf == kiseki_fw_support::step::StepBuffer::new();
+            self.max_steps = g.switch(group, join, idle)?;
+            return Ok(());
+        }
         let t = self
             .timed
             .as_mut()
@@ -1868,6 +2020,9 @@ impl StepOutput for SimHal {
         Ok(())
     }
     fn grouping_limit(&self, joined: u8) -> Option<u8> {
+        if let Some((g, _)) = &self.burst_groups {
+            return Some(g.grouping_limit(joined));
+        }
         self.timed.as_ref()?.grouping_limit(joined)
     }
     /// The driver table ([`SimResources::motors`]); none on a bench image.
@@ -2638,6 +2793,7 @@ impl<const M: usize, const Q: usize> CoreN<M, Q> {
                 wire: None,
                 last_end: None,
             }),
+            burst_groups: None,
             timed: match cfg.step_output {
                 SimStepOutput::Burst | SimStepOutput::PreciseDma(_) => None,
                 SimStepOutput::PreciseRing(spec) if cfg.motor_groups != [0; 4] => {
@@ -2678,6 +2834,21 @@ impl<const M: usize, const Q: usize> CoreN<M, Q> {
             None => cfg.max_steps_per_tick,
         };
         hal.max_steps = max_steps;
+        if let (SimStepOutput::Burst, true) = (cfg.step_output, cfg.motor_groups != [0; 4])
+            && kiseki_fw_support::motor_group::groups_valid(
+                8,
+                sim_driven_mask(&cfg.resources),
+                &cfg.motor_groups,
+            )
+        {
+            let limits = cfg
+                .burst_group_limits
+                .unwrap_or([cfg.max_steps_per_tick; kiseki_fw_support::motor_group::GROUPINGS]);
+            let g = kiseki_fw_support::burst_group::BurstGroups::new(cfg.motor_groups, limits);
+            hal.max_steps = g.limit();
+            hal.burst_groups = Some((g, kiseki_fw_support::step::StepBuffer::new()));
+        }
+        let max_steps = hal.max_steps;
         // One `Shared` and one store of M's core per simulated device, split
         // once as the firmware does at boot (leaked: a device lives for its
         // thread).
@@ -4045,6 +4216,14 @@ mod tests {
             Some(500)
         );
         assert_eq!(mt("configs/sim/kiseki-sim-mainboard.board.kdl"), None);
+        // The STM32F103's burst tick is the G0's 10 kHz, the rate its
+        // limit is modelled at (the SV08 main board's six motors: 2).
+        assert_eq!(mt("configs/boards/sovol-sv08-main.board.kdl"), Some(1000));
+        assert_eq!(lim("configs/boards/sovol-sv08-main.board.kdl", 0), Some(2));
+        assert_eq!(
+            mt("configs/boards/sovol-sv08-toolhead.board.kdl"),
+            Some(1000)
+        );
     }
 
     /// Send `kiseki/bootloader/enter` on `b` and check the reply.

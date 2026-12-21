@@ -407,11 +407,12 @@
     log "on"
     step-mirror "PD6,PB8/PB9,-/PB5"
 
-[sv06-ace-main] kiseki-fw-stm32 thumbv7em-none-eabihf release features=gd32f425re hash=0x0100000aae26e943
+[sv06-ace-main] kiseki-fw-stm32 thumbv7em-none-eabihf release features=gd32f425re hash=0x0100000a6748b49b
     board "sovol-sv06-ace-main"
     link "uart"
     device-id "sv06-main"
     uart-baud "250000"
+    motor-groups "Z+Z1"
     neopixel "off"
     log "on"
 
@@ -434,6 +435,13 @@
 [sv08-main] kiseki-fw-stm32 thumbv7m-none-eabi release features=stm32f103ve hash=0x00f405448cf9a180
     board "sovol-sv08-main"
     link "usb"
+    neopixel "off"
+    log "on"
+
+[sv08-main-groups] kiseki-fw-stm32 thumbv7m-none-eabi release features=stm32f103ve hash=0x00f40544c513db27
+    board "sovol-sv08-main"
+    link "usb"
+    motor-groups "Z1+Z2+Z3+Z4"
     neopixel "off"
     log "on"
 

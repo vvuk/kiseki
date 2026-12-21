@@ -2338,15 +2338,18 @@ Sizes (2026-12-14, flash = vector table + `.text` + `.rodata` +
 | Octopus H723 `full/octopus-precise-ring` | 140 512 | | 7 096 | 38 408 |
 | Octopus H723 `full/octopus` (burst) | 134 996 | | 7 096 | 30 568 |
 
-### Motor groups (`motor-groups`; K-809 slice 4, EXPERIMENTAL, not run on hardware)
+### Motor groups (`motor-groups`; EXPERIMENTAL, not run on hardware)
 
-A precise-ring image may carry **motor groups**
+A precise-ring image, or a burst image on an STM32, may carry **motor
+groups**
 (`docs/proposals/motor-groups-proposal.md`, `docs/config.md` "Motor
 groups"): motors that always get identical steps (bigfoot's three Z)
 share one schedule when the host joins them. `cargo fw` derives the
 option from the config, `motor-groups "M3+M4+M5"` (board motor names,
-groups by `,`, members by `+`, board order), only for a device with
-`step-output "precise-ring"` (user decision 7); a test config or board
+groups by `,`, members by `+`, board order), for a device with
+`step-output "precise-ring"`, or with `burst` (the default) on an STM32;
+not on precise-dma or an RP2040 (a group there runs ungrouped); a test
+config or board
 mode writes `firmware { motor-groups "M3+M4+M5" }`. An image without the
 option is a **plain image** and has none of what follows (decision 10).
 
@@ -2355,18 +2358,34 @@ cargo fw build --test-config fw/test-configs/manta-precise-ring-groups.kdl      
 cargo fw build --test-config fw/test-configs/skr-precise-ring-groups.kdl          # SKR, X+Y a pair (normal set; tick-code)
 cargo fw build --test-config fw/test-configs/full/octopus-precise-ring-groups.kdl # Octopus H723, three groups (A+A', B+B', four Z)
 cargo fw build --config configs/printers/trident-manta-ebb36-precise-ring.kdl --device main   # the Trident on precise-ring
+cargo fw build --test-config fw/test-configs/sv08-main-groups.kdl                 # SV08 main (F103, burst), Z1+Z2+Z3+Z4 (normal set)
+cargo fw build --config configs/printers/trident-manta-ebb36.kdl --device main    # the Trident on burst, Z group M3+M4+M5
 ```
 
 * **build.rs** reads the option (`tables::motor_groups`, which `cargo fw`
   runs too, with the config's line): at most four groups, each of two or
   more driven motors 0 to 7, each motor in one group, board order;
-  refused off precise-ring, and with `steps-per-tick-limit` (a group
+  refused on precise-dma, and with `steps-per-tick-limit` (a group
   image's `Late` check follows its table, so a bench limit by hand would
   be advertised and not checked; `cargo fw plan` refuses it too). It
   writes `board::MOTOR_GROUPS` (a motor mask per group) and
   `cfg(motor_groups)`, and `MAX_STEPS_PER_TICK` is the boot grouping's
-  limit (every group split).
-* **precise_ring.rs** under `cfg(motor_groups)`: the merger is
+  limit (every group split). On burst it also writes `cfg(burst_groups)`
+  and `board::BURST_GROUP_LIMITS`, the limit of each of the 16 groupings
+  (`burst_group::burst_grouping_limits`; `docs/motion.md` "Motor groups
+  on burst"), checking entry 0 against `MAX_STEPS_PER_TICK` and no entry
+  0; a compile-time assert in `hal.rs` checks the same.
+* **hal.rs** under `cfg(burst_groups)`: `BoardHal` holds a
+  `burst_group::BurstGroups` (the group table, the joined and inversion
+  masks, the limit table). `emit_pending` fans each burst out to the
+  joined members before the inert-motor clearing and `emit`; `step`'s
+  `Late` check compares with `BurstGroups::limit`, the entry of the
+  grouping in force; `motor_group_switch` refuses `Busy` while the step
+  buffer holds anything and otherwise switches the two masks. The switch
+  runs in the motion interrupt's intake, the fan-out and the check in its
+  flush: one context, no lock. An image without the option builds none of
+  this.
+* **precise_ring.rs** under `cfg(motor_groups)` on precise-ring: the merger is
   `motor_group::GroupMerger` (live tracks: one per schedule) built with
   the group table, every group split, and the limit table; `GROUP_LIMITS`, the limit of each
   of the 16 groupings (`motor_group::grouping_limits`, entry `j` with the

@@ -1019,8 +1019,9 @@ fn board_mode_hash_is_the_equivalent_configs_expected_hash() {
             "btt-manta-m8p-v2.0",
             &[
                 r#"link "usb" id="trident-manta""#,
-                // the config's socket modules and the motors no stepper uses
-                r#"firmware { unused-motors "M8" "M6" "M7"; socket-modules "M5=tmc2209" "M1=tmc2209" "M2=tmc2209" "M3=tmc2209" "M4=tmc2209@0"; }"#,
+                // the config's socket modules, the motors no stepper uses
+                // and the Z group
+                r#"firmware { unused-motors "M8" "M6" "M7"; socket-modules "M5=tmc2209" "M1=tmc2209" "M2=tmc2209" "M3=tmc2209" "M4=tmc2209@0"; motor-groups "M3+M4+M5"; }"#,
             ],
         ),
     ];
@@ -1735,16 +1736,23 @@ fn the_default_config_lookup() {
     assert_eq!(a.input, "b");
 }
 
-/// `motor-groups` (motor groups slice 4): derived for the precise-ring
-/// Trident's Manta, absent on burst; board mode takes `firmware {
-/// motor-groups }` with precise-ring; the build script's resolver
-/// refuses a group with an unused member before cargo runs.
+/// `motor-groups`: derived for the Trident's Manta on precise-ring and on
+/// burst; board mode takes `firmware {
+/// motor-groups }` with precise-ring or burst; the build script's
+/// resolver refuses a group with an unused member before cargo runs.
 #[test]
 fn motor_groups_reach_the_options() {
     let p = plan_of("configs/printers/trident-manta-ebb36-precise-ring.kdl --device main").unwrap();
     assert_eq!(p.options.get(OptionKey::MotorGroups), Some("M3+M4+M5"));
     let p = plan_of("configs/printers/trident-manta-ebb36.kdl --device main").unwrap();
-    assert_eq!(p.options.get(OptionKey::MotorGroups), None);
+    assert_eq!(p.options.get(OptionKey::MotorGroups), Some("M3+M4+M5"));
+    let b = plan_nodes(
+        "btt-manta-m8p-v2.0",
+        &[r#"firmware { motor-groups "M3+M4+M5"; }"#],
+        &[],
+    )
+    .unwrap();
+    assert_eq!(b.options.get(OptionKey::MotorGroups), Some("M3+M4+M5"));
     let b = plan_nodes(
         "btt-manta-m8p-v2.0",
         &[r#"firmware { step-output "precise-ring"; motor-groups "M3+M4+M5" "M1+M2"; }"#],

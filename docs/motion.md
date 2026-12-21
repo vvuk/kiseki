@@ -387,6 +387,51 @@ estimate that hardware test 489 checks. The H7 limit comes from
 16 steps per tick, 8 ports 12. Until the loop is measured these limits
 only go down. The H7 catch-up tick is not modelled.
 
+### Motor groups on burst
+
+A burst image built with `motor-groups` (`docs/config.md` "Motor
+groups"; STM32 only) runs a joined group as one schedule. Code:
+`kiseki-fw-support` `burst_group` (host-tested, run by the simulator),
+`fw/kiseki-fw-stm32/src/hal.rs` under `cfg(burst_groups)`.
+
+- **Fan-out at the flush.** fw-core evaluates a joined group's stream
+  once and hands the sample to the step output under the leader's index;
+  the followers get no sample of their own. The step buffer holds the
+  leader's count like any motor's; when a burst is taken for `emit`,
+  `BurstGroups::fan_out` copies the leader's count into every joined
+  member's slot, negated for a member inverted relative to the leader.
+  `emit` and the slot loop are unchanged: each member's STEP bit rides in
+  its own port's words (members on different ports included) and its DIR
+  pin follows its own count's sign, set before the first pulse with the
+  usual setup wait. The members share the leader's count, so they add no
+  run of slots.
+- **Switching.** The grouping is the joined mask and the inversion mask.
+  A join or split runs in the motion intake with every motor idle
+  (fw-core's `Busy`) and nothing buffered (the board's own `Busy`).
+  Burst has nothing in flight between ticks, so a switch, a stop or a
+  lock-out never splits a sample across members.
+- **Cost.** A grouping of `s` schedules driving `d` motors costs, in the
+  typical tick, `other + s*motor + emit + n*slot + est(d*plan + (r-1)*run
+  + dir)`, `r = min(s, n)`: evaluation per schedule, planning per driven
+  motor. The catch-up ticks take two samples per schedule, the reversal
+  tick a segment end and start per schedule. Copying a count to each
+  member is a few cycles per member inside `emit`'s planning and is not a
+  separate term.
+- **Limits.** `burst_group::burst_grouping_limits` writes a table at
+  build time, entry `j` the limit with the groups of mask `j` joined:
+  `BurstCost::grouped_advertised` of that grouping's schedules and every
+  driven motor, every schedule assumed to move at the limit (no credit
+  for idle schedules). Entry 0 (every group split) is the image's
+  `Capabilities::max_steps_per_tick`; the build refuses a table whose
+  entry 0 is not `MAX_STEPS_PER_TICK` or with any entry 0. The `Late`
+  check compares a sample with the entry of the grouping in force. The
+  H7 and F4 burst limits come from the slot cost per STEP port alone, so
+  every entry is the same. ESTIMATES (the cost terms they use are
+  estimates on the F103): SV08 main board (F103, four ports, six motors,
+  Z1 to Z4 a group) 2 split, 8 joined; a G0 with four motors in two
+  pairs: 12 split, 23 with one pair joined, 25 with both; the Manta
+  (H723, three ports) 17 for every grouping.
+
 ### Tick overrun
 
 The interrupt takes its start time first and compares the whole body's

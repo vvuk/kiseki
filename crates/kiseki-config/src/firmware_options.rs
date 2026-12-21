@@ -66,6 +66,19 @@ pub fn refuse_unbuilt(d: &crate::DeviceConfig) -> Result<(), String> {
     }
 }
 
+/// Whether an image on a chip of `family` with step output `output`
+/// (`None`: the default, burst) carries motor groups: precise-ring, and
+/// burst on an STM32 (the fan-out at the flush,
+/// `kiseki_fw_support::burst_group`). precise-dma, precise-pio and the
+/// RP2040's burst run a group ungrouped.
+pub fn carries_motor_groups(family: ChipFamily, output: Option<&str>) -> bool {
+    match output.unwrap_or("burst") {
+        "precise-ring" => true,
+        "burst" => family != ChipFamily::Rp2040,
+        _ => false,
+    }
+}
+
 /// The options the config assigns to device `index`: a pure function of the
 /// loaded view (the proposal's inventory, section 2.1, destination (b)).
 pub fn derive(view: &FirmwareView, index: usize) -> Result<Derived, String> {
@@ -508,14 +521,12 @@ pub fn derive(view: &FirmwareView, index: usize) -> Result<Derived, String> {
         }
     }
     // Motor groups (`docs/proposals/motor-groups-proposal.md` section 3,
-    // user decision 7): only on a device whose step output carries them
-    // (precise-ring); on every other output a group runs ungrouped and the
-    // image's options stay as without it. Board order: groups by leader,
-    // members by motor index.
-    let precise_ring = fw
-        .step_output
-        .as_ref()
-        .is_some_and(|s| s.value == "precise-ring");
+    // `docs/proposals/step-output-consolidation-proposal.md` section 4):
+    // only on a device whose step output carries them (precise-ring, and
+    // burst on an STM32: `carries_motor_groups`); on every other output a
+    // group runs ungrouped and the image's options stay as without it.
+    // Board order: groups by leader, members by motor index.
+    let carries = carries_motor_groups(family, fw.step_output.as_ref().map(|s| s.value.as_str()));
     let mut groups: Vec<&crate::FirmwareMotorGroup> = view
         .motor_groups
         .iter()
@@ -523,18 +534,19 @@ pub fn derive(view: &FirmwareView, index: usize) -> Result<Derived, String> {
         .collect();
     groups.sort_by_key(|g| g.motors.iter().min().copied());
     if view.board_mode
-        && !precise_ring
+        && !carries
         && let Some(g) = groups.first()
     {
         return Err(format!(
-            "device `{}`: {} ({}): motor groups are built for `step-output \"precise-ring\"` only; \
-             add it to the firmware node, or delete the groups",
+            "device `{}`: {} ({}): motor groups are built for `step-output \"burst\"` on an STM32 \
+             and `step-output \"precise-ring\"` only; set one of them in the firmware node, or \
+             delete the groups",
             d.name,
             g.what,
             at(&g.origin)
         ));
     }
-    if precise_ring && !groups.is_empty() {
+    if carries && !groups.is_empty() {
         if groups.len() > kiseki_proto::MAX_MOTOR_GROUPS {
             return Err(format!(
                 "device `{}`: {} motor groups on one device ({}); an image carries at most {} \
