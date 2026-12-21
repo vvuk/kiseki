@@ -202,8 +202,18 @@ representative and machine configs, `PROTOCOL_VERSION`).
     schedule per joined group), or at least does not duplicate work.
     This extends the 2026-12-14 rule that only `precise-ring` carries
     groups at first.
-  - Open: whether `precise-ring` can later replace `burst` as the
-    default, and what must be measured first (the proposal, decision 1).
+  - `burst` stays the default. Whether `precise-ring` replaces it is
+    asked again per family, once that family's tick measurement, limit
+    sweep and print comparison have run.
+  - A split group's step limit assumes every schedule moves: no credit
+    for motors idle during the split (it would need a device refusal
+    and a wire change).
+  - `precise-ring` motion tick: 5 kHz on the F103, 10 kHz on the F4.
+  - Group code is compiled only into images whose config has a group.
+  - Order: `burst` on several STEP ports and groups in `burst` (the
+    Sovol SV08 main board) before the `precise-ring` ports.
+  - The F103CB builds `precise-ring` and is gate-tested on a fixture
+    image; its toolhead images keep `burst`.
 - Step outputs (user, 2026-11-29/30, 2026-12-11, 2026-12-14; changed
   2026-12-20, above):
   - `burst` is the default; `precise-interrupt` (G0 only) is experimental.

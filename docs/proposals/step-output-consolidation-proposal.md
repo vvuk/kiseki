@@ -44,10 +44,10 @@ K-1223 (no hardware measurement exists).
 **Is not:**
 
 * A wire or evaluator change. The stages change no wire type, except
-  one error variant if decision 2 is taken the other way (section 4).
+  not even the exclusive split's error variant (decision 2: not built).
 * A change of any default: every image keeps the output it has. Whether
   `precise-ring` should replace `burst` as the default is analysed
-  (section 9) and left to the user (decision 1).
+  (section 9); `burst` stays the default (decision 1).
 * A cost-model refit. Every new term is an ESTIMATE until its hwtest
   runs; every limit of an image that exists today is unchanged (pinned
   by tests in each stage).
@@ -104,7 +104,7 @@ Two facts drive this proposal:
 | interrupt line | TIM2 | TIM2 | TIM2 (vector position to be cited from RM0090 by the builder) | TIM2 global, position 28 (RM0008 Rev 21 Table 63, p. 205); status flags rc_w0 (section 15.4.5, pp. 410-411) | as CB |
 | timers already taken | TIM4 time driver | TIM3 time driver; TIM5, TIM8 with `precise-dma` | TIM3 time driver; TIM1, TIM8 driver lines | TIM3 tick high half, TIM4 time driver, TIM1 `comm-pin` line | plus TIM6, TIM7 driver lines, TIM5 boot capture |
 | new timer needed | none | none | none | none | none |
-| motion tick | 5 kHz | 10 kHz | **10 kHz** (PROPOSED, decision 4) | **5 kHz** (PROPOSED, decision 3) | 5 kHz |
+| motion tick | 5 kHz | 10 kHz | **10 kHz** (decision 4) | **5 kHz** (decision 3) | 5 kHz |
 | tick from RAM | yes (default) | refused (I-cache) | no | no (refused on the F1 today; flash at 2 wait states above 48 MHz, RM0008 Rev 21 p. 60) | no |
 | settle | none (IOPORT) | ODR read + DSB | ODR read + DSB (`chip/f4.rs` `settle_gpio`) | ODR read + DSB (`chip/f1.rs` `settle_gpio`) | as CB |
 | counter read | one load | one load | one load | three APB1 loads (`TickTimer::now_raw`) | as CB |
@@ -283,7 +283,7 @@ idle; a limit that knew this would count four schedules instead of six.
 
 It can, with one condition: the device must not accept steps outside the
 assumed set, because the limit is checked per sample and the cost is a
-property of the whole tick. PROPOSED design, if the user wants it:
+property of the whole tick. The design that would do it, not built:
 
 * An **exclusive split**: a split of a joined group (not the boot state)
   makes the device accept streams only for that group's members until
@@ -298,8 +298,8 @@ property of the whole tick. PROPOSED design, if the user wants it:
 
 What it buys on the SV08 (burst, slot 37): the split limit rises from 1
 to 3 steps per tick. Z needs little (Z tilt corrections are short and
-slow), and the joined limit, which prints use, is unchanged. **The
-recommendation is not to build it now** (decision 2): it adds a refusal
+slow), and the joined limit, which prints use, is unchanged. **It is
+not built** (decision 2): it adds a refusal
 path, a wire change and limit entries for a gain no current machine
 needs.
 
@@ -419,8 +419,8 @@ default on a family:
 6. Heater PWM and sensor intervals at the slower housekeeping rate.
 
 None of these has run on the G0 or the F-series; on the H7 only part of
-394. **Recommendation:** `burst` stays the default; the question is
-asked again per family once its items 1 to 4 have run.
+394. `burst` stays the default; the question is asked again per family
+once its items 1 to 4 have run (decision 1).
 
 ## 10. Costs
 
@@ -431,7 +431,7 @@ asked again per family once its items 1 to 4 have run.
 | flash and RAM, burst groups | the fan-out and the limit table: under 0.5 KiB flash, about 30 bytes RAM per image with groups (ESTIMATE); 0 on images without a group |
 | flash and RAM, ring on the F103 and F4 | as the G0: about +3.7 to +5.5 KiB flash, +5.6 to +6.3 KiB RAM (measured on the EBB36 and the SKR above) |
 | CPU, burst joined | per joined member and tick: `motor` 33 device ticks (measured on the G0), per reversal `segment` 37 (derived) |
-| wire | none, unless decision 2 adds the exclusive split's error variant |
+| wire | none |
 | gate time | about 6 more images in `check-fw` (below), 3 fewer |
 | maintenance | 4 step-output mechanisms instead of 5; one ring code path for every STM32; one burst cost shape for G0, F103, RP2040 |
 
@@ -521,45 +521,46 @@ and still blocks hwtest 486 (K-1225).
 * `docs/dev/06-step-output-and-drivers.md` "Four step outputs" omits
   `precise-pio`; its table is rewritten when stage 1 lands.
 
-## 13. Decisions needed from the user
+## 13. Decisions
+
+All seven decided by the user on 2026-12-20, each as recommended.
 
 1. **precise-ring as the default.** (a) `burst` stays the default; ask
    again per family after its tick-bench, limit sweep and print
    comparison have run (section 9). (b) Switch a family as soon as its
    hwtests pass, without asking again. (c) Never: `burst` is the
-   default for good. **Recommended: (a)**, because by every current
+   default for good. **Decided: (a)**, because by every current
    model the ring's limit is 1.6 to 6 times below `burst`'s, and none of
    the deciding measurements exists for the G0 or the F-series.
 2. **Credit for idle schedules during a split.** (a) No credit: a
    split grouping's limit assumes every schedule moves. (b) An
    exclusive split enforced by the device (other motors' streams
    refused, a new error variant) with limits that count only the split
-   members. (c) A host promise only. **Recommended: (a)**, because on
+   members. (c) A host promise only. **Decided: (a)**, because on
    the SV08 it raises only the Z tilt limit (1 to 3) where Z needs
    little, and (b) adds a refusal path and a wire change; (c) is
    rejected because the limit would no longer bound every accepted tick.
 3. **F103 precise-ring motion tick.** (a) 5 kHz, the G0's. (b) 10 kHz.
-   **Recommended: (a)**, because at 10 kHz the SV08 joined gets 20 000
+   **Decided: (a)**, because at 10 kHz the SV08 joined gets 20 000
    steps/s against 25 000 and cannot build with its six motors split
    (estimates); the main board and its toolhead then run different
    ticks, which is allowed.
 4. **F4 precise-ring motion tick.** (a) 10 kHz, the H7's. (b) 5 kHz.
-   **Recommended: (a)**, because the M4 at 144 MHz keeps four motors at
+   **Decided: (a)**, because the M4 at 144 MHz keeps four motors at
    4 steps per tick there and 10 kHz keeps the shorter play-out after a
    stop.
 5. **Group code in images.** (a) Compiled only into images whose config
-   has a group, for every output. (b) In every image. **Recommended:
-   (a)**, because the F103CB toolheads have about 300 bytes of flash
+   has a group, for every output. (b) In every image. **Decided: (a)**, because the F103CB toolheads have about 300 bytes of flash
    left and no group, and the byte-identity check of images without
    groups stays possible.
 6. **Order: burst groups before the ring ports.** (a) Stages 2, 2b, 3
    (the SV08 on burst) before 4 and 5. (b) The ring ports first.
-   **Recommended: (a)**, because the SV08 prints on `burst` in every
+   **Decided: (a)**, because the SV08 prints on `burst` in every
    estimate and the ring ports serve no printer yet.
 7. **precise-ring on the F103CB.** (a) Built for the family, gate-tested
    on a fixture image; the toolhead images keep `burst` and a ring
    image that does not fit is refused by the existing size checks.
    (b) Also shrink the ring and the statistics so that `sv08-toolhead`
-   fits. **Recommended: (a)**, because an extruder gains little from
+   fits. **Decided: (a)**, because an extruder gains little from
    the ring and (b) needs a per-image ring size and a RAM pass for no
    current printer.
