@@ -210,7 +210,7 @@ mod task {
         pub line_hw: Option<crate::socket_bus::Hw>,
         /// Per motor, its line (`Line` entries).
         #[cfg(driver_lines)]
-        pub lines: [Option<super::Line>; board::MOTOR_COUNT],
+        pub lines: &'d mut [Option<super::Line>; board::MOTOR_COUNT],
         /// The declared SPI bus.
         #[cfg(driver_spi)]
         pub spi: crate::driver_spi::Bus,

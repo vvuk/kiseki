@@ -5,11 +5,9 @@
 // The STM32F103VE (LQFP-100) USB link behind Katapult at 8 KiB, on its
 // fixture board (no real board: never flash): the `stm32f103ve` chip
 // feature, with a motor, a heater, a fan, a thermistor and an input,
-// the motor, the fan and the input on ports D and E. Built at
-// optimisation level s: at the level 2 a 512 KiB part gets by default,
-// `motion::install` with even one motor has a stack frame over the F103's
-// budget (fw/README.md "Sovol SV08 boards").
+// the motor, the fan and the input on ports D and E. Built at the
+// optimisation level 2 a 512 KiB part gets by default, like the SV08 main
+// board's image (fw/README.md "Sovol SV08 boards").
 test-build board="boards/stm32f103ve-usb-check.board.kdl" {
     clippy
-    set "opt-level" "s"
 }

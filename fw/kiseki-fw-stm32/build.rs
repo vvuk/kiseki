@@ -1238,6 +1238,11 @@ fn main() {
             driven,
         )
     }) else {
+        if family == Family::F1 {
+            if let Err(e) = kiseki_fw_support::tables::f1_step_ports(&res, &mcu.chip) {
+                fail(format!("board {}: {e}", board.id));
+            }
+        }
         fail(format!(
             "board {}: STEP pins on {} GPIO ports: {} builds step output for one STEP port only (no such board needs more; docs/motion.md \"Step output\")",
             board.id,

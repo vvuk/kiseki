@@ -56,12 +56,14 @@ the `firmware` node; with both sensors and logging on, add
 **Sovol SV08 and Mellow Fly SHT36 V3**: board files
 `configs/boards/sovol-sv08-main.board.kdl` (STM32F103VE),
 `sovol-sv08-toolhead.board.kdl` (STM32F103CB) and
-`mellow-fly-sht36-v3.board.kdl` (RP2040), no printer config. Only the
-toolhead's image builds (`cargo fw build --board sovol-sv08-toolhead`);
-the main board's and the SHT36's tests are inspection and bootloader
-reads with the stock firmware or Katapult in place, never a Kiseki image
-(`fw/README.md` "Sovol SV08 boards", `docs/rp2040.md` "What the image
-drives"). The facts to read are the ones the board files mark
+`mellow-fly-sht36-v3.board.kdl` (RP2040), no printer config. The toolhead's
+image builds (`cargo fw build --board sovol-sv08-toolhead`). The main
+board's image builds for the port D motors only
+(`fw/test-configs/sv08-main.kdl`: Z1, Z2, Z4 and their driver lines); the
+tests of K-1225 flash it, and the inspection test (K-1218) stays on the
+stock firmware or Katapult in place. The SHT36's tests are inspection and
+bootloader reads, never a Kiseki image (`fw/README.md` "Sovol SV08
+boards", `docs/rp2040.md` "What the image drives"). The facts to read are the ones the board files mark
 UNVERIFIED.
 
 **SKR Pico V1.0 bench (RP2040, USB)**: the owner's bare board on the

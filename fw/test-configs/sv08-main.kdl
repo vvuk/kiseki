@@ -1,0 +1,14 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// The Sovol SV08 main board (STM32F103VE) from its board file: the USB
+// link, the motors whose STEP pins are on port D (Z1, Z2, Z4) with their
+// TMC2209s on single-wire lines of their own (TIM6/TIM7 and DMA2,
+// socket_bus_f1hd.rs), the bed heater, thermistor, fans and LED output.
+// X, Y and Z3 are unused: their STEP pins are on ports E, B and C, and the
+// STM32F103's burst step output drives one STEP port.
+test-build board="sovol-sv08-main" {
+    clippy
+}
+firmware { unused-motors "X" "Y" "Z3"; }

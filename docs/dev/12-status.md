@@ -49,7 +49,7 @@ the next target. Its config runs on the simulator and its images build.
 | Sovol SV06 ACE main board | GD32F425 | UART | built |
 | Sovol SV06 ACE toolhead | STM32F103CB | USB | built |
 | BTT SKR Pico V1.0 | RP2040 | USB | built |
-| Sovol SV08 main board | STM32F103VE | USB | partly built: the board file only; no image builds (six drivers on single-wire lines of their own, and the STM32F103 image builds one such line) |
+| Sovol SV08 main board | STM32F103VE | USB | partly built: the image with the port D motors (Z1, Z2, Z4) and their driver lines; the whole board is refused (STEP pins on four GPIO ports, the STM32F103 step output writes one) |
 | Sovol SV08 toolhead | STM32F103CB | USB | partly built: the image builds; its board facts (heater polarity, thermistor pull-up, crystal, Katapult offset, driver values) are placeholders |
 | Mellow Fly SHT36 V3, Plus, Max | RP2040 | USB | partly built: the board file only; no image builds (its driver's line is a GPIO that is not a UART pin, which the RP2040 image cannot drive) |
 
@@ -74,10 +74,11 @@ The SV08 and SHT36 V3 boards have board files and no printer config.
 The SV08 toolhead's image builds from its board file (the STM32F103CB on
 USB, its extruder's driver on the USART3 single wire). The SV08 main
 board's STM32F103VE is a build target with its six driver lines
-(TIM6/TIM7 and DMA2), but its image is refused: the F103 step output
-writes one STEP port and the board uses four, and with the lines in the
-main task's frame exceeds the F103 frame budget
-([`fw/README.md`](../../fw/README.md) "STM32F103 limits"). The SHT36
+(TIM6/TIM7 and DMA2), but the whole board's image is refused: the F103
+step output writes one STEP port and the board uses four. Its image with
+the port D motors only (three motors and lines) builds within the F103
+frame and size budgets ([`fw/README.md`](../../fw/README.md) "Sovol SV08
+boards"). The SHT36
 V3's RP2040 image is refused for its driver line; it has no SPI and no
 CAN either ([`docs/rp2040.md`](../rp2040.md) "What the image drives").
 

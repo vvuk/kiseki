@@ -544,7 +544,9 @@ fn every_real_board_resolves_or_says_why() {
             Err(e) => assert!(
                 e.contains("has no firmware crate")
                     || e.contains("abstract base")
-                    || (id == "sovol-sv06-ace-main" && e.contains("a driver on its own line")),
+                    || (id == "sovol-sv06-ace-main" && e.contains("a driver on its own line"))
+                    // The F103 builds one STEP port; the board uses four.
+                    || (id == "sovol-sv08-main" && e.contains("builds step output for one STEP port only")),
                 "{id}: {e}"
             ),
         }

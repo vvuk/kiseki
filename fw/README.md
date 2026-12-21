@@ -1304,6 +1304,10 @@ written in place: main poll 240 bytes on the F103 USB fixture, 248 on the
 SKR (2026-12-10, `llvm-objdump` of the images). The Manta's CAN bridge
 image still copies its future (3 920 bytes, other captured arrays on the
 bridge and socket driver path); with 85 KiB of stack it is left as it is.
+The driver lines (`[Option<Line>; MOTOR_COUNT]`) are captured the same
+way, as a reference to a static (`DRIVER_LINES`): by value, the six-line
+SV08 main board's main poll frame was 3 160 bytes; by reference, 280
+(the one-line F103CB toolheads: 272, for 36 bytes of flash).
 A new capture of an array or a struct by value can bring the copy back:
 on the F103 the frame check catches it.
 
@@ -3580,7 +3584,7 @@ Board files `configs/boards/sovol-sv08-toolhead.board.kdl` and
 
 ```sh
 cargo fw build --board sovol-sv08-toolhead
-cargo fw plan --board sovol-sv08-main      # refused (below)
+cargo fw build --test-config fw/test-configs/sv08-main.kdl   # port D's motors only (below)
 ```
 
 * **Toolhead.** An STM32F103CB (LQFP48, by its schematic sheet) behind
@@ -3602,26 +3606,27 @@ cargo fw plan --board sovol-sv08-main      # refused (below)
 * **Driver lines.** The six TMC2209s, each on a line of its own (PE1,
   PB7, PD2, PD6, PE6, PD10, none a USART pin), are the high-density
   F103's lines: TIM6/TIM7 and DMA2 channels 3/4 (`socket_bus_f1hd.rs`,
-  `docs/tmc2209.md` "The STM32F103 high-density lines"); `cargo fw plan`
-  accepts them.
-* **STM32F103 limits.** The main board's image is still refused, for two
-  limits of the F103 image:
-  - *One STEP port.* The F103's burst step output writes one GPIO port
-    (the G0's counted loop and cost model, `step::max_steps_per_tick`);
-    the board's STEP pins are on four (PE2, PB8, PD3/PD7/PD11, PC0), so
-    the build refuses the board unless the motors outside one port are
-    left unused.
-  - *The main task's frame with lines.* Built with only port D's motors
-    (Z1, Z2, Z4, three lines), the image links but fails the stack frame
-    check (`check-stack-frames.sh`, budget 1 536 bytes): the main task's
-    poll builds the tasks' future (about 3 KiB with the lines' driver
-    task) on its stack before storing it (a 3 160-byte frame).
-  With every motor unused the image passes the frame check (the boot's
-  largest frame 1 416 bytes, "Boot stack").
+  `docs/tmc2209.md` "The STM32F103 high-density lines"); the line check
+  of `cargo fw plan` accepts them.
+* **One STEP port.** The F103's burst step output writes one GPIO port
+  (the G0's counted loop and cost model, `step::max_steps_per_tick`);
+  the board's STEP pins are on four (PE2, PB8, PD3/PD7/PD11, PC0), so
+  `cargo fw plan` and `cargo fw build` both refuse the whole board (one
+  rule, `tables::f1_step_ports`, naming the ports and their motors), and
+  build it with the motors outside one port left unused (`firmware {
+  unused-motors ...; }`). `fw/test-configs/sv08-main.kdl` drives port D's
+  motors (Z1, Z2, Z4, three lines) with X, Y and Z3 unused; step output
+  on several STEP ports is still open (K-1223).
+* **Frames.** That image passes the stack frame check
+  (`check-stack-frames.sh`, budget 1 536 bytes): the largest frame is the
+  boot step of the board halves (1 416 bytes, "Boot stack"), the main
+  task's poll 280 bytes. The driver lines reach the tasks through a
+  static ("The tasks' future").
 * **The VE build check.** `fw/test-configs/f1-ve-usb-katapult.kdl` on
   the fixture board `fw/test-configs/boards/stm32f103ve-usb-check.board.kdl`
   (no real board) compiles the `stm32f103ve` feature with one motor, a
-  heater, a fan and an input on ports D and E, at optimisation level `s`.
+  heater, a fan and an input on ports D and E, at the default
+  optimisation level 2 (largest frame 896 bytes, `motion::install`).
 
 ## RP2040 (`kiseki-fw-rp`, BTT SKR Pico, BTT Eddy USB) -- the SKR Pico image not run on hardware
 

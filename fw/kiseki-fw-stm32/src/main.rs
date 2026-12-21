@@ -609,6 +609,15 @@ async fn main(_spawner: Spawner) {
     static DEVICE_ID: static_cell::StaticCell<kiseki_proto::DeviceId> =
         static_cell::StaticCell::new();
     let device_id: &'static kiseki_proto::DeviceId = DEVICE_ID.init(device_id);
+    // The driver lines likewise, by reference to a static: the array
+    // captured by value made the compiler assemble the tasks future on
+    // this frame (3.1 KiB on the six-line SV08 main board).
+    #[cfg(driver_lines)]
+    static DRIVER_LINES: static_cell::StaticCell<[Option<drivers::Line>; board::MOTOR_COUNT]> =
+        static_cell::StaticCell::new();
+    #[cfg(driver_lines)]
+    let driver_lines: &'static mut [Option<drivers::Line>; board::MOTOR_COUNT] =
+        DRIVER_LINES.init(driver_lines);
     // Polled through `poll_tasks`, so that the tasks' poll, and its
     // frame, is not inlined into the main task's, above the boot.
     let mut tasks = core::pin::pin!(async move {

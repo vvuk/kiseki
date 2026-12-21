@@ -101,15 +101,18 @@ bfw --test-config fw/test-configs/full/f1-xe-usb-katapult.kdl
 bfw --test-config fw/test-configs/f1-ve-usb-katapult.kdl
 # The SV08 toolhead (STM32F103CB) on USB, its extruder driver on the
 # USART3 single wire. The SV08 main board (STM32F103VE, high density): six
-# driver lines on TIM6/TIM7 and DMA2; it plans, and its build refuses step
-# output on four STEP ports (the F103 builds one), so it has no test
-# config yet. The Mellow Fly SHT36 V3 (RP2040) is a board file without
-# firmware: it plans, and only a build shows its refusal (its driver line
-# is not a UART pin; kiseki-fw-support's test of the RP2040 motor table,
-# `rp2040_motors`).
+# driver lines on TIM6/TIM7 and DMA2; the whole board is refused for its
+# STEP pins on four ports (the F103 builds one; plan and build share the
+# rule), so its test config drives the port D motors only. When step output
+# on several ports is built, this refusal becomes a plan. The Mellow Fly
+# SHT36 V3 (RP2040) is a board file without firmware: it plans, and only a
+# build shows its refusal (its driver line is not a UART pin;
+# kiseki-fw-support's test of the RP2040 motor table, `rp2040_motors`).
 bfw --board sovol-sv08-toolhead
 bfw --test-config fw/test-configs/sv08-toolhead.kdl
-bfw --board sovol-sv08-main
+expect_refusal 'builds step output for one STEP port only; build with the motors of the other ports unused' \
+    cargo fw plan --board sovol-sv08-main
+bfw --test-config fw/test-configs/sv08-main.kdl
 
 # Every device of the representative printer configs.
 bfw --config configs/printers/ender3-skr-mini-test-fixture.kdl --device main

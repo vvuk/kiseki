@@ -237,6 +237,14 @@ pub fn resolve_stm32(
             )
         })?;
     }
+    // The STM32F103 step output writes one STEP port (the build script's
+    // check, the same function).
+    if kiseki_fw_support::chip::Family::of_chip(&d.board.mcu.chip)
+        == Some(kiseki_fw_support::chip::Family::F1)
+    {
+        tables::f1_step_ports(&res, &d.board.mcu.chip)
+            .map_err(|e| fail(&d.origin, format!("board {}: {e}", d.board.id)))?;
+    }
     // The buses, with the spare pins and the motors settled as the build
     // script does: the accelerometer and its SPI bus, the drivers' bus, the
     // I2C bus, the accelerometer's pins, then a bus that is only opened.
