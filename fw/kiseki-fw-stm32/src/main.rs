@@ -21,7 +21,7 @@
 // listed in the `unsafe` register in docs/decisions.md (the exception
 // handlers in panic.rs, the defmt logger and ring in logger.rs, the
 // step-event player in precise_ring.rs, the chip priority switches in
-// chip/g0.rs, chip/h7.rs, chip/f1.rs and chip/f4.rs, the RAM copy in ramtext.rs, and the
+// chip/mod.rs (ARMv7-M) and chip/g0.rs, the RAM copy in ramtext.rs, and the
 // CAN bridge's CCU register and interrupt unmask in can_bridge.rs).
 #![deny(unsafe_code)]
 

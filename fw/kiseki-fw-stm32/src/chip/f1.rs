@@ -259,21 +259,8 @@ pub fn after_init(
         acr.latency().to_bits(),
         acr.prftbe()
     );
-    // The image's limit (a bench image's `steps-per-tick-limit` included);
-    // the derived one too when they differ (as on the other families).
     #[cfg(step_precise_ring)]
-    if board::MAX_STEPS_PER_TICK == crate::precise_ring::LIMITS.steps_per_tick {
-        defmt::warn!(
-            "step output precise-ring on the STM32F103 is EXPERIMENTAL and not run on hardware: 5 kHz motion tick, limit {} steps per motor per motion tick (ESTIMATED costs), some steps late by a few us (Embassy critical sections); default builds use burst",
-            board::MAX_STEPS_PER_TICK
-        );
-    } else {
-        defmt::warn!(
-            "step output precise-ring on the STM32F103 is EXPERIMENTAL and not run on hardware: 5 kHz motion tick, limit {} steps per motor per motion tick (the image's steps-per-tick-limit; derived {}, ESTIMATED costs), some steps late by a few us (Embassy critical sections); default builds use burst",
-            board::MAX_STEPS_PER_TICK,
-            crate::precise_ring::LIMITS.steps_per_tick
-        );
-    }
+    super::warn_precise_ring("STM32F103", "5 kHz", "derived");
     [Ok(()), Ok(())]
 }
 
@@ -859,51 +846,5 @@ pub const PRIO_SCHEME: kiseki_fw_support::irq_prio::Scheme =
 #[cfg(step_precise_ring)]
 const _: () = assert!(embassy_stm32::interrupt::Interrupt::TIM2 as u16 == 28);
 
-/// Every NVIC line to its level, SysTick to the motion level
-/// ([`PRIO_SCHEME`], `kiseki_fw_support::irq_prio`). Same order and
-/// reasons as the G0 and the H7: after `init`, before SysTick and before
-/// any other driver unmasks a line.
-pub fn set_interrupt_priorities(cp: &mut cortex_m::Peripherals) {
-    use kiseki_fw_support::irq_prio::encode;
-    // ARMv7-M: one byte per line, byte access allowed (cortex-m 0.7.10
-    // `src/peripheral/nvic.rs` line 61).
-    for (line, ipr) in cp.NVIC.ipr.iter().take(usize::from(NVIC_LINES)).enumerate() {
-        let level = encode(PRIO_SCHEME.line_level(line as u16), PRIO_BITS);
-        // SAFETY: a plain store to an implemented NVIC priority byte (the
-        // first NVIC_LINES); changing a priority cannot break memory
-        // safety. Lines `init` already enabled (the TIM4 time driver)
-        // change priority while enabled, which the architecture permits
-        // for a line that is not active; main runs in thread mode, so none
-        // is active. Every line gets the HAL level below SysTick, which is
-        // not running yet, except, with precise-ring, TIM2 above it (not
-        // unmasked yet: `precise_ring::start`).
-        #[allow(unsafe_code)]
-        unsafe {
-            ipr.write(level)
-        };
-    }
-    // SAFETY: SHPR3's SysTick byte (cortex-m 0.7.10 `src/peripheral/scb.rs`
-    // line 1089); `unsafe` there because a priority change can break
-    // priority-based (BASEPRI) critical sections, and none are used
-    // (every lock in this firmware is a PRIMASK critical section).
-    #[allow(unsafe_code)]
-    unsafe {
-        cp.SCB.set_priority(
-            cortex_m::peripheral::scb::SystemHandler::SysTick,
-            encode(PRIO_SCHEME.systick, PRIO_BITS),
-        )
-    };
-}
-
-/// The priorities as the registers hold them now.
-pub fn read_priorities(nvic: &cortex_m::peripheral::NVIC) -> kiseki_fw_support::irq_prio::Readback {
-    kiseki_fw_support::irq_prio::Readback::from_raw_for(
-        cortex_m::peripheral::SCB::get_priority(cortex_m::peripheral::scb::SystemHandler::SysTick),
-        nvic.ipr
-            .iter()
-            .take(usize::from(NVIC_LINES))
-            .map(|r| r.read()),
-        PRIO_BITS,
-        PRIO_SCHEME,
-    )
-}
+// `set_interrupt_priorities` and `read_priorities` are the shared
+// ARMv7-M implementation in `chip/mod.rs`.

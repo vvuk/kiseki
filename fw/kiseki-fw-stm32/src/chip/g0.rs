@@ -195,21 +195,8 @@ pub fn after_init(
         acr.icen(),
         acr.icrst()
     );
-    // The image's limit (a bench image's `steps-per-tick-limit` included);
-    // the fitted one too when they differ (K-774 review finding 3).
     #[cfg(step_precise_ring)]
-    if board::MAX_STEPS_PER_TICK == crate::precise_ring::LIMITS.steps_per_tick {
-        defmt::warn!(
-            "timed step output (step-output \"precise-ring\") is EXPERIMENTAL and not run on hardware: limit {} steps per motor per motion tick, some steps late by a few us (Embassy critical sections); default builds use burst",
-            board::MAX_STEPS_PER_TICK
-        );
-    } else {
-        defmt::warn!(
-            "timed step output (step-output \"precise-ring\") is EXPERIMENTAL and not run on hardware: limit {} steps per motor per motion tick (the image's steps-per-tick-limit; fitted {}), some steps late by a few us (Embassy critical sections); default builds use burst",
-            board::MAX_STEPS_PER_TICK,
-            crate::precise_ring::LIMITS.steps_per_tick
-        );
-    }
+    super::warn_precise_ring("STM32G0", "5 kHz", "derived");
     [Ok(()), Ok(())]
 }
 

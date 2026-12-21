@@ -467,21 +467,8 @@ pub fn after_init(
         acr.0,
         acr.latency().to_bits()
     );
-    // The image's limit (a bench image's `steps-per-tick-limit` included);
-    // the derived one too when they differ (as on the G0 and H7).
     #[cfg(step_precise_ring)]
-    if board::MAX_STEPS_PER_TICK == crate::precise_ring::LIMITS.steps_per_tick {
-        defmt::warn!(
-            "step output precise-ring on the STM32F4 is EXPERIMENTAL and not run on hardware: 10 kHz motion tick, limit {} steps per motor per motion tick (ESTIMATED costs), some steps late by a few us (Embassy critical sections); default builds use burst",
-            board::MAX_STEPS_PER_TICK
-        );
-    } else {
-        defmt::warn!(
-            "step output precise-ring on the STM32F4 is EXPERIMENTAL and not run on hardware: 10 kHz motion tick, limit {} steps per motor per motion tick (the image's steps-per-tick-limit; derived {}, ESTIMATED costs), some steps late by a few us (Embassy critical sections); default builds use burst",
-            board::MAX_STEPS_PER_TICK,
-            crate::precise_ring::LIMITS.steps_per_tick
-        );
-    }
+    super::warn_precise_ring("STM32F4", "10 kHz", "derived");
     let tick = match tim2_clock_from_registers() {
         Some(hz) => kiseki_fw_support::boot_check::tick_clock(hz, TIM2_CLOCK_HZ),
         None => kiseki_fw_support::boot_check::tick_clock(0, TIM2_CLOCK_HZ),
@@ -717,57 +704,8 @@ const OTG_IN_ENDPOINTS: usize = 4;
 #[cfg(all(link_usb, feature = "stm32f446ze"))]
 const OTG_IN_ENDPOINTS: usize = 6;
 
-/// The OTG core's IN endpoints, register by register
-/// (`kiseki_fw_support::otg_in_abort`; the same registers as the H7's,
-/// `chip/h7.rs`).
-#[cfg(link_usb)]
-struct OtgFsIn(pac::otg::Otg);
-
-#[cfg(link_usb)]
-impl kiseki_fw_support::otg_in_abort::OtgIn for OtgFsIn {
-    fn endpoints(&self) -> usize {
-        OTG_IN_ENDPOINTS
-    }
-    fn critical<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
-        cortex_m::interrupt::free(|_| f(self))
-    }
-    fn armed(&mut self, ep: usize) -> bool {
-        self.0.diepctl(ep).read().epena()
-    }
-    fn set_nak(&mut self, ep: usize) {
-        self.0.diepctl(ep).modify(|w| w.set_snak(true));
-    }
-    fn nak_effective(&mut self, ep: usize) -> bool {
-        self.0.diepint(ep).read().inepne()
-    }
-    fn disable(&mut self, ep: usize) {
-        self.0.diepctl(ep).modify(|w| {
-            w.set_snak(true);
-            w.set_epdis(true);
-        });
-    }
-    fn clear_flags(&mut self, ep: usize) {
-        self.0.diepint(ep).write(|w| {
-            w.set_inepne(true);
-            w.set_epdisd(true);
-        });
-    }
-    fn fifo(&mut self, ep: usize) -> u8 {
-        self.0.diepctl(ep).read().txfnum()
-    }
-    fn ahb_idle(&mut self) -> bool {
-        self.0.grstctl().read().ahbidl()
-    }
-    fn flush(&mut self, fifo: u8) {
-        self.0.grstctl().write(|w| {
-            w.set_txfflsh(true);
-            w.set_txfnum(fifo);
-        });
-    }
-    fn flushing(&mut self) -> bool {
-        self.0.grstctl().read().txfflsh()
-    }
-}
+// The IN-endpoint abort uses the shared synopsys-core registers
+// (`chip/mod.rs` `OtgInRegs`).
 
 /// The USB stack saw a bus reset: stop every IN transfer the reset
 /// interrupted, as on the H7 (`chip/h7.rs` `usb_bus_reset`; the same
@@ -775,7 +713,10 @@ impl kiseki_fw_support::otg_in_abort::OtgIn for OtgFsIn {
 #[cfg(link_usb)]
 pub fn usb_bus_reset() {
     let r = kiseki_fw_support::otg_in_abort::abort_armed(
-        &mut OtgFsIn(pac::USB_OTG_FS),
+        &mut super::OtgInRegs {
+            regs: pac::USB_OTG_FS,
+            endpoints: OTG_IN_ENDPOINTS,
+        },
         kiseki_fw_support::otg_in_abort::SPIN_LIMIT,
     );
     if r.armed != 0 {
@@ -1005,50 +946,5 @@ pub const PRIO_SCHEME: kiseki_fw_support::irq_prio::Scheme =
 #[cfg(step_precise_ring)]
 const _: () = assert!(embassy_stm32::interrupt::Interrupt::TIM2 as u16 == 28);
 
-/// Every NVIC line to its level, SysTick to the motion level
-/// ([`PRIO_SCHEME`]). Same order and reasons as the G0 and the H7: after
-/// `init`, before SysTick and before any other driver unmasks a line.
-pub fn set_interrupt_priorities(cp: &mut cortex_m::Peripherals) {
-    use kiseki_fw_support::irq_prio::encode;
-    // ARMv7-M: one byte per line, byte access allowed (cortex-m 0.7.10
-    // `src/peripheral/nvic.rs` line 61).
-    for (line, ipr) in cp.NVIC.ipr.iter().take(usize::from(NVIC_LINES)).enumerate() {
-        let level = encode(PRIO_SCHEME.line_level(line as u16), PRIO_BITS);
-        // SAFETY: a plain store to an implemented NVIC priority byte (the
-        // first NVIC_LINES); changing a priority cannot break memory
-        // safety. Lines `init` already enabled (TIM3, the DMA lines) change
-        // priority while enabled, which the architecture permits for a
-        // line that is not active; main runs in thread mode, so none is
-        // active. Every line gets the HAL level below SysTick, which is
-        // not running yet, except, with precise-ring, TIM2 above it (not
-        // unmasked yet: `precise_ring::start`).
-        #[allow(unsafe_code)]
-        unsafe {
-            ipr.write(level)
-        };
-    }
-    // SAFETY: SHPR3's SysTick byte (cortex-m 0.7.10 `src/peripheral/scb.rs`
-    // line 1089); `unsafe` there because a priority change can break
-    // priority-based (BASEPRI) critical sections, and none are used
-    // (every lock in this firmware is a PRIMASK critical section).
-    #[allow(unsafe_code)]
-    unsafe {
-        cp.SCB.set_priority(
-            cortex_m::peripheral::scb::SystemHandler::SysTick,
-            encode(PRIO_SCHEME.systick, PRIO_BITS),
-        )
-    };
-}
-
-/// The priorities as the registers hold them now.
-pub fn read_priorities(nvic: &cortex_m::peripheral::NVIC) -> kiseki_fw_support::irq_prio::Readback {
-    kiseki_fw_support::irq_prio::Readback::from_raw_for(
-        cortex_m::peripheral::SCB::get_priority(cortex_m::peripheral::scb::SystemHandler::SysTick),
-        nvic.ipr
-            .iter()
-            .take(usize::from(NVIC_LINES))
-            .map(|r| r.read()),
-        PRIO_BITS,
-        PRIO_SCHEME,
-    )
-}
+// `set_interrupt_priorities` and `read_priorities` are the shared
+// ARMv7-M implementation in `chip/mod.rs`.
