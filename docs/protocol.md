@@ -824,6 +824,23 @@ Design and safety argument: [thermal.md](thermal.md).
   drops the older samples and restarts the model, its tick extended to the
   wrap nearest the old estimate so extended ticks stay continuous;
   `recover` then spaces 8 samples 50 ms apart.
+- On CAN (`ClockModel::on_can`, by the config's bit rate) the answers just
+  after the tick wraps are shorter: the tick is a variable-length number,
+  and below 2^21 ticks (2.1 s at 1 MHz, 0.26 s at 8 MHz) the answer fits
+  one frame instead of two. The model counts such an answer as one that
+  came later, by the middle of what it can lack: 79 to 270 bit times for
+  the frame, up to 10 for a byte. The other half of that range is added to
+  its error bound. Answers of one frame and those of two are fitted
+  separately, and the fit with the least bound counts. A machine that
+  connects within a few seconds of a wrap on a slow bus can have a figure
+  above the limit for about 3 s. For about 3 s after a wrap a sudden change
+  of the host clock's rate by 30 ppm or more can take the error further
+  past the bound than at other times, because a change is looked for only
+  once 17 answers of the new length are in; the few ppm of an NTP update
+  are covered. On every other link nothing is corrected. A serial link
+  has a weaker form of the effect, as each byte that the answer lacks
+  makes it faster: in simulation the bound rises to about 0.19 ms at 250000
+  baud and 0.34 ms at 115200, just below the default limit of 0.35 ms.
 - Streaming requires a clock model (`Streamer::new` takes one).
 
 ## Links

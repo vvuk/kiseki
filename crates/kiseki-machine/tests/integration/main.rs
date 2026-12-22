@@ -24,6 +24,7 @@ mod advance_live;
 mod bridge;
 mod bringup;
 mod clock_frame;
+mod clock_wrap;
 mod continuous;
 mod corexy_mapping;
 mod determinism;

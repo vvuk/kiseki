@@ -177,6 +177,10 @@ pub struct SimOptions {
     /// `SimTx::firmware_can`, the firmware's CAN path at a bit rate);
     /// `None`: `tx`.
     pub tx_can: Option<kiseki_sim::SimTx>,
+    /// Per device: seconds after its start at which its 32-bit tick wraps
+    /// (by its nominal rate). `None` or missing: at a time of the
+    /// simulator's own.
+    pub tick_wraps_s: Vec<Option<f64>>,
     /// Device ticks per motion tick every simulated device reports and
     /// runs (the simulator's clock is 10 MHz: 500 = 20 kHz); not applied
     /// to an RP2040 device, which keeps its firmware's rates. `None`: the
@@ -633,6 +637,7 @@ impl Default for SimOptions {
             probe_noise: 0.0,
             tx: None,
             tx_can: None,
+            tick_wraps_s: Vec::new(),
             motion_tick_ticks: None,
             step_output: kiseki_sim::SimStepOutput::Burst,
             motor_groups: false,
@@ -1009,7 +1014,13 @@ impl SimPrinter {
             let sc = SimConfig {
                 drift_ppm: pick(&opts.drift_ppm, 75.0),
                 time_scale: opts.time_scale,
-                initial_tick: 0xC000_0000u32.wrapping_add(0x1357_9bdf_u32.wrapping_mul(i as u32)),
+                initial_tick: match opts.tick_wraps_s.get(i).copied().flatten() {
+                    Some(s) => {
+                        let hz = rp.map_or(SimConfig::default().tick_rate_hz, |(hz, _)| hz);
+                        ((s * f64::from(hz)) as i64).wrapping_neg() as u32
+                    }
+                    None => 0xC000_0000u32.wrapping_add(0x1357_9bdf_u32.wrapping_mul(i as u32)),
+                },
                 link: match d.link.kind {
                     LinkClass::Usb => LinkKind::Usb,
                     LinkClass::Can => LinkKind::Can,

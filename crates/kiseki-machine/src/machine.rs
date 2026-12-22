@@ -1528,7 +1528,8 @@ impl Machine {
             // device's state.
             for (d, (client, info)) in cfg.devices.iter().zip(identified) {
                 let clock =
-                    kiseki_host::clock::ClockModel::new(info.caps.tick_rate_hz, client.clock());
+                    kiseki_host::clock::ClockModel::new(info.caps.tick_rate_hz, client.clock())
+                        .on_can(d.can_bitrate);
                 devs.push(Device {
                     client,
                     info,

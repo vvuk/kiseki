@@ -46,8 +46,85 @@ pub struct ClockObs {
     pub host_s: f64,
     /// Extended device tick.
     pub tick: u64,
-    /// Round-trip time.
+    /// Round-trip time. On CAN the longest that it can have been with an
+    /// answer of full length ([`Missing`]).
     pub rtt: Duration,
+    /// How much of `rtt` was not measured but added for that.
+    pub added: Duration,
+    /// How far `host_s` can be off because of it, seconds. The round trip
+    /// is then between `rtt - 4 doubt` and `rtt`.
+    pub doubt: f64,
+    /// Bytes of its tick on the wire, on CAN: 5, 4, or 3 for an answer that
+    /// was a frame shorter. Elsewhere 5, which stands for full length.
+    pub len: u8,
+}
+
+impl ClockObs {
+    /// The round trip as it was measured.
+    fn taken(&self) -> Duration {
+        self.rtt.saturating_sub(self.added)
+    }
+}
+
+/// What an answer on CAN lacks against one with a tick of full length, in
+/// bit times: between `least` and `most`.
+///
+/// The tick travels as a variable-length number of 1 to 5 bytes behind a
+/// header of 3. From 7 bytes on the answer takes a second frame, so for
+/// 2^21 ticks after each wrap (2.1 s at 1 MHz, 0.26 s at 8 MHz) it is a
+/// whole frame shorter than usual. Taken as it is, such a sample would be
+/// the fastest of the window and all others would look late by the frame.
+///
+/// What the frame takes is known only within a range, but it is the same for
+/// every answer that lacks it. So the samples of one frame and those of two
+/// are each fitted by themselves ([`ClockModel::fit_window`]), as if there
+/// were no others, and the range goes into the bound of the fit over the
+/// short ones. The fit with the least bound counts: over the long answers of
+/// before the wrap while they are recent enough, else over the short ones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Missing {
+    least: u32,
+    most: u32,
+    /// Bytes of the tick, 3 for fewer.
+    len: u8,
+}
+
+impl Missing {
+    /// Header of an answer: format, key, sequence number.
+    const HEADER: usize = 3;
+    /// Bytes of a full-length tick.
+    const FULL: usize = 5;
+    /// A second frame that follows the first at once: 4 data bytes without
+    /// stuff bits (44 bits of frame, 32 of data, 3 between frames).
+    const FRAME_LEAST: u32 = 79;
+    /// One that the device hands to its controller only when it next looks,
+    /// a frame time (135 bits) after the first: with that wait, and again
+    /// a frame of the longest kind. This holds for the fastest answers, which
+    /// are the ones that the fit uses: behind other traffic on the bus the
+    /// second frame can wait longer, and the longer round trip shows it.
+    const FRAME_MOST: u32 = 270;
+    /// A byte and its stuff bits.
+    const BYTE_MOST: u32 = 10;
+
+    /// For an answer with `tick`.
+    fn of(tick: Tick) -> Self {
+        let bits = Tick::BITS - tick.leading_zeros();
+        let len = bits.div_ceil(7).max(1) as usize;
+        let frames = |n: usize| kiseki_link::can::frames_for(Self::HEADER + n);
+        // Bytes lacking in frames that both answers have.
+        let (short, frame) = if frames(len) < frames(Self::FULL) {
+            // The last that fits one frame has 3.
+            (3usize.saturating_sub(len), true)
+        } else {
+            (Self::FULL.saturating_sub(len), false)
+        };
+        let bytes = Self::BYTE_MOST * short as u32;
+        Self {
+            least: if frame { Self::FRAME_LEAST } else { 0 },
+            most: bytes + if frame { Self::FRAME_MOST } else { 0 },
+            len: len.max(3) as u8,
+        }
+    }
 }
 
 /// Linear clock model for one device.
@@ -59,6 +136,8 @@ pub struct ClockModel {
     obs: Vec<ClockObs>,
     window: usize,
     nominal_hz: f64,
+    /// Bit rate of the device's CAN bus; `None`: another link.
+    can_bit_rate: Option<u32>,
     /// Fitted rate (ticks per second).
     pub rate: f64,
     /// Fitted tick at epoch.
@@ -270,7 +349,8 @@ impl Fit {
     /// caller from the whole window). One device tick covers the reading's
     /// quantisation. With `hard`, `E_i = rtt_i/2 + 1 tick`: a bound
     /// whatever the split of each round trip (used with too few samples
-    /// for the statistical terms, [`MIN_STAT`]).
+    /// for the statistical terms, [`MIN_STAT`]). Either has the sample's
+    /// own doubt on top ([`ClockObs::doubt`], 0 but on CAN).
     fn new(v: &[ClockObs], nominal_hz: f64, min_gap: f64, hard: bool) -> Option<Self> {
         let first = *v.first()?;
         let n = v.len() as f64;
@@ -292,7 +372,7 @@ impl Fit {
         let tick_s = 1.0 / nominal_hz.max(1.0);
         let kept: Vec<(f64, f64)> = if hard || v.len() < 3 {
             v.iter()
-                .map(|o| (o.host_s, o.rtt.as_secs_f64() / 2.0 + tick_s))
+                .map(|o| (o.host_s, o.rtt.as_secs_f64() / 2.0 + tick_s + o.doubt))
                 .collect()
         } else {
             let rtt_min = first.rtt.as_secs_f64();
@@ -308,7 +388,7 @@ impl Fit {
                 .map(|o| {
                     (
                         o.host_s,
-                        (o.rtt.as_secs_f64() - rtt_min) / 2.0 + spread + tick_s,
+                        (o.rtt.as_secs_f64() - rtt_min) / 2.0 + spread + tick_s + o.doubt,
                     )
                 })
                 .collect()
@@ -339,10 +419,21 @@ impl ClockModel {
             obs: Vec::new(),
             window: WINDOW,
             nominal_hz: f64::from(nominal_hz),
+            can_bit_rate: None,
             rate: f64::from(nominal_hz),
             offset: 0.0,
             quality: Quality::default(),
         }
+    }
+
+    /// The device is on a CAN bus of `bit_rate` bit/s (`None`: on another
+    /// link, which is how a model begins). The answers just after the tick
+    /// wraps are shorter there. The model allows for what they lack, and
+    /// for what is not known about it.
+    #[must_use]
+    pub fn on_can(mut self, bit_rate: Option<u32>) -> Self {
+        self.can_bit_rate = bit_rate.filter(|b| *b > 0);
+        self
     }
 
     /// Longest gap between two samples, seconds, after which the older
@@ -362,9 +453,26 @@ impl ClockModel {
     /// (minutes of extrapolation are far inside half a wrap), so extended
     /// ticks stay continuous for every caller; the old samples are not
     /// mixed into the new fit (ksk-c539).
+    ///
+    /// On CAN an answer that is shorter than usual counts as one that came
+    /// later ([`Missing`]): its midpoint takes the middle of what it can
+    /// lack, and the rest is its doubt.
     pub fn add(&mut self, sent: Instant, tick: Tick, received: Instant) {
-        let rtt = received.saturating_duration_since(sent);
-        let mid = sent + rtt / 2;
+        let taken = received.saturating_duration_since(sent);
+        let (mut mid, mut rtt) = (sent + taken / 2, taken);
+        let (mut added, mut doubt, mut len) = (Duration::ZERO, 0.0, Missing::FULL as u8);
+        if let Some(rate) = self.can_bit_rate {
+            let m = Missing::of(tick);
+            let time =
+                |bits: u32| Duration::from_nanos(u64::from(bits) * 1_000_000_000 / u64::from(rate));
+            let (least, most) = (time(m.least), time(m.most));
+            // Half of the middle between the two.
+            mid += (least + most) / 4;
+            doubt = most.saturating_sub(least).as_secs_f64() / 4.0;
+            added = most;
+            rtt += added;
+            len = m.len;
+        }
         let host_s = mid.saturating_duration_since(self.epoch).as_secs_f64();
         let tick = match self.obs.last() {
             Some(last) if host_s - last.host_s > self.stale_gap_s() => {
@@ -376,7 +484,14 @@ impl ClockModel {
             }
             _ => self.ext.extend(tick),
         };
-        self.obs.push(ClockObs { host_s, tick, rtt });
+        self.obs.push(ClockObs {
+            host_s,
+            tick,
+            rtt,
+            added,
+            doubt,
+            len,
+        });
         if self.obs.len() > self.window {
             self.obs.remove(0);
         }
@@ -385,12 +500,12 @@ impl ClockModel {
 
     /// Round-trip time of the newest exchange.
     pub fn last_rtt(&self) -> Option<Duration> {
-        self.obs.last().map(|o| o.rtt)
+        self.obs.last().map(ClockObs::taken)
     }
 
     /// Least round-trip time in the model's window.
     pub fn min_rtt(&self) -> Option<Duration> {
-        self.obs.iter().map(|o| o.rtt).min()
+        self.obs.iter().map(ClockObs::taken).min()
     }
 
     /// Round trip a request is expected to take now: the median of the
@@ -402,7 +517,7 @@ impl ClockModel {
         let n = self.obs.len().min(RECENT_RTT_SAMPLES);
         let mut v: Vec<Duration> = self.obs[self.obs.len() - n..]
             .iter()
-            .map(|o| o.rtt)
+            .map(ClockObs::taken)
             .collect();
         v.sort();
         let med = *v.get(v.len() / 2)?;
@@ -470,12 +585,33 @@ impl ClockModel {
         }
     }
 
-    /// The best candidate fit over the window, `None` without one.
+    /// The best candidate fit over the window, `None` without one: over the
+    /// samples of two frames or those of one ([`Missing`]). Those of two are
+    /// also tried by each length of the tick: a byte that takes less than
+    /// allowed for would else let the fit stay with old samples. Off CAN all
+    /// samples are of full length, and this is one fit over the window.
     fn fit_window(&self, last_s: f64) -> Option<Fit> {
+        let full = |o: &ClockObs| usize::from(o.len) == Missing::FULL;
+        if self.obs.iter().all(full) {
+            return self.fit_samples(self.obs.clone(), last_s);
+        }
+        let mut best: Option<Fit> = None;
+        for lens in [5..=5, 4..=5, 4..=4, 3..=3] {
+            let v = self.obs.iter().filter(|o| lens.contains(&o.len)).copied();
+            if let Some(f) = self.fit_samples(v.collect(), last_s)
+                && best.as_ref().is_none_or(|b| f.u < b.u)
+            {
+                best = Some(f);
+            }
+        }
+        best
+    }
+
+    /// The best candidate fit over the samples `v`.
+    fn fit_samples(&self, mut v: Vec<ClockObs>, last_s: f64) -> Option<Fit> {
         // Fastest first; among equal round trips the newest first (a link
         // with a constant round trip would otherwise keep the oldest
         // samples and extrapolate from them).
-        let mut v: Vec<ClockObs> = self.obs.clone();
         v.sort_by(|a, b| a.rtt.cmp(&b.rtt).then(b.host_s.total_cmp(&a.host_s)));
         if v.len() < 2 {
             return None;
@@ -509,7 +645,9 @@ impl ClockModel {
 
     /// A break in the window's residuals: the newest samples sit off the
     /// line the older ones follow, by more than their scatter explains.
-    /// Returns how many newest samples to keep.
+    /// Returns how many newest samples to keep. On CAN only the samples
+    /// count whose answers took as many frames as the newest one's,
+    /// once there are more than [`MIN_SHRINK`] of them.
     ///
     /// The residuals of every sample of the window (against fit `f`) are
     /// first corrected for the part that goes with the round trip (a
@@ -525,13 +663,25 @@ impl ClockModel {
     /// fraction of a second to a few seconds, depending on its size and the
     /// link's scatter.
     fn trend_break(&self, f: &Fit) -> Option<usize> {
-        let n = self.obs.len();
-        let rtt_min = self.min_rtt()?.as_secs_f64();
+        let short = |o: &ClockObs| o.len < 4;
+        let newest = short(self.obs.last()?);
+        let same = |o: &&ClockObs| short(o) == newest;
+        let n = self.obs.iter().filter(same).count();
+        if n <= MIN_SHRINK {
+            return None;
+        }
+        let rtt_min = self.obs.iter().filter(same).map(|o| o.rtt).min()?;
+        let rtt_min = rtt_min.as_secs_f64();
         let floor = f.quality.kept.first()?.1;
+        // What the bytes that some of them lack can explain.
+        let doubt = self.obs.iter().filter(same).map(|o| o.doubt);
+        let (least, most) = doubt.fold((f64::INFINITY, 0.0), |(a, b), d| (d.min(a), d.max(b)));
+        let bytes = 2.0 * (most - least);
         let rate = f.rate.max(1.0);
         let pts: Vec<(f64, f64, f64)> = self
             .obs
             .iter()
+            .filter(same)
             .map(|o| {
                 let r = (o.tick as f64 - (f.offset + f.rate * o.host_s)) / rate;
                 (o.host_s, r, o.rtt.as_secs_f64() - rtt_min)
@@ -598,8 +748,11 @@ impl ClockModel {
                         0.0
                     })
                 .sqrt();
-            if d.abs() > BREAK_Z * se && d.abs() > BREAK_FLOOR_FRACTION * floor {
-                return Some(s);
+            if d.abs() > BREAK_Z * se && d.abs() > BREAK_FLOOR_FRACTION * floor + bytes {
+                // With those of another length among them.
+                let from = suf.first()?.0;
+                let first = self.obs.iter().position(|o| o.host_s >= from)?;
+                return Some(self.obs.len() - first);
             }
         }
         None
@@ -615,7 +768,9 @@ impl ClockModel {
         let Some(&(_, floor)) = f.quality.kept.first() else {
             return 0.0;
         };
-        let Some(rtt_min) = self.min_rtt() else {
+        // The least that a round trip can have been.
+        let least = |o: &ClockObs| o.rtt.saturating_sub(Duration::from_secs_f64(4.0 * o.doubt));
+        let Some(rtt_min) = self.obs.iter().map(least).min() else {
             return 0.0;
         };
         let rate = f.rate.max(1.0);
@@ -625,7 +780,8 @@ impl ClockModel {
                 let r = (o.tick as f64 - (f.offset + f.rate * o.host_s)) / rate;
                 let allow = (o.rtt.saturating_sub(rtt_min)).as_secs_f64() / 2.0
                     + floor
-                    + f.quality.bound(o.host_s);
+                    + f.quality.bound(o.host_s)
+                    + o.doubt;
                 r.abs() - allow
             })
             .fold(0.0, f64::max)
