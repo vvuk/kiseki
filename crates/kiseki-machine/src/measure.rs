@@ -573,6 +573,8 @@ impl Machine {
         let expected = total * f64::from(check.sample_rate);
         // Take the batches into the assembler; stop the excitation (once)
         // with a reason when the stream ends or loses too much.
+        let mut clocks = ClockTrack::new(dev);
+        clocks.mark(&self.inner.lock(), clock.now());
         let mut take = |g: &mut Inner, stream: &mut AccelStream, moving: bool| -> Option<String> {
             let got = g.devs[dev].client.take_accel();
             if !got.is_empty() {
@@ -581,6 +583,7 @@ impl Machine {
             for b in got {
                 let _ = stream.push(&b);
             }
+            clocks.mark(g, clock.now());
             if let Some(e) = stream.ended() {
                 return Some(stream_end_text(e));
             }
@@ -766,30 +769,27 @@ impl Machine {
             }
             MachineError::Resonance(msg)
         };
-        let (rec, lost, align) = {
+        let (kind, tick_rate) = {
+            let g = self.inner.lock();
+            let ticks = g.devs[dev].info.caps.tick_rate_hz.max(1);
+            (g.cfg.accelerometers[acc].kind, f64::from(ticks))
+        };
+        let nominal = Nominal::new(tick_rate, f64::from(check.sample_rate));
+        // Without the machine's lock: a stop or a heater must not wait for
+        // the fit of a minute's reads.
+        let (rec, lost, timed) =
+            recording(kind, &nominal, &stream, &clocks, &end, req.test_time_shift)
+                .map_err(with_hint)?;
+        let align = {
             let mut g = self.inner.lock();
-            let kind = g.cfg.accelerometers[acc].kind;
-            let r = recording(
-                &g,
-                dev,
-                kind,
-                &stream,
-                &end,
-                check.sample_rate,
-                req.test_time_shift,
-            );
-            if let Ok((rec, _, _)) = &r {
-                g.last_timing = Some((
-                    end.epoch,
-                    rec.3.iter().copied().zip(rec.0.iter().copied()).collect(),
-                ));
-            }
-            r
-        }
-        .map_err(|e| match e {
-            MachineError::Resonance(m) => with_hint(m),
-            e => e,
-        })?;
+            g.last_timing = Some((
+                end.epoch,
+                rec.3.iter().copied().zip(rec.0.iter().copied()).collect(),
+            ));
+            // The motion devices' clock models add their uncertainty (the
+            // commanded motion's own time base).
+            align_bound(&g, dev, timed, clocks.motion.clone())
+        };
         // NaN refuses too.
         let align_ms = align.bound_ms;
         if align_ms.partial_cmp(&ALIGN_MAX_MS) != Some(std::cmp::Ordering::Less) {
@@ -821,32 +821,29 @@ impl Machine {
 }
 
 /// Times, sensor values (mm/s²) and the commanded acceleration at the same
-/// instants, from the stream: one timing fit per stretch between chip FIFO
+/// instants, from the stream: the sample times per stretch between chip FIFO
 /// overflows (an overflow loses samples before any index is given, so
 /// the indices after it no longer follow the same line).
 /// Times are print time of the excitation's run (its epoch is 0, where
 /// the schedule starts). Returns the arrays (times, values, commanded,
-/// sample indices), the samples lost and the alignment bound, ms.
+/// sample indices), the samples lost, and for [`align_bound`] every sample's
+/// stretch and errors.
 #[allow(clippy::type_complexity)]
 fn recording(
-    g: &Inner,
-    dev: usize,
     kind: AccelKind,
+    nominal: &Nominal,
     stream: &AccelStream,
+    clocks: &ClockTrack,
     end: &crate::queue::ExciteEnd,
-    rate: u16,
     shift: f64,
 ) -> Result<
     (
         (Vec<f64>, Vec<[f64; 3]>, Vec<f64>, Vec<u64>),
         u64,
-        AlignBound,
+        Vec<(u64, f64, f64)>,
     ),
-    MachineError,
+    String,
 > {
-    let dv = &g.devs[dev];
-    let tick_rate = f64::from(dv.info.caps.tick_rate_hz.max(1));
-    let nominal = Nominal::new(tick_rate, f64::from(rate));
     let ov: Vec<u64> = stream.overflows().to_vec();
     let samples = stream.samples();
     // Stretches [lo, hi) of indices between overflow flags.
@@ -857,34 +854,37 @@ fn recording(
     let (t_lo, t_hi) = (-0.2, sched.duration() + 0.2);
     let mut out = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mut lost = stream.lost();
-    let mut timed: Vec<(u64, f64, Instant)> = Vec::new();
+    let mut timed: Vec<(u64, f64, f64)> = Vec::new();
     // The last timed sample of the previous stretch: a chip FIFO overflow
     // loses samples that never get an index, so what it lost is counted
     // from the time between the stretches.
     let mut prev: Option<f64> = None;
     for w in bounds.windows(2) {
         let (lo, hi) = (w[0], w[1]);
-        let fit = stream.fit_range(lo, hi, &nominal);
+        let times = stream.times(lo, hi, nominal).map(|(t, _)| t);
         for s in samples.iter().filter(|s| s.index >= lo && s.index < hi) {
-            let Some(fit) = fit else {
+            let Some(times) = &times else {
                 lost += 1;
                 continue;
             };
+            let (tick, error) = times.at(s.index);
             if let Some(p) = prev.take()
-                && fit.period > 0.0
+                && times.fit.period > 0.0
             {
-                let missed = ((fit.tick_of(s.index) - p) / fit.period).round() - 1.0;
+                let missed = ((tick - p) / times.fit.period).round() - 1.0;
                 if missed > 0.0 {
                     lost += missed as u64;
                 }
             }
-            let tick = fit.tick_of(s.index);
-            let at = dv.clock.instant_at(tick);
+            let Some((at, clock_s)) = clocks.at(tick) else {
+                lost += 1;
+                continue;
+            };
             let t = pt(end.epoch, at) + shift;
             if t < t_lo || t > t_hi {
                 continue;
             }
-            timed.push((lo, fit.error, at));
+            timed.push((lo, error, clock_s));
             let gv = raw_to_g(kind, RANGE, s.raw);
             out.0.push(t);
             out.1.push(gv.map(|v| v * G_MM_S2));
@@ -894,25 +894,24 @@ fn recording(
         prev = samples
             .iter()
             .rfind(|s| s.index >= lo && s.index < hi)
-            .and_then(|s| fit.map(|f| f.tick_of(s.index)));
+            .and_then(|s| times.as_ref().map(|t| t.at(s.index).0));
     }
     if out.0.is_empty() {
-        return Err(MachineError::Resonance(
+        return Err(
             "no accelerometer sample could be timed (the stream's reads did not give a timing fit)"
                 .into(),
-        ));
+        );
     }
-    // The motion devices' clock models add their uncertainty (the
-    // commanded motion's own time base).
-    Ok((out, lost, align_bound(g, dev, timed, end.epoch)))
+    Ok((out, lost, timed))
 }
 
 /// The alignment bound of a recording ([`ALIGN_MAX_MS`]) with its terms,
 /// ms. The bound is the worst, over the samples, of the stretch fit's
 /// stated error plus the accelerometer device's clock uncertainty at the
 /// sample (`fit_ms` and `clock_ms` are those two at that worst sample),
-/// plus the largest clock uncertainty among the motion devices at the
-/// run's epoch (`motion_ms`).
+/// plus the largest clock uncertainty among the motion devices while the
+/// run was committed (`motion_ms`). Both clock terms are of the clock model
+/// as it was then ([`ClockTrack`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct AlignBound {
     /// The bound, ms (what `resonance.measure` compares with
@@ -938,7 +937,7 @@ impl AlignBound {
     /// device's. `accel_device` names the accelerometer's device.
     pub fn dominant(&self, accel_device: &str) -> String {
         if self.fit_ms > self.clock_ms && self.fit_ms > self.motion_ms {
-            "the timing fit is too poor: the read times bend away from one line".into()
+            "the timing fit is too poor: the chip's rate changes too fast, or its reads came too irregularly".into()
         } else if self.motion_ms > self.clock_ms {
             format!(
                 "the clock model of device `{}` is too poor",
@@ -964,43 +963,102 @@ fn one_way_s(can_bitrate: Option<u32>) -> f64 {
 /// first read, so all its times are late by it.
 const COUNT_TO_READ_S: f64 = 140e-6;
 
-/// The alignment bound over `samples` (stretch's first index, the stretch
-/// fit's stated error in ticks, the sample's host instant by the final
-/// clock model of device `dev`) and the motion devices' clocks at
-/// `motion_at`. Shared by `resonance.measure` and `accel.record`.
+/// The device clocks as their models had them while a stream ran.
+///
+/// A model knows only the last seconds: run back over a whole sweep it is
+/// off by far more than it was when the samples came. The motion was timed
+/// by the model of its moment too (the queue takes the current one at every
+/// commit).
+pub(crate) struct ClockTrack {
+    dev: usize,
+    /// Tick of `dev`, its host instant, and how far that can be off, s.
+    marks: Vec<(f64, Instant, f64)>,
+    /// The largest clock uncertainty of a motion device so far, s.
+    pub motion: (f64, Option<String>),
+}
+
+impl ClockTrack {
+    pub fn new(dev: usize) -> Self {
+        Self {
+            dev,
+            marks: Vec::new(),
+            motion: (0.0, None),
+        }
+    }
+
+    /// Note the models at `now`. Before the first sample, and then every few
+    /// ten ms to after the last.
+    pub fn mark(&mut self, g: &Inner, now: Instant) {
+        let c = &g.devs[self.dev].clock;
+        let tick = c.tick_at_f64(now);
+        if self.marks.last().is_none_or(|m| m.0 < tick) {
+            let u = c.uncertainty(now).as_secs_f64();
+            self.marks.push((tick, now, u));
+        }
+        // What is committed now moves up to a horizon later.
+        let m = motion_clock(g, self.dev, now + g.opts.queue.horizon);
+        if m.0 > self.motion.0 {
+            self.motion = m;
+        }
+    }
+
+    /// Host instant of `tick`, and how far it can be off, s. `None` with
+    /// fewer than two marks.
+    pub fn at(&self, tick: f64) -> Option<(Instant, f64)> {
+        let i = self.marks.partition_point(|m| m.0 <= tick);
+        let i = i.clamp(1, self.marks.len().max(2) - 1);
+        let (a, b) = (self.marks.get(i - 1)?, self.marks.get(i)?);
+        let s = (b.1 - a.1).as_secs_f64() * (tick - a.0) / (b.0 - a.0);
+        let at = if s >= 0.0 {
+            a.1 + Duration::from_secs_f64(s)
+        } else {
+            a.1.checked_sub(Duration::from_secs_f64(-s))?
+        };
+        Some((at, a.2.max(b.2)))
+    }
+}
+
+/// The largest clock uncertainty among the motion devices at `at`, s, and
+/// the device that has it, for samples of an accelerometer on device `dev`.
+pub(crate) fn motion_clock(g: &Inner, dev: usize, at: Instant) -> (f64, Option<String>) {
+    let mut worst = (0.0f64, None);
+    for m in &g.motors {
+        let mut u = g.devs[m.device].clock.uncertainty(at).as_secs_f64();
+        // What is wrong with one clock both ways cancels.
+        if m.device != dev {
+            u += one_way_s(g.cfg.devices[m.device].can_bitrate);
+        }
+        if u > worst.0 {
+            worst = (u, Some(m.device));
+        }
+    }
+    (worst.0, worst.1.map(|d| g.cfg.devices[d].name.clone()))
+}
+
+/// The alignment bound over `samples` (stretch's first index, how far its
+/// tick can be off in ticks, and how far the clock model of device `dev` in
+/// s) and the motion devices' clocks ([`motion_clock`]). Shared by
+/// `resonance.measure`, `accel.record` and the live streams.
 pub(crate) fn align_bound(
     g: &Inner,
     dev: usize,
-    samples: impl IntoIterator<Item = (u64, f64, Instant)>,
-    motion_at: Instant,
+    samples: impl IntoIterator<Item = (u64, f64, f64)>,
+    (motion_s, motion_device): (f64, Option<String>),
 ) -> AlignBound {
-    let dv = &g.devs[dev];
-    let tick_rate = f64::from(dv.info.caps.tick_rate_hz.max(1));
+    let tick_rate = f64::from(g.devs[dev].info.caps.tick_rate_hz.max(1));
+    let one_way = one_way_s(g.cfg.devices[dev].can_bitrate);
     let mut worst = 0.0f64;
-    let one_way = |d: usize| one_way_s(g.cfg.devices[d].can_bitrate);
     let (mut fit_s, mut clock_s) = (0.0f64, 0.0f64);
     let mut stretch_from = None;
-    for (from, err_ticks, at) in samples {
+    for (from, err_ticks, clock) in samples {
         let f = err_ticks / tick_rate + COUNT_TO_READ_S;
-        let c = dv.clock.uncertainty(at).as_secs_f64() + one_way(dev);
+        let c = clock + one_way;
         // As `f64::max`: a NaN never becomes the worst.
         if f + c > worst {
             (worst, fit_s, clock_s) = (f + c, f, c);
             stretch_from = Some(from);
         } else if stretch_from.is_none() && !(f + c).is_nan() {
             stretch_from = Some(from);
-        }
-    }
-    let (mut motion_s, mut motion_device) = (0.0f64, None);
-    for m in &g.motors {
-        let mut u = g.devs[m.device].clock.uncertainty(motion_at).as_secs_f64();
-        // What is wrong with one clock both ways cancels.
-        if m.device != dev {
-            u += one_way(m.device);
-        }
-        if u > motion_s {
-            motion_s = u;
-            motion_device = Some(g.cfg.devices[m.device].name.clone());
         }
     }
     AlignBound {
@@ -1036,11 +1094,42 @@ mod align_tests {
         }
     }
 
+    /// A tick's host time is by the clock as it was around it, whatever the
+    /// clock was like later, and no better known than at the worse of the
+    /// two marks.
+    #[test]
+    fn a_tick_is_timed_by_the_clock_of_its_moment() {
+        let t0 = kiseki_time::Clock::real().now() + Duration::from_secs(10);
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        let mut c = ClockTrack::new(0);
+        assert!(c.at(0.0).is_none());
+        c.marks.push((1000.0, ms(0), 1e-4));
+        assert!(c.at(1000.0).is_none(), "one mark has no rate");
+        c.marks.push((1050.0, ms(50), 3e-4));
+        c.marks.push((1200.0, ms(100), 5e-3));
+        assert_eq!(c.at(1000.0), Some((ms(0), 3e-4)));
+        assert_eq!(c.at(1010.0).unwrap().1, 3e-4);
+        let near = |tick: f64, want: Instant| {
+            let at = c.at(tick).unwrap().0;
+            let off = at.max(want) - at.min(want);
+            assert!(off < Duration::from_nanos(10), "{tick}: {off:?}");
+        };
+        near(1010.0, ms(10));
+        near(1125.0, ms(75));
+        assert_eq!(c.at(1125.0).unwrap().1, 5e-3);
+        // Outside the marks by the pair at that end.
+        near(990.0, t0 - Duration::from_millis(10));
+        near(1230.0, ms(110));
+    }
+
     /// K-642: the refusal names the larger term.
     #[test]
     fn the_dominant_term_is_named() {
         let t = bound(15.0, 0.14, 0.1).dominant("tool");
-        assert!(t.contains("timing fit") && t.contains("bend away"), "{t}");
+        assert!(
+            t.contains("timing fit") && t.contains("rate changes"),
+            "{t}"
+        );
         let t = bound(0.5, 6.0, 0.1).dominant("tool");
         assert_eq!(t, "the clock model of device `tool` is too poor");
         let t = bound(0.5, 0.2, 4.0).dominant("tool");

@@ -1993,7 +1993,7 @@ pub struct AccelFitInfo {
     pub late: u64,
     /// The largest residual above the line of the reads used, ticks.
     pub spread_ticks: f64,
-    /// The fit's stated error (one period plus the spread), ticks.
+    /// How far a sample's time can be off, ticks.
     pub error_ticks: f64,
     /// The same, ms.
     pub error_ms: f64,
@@ -2030,7 +2030,7 @@ pub struct AccelClockInfo {
 }
 
 /// The alignment bound of a recording: what `resonance.measure` compares
-/// with its 3 ms limit, from the final clock models, ms.
+/// with its 3 ms limit, by the clock models as they were meanwhile, ms.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AccelAlignInfo {
     /// The bound.
@@ -2121,8 +2121,7 @@ pub struct AccelRecordResult {
     pub stretches: Vec<AccelStretchInfo>,
     /// Every device's clock model, the accelerometer's first.
     pub clocks: Vec<AccelClockInfo>,
-    /// The alignment bound (final clock models); absent from an older
-    /// daemon.
+    /// The alignment bound; absent from an older daemon.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub align: Option<AccelAlignInfo>,
 }

@@ -7,7 +7,7 @@
 //! recorded for a given time, nothing moved. For the hardware tests of a
 //! sensor and its link: the samples with their summary (per-axis mean and
 //! noise, the raw words' low bits, gaps, overflows, batch statuses), the
-//! sample-timing fit ([`AccelStream::fit`]) over the whole stream and per
+//! sample times ([`AccelStream::times`]) over the whole stream and per
 //! stretch between FIFO overflows, and every device clock model's
 //! uncertainty over the recording.
 //!
@@ -19,7 +19,7 @@
 //! its time limit should the stop not get through.
 
 use crate::machine::Inner;
-use crate::measure::{AlignBound, align_bound};
+use crate::measure::{AlignBound, ClockTrack, align_bound};
 use crate::{Machine, MachineError, State};
 use kiseki_host::accel::{AccelEnd, AccelFit, AccelGap, AccelStream, FitRead, Nominal, raw_to_g};
 use kiseki_proto::{AccelConfig, AccelKind, AccelRange, AccelRate, AccelStatus};
@@ -153,7 +153,8 @@ pub struct AccelRecording {
     pub overflows: Vec<u64>,
     /// The samples' figures.
     pub stats: AxisStats,
-    /// The fit over the whole stream.
+    /// The fit over the whole stream: with overflows one line through all of
+    /// it, else its one stretch's.
     pub whole: Option<AccelFit>,
     /// The fit per stretch between overflows (one stretch without any).
     pub stretches: Vec<RecordStretch>,
@@ -163,8 +164,8 @@ pub struct AccelRecording {
     pub reads: Vec<RecordedRead>,
     /// Every device's clock model (the accelerometer's first).
     pub clocks: Vec<ClockSpan>,
-    /// The alignment bound `resonance.measure` would use, from the final
-    /// clock models once the stream has ended.
+    /// The alignment bound `resonance.measure` would use, by the clock
+    /// models as they were while the samples came.
     pub align: AlignBound,
 }
 
@@ -250,7 +251,9 @@ pub fn axis_stats(kind: AccelKind, range: AccelRange, samples: &[RecordedSample]
     st
 }
 
-/// The fits, the timed samples and the reads of a stream.
+/// The fits, the timed samples and the reads of a stream, and for every
+/// sample with a time: its stretch's first index, how far its tick can be
+/// off, and the tick.
 #[allow(clippy::type_complexity)]
 fn timing(
     stream: &AccelStream,
@@ -260,18 +263,19 @@ fn timing(
     Vec<RecordStretch>,
     Vec<RecordedSample>,
     Vec<RecordedRead>,
+    Vec<(u64, f64, f64)>,
 ) {
-    let whole = stream.fit(nominal);
     let mut bounds = vec![0u64];
     bounds.extend(stream.overflows().iter().copied().filter(|&o| o > 0));
     bounds.push(u64::MAX);
     let mut stretches = Vec::new();
     let mut samples = Vec::with_capacity(stream.samples().len());
     let mut reads = Vec::new();
+    let mut timed = Vec::with_capacity(stream.samples().len());
     for w in bounds.windows(2) {
         let (lo, hi) = (w[0], w[1]);
-        let fr = stream.fit_range_reads(lo, hi, nominal);
-        let fit = fr.as_ref().map(|(f, _)| *f);
+        let times = stream.times(lo, hi, nominal);
+        let fit = times.as_ref().map(|(t, _)| t.fit);
         let mut n = 0u64;
         for s in stream
             .samples()
@@ -279,13 +283,15 @@ fn timing(
             .filter(|s| s.index >= lo && s.index < hi)
         {
             n += 1;
+            let at = times.as_ref().map(|(t, _)| t.at(s.index));
+            timed.extend(at.map(|(tick, error)| (lo, error, tick)));
             samples.push(RecordedSample {
                 index: s.index,
-                tick: fit.map(|f| f.tick_of(s.index)),
+                tick: at.map(|a| a.0),
                 raw: s.raw,
             });
         }
-        match fr {
+        match times {
             Some((_, rs)) => reads.extend(rs.iter().map(|r: &FitRead| RecordedRead {
                 index: r.index,
                 tick: r.tick,
@@ -309,7 +315,11 @@ fn timing(
             fit,
         });
     }
-    (whole, stretches, samples, reads)
+    let whole = match stretches.as_slice() {
+        [one] => one.fit,
+        _ => stream.fit(nominal),
+    };
+    (whole, stretches, samples, reads, timed)
 }
 
 pub(crate) fn end_text(e: AccelEnd) -> String {
@@ -579,6 +589,7 @@ impl Machine {
             last_batch: clock.now(),
         };
         let mut clocks: Vec<ClockSpan> = Vec::new();
+        let mut track = ClockTrack::new(dev);
         let start = clock.now();
         let end_at = start + Duration::from_secs_f64(req.seconds);
         let mut said = 0u64;
@@ -594,8 +605,9 @@ impl Machine {
                 }
             }
         };
-        let sample_clocks = |g: &Inner, clocks: &mut Vec<ClockSpan>| {
+        let mut sample_clocks = |g: &Inner, clocks: &mut Vec<ClockSpan>| {
             let now = clock.now();
+            track.mark(g, now);
             let mut order: Vec<usize> = vec![dev];
             order.extend((0..g.devs.len()).filter(|&d| d != dev));
             for (i, d) in order.into_iter().enumerate() {
@@ -663,6 +675,7 @@ impl Machine {
             clock.sleep(DRAIN);
             let mut g = self.inner.lock();
             take(&mut g, &mut stream, &mut tally);
+            sample_clocks(&g, &mut clocks);
         }
         let end = end.unwrap_or_else(|| {
             match stream.ended() {
@@ -671,27 +684,14 @@ impl Machine {
                 None => format!("stopped after the {} s asked", req.seconds),
             }
         });
-        let (whole, stretches, samples, reads) = timing(&stream, &nominal);
-        // The bound `resonance.measure` would get from these samples, by
-        // the final clock model (the one it uses), the motion devices'
-        // clocks at the stop.
+        let (whole, stretches, samples, reads, timed) = timing(&stream, &nominal);
+        // The bound `resonance.measure` would get from these samples.
         let align = {
-            let g = self.inner.lock();
-            let clock_model = &g.devs[dev].clock;
-            let timed = stretches.iter().filter_map(|st| {
-                let fit = st.fit?;
-                Some((st, fit))
-            });
-            let items: Vec<(u64, f64, std::time::Instant)> = timed
-                .flat_map(|(st, fit)| {
-                    samples
-                        .iter()
-                        .filter(move |s| s.index >= st.from && st.to.is_none_or(|t| s.index < t))
-                        .filter_map(|s| s.tick)
-                        .map(move |tick| (st.from, fit.error, clock_model.instant_at(tick)))
-                })
-                .collect();
-            align_bound(&g, dev, items, stopped)
+            let timed = timed
+                .into_iter()
+                .filter_map(|(from, error, tick)| Some((from, error, track.at(tick)?.1)));
+            let motion = track.motion.clone();
+            align_bound(&self.inner.lock(), dev, timed, motion)
         };
         Ok(AccelRecording {
             accel: req.accel.clone(),

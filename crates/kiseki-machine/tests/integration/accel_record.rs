@@ -145,8 +145,8 @@ fn a_recording_at_rest_summarises_the_stream() {
     );
     assert!(al.bound_ms < kiseki_machine::ALIGN_MAX_MS, "{al:?}");
     // Every read counts, so the sample times are far better known than one
-    // sample period (0.62 ms).
-    assert!(al.fit_ms - 0.14 < 0.1, "{al:?}");
+    // sample period (0.62 ms), with what a drift of the rate may add.
+    assert!(al.fit_ms - 0.14 < 0.2, "{al:?}");
     assert_eq!(r.m.state(), State::Configured);
     assert_eq!(r.m.position().motors, before);
     // The chip read only what the stream asked.

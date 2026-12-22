@@ -640,7 +640,7 @@ pub fn accel_record_lines(r: &crate::AccelRecordResult) -> Vec<String> {
             None => format!("{:.3} ms", a.motion_ms),
         };
         out.push(format!(
-            "alignment bound (final clock models; `resonance.measure` refuses at {} ms): {:.3} ms = timing fit {:.3} ms + clock model `{}` {:.3} ms + motion devices' clock models {motion}{which}",
+            "alignment bound (`resonance.measure` refuses at {} ms): {:.3} ms = timing fit {:.3} ms + clock model `{}` {:.3} ms + motion devices' clock models {motion}{which}",
             a.limit_ms, a.bound_ms, a.fit_ms, r.device, a.clock_ms
         ));
     }

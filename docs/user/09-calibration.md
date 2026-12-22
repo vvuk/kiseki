@@ -649,13 +649,16 @@ The summary has these parts:
   are zero in every raw word. A LIS2DW12 shows 2, because its 14-bit
   words are left-justified.
 * **Sample timing**: a fit of sample time over the whole stream and, when
-  there were overflows, over each stretch between them. For each it gives
-  device ticks per sample and the real rate in Hz, the reads used and
+  there were overflows, over each stretch between them. It is made of
+  lines over a few seconds each, joined together, because a chip's rate
+  can wander. For each fit it gives the mean of device ticks per
+  sample and of the real rate in Hz, the reads used and
   those left out as late, the longest that a sample waited in the chip for
   the device to look (`spread`, about a sample period), and how far a
-  sample's time can be off, in ticks and in milliseconds. That is a few
-  hundredths of a millisecond for most chips, and up to three quarters of
-  a sample period for one within 0.2 % of its nominal rate.
+  sample's time can be off, in ticks and in milliseconds. That is 0.1 to
+  0.4 ms for most chips, and up to half a sample period and 0.35 ms for
+  one within 0.2 % of its nominal rate. With overflows, the fit over
+  the whole stream is one line through all of it and says little.
 * **Clocks**: each device's clock model uncertainty at the start, at the
   end and at most, the accelerometer's device first. These are read every
   50 ms during the recording.
@@ -665,9 +668,9 @@ The summary has these parts:
   the accelerometer device's clock uncertainty at that sample, and the
   largest clock uncertainty among the motion devices. A measurement
   refuses above 3 ms and names the larger term: "the timing fit" (the
-  read times bend away from a straight line) or "the clock model of device
-  X". A recording has no run, so the motion devices' term is read at the
-  stop. The bound also has 0.14 ms for the time between the device's
+  chip's rate changes too fast, or its reads came too irregularly) or "the
+  clock model of device X". The clock terms are those of the time when the
+  samples came and motion was sent. The bound also has 0.14 ms for the time between the device's
   count of the samples and its first read, which nothing shows.
 
 With a FILE, it also writes every sample, and every read that the fit

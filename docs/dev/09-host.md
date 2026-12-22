@@ -807,13 +807,22 @@ while fewer than 48 KiB of samples are on their way to a host that has not
 yielded since. The connection holds more than that, so a reply, a tick or a
 cancel is never blocked by samples.
 
-The times come from a fit over the last 8, 4, 2 or 1 s, whichever has the
+The times come from a fit over the last 4, 2 or 1 s, whichever has the
 least error (`accel_fit.rs` of `kiseki-host`). Every read of the chip bounds
 the line of its sample times from both sides: the newest sample it returned
 was ready, and the one after the last in the buffer was not. The fit is the
 middle of all lines within those bounds, and its error the distance to the
 outermost. A read that spans an overflow is left out, and the fit begins anew
 after it.
+
+`accel.record` and `resonance.measure` have the whole stream before they fit
+(`AccelStream::times`). They fit the seconds around a knot in every second and
+go straight from knot to knot, because a chip's rate can wander, by 400 ppm
+within 2 s on a LIS2DW12. One line over the whole stream is not used even
+where it seems to fit: close to the nominal rate the reads leave so much open
+that they do not show a drift. The fit runs without the machine's lock. Device ticks become host time by the clock model as it was
+when the samples came (`ClockTrack`): a model knows the last seconds only, and
+the queue timed the motion by the model of its moment too.
 
 The stream's stop is sent without waiting for the answer, since the machine
 is locked meanwhile and the moves need it.

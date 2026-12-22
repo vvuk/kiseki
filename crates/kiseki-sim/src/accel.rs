@@ -65,6 +65,11 @@ pub struct SimAccelSpec {
     /// Real output data rate over nominal, minus one (default +0.7 %: the
     /// host must fit the real rate, not trust the nominal one).
     pub rate_error: f64,
+    /// The rate also swings by this part to either side (default 0),
+    /// changing at once every [`SimAccelSpec::swing_s`] seconds.
+    pub swing: f64,
+    /// Seconds between two changes of the swinging rate.
+    pub swing_s: f64,
     /// Mounting: sensor axes = `rotation` x world axes (rows are the sensor
     /// X, Y, Z in world coordinates). Default identity.
     pub rotation: [[f64; 3]; 3],
@@ -93,6 +98,8 @@ impl Default for SimAccelSpec {
         Self {
             chip: AccelKind::Adxl345,
             rate_error: 0.007,
+            swing: 0.0,
+            swing_s: 25.0,
             rotation: IDENTITY,
             gravity: true,
             noise_g: 0.004,
@@ -121,7 +128,28 @@ impl SimAccelSpec {
         }
     }
 
-    /// Nominal-to-real sample period, s, at `cfg`'s rate.
+    /// When sample `k` is ready, s after the configuration.
+    fn ready_s(&self, k: u64, period: f64) -> f64 {
+        let t = k as f64 * period;
+        // Slope 1 and -1 in turn.
+        let half = (t / self.swing_s).rem_euclid(2.0);
+        t + self.swing * self.swing_s * half.min(2.0 - half)
+    }
+
+    /// The newest sample ready `since` s after the configuration.
+    fn newest(&self, since: f64, period: f64) -> u64 {
+        let mut k = (since / period).floor() as u64;
+        while self.swing != 0.0 && k > 0 && self.ready_s(k, period) > since {
+            k -= 1;
+        }
+        while self.swing != 0.0 && self.ready_s(k + 1, period) <= since {
+            k += 1;
+        }
+        k
+    }
+
+    /// Nominal-to-real sample period, s, at `cfg`'s rate (the mean of a
+    /// swinging one).
     pub fn period_s(&self, cfg: &AccelConfig) -> f64 {
         1.0 / (f64::from(cfg.rate.hz()) * (1.0 + self.rate_error))
     }
@@ -299,7 +327,7 @@ impl SimAccel {
         };
         let period = self.spec.period_s(&cfg);
         let since = now.saturating_duration_since(t0).as_secs_f64();
-        self.next_k = ((since / period).floor() as u64).saturating_add(1);
+        self.next_k = self.spec.newest(since, period).saturating_add(1);
         self.run_k0 = self.next_k;
         self.fifo.clear();
         self.truth.clear();
@@ -315,7 +343,7 @@ impl SimAccel {
 
     fn instant_of(&self, k: u64, period: f64) -> Option<Instant> {
         let t0 = self.t_cfg?;
-        Some(t0 + Duration::from_secs_f64(k as f64 * period))
+        Some(t0 + Duration::from_secs_f64(self.spec.ready_s(k, period)))
     }
 
     fn gauss(&mut self) -> f64 {
@@ -370,7 +398,7 @@ impl SimAccel {
             }
         }
         let since = until.saturating_duration_since(t0).as_secs_f64();
-        let last = (since / period).floor() as u64;
+        let last = self.spec.newest(since, period);
         if last < self.next_k {
             return;
         }

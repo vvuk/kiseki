@@ -504,14 +504,17 @@ fn trident_bind(perturb: Option<u64>) -> Rec {
 /// Re-recorded for the sample times fitted to every read of the
 /// accelerometer (K-752; `corexy_accel` events only): the measured mode and
 /// its alignment changed with the times, and its bound has the time of the
-/// first read; every segment is unchanged. See the module docs before changing a line.
+/// first read; every segment is unchanged.
+/// Re-recorded for sample times that follow a wandering rate (K-1319;
+/// `corexy_accel` events only): the same two changed again; every segment is
+/// unchanged. See the module docs before changing a line.
 const GOLDEN: &[(&str, &str, usize, u64, &str)] = &[
     (
         "corexy_accel",
         "events",
         6,
-        0xa688e69488785b0d,
-        "f8b1c02ad11b578ea2f05b0d",
+        0x71553226e5bb0959,
+        "f8b1c02ad11b578e55940959",
     ),
     (
         "corexy_accel",

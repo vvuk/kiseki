@@ -23,7 +23,7 @@
 //! at the next moves; such a rate is refused.
 
 use crate::accel_record::{AccelRecordRequest, Begun, RECORD_SILENT, Streaming, end_text};
-use crate::measure::{AlignBound, align_bound};
+use crate::measure::{AlignBound, align_bound, motion_clock};
 use crate::{Machine, MachineError, State};
 use kiseki_host::accel::{AccelStream, Nominal, raw_to_g};
 use kiseki_host::clock::ClockModel;
@@ -121,8 +121,11 @@ impl Machine {
         };
         // For a chip exactly at its nominal rate; most are met better.
         let half = nominal.period / 2.0;
-        let a = align_bound(&self.inner.lock(), b.dev, [(0, half, now)], now);
-        live.at_open = a.bound_ms;
+        let g = self.inner.lock();
+        let u = g.devs[b.dev].clock.uncertainty(now).as_secs_f64();
+        let motion = motion_clock(&g, b.dev, now);
+        live.at_open = align_bound(&g, b.dev, [(0, half, u)], motion).bound_ms;
+        drop(g);
         Ok(live)
     }
 }
@@ -170,7 +173,12 @@ impl AccelLive {
         let to = self.stream.unsure().filter(|_| !over);
         self.take(&clock, to.unwrap_or(u64::MAX), over, &mut out, &mut timed);
         if !timed.is_empty() {
-            let a = align_bound(&m.inner.lock(), self.dev, timed, now);
+            let timed = timed
+                .into_iter()
+                .map(|(from, e, at)| (from, e, clock.uncertainty(at).as_secs_f64()));
+            let g = m.inner.lock();
+            let a = align_bound(&g, self.dev, timed, motion_clock(&g, self.dev, now));
+            drop(g);
             let worst = &mut self.figures.align;
             if worst.as_ref().is_none_or(|b| a.bound_ms > b.bound_ms) {
                 *worst = Some(a);

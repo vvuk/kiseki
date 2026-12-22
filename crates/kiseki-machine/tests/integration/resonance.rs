@@ -1246,6 +1246,32 @@ fn the_next_move_after_a_stop_plans_from_the_motors() {
     );
 }
 
+/// Every analysed sample of the last measurement: its print time, s, and how
+/// late that is against the simulated chip's true instant, ms.
+fn time_errors(r: &Rig) -> Vec<(f64, f64)> {
+    let (epoch, timing) = r.m.last_measure_timing().expect("a recording");
+    let a = r.sim.accel().unwrap();
+    let a = a.lock().unwrap();
+    let truth = a.truth();
+    timing
+        .iter()
+        .filter_map(|&(i, t)| {
+            let at = truth.get(*a.pushed().get(i as usize)? as usize)?.at;
+            let host = if t >= 0.0 {
+                epoch + Duration::from_secs_f64(t)
+            } else {
+                epoch - Duration::from_secs_f64(-t)
+            };
+            let e = if host >= at {
+                (host - at).as_secs_f64()
+            } else {
+                -(at - host).as_secs_f64()
+            };
+            Some((t, e * 1e3))
+        })
+        .collect()
+}
+
 /// Point 7 of the ksk-wrp4 fix round: is the samples' misalignment with
 /// the commanded motion a pure delay (which the analysis's delay term
 /// absorbs, up to ±10 ms) or a drift across the sweep (which it does not)?
@@ -1279,27 +1305,7 @@ fn the_alignment_error_is_a_delay_at_the_rates_that_fit() {
         let r = can_rig_at(rate, re, bitrate);
         let res =
             r.m.resonance_measure(&req(Axis::X, (20.0, 70.0)), &mut |_| {});
-        let (epoch, timing) = r.m.last_measure_timing().expect("a recording");
-        let a = r.sim.accel().unwrap();
-        let a = a.lock().unwrap();
-        let truth = a.truth();
-        let errs: Vec<(f64, f64)> = timing
-            .iter()
-            .filter_map(|&(i, t)| {
-                let at = truth.get(i as usize)?.at;
-                let host = if t >= 0.0 {
-                    epoch + Duration::from_secs_f64(t)
-                } else {
-                    epoch - Duration::from_secs_f64(-t)
-                };
-                let e = if host >= at {
-                    (host - at).as_secs_f64()
-                } else {
-                    -(at - host).as_secs_f64()
-                };
-                Some((t, e * 1e3))
-            })
-            .collect();
+        let errs = time_errors(&r);
         assert!(errs.len() > 1000, "{}", errs.len());
         let mean = errs.iter().map(|e| e.1).sum::<f64>() / errs.len() as f64;
         let (lo, hi) = errs
@@ -1414,6 +1420,39 @@ fn a_lis2dw12_measures_both_axes_with_the_zero_axis_mapping() {
         a.pushed().first().copied(),
         Some(kiseki_sim::accel::LIS2DW12_START_DISCARD)
     );
+}
+
+/// A whole sweep with a chip whose rate changes by 400 ppm at once on the
+/// way, as a Sovol Zero's LIS2DW12 did at rest: one line through the reads
+/// is off by milliseconds, the times stay within their bound all the same,
+/// and the result stands.
+#[test]
+fn a_whole_sweep_stands_a_chip_rate_that_wanders() {
+    let r = lis2dw_rig(SimAccelSpec {
+        rate_error: -0.0063,
+        swing: 2e-4,
+        swing_s: 26.0,
+        ..SimAccelSpec::default()
+    });
+    let q = MeasureRequest {
+        axis: Some(Axis::X),
+        ..MeasureRequest::default()
+    };
+    let res = r.m.resonance_measure(&q, &mut |_| {}).unwrap();
+    let errs = time_errors(&r);
+    let (lo, hi) = errs
+        .iter()
+        .fold((f64::MAX, f64::MIN), |(l, h), e| (l.min(e.1), h.max(e.1)));
+    let m0 = res.result.modes[0];
+    eprintln!(
+        "{:.0} s: errors {lo:.3} to {hi:.3} ms, bound {:.3} ms, mode {:.2} Hz",
+        res.check.duration, res.alignment_ms, m0.frequency
+    );
+    assert!(res.check.duration > 50.0, "{}", res.check.duration);
+    assert!(lo.abs().max(hi.abs()) <= res.alignment_ms);
+    assert!(hi - lo < 0.3, "{lo} {hi}");
+    assert!(res.alignment_ms < 1.5, "{}", res.alignment_ms);
+    assert!((m0.frequency / 48.0 - 1.0).abs() < 0.03, "{m0:?}");
 }
 
 /// A LIS2DW12 where the image or the board expects another chip: the

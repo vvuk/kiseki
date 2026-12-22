@@ -2046,8 +2046,8 @@ largest error of any sample:
 
 A chip close to its nominal rate is always read at the same point of its
 period, and nothing tells which. That leaves up to about half a period, and
-the error can change by as much during a stream. `align_ms` allows up to
-three quarters of a period for it. A sample lost in the chip's buffer or on
+the error can change by as much during a stream. `align_ms` allows half a
+period and up to 0.35 ms more for it. A sample lost in the chip's buffer or on
 the way does not shift the later ones.
 
 Between counting the chip's samples and reading the first, the device needs
@@ -2055,9 +2055,9 @@ some time that nothing shows, and every sample's time is late by it. The
 table leaves it out. `align_ms` allows 0.14 ms for it, which is an estimate
 and not measured on a board.
 
-The fit follows a rate that drifts by up to 0.001 % a second, 0.12 % over a
-stream of 120 s. A chip that warms up faster can be further off than
-`align_ms` says.
+The fit follows a rate that changes by up to 0.02 % a second. A LIS2DW12 at
+rest was seen to change that fast for about 2 s. A chip that changes faster
+can be further off than `align_ms` says.
 
 On CAN the difference between the two directions of the bus comes on top,
 because a clock measurement cannot see it. The simulator delays only what the

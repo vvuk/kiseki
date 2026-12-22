@@ -43,12 +43,15 @@ pub use crate::accel_fit::Nominal;
 use crate::accel_fit::{self, MOST, Read};
 use kiseki_proto::{AccelBatch, AccelKind, AccelRange, AccelStatus, extend_tick};
 
-/// How far back [`AccelStream::fit_latest`] looks, s: the one that leaves
-/// least open.
-const WINDOWS_S: [f64; 4] = [8.0, 4.0, 2.0, 1.0];
+/// Seconds of reads that one line is put through where the chip's rate may
+/// drift: the window that leaves least open.
+const WINDOWS_S: [f64; 3] = [4.0, 2.0, 1.0];
 /// How fast a chip's rate may drift, part per second: over `s` seconds its
 /// samples leave the best straight line by a sixteenth of this times `s²`.
-const DRIFT: f64 = 1e-5;
+/// A LIS2DW12 at rest was seen to change by 4e-4 within 2 s.
+const DRIFT: f64 = 2e-4;
+/// Seconds between two knots of [`AccelTimes`], at most the shortest window.
+const KNOT_S: f64 = 1.0;
 
 /// One sample.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -148,6 +151,33 @@ impl AccelFit {
     /// Samples per second given the device's tick rate.
     pub fn rate_hz(&self, tick_rate_hz: f64) -> f64 {
         tick_rate_hz / self.period
+    }
+}
+
+/// When the chip took the samples of a stretch ([`AccelStream::times`]):
+/// straight from knot to knot, each knot by the reads around it, so a rate
+/// that wanders is followed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AccelTimes {
+    /// Index, device tick and how far that can be off, ticks. Two at least.
+    knots: Vec<(u64, f64, f64)>,
+    /// Device ticks per second.
+    second: f64,
+    /// The whole stretch: its mean period, the largest error of a sample.
+    pub fit: AccelFit,
+}
+
+impl AccelTimes {
+    /// Device tick (extended, fractional) at which sample `index` was taken,
+    /// and how far it can be off, ticks.
+    pub fn at(&self, index: u64) -> (f64, f64) {
+        let i = self.knots.partition_point(|k| k.0 <= index);
+        let i = i.clamp(1, self.knots.len() - 1);
+        let ((ka, ta, ea), (kb, tb, eb)) = (self.knots[i - 1], self.knots[i]);
+        let part = (index as f64 - ka as f64) / (kb as f64 - ka as f64);
+        let span = tb - ta;
+        let bend = DRIFT / 8.0 * span * span / self.second;
+        (ta + span * part, ea.max(eb) + bend)
     }
 }
 
@@ -420,20 +450,106 @@ impl AccelStream {
         accel_fit::fit(reads, nominal, first.max(lo), reads.last()?.last, 0.0)
     }
 
+    /// When the samples with an index in `lo..hi` were taken (a stretch as
+    /// for [`AccelStream::fit_range`]), with every read: lines through the
+    /// reads of a few seconds, joined. One line through all of them would
+    /// not do even where it seems to fit: close to the nominal rate the
+    /// reads leave so much open that they do not show a drift.
+    pub fn times(&self, lo: u64, hi: u64, nominal: &Nominal) -> Option<(AccelTimes, Vec<FitRead>)> {
+        let all = self.reads_in(lo, hi);
+        let batch = kiseki_proto::ACCEL_BATCH_LEN as u64;
+        let first = (all.first()?.last + 1).saturating_sub(batch).max(lo);
+        let last = all.last()?.last.max(first + 1);
+        let second = 1e6 * nominal.us;
+        let n = ((last - first) as f64 * nominal.period / (KNOT_S * second)).ceil() as u64;
+        let n = n.max(1);
+        let at = |i: u64| first + (last - first) * i / n;
+        let mut knots = Vec::new();
+        let mut reads: Vec<FitRead> = Vec::new();
+        let (mut spread, mut read) = (0.0f64, 0.0);
+        for i in 0..=n {
+            let k = at(i);
+            let best = self.best_window(nominal, k, k, |len| {
+                // Around the knot, all of it inside the stretch.
+                let from = k.saturating_sub(len / 2);
+                let from = from.min((last + 1).saturating_sub(len)).max(lo);
+                (from, (from + len + 1).min(last + 1))
+            });
+            let Some((f, from, rs)) = best else {
+                // No read near it. The ends have one: no line goes through.
+                if i == 0 || i == n {
+                    return None;
+                }
+                continue;
+            };
+            knots.push((k, f.tick_of(k), f.error));
+            spread = spread.max(f.spread);
+            read = f.read;
+            // Each read once, by the knot next to it.
+            let a = if i == 0 { 0 } else { at(i - 1).midpoint(k) };
+            let b = if i == n {
+                u64::MAX
+            } else {
+                k.midpoint(at(i + 1))
+            };
+            let near = self.reads[from..].iter().zip(rs);
+            reads.extend(
+                near.filter(|(r, _)| (a..b).contains(&r.last))
+                    .map(|(_, r)| r),
+            );
+        }
+        let (a, b) = (*knots.first()?, *knots.last()?);
+        let period = (b.1 - a.1) / (b.0 - a.0) as f64;
+        let late = reads.iter().filter(|r| r.late).count();
+        let mut t = AccelTimes {
+            knots,
+            second,
+            fit: AccelFit {
+                t0: a.1 - period * a.0 as f64,
+                period,
+                reads: reads.len() - late,
+                error: 0.0,
+                spread,
+                late,
+                read,
+            },
+        };
+        let errors = t.knots.iter().map(|k| t.at(k.0).1);
+        t.fit.error = errors.fold(0.0, f64::max);
+        Some((t, reads))
+    }
+
     /// The line that is best for the newest samples, `from..=to`, by the
     /// reads of the last seconds (no line holds for long when the chip's
     /// rate drifts), none of them before sample `lo`.
     pub fn fit_latest(&self, lo: u64, from: u64, to: u64, nominal: &Nominal) -> Option<AccelFit> {
+        self.best_window(nominal, from, to, |len| {
+            (lo.max(to.saturating_sub(len)).min(from), to + 1)
+        })
+        .map(|b| b.0)
+    }
+
+    /// The line for the samples `from..=to` that leaves least open, over the
+    /// windows [`WINDOWS_S`]: `window` gives the samples of one so many
+    /// samples long. With the place of its first read, and its reads.
+    fn best_window(
+        &self,
+        nominal: &Nominal,
+        from: u64,
+        to: u64,
+        window: impl Fn(u64) -> (u64, u64),
+    ) -> Option<(AccelFit, usize, Vec<FitRead>)> {
         let second = 1e6 * nominal.us;
-        let mut best: Option<AccelFit> = None;
+        let mut best: Option<(AccelFit, usize, Vec<FitRead>)> = None;
         for s in WINDOWS_S {
-            let back = (s * second / nominal.period) as u64;
-            let reads = self.reads_in(lo.max(to.saturating_sub(back)).min(from), to + 1);
+            let (lo, hi) = window((s * second / nominal.period) as u64);
+            // What the samples asked for may have made longer.
+            let s = s.max((hi - lo) as f64 * nominal.period / second);
             let bend = DRIFT * s * s / 16.0 * second;
-            if let Some((f, _)) = accel_fit::fit(reads, nominal, from, to, bend)
-                && best.is_none_or(|b| f.error < b.error)
+            if let Some((f, reads)) = accel_fit::fit(self.reads_in(lo, hi), nominal, from, to, bend)
+                && best.as_ref().is_none_or(|b| f.error < b.0.error)
             {
-                best = Some(f);
+                best = Some((f, self.reads.partition_point(|r| r.last < lo), reads));
             }
         }
         best
@@ -843,6 +959,147 @@ mod tests {
             println!("live drift {err} {drift}: worst {worst:.0} ticks, bound {bound:.0}");
             // Half a period, and what the reads' own time leaves open.
             assert!(worst < 0.8 * NOM, "{err} {drift}: {worst}");
+        }
+    }
+
+    /// The rate of a LIS2DW12 at rest over 65 s, measured on a Sovol Zero:
+    /// ppm of the period in each 2 s, a swing of 380 ppm among them. No line
+    /// holds, and the joined ones stay inside their stated error, at the
+    /// chip's own rate and close to the nominal one.
+    #[test]
+    fn times_follow_a_rate_that_wanders() {
+        const PPM: [i32; 32] = [
+            85, -5, 245, 210, 120, 155, 110, 220, 195, 245, 250, 205, 245, -135, -205, -245, -215,
+            -150, -230, -120, -90, -45, -90, -145, -50, -100, -55, -110, -10, -40, -145, -90,
+        ];
+        for err in [-0.0063, 0.0, 0.0003, 0.02] {
+            let n = 102_000u64;
+            let mut at = vec![1000.0];
+            for k in 1..n + 200 {
+                let ppm = PPM[(k as usize / 3200).min(PPM.len() - 1)];
+                at.push(at[k as usize - 1] + NOM / (1.0 + err) * (1.0 + f64::from(ppm) * 1e-6));
+            }
+            let taken = |k: u64| at[k as usize];
+            let b = stream_batches_at(n, taken, 50_000.0, 200.0, 1000, |i| {
+                if i % 11 == 5 { 100_000.0 } else { 0.0 }
+            });
+            let mut s = AccelStream::new(0, 1000);
+            for x in &b {
+                s.push(x).unwrap();
+            }
+            let line = s.fit(&nom()).unwrap();
+            let (t, reads) = s.times(0, u64::MAX, &nom()).unwrap();
+            assert_eq!(reads.len(), b.len(), "every read once");
+            assert!(reads.windows(2).all(|w| w[0].tick < w[1].tick));
+            assert_eq!(reads.len(), t.fit.reads + t.fit.late);
+            let mut worst = 0.0f64;
+            for x in s.samples() {
+                let (tick, error) = t.at(x.index);
+                let e = (tick - taken(x.index)).abs();
+                assert!(e <= error, "{err} {}: {e} > {error}", x.index);
+                assert!(error <= t.fit.error + 1e-6);
+                worst = worst.max(e);
+            }
+            println!(
+                "{err}: one line {:.0} ticks, joined {:.0}, worst {worst:.0}",
+                line.error, t.fit.error
+            );
+            assert!(line.error > 3.0 * NOM, "{err}: {line:?}");
+            assert!(t.fit.error < NOM, "{err}: {:?}", t.fit);
+        }
+    }
+
+    /// The rate goes up and down as fast as is allowed for, at rates where
+    /// the reads leave much open and one line would seem to fit them well.
+    #[test]
+    fn times_hold_their_error_at_the_fastest_drift() {
+        for (hz, err) in [800.0, 1600.0, 3200.0]
+            .into_iter()
+            .flat_map(|hz| [0.0, 1e-4, -3e-4, -0.0063].map(|e| (hz, e)))
+        {
+            let nom = Nominal::new(10e6, hz);
+            let (mut worst, mut bound) = (0.0f64, 0.0f64);
+            for (ramp_s, phase) in [2.0, 4.0, 8.0]
+                .into_iter()
+                .flat_map(|r| [0.0, 0.3, 0.6, 0.9].map(|p| (r, p)))
+            {
+                let n = (24.0 * hz) as u64;
+                let mut at = vec![1000.0 + phase * nom.period];
+                for k in 1..n + 200 {
+                    let x = (k as f64 / hz / ramp_s + phase * 2.0).rem_euclid(2.0);
+                    let drift = DRIFT * ramp_s * (x.min(2.0 - x) - 0.5);
+                    at.push(at[k as usize - 1] + nom.period / (1.0 + err) * (1.0 + drift));
+                }
+                let taken = |k: u64| at[k as usize];
+                let poll = 8.0 * nom.period;
+                let mut s = AccelStream::new(0, 1000);
+                for x in &stream_batches_at(n, taken, poll, 200.0, 1000, |_| 0.0) {
+                    s.push(x).unwrap();
+                }
+                let (t, _) = s.times(0, u64::MAX, &nom).unwrap();
+                for x in s.samples() {
+                    let (tick, error) = t.at(x.index);
+                    let e = (tick - taken(x.index)).abs();
+                    assert!(
+                        e <= error,
+                        "{hz} Hz {err} ramp {ramp_s} s phase {phase}, sample {}: {e} > {error}",
+                        x.index
+                    );
+                    worst = worst.max(e);
+                }
+                bound = bound.max(t.fit.error);
+            }
+            println!("{hz} Hz {err}: worst {worst:.0} ticks, bound {bound:.0}");
+            assert!(bound < 0.5 * nom.period + 3500.0, "{hz} {err}: {bound}");
+        }
+    }
+
+    /// A steady chip has its mean rate and a small error, a stretch of one
+    /// batch or a few too.
+    #[test]
+    fn times_of_a_steady_rate_and_of_short_stretches() {
+        for (n, err) in [(64_000, 0.007), (64_000, 0.0), (8, 0.007), (400, -0.01)] {
+            let period = NOM / (1.0 + err);
+            let taken = |k: u64| 1000.0 + period * (k + 1) as f64;
+            let mut s = AccelStream::new(0, 1000);
+            for x in &stream_batches(n, period, 50_000.0, 200.0, 1000, |_| 0.0) {
+                s.push(x).unwrap();
+            }
+            let (t, reads) = s.times(0, u64::MAX, &nom()).unwrap();
+            assert_eq!(reads.len() as u64, n / 8);
+            for k in 0..n {
+                let (tick, error) = t.at(k);
+                assert!((tick - taken(k)).abs() <= error, "{n} {err} {k}");
+            }
+            if n > 1000 {
+                assert!((t.fit.period / period - 1.0).abs() < 2e-5, "{:?}", t.fit);
+                assert!(t.fit.error < NOM, "{:?}", t.fit);
+            }
+        }
+        let none = AccelStream::new(0, 0);
+        assert!(none.times(0, u64::MAX, &nom()).is_none());
+    }
+
+    /// The samples of a poll that came seconds late are timed live over more
+    /// than the window's length.
+    #[test]
+    fn a_live_fit_holds_after_a_poll_seconds_late() {
+        for (err, gap) in [(0.0, 3.0), (-0.0063, 3.0), (0.0, 3.9), (-0.0063, 3.9)] {
+            let n = 24_000u64;
+            let at = |k: u64| {
+                let x = (k + 1) as f64;
+                1000.0 + NOM / (1.0 + err) * (x + DRIFT / 1600.0 * x * x / 2.0)
+            };
+            let mut s = AccelStream::new(0, 1000);
+            for x in &stream_batches_at(n, at, 50_000.0, 200.0, 1000, |_| 0.0) {
+                s.push(x).unwrap();
+            }
+            let from = n - 1 - (gap * 1600.0) as u64;
+            let f = s.fit_latest(0, from, n - 1, &nom()).unwrap();
+            for k in from..n {
+                let e = (f.tick_of(k) - at(k)).abs();
+                assert!(e <= f.error, "{err} {gap} {k}: {e} {f:?}");
+            }
         }
     }
 

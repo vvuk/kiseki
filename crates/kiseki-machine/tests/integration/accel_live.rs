@@ -209,7 +209,10 @@ fn check_on(
     let worst = e.fold(0.0, f64::max);
     assert!(worst <= s.fit + 30.0, "{worst} > {}", s.fit);
     let period = 1e6 / f64::from(rate);
-    assert!(s.fit < 0.5 * period + 460.0, "{}", s.fit);
+    // The time to the first read (140 us), what a drift of the rate may add
+    // over a window of 2 s (50 us, in the bounds and in the line), and what
+    // the reads' own time leaves open.
+    assert!(s.fit < 0.5 * period + 500.0, "{}", s.fit);
     s
 }
 
