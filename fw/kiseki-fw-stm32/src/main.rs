@@ -42,6 +42,8 @@ mod boot;
 mod can_bridge;
 #[cfg(link_can)]
 mod can_link;
+#[cfg(link_can)]
+mod can_link_common;
 mod chip;
 #[cfg(driver_uart)]
 mod driver_bus;

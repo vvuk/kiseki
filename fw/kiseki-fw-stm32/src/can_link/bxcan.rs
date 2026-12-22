@@ -79,7 +79,9 @@
 //!   before it enters init mode again, so on a busy bus the node may send
 //!   one error flag at boot. Hardware test: hwtest 335 step "stuck bus".
 
-use super::{CANCEL_WAIT_MS, ErrState, FRAME_BITS, KICK, Port, RX_BUF_FRAMES, Sent};
+use super::{
+    CANCEL_WAIT_MS, Control, ErrState, FRAME_BITS, KICK, Port, RX_BUF_FRAMES, Sent, Transmit,
+};
 use crate::board;
 use defmt::{info, warn};
 use embassy_futures::select::select;
@@ -88,6 +90,7 @@ use embassy_stm32::can::{BufferedCanReceiver, Can, CanTx, Frame, RxBuf};
 use embassy_stm32::interrupt::InterruptExt;
 use embassy_time::{Duration, Instant, Timer};
 use kiseki_fw_core::can_port::{CanPort, TX_TIMEOUT_US};
+use kiseki_link::can::CanFrame;
 
 /// The driver `main` creates (`Can::new`, which also enables its four
 /// interrupt lines).
@@ -249,15 +252,15 @@ pub async fn start(mut can: Can<'static>, port: &Port) -> Option<(BufferedCanRec
     Some((reader, Ctl { _can: can }, Tx { tx }))
 }
 
-impl Ctl {
+impl Control for Ctl {
     /// Program the node id filter for the port's ids (the discovery bank
     /// never changes: `accept_ids().discovery` is the constant 0x7E0).
-    pub fn set_filters(&self, port: &CanPort) {
+    fn set_filters(&self, port: &CanPort) {
         set_filters(port);
     }
 
     /// Abort whatever is pending in the transmit mailboxes.
-    pub fn cancel_pending(&self) {
+    fn cancel_pending(&self) {
         cancel();
     }
 
@@ -266,7 +269,7 @@ impl Ctl {
     /// only): every 10 s the FIFO 0 interrupt is held off for one call
     /// (100 ms, IER.FMPIE0 = 0), so node traffic overruns the FIFO and the
     /// count must go up.
-    pub fn take_rx_lost(&self) -> u32 {
+    fn take_rx_lost(&self) -> u32 {
         #[cfg(feature = "can-overrun-test")]
         {
             use core::sync::atomic::{AtomicU32, Ordering};
@@ -282,7 +285,7 @@ impl Ctl {
     }
 
     /// Bus-off, error passive and the counters (ESR).
-    pub fn error_state(&self) -> ErrState {
+    fn error_state(&self) -> ErrState {
         let esr = board::CAN_REGS.esr().read();
         ErrState {
             bus_off: esr.boff(),
@@ -293,9 +296,15 @@ impl Ctl {
     }
 }
 
-impl Tx {
+impl Transmit for Tx {
+    type Raw = Frame;
+
+    fn frame(f: &CanFrame) -> Option<Frame> {
+        super::frame(f)
+    }
+
     /// Send one frame and wait until it has left or was aborted.
-    pub async fn send(&mut self, frame: Frame) -> Sent {
+    async fn send(&mut self, frame: Frame) -> Sent {
         match self.tx.try_write(&frame) {
             Ok(status) => wait_sent(status.mailbox() as usize).await,
             Err(_) => {

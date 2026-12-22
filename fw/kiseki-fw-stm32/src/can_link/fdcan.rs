@@ -7,7 +7,9 @@
 //! and 1 (node id, RX FIFO 0), transmit in queue mode, one frame in flight
 //! through embassy's one-slot buffered sender, TXBRP polled.
 
-use super::{CANCEL_WAIT_MS, ErrState, FRAME_BITS, KICK, Port, RX_BUF_FRAMES, Sent};
+use super::{
+    CANCEL_WAIT_MS, Control, ErrState, FRAME_BITS, KICK, Port, RX_BUF_FRAMES, Sent, Transmit,
+};
 use crate::board;
 use defmt::{info, warn};
 use embassy_futures::select::select;
@@ -23,6 +25,7 @@ use embassy_stm32::interrupt::InterruptExt;
 use embassy_time::{Duration, Instant, Timer};
 use embedded_can::StandardId;
 use kiseki_fw_core::can_port::{CanPort, TX_TIMEOUT_US};
+use kiseki_link::can::CanFrame;
 
 /// The driver `main` creates (`CanConfigurator::new`).
 pub type Raw = CanConfigurator<'static>;
@@ -89,19 +92,19 @@ pub async fn start(
     Some((rx, Ctl { can }, Tx { tx }))
 }
 
-impl Ctl {
+impl Control for Ctl {
     /// Program the accept filters for the port's ids.
-    pub fn set_filters(&self, port: &CanPort) {
+    fn set_filters(&self, port: &CanPort) {
         set_filters(self.can.properties(), port);
     }
 
     /// Cancel whatever is pending in the transmit buffers.
-    pub fn cancel_pending(&self) {
+    fn cancel_pending(&self) {
         cancel();
     }
 
     /// Receive FIFO overruns since the last call (IR.RF0L / RF1L, cleared).
-    pub fn take_rx_lost(&self) -> u32 {
+    fn take_rx_lost(&self) -> u32 {
         let regs = board::CAN_REGS;
         let ir = regs.ir().read();
         let lost = u32::from(ir.rfl(0)) + u32::from(ir.rfl(1));
@@ -115,7 +118,7 @@ impl Ctl {
     }
 
     /// Bus-off and error passive (PSR), the counters (ECR).
-    pub fn error_state(&self) -> ErrState {
+    fn error_state(&self) -> ErrState {
         let regs = board::CAN_REGS;
         let psr = regs.psr().read();
         let ecr = regs.ecr().read();
@@ -128,9 +131,15 @@ impl Ctl {
     }
 }
 
-impl Tx {
+impl Transmit for Tx {
+    type Raw = Frame;
+
+    fn frame(f: &CanFrame) -> Option<Frame> {
+        super::frame(f)
+    }
+
     /// Send one frame and wait until it has left or was cancelled.
-    pub async fn send(&mut self, frame: Frame) -> Sent {
+    async fn send(&mut self, frame: Frame) -> Sent {
         let tx = &mut self.tx;
         // One frame in flight: the controller's queue is empty, so the
         // interrupt writes it into the buffer at the put index read here,

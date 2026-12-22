@@ -9,11 +9,11 @@
 //! Two controllers behind one boundary, chosen by the chip: the G0's FDCAN
 //! (`can_link/fdcan.rs`, run in classic mode: no FD frames, no bit-rate
 //! switching) and the bxCAN of the F1 and the F4 (`can_link/bxcan.rs`).
-//! This file holds what does not depend on the controller: the
-//! port, the receive and transmit loops, the session handling and the
-//! monitor. A backend provides `Raw` (the driver `main` creates), `start`
-//! (bit timing, filters, buffered receive), `Ctl` (`set_filters`,
-//! `cancel_pending`, `take_rx_lost`, `error_state`) and `Tx` (`send`: one
+//! The port, the receive and transmit loops, the session handling and the
+//! monitor are in `can_link_common.rs`, which the RP2040 image shares; this
+//! file has what both STM32 controllers and `motion.rs` need for it. A
+//! backend provides `Raw` (the driver `main` creates), `start` (bit timing,
+//! filters, buffered receive), `Ctl` ([`Control`]) and `Tx` (`send`: one
 //! frame, waited for, cancelled after `TX_TIMEOUT_US`).
 //!
 //! The notes below describe the FDCAN; the bxCAN's differences (bit
@@ -108,40 +108,28 @@
 //!   no single section is measured to approach that, and a pending
 //!   interrupt runs between two sections, so they do not add up (hardware
 //!   test #83 measures `rx lost`).
-//! * Receive: every accepted frame goes to `CanPort::on_frame` with
-//!   `Device::host_active()`; discovery is answered from the port (never
-//!   through `Device::handle`, which would count as host traffic); a
-//!   completed node message goes to `Device::handle`. A forgotten node id,
-//!   or an `ASSIGN` of a different id while assigned, is a host disconnect
-//!   (`Device::host_link_lost`, queued datagrams cleared). RX FIFO overruns
-//!   (IR.RF0L / RF1L: the controller discards the newest frame) are
-//!   counted by [`monitor`]; a lost node fragment is caught by the
-//!   framing's frame counter (the partial message is dropped, never
+//! * RX FIFO overruns (IR.RF0L / RF1L: the controller discards the newest
+//!   frame) are counted by the monitor; a lost node fragment is caught by
+//!   the framing's frame counter (the partial message is dropped, never
 //!   delivered), a lost discovery command is retried by the host.
 //! * Errors: bus-off recovers automatically (the driver clears CCCR.INIT
 //!   on the bus-off interrupt; the controller then waits for 128
 //!   occurrences of 11 recessive bits, ISO 11898-1); error-passive needs
-//!   nothing. While the node cannot talk, the device's own timers act:
-//!   CAN has no disconnect event, so a dead link (cable unplugged, host
-//!   stopped, bus-off) is detected by the host-loss timer and the heater
-//!   deadlines in `Device::poll` (motion interrupt), exactly the paths a
-//!   USB disconnect also relies on for heaters and drivers.
+//!   nothing.
 
+use crate::can_link_common::{Control, Device, ErrState, KICK, Port, Receive, Sent, Transmit};
 use crate::motion;
-use crate::outbox::{Datagram, TxChannel};
-use core::cell::RefCell;
-use core::sync::atomic::{AtomicBool, Ordering};
-use defmt::{debug, info, warn};
-use embassy_futures::join::join3;
-use embassy_futures::select::{Either, select};
+use crate::outbox::ChannelOutbox;
+use core::cell::Cell;
+use core::sync::atomic::Ordering;
+use defmt::debug;
+use embassy_stm32::can::enums::BusError;
+use embassy_stm32::can::frame::Envelope;
 use embassy_stm32::can::{BufferedCanReceiver, Frame};
-use embassy_sync::blocking_mutex::Mutex;
-use embassy_sync::blocking_mutex::raw::{CriticalSectionRawMutex, NoopRawMutex};
-use embassy_sync::signal::Signal;
-use embassy_time::Timer;
 use embedded_can::Id;
-use kiseki_fw_core::can_port::{CanPort, Queued};
 use kiseki_link::can::CanFrame;
+
+pub use crate::can_link_common::{MAX_MESSAGE, session_open};
 
 /// The controller of this chip.
 #[cfg(not(can_bxcan))]
@@ -156,26 +144,8 @@ mod backend;
 pub(crate) use backend::FovrLatch;
 pub(crate) use backend::{Raw, set_can_priorities};
 
-/// Largest message the device accepts on this link: the CAN framing's
-/// limit (`kiseki_link::can::MAX_MESSAGE`).
-pub const MAX_MESSAGE: usize = kiseki_link::can::MAX_MESSAGE;
-
-/// The port, shared by the receive and transmit tasks (one executor).
-pub type Port = Mutex<NoopRawMutex, RefCell<CanPort>>;
-
 /// Receive buffer depth in frames (see the module docs for the sizing).
 pub const RX_BUF_FRAMES: usize = 64;
-
-/// The node holds a node id (for the status LED).
-static ASSIGNED: AtomicBool = AtomicBool::new(false);
-
-/// New transmit work (a reply, a node message): wakes the transmit task.
-static KICK: Signal<CriticalSectionRawMutex, ()> = Signal::new();
-
-/// Whether a host assigned this node an id (the CAN "session").
-pub fn session_open() -> bool {
-    ASSIGNED.load(Ordering::Relaxed)
-}
 
 /// The controller runs from the crystal-free fallback tree
 /// (`chip::fallback_rcc_config`, a failed crystal check): set once at
@@ -183,18 +153,12 @@ pub fn session_open() -> bool {
 pub static FALLBACK_CLOCK: core::sync::atomic::AtomicBool =
     core::sync::atomic::AtomicBool::new(false);
 
-/// Error state of the controller.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub struct ErrState {
-    /// Bus-off.
-    pub bus_off: bool,
-    /// Error passive.
-    pub passive: bool,
-    /// Transmit error counter.
-    pub tec: u8,
-    /// Receive error counter.
-    pub rec: u8,
-}
+/// Longest classic data frame on the bus in bit times (8 data bytes,
+/// standard id, worst-case stuffing, interframe space).
+pub(crate) const FRAME_BITS: u32 = 135;
+
+/// Longest wait for the controller to release a cancelled buffer.
+pub(crate) const CANCEL_WAIT_MS: u32 = 2000;
 
 /// Configure and start the controller, then run the link forever.
 pub async fn run(raw: Raw, port: &Port) {
@@ -204,292 +168,121 @@ pub async fn run(raw: Raw, port: &Port) {
         defmt::error!("CAN buffers already taken: link not started");
         return core::future::pending().await;
     };
-    join3(
-        rx_loop(rx, &ctl, port, &motion::TX),
-        tx_loop(tx, port, &motion::TX),
-        monitor(&ctl, port),
-    )
-    .await;
+    let rx = Rx {
+        rx,
+        bus_errors: Cell::new(0),
+    };
+    crate::can_link_common::run::<Dev>(rx, &ctl, tx, port, &motion::TX).await;
 }
 
-/// Hand the node message the port just completed (`n` bytes, `arrived`:
-/// TIM2 when it completed, its `now`) to the device.
-fn handle_message(
-    port: &Port,
-    n: usize,
-    arrived: u32,
-    prep: &mut motion::Prep,
-    out: &mut crate::outbox::ChannelOutbox<'_>,
-) {
-    port.lock(|p| {
-        let Ok(p) = p.try_borrow() else {
-            return;
-        };
-        let msg = p.message().get(..n).unwrap_or(&[]);
-        // Segment arithmetic before the device lock (ksk-t9n3).
-        let t0 = crate::hal::TickTimer::now_raw();
-        let work = prep.work(msg);
-        let t1 = crate::hal::TickTimer::now_raw();
-        let held = motion::with_link_at(crate::sites::Site::CanHandle, |l| {
-            let t0 = crate::hal::TickTimer::now_raw();
-            l.ctx
-                .handle_prepared(&mut l.hal, msg, arrived, work, prep, out);
-            let held = crate::hal::TickTimer::now_raw().wrapping_sub(t0);
-            l.hal.note_handle_hold(held);
-            held
-        });
-        if work.is_some() {
-            crate::sites::note_segment(held.unwrap_or(0), t1.wrapping_sub(t0));
-        }
-    });
-}
-
-/// Receive loop: frames -> port -> device.
-pub async fn rx_loop(
+/// Received frames out of [`RX_BUF_FRAMES`].
+struct Rx {
     rx: BufferedCanReceiver,
-    ctl: &backend::Ctl,
-    port: &Port,
-    ch: &TxChannel,
-) -> ! {
-    let mut out = crate::outbox::ChannelOutbox::new(ch);
-    let mut prep = motion::Prep::new();
-    let mut bus_errors: u32 = 0;
-    let mut since_yield: u8 = 0;
-    loop {
-        // Under a frame storm `receive` is always ready: give the other
-        // tasks (transmit, monitor, ADC, supervisor) a turn every 8 frames.
-        since_yield += 1;
-        if since_yield >= 8 {
-            since_yield = 0;
-            embassy_futures::yield_now().await;
-        }
-        let env = match rx.receive().await {
+    bus_errors: Cell<u32>,
+}
+
+impl Receive for Rx {
+    type Raw = Result<Envelope, BusError>;
+
+    fn receive(&self) -> impl Future<Output = Self::Raw> {
+        self.rx.receive()
+    }
+
+    fn frame(&self, raw: Self::Raw) -> Option<CanFrame> {
+        let env = match raw {
             Ok(e) => e,
             Err(e) => {
                 // The last error code (FDCAN PSR.LEC) seen alongside the read:
                 // the controller's own handling (error frames, counters)
                 // already happened; this is diagnostics only.
-                bus_errors = bus_errors.wrapping_add(1);
-                debug!("CAN bus error {} ({} so far)", &e, bus_errors);
-                continue;
+                let n = self.bus_errors.get().wrapping_add(1);
+                self.bus_errors.set(n);
+                debug!("CAN bus error {} ({} so far)", &e, n);
+                return None;
             }
         };
         let (frame, _ts) = env.parts();
         let Id::Standard(sid) = *frame.id() else {
-            continue; // rejected by the global filter anyway
+            return None; // rejected by the global filter anyway
         };
         if frame.header().rtr() {
-            continue;
+            return None;
         }
         // Never `frame.data()`: embassy's bxCAN frame keeps a DLC of 9..15
         // as its length and `data()` would slice past its 8-byte buffer
         // (`kiseki_fw_support::can_rx`).
         let payload =
             kiseki_fw_support::can_rx::classic_payload(frame.header().len(), frame.raw_data());
-        let Some(f) = CanFrame::new(u32::from(sid.as_raw()), payload) else {
-            continue;
-        };
-        let host_alive =
-            motion::with_link_at(crate::sites::Site::CanHandle, |l| l.ctx.host_active())
-                .unwrap_or(false);
-        let r = port.lock(|p| {
-            let Ok(mut p) = p.try_borrow_mut() else {
-                return None;
-            };
-            let r = p.on_frame(&f, host_alive);
-            if r.filters_changed {
-                ctl.set_filters(&p);
-                ASSIGNED.store(p.node().node().is_some(), Ordering::Relaxed);
-                if p.in_flight_is_stale() {
-                    ctl.cancel_pending();
-                }
-            }
-            Some(r)
-        });
-        let Some(r) = r else { continue };
-        if let Some(n) = r.message {
-            // A completed node message: room for its reply first (`outbox`:
-            // replies are never dropped). Only here: discovery, ASSIGN and
-            // forget frames never wait, so a session end is handled at
-            // once. The message stays in the port's reassembly buffer
-            // (only this task feeds the port); later frames wait in the
-            // receive buffer. No await from the wait to the handling.
-            // And only once M and H answered what L forwarded before
-            // (`LinkCtx::ready`: replies in request order, ksk-gati): at
-            // most a motion tick while TX has room.
-            // Arrival time, before any wait: the request's `now` (review
-            // ctx3b major 1).
-            let arrived = crate::hal::TickTimer::now_raw();
-            let mut ok = true;
-            loop {
-                if crate::outbox::wait_room(ch).await.is_err() {
-                    ok = false;
-                    break;
-                }
-                if motion::link_ready(crate::sites::Site::CanHandle) && !ch.is_full() {
-                    break;
-                }
-                embassy_futures::yield_now().await;
-            }
-            if ok {
-                handle_message(port, n, arrived, &mut prep, &mut out);
-            }
-        }
-        if r.lost {
-            // A partial message the reassembly dropped: counted with the
-            // framing drops (timing page `rx_dropped`). Thread mode is the
-            // only writer (no RMW on the M0+).
-            let n = crate::sites::RX_DROPPED.load(Ordering::Relaxed);
-            crate::sites::RX_DROPPED.store(n.wrapping_add(1), Ordering::Relaxed);
-        }
-        if r.forgotten {
-            info!("CAN node id dropped or replaced: host session ended");
-            // Replies queued for the old session must not go out on a new
-            // node id; the old session's motion stops now and heaters are
-            // off (drivers stay enabled until the host-loss timer releases
-            // them). The port already restarted the framing and dropped
-            // its queued frames.
-            // `motion::end_session`: after `host_link_lost`, what M and H
-            // still answer for the old session is dropped, then the queue
-            // is cleared (new session number, waiters woken), so no
-            // old-session datagram leaves on the new node id. The HostLost
-            // fault record itself is dropped with them.
-            let _ = ch;
-            motion::end_session(crate::sites::Site::CanHandle, |l| {
-                l.ctx.cancel_driver_job();
-                l.ctx.cancel_eddy_probe_job();
-                l.ctx.host_link_lost(&mut l.hal);
-            });
-        }
-        if r.filters_changed {
-            match port.lock(|p| p.try_borrow().ok().and_then(|p| p.node().node())) {
-                Some(n) => info!("CAN node id {} assigned", n),
-                None => info!("CAN node id cleared"),
-            }
-        }
-        if r.tx_ready || r.message.is_some() {
-            KICK.signal(());
-        }
+        CanFrame::new(u32::from(sid.as_raw()), payload)
     }
 }
 
-/// Longest classic data frame on the bus in bit times (8 data bytes,
-/// standard id, worst-case stuffing, interframe space).
-pub(crate) const FRAME_BITS: u32 = 135;
-
-/// Longest wait for the controller to release a cancelled buffer.
-pub(crate) const CANCEL_WAIT_MS: u32 = 2000;
-
-/// How a transmission ended.
-pub(crate) enum Sent {
-    Ok,
-    TimedOut,
+/// `f` as embassy's frame (`None`: not a standard id, never the port's).
+fn frame(f: &CanFrame) -> Option<Frame> {
+    let id = u16::try_from(f.id).ok()?;
+    Frame::new_standard(id, f.bytes()).ok()
 }
 
-/// Transmit loop: datagrams -> port -> one frame at a time.
-pub async fn tx_loop(mut tx: backend::Tx, port: &Port, ch: &TxChannel) -> ! {
-    let mut held: Option<(Datagram, u32)> = None;
-    loop {
-        if held.is_none() {
-            // The session number (`outbox::session`, bumped when the node
-            // id is dropped or replaced) goes with the datagram, so one
-            // taken for the old session is never sent on a new node id.
-            held = crate::outbox::try_receive(ch).map(|d| (d, crate::outbox::session()));
+/// fw-core through `motion.rs`, each access at its lateness site.
+struct Dev {
+    prep: motion::Prep,
+}
+
+impl Device for Dev {
+    fn new() -> Self {
+        Self {
+            prep: motion::Prep::new(),
         }
-        if held
-            .as_ref()
-            .is_some_and(|(_, s)| *s != crate::outbox::session())
-        {
-            // Taken for a session that has ended: drop it.
-            held = None;
-        }
-        if let Some((d, _)) = &held {
-            let q = port.lock(|p| {
-                p.try_borrow_mut()
-                    .map(|mut p| p.queue_message(d.bytes()))
-                    .unwrap_or(Queued::Busy)
-            });
-            if q != Queued::Busy {
-                held = None;
-            }
-        }
-        let next = port.lock(|p| p.try_borrow_mut().ok().and_then(|mut p| p.next_frame()));
-        let Some(f) = next else {
-            if held.is_none() {
-                match select(crate::outbox::receive(ch), KICK.wait()).await {
-                    Either::First(d) => held = Some((d, crate::outbox::session())),
-                    Either::Second(()) => {}
-                }
-            } else {
-                KICK.wait().await;
-            }
-            continue;
-        };
-        let frame = u16::try_from(f.id)
-            .ok()
-            .and_then(|id| Frame::new_standard(id, f.bytes()).ok());
-        let sent = match frame {
-            Some(frame) => tx.send(frame).await,
-            None => Sent::Ok,
-        };
+    }
+
+    fn host_active(&mut self) -> bool {
+        motion::with_link_at(crate::sites::Site::CanHandle, |l| l.ctx.host_active())
+            .unwrap_or(false)
+    }
+
+    fn link_ready(&mut self) -> bool {
+        motion::link_ready(crate::sites::Site::CanHandle)
+    }
+
+    // Out of line: inlined into the receive loop's future it costs over 700
+    // bytes, which the F103 toolheads do not have.
+    #[inline(never)]
+    fn handle(&mut self, port: &Port, n: usize, arrived: u32, out: &mut ChannelOutbox<'_>) {
         port.lock(|p| {
-            if let Ok(mut p) = p.try_borrow_mut() {
-                match sent {
-                    Sent::Ok => p.tx_done(),
-                    Sent::TimedOut => p.tx_failed(),
-                }
+            let Ok(p) = p.try_borrow() else {
+                return;
+            };
+            let msg = p.message().get(..n).unwrap_or(&[]);
+            // Segment arithmetic before the device lock (ksk-t9n3).
+            let t0 = crate::hal::TickTimer::now_raw();
+            let work = self.prep.work(msg);
+            let t1 = crate::hal::TickTimer::now_raw();
+            let held = motion::with_link_at(crate::sites::Site::CanHandle, |l| {
+                let t0 = crate::hal::TickTimer::now_raw();
+                l.ctx
+                    .handle_prepared(&mut l.hal, msg, arrived, work, &mut self.prep, out);
+                let held = crate::hal::TickTimer::now_raw().wrapping_sub(t0);
+                l.hal.note_handle_hold(held);
+                held
+            });
+            if work.is_some() {
+                crate::sites::note_segment(held.unwrap_or(0), t1.wrapping_sub(t0));
             }
         });
     }
-}
 
-/// Error state, overrun counting and a counter log every 10 s.
-pub async fn monitor(ctl: &backend::Ctl, port: &Port) -> ! {
-    let mut last = (false, false);
-    let mut ticks: u32 = 0;
-    loop {
-        let lost = ctl.take_rx_lost();
-        if lost > 0 {
-            port.lock(|p| {
-                if let Ok(mut p) = p.try_borrow_mut() {
-                    p.note_rx_lost(lost);
-                }
-            });
-            warn!("CAN receive FIFO overrun: frame(s) lost");
-        }
-        let e = ctl.error_state();
-        let state = (e.bus_off, e.passive);
-        if state != last {
-            if state.0 {
-                port.lock(|p| {
-                    if let Ok(mut p) = p.try_borrow_mut() {
-                        p.note_bus_off();
-                    }
-                });
-                warn!("CAN bus-off (TEC {}): recovering automatically", e.tec);
-            } else if state.1 {
-                warn!("CAN error passive (TEC {}, REC {})", e.tec, e.rec);
-            } else {
-                info!("CAN error active");
-            }
-            last = state;
-        }
-        ticks = ticks.wrapping_add(1);
-        if ticks.is_multiple_of(100) {
-            let c = port.lock(|p| p.try_borrow().map(|p| p.counters()).unwrap_or_default());
-            info!(
-                "CAN: TEC {} REC {}, rx lost {} (hardware FIFO), rx gaps {} (messages), tx timeouts {}, bus-off {}, reassigned {}, dropped unassigned {}, READ_ID ignored {}",
-                e.tec,
-                e.rec,
-                c.rx_lost,
-                c.rx_gaps,
-                c.tx_timeouts,
-                c.bus_off,
-                c.reassigned,
-                c.dropped_unassigned,
-                c.read_id_ignored
-            );
-        }
-        Timer::after_millis(100).await;
+    /// Counted with the framing drops (timing page `rx_dropped`). Thread
+    /// mode is the only writer (no RMW on the M0+).
+    fn note_dropped(&mut self) {
+        let n = crate::sites::RX_DROPPED.load(Ordering::Relaxed);
+        crate::sites::RX_DROPPED.store(n.wrapping_add(1), Ordering::Relaxed);
+    }
+
+    fn end_session(&mut self) {
+        motion::end_session(crate::sites::Site::CanHandle, |l| {
+            l.ctx.cancel_driver_job();
+            l.ctx.cancel_eddy_probe_job();
+            l.ctx.host_link_lost(&mut l.hal);
+        });
     }
 }
