@@ -14,6 +14,7 @@
 //! position. The simulated toolhead starts in the middle of every axis.
 
 pub mod plant;
+pub mod rotor;
 
 use crate::MachineLink;
 use crate::kinematics::{Kinematics, KinematicsModel};
@@ -203,6 +204,19 @@ pub struct SimOptions {
     /// only for a config with an `accelerometer`; otherwise the toolhead is
     /// where the motors put it and nothing here runs.
     pub plant: Option<plant::SimPlantSpec>,
+    /// Periodic position errors of motors ([`rotor`]), felt by the plant
+    /// only (default none: every motor is where its steps say). Several
+    /// entries of one motor add up. Refused without an accelerometer in the
+    /// config and in real time, where no plant runs.
+    pub rotor_errors: Vec<rotor::RotorError>,
+    /// Where drivers' microstep counters (`MSCNT`, 0 to 1023) stand when
+    /// the simulation starts, by stepper name (default 0): a real driver
+    /// keeps its counter as long as it has its supply, whatever its board
+    /// and the host do meanwhile, so `MSCNT` says nothing about the steps
+    /// counted since the board started. A power cycle of the chip sets it
+    /// to 0. For a driver without registers: the electrical angle its
+    /// motor starts at.
+    pub mscnt: Vec<(String, u16)>,
 }
 
 /// A non-planar simulated bed surface: the gap it adds at X/Y (mm, + =
@@ -291,7 +305,8 @@ fn schedule_plant(
         let Some(p) = plant.upgrade() else { return };
         let next = {
             let Ok(mut g) = p.lock() else { return };
-            g.step(at, phys.toolhead());
+            phys.rotors.follow();
+            g.step(at, phys.felt_toolhead());
             at + g.step_ns()
         };
         drop(p);
@@ -623,6 +638,8 @@ impl Default for SimOptions {
             motor_groups: false,
             accel_spec: None,
             plant: None,
+            rotor_errors: Vec::new(),
+            mscnt: Vec::new(),
             boot_lock_out: Vec::new(),
             device_id: Vec::new(),
             chip_suffix: Vec::new(),
@@ -703,9 +720,23 @@ struct Phys {
     /// Per stepper: (device, motor index, microsteps per mm, sign, mm at 0).
     motors: Vec<(usize, usize, f64, f64, f64)>,
     kin: Kinematics,
+    /// The motors' periodic errors, which only the plant feels.
+    rotors: rotor::Rotors,
 }
 
 impl Phys {
+    /// The toolhead the plant is driven to: [`Phys::toolhead`], with the
+    /// motors' periodic errors.
+    fn felt_toolhead(&self) -> [f64; 3] {
+        let mut mm = self.motor_mm();
+        for (i, error, unseen) in self.rotors.now() {
+            if let Some(x) = mm.get_mut(i) {
+                *x += error + unseen;
+            }
+        }
+        self.toolhead_at(&mm)
+    }
+
     fn motor_steps(&self) -> Vec<i64> {
         self.motors
             .iter()
@@ -741,17 +772,33 @@ impl Phys {
     /// simulated motors is a broken test setup, and stops it here.
     #[allow(clippy::panic)]
     fn toolhead_at(&self, mm: &[f64]) -> [f64; 3] {
-        let exact = self
-            .kin
-            .linear()
-            .filter(|l| l.motors() == mm.len())
-            .map(|l| l.toolhead_from_motors(mm));
-        exact.or_else(|| self.kin.toolhead_from_motors(mm)).unwrap_or_else(|| {
+        mechanism(&self.kin, mm).unwrap_or_else(|| {
             panic!(
                 "simulated printer: the kinematics has no toolhead position for the simulated motors at {mm:?} (mm); the simulated mechanics needs one"
             )
         })
     }
+}
+
+/// [`Phys::toolhead_at`], `None` without a position.
+fn mechanism(kin: &Kinematics, mm: &[f64]) -> Option<[f64; 3]> {
+    kin.linear()
+        .filter(|l| l.motors() == mm.len())
+        .map(|l| l.toolhead_from_motors(mm))
+        .or_else(|| kin.toolhead_from_motors(mm))
+}
+
+/// Which motors move the toolhead: it is elsewhere when one is, 1 mm from
+/// its place `at`.
+fn drives_toolhead(kin: &Kinematics, at: &[f64]) -> Vec<bool> {
+    let still = mechanism(kin, at);
+    (0..at.len())
+        .map(|i| {
+            let mut mm = at.to_vec();
+            mm[i] += 1.0;
+            mechanism(kin, &mm) != still
+        })
+        .collect()
 }
 
 /// The bed: with `z-tilt` a plane carried by the Z motors at their
@@ -849,6 +896,12 @@ impl SimPrinter {
         let start_mm = kin
             .motors_from_toolhead(start, None)
             .map_err(|e| format!("simulated start position {start:?}: {e}"))?;
+        let drives = drives_toolhead(&kin, &start_mm);
+        rotor::steppers(cfg, &opts.rotor_errors, &drives)?;
+        let mscnt = rotor::starts(cfg, &opts.mscnt)?;
+        if !opts.rotor_errors.is_empty() && !opts.clock.as_ref().is_some_and(|c| c.is_virtual()) {
+            return Err("a rotor error needs virtual time: the simulator on the real clock has no mechanical plant".into());
+        }
         let mut sims = Vec::new();
         let mut ptys = Vec::new();
         let mut links = Vec::new();
@@ -977,6 +1030,14 @@ impl SimPrinter {
                 record_steps: opts.record_steps,
                 record_host_heard: opts.record_host_heard,
                 record_segments: opts.record_segments,
+                track_rotors: cfg
+                    .steppers
+                    .iter()
+                    .zip(&drives)
+                    .filter(|(_, drives)| **drives && !opts.rotor_errors.is_empty())
+                    .map(|(s, _)| s)
+                    .filter(|s| s.motor.device == i && s.motor.index < 8)
+                    .fold(0, |m, s| m | (1 << s.motor.index)),
                 device_id,
                 chip_suffix,
                 // Deterministic per device position: distinct discovery keys.
@@ -1244,7 +1305,22 @@ impl SimPrinter {
                 )
             })
             .collect();
-        let phys = Arc::new(Phys { outs, motors, kin });
+        for (s, &counts) in cfg.steppers.iter().zip(&mscnt).filter(|(_, n)| **n != 0) {
+            if let Some(h) = handles.get(s.motor.device)
+                && let Ok(mut t) = h.tmc().lock()
+            {
+                t.set_mscnt(usize::from(s.motor.index), counts);
+            }
+        }
+        let rotors = rotor::Rotors::new(cfg, &opts.rotor_errors, &drives, &mscnt, |d| {
+            handles.get(d)?.rotors()
+        })?;
+        let phys = Arc::new(Phys {
+            outs,
+            motors,
+            kin,
+            rotors,
+        });
         let truths: Arc<Mutex<Vec<TriggerTruth>>> = Arc::default();
         let bed_cfg = Some(Bed {
             pivots: cfg
@@ -1613,6 +1689,18 @@ impl SimPrinter {
     /// Physical travel per stepper, mm (config order).
     pub fn motor_mm(&self) -> Vec<f64> {
         self.phys.motor_mm()
+    }
+
+    /// How far each stepper's motor is from its steps now, mm
+    /// ([`SimOptions::rotor_errors`]; config order).
+    pub fn rotor_errors(&self) -> Vec<f64> {
+        let mut mm = vec![0.0; self.phys.motors.len()];
+        for (i, error, _) in self.phys.rotors.now() {
+            if let Some(x) = mm.get_mut(i) {
+                *x += error;
+            }
+        }
+        mm
     }
 
     /// Net emitted microsteps per stepper (config order).

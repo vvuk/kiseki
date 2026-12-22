@@ -297,6 +297,45 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
             .and_then(|m| m.active.then_some(m.next_sample))
     }
 
+    /// [`crate::MotionCtx::motor_motion`].
+    pub(crate) fn motor_motion<H: StepOutput>(&self, motor: u8) -> Option<crate::MotorMotion> {
+        use kiseki_motion_eval::{FRAC_BITS, State};
+        let i = usize::from(motor);
+        let own = self.motors.get(i)?;
+        // A joined follower moves as its leader, mirrored if inverted: the
+        // whole-step mirror of `derived_position` (`K - floor(l) + 1/2`)
+        // is `K + 1 - l` between the steps.
+        let follower = self.is_follower::<H>(i);
+        let (m, k) = if follower {
+            let l = self.mg.leader.get(i)?;
+            (self.motors.get(usize::from(*l))?, *self.mg.k.get(i)?)
+        } else {
+            (own, 0)
+        };
+        let mut s = m.eval.state();
+        let started = m.active && !(m.eval.is_idle() && m.stream_ticks == 0);
+        if !started {
+            s = State::at_rest(s.position);
+        }
+        if follower && self.mg.invert & (1u8 << i) != 0 {
+            s.position = i128::from(k.wrapping_add(1))
+                .wrapping_shl(FRAC_BITS)
+                .wrapping_sub(s.position);
+            s.d1 = s.d1.wrapping_neg();
+            s.d2 = s.d2.wrapping_neg();
+            s.d3 = s.d3.wrapping_neg();
+        } else {
+            s.position = s
+                .position
+                .wrapping_add(i128::from(k).wrapping_shl(FRAC_BITS));
+        }
+        Some(crate::MotorMotion {
+            state: s,
+            next_sample: m.next_sample,
+            moving: started,
+        })
+    }
+
     fn faulted(&self, p: &MotionPort<'_, M, Q>) -> bool {
         self.fault.is_some() || p.hw().latched() || p.lw().latched()
     }

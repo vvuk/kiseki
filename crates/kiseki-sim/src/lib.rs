@@ -12,6 +12,7 @@ pub mod can;
 pub mod eddy_probe;
 pub mod load_cell;
 pub mod precise_dma;
+mod rotor;
 pub mod thermal;
 pub mod timed;
 pub mod tmc;
@@ -21,6 +22,7 @@ pub use eddy_probe::{HeightFn, SimEddyProbe, SimEddyProbeFault, SimEddyProbeSpec
 pub use kiseki_fw_support::step_event_ring::MergeStats;
 pub use load_cell::{GapFn, SimLoadCell, SimLoadCellFault, SimLoadCellSpec};
 pub use precise_dma::{DmaStats, DmaSwitches, SimDmaSpec, SimMotorPins};
+pub use rotor::{RotorAngle, RotorView};
 pub use thermal::{ChannelFault, SimChannelSpec, SimThermal, SimThermalSpec};
 pub use timed::{SimStepOutput, SimTimedSpec, TimedStats};
 pub use tmc::{DriverFlag, SimTmc2209, SimTmcBus, StallFault, TmcFault};
@@ -1041,6 +1043,9 @@ pub struct SimConfig {
     /// computes it ([`firmware_grouping_limits`]). `None` (default): every
     /// grouping at [`SimConfig::max_steps_per_tick`].
     pub burst_group_limits: Option<[u8; kiseki_fw_support::motor_group::GROUPINGS]>,
+    /// Motors (bit i = motor i) whose electrical angle between the steps
+    /// is kept for [`SimHandle::rotors`] (default none: nothing is kept).
+    pub track_rotors: u8,
     /// The firmware's transmit path (a bounded queue drained at a limited
     /// rate, as USB CDC-ACM's IN endpoint drains `TX_SLOTS`), or `None`
     /// (default): everything a service produced is sent at once.
@@ -1214,6 +1219,7 @@ impl Default for SimConfig {
             neopixel: false,
             motor_groups: [0; kiseki_proto::MAX_MOTOR_GROUPS],
             burst_group_limits: None,
+            track_rotors: 0,
         }
     }
 }
@@ -1280,9 +1286,37 @@ impl SimClock {
     }
 
     fn running_now(&self) -> Tick {
+        self.running_exact().0
+    }
+
+    /// The running clock's tick and the part of the next one gone by.
+    fn running_exact(&self) -> (Tick, f64) {
         let t = self.time.elapsed(self.origin).as_secs_f64() * self.rate;
         // Truncation to u64 then wrap to u32 is the intended counter model.
-        self.base.wrapping_add((t as u64) as u32)
+        (self.base.wrapping_add((t as u64) as u32), t.fract())
+    }
+}
+
+impl SimClock {
+    /// Device ticks since the start; the motion ticks of a virtual-time
+    /// device are at its multiples of the motion tick.
+    fn since_start(&self) -> u64 {
+        (self.secs() * self.rate) as u64
+    }
+
+    /// Seconds of the world since the start.
+    fn secs(&self) -> f64 {
+        self.time.elapsed(self.origin).as_secs_f64()
+    }
+
+    /// [`Clock::now`] with the part of the next tick gone by (0 on a held
+    /// or frozen clock).
+    fn exact(&self) -> (Tick, f64) {
+        if self.is_frozen() || self.held.is_some() {
+            (self.now(), 0.0)
+        } else {
+            self.running_exact()
+        }
     }
 }
 
@@ -2301,6 +2335,7 @@ pub struct SimHandle {
     eddy_probe: Arc<Mutex<SimEddyProbe>>,
     load_cell: Option<Arc<Mutex<SimLoadCell>>>,
     accel: Option<Arc<Mutex<SimAccel>>>,
+    rotors: Option<RotorView>,
     dma: Arc<DmaSwitches>,
     starve: Arc<AtomicU64>,
     join: Option<kiseki_time::Joiner<Result<(), SimError>>>,
@@ -2427,6 +2462,12 @@ impl SimHandle {
     /// supply do.
     pub fn reboot(&self) {
         self.reboot.store(true, Ordering::Relaxed);
+    }
+
+    /// The electrical angles of the motors in [`SimConfig::track_rotors`]
+    /// (`None`: no motor is tracked).
+    pub fn rotors(&self) -> Option<RotorView> {
+        self.rotors.clone()
     }
 
     /// The simulated accelerometer ([`SimConfig::accel`]): motion source,
@@ -2589,6 +2630,8 @@ where
         clock: SimClock::new(&cfg, &link.clock()),
         inputs: new_inputs(&cfg.resources),
         tmc: new_tmc(&cfg.resources),
+        // No handle, so nobody to read them.
+        rotors: None,
         host_alive: Arc::default(),
         identity: Arc::default(),
         thermal: Arc::new(Mutex::new(SimThermal::new(cfg.thermal.clone()))),
@@ -2625,6 +2668,8 @@ struct Hooks {
     eddy_probe: Arc<Mutex<SimEddyProbe>>,
     load_cell: Option<Arc<Mutex<SimLoadCell>>>,
     accel: Option<Arc<Mutex<SimAccel>>>,
+    /// [`SimHandle::rotors`].
+    rotors: Option<RotorView>,
     /// [`SimHandle::dma`].
     dma: Arc<DmaSwitches>,
     /// [`SimHandle::starve_motion`]: period and held ticks packed
@@ -2817,6 +2862,9 @@ fn make_core(
     hooks: Hooks,
     mtu: usize,
 ) -> Box<dyn Core> {
+    if let Some(r) = &hooks.rotors {
+        r.reset();
+    }
     // The motor count and the queue depth are const generics of the
     // device core.
     macro_rules! with_depth {
@@ -3200,6 +3248,9 @@ impl<const M: usize, const Q: usize> Core for CoreN<M, Q> {
             // The tripped firmware's motion interrupt: intake only, so
             // forwarded requests are still answered.
             m.intake_only(hal);
+        }
+        if let Some(r) = &hooks.rotors {
+            r.record(hal.clock.now(), |i| m.motor_motion::<SimHal>(i));
         }
         if let Some((motor, steps)) = hal.overrun.take() {
             // As the firmware: all steps were emitted, then the fault.
@@ -3734,8 +3785,10 @@ fn parts(cfg: &SimConfig, time: &kiseki_time::Clock) -> Parts {
     let accel = new_accel(cfg);
     let dma: Arc<DmaSwitches> = Arc::default();
     let starve: Arc<AtomicU64> = Arc::default();
+    let rotors = RotorView::new(cfg, &clock, &outputs, &tmc);
     let hooks = Hooks {
         halt: halt.clone(),
+        rotors: rotors.clone(),
         reboot: reboot.clone(),
         mute: mute.clone(),
         disconnect: disconnect.clone(),
@@ -3772,6 +3825,7 @@ fn parts(cfg: &SimConfig, time: &kiseki_time::Clock) -> Parts {
             eddy_probe,
             load_cell,
             accel,
+            rotors,
             dma,
             starve,
             join: None,

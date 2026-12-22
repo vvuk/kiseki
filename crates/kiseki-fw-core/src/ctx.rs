@@ -247,6 +247,17 @@ pub struct TickDone {
     pub link: bool,
 }
 
+/// Where a motor is between its microsteps ([`MotionCtx::motor_motion`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MotorMotion {
+    /// The evaluator after the last sample; at rest unless `moving`.
+    pub state: kiseki_motion_eval::State,
+    /// The instant of the sample after it (stale once the stream ended).
+    pub next_sample: Tick,
+    /// A stream has begun and not ended.
+    pub moving: bool,
+}
+
 /// The motion interrupt's context: M, and H (step 3: in the same
 /// interrupt, after M).
 pub struct MotionCtx<'a, const M: usize, const Q: usize, const P: usize> {
@@ -271,6 +282,12 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCtx<'_, M, Q, P> {
             now,
             link: self.link_due(),
         }
+    }
+
+    /// Where `motor` is between its microsteps (`None`: no such motor).
+    /// For the simulator's rotor model; no firmware calls it.
+    pub fn motor_motion<H: MotionHal>(&self, motor: u8) -> Option<crate::MotorMotion> {
+        self.m.motor_motion::<H>(motor)
     }
 
     /// M alone (the fast path of [`MotionCtx::tick`]). Returns `now`.

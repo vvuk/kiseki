@@ -38,15 +38,16 @@
 //! DIAG shows errors too (Rev. 1.09 fig. 15.1, p. 69).
 //!
 //! `MSCNT` follows the STEP pulses ([`mscnt_after`]), enabled or not, from
-//! 0 at power-up. With `intpol` it is behind by all but one 1/256 step of
+//! 0 at power-up; [`SimTmcBus::set_mscnt`] puts it where a chip that kept
+//! its supply would be. With `intpol` it is behind by all but one 1/256 step of
 //! the last pulse until `DRV_STATUS.stst` is set, 2^20 clocks after it: the
 //! worst that MicroPlyer's spreading of a pulse over the next step interval
-//! can do ([`Pulses`]). Not modelled: a different start position, the MS1/MS2
+//! can do ([`Pulses`]). Not modelled: the MS1/MS2
 //! pins as the resolution (`GCONF.mstep_reg_select` 0), `GCONF.shaft`, and
 //! `MSCURACT` (reads 0).
 
 use kiseki_fw_core::tmc_uart::{self, Request};
-use kiseki_proto::DriverError;
+use kiseki_proto::{DriverError, DriverKind};
 use std::time::{Duration, Instant};
 
 /// Register addresses (datasheet section 5, p. 22 onwards).
@@ -585,6 +586,36 @@ impl SimTmcBus {
         if let Some(c) = self.chips.get_mut(motor) {
             c.stepped(up, at);
         }
+    }
+
+    /// Put `motor`'s microstep counter at `counts`, on whichever chip it
+    /// has: pulses it saw before the simulation. A power cycle ends it.
+    pub fn set_mscnt(&mut self, motor: usize, counts: u16) {
+        let counts = u32::from(counts % 1024);
+        if let Some(Some(c)) = self.spi.get_mut(motor) {
+            c.set_mscnt(counts);
+        }
+        if let Some(c) = self.chips.get_mut(motor) {
+            c.set_raw(reg::MSCNT, counts);
+        }
+    }
+
+    /// `motor`'s microstep counter as the pulses add up to it (no
+    /// interpolation behind them) and what a pulse adds, both in 1/1024 of
+    /// an electrical cycle, of its chip of `kind`.
+    pub(crate) fn counter(&self, motor: usize, kind: DriverKind) -> Option<(f64, f64)> {
+        let (mscnt, chopconf) = match kind {
+            DriverKind::Tmc5160 => {
+                let c = self.spi.get(motor)?.as_ref()?;
+                (c.raw(reg::MSCNT), c.raw(reg::CHOPCONF))
+            }
+            DriverKind::Tmc2209 => {
+                let c = self.chips.get(motor)?;
+                (c.raw(reg::MSCNT), c.raw(reg::CHOPCONF))
+            }
+        };
+        let width = 1u32 << ((chopconf >> 24) & 0xF).min(8);
+        Some((f64::from(mscnt), f64::from(width)))
     }
 
     /// The register traffic from here on takes place at `now` (never told:

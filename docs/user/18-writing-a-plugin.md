@@ -228,6 +228,19 @@ when the printer is homed in the middle of a print. One that uses the
 position is switched off by every homing, and the plugin must configure it
 again ([Writing a motion stage](../config.md#writing-a-motion-stage)).
 
+A stage that uses the position and needs the motor's electrical angle
+relates the two through the driver's microstep counter `MSCNT`
+([Driver registers](06-running-kiseki.md)). At rest a motor stands in the
+middle of its microstep. So the counter at stage position `p` is
+
+`MSCNT + mscnt_step × (p - usteps - 0.5)`
+
+with `MSCNT` and `usteps` from one answer of `driver.reg.read`, and
+`steppers.<name>.mscnt_step` from the state. Read the counter again after
+every start, because the driver keeps it when the board restarts. The
+simulator starts it at 0, where a program that forgets this seems to work.
+Start the simulator with `--sim-mscnt MOTOR:400` to see whether yours does.
+
 ## Your own plugin
 
 1. Copy the directory `examples/plugins/lag-compensation` out of the

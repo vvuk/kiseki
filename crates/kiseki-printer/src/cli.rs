@@ -223,6 +223,28 @@ pub struct SimArgs {
     /// The simulated bed's shape: bowl, twist and bumps, mm.
     #[arg(long = "sim-bed-surface", value_name = "BOWL,TWIST,BUMPS", value_parser = triple, requires = "sim")]
     pub sim_bed_surface: Option<[f64; 3]>,
+    /// A periodic position error of a simulated motor, felt by the
+    /// simulated accelerometer: harmonic of the electrical cycle, `up` or
+    /// `down` for one direction of rotation, then points of motor speed
+    /// (mm/s), amplitude (µm) and phase (degrees, not wrapped between
+    /// points: write 350 and 370, not 350 and 10) (repeatable, adds up).
+    #[arg(
+        long = "sim-rotor-error",
+        value_name = "MOTOR:HARMONIC[:up|:down]:SPEED/AMPLITUDE/PHASE[,...]",
+        requires = "sim",
+        conflicts_with = "realtime"
+    )]
+    pub sim_rotor_errors: Vec<kiseki_machine::sim::rotor::RotorError>,
+    /// Where the microstep counter (MSCNT, 0 to 1023) of a simulated
+    /// motor's driver stands at the start, as after a restart of the board
+    /// alone (repeatable; default 0).
+    #[arg(
+        long = "sim-mscnt",
+        value_name = "MOTOR:COUNTS",
+        value_parser = kiseki_machine::sim::rotor::parse_mscnt,
+        requires = "sim"
+    )]
+    pub sim_mscnt: Vec<(String, u16)>,
     /// The simulated device DEVICE (a config device name) runs firmware not
     /// built for the config: it reports another build hash, and the
     /// bring-up refuses it as it would a real board (repeatable).

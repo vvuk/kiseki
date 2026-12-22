@@ -163,6 +163,95 @@ whose modes follow from the eigenvalues. Either can add a CoreXY cross
 term, a fraction of the X motion seen by the sensor in Y. The simulated
 accelerometer reads the plant's velocity history.
 
+A motor can be given a *periodic position error*
+(`kiseki_machine::sim::rotor`, `SimOptions::rotor_errors`, or
+`--sim-rotor-error`). By default there is none, and nothing of the model
+runs. With one, the plant is driven to
+
+`stepped position + sum over h of A_h(v) sin(h θ + φ_h(v))`
+
+where θ is the electrical angle, one turn per four full steps, and `v` is
+the motor's mean speed over one such turn. Only the plant sees the error. The steps, endstops,
+probes and `SimPrinter::motor_mm` do not.
+
+* **Tables.** Each harmonic has a table of amplitude and phase over speed
+  for each direction of rotation. Values are linear between the points and
+  held above the last. Below the first point the phase is held and the
+  amplitude falls smoothly to 0 at rest, so a motor at rest has no error
+  and does not shake. Phases are numbers and do not wrap: from 350 to 10
+  degrees the phase goes back through 180, from 350 to 370 it goes on.
+* **Speed.** The tables are read at the mean speed over the last electrical
+  cycle, because the ripple belongs to how fast the motor turns. A stage
+  that corrects the error changes the speed within every cycle, but not the
+  time a cycle takes, so it does not change the error it corrects. A mean
+  lags in a ramp, so half the change of speed over the cycle is added to
+  it. This makes it exact at a constant acceleration, also at a start, a
+  stop and a turn. Where the acceleration changes, it is off for one cycle,
+  by at most an eighth of the change of speed in a cycle. In the first
+  cycle after a start or a turn the mean covers only the way since then,
+  and a correction's ripple counts in part. With tables that change
+  steeply with the speed, a perfect correction therefore leaves a sixth to
+  a third of the ripple in the cycles in which the speed changes and in
+  those first cycles. That rest comes from the model, not from the
+  correction, so judge a correction where the speed is steady. A ripple
+  that takes the speed below a tenth of the mean ends the averaging: at
+  steady speed a correction does so when the sum of harmonic times
+  amplitude is above about a seventh of the cycle's length (115 µm at
+  0.8 mm per cycle, 57 µm at the 0.4 mm of a 0.9 degree motor).
+* **Direction.** The tables are in the motor's own terms: `up` is the
+  direction in which `MSCNT` counts up, and a positive error is further
+  that way. `invert-direction` turns the motor round in the printer, and
+  its table with it.
+* **Angle.** θ is the simulated driver's `MSCNT` × 2π / 1024. It advances
+  by the `mres` the chip holds, so changed microsteps change it as they do
+  in the chip. A driver without registers counts with the config's
+  microsteps.
+* **Start of the counter.** `SimOptions::mscnt`, or `--sim-mscnt`, says
+  where a motor's counter stands when the simulation starts. The default is
+  0. A real driver keeps its counter as long as it has its supply, so after
+  a restart of the board or the host it stands anywhere. A release of the
+  motors and a reboot of the device leave the counter, and a power cycle of
+  the driver sets it to 0. With the default, `MSCNT` always agrees with the
+  steps counted since the start, and a correction that never reads it seems
+  to work. Test one with another start value, best a multiple of what one
+  microstep counts, since the first step moves any other value to the
+  nearest one (405 becomes 400 at 16 microsteps).
+* **Between steps.** The steps of a motion tick come out together, so an
+  angle taken from the counter alone would jump, and the jumps would beat
+  with the tick. The model adds the part of a step that the device's
+  evaluator is away from the count (`kiseki_sim::RotorView`). At rest the
+  angle is the counter's.
+* **Timed step outputs.** The simulated position gets their steps once per
+  motion tick. As soon as one motor has an error, the plant gets each step
+  of every motor that moves the toolhead when it is on the pin instead. If
+  only the motor with the error did, the two belts of a CoreXY would come
+  apart within each tick and shake the other axis.
+
+The staircase of the steps themselves stays in the reading, and an offset
+stage can cancel the error only as finely as whole microsteps allow.
+
+The model is no proof that a correction works on a printer. A real motor
+does these things that it leaves out:
+
+* **Rotor inertia.** The rotor is a mass on the spring of the magnetic
+  field. It does not follow an offset one to one, and least of all near its
+  resonance. In the model an offset and the error take the same path, so
+  an offset of the same size always cancels the error.
+* **Load angle.** The rotor lags behind the field by an angle that changes
+  with acceleration, friction and belt load, and the ripple changes with
+  it.
+* **Current, temperature and chopper mode.** They change the amplitudes
+  and phases. The model's tables stay as they are given.
+* **Driver interpolation.** With `interpolate` the driver spreads each step
+  over the time to the next one, up to one microstep late. The model moves
+  the motor when the step is on the pin.
+* **An error at rest.** A real motor also stands beside its step. The
+  model's error is 0 there.
+* **Lost steps.** The model's motor never slips against its counter.
+* **The sensor's filter.** The simulated accelerometer averages over one
+  sample and has no other filter. A line above half the sample rate comes
+  back at a lower frequency almost as strong as it was.
+
 The plant exists to judge the resonance analysis. It shares no code with
 the analysis and is not built from any frequency-response formula, so an
 analysis that finds the plant's modes has found something real. A config

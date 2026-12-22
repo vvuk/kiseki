@@ -62,6 +62,7 @@ mod probe;
 mod resonance;
 mod review;
 mod review2;
+mod rotor_error;
 mod rt_default;
 mod sensor_dma;
 mod sensorless;

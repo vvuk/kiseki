@@ -860,6 +860,78 @@ fn exec_file_with_stats_and_the_sim_options() {
     assert_eq!(rt.entries(), Vec::<String>::new());
 }
 
+/// `--sim-rotor-error` reaches the simulated printer: a motor it does not
+/// have is refused there.
+#[test]
+fn a_rotor_error_of_an_unknown_motor_is_refused() {
+    let (tmp, rt) = (Dir::new("rotor-tmp"), Dir::new("rotor-rt"));
+    let cfg = root().join("configs/printers/sovol-zero.kdl");
+    let o = finish(
+        Proc::new(
+            Command::new(env!("CARGO_BIN_EXE_ks-printer"))
+                .env("TMPDIR", &tmp.0)
+                .env("XDG_RUNTIME_DIR", &rt.0)
+                .args(["exec", "--config", cfg.to_str().unwrap(), "--sim"])
+                .args(["--sim-rotor-error", "nope:1:20/20/0", "M114"])
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped()),
+        ),
+        120,
+    );
+    assert_eq!(o.status.code(), Some(3), "{}", text(&o));
+    assert!(text(&o).contains("no stepper `nope`"), "{}", text(&o));
+}
+
+/// Both rotor options in a daemon: it runs with them, and a client reads the
+/// counter where `--sim-mscnt` put it.
+#[test]
+fn a_running_daemon_takes_the_rotor_options() {
+    use std::io::Write as _;
+    let (tmp, rt) = (Dir::new("rotor-d-tmp"), Dir::new("rotor-d-rt"));
+    let cfg = root().join("configs/printers/sovol-zero.kdl");
+    let sock = tmp.0.join("serve.sock");
+    let mut p = Proc::new(
+        Command::new(env!("CARGO_BIN_EXE_ks-printer"))
+            .env("TMPDIR", &tmp.0)
+            .env("XDG_RUNTIME_DIR", &rt.0)
+            .args(["serve", "--sim", "--no-listen"])
+            .args(["--sim-rotor-error", "belt-x:1:20/20/0"])
+            .args(["--sim-mscnt", "belt-x:400"])
+            .arg("--config")
+            .arg(&cfg)
+            .arg("--data")
+            .arg(tmp.0.join("data"))
+            .arg("--socket")
+            .arg(&sock)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
+    let ask = |method: &str, params: &str| -> String {
+        let mut c = std::os::unix::net::UnixStream::connect(&sock).unwrap();
+        c.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        writeln!(c, r#"{{"id":7,"method":"{method}","params":{params}}}"#).unwrap();
+        let lines = BufReader::new(c).lines();
+        let mut answers = lines.map_while(Result::ok).take(50);
+        answers.find(|l| l.contains(r#""id":7"#)).unwrap()
+    };
+    let t0 = Instant::now();
+    let read = r#"{"motor":"belt-x","reg":106}"#;
+    // Refused until the drivers are set up.
+    let answer = loop {
+        assert!(p.child().try_wait().unwrap().is_none(), "serve exited");
+        assert!(t0.elapsed() < Duration::from_secs(90), "not up");
+        std::thread::sleep(Duration::from_millis(100));
+        if sock.exists() {
+            let a = ask("driver.reg.read", read);
+            if a.contains(r#""value""#) {
+                break a;
+            }
+        }
+    };
+    assert!(answer.contains(r#""value":400"#), "{answer}");
+}
+
 /// Review finding 1: a one-shot whose stdout and stderr are closed (a
 /// reader that went away, `| head`) never panics on the failed write; it
 /// ends through the normal shutdown path (exit 0: the daemon's shutdown,

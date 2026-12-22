@@ -141,6 +141,7 @@ mod cli;
 
 use kiseki_config::{LoadOptions, PrinterConfig};
 use kiseki_machine::sim::SimOptions;
+use kiseki_machine::sim::rotor::RotorError;
 use kiseki_machine::telemetry::{Tap, TapOptions};
 use kiseki_printer::oneshot::{self, Out, Signals};
 use kiseki_printer::server::{self, ServerOptions};
@@ -233,6 +234,10 @@ struct Opts {
     sim_start: Option<[f64; 3]>,
     sim_bed_tilt: Option<[f64; 3]>,
     sim_bed_surface: Option<[f64; 3]>,
+    /// `--sim-rotor-error`: periodic position errors of simulated motors.
+    sim_rotor_errors: Vec<RotorError>,
+    /// `--sim-mscnt`: where simulated drivers' microstep counters start.
+    sim_mscnt: Vec<(String, u16)>,
     /// `--sim-firmware-mismatch` devices.
     sim_firmware_mismatch: Vec<String>,
     /// `--fw-tool` (daemon only).
@@ -438,6 +443,8 @@ impl Opts {
             sim_start: None,
             sim_bed_tilt: None,
             sim_bed_surface: None,
+            sim_rotor_errors: Vec::new(),
+            sim_mscnt: Vec::new(),
             sim_firmware_mismatch: Vec::new(),
             fw_tool: None,
             sim_flash: false,
@@ -465,6 +472,8 @@ impl Opts {
         self.sim_start = s.sim_start;
         self.sim_bed_tilt = s.sim_bed_tilt;
         self.sim_bed_surface = s.sim_bed_surface;
+        self.sim_rotor_errors = s.sim_rotor_errors;
+        self.sim_mscnt = s.sim_mscnt;
         self.sim_firmware_mismatch = s.sim_firmware_mismatch;
         self.unknown = m.unknown;
         self.stop_at_corners = m.stop_at_corners;
@@ -960,6 +969,8 @@ fn run(o: Opts) -> Result<i32, String> {
         time_scale: o.sim_scale.unwrap_or(1.0),
         bed_tilt: o.sim_bed_tilt.unwrap_or([0.0; 3]),
         bed_surface,
+        rotor_errors: o.sim_rotor_errors.clone(),
+        mscnt: o.sim_mscnt.clone(),
         delay: if virtual_time {
             vec![SIM_LINK_DELAY]
         } else {
@@ -2534,6 +2545,18 @@ mod tests {
                 .ok()
                 .is_some_and(|o| o.sim_start == Some([1.0, 2.0, 3.0]))
         );
+        let o = p(
+            "run --config c.kdl f --sim --sim-rotor-error x:1:up:20/15/30,60/5/0 \
+             --sim-rotor-error x:4:20/3/0 --sim-mscnt x:400",
+        )
+        .ok();
+        assert!(o.is_some_and(|o| {
+            let e = &o.sim_rotor_errors;
+            e.len() == 2
+                && o.sim_mscnt == [("x".to_string(), 400)]
+                && e[0].harmonics[0].up.len() == 2
+                && e[1].harmonics[0].harmonic == 4
+        }));
         for bad in [
             "serve --config c.kdl --socket /s --sim-pace 2",
             "serve --config c.kdl --socket /s --sim-realtime",
@@ -2544,6 +2567,11 @@ mod tests {
             "serve --config c.kdl --socket /s --sim --sim-scale 2",
             "serve --config c.kdl --socket /s --sim-start 1,2,3",
             "serve --config c.kdl --socket /s --sim --sim-start 1,2",
+            "serve --config c.kdl --socket /s --sim-rotor-error x:1:20/15/0",
+            "serve --config c.kdl --socket /s --sim --sim-rotor-error x:1:20/15",
+            "serve --config c.kdl --socket /s --sim-mscnt x:400",
+            "serve --config c.kdl --socket /s --sim --sim-mscnt x:1024",
+            "serve --config c.kdl --socket /s --sim --sim-realtime --sim-rotor-error x:1:20/15/0",
             "serve --config c.kdl --socket /s --sim --force-can-reset",
             "serve --config c.kdl --socket /s --merge-tolerance 2",
             "serve --config c.kdl --socket /s --unknown bogus",

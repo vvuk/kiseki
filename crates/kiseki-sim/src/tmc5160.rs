@@ -134,6 +134,11 @@ impl SimTmc5160 {
         }
     }
 
+    /// [`crate::SimTmcBus::set_mscnt`].
+    pub(crate) fn set_mscnt(&mut self, counts: u32) {
+        self.regs.insert(reg::MSCNT, counts);
+    }
+
     /// Power cycle: every register back to its reset value.
     pub fn power_cycle(&mut self) {
         let (enabled, fault) = (self.enabled, self.fault);
