@@ -64,6 +64,8 @@ pub struct Controller {
     pub errors: Vec<BusError>,
     /// Whether the application has room for a frame.
     pub room: bool,
+    /// The test runs a node of its own on this block.
+    pub manual: bool,
     pub polls: usize,
     rng: Rng,
     interrupt: Option<i64>,
@@ -89,6 +91,7 @@ impl Controller {
             done: Vec::new(),
             errors: Vec::new(),
             room: true,
+            manual: false,
             polls: 0,
             rng: Rng(1),
             interrupt: None,
@@ -168,6 +171,9 @@ impl World {
     }
 
     fn start(&mut self, i: usize) {
+        if self.pio(i).manual {
+            return;
+        }
         self.with(i, |node, b| node.start(b));
         self.pio(i).accesses = 0;
     }
@@ -283,7 +289,7 @@ impl World {
     fn attend(&mut self, i: usize) {
         let t = self.now;
         let c = self.pio(i);
-        if c.busy || c.dead {
+        if c.busy || c.dead || c.manual {
             return;
         }
         if c.interrupt.is_none() && c.pio.received() > 0 {
@@ -294,8 +300,9 @@ impl World {
         if c.interrupt.is_some_and(|at| at <= t) {
             c.interrupt = None;
             c.polls += 1;
-            let room = c.room;
-            let r = self.with(i, |node, b| node.poll(b, room));
+            let room = if c.room { 8 } else { 0 };
+            let r = self.with(i, |node, b| node.poll(b, room).copied());
+            let r = r.unwrap_or_default();
             let c = self.pio(i);
             c.received.extend(r.frame);
             c.done.extend(r.done);
@@ -431,8 +438,8 @@ impl Block for Access<'_> {
         self.access(0, |w| w.pio(self.i).pio.received())
     }
 
-    fn receive(&mut self) -> Option<u32> {
-        self.access(None, |w| w.pio(self.i).pio.receive())
+    fn receive(&mut self) -> u32 {
+        self.access(u32::MAX, |w| w.pio(self.i).pio.receive().unwrap())
     }
 
     fn put(&mut self, sm: Sm, word: u32) {

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["kiseki-fw-stm32", "kiseki-fw-rp", "kiseki-fw-support", "rp-pio-can"]
+members = ["kiseki-fw-stm32", "kiseki-fw-rp", "kiseki-fw-support", "rp-pio-can", "rp-pio-can-example"]
 # Images are built with `cargo fw` (fw/README.md). A bare `cargo
 # build` here reaches the STM32 firmware's build script, which fails at once
 # naming the tool (no options file, no default board).

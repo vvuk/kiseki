@@ -107,6 +107,7 @@ pub(crate) mod exec {
 
 /// Why there is no clock divider for a bit rate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum DividerError {
     /// The system clock is below 40 times the bit rate, or the bit rate is 0.
     ClockTooSlow,

@@ -28,7 +28,7 @@
 #   images    the images only: each test config's build and its checks,
 #             and with `full` the refusals
 #   tests     the tests of the host-testable crates only (rp-pio-can,
-#             fw-support)
+#             fw-support), and rp-pio-can's example images
 #             Any of these may be combined; without one, all three run, in
 #             the order lint, images, tests.
 #   --out DIR copy each image to DIR/<name>/ (<board>-<link>.elf, and .uf2),
@@ -227,6 +227,12 @@ fi
 if [ ${#names[@]} -eq 0 ] && stage tests; then
     cd "$ROOT/fw"
     step cargo clippy -p rp-pio-can --target thumbv6m-none-eabi -- -D warnings
+    step cargo clippy -p rp-pio-can-example --target thumbv6m-none-eabi -- -D warnings
+    step cargo build --release -p rp-pio-can-example --target thumbv6m-none-eabi
+    objdump="$(sh -c '. ./llvm-tools.sh; llvm_tool llvm-objdump' ./llvm-tools.sh)" || fail "no llvm-objdump"
+    for i in echo bench; do
+        step rp-pio-can-example/check-ram.sh "$objdump" "target/thumbv6m-none-eabi/release/$i"
+    done
     step cargo test -p rp-pio-can --target x86_64-unknown-linux-gnu
     step cargo test -p kiseki-fw-support --features build --target x86_64-unknown-linux-gnu
     cd "$ROOT"

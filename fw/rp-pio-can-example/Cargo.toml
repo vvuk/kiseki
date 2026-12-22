@@ -1,0 +1,21 @@
+[package]
+name = "rp-pio-can-example"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "rp-pio-can on an RP2040: an example, and the image its bench measurements are made with."
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+rp-pio-can = { path = "../rp-pio-can", features = ["rp2040", "defmt"] }
+cortex-m = { version = "0.7.7", features = ["inline-asm"] }
+cortex-m-rt = "0.7.5"
+critical-section = "1.2.0"
+defmt = "1.0.1"
+defmt-rtt = "1.0.0"
+embassy-executor = { version = "0.10.0", features = ["platform-cortex-m", "executor-thread"] }
+embassy-futures = "0.1.2"
+embassy-rp = { version = "0.10.0", features = ["boot2-generic-03h", "critical-section-impl", "defmt", "time-driver"] }
+embassy-time = { version = "0.5.1", features = ["defmt", "defmt-timestamp-uptime"] }
+panic-probe = { version = "1.0.0", features = ["print-defmt"] }

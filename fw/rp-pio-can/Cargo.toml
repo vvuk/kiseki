@@ -9,9 +9,31 @@ categories = ["embedded", "no-std"]
 keywords = ["can", "rp2040", "pio", "embassy"]
 publish = false
 
+[features]
+# The driver, on embassy-rp. Without it the crate is the protocol only.
+rp2040 = [
+    "dep:cortex-m",
+    "dep:critical-section",
+    "dep:embassy-rp",
+    "dep:embassy-sync",
+    "dep:heapless",
+    "embassy-rp/rp2040",
+]
+defmt = ["dep:defmt", "embassy-rp?/defmt"]
+
 [dependencies]
+# `inline-asm`: a delay is no call into flash.
+cortex-m = { version = "0.7.7", features = ["inline-asm"], optional = true }
+critical-section = { version = "1.2.0", optional = true }
+defmt = { version = "1.0.1", optional = true }
+embassy-rp = { version = "0.10.0", features = ["unstable-pac"], optional = true }
+embassy-sync = { version = "0.8.0", optional = true }
 embedded-can = "0.4.1"
+heapless = { version = "0.9.4", optional = true }
 
 [dev-dependencies]
+critical-section = { version = "1.2.0", features = ["std"] }
+embassy-sync = "0.8.0"
+heapless = "0.9.4"
 pio-core = "0.3.0"
 pio-parser = "0.3.0"

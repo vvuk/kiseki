@@ -797,6 +797,8 @@ comment.
 | `fw/kiseki-fw-support/src/spsc.rs` | SPSC slot write and read, `Sync` (Miri-tested) | shared ring storage needs interior mutability |
 | `fw/kiseki-fw-support/src/irq_cell.rs` | `IrqCell` write, `&mut` in `with`, `Sync` with `single-core`, or with `pinned-core` for a cell pinned to cores (the `unsafe trait Core`: its id must be the calling core's) (Miri-tested, two threads as two cores) | the motion interrupt owns `MotionCtx` without a lock, on one core or pinned to core 1 of the RP2040 |
 | `fw/step-time-bench` | `no_mangle` / `link_section` items | QEMU bench, not shipped |
+| `fw/rp-pio-can/src/driver.rs` | `Interrupt::enable` in `Can::new`; `InterruptHandler::on_interrupt` (embassy `Handler`) | no safe API unmasks an NVIC line, and the driver makes no critical section by masking one; embassy's `Handler` trait method is `unsafe fn`, its body is safe |
+| `fw/rp-pio-can-example/src/bin/bench.rs` | `unsafe impl Binding` and the call of the driver's handler from the image's own | the stopwatch around the handler, which `bind_interrupts!` has no place for; a bench image only |
 | `crates/kiseki-gui` (module `ui`) | the Rust that slint-build generates from `ui/*.slint` expands Slint's `vtable` macros (`ItemTreeVTable_static!`), whose items allow and use unsafe code; none is written by hand. `forbid` on the crate fails to build (E0453, at those macros), so the crate is `deny(unsafe_code)`; every hand-written module of `src/` forbids it again, and the crate root, `build.rs`, the tests and the example are `deny` (none has any) | Slint's macros expand it; the toolkit is the user's choice |
 
 ## Open

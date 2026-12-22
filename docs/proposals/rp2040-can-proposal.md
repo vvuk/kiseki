@@ -1,7 +1,7 @@
 # CAN on the RP2040 by PIO
 
-Status: DECIDED design (user, 2026-12-21, K-1257). Slice C1, the crate
-without hardware, is built; nothing has run on an RP2040. The
+Status: DECIDED design (user, 2026-12-21, K-1257). Slices C1 and C2, the
+crate with its driver, are built; nothing has run on an RP2040. The
 constraints under "Given" and the four points under "Decisions" are the
 user's; the rest is PROPOSED. Plan K-PLAN-36. Read
 [../rp2040.md](../rp2040.md) "Two cores" and "Safe states", and
@@ -151,22 +151,45 @@ transmission, keeps the error counters.
 | budget | value | basis |
 |---|---|---|
 | request to finished acknowledge command | 8.8 us | derived, confirmed in the simulation |
-| of it, the handler's own work | 3 to 4 us | ESTIMATE |
-| left for critical sections and higher interrupts | about 5 us | from the two above |
-| load on core 0, bus 100 % busy | about 25 % | ESTIMATE |
+| of it, the handler's own work | about 8 us | emulated |
+| left for critical sections and higher interrupts | about 1 us | from the two above |
+| the handler, most words | 3 to 5 us | emulated |
+| the handler, start and end of a frame | 13 to 14 us, at most 21 us | emulated |
+| `try_send`, with interrupts off | at most 7.4 us | emulated |
+| load on core 0, bus 100 % busy | about 75 % | emulated |
 | load, bus idle | none | by design |
-| flash and RAM of the crate | about 5 KB and 1.5 KB (64 frames queued) | ESTIMATE |
+
+"Emulated" is the compiled handler on an emulated Cortex-M0+ at 125 MHz with
+approximate clock counts and a scripted bus. The bench image measures the
+same on the chip.
+
+The handler takes 8 bits at a time by table. The first version went bit by
+bit and took 2 800 clocks for a word that comes every 1 000. The average has
+to stay below 1 000; the FIFO absorbs single long ones, up to 32 us.
+
+**What this means for Kiseki.** The handler runs with interrupts off and
+holds embassy-rp's critical section, which core 1 waits for as well. C3 has
+to show that nothing on core 1 with a deadline takes it. And an acknowledge
+that finds a critical section of more than 1 us in its way is late: the host
+adapter then repeats the frame and counts an error, which 8 good frames make
+up for.
 
 The handler must run from RAM; a cache miss in flash costs too much of
-the 8.8 us. All of a Kiseki image does. In the crate it is a feature.
+the 8.8 us. All of a Kiseki image does. The crate brings a linker script for
+other firmware, and a check of the linked image.
 
 ### Late error flags
 
 A conventional controller answers an error with an error flag at the next
 bit. Ours learns of it up to 8 bits later, plus the interrupt. So:
 
-- It sends a flag only while the frame it hits cannot have ended yet, and
-  not when somebody else's flag is already on the bus.
+- It sends a flag only while the frame, as far as it was understood, cannot
+  have ended yet, and not when somebody else's flag is already on the bus.
+- A length read wrong makes that a wrong guess: the error then shows in the
+  six recessive bits where the real frame ends. So after five recessive bits
+  the flag waits for a dominant one, which shows that the frame goes on, and
+  after eight it is given up. In the simulation no flag hits the next frame
+  then; without the rule 339 of 1 536 did.
 - After the acknowledge slot no flag of ours could be in time. There six
   dominant bits count as an error flag, and fewer as noise: the frame is
   kept, as everybody else keeps it.
@@ -204,7 +227,7 @@ reads the pin 75 ns after the receiver does. A pulse that starts or ends
 between the two, in the CRC, can make us acknowledge a frame we then drop.
 
 What the simulation does not cover: real transceiver asymmetry beyond
-60 ns, and the handler's run time.
+60 ns.
 
 ## The crate
 
@@ -215,16 +238,17 @@ What the simulation does not cover: real transceiver asymmetry beyond
 | `programs` | the PIO words, the state machines' setup, divider choice | no |
 | `driver` | registers, interrupt handler, async API on embassy-rp | yes |
 
-```rust
-bind_interrupts!(struct Irqs {
-    PIO1_IRQ_1 => rp_pio_can::InterruptHandler<PIO1>;
-});
-let can = Can::new(p.PIO1, p.PIN_1, p.PIN_0, Irqs, &STATE, Config::new(1_000_000))?;
-let (mut tx, mut rx, ctl) = can.split();   // rx, tx: async; ctl: filters, abort, error state
-```
+The API and its use are in the crate's README. Its shape:
+
+- `Can` has `&self` methods, so no split into halves is needed: `send` waits
+  for the acknowledge and takes the frame back when its future is dropped,
+  `try_send` queues.
+- 4 frames to send and 64 received ones fit.
+- The state is in one static for each PIO block, inside the crate.
 
 - `embedded-can` frame and id types; `no_std`, no alloc, no panic on any
-  bus input; `unsafe` only in the driver. `defmt` optional.
+  bus input. `unsafe` only to enable the interrupt, and in the signature of
+  its handler. `defmt` optional.
 - It depends on nothing of Kiseki's, and says MIT OR Apache-2.0 in its
   own manifest and files.
 - embassy-rp seals its PIO `Instance` trait, so the driver reaches the
@@ -319,17 +343,19 @@ So:
 | slice | what | size | depends on |
 |---|---|---|---|
 | C1 | built: the crate without hardware: programs, interpreter, reference node, protocol machine with error handling, host tests | 3 800 lines, over half tests | |
-| C2 | the embassy-rp driver, an example, a bench image; handler time measured | about 800 lines | C1 |
-| | **gate: C2 on the bench against a real CAN adapter. Only then C3** | | |
+| C2 | built: the embassy-rp driver, an example, a bench image; handler time emulated, not measured | 800 lines | C1 |
 | C3 | Kiseki's link: board file, build options, backend, safe level, PIO0 shared by the step output and the driver line, `cargo fw plan` lines, test configs for `burst` and `precise-pio`, docs | about 900 lines | C2 |
 | C4 | flashing over CAN (K-828), directly after C3 | own design first | C3 |
 | C5 | RP2350 | about 200 lines | a board to test on |
 | C6 | the similarity check (decision 2), API review, then publish or offer to Embassy | | C2, the user's word |
 
-**The main risk** is the 8.8 us. If the measured handler is too slow or
-critical sections on core 0 too long, the remedies in order are: faster
-destuffing by table, a shorter group of bits near the end of a frame, and
-the unused state machine for a second, offset group.
+C3 is built before C2 has run on a bench (user, 2026-12-21), so it may need
+rework after it.
+
+**The main risk** is the 8.8 us, of which the handler leaves about 1. If
+that is too little on the chip, the remedies in order are: a faster system
+clock, a shorter group of bits near the end of a frame, and the unused state
+machine for a second, offset group.
 
 ## Decisions
 

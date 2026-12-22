@@ -56,7 +56,7 @@ fw/
   kiseki-fw-support/     host-testable: step timing, 1200-baud touch rule, CAN bit timing, nonce
                          mixer, LDC1612 registers + I2C bus recovery (no_std), board -> resource
                          tables and probe bus choice (feature `build`, used by build.rs)
-  rp-pio-can/            a CAN controller for the RP2040 by PIO: a standalone crate (MIT OR Apache-2.0, no Kiseki dependency) with its own README, tested on the host; no firmware uses it yet
+  rp-pio-can/            a CAN controller for the RP2040 by PIO: a standalone crate (MIT OR Apache-2.0, no Kiseki dependency) with its own README, tested on the host, with an example and a bench image in `rp-pio-can-example/`; no firmware uses it yet
 ```
 
 Host tests, run from `fw/` (the workspace default target is thumbv6m, so the host target must be named): `(cd fw && cargo test -p kiseki-fw-support --features build --target x86_64-unknown-linux-gnu)`. The unit-test line reports the tests (the count grows with the crate); the second `test result` line is the doc tests and reports 0. From the repo root without `cd fw` nothing of this crate runs (it is not in the root workspace).

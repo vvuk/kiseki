@@ -429,6 +429,57 @@ fn an_error_at_one_receiver() {
     assert!(hit > 70 && missed <= 18, "{hit} hit, {missed} missed");
 }
 
+/// A receiver that reads a frame longer than it is finds an error only where
+/// the frame has ended. Its error flag must not hit the next one.
+#[test]
+fn a_length_read_wrong() {
+    let (mut hit, mut flags, mut spoilt, mut missed) = (0, 0, 0, 0);
+    for id in [0x123, 0x2AA, 0x555, 0x0F1] {
+        for dlc in 0..4 {
+            let f = standard(id, &[0xA5, 0x5A, 0x99][..dlc]);
+            let next = standard(id + 1, &[7; 8]);
+            for (at, n) in (15..21).flat_map(|at| (0..16).map(move |n| (at, n))) {
+                let (phase, late) = (n / 2, 1 + n % 2 * 7);
+                let mut w = World::new();
+                let a = w.add_pio(Place::default());
+                w.pio(a).latency = (late * US, (late + 4) * US);
+                let b = w.add_reference(Place::default());
+                let c = w.add_reference(Place::default());
+                w.run((25 + phase) * US);
+                w.send(b, f);
+                w.send(b, next);
+                for _ in 0..1_000 {
+                    if !w.reference(b).out {
+                        break;
+                    }
+                    w.run(US / 20);
+                }
+                let from = w.now + at * BIT;
+                w.faults.push(Fault {
+                    node: Some(a),
+                    from,
+                    to: from + BIT,
+                    wire: Wire::Inverted,
+                });
+                w.run(1_000 * US);
+                if w.pio(a).errors.is_empty() {
+                    continue;
+                }
+                hit += 1;
+                let lost = !w.received(a).contains(&f);
+                missed += usize::from(lost);
+                let disturbed = !w.reference(b).errors.is_empty();
+                flags += usize::from(disturbed);
+                // In time, it makes the sender repeat the first frame.
+                let twice = w.received(c).len() > 2;
+                spoilt += usize::from(disturbed && lost || twice);
+            }
+        }
+    }
+    println!("{hit} hit, {flags} flags, {spoilt} spoilt the next frame, {missed} missed");
+    assert!(flags > 500 && spoilt == 0, "{flags} flags, {spoilt} spoilt");
+}
+
 /// Without room a frame is not acknowledged, so the sender keeps it.
 #[test]
 fn no_room() {
