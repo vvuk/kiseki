@@ -1079,6 +1079,7 @@ fn run(o: Opts) -> Result<i32, String> {
         dopts.latch_file = Some(latch_file(&data, o.sim));
         // The last job outlives the process too (reported, never resumed).
         dopts.journal_file = Some(journal_file(&data, o.sim));
+        dopts.plugin_data = Some(data.join(if o.sim { "plugins-sim" } else { "plugins" }));
     }
     dopts.setup = setup.clone();
     dopts.run_plugins = Some(kiseki_printer::HostLimits::default());

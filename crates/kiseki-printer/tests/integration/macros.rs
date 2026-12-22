@@ -667,10 +667,10 @@ fn a_plugin_command_without_a_host_fails_as_a_command() {
         "{}",
         e.message
     );
-    // Its object is read at run time: nothing publishes it yet.
+    // Its object is read at run time: without its program it has no values.
     let e = gcode(&c, "EXAMPLE_IDLE").unwrap_err();
     assert!(
-        e.message.contains("no extension `example` is running"),
+        e.message.contains("printer.ext.example.busy: no value now"),
         "{}",
         e.message
     );

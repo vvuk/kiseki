@@ -55,6 +55,7 @@ mod shutdown_host_lost;
 mod stages;
 mod standin;
 mod still_commands;
+mod streams;
 mod token;
 mod toolhead_ids;
 mod upload;

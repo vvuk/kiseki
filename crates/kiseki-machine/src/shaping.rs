@@ -608,6 +608,13 @@ impl Stage {
         out
     }
 
+    /// A motor's shaped ideal position (µsteps) at print time `t`, and its
+    /// speed there (µsteps/s).
+    pub fn motor_line(&self, map: &MotorMap, t: f64) -> (f64, f64) {
+        let p = self.motor_poly(map, &self.motor_taps(map), t, t);
+        (p[0], p[1])
+    }
+
     /// A motor's shaped ideal position (µsteps) at print time `t`.
     pub fn motor_at(&self, map: &MotorMap, t: f64) -> f64 {
         let taps = self.motor_taps(map);

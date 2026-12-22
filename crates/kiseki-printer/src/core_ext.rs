@@ -34,9 +34,10 @@
 
 use super::*;
 use kiseki_api::ext::{
-    ExtCancelParams, ExtHelloParams, ExtHelloResult, ExtInvokeParams, ExtInvokeResult,
-    ExtTickParams, ExtYieldParams, FromHost, MotionPositionResult, QueuedPosition,
-    SessionCallResult, SessionOp, SessionOpenResult, ToHost,
+    CruiseMotor, CruiseTimes, ExtCancelParams, ExtHelloParams, ExtHelloResult, ExtInvokeParams,
+    ExtInvokeResult, ExtTickParams, ExtYieldParams, FromHost, MOVES_MAX, MotionMovesParams,
+    MotionMovesResult, MotionPositionResult, MoveTimes, QueuedPosition, SessionCallResult,
+    SessionOp, SessionOpenResult, ToHost,
 };
 use kiseki_config::macros::Value as PluginValue;
 use kiseki_config::plugin::{Need, PluginConfig};
@@ -49,6 +50,8 @@ use kiseki_gcode::plugin::{
 mod host;
 #[path = "core_stage.rs"]
 pub(super) mod stage;
+#[path = "core_plugin_state.rs"]
+pub(super) mod state;
 
 pub use host::{CRASH_LIMIT, CRASH_WINDOW, SocketIo};
 pub(super) use host::{join_supervised, restart, supervise_all};
@@ -645,10 +648,13 @@ pub(super) fn waits_for_itself(s: &Shared, c: ClientId, call: &Call) -> Option<A
 
 /// The refusal of a `call` of the host `c` while its command beside the
 /// motion runs: the host has one thread, so what it asks for then is the
-/// command's. It may read, stop the machine and set the controls of its stages.
-/// Once the command was broken off, only the first two ([`given_up`]).
+/// command's. It may read, stop the machine and set the controls of its stages
+/// and the fields of its object. Once the command was broken off, only the
+/// first two ([`given_up`]).
 fn kept_still(s: &Shared, c: ClientId, call: &Call) -> Option<ApiError> {
-    if matches!(access(call), Access::Free) {
+    let sets = matches!(call, Call::StageSet(_) | Call::ExtStateSet(_));
+    let reads = matches!(access(call), Access::Free) || matches!(call, Call::ExtDataDir);
+    if reads && !sets {
         return None;
     }
     // Only a command that it has taken has a session to call in, and one that
@@ -668,7 +674,7 @@ fn kept_still(s: &Shared, c: ClientId, call: &Call) -> Option<ApiError> {
             return Some(ApiError::new(ErrorCode::Cancelled, e));
         }
         let runs = |o: &Open| o.owner == c && o.still.is_some() && !o.returning;
-        if matches!(call, Call::StageSet(_)) || !g.open.as_ref().is_some_and(runs) {
+        if sets || !g.open.as_ref().is_some_and(runs) {
             return None;
         }
     }
@@ -746,13 +752,20 @@ struct Held {
     id: u64,
     /// The host that drives it, if one does.
     host: Option<Arc<Monitor<Out>>>,
+    /// The handle of what the operation that runs queues.
+    moves: Option<u64>,
 }
 
 impl Held {
     /// The session `id`, begun by this thread.
     fn new(s: Arc<Shared>, id: u64, host: Option<Arc<Monitor<Out>>>) -> Held {
         s.queue.lock().session_quiet = true;
-        Held { s, id, host }
+        Held {
+            s,
+            id,
+            host,
+            moves: None,
+        }
     }
 
     /// Answer a refused call, and `cancelled` every call received before
@@ -811,7 +824,10 @@ impl PluginSession for Held {
             })
             .flatten()?;
         Some(match req {
-            Req::Call(_, op) => SessionNext::Op(op),
+            Req::Call(_, op) => {
+                self.moves = self.s.machine().map(|m| m.moves_begin());
+                SessionNext::Op(op)
+            }
             Req::Close(_) => SessionNext::Done(Ok(Vec::new())),
             Req::Returned(r) => SessionNext::Done(r),
             Req::Refused(id, e) => {
@@ -834,6 +850,8 @@ impl PluginSession for Held {
     }
 
     fn answer(&mut self, m: &Machine, r: Result<Vec<String>, String>) {
+        let ok = r.is_ok();
+        let moves = self.moves.take().filter(|id| m.moves_end(*id, ok));
         let Some((owner, Some(c))) = self.with(|o| (o.owner, o.current.take())) else {
             return;
         };
@@ -847,6 +865,7 @@ impl PluginSession for Held {
                 let r = SessionCallResult {
                     output,
                     machine: state.to_string(),
+                    moves,
                 };
                 return self.s.respond(owner, Some(c.id), to_value(&r));
             }
@@ -901,6 +920,9 @@ impl Drop for Held {
         // are answered as for any broken session.
         if self.with(|o| !o.closing && o.broken.is_none()) == Some(true) {
             self.end("its command ended");
+        }
+        if let (Some(id), Some(m)) = (self.moves.take(), self.s.machine()) {
+            m.moves_end(id, false);
         }
         let over = {
             let mut g = self.s.sessions.lock();
@@ -1022,6 +1044,57 @@ pub(super) fn position(s: &Shared) -> Result<Value, ApiError> {
             y: live.toolhead[1],
             z: live.toolhead[2],
         },
+    })
+}
+
+/// A print time: `at` on the daemon's clock, which began at `t0`.
+fn seconds(t0: Instant, at: Instant) -> f64 {
+    match at.checked_duration_since(t0) {
+        Some(d) => d.as_secs_f64(),
+        None => -(t0 - at).as_secs_f64(),
+    }
+}
+
+/// `motion.moves`, on the actions thread.
+pub(super) fn moves(s: &Shared, p: &MotionMovesParams) -> Result<Value, ApiError> {
+    let refuse = |m: String| ApiError::new(ErrorCode::Refused, format!("motion.moves: {m}"));
+    if p.moves.len() > MOVES_MAX {
+        return Err(refuse(format!("at most {MOVES_MAX} at once")));
+    }
+    let m = s
+        .machine()
+        .ok_or_else(|| ApiError::state(s.quick_summary(), "motion.moves: no machine"))?;
+    let t = |at: Instant| seconds(s.t0, at);
+    let moves = p.moves.iter().map(|id| {
+        let v = m
+            .moves_times(*id)
+            .ok_or_else(|| refuse(format!("no move {id}, or one long past")))?;
+        Ok(v.map(|v| MoveTimes {
+            start: v.start.map(t),
+            end: v.end.map(t),
+            cruise: v.cruise.map(|c| CruiseTimes {
+                start: t(c.start),
+                end: t(c.end),
+                speed: c.speed,
+                position: c.pose,
+                motors: c
+                    .motors
+                    .into_iter()
+                    .map(|m| {
+                        let c = CruiseMotor {
+                            usteps: m.usteps,
+                            speed: m.speed,
+                            reference_epoch: m.reference_epoch,
+                        };
+                        (m.stepper, c)
+                    })
+                    .collect(),
+            }),
+            cut_short: v.cut_short,
+        }))
+    });
+    to_value(&MotionMovesResult {
+        moves: moves.collect::<Result<_, ApiError>>()?,
     })
 }
 
@@ -1207,6 +1280,9 @@ const ACCESS: [(&str, &str); METHODS.len()] = [
     ("stage.configure", "stage"),
     ("stage.clear", "stage"),
     ("stage.set", "stage"),
+    ("motion.moves", FREE),
+    ("ext.data_dir", "files"),
+    ("ext.state.set", FREE),
 ];
 
 fn access(call: &Call) -> Access {
@@ -1500,6 +1576,7 @@ impl Bridge {
         let name = match me {
             Some((p, c)) => {
                 lock(&self.s.hosts).attached.remove(&p.name);
+                lock(&self.s.plugin_values).remove(&p.name);
                 lock(&self.s.clients).remove(&c);
                 let why = format!("the host of plugin {} ended: {why}", p.name);
                 self.daemon().left(c, why);
@@ -1771,6 +1848,14 @@ impl Bridge {
                     self.hand(Incoming::Note(p.level, text), LOG_BOUND);
                 }
             }
+            FromHost::Call(id, Call::ExtDataDir) => self.own(id, |p, _| {
+                self.permit(&Call::ExtDataDir)?;
+                state::data_dir(&self.s, p)
+            }),
+            FromHost::Call(id, Call::ExtStateSet(v)) => self.own(id, |p, c| {
+                self.permit(&Call::ExtStateSet(v.clone()))?;
+                state::set(&self.s, p, c, v)
+            }),
             // At most one per command: nothing else bounds it.
             FromHost::Answer(r) if answers(&self.s, client, &r) => {
                 self.hand(Incoming::ExtReturned(client, r), usize::MAX);
@@ -1793,6 +1878,15 @@ impl Bridge {
             },
         }
         Got::Nothing
+    }
+
+    /// A call about the plugin's own things, answered here.
+    fn own(&self, id: u64, f: impl FnOnce(&PluginConfig, ClientId) -> Result<Value, ApiError>) {
+        let Some((config, client)) = lock(&self.me).clone() else {
+            return;
+        };
+        heard(&self.s, client);
+        self.s.respond(client, Some(id), f(&config, client));
     }
 
     /// A `stage.*` call with its bytes, run and answered here (`core_stage`
@@ -1986,7 +2080,12 @@ mod tests {
             );
             let free = matches!(
                 *m,
-                "estop" | "machine.endstops" | "resonance.check" | "motion.position"
+                "estop"
+                    | "machine.endstops"
+                    | "resonance.check"
+                    | "motion.position"
+                    // What only its own object shows.
+                    | "ext.state.set"
             );
             assert!(
                 word != FREE || *class == kiseki_api::Class::Read || free,

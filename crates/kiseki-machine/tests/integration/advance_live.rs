@@ -55,6 +55,47 @@ fn e_spm(m: &Machine) -> f64 {
     m.config().steppers[e_index(m)].steps_per_mm()
 }
 
+/// The constant part of a printing move has the extruder ahead by its
+/// pressure advance, also after a change in the run.
+#[test]
+fn a_moves_constant_part_has_the_advanced_extruder() {
+    let cfg = cfg_with(0.05, 0.04);
+    let so = SimOptions {
+        record_steps: true,
+        ..sim_opts([100.0, 100.0, 20.0])
+    };
+    let (m, sim) = up(&cfg, &so);
+    m.queue_move([Some(50.0), Some(100.0), Some(10.0)], None, 50.0)
+        .unwrap();
+    m.wait_idle().unwrap();
+    let e = m.position().motors[e_index(&m)].stepper.clone();
+    let mut ahead = Vec::new();
+    for k in [None, Some(0.1)] {
+        let line = |x: f64, e: f64| {
+            m.queue_move([Some(x), None, None], Some(e), 40.0).unwrap();
+        };
+        let e0 = m.queued_pose().unwrap()[3];
+        let t = crate::move_times::handle(&m, || {
+            line(70.0, e0 + 2.0);
+            if let Some(k) = k {
+                m.set_pressure_advance(Some(k), None).unwrap();
+            }
+            line(150.0, e0 + 10.0);
+        });
+        let (n, _) = crate::move_times::motors_follow(&m, &sim, &t);
+        assert!(n >= 2);
+        let c = t.cruise.unwrap();
+        // 0.1 mm of filament per mm of path.
+        ahead.push(c.pose[3] - e0 - (c.pose[0] - 50.0) * 0.1);
+        assert!(c.motors.iter().any(|m| m.stepper == e && m.speed != 0.0));
+        m.queue_move([Some(50.0), None, None], None, 100.0).unwrap();
+        m.wait_idle().unwrap();
+    }
+    // The speed of the filament, 4 mm/s, times the advance.
+    assert!((ahead[0] - 0.2).abs() < 0.01, "{ahead:?}");
+    assert!((ahead[1] - 0.4).abs() < 0.01, "{ahead:?}");
+}
+
 /// Simulated motors, the host's mirror and the kinematic targets of the
 /// queued pose agree exactly (E included): no filament lost or gained.
 fn check_all(m: &Machine, sim: &SimPrinter) {

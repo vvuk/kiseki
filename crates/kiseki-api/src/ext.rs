@@ -149,7 +149,93 @@ pub struct SessionCallResult {
     pub output: Vec<String>,
     /// The machine state afterwards, as text.
     pub machine: String,
+    /// The handle of the moves that the operation queued, for
+    /// `motion.moves`; absent when it queued none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moves: Option<u64>,
 }
+
+/// `motion.moves` parameters.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct MotionMovesParams {
+    /// Handles from `session.call`, at most [`MOVES_MAX`].
+    pub moves: Vec<u64>,
+}
+
+/// Handles that one `motion.moves` may ask for.
+pub const MOVES_MAX: usize = 1024;
+
+/// `motion.moves` ->.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct MotionMovesResult {
+    /// One per handle asked for, in that order; `null`: not known yet,
+    /// because the motion queue may still change the move's speeds.
+    pub moves: Vec<Option<MoveTimes>>,
+}
+
+/// When the moves of one handle run. Times are print times: seconds on the
+/// daemon's clock, as `ext.tick`'s `now` and a stream's first column.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MoveTimes {
+    /// The motors begin; `null`: a stop came before it.
+    pub start: Option<f64>,
+    /// They are through with it, the tail of the input shaper included.
+    pub end: Option<f64>,
+    /// The longest part in which every motor runs at a constant speed;
+    /// `null`: there is none.
+    pub cruise: Option<CruiseTimes>,
+    /// A stop or a fault ended it before its target.
+    pub cut_short: bool,
+}
+
+/// [`MoveTimes::cruise`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CruiseTimes {
+    /// From here.
+    pub start: f64,
+    /// To here.
+    pub end: f64,
+    /// The speed along the path, mm/s.
+    pub speed: f64,
+    /// Where the motors have the toolhead at `start`: X, Y, Z, E in mm,
+    /// machine frame. Behind the plan by the input shaper's delay.
+    pub position: [f64; 4],
+    /// The motors at `start`, by stepper name.
+    pub motors: BTreeMap<String, CruiseMotor>,
+}
+
+/// A motor in [`CruiseTimes::motors`]. At the time `t` of the constant part
+/// it is commanded to `usteps + speed * (t - start)`, without the offset of a
+/// motion stage.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct CruiseMotor {
+    /// Microsteps at `start`, in the count of `steppers.<name>.usteps`,
+    /// which is their whole part (rounded down).
+    pub usteps: f64,
+    /// Microsteps per second, negative when they count down.
+    pub speed: f64,
+    /// `steppers.<name>.reference_epoch` of that count.
+    pub reference_epoch: u64,
+}
+
+/// `ext.data_dir` ->.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ExtDataDirResult {
+    /// The plugin's own directory, absolute; it exists.
+    pub dir: String,
+}
+
+/// `ext.state.set` parameters: values of the plugin's object
+/// `ext.<plugin>`.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct ExtStateSetParams {
+    /// By field, of the type that the manifest's `object` gives it; `null`:
+    /// no value. The other fields stay.
+    pub values: BTreeMap<String, serde_json::Value>,
+}
+
+/// Bytes that all values of a plugin's object may take, as JSON.
+pub const EXT_STATE_MAX: usize = 16 * 1024;
 
 /// `motion.position` -> both views, machine coordinates; an axis that is
 /// not homed is `null`.
@@ -563,7 +649,8 @@ impl FromHost {
                 Err(e) => bad(id, format!("neither a request nor an answer: {e}")),
             };
         };
-        if !method.starts_with("ext.") {
+        // The host's own messages; what else begins so is the API's.
+        if !matches!(method.as_str(), "ext.hello" | "ext.yield" | "ext.log") {
             return match parse_request(text) {
                 Ok((id, c)) => Self::Call(id, c),
                 Err((id, e)) => Self::Bad(id, e),
@@ -574,16 +661,7 @@ impl FromHost {
             ("ext.hello", Some(id)) => serde_json::from_value(p).map(|p| Self::Hello(id, p)),
             ("ext.hello", None) => return bad(None, "ext.hello: no id".into()),
             ("ext.yield", _) => serde_json::from_value(p).map(Self::Yield),
-            ("ext.log", _) => serde_json::from_value(p).map(Self::Log),
-            _ => {
-                return Self::Bad(
-                    id,
-                    ApiError::new(
-                        ErrorCode::UnknownMethod,
-                        format!("unknown method `{method}`"),
-                    ),
-                );
-            }
+            (_, _) => serde_json::from_value(p).map(Self::Log),
         };
         r.unwrap_or_else(|e| bad(id, format!("{method}: params: {e}")))
     }

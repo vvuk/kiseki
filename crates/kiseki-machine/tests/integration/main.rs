@@ -55,6 +55,7 @@ mod mesh;
 mod motion;
 mod motor_groups;
 mod motor_offset;
+mod move_times;
 mod octopus;
 mod periph;
 mod planner;

@@ -859,12 +859,17 @@ pub struct StepperObj {
     pub stage_max_rate: Option<f64>,
 }
 
-/// `ext.<plugin>`: a plugin with motion stages.
+/// `ext.<plugin>`: a plugin with motion stages or an object of its own.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct PluginObj {
     /// Its motion stages, in manifest order.
     #[schemars(extend("x-unit" = "none", "x-class" = "live"))]
     pub stages: Vec<crate::ext::StageState>,
+    /// The fields that its manifest's `object` declares, as `ext.state.set`
+    /// last gave them; `null` without a value, and while the plugin's
+    /// program does not run.
+    #[serde(flatten)]
+    pub values: BTreeMap<String, serde_json::Value>,
 }
 
 /// `job`: the running job; every field but `state` is `null` without one.
@@ -1101,6 +1106,14 @@ pub enum Object {
 }
 
 impl Object {
+    /// The fields beside its schema's: a plugin's own.
+    pub fn own_values(&self) -> Option<&BTreeMap<String, Value>> {
+        match self {
+            Self::Plugin(p) => Some(&p.values),
+            _ => None,
+        }
+    }
+
     /// Its kind.
     pub fn kind(&self) -> Kind {
         match self {
@@ -2092,19 +2105,22 @@ pub fn resolve(model: &Model, select: &Selection) -> Result<Selection, ApiError>
             None => None,
             Some(fields) => {
                 let s = kind_schema(o.kind());
-                if fields.len() > s.fields.len() {
+                // What a manifest declares is in no schema.
+                let own = o.own_values();
+                let most = s.fields.len() + own.map_or(0, BTreeMap::len);
+                if fields.len() > most {
                     return Err(bad(format!(
                         "object `{id}` ({}) selects {} field paths, but its schema has {}",
                         o.kind().name(),
                         fields.len(),
-                        s.fields.len()
+                        most
                     )));
                 }
                 // Minimal antichain of paths: no exact duplicate, no member
                 // under a kept parent.
                 let mut keep: Vec<String> = Vec::with_capacity(fields.len());
                 for f in fields {
-                    if !s.has_path(f) {
+                    if !s.has_path(f) && !own.is_some_and(|v| v.contains_key(f)) {
                         return Err(bad(format!(
                             "object `{id}` ({}) has no field `{f}`",
                             o.kind().name()

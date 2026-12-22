@@ -165,7 +165,10 @@
       "driver.reg.write",
       "stage.configure",
       "stage.clear",
-      "stage.set"
+      "stage.set",
+      "motion.moves",
+      "ext.data_dir",
+      "ext.state.set"
     ],
     "printer": "trident",
     "type": "hello"
@@ -554,7 +557,8 @@
           ],
           "name": "lead"
         }
-      ]
+      ],
+      "temp": 21.5
     },
     "probe": {
       "kind": "eddy",
@@ -811,11 +815,25 @@
       "method": "estop",
       "params": {}
     },
+    "ext.data_dir": {
+      "id": 64,
+      "method": "ext.data_dir",
+      "params": {}
+    },
     "ext.restart": {
       "id": 57,
       "method": "ext.restart",
       "params": {
         "plugin": "tune"
+      }
+    },
+    "ext.state.set": {
+      "id": 65,
+      "method": "ext.state.set",
+      "params": {
+        "values": {
+          "temp": 21.5
+        }
       }
     },
     "factors.set": {
@@ -1019,6 +1037,15 @@
       "id": 37,
       "method": "mesh.get",
       "params": {}
+    },
+    "motion.moves": {
+      "id": 63,
+      "method": "motion.moves",
+      "params": {
+        "moves": [
+          7
+        ]
+      }
     },
     "motion.position": {
       "id": 56,
@@ -1500,7 +1527,11 @@
       "halted": true,
       "pending": false
     },
+    "ext.data_dir": {
+      "dir": "/var/lib/kiseki/ender/plugins/tune"
+    },
     "ext.restart": {},
+    "ext.state.set": {},
     "factors.set": {
       "flow": 105.0,
       "speed": 90.0
@@ -1869,6 +1900,33 @@
         ]
       }
     },
+    "motion.moves": {
+      "moves": [
+        {
+          "cruise": {
+            "end": 14.25,
+            "motors": {
+              "stepper_x": {
+                "reference_epoch": 3,
+                "speed": -4840.25,
+                "usteps": 8040.5
+              }
+            },
+            "position": [
+              100.5,
+              80.25,
+              0.5,
+              12.5
+            ],
+            "speed": 60.5,
+            "start": 12.75
+          },
+          "cut_short": false,
+          "end": 14.5,
+          "start": 12.5
+        }
+      ]
+    },
     "motion.position": {
       "live": {
         "x": 1.5,
@@ -2079,7 +2137,8 @@
               ],
               "name": "lead"
             }
-          ]
+          ],
+          "temp": 21.5
         },
         "factors": {
           "flow": 105.0,
@@ -5808,7 +5867,8 @@
               ],
               "name": "lead"
             }
-          ]
+          ],
+          "temp": 21.5
         },
         "factors": {
           "flow": 105.0,
@@ -6477,6 +6537,7 @@
     },
     "session.call": {
       "machine": "ready (motors enabled)",
+      "moves": 7,
       "output": [
         "X:1.000 Y:2.000 Z:3.000 E:0.000"
       ]
@@ -6665,7 +6726,8 @@
               ],
               "name": "lead"
             }
-          ]
+          ],
+          "temp": 21.5
         }
       },
       "fans": [

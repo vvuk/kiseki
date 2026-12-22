@@ -983,6 +983,14 @@ pub enum Call {
     /// `stage.set` -> [`Ack`]: set its live controls, at any time; a move
     /// has one set of values.
     StageSet(ext::StageSetParams),
+    /// `motion.moves` -> [`ext::MotionMovesResult`]: when the moves of a
+    /// `session.call` run.
+    MotionMoves(ext::MotionMovesParams),
+    /// `ext.data_dir` -> [`ext::ExtDataDirResult`]: the directory of the
+    /// plugin that asks.
+    ExtDataDir,
+    /// `ext.state.set` -> [`Ack`]: values of the plugin's own object.
+    ExtStateSet(ext::ExtStateSetParams),
     /// A `setup.*` method ([`setup::SetupCall`]): the config and board
     /// files over the API. Not in [`METHODS`]; the hello lists
     /// [`setup::METHODS`] after them.
@@ -991,7 +999,7 @@ pub enum Call {
 
 /// Every method of this API version with its class (the `hello` lists the
 /// names).
-pub const METHODS: [(&str, Class); 62] = [
+pub const METHODS: [(&str, Class); 65] = [
     ("state.get", Class::Read),
     ("subscribe", Class::Read),
     ("unsubscribe", Class::Read),
@@ -1054,6 +1062,9 @@ pub const METHODS: [(&str, Class); 62] = [
     ("stage.configure", Class::Immediate),
     ("stage.clear", Class::Immediate),
     ("stage.set", Class::Action),
+    ("motion.moves", Class::Read),
+    ("ext.data_dir", Class::Immediate),
+    ("ext.state.set", Class::Immediate),
 ];
 
 impl Call {
@@ -1122,6 +1133,9 @@ impl Call {
             Self::StageConfigure(_) => "stage.configure",
             Self::StageClear(_) => "stage.clear",
             Self::StageSet(_) => "stage.set",
+            Self::MotionMoves(_) => "motion.moves",
+            Self::ExtDataDir => "ext.data_dir",
+            Self::ExtStateSet(_) => "ext.state.set",
             Self::Setup(c) => c.method(),
         }
     }
@@ -1170,6 +1184,8 @@ impl Call {
             Self::StageConfigure(p) => serde_json::to_value(p),
             Self::StageClear(p) => serde_json::to_value(p),
             Self::StageSet(p) => serde_json::to_value(p),
+            Self::MotionMoves(p) => serde_json::to_value(p),
+            Self::ExtStateSet(p) => serde_json::to_value(p),
             Self::Setup(c) => Ok(c.params()),
             _ => Ok(Value::Object(serde_json::Map::new())),
         };
@@ -1252,6 +1268,9 @@ impl Call {
             "stage.configure" => Self::StageConfigure(p(method, params)?),
             "stage.clear" => Self::StageClear(p(method, params)?),
             "stage.set" => Self::StageSet(p(method, params)?),
+            "motion.moves" => Self::MotionMoves(p(method, params)?),
+            "ext.data_dir" => Self::ExtDataDir,
+            "ext.state.set" => Self::ExtStateSet(p(method, params)?),
             m if m.starts_with("setup.") => {
                 let v = match params {
                     None | Some(Value::Null) => Value::Object(serde_json::Map::new()),
@@ -3436,6 +3455,9 @@ mod tests {
                 motor: None,
                 controls: BTreeMap::new(),
             }),
+            Call::MotionMoves(ext::MotionMovesParams { moves: vec![7] }),
+            Call::ExtDataDir,
+            Call::ExtStateSet(ext::ExtStateSetParams::default()),
         ];
         assert_eq!(calls.len(), METHODS.len());
         for (c, (name, class)) in calls.iter().zip(METHODS) {

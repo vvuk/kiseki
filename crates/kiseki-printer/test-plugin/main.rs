@@ -8,6 +8,8 @@
 //! else in the option `start`.
 #![allow(clippy::disallowed_methods, clippy::panic)]
 
+mod record;
+
 use kiseki_ext::kiseki_api::ext::{StageClearParams, StageConfigureParams};
 use kiseki_ext::kiseki_api::objects::{ObjectsGetParams, ObjectsGetResult};
 use kiseki_ext::kiseki_api::{Ack, GcodeRunParams, HeaterSetTargetParams};
@@ -200,6 +202,7 @@ fn x(p: &mut Printer, x: f64, feed: f64) -> Result<(), Error> {
         feed,
         ..Default::default()
     })
+    .map(|_| ())
 }
 
 fn moves(p: &mut Printer, n: u32, feed: f64) -> Result<(), Error> {
@@ -419,6 +422,9 @@ fn heater(target: f64) -> Call {
 fn run(p: &mut Printer, c: &Command) -> Result<Vec<String>, Error> {
     if c.name == "STILL" {
         return still(p, c);
+    }
+    if c.name == "REC" || c.name == "BESIDE" {
+        return record::run(p, c);
     }
     if c.name == "STAGE" {
         return stage(p, c);

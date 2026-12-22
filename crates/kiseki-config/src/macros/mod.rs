@@ -1078,8 +1078,11 @@ pub fn object_ids(cfg: &PrinterConfig) -> Vec<(String, Kind)> {
         v.push(("calibration.eddy".into(), Kind::EddyCalibration));
     }
     v.push(("sim".into(), Kind::Sim));
-    let staged = |p: &&crate::plugin::PluginConfig| !p.manifest.stages.is_empty();
-    let plugins = cfg.plugins.iter().filter(staged);
+    // As the daemon publishes them: a plugin with stages or fields.
+    let shown = |p: &&crate::plugin::PluginConfig| {
+        !p.manifest.stages.is_empty() || p.manifest.object.is_some()
+    };
+    let plugins = cfg.plugins.iter().filter(shown);
     v.extend(plugins.map(|p| (format!("ext.{}", p.name), Kind::Plugin)));
     v
 }

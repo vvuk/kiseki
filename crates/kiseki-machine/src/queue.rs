@@ -498,6 +498,8 @@ pub(crate) struct QueueState {
     /// `pending`): tells a reader of `last` whether it is a move queued
     /// after a given point (`Machine::last_queued_move`).
     pub moves_queued: u64,
+    /// The handle of the moves being queued ([`crate::move_log`]; 0: none).
+    pub tag: u64,
 }
 
 impl QueueState {
@@ -533,6 +535,7 @@ impl QueueState {
             advance_change: None,
             shaping_gen: 0,
             moves_queued: 0,
+            tag: 0,
         }
     }
 }
@@ -1095,6 +1098,9 @@ impl Inner {
         self.engine.excite = None;
         self.engine.stats.last_fault = Some(reason.to_string());
         self.settle_offset_controls();
+        if had {
+            crate::move_log::halted(&self.moves, self.clock().now());
+        }
         let mut s = q.lock();
         let had = had || !s.pending.is_empty();
         s.pending.clear();
@@ -1199,6 +1205,8 @@ impl Inner {
                     t.accel = w.spec.accel;
                     t.v_junction = w.spec.v_junction;
                     t.advance = w.spec.advance;
+                    t.tag = w.spec.tag;
+                    crate::move_log::shortened(&self.moves, t.tag);
                     w.spec = t;
                     w.after.clear();
                     kept.push_back(w);
@@ -2481,6 +2489,56 @@ impl Inner {
                 )?;
             }
             stage.trim(stage.end() - span - 0.05);
+        }
+        if matches!(w.spec.kind, Kind::Move) {
+            let shape = run.shape.as_ref();
+            let span = shape.map_or(0.0, |s| s.taps().span);
+            let there = |at: f64, by: f64| {
+                // One straight line at one speed, so what holds at `by`
+                // gives `at`.
+                let back = at - by;
+                let on = tr.v0 * tr.t1 + tr.accel * tr.t1 * tr.t1 / 2.0 + tr.vp * (by - t0 - tr.t1);
+                let plan = w.spec.pose_at(on);
+                let pose = shape.map_or(plan, |s| {
+                    let [x, y, z, e, a] = s.pose_at(by);
+                    [x, y, z, e + a]
+                });
+                let v = w.spec.dir.map(|d| d * tr.vp);
+                let motors = (0..self.motors.len()).map(|i| {
+                    // A follower goes as its leader, so many steps on.
+                    let f = self.groups.follow.get(i).copied().flatten();
+                    let map = self.motor_map(f.map_or(i, |f| f.leader));
+                    let (p, speed) = match shape {
+                        Some(s) => s.motor_line(&map, by),
+                        None => (map.at(plan), (0..4).map(|c| map.c[c] * v[c]).sum()),
+                    };
+                    let p = p + speed * back;
+                    let (usteps, speed) = match f {
+                        // Whole steps `n` become `k - n`: [n, n + 1) from
+                        // its other end.
+                        Some(f) if f.inverted => (f.k as f64 + 1.0 - p, -speed),
+                        Some(f) => (f.k as f64 + p, speed),
+                        None => (p, speed),
+                    };
+                    crate::move_log::MotorCruise {
+                        stepper: self.motors[i].stepper.clone(),
+                        usteps,
+                        speed,
+                        reference_epoch: self.refs.epoch(i),
+                    }
+                });
+                let motors = motors.collect();
+                ([0, 1, 2, 3].map(|c| pose[c] + v[c] * back), motors)
+            };
+            crate::move_log::committed(
+                &self.moves,
+                &w.spec,
+                |t| at_pt(epoch, t),
+                t0,
+                &tr,
+                span,
+                there,
+            );
         }
         let shaped = run.shape.is_some();
         for rd in run.devs.iter_mut().filter(|_| !shaped) {

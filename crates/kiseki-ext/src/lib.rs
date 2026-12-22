@@ -30,12 +30,13 @@
 //!
 //! **During a print** the machine stands still for a command, unless the
 //! manifest declares it with `during-job=#true`. Such a command may only read,
-//! write to the log and set controls ([`Printer::set_stage`]); any other call
-//! fails with [`ErrorCode::Forbidden`] or [`ErrorCode::Busy`]. It should
-//! answer at once: the print goes on without it when it takes longer than the
-//! moves that are queued, 1 s at most. Nothing that it still asks for is done
-//! then, and the call fails with [`Error::Cancelled`]: put back what the
-//! program had noted as set.
+//! write to the log, and set controls ([`Printer::set_stage`]) and the
+//! program's own values ([`Printer::set_state`]); any other call fails with
+//! [`ErrorCode::Forbidden`] or [`ErrorCode::Busy`]. It should answer at once:
+//! the print goes on without it when it takes longer than the moves that are
+//! queued, 1 s at most. Nothing that it still asks for is done then, and the
+//! call fails with [`Error::Cancelled`]: put back what the program had noted
+//! as set.
 //!
 //! **Cancelling.** When the session is ended from outside (an abort, a
 //! cancelled job, an emergency stop), the call under way and every later
@@ -76,13 +77,16 @@ mod wire;
 
 pub use kiseki_api;
 pub use kiseki_api::driver::DriverRegResult;
+pub use kiseki_api::ext::{CruiseMotor, CruiseTimes, MoveTimes};
 pub use kiseki_api::ext::{MotionPositionResult as Position, SessionMove as Move};
 pub use kiseki_api::ext::{StageGone, StageGoneBy, StageMotorState, StageState};
 pub use kiseki_api::{ApiError, Call, ErrorCode, Level};
+pub use serde_json::Value;
 
 use kiseki_api::driver::{DriverRegReadParams, DriverRegWriteParams};
 use kiseki_api::ext::{
-    ExtHelloResult, ExtInvokeParams, ExtInvokeResult, FrameKind, MAX_MESSAGE, SessionCallParams,
+    ExtDataDirResult, ExtHelloResult, ExtInvokeParams, ExtInvokeResult, ExtStateSetParams,
+    FrameKind, MAX_MESSAGE, MotionMovesParams, MotionMovesResult, SessionCallParams,
     SessionCallResult, SessionCloseParams, SessionOpenResult, SessionPa, StageClearParams,
     StageConfigureParams, StageSetParams, ToHost,
 };
@@ -92,10 +96,11 @@ use kiseki_api::objects::{
 };
 use kiseki_api::{Ack, HomeParams, Response};
 use serde::{Deserialize, de::DeserializeOwned};
-use serde_json::{Value, json};
+use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
 use std::time::Duration;
 
 /// Requests sent whose answers were not taken yet, at most
@@ -197,6 +202,42 @@ pub enum Next {
 pub struct Pending(
     /// The request's id.
     pub u64,
+);
+
+/// A value for [`Printer::set_state`]: a number, a text, true or false, or
+/// `None` for none.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StateValue(Option<Value>);
+
+impl From<f64> for StateValue {
+    /// JSON has no infinity and no NaN: they would arrive as no value.
+    fn from(v: f64) -> Self {
+        Self(serde_json::Number::from_f64(v).map(Value::Number))
+    }
+}
+
+impl<T: Into<StateValue>> From<Option<T>> for StateValue {
+    fn from(v: Option<T>) -> Self {
+        v.map_or(Self(Some(Value::Null)), Into::into)
+    }
+}
+
+macro_rules! state_value {
+    ($($t:ty),*) => {$(
+        impl From<$t> for StateValue {
+            fn from(v: $t) -> Self {
+                Self(Some(v.into()))
+            }
+        }
+    )*};
+}
+state_value!(Value, bool, i32, u32, i64, u64, usize, &str, String);
+
+/// A move that was queued ([`Printer::move_to`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MoveHandle(
+    /// Its number for `motion.moves`; `None`: nothing had to move.
+    pub Option<u64>,
 );
 
 /// The connection to the daemon.
@@ -501,15 +542,24 @@ impl Printer {
     /// set; its session is filled in. Returns the output of a line of
     /// G-code.
     pub fn operation(&mut self, p: SessionCallParams) -> Result<Vec<String>, Error> {
+        self.run(p).map(|r| r.output)
+    }
+
+    /// [`Self::operation`] with its whole answer.
+    fn run(&mut self, p: SessionCallParams) -> Result<SessionCallResult, Error> {
         let session = self.in_session()?;
-        let call = Call::SessionCall(SessionCallParams { session, ..p });
-        match self.call::<SessionCallResult>(&call) {
-            Ok(r) => Ok(r.output),
+        self.in_order(&Call::SessionCall(SessionCallParams { session, ..p }))
+    }
+
+    /// A call that the open session runs in its turn.
+    fn in_order<T: DeserializeOwned>(&mut self, call: &Call) -> Result<T, Error> {
+        let session = self.in_session()?;
+        match self.call(call) {
             Err(Error::Api(e)) => Err(match self.cancelled.get(&session) {
                 Some(why) => Error::Cancelled(why.clone()),
                 None => Error::Api(e),
             }),
-            Err(e) => Err(e),
+            r => r,
         }
     }
 
@@ -523,13 +573,39 @@ impl Printer {
     }
 
     /// Queue a straight move: mm, absolute, in machine coordinates, at
-    /// `feed` mm/s. Axes not given stay.
-    pub fn move_to(&mut self, to: Move) -> Result<(), Error> {
-        self.operation(SessionCallParams {
+    /// `feed` mm/s. Axes not given stay. The handle tells when it runs
+    /// ([`Self::move_times`]).
+    pub fn move_to(&mut self, to: Move) -> Result<MoveHandle, Error> {
+        self.run(SessionCallParams {
             move_to: Some(to),
             ..Default::default()
         })
-        .map(|_| ())
+        .map(|r| MoveHandle(r.moves))
+    }
+
+    /// When a move runs: its start and end, and the part of it at constant
+    /// speed, as [`Self::now`] counts time.
+    /// Waits until that is known: when the motion queue has settled the
+    /// move's speeds, about a second before it runs at the latest, or a stop
+    /// has dropped it ([`MoveTimes::cut_short`]).
+    pub fn move_times(&mut self, h: MoveHandle) -> Result<MoveTimes, Error> {
+        // A move to where the toolhead is.
+        let Some(id) = h.0 else {
+            return Ok(MoveTimes {
+                start: None,
+                end: None,
+                cruise: None,
+                cut_short: false,
+            });
+        };
+        let call = Call::MotionMoves(MotionMovesParams { moves: vec![id] });
+        loop {
+            let r: MotionMovesResult = self.call(&call)?;
+            if let Some(Some(t)) = r.moves.first() {
+                return Ok(t.clone());
+            }
+            self.sleep(Duration::from_millis(50))?;
+        }
     }
 
     /// Home the axes named (`x`, `y`, `z`), or all of them; returns when
@@ -778,6 +854,34 @@ impl Printer {
         }))?;
         let v = r.objects.remove(&id).unwrap_or_default();
         parsed::<PluginObj>("objects.get", v).map(|p| p.stages)
+    }
+
+    // --------------------------------------------------------- its own things
+
+    /// The plugin's own directory, for what is to outlast the program
+    /// (profiles, results): `plugins/<name>` in the printer's data
+    /// directory. It exists. Needs `files`.
+    pub fn data_dir(&mut self) -> Result<PathBuf, Error> {
+        self.call::<ExtDataDirResult>(&Call::ExtDataDir)
+            .map(|r| r.dir.into())
+    }
+
+    /// Set fields of the plugin's object, which the manifest's `object`
+    /// declares with their types: `printer.ext.<plugin>.<field>` in a macro,
+    /// the object `ext.<plugin>` for a front end. The others stay; a `null`
+    /// (`None`) takes a value away. They last as long as this program runs:
+    /// set them again when it starts. At most 16 KiB, and 20 times a second.
+    /// A number that is not finite is refused.
+    pub fn set_state(&mut self, values: &[(&str, StateValue)]) -> Result<(), Error> {
+        let values = values
+            .iter()
+            .map(|(n, v)| match &v.0 {
+                Some(v) => Ok(((*n).to_string(), v.clone())),
+                None => Err(format!("field `{n}`: not a finite number")),
+            })
+            .collect::<Result<_, _>>()?;
+        self.call::<Ack>(&Call::ExtStateSet(ExtStateSetParams { values }))
+            .map(|_| ())
     }
 
     // ---------------------------------------------------------------- time

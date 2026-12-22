@@ -278,6 +278,9 @@ pub struct DaemonOptions {
     /// (`ks-printer`). `None`: a plugin has only the host that
     /// [`DaemonHandle::attach_host`] is given.
     pub run_plugins: Option<HostLimits>,
+    /// Where each plugin's own directory is made (`ext.data_dir`); `None`:
+    /// that is refused.
+    pub plugin_data: Option<PathBuf>,
 }
 
 impl DaemonOptions {
@@ -307,6 +310,7 @@ impl DaemonOptions {
             started_wall: None,
             setup: None,
             run_plugins: None,
+            plugin_data: None,
         }
     }
 }
@@ -694,6 +698,10 @@ struct Shared {
     stage_events: Mutex<()>,
     /// The plugins of the config in use.
     plugins: Mutex<Vec<kiseki_config::plugin::PluginConfig>>,
+    /// What the running plugins gave for their objects.
+    plugin_values: Mutex<ext::state::Values>,
+    /// [`DaemonOptions::plugin_data`].
+    plugin_data: Option<PathBuf>,
     /// Output actions for the `daemon-actions` thread.
     actions: Monitor<ActionInbox>,
     /// [`Live::estop_seq`] as an atomic, stored under `live` with every
@@ -1569,6 +1577,7 @@ impl Daemon {
             started_wall,
             setup,
             run_plugins,
+            plugin_data,
         } = opts;
         // The last job of an earlier run: an unfinished one is reported
         // `interrupted` (never resumed). An unreadable journal is an
@@ -1720,6 +1729,8 @@ impl Daemon {
             stages: Mutex::default(),
             stages_gone: Mutex::default(),
             stage_events: Mutex::default(),
+            plugin_values: Mutex::default(),
+            plugin_data,
             plugins: Mutex::new(cfg.as_ref().map(|c| c.plugins.clone()).unwrap_or_default()),
             actions: Monitor::new(clock, ActionInbox::default()),
             estop_gen: AtomicU64::new(0),
@@ -3611,10 +3622,13 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
         }
         call if is_read(&call) => return read_intake(s, c, id, call),
         // A plugin's own do not come here (`core_ext`, `Bridge::stage`).
-        call @ (Call::StageConfigure(_) | Call::StageSet(_)) => {
+        call @ (Call::StageConfigure(_)
+        | Call::StageSet(_)
+        | Call::ExtDataDir
+        | Call::ExtStateSet(_)) => {
             let e = ApiError::new(
                 ErrorCode::Forbidden,
-                format!("{}: only for the plugin whose stage it is", call.method()),
+                format!("{}: only for a plugin's own program", call.method()),
             );
             return s.respond(c, Some(id), Err(e));
         }
@@ -4537,6 +4551,7 @@ fn is_read(call: &Call) -> bool {
     matches!(
         call,
         Call::MotionPosition
+            | Call::MotionMoves(_)
             | Call::DriverRegRead(_)
             | Call::DriverRegWrite(_)
             | Call::StageClear(_)
@@ -4676,6 +4691,9 @@ fn crossing_context(s: &Shared) -> Option<String> {
 fn apply_action(s: &Arc<Shared>, a: &Action) -> Result<Value, ApiError> {
     if matches!(a.call, Call::MotionPosition) {
         return ext::position(s);
+    }
+    if let Call::MotionMoves(p) = &a.call {
+        return ext::moves(s, p);
     }
     if matches!(a.call, Call::StageClear(_)) {
         return ext::stage::clear_for_client(s, a.client, &a.call);

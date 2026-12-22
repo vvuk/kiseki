@@ -124,7 +124,10 @@ describe('object schemas', () => {
       return out;
     };
     for (const [kind, inst] of Object.entries(fixture.kinds)) {
-      const want = schemas[kind].fields.map((f) => f.path).sort();
+      const want = schemas[kind].fields.map((f) => f.path);
+      // The fixture's plugin has a field of its own, which no schema lists.
+      if (kind === 'plugin') want.push('temp');
+      want.sort();
       expect(paths(inst, '', []).sort(), kind).toEqual(want);
     }
   });

@@ -145,10 +145,11 @@ pub(in crate::core) fn objects(
     };
     plugins
         .iter()
-        .filter(|p| !p.manifest.stages.is_empty())
+        .filter(|p| !p.manifest.stages.is_empty() || p.manifest.object.is_some())
         .map(|p| {
             let stages = p.manifest.stages.iter().map(|st| state(p, st)).collect();
-            (p.name.clone(), objects::PluginObj { stages })
+            let values = super::state::values(s, p);
+            (p.name.clone(), objects::PluginObj { stages, values })
         })
         .collect()
 }

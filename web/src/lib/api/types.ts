@@ -886,6 +886,23 @@ export interface SessionCallResult {
   /** The line's output; empty for the other operations. */
   output: string[];
   machine: string;
+  /** For `motion.moves`; absent when no move was queued. */
+  moves?: number;
+}
+/** Print times: seconds on the daemon's clock. */
+export interface MoveTimes {
+  start: N;
+  end: N;
+  /** The longest part at constant speed (mm/s), with where the motors have
+   * the toolhead and each motor at its start: microsteps, per second. */
+  cruise: {
+    start: number;
+    end: number;
+    speed: number;
+    position: [number, number, number, number];
+    motors: Record<string, { usteps: number; speed: number; reference_epoch: number }>;
+  } | null;
+  cut_short: boolean;
 }
 export interface MotionPositionResult {
   /** Where the queue ends. */
@@ -1149,6 +1166,7 @@ export interface StepperObj {
 /** `ext.<plugin>`: a plugin with motion stages; also in the state document's `ext`. */
 export interface PluginObj {
   stages: StageState[];
+  // Beside it, by name, the fields of the manifest's `object`.
 }
 export interface StageState {
   name: string;
@@ -1413,6 +1431,14 @@ export interface Methods {
   };
   /** From a client that is no plugin: `plugin` says whose stage it is. */
   'stage.clear': { params: { stage: string; motor: string; plugin: S }; result: Empty };
+  /** When the moves of `session.call`s run; null: not known yet. */
+  'motion.moves': { params: { moves: number[] }; result: { moves: (MoveTimes | null)[] } };
+  /** `ext.data_dir` and `ext.state.set`: from a plugin only. */
+  'ext.data_dir': { params: Empty; result: { dir: string } };
+  'ext.state.set': {
+    params: { values: Record<string, string | number | boolean | null> };
+    result: Empty;
+  };
   'stage.set': {
     params: { stage: string; motor: S; controls: { [name: string]: number } };
     result: Empty;

@@ -701,6 +701,7 @@ fn kinds() -> Vec<(&'static str, Object)> {
                         by: ext::StageGoneBy::Client,
                     }],
                 }],
+                values: [("temp".to_string(), serde_json::json!(21.5))].into(),
             }),
         ),
         ("job", Object::Job(JobObj::from_status(Some(&job_status())))),
@@ -977,6 +978,11 @@ fn fixture() -> Value {
             motor: Some("stepper-x".into()),
             controls: controls(),
         }),
+        Call::MotionMoves(ext::MotionMovesParams { moves: vec![7] }),
+        Call::ExtDataDir,
+        Call::ExtStateSet(ext::ExtStateSetParams {
+            values: [("temp".to_string(), serde_json::json!(21.5))].into(),
+        }),
     ];
     let model = model();
     let output = OutputResult {
@@ -1225,12 +1231,39 @@ fn fixture() -> Value {
             Call::SessionCall(_) => serde_json::to_value(ext::SessionCallResult {
                 output: output.output.clone(),
                 machine: output.machine.clone(),
+                moves: Some(7),
             }),
             Call::SessionClose(_) => serde_json::to_value(&output),
             Call::ExtRestart(_)
             | Call::StageConfigure(_)
             | Call::StageClear(_)
-            | Call::StageSet(_) => serde_json::to_value(Ack {}),
+            | Call::StageSet(_)
+            | Call::ExtStateSet(_) => serde_json::to_value(Ack {}),
+            Call::MotionMoves(_) => serde_json::to_value(ext::MotionMovesResult {
+                moves: vec![Some(ext::MoveTimes {
+                    start: Some(12.5),
+                    end: Some(14.5),
+                    cruise: Some(ext::CruiseTimes {
+                        start: 12.75,
+                        end: 14.25,
+                        speed: 60.5,
+                        position: [100.5, 80.25, 0.5, 12.5],
+                        motors: [(
+                            "stepper_x".to_string(),
+                            ext::CruiseMotor {
+                                usteps: 8040.5,
+                                speed: -4840.25,
+                                reference_epoch: 3,
+                            },
+                        )]
+                        .into(),
+                    }),
+                    cut_short: false,
+                })],
+            }),
+            Call::ExtDataDir => serde_json::to_value(ext::ExtDataDirResult {
+                dir: "/var/lib/kiseki/ender/plugins/tune".into(),
+            }),
             Call::MotionPosition => serde_json::to_value(ext::MotionPositionResult {
                 queued: ext::QueuedPosition {
                     x: Some(10.5),
@@ -1568,6 +1601,7 @@ fn every_kind_schema_matches_its_struct() {
             .into_iter()
             .map(|f| f.path)
             .collect();
+        want.extend(o.own_values().into_iter().flatten().map(|v| v.0.clone()));
         want.sort();
         assert_eq!(have, want, "{id}");
         for f in schema(o.kind()).fields {
@@ -1606,7 +1640,8 @@ fn selecting_every_path_of_every_kind_is_accepted() {
         assert_eq!(kept, top, "{id}");
         // One more than the schema has is refused.
         let mut over = all.clone();
-        over.push(all[0].clone());
+        let own = o.own_values().map_or(0, |v| v.len());
+        over.extend(vec![all[0].clone(); own + 1]);
         let e = resolve(&m, &[(id.clone(), Some(over))].into()).unwrap_err();
         assert_eq!(e.code, ErrorCode::BadRequest, "{id}");
     }

@@ -75,7 +75,9 @@ pub(crate) fn plugin() -> &'static Path {
     static CHECKED: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     CHECKED.get_or_init(|| {
         let own = Path::new(env!("CARGO_MANIFEST_DIR")).join("test-plugin/main.rs");
-        program(env!("CARGO_BIN_EXE_test-plugin").into(), own)
+        let record = own.with_file_name("record.rs");
+        let p = program(env!("CARGO_BIN_EXE_test-plugin").into(), own);
+        not_older(p, vec![record])
     })
 }
 

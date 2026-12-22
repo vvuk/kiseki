@@ -81,6 +81,9 @@ pub struct MoveSpec {
     /// predicted it (set by the machine; learned at commit in the same
     /// class).
     pub(crate) seg_class: crate::seg_budget::SegClasses,
+    /// The handle it belongs to (`crate::move_log`; 0: none), set by the
+    /// queue.
+    pub(crate) tag: u64,
 }
 
 impl MoveSpec {
@@ -109,6 +112,7 @@ impl MoveSpec {
             v_junction: 0.0,
             advance: (0.0, 0.0),
             seg_class: Default::default(),
+            tag: 0,
         })
     }
 
@@ -125,6 +129,7 @@ impl MoveSpec {
             v_junction: 0.0,
             advance: (0.0, 0.0),
             seg_class: Default::default(),
+            tag: 0,
         }
     }
 

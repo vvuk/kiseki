@@ -16,7 +16,8 @@
 // the `objects` delta (`changed`) and the `objects.schema` result are left
 // out of the shape comparison (schema.test.ts checks the schemas), as is
 // the `select` parameter (a map keyed by object id) and the values of the
-// `controls` of motion stages (a map keyed by the control's name).
+// `controls` of motion stages and of `ext.state.set` (`values`), maps keyed
+// by a name from a manifest, and a plugin's own fields in its object.
 import type fixture from './fixture.json';
 import type {
   ApiError,
@@ -36,8 +37,10 @@ type Leaf<T> = T extends string ? 'string' : T extends number ? 'number' : T ext
 type Shape<T> = T extends readonly (infer U)[]
   ? [Shape<NonNullable<U>>]
   : T extends object
-    ? { [K in keyof T]-?: K extends 'controls' ? 'map' : Shape<NonNullable<T[K]>> }
+    ? { [K in keyof T]-?: K extends 'controls' | 'values' ? 'map' : Field<K, NonNullable<T[K]>> }
     : Leaf<T>;
+/** `motors` that is no list is a map keyed by stepper name: its values. */
+type Field<K, V> = K extends 'motors' ? (V extends readonly unknown[] ? Shape<V> : { each: Shape<V[keyof V]> }) : Shape<V>;
 // Literal tags ('hello', method names) widen to string, as JSON imports do.
 type Equal<A, B> = (<X>() => X extends A ? 1 : 2) extends <X>() => X extends B ? 1 : 2 ? true : false;
 type Assert<T extends true> = T;
@@ -58,6 +61,8 @@ type Typed<T> = Omit<T, 'objects.schema'>;
 type NoSelect<T> = T extends { params: { select: unknown } }
   ? Omit<T, 'params'> & { params: Omit<T['params'], 'select'> }
   : T;
+/** The kinds without the plugin's own field that the fixture has. */
+type Kinds = Omit<F['kinds'], 'plugin'> & { plugin: Omit<F['kinds']['plugin'], 'temp'> };
 type Note<T extends Notification['topic']> = Extract<Notification, { topic: T }>;
 type NoteShape<N extends { data: unknown }> = Shape<{ topic: string; data: NoExt<N['data']> }>;
 
@@ -84,7 +89,7 @@ export type Checks = [
   Assert<Equal<keyof F['results']['objects.schema']['kinds'], Kind>>,
   Assert<Equal<keyof F['kinds'], keyof ObjectKinds>>,
   Assert<Equal<keyof ObjectKinds, Kind>>,
-  Assert<Equal<Shape<F['kinds']>, Shape<ObjectKinds>>>,
+  Assert<Equal<Shape<Pick<Kinds, keyof Kinds>>, Shape<ObjectKinds>>>,
   Assert<Equal<Shape<Omit<F['response'], 'result'>>, Shape<{ id: number; error: ApiError; seq: number }>>>,
   Assert<Equal<keyof F['notifications'], Notification['topic']>>,
   Assert<Equal<Shape<F['notifications']['event']>, Shape<Note<'event'>>>>,

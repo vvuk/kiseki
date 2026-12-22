@@ -895,6 +895,25 @@ fn inverted_end_to_end(test: &str, members: &[&str], mask: &[usize]) {
     sim.stop();
 }
 
+/// The constant part of a Z move gives a joined group's followers too, by
+/// their leader, also one that turns the other way.
+#[test]
+fn a_moves_constant_part_has_the_followers() {
+    let cfg = inverted("mg-cruise", &["z-front-right"]);
+    let so = SimOptions {
+        record_steps: true,
+        ..ring(true)
+    };
+    let (m, sim) = bring_up(&cfg, &so);
+    m.home(&[]).unwrap();
+    assert!(z_group(&m).joined);
+    let t = crate::move_times::handle(&m, || {
+        m.queue_move([None, None, Some(30.0)], None, 5.0).unwrap();
+    });
+    let (n, _) = crate::move_times::motors_follow(&m, &sim, &t);
+    assert_eq!(n, 3);
+}
+
 /// One member inverted relative to the leader.
 #[test]
 fn inverted_member_end_to_end() {

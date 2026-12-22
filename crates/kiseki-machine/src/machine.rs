@@ -485,7 +485,8 @@ pub struct MachineOptions {
     /// daemon). Every other check stays.
     pub allow_firmware_mismatch: bool,
     /// Every [`MotorPosition::reference_epoch`] is above this: a daemon
-    /// raises it for each session, so that no epoch comes back.
+    /// raises it for each session, so that no epoch comes back. So is every
+    /// handle of [`Machine::moves_begin`].
     pub epochs_above: u64,
 }
 
@@ -1001,6 +1002,8 @@ pub(crate) struct Inner {
     pub engine: Engine,
     /// The queue shared with the command thread.
     pub queue: Queue,
+    /// When the moves queued with a handle run.
+    pub moves: crate::move_log::SharedMoveLog,
     /// Per motor, per class (from rest, cornered, smooth;
     /// `seg_budget::SegClass`) and over all moves: segments per committed move after merging
     /// (EWMA), the predicted cost of a move in the segment budget and the
@@ -1159,6 +1162,7 @@ pub struct Machine {
     service: Option<Joiner<()>>,
     motion: Option<Joiner<()>>,
     pub(crate) queue: Queue,
+    pub(crate) moves: crate::move_log::SharedMoveLog,
     qopts: QueueOptions,
     cornering: Cornering,
     clock: Clock,
@@ -1830,6 +1834,7 @@ impl Machine {
         let cfg = Arc::new(cfg);
         let clock = hub.clock();
         let queue: Queue = Arc::new(Monitor::new(&clock, QueueState::new()));
+        let moves = crate::move_log::MoveLog::new(opts.epochs_above);
         let health = Arc::new(crate::health::Health::new(&clock));
         // Watched from now on: a service thread that fails to start
         // leaves the heaters unpowered (fail-safe).
@@ -1897,6 +1902,7 @@ impl Machine {
                 peripherals,
                 engine: Engine::default(),
                 queue: queue.clone(),
+                moves: moves.clone(),
                 periodic: Vec::new(),
                 seg_density: vec![crate::queue::model::DENSITY_PRIORS; n_motors],
                 seg_budget: Default::default(),
@@ -1957,6 +1963,7 @@ impl Machine {
             service,
             motion,
             queue,
+            moves,
             qopts: opts.queue,
             cornering,
             clock: clock.clone(),
@@ -3450,6 +3457,10 @@ impl Machine {
                     }
                     m.v_junction = crate::queue::junction_for(s.last.as_ref(), &m, &cornering);
                     m.advance = s.advance;
+                    m.tag = s.tag;
+                    if m.kind == crate::lookahead::Kind::Move {
+                        crate::move_log::queued(&self.moves, m.tag);
+                    }
                     if let Some((_, Some(cap))) = s.advance_change.take() {
                         // The first move after a change of pressure advance
                         // inside a run, whatever its kind: the epoch
