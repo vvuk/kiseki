@@ -23,6 +23,7 @@ describe('device tags', () => {
     expect(runsTag(main, { ...st, session: true }).title).toContain('apply the config');
     expect(runsTag({ ...main, matches: null, running: null }, st)).toMatchObject({ text: 'not known', tone: '' });
     expect(runsTag({ ...main, simulated: true }, st).text).toBe('simulated');
+    expect(runsTag({ ...main, simulated: true, chip: 'linux' }, st).text).toBe('host process');
     expect(runsTag(eddy, { ...st, sim: true }).title).toContain('simulated device');
   });
 

@@ -43,7 +43,8 @@ or changes purpose, and this summary only if it becomes wrong. Crates are
 - **Host stack:** `time` (clock, all waits), `kdl`, `board`, `config`,
   `thermal`, `host` (device client, clock model, streamer), `machine`
   (bring-up, faults, queue, shaping, homing, probing), `gcode`, `api`
-  (daemon API types), `sim` (simulated device).
+  (daemon API types), `sim` (simulated device), `linux` (a device that is a
+  process of the host, for sensors on the host's own SPI).
 - **Programs:** `printer` (`ks-printer`, the daemon), `cli` (`ks`), `tui`,
   `gui` (GPL-3.0 binary: nothing may depend on it), `moonraker`, `device`
   (bench tool), `fwbuild` (`cargo fw`) with its library `flash`, `uf2`.

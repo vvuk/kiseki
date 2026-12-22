@@ -57,9 +57,9 @@ node "board" parent="" required=#true {
 node "mcu" parent="" required=#true {
     help "The microcontroller: chip, clock, bootloader and flash. A file without one is an abstract base for chip variants."
     doc "board-definition.md#schema"
-    arg "chip" type="string" required=#true help="Chip name as in the chip database, e.g. \"STM32G0B1RE\""
+    arg "chip" type="string" required=#true help="Chip name as in the chip database, e.g. \"STM32G0B1RE\"; \"linux\" (and no children) for a sensor wired to the Linux host itself"
     value "hse-hz" type="u32" unit="Hz" range="1.." help="External crystal frequency; absent means the internal oscillator"
-    value "flash-kib" type="u32" unit="KiB" range="1..16384" required=#true help="Total flash, bootloader included"
+    value "flash-kib" type="u32" unit="KiB" range="1..16384" required=#true help="Total flash, bootloader included. Not on \"linux\""
     value "tick-in-ram" type="bool" help="Build option: run the motion tick's code from SRAM; absent means the family's default"
     example #"""
         mcu "STM32G0B1RE" {
@@ -72,7 +72,7 @@ node "mcu" parent="" required=#true {
 }
 
 node "bootloader" parent="mcu" required=#true {
-    help "The bootloader the board ships with: \"none\", or its kind with the application offset. A printer config's device can override it."
+    help "The bootloader the board ships with: \"none\", or its kind with the application offset. A printer config's device can override it. Not on \"linux\"."
     doc "board-definition.md#rules-and-why"
     arg "kind" type="string" required=#true help="\"none\" or the bootloader kind, e.g. \"katapult\""
     prop "offset" type="u32" unit="B" help="Where the application starts: a multiple of 2 KiB below the flash size. Required unless \"none\""
@@ -95,7 +95,7 @@ node "swd" parent="mcu" {
 // ------------------------------------------------------------ links
 
 node "link" parent="" repeat="keyed" {
-    help "A way the host can talk to the board: exactly one of usb, can, uart. The first listed is the default."
+    help "A way the host can talk to the board: exactly one of usb, can, uart, process. The first listed is the default."
     doc "board-definition.md#choosing-a-link"
     arg "name" type="name" required=#true help="Link name: \"usb\", \"can\", \"uart\" or any name"
     value "connector" type="string" help="Connector label of the link"
@@ -138,6 +138,14 @@ node "uart" parent="link" {
         """#
 }
 
+node "process" parent="link" {
+    help "The device is a process on the Linux host, started by ks-printer (mcu \"linux\" only)."
+    doc "board-definition.md#a-sensor-on-the-linux-host"
+    example #"""
+        process
+        """#
+}
+
 node "termination" parent="link" {
     help "The CAN termination resistor is on a jumper: declares that jumper (its position is set in the printer config)."
     doc "board-definition.md#notes-on-nodes"
@@ -169,10 +177,10 @@ node "spi-bus" parent="" repeat="keyed" {
     help "An SPI bus the board wiring dedicates to something; peripheral=\"none\" is bit-banged on its pins. Takes no children."
     doc "board-definition.md#notes-on-nodes"
     arg "name" type="name" required=#true help="Bus name, <X>-BUS by convention"
-    prop "peripheral" type="string" required=#true help="The chip's SPI peripheral instance, e.g. \"SPI1\", or \"none\" for a bit-banged bus"
-    prop "sck" type="pin" required=#true help="SCK pin"
-    prop "miso" type="pin" required=#true help="MISO pin"
-    prop "mosi" type="pin" required=#true help="MOSI pin"
+    prop "peripheral" type="string" required=#true help="The chip's SPI peripheral instance, e.g. \"SPI1\", or \"none\" for a bit-banged bus; \"spidev<n>\" (without pins) on mcu \"linux\""
+    prop "sck" type="pin" required=#true help="SCK pin; not on a spidev bus"
+    prop "miso" type="pin" required=#true help="MISO pin; not on a spidev bus"
+    prop "mosi" type="pin" required=#true help="MOSI pin; not on a spidev bus"
     example #"""
         spi-bus "SPI1-BUS" peripheral="SPI1" sck="PA5" miso="PA6" mosi="PA7"
         """#
@@ -473,7 +481,7 @@ node "accelerometer" parent="" repeat="keyed" {
     prop "kind" type="string" required=#true help="The chip, e.g. \"adxl345\" or \"lis2dw12\""
     prop "spi-bus" type="ref" kind="spi-bus" help="The board spi-bus it is on (with cs=); or i2c-bus="
     prop "i2c-bus" type="ref" kind="i2c-bus" help="The board i2c-bus it is on (with address=); or spi-bus="
-    prop "cs" type="pin" help="Chip select pin, on an SPI bus"
+    prop "cs" type="pin" help="Chip select pin, on an SPI bus; \"CS<n>\" on a spidev bus"
     prop "address" type="u32" help="I2C address, on an I2C bus"
     prop "connector" type="string" help="Connector label"
     example #"""

@@ -205,7 +205,8 @@ fn board_summary_matches_the_loader_for_every_shipped_board() {
         let s = v.summary.unwrap().board.unwrap();
         assert_eq!(s.hash, format!("{:016x}", b.hash()), "{id}");
         assert_eq!(s.chip, b.mcu.chip);
-        assert!(s.target.is_some(), "{id}");
+        // Every shipped board has firmware but the Linux host itself.
+        assert_eq!(s.target.is_none(), b.mcu.is_linux(), "{id}");
         assert!(!s.links.is_empty());
         // No board pin is used twice unless the board allows it; every
         // stepper's step pin is listed with its user.

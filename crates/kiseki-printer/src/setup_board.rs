@@ -230,6 +230,7 @@ pub fn board_summary(b: &Board) -> BoardSummary {
                     LinkKind::Usb { .. } => "usb",
                     LinkKind::Can { .. } => "can",
                     LinkKind::Uart(_) => "uart",
+                    LinkKind::Process => "process",
                 }
                 .to_string(),
             })

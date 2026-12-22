@@ -1,0 +1,26 @@
+// Board definition: the built-in Linux host of the Sovol SV06 ACE, as a device: what is wired
+// to the host's own SPI pins. Not a microcontroller board; nothing is built or flashed for it.
+// Format: Kiseki board definition (docs/board-definition.md). KDL v2.
+//
+// Sources:
+//   [STOCK] The owner's stock printer configuration, read for printer facts only: the bed's
+//         accelerometer, a LIS2DW, is on the host's /dev/spidev1.0.
+// UNVERIFIED: the whole file; nothing has run on the printer yet.
+
+format-version 1
+
+board {
+    name "Sovol SV06 ACE built-in host"
+    vendor "Sovol"
+    revision "unknown"              // no marking read yet
+}
+
+mcu "linux"
+
+link "process" {
+    process
+}
+
+// The bed's accelerometer: SPI bus 1, chip select 0 of the host, /dev/spidev1.0 [STOCK].
+spi-bus "SPI1-BUS" peripheral="spidev1"
+accelerometer "BED-LIS2DW" kind="lis2dw12" spi-bus="SPI1-BUS" cs="CS0"

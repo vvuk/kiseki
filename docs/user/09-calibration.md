@@ -433,7 +433,10 @@ sensor, print the ringing tower instead ([Macros](12-macros.md)).
 * Firmware for that board built with the accelerometer
   ([Building firmware](04-building-firmware.md)).
 * On a printer whose bed moves in Y, a sensor on the bed to measure Y. A
-  sensor on the toolhead does not move with the bed.
+  sensor on the toolhead does not move with the bed. The Sovol SV06 ACE has
+  one, wired to
+  [its own computer](03e-devices-and-links.md#a-sensor-on-the-printers-own-computer);
+  it needs no firmware.
 
 ### Check, then measure
 

@@ -48,8 +48,8 @@ R = required, O = optional. Every top-level node is optional unless marked R.
 |---|---|---|---|
 | `format-version` R | `1` | | |
 | `board` R | none (the board id is the file stem) | `name` R, `vendor` R, `revision` R, `constrained` O (see below), `simulated` O (`#true`: simulator-only board; the firmware build and real host links refuse it; not in the hash when absent) | |
-| `mcu` R | chip name as in the chip database (`"STM32G0B1RE"`) | `hse-hz` O (absent means internal oscillator), `bootloader` R `"none"`\|`"<kind>" offset=` (`"katapult"` also `baud=` O, see below), `flash-kib` R (total flash, bootloader included), `swd swdio= swclk=` O, `tick-in-ram #true\|#false` O (a firmware build option) | RAM size and pin capabilities come from the chip database; `flash-kib` and `bootloader` can be overridden per device instance |
-| `link` | `"usb"`\|`"can"`\|`"uart"`\|any name | exactly one of `usb dp= dm=`, `can "<periph>" rx= tx=` (an STM32's controller; on an RP2040 always `"PIO1"`, with any two of `GPIO0` to `GPIO29`), `uart "<periph>" tx= rx=` (`tx=`/`rx=` each optional, at least one); `connector "<label>"` O, `termination jumper=` O | at least one; the first listed is the default |
+| `mcu` R | chip name as in the chip database (`"STM32G0B1RE"`) | `hse-hz` O (absent means internal oscillator), `bootloader` R `"none"`\|`"<kind>" offset=` (`"katapult"` also `baud=` O, see below), `flash-kib` R (total flash, bootloader included), `swd swdio= swclk=` O, `tick-in-ram #true\|#false` O (a firmware build option) | `"linux"` without children is the Linux host itself ("A sensor on the Linux host" below); RAM size and pin capabilities come from the chip database; `flash-kib` and `bootloader` can be overridden per device instance |
+| `link` | `"usb"`\|`"can"`\|`"uart"`\|any name | exactly one of `usb dp= dm=`, `can "<periph>" rx= tx=` (an STM32's controller; on an RP2040 always `"PIO1"`, with any two of `GPIO0` to `GPIO29`), `uart "<periph>" tx= rx=` (`tx=`/`rx=` each optional, at least one), `process` (`mcu "linux"` only); `connector "<label>"` O, `termination jumper=` O | at least one; the first listed is the default |
 | `uart-bus`/`spi-bus`/`i2c-bus` | name (`<X>-BUS` by convention, "One namespace per board" below), `peripheral=` R (the chip's peripheral instance; on an `spi-bus` `"none"` means plain pins the firmware bit-bangs, driver buses only), the pins: `uart-bus` `tx= rx=` (each O, at least one), `spi-bus` `sck= miso= mosi=` R, `i2c-bus` `scl= sda=` R | `uart-bus` only: `mode` O (`"single-wire"`\|`"single-wire-resistor"`), `idle` O (`"pull-up"`\|`"driven"`, `driven` with `mode "single-wire"` only); `i2c-bus` only: `speed-khz` O, `internal-pull-ups` O; an `spi-bus` takes none | only buses that the board wiring dedicates to something; "Buses" and "I2C bus settings" below |
 | `stepper` | name, `connector=` R | `step` R, `dir` R, `enable` R (each `"<pin>"`, `active-low=` O), `also-connector` O (repeatable), `driver` O | |
 | `driver` (in `stepper`) | `"tmc2209"`\|`"tmc5160"`\|`"socket"` | `uart-bus "<bus>" address=` O, `spi-bus "<bus>" cs=` O (`tmc5160`: required, with its chip select; `socket`: without `cs=`, the socket's SPI bus, its `comm-pin` being an SPI module's chip select), `comm-pin "<pin>"` O (dedicated single-wire UART line; not with `uart-bus`; `address=` required on a `tmc2209`, refused on a `socket`; `idle="pull-up"`\|`"driven"` O, `driven` on a `tmc2209` only), `sense-ohm` O, `diag "<pin>" jumper=` O | `"socket"` = a module slot: no `sense-ohm` and no `uart-bus` (module facts; the printer config names the module, see below); a soldered `tmc2209` on its own line is `comm-pin "<pin>" address=<0..3>` (see "Socketed drivers"); more kinds are added as boards need them |
@@ -611,6 +611,32 @@ load-cell "HX711" chip="hx711" sck="PB13" dout="PB15" dout-pull="down" rate-sps=
 * The image reads the cell only when the printer config declares a
   `load-cell` on it (build option `load-cell`, `fw/README.md`); every STM32
   family builds the reader, the RP2040 image has none.
+
+## A sensor on the Linux host
+
+Some printers wire a sensor to the computer `ks-printer` runs on: the Sovol
+SV06 ACE's bed accelerometer is on the SPI pins of its built-in host. Such a
+host has a board file of its own, with `mcu "linux"`:
+
+```kdl
+mcu "linux"
+link "process" {
+    process
+}
+spi-bus "SPI1-BUS" peripheral="spidev1"
+accelerometer "BED-LIS2DW" kind="lis2dw12" spi-bus="SPI1-BUS" cs="CS0"
+```
+
+* The device is a process (`kiseki-linux`), started by `ks-printer`, that
+  runs the firmware's own core and sampling task on the host. There is no
+  image: nothing is built or flashed, and `mcu "linux"` takes no
+  `flash-kib`, `bootloader` or other child.
+* `link "process" { process; }` is its only link.
+* `peripheral="spidev<n>"` is SPI bus `<n>` of the host, without pins, and
+  `cs="CS<m>"` (0 to 9) its chip select: the example is `/dev/spidev1.0`.
+* Such a board has accelerometers only (`adxl345` or `lis2dw12`); every
+  other resource, bus and pin is refused, and so are `process`, `spidev<n>`
+  and `CS<m>` on a microcontroller's board.
 
 ## Board mods and unlisted pins
 

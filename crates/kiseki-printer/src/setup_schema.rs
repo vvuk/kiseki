@@ -11,7 +11,7 @@ use kiseki_api::setup_schema as api;
 use kiseki_api::{ApiError, ErrorCode};
 use kiseki_board::Board;
 use kiseki_board::model::{
-    Bootloader, BusKind, DriverKind, HeaderPinKind, LinkKind, Resource, ResourceKind,
+    Bootloader, DriverKind, HeaderPinKind, LinkKind, Resource, ResourceKind,
 };
 use kiseki_kdl::schema::{Field, Repeat, Scalar, Schema, SchemaNode};
 use std::path::{Path, PathBuf};
@@ -163,6 +163,7 @@ pub fn resources(b: &Board, path: &Path) -> api::BoardResources {
                     LinkKind::Usb { .. } => "usb",
                     LinkKind::Can { .. } => "can",
                     LinkKind::Uart(_) => "uart",
+                    LinkKind::Process => "process",
                 }
                 .to_string(),
                 connector: l.connector.clone(),
@@ -184,12 +185,7 @@ pub fn resources(b: &Board, path: &Path) -> api::BoardResources {
             .iter()
             .map(|x| api::BoardBus {
                 name: x.name.clone(),
-                kind: match x.kind {
-                    BusKind::Uart { .. } => "uart-bus",
-                    BusKind::Spi { .. } => "spi-bus",
-                    BusKind::I2c { .. } => "i2c-bus",
-                }
-                .to_string(),
+                kind: x.kind.node_type().to_string(),
             })
             .collect(),
         eddy_probes: b

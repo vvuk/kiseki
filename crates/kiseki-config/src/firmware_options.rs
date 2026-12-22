@@ -122,8 +122,7 @@ pub fn derive(view: &FirmwareView, index: usize) -> Result<Derived, String> {
     // it): a bootloader offset is refused here, with the config's place,
     // as at build time (K-622 review finding 1).
     if rp
-        && !d.board.info.simulated
-        && !matches!(d.link.transport, crate::Transport::Sim)
+        && d.has_image()
         && let Ok(dev) = d.board.resolve(&d.choices)
         && dev.mcu.app_offset() != 0
     {
@@ -749,7 +748,7 @@ pub fn expected_build(view: &FirmwareView, index: usize) -> ExpectedBuild {
         |_| BuildOptions::empty().build_hash(base),
         |o| o.build_hash(base),
     );
-    let unbuildable = d.board.info.simulated || matches!(d.link.transport, crate::Transport::Sim);
+    let unbuildable = !d.has_image();
     match derive(view, index) {
         Ok(derived) if !unbuildable => {
             let mut opts = BuildOptions::empty();

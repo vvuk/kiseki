@@ -30,7 +30,7 @@ Examples:
 | `configs/printers/ender3-skr-mini-eddy.kdl` | the Ender 3 that runs on hardware: SKR Mini E3 V3.0 and a BTT Eddy USB, both on USB |
 | `configs/printers/ender3-skr-mini-test-fixture.kdl` | simulator test fixture: cartesian, SKR Mini E3 V3.0 on USB, eddy probe on the SKR's EXP1 |
 | `configs/printers/trident-manta-ebb36.kdl` | the Voron Trident: Manta M8P V2.0 (H723, CM5) on USB with TMC2209 socket modules, three Z motors, EBB36 toolhead on CAN with the Z probe, bed on HE0 through an SSR, X and Y homed sensorless. Its header lists what format 1 cannot express yet (the second toolhead, neopixels on the H723, CAN through the Manta) |
-| `configs/printers/sovol-sv06-ace.kdl` | the Sovol SV06 ACE, simulator only (no firmware for its boards yet): cartesian, GD32F425 main board on the host's UART, two Z motors with Z tilt (lead-screw positions not measured), X/Y sensorless, F103xE toolhead on USB with the probe trigger as the Z endstop |
+| `configs/printers/sovol-sv06-ace.kdl` | the Sovol SV06 ACE: cartesian, GD32F425 main board on the host's UART, two Z motors with Z tilt (lead-screw positions not measured), X/Y sensorless, F103CB toolhead on USB with the probe trigger as the Z endstop, the bed's accelerometer on the SPI of the built-in host |
 | `configs/machines/deadender.kdl`, `configs/machines/bigfoot.kdl` | the owner's Ender 3 and Trident: each `include`s the representative config above and sets the values specific to that machine (device ids, probe offsets and Z homing position, eddy tuning, probing tolerances). Tuning from hardware tests goes here, so the tested configs stay fixed (saved data beside them is git-ignored); only a load check reads them |
 | `configs/sim/trident-manta-extras.kdl` | test fixture: `include`s the Trident config and adds outputs and sensors that are not on the real printer (bound fans, the `chamber` and `bay` sensors, a case light) for the simulator tests; `configs/sim/trident-chamber-heat.kdl` adds a third heater on top |
 | `configs/sim/trident-eddy.kdl` | test fixture: the Trident config with an eddy probe (LDC1612 on the EBB36's I2C header, 20 mm behind the nozzle) as the Z endstop instead of its switch probe, `probing { scan-height 3 }` and a `z-tilt` sized for the reading window: Z tilt with the eddy probe on the simulator (not a hardware config) |
@@ -150,6 +150,7 @@ machine".
 | `link "usb" path="..." [id="..."]` | any serial path (USB or UART); `id=` checks the device |
 | `link "uart" path="/dev/ttyS1" [id="..."] [baud=250000]` | a board's UART link: `path=` required (no discovery on a UART); `baud=` 57600..12000000, default 250000, opens the port at that rate (8N1, no flow control; a rate the port reports more than 2 % off is refused) and builds the image with it (`uart-baud`; the firmware refuses a rate its USART clock misses by more than 1 %, [fw/README.md](../fw/README.md) "UART link"). Every bring-up (start, reload, reconnect) first stays silent on the port for the longest host-loss timeout the board may run plus 2 s (7 s by default), so that a previous host's session has ended on the board ([protocol.md](protocol.md) "Stream framing"). `baud=` only on a UART link, `bitrate=` only on a CAN link |
 | `link "can" interface="can0" id="<id>"` | both required; node ids are assigned by discovery at every start ([protocol.md](protocol.md) "CAN discovery"); `node-id=` is refused |
+| `link "process"` | a board that is the Linux host itself (`mcu "linux"`, [board-definition.md](board-definition.md#a-sensor-on-the-linux-host)): the daemon starts the device as a process of its own (`kiseki-linux`) at every bring-up; takes no other property |
 | `link "usb" sim=#true [id=]` | simulated device; reports `id=` or the device name |
 
 * Whenever `id=` is given, bring-up checks the device reports it
@@ -1267,7 +1268,10 @@ resonance-test {
   The node gives the `accelerometer` build option; without it the image
   has no accelerometer task ("this firmware image has no accelerometer").
 * STM32G0 and STM32F103 only (the F103: SPI2 only); an STM32H7 or RP2040
-  device is refused by `cargo fw` and the host's image check.
+  device is refused by `cargo fw` and the host's image check. A sensor on
+  the Linux host's own SPI (`link "process"`) needs no image; the daemon
+  refuses the bring-up when its `/dev/spidev*` node is missing or not
+  readable and writable.
 * The chip is the board's: ADXL345 (800, 1600, 3200 Hz) or LIS2DW12 (800,
   1600). No axis mapping: the measurement fits the orientation.
 * What a run may change: `accel` any configured sensor; `max-accel` (the

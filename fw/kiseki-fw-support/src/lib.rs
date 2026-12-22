@@ -110,7 +110,13 @@ pub mod accel_chip;
 // enables only that one, so adding the task changed no feature set and no
 // image without the accelerometer (their symbol hashes, and so their
 // function order, follow the crate's features).
-#[cfg(any(feature = "accel-task", feature = "ldc1612-task", test))]
+// With `accel-loop` alone: no embassy-time (the Linux-process device).
+#[cfg(any(
+    feature = "accel-loop",
+    feature = "accel-task",
+    feature = "ldc1612-task",
+    test
+))]
 pub mod accel_task;
 pub mod adc_latest;
 pub mod adc_seq;

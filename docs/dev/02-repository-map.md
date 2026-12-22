@@ -73,6 +73,7 @@ flowchart BT
     stm["kiseki-fw-stm32<br/>STM32 image"]:::device
     rp["kiseki-fw-rp<br/>RP2040 image"]:::device
     sim["kiseki-sim<br/>simulated device"]:::host
+    linux["kiseki-linux<br/>device in a process"]:::host
     host["kiseki-host<br/>client of a device"]:::host
     sup --> proto
     core --> proto
@@ -82,13 +83,15 @@ flowchart BT
     stm --> core
     rp --> core
     sim --> core
+    linux --> core
     host --> proto
     host --> eval
     host --> link
 ```
 
 The firmware images also use the three wire crates directly, and
-`kiseki-sim` uses `kiseki-fw-support`; those edges are left out. Both
+`kiseki-sim` and `kiseki-linux` use `kiseki-fw-support`; those edges are
+left out. Both
 firmware build scripts use `kiseki-board` to read the board file, and so
 does `kiseki-fw-support` when its `build` feature is on. On the host,
 `kiseki-link` uses `kiseki-time` (its `std` feature) for the waits of
@@ -121,8 +124,9 @@ flowchart BT
 ```
 
 This is the stack that turns a config and G-code into segments.
-`kiseki-machine` also uses `kiseki-board` and the wire crates, and with
-its `sim` feature it uses `kiseki-sim` to build a simulated printer.
+`kiseki-machine` also uses `kiseki-board`, the wire crates and
+`kiseki-linux` (to start a device that is a process), and with its `sim`
+feature it uses `kiseki-sim` to build a simulated printer.
 Every host crate that waits, sleeps or blocks does it through
 `kiseki-time`; those edges are left out of all the diagrams.
 
@@ -264,6 +268,19 @@ files.
 | [`kiseki-flash`](../../crates/kiseki-flash/src/lib.rs) | The flash step behind `ks-fw flash`: probe-rs, Katapult over USB and CAN, and the RP2040 ROM bootloader. All system access goes through one `Env` trait, so each flow can run against simulated bootloaders. | `lib.rs`, then `flow.rs` |
 | [`kiseki-uf2`](../../crates/kiseki-uf2/src/lib.rs) | `ks-uf2`: converts an ELF file to a UF2 file for the RP2040 ROM bootloader. | `lib.rs` |
 | [`kiseki-term`](../../crates/kiseki-term/src/lib.rs) | The terminal output of every program: three styles (bold, a yellow notice, a red failure), `Message` (what happened, details, one `help:` line, a list), and the `Term` trait with `StdTerm`, which strips the styles from a stream that is not a terminal. The rules are in "CLI messages" in [`docs/development.md`](../development.md). | `lib.rs`, `message.rs`, `term.rs` |
+
+## A device on the Linux host
+
+[`kiseki-linux`](../../crates/kiseki-linux/src/lib.rs) is a device that runs
+as a process of the printer's Linux host, for a sensor wired to the host
+itself (`mcu "linux"` in a board file). `device.rs` runs the firmware core
+and, on a second thread, the firmware's accelerometer task
+(`kiseki_fw_support::accel_task`, on the host's clock through its `TaskTime`
+trait); `spidev_bus.rs` is its SPI. `process.rs` has both ends of the
+process: the daemon starts `ks-printer` again with the arguments of
+`spec.rs` and one end of a socket pair as its standard input, and the
+process lives as long as that link. The link is an ordinary `SerialLink`
+with the stream framing.
 
 ## The simulator
 

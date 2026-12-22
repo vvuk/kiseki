@@ -60,6 +60,99 @@ header "EXP1" {
 jumper "X-DIAG" connects="X.diag" to="X-STOP"
 "#;
 
+const LINUX: &str = r#"
+format-version 1
+board {
+    name "Test host"
+    vendor "Test"
+    revision "1"
+}
+mcu "linux"
+link "process" { process; }
+spi-bus "SPI" peripheral="spidev1"
+accelerometer "A" kind="lis2dw12" spi-bus="SPI" cs="CS0"
+"#;
+
+/// A board that is the Linux host: a process link, a spidev bus, a chip
+/// select in place of a pin, and nothing of a microcontroller.
+#[test]
+fn a_linux_host_board_loads_and_mixes_with_no_microcontroller() {
+    let b = load_text(LINUX).unwrap();
+    assert!(b.mcu.is_linux());
+    assert_eq!(b.links[0].kind, LinkKind::Process);
+    assert_eq!(b.buses[0].kind, BusKind::Spidev { number: 1 });
+    let d = b.resolve(&DeviceChoices::default()).unwrap();
+    assert_eq!(d.build_hash(), d.build_hash());
+    let refused = |from: &str, to: &str, want: &str| {
+        assert!(LINUX.contains(from), "{from}");
+        let e = errors(&LINUX.replace(from, to));
+        assert!(e.iter().any(|d| d.message.contains(want)), "{to}: {e:?}");
+    };
+    refused(
+        "mcu \"linux\"",
+        "mcu \"linux\" { flash-kib 64; }",
+        "takes no `flash-kib`",
+    );
+    refused(
+        "{ process; }",
+        "{ usb dp=\"PA12\" dm=\"PA11\"; }",
+        "has only a `process` link",
+    );
+    refused(
+        "\"spidev1\"",
+        "\"SPI1\" sck=\"PA5\" miso=\"PA6\" mosi=\"PA7\"",
+        "peripheral=\"spidev<number>\"",
+    );
+    refused("\"spidev1\"", "\"spidev1\" sck=\"PA5\"", "takes no `sck=`");
+    for bad in ["spidev", "spidev01", "spidev256", "spidevX"] {
+        refused(
+            "\"spidev1\"",
+            &format!("\"{bad}\""),
+            "a spidev bus is `spidev<number>`",
+        );
+    }
+    refused("\"CS0\"", "\"PA4\"", "`CS<number>`");
+    refused("\"CS0\"", "\"CS10\"", "not a well-formed MCU pin");
+    refused(
+        "mcu",
+        "input \"I\" pin=\"CS1\" external-pull=\"none\"\nmcu",
+        "accelerometers only",
+    );
+    assert_eq!(b.spidev_node("A"), Some("/dev/spidev1.0".into()));
+    // A chip select is its bus's: CS0 of another bus is another sensor.
+    let more = |bus: &str, cs: &str| {
+        format!(
+            "{LINUX}spi-bus \"S2\" peripheral=\"{bus}\"\naccelerometer \"B\" kind=\"adxl345\" spi-bus=\"{cs}\" cs=\"CS0\"\n"
+        )
+    };
+    let two = load_text(&more("spidev0", "S2")).unwrap();
+    assert_eq!(two.spidev_node("B"), Some("/dev/spidev0.0".into()));
+    let e = errors(&more("spidev1", "S2"));
+    assert!(
+        e.iter().any(|d| d.message.contains("is declared twice")),
+        "{e:?}"
+    );
+    let e = errors(&more("spidev0", "SPI"));
+    assert!(
+        e.iter().any(|d| d.message.contains("already has a sensor")),
+        "{e:?}"
+    );
+    // And the other way round.
+    let on_mcu = |line: &str, want: &str| {
+        let e = errors(&format!("{MINI}\n{line}\n"));
+        assert!(e.iter().any(|d| d.message.contains(want)), "{line}: {e:?}");
+    };
+    on_mcu("link \"p\" { process; }", "is a `process` link: it is for");
+    on_mcu(
+        "spi-bus \"S\" peripheral=\"spidev0\"",
+        "is a spidev bus: it is for",
+    );
+    on_mcu(
+        "input \"I\" pin=\"CS1\" external-pull=\"none\"",
+        "is a spidev chip select",
+    );
+}
+
 fn load_text(text: &str) -> Result<Board, Error> {
     let d = dir_with(&[("t.board.kdl", text)]);
     Board::load(d.join("t.board.kdl"))

@@ -544,6 +544,7 @@ fn every_real_board_resolves_or_says_why() {
             Err(e) => assert!(
                 e.contains("has no firmware crate")
                     || e.contains("abstract base")
+                    || (id == "sovol-sv06-ace-host" && e.contains("no firmware to build"))
                     || (id == "sovol-sv06-ace-main" && e.contains("a driver on its own line")),
                 "{id}: {e}"
             ),

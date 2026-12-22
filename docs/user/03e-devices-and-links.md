@@ -37,6 +37,7 @@ optional.
 | `link "usb" path="/dev/serial/by-id/..."` | a serial port, by its path |
 | `link "can" interface="can0" id="<device id>"` | CAN, through a Linux SocketCAN interface, found by its device id |
 | `link "uart" path="/dev/ttyS1" baud=250000` | a serial line from the host's own UART to the board (a printer with a Linux host on board, such as the Sovol SV06 ACE) |
+| `link "process"` | the printer's own computer, for a sensor wired to it (below) |
 | `link "usb" sim=#true` | a simulated device |
 
 The board file lists the links a board has, and the firmware for a
@@ -78,6 +79,37 @@ previous host died, crashed or was restarted has then stopped and
 released its motors and turned its heaters off, and the new session
 starts from that state. With `host-loss-timeout "off"` the board never
 ends the old session itself, and this wait does not help.
+
+### A sensor on the printer's own computer
+
+On some printers a sensor is wired to the computer that runs Kiseki, not to
+a board: the accelerometer under the Sovol SV06 ACE's bed is on the SPI pins
+of its built-in Linux computer. That computer is then a device too:
+
+```kdl
+device "host" board="sovol-sv06-ace-host" {
+    link "process"
+}
+```
+
+There is nothing to build or flash. `ks-printer` starts the device as a
+second process each time it brings the printer up, and ends it with the
+session. It needs two things of the computer:
+
+* the SPI bus turned on with its `spidev` driver, so that the sensor's file
+  exists: `/dev/spidev1.0` on the SV06 ACE. On most computers this is a
+  setting of the boot configuration (a device-tree overlay);
+* read and write access to that file for the user that runs `ks-printer`.
+  Look with `ls -l /dev/spidev*`. If a group such as `spi` owns the file,
+  `sudo usermod -aG spi $USER` and a new login give it; otherwise write a
+  udev rule.
+
+Without them the printer does not come up, and the error names the file and
+what is wrong. If the sensor is not needed, remove the device, its
+`spi-bus`, its `accelerometer` and the `resonance-test` from your file.
+Like any other device, one that stops answering stops the printer: half a
+second of silence is enough. The process therefore asks for the same
+real-time priority as `ks-printer`'s own link threads.
 
 ## Device ids
 

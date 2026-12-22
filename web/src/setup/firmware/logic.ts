@@ -20,8 +20,15 @@ export function shortHash(h: string | null): string {
   return h.length > 10 ? `${h.slice(0, 4)}…${h.slice(-4)}` : h;
 }
 
+/** The device is this computer itself (`mcu "linux"`): ks-printer starts it as
+ *  a process, and like a simulated device it has no image. */
+export function isHost(d: Pick<FwDevice, 'chip'>): boolean {
+  return d.chip === 'linux';
+}
+
 /** What the device runs, against what the config needs. */
 export function runsTag(d: FwDevice, s: Pick<FirmwareStatus, 'session' | 'sim'>): Tag {
+  if (isHost(d)) return { text: 'host process', tone: '', title: 'A process on this computer that ks-printer starts: nothing to build or flash' };
   if (d.simulated) return { text: 'simulated', tone: '', title: 'A simulated board or a sim link: nothing to build or flash' };
   if (d.matches === true) {
     return s.sim

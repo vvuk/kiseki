@@ -82,9 +82,11 @@ function vocabulary(nodes: OutlineNode[], schema: Schema, d: Diags, chain: strin
     // Required entries are judged on the merged result (an override in
     // this file over an included node names only what changes).
     const m = merged.find((x) => x.name === n.name && argStr(x) === argStr(n)) ?? n;
-    for (const f of s.props) if (f.required && !m.props.some((p) => p.key === f.name)) d.at(n.name_span.start, 'error', `\`${n.name}\` needs \`${f.name}=\``, f.help || null);
+    // The Linux host as a board (`mcu "linux"`) has no flash, bootloader or bus pins.
+    const host = (n.name === 'mcu' && n.args[0]?.value === 'linux') || (n.name === 'spi-bus' && n.props.some((p) => p.key === 'peripheral' && String(p.value).startsWith('spidev')));
+    for (const f of s.props) if (f.required && !host && !m.props.some((p) => p.key === f.name)) d.at(n.name_span.start, 'error', `\`${n.name}\` needs \`${f.name}=\``, f.help || null);
     const kids = m.children ?? [];
-    for (const f of s.values) if (f.required && !kids.some((k) => k.name === f.name)) d.at(n.name_span.start, 'error', `\`${n.name}\` needs \`${f.name}\``, f.help || null);
+    for (const f of s.values) if (f.required && !host && !kids.some((k) => k.name === f.name)) d.at(n.name_span.start, 'error', `\`${n.name}\` needs \`${f.name}\``, f.help || null);
     if (n.children) vocabulary(n.children, schema, d, c, m.children ?? n.children);
   }
 }
@@ -205,7 +207,7 @@ function semantic(own: OutlineNode[], merged: OutlineNode[], look: Lookup, d: Di
       } else {
         const has = (k: string) => link.props.some((p) => p.key === k && p.value !== '' && p.value !== false);
         const bl = (bnodes ?? []).find((x) => x.name === 'link' && argStr(x) === argStr(link));
-        const kind = bl?.children?.find((c) => ['usb', 'uart', 'can'].includes(c.name))?.name ?? null;
+        const kind = bl?.children?.find((c) => ['usb', 'uart', 'can', 'process'].includes(c.name))?.name ?? null;
         if (bnodes && !bl) d.at(link.args[0]?.span.start ?? link.span.start, 'error', `board \`${String(b?.value)}\` has no link \`${argStr(link)}\``);
         else if (!has('sim')) {
           if (kind === 'can' && !(has('interface') && has('id'))) d.at(link.span.start, 'error', `link \`${argStr(link)}\` needs \`interface=\` and \`id=\` (the device id)`);

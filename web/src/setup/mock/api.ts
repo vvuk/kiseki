@@ -417,7 +417,7 @@ function resources(id: string, text: string, path: string, boardText: (id: strin
     revision: val('revision'),
     simulated: nodes.some((n) => n.name === 'simulated' && n.args[0]?.value === true),
     mcu: { chip: String(mcu?.args[0]?.value ?? ''), target: null, family: null, bootloader: String(bl?.args[0]?.value ?? 'none'), bootloader_offset: Number(prop(bl, 'offset') ?? 0), flash_kib: Number(kid(mcu, 'flash-kib')?.args[0]?.value ?? 0) },
-    links: nodes.filter((n) => n.name === 'link').map((n) => ({ name: String(n.args[0]?.value), kind: String(n.children?.find((c) => ['usb', 'uart', 'can'].includes(c.name))?.name ?? n.args[0]?.value ?? ''), connector: str(kid(n, 'connector')?.args[0]?.value) })),
+    links: nodes.filter((n) => n.name === 'link').map((n) => ({ name: String(n.args[0]?.value), kind: String(n.children?.find((c) => ['usb', 'uart', 'can', 'process'].includes(c.name))?.name ?? n.args[0]?.value ?? ''), connector: str(kid(n, 'connector')?.args[0]?.value) })),
     steppers,
     heaters: of('heater'),
     pwm_outputs: of('pwm-output'),

@@ -574,6 +574,13 @@ fn plan_board(args: &Args, at: &Where) -> Result<Plan, String> {
             board.id
         ));
     }
+    if board.mcu.is_linux() {
+        return Err(format!(
+            "board {} is the Linux host itself: its device is a process that ks-printer starts, \
+             there is no firmware to build",
+            board.id
+        ));
+    }
     target_of(&board)?;
 
     crate::board::plan_board_config(args, at, &board, &board_file)
@@ -756,6 +763,7 @@ pub fn assemble(
             kiseki_board::model::LinkKind::Usb { .. } => "usb",
             kiseki_board::model::LinkKind::Can { .. } => "can",
             kiseki_board::model::LinkKind::Uart(_) => "uart",
+            kiseki_board::model::LinkKind::Process => "process",
         },
         // The rate the image runs its UART at: the flash step opens the
         // port at it (a value the option check refuses does not get here).

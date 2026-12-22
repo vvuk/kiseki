@@ -554,8 +554,21 @@ pub enum Transport {
         /// (`ip link set can0 type can bitrate 1000000`).
         bitrate: u32,
     },
+    /// A process on this host, started by the daemon (`kiseki-linux`): a
+    /// board that is the Linux host itself (`mcu "linux"`).
+    Process,
     /// A simulated device (`sim=#true`, or every device with `--sim`).
     Sim,
+}
+
+impl DeviceConfig {
+    /// Whether the device runs a firmware image that is built and flashed:
+    /// not a simulated one, and not a process of this host.
+    pub fn has_image(&self) -> bool {
+        !self.board.info.simulated
+            && !matches!(self.link.transport, Transport::Sim | Transport::Process)
+            && !self.board.mcu.is_linux()
+    }
 }
 
 impl std::fmt::Display for Transport {
@@ -564,6 +577,7 @@ impl std::fmt::Display for Transport {
             Transport::Serial { path } => write!(f, "serial {path}"),
             Transport::UsbId { id } => write!(f, "USB device `{id}`"),
             Transport::Can { interface, id, .. } => write!(f, "CAN {interface} device `{id}`"),
+            Transport::Process => f.write_str("a process on this host"),
             Transport::Sim => f.write_str("simulated"),
         }
     }
@@ -715,6 +729,8 @@ pub enum LinkClass {
     Can,
     /// UART.
     Uart,
+    /// A process on this host.
+    Process,
 }
 
 /// A device instance: a board plus this printer's choices.
@@ -3593,6 +3609,7 @@ fn build_devices(
             BoardLinkKind::Usb { .. } => LinkClass::Usb,
             BoardLinkKind::Can { .. } => LinkClass::Can,
             BoardLinkKind::Uart(_) => LinkClass::Uart,
+            BoardLinkKind::Process => LinkClass::Process,
         };
         let lo = d.link.as_ref().map_or(origin.clone(), |l| l.origin.clone());
         if let Some(Some(id)) = d.link.as_ref().map(|l| &l.id)
@@ -3638,10 +3655,10 @@ fn build_devices(
                 e.at(
                     &lo,
                     format!("link `{}` is not a UART link: it takes no `baud=`", l.name),
-                    Some(if class == LinkClass::Can {
-                        "a CAN link's speed is `bitrate=`".into()
-                    } else {
-                        "a USB link has no speed setting".into()
+                    Some(match class {
+                        LinkClass::Can => "a CAN link's speed is `bitrate=`".into(),
+                        LinkClass::Process => "a process link has no speed setting".into(),
+                        _ => "a USB link has no speed setting".into(),
                     }),
                 );
             } else if !(UART_BAUD_MIN..=UART_BAUD_MAX).contains(&baud) {
@@ -3660,6 +3677,40 @@ fn build_devices(
                 Some(Transport::Sim)
             }
             Some(l) => match class {
+                LinkClass::Process => {
+                    for (given, key) in [
+                        (l.path.is_some(), "path"),
+                        (l.id.is_some(), "id"),
+                        (l.id_suffix.is_some(), "id-suffix"),
+                        (l.interface.is_some(), "interface"),
+                        (l.bitrate.is_some(), "bitrate"),
+                    ] {
+                        if given {
+                            e.at(
+                                &lo,
+                                format!(
+                                    "link `{}` is a process of this host: it takes no `{key}=`",
+                                    l.name
+                                ),
+                                Some(format!(
+                                    "`link \"{}\"`: ks-printer starts the process itself",
+                                    l.name
+                                )),
+                            );
+                        }
+                    }
+                    if d.firmware != FirmwareConfig::default() {
+                        e.at(
+                            &origin,
+                            format!(
+                                "device `{}` is a process of this host: it takes no `firmware`",
+                                d.name
+                            ),
+                            Some("no image is built for it".into()),
+                        );
+                    }
+                    Some(Transport::Process)
+                }
                 LinkClass::Usb | LinkClass::Uart => {
                     if l.bitrate.is_some() {
                         e.at(

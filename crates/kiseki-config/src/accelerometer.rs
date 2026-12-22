@@ -429,6 +429,22 @@ pub(crate) fn resolve_sensors(
             );
             continue;
         }
+        // Two processes would empty one sensor's FIFO.
+        let node = board.spidev_node(&res.name);
+        if let Some(prev) = out
+            .iter()
+            .find(|p| node.is_some() && devices[p.device].board.spidev_node(&p.resource) == node)
+        {
+            e.at(
+                &a.origin,
+                format!(
+                    "accelerometer `{}` is the same sensor of this host as accelerometer `{}`",
+                    a.name, prev.name
+                ),
+                None,
+            );
+            continue;
+        }
         if out.iter().any(|p| p.name == a.name) {
             e.at(
                 &a.origin,

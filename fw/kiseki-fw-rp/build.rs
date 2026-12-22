@@ -338,8 +338,8 @@ fn main() {
             };
             Some((pin(rx), pin(tx)))
         }
-        LinkKind::Uart(_) => fail(format!(
-            "board {}: link `{}` is a UART; kiseki-fw-rp has USB and CAN links only",
+        LinkKind::Uart(_) | LinkKind::Process => fail(format!(
+            "board {}: link `{}` is not a USB or CAN link; kiseki-fw-rp has no other",
             board.id, device.link.name
         )),
     };

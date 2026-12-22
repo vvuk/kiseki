@@ -804,13 +804,14 @@ fn bench_options_work_in_printer_mode() {
     );
 }
 
-/// A representative printer whose devices have no firmware yet: only the
-/// SV06 ACE, and only with this refusal: its main board's drivers sit on
-/// single-wire lines the STM32F4 firmware does not build. Any other
+/// A representative printer with devices that have no firmware: only the
+/// SV06 ACE, and only with these refusals: its main board's drivers sit on
+/// single-wire lines the STM32F4 firmware does not build, and its `host` is
+/// a process of the Linux host, which never has any. Any other
 /// failure, or another printer refused, still fails the caller.
 fn no_firmware_yet(path: &std::path::Path, err: &str) -> bool {
     path.file_name().is_some_and(|n| n == "sovol-sv06-ace.kdl")
-        && err.contains("a driver on its own line")
+        && (err.contains("a driver on its own line") || err.contains("no firmware to build"))
 }
 
 #[test]
@@ -839,6 +840,10 @@ fn every_device_of_every_example_printer_resolves() {
         for d in &view.devices {
             let p = match plan_file(&path, &format!("--device {}", d.name)) {
                 Ok(p) => p,
+                Err(e) if d.board.mcu.is_linux() => {
+                    assert!(e.contains("no firmware to build or flash"), "{e}");
+                    continue;
+                }
                 // Printers with no firmware yet (the SV06 ACE) run on the
                 // simulator only.
                 Err(e) if no_firmware_yet(&path, &e) => continue,

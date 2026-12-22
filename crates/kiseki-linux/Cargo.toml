@@ -1,0 +1,30 @@
+[package]
+name = "kiseki-linux"
+description = "A Kiseki device that is a process of the Linux host: the firmware core on the host's clock, reading sensors on the host's own buses (spidev). Started by the daemon."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+kiseki-fw-core.workspace = true
+# `accel-loop`: the accelerometer sampling task without embassy-time.
+kiseki-fw-support = { path = "../../fw/kiseki-fw-support", features = ["accel-loop"] }
+kiseki-proto = { workspace = true, features = ["std"] }
+kiseki-link = { workspace = true, features = ["std", "serial"] }
+kiseki-time.workspace = true
+clap.workspace = true
+# MIT/Apache-2.0. Takes the signals meant for the daemon.
+signal-hook = "0.3.18"
+thread-priority.workspace = true
+
+# MIT/Apache-2.0. The spidev ioctls behind a safe interface.
+[target.'cfg(target_os = "linux")'.dependencies]
+spidev = "0.7.1"
+
+[dev-dependencies]
+kiseki-host.workspace = true
+
+[lints]
+workspace = true

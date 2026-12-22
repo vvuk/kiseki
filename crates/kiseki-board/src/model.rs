@@ -17,7 +17,8 @@ use std::fmt;
 /// Raspberry Pi RP-series `GPIO<n>` names (`n` 0..=47, no leading zero),
 /// and the RP-series dedicated USB pins `USB_DP` and `USB_DM`. Whether the
 /// chip actually has the pin is not checked (there is no chip database
-/// yet).
+/// yet). On a board that is the Linux host (`mcu "linux"`), `CS<n>` (`n`
+/// 0..=9): chip select `n` of a spidev bus, the only pins it has.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
 #[serde(transparent)]
 pub struct Pin(String);
@@ -34,6 +35,9 @@ impl Pin {
             }
             let n: u8 = num.parse().ok()?;
             return (n <= 47).then(|| Pin(s.to_string()));
+        }
+        if let Some(n) = s.strip_prefix("CS") {
+            return matches!(n.as_bytes(), [b'0'..=b'9']).then(|| Pin(s.to_string()));
         }
         let rest = s.strip_prefix('P')?;
         let mut chars = rest.chars();
@@ -61,6 +65,11 @@ impl Pin {
             },
             _ => self.0.starts_with('P'),
         }
+    }
+
+    /// The spidev chip select of a `CS<n>` name.
+    pub fn chip_select(&self) -> Option<u8> {
+        self.0.strip_prefix("CS")?.parse().ok()
     }
 
     /// The pin name.
@@ -108,7 +117,7 @@ pub struct Mcu {
     pub hse_hz: Option<u32>,
     /// Preinstalled bootloader.
     pub bootloader: Bootloader,
-    /// Total flash in KiB, bootloader included.
+    /// Total flash in KiB, bootloader included (0 on the Linux host).
     pub flash_kib: u32,
     /// SWD pins, if the board exposes them.
     pub swd: Option<Swd>,
@@ -127,7 +136,16 @@ pub struct Mcu {
     pub katapult_baud: Option<u32>,
 }
 
+/// The `mcu` chip name of a board that is the Linux host itself: its device
+/// is a process (`kiseki-linux`), not an image.
+pub const LINUX_CHIP: &str = "linux";
+
 impl Mcu {
+    /// Whether the board is the Linux host itself ([`LINUX_CHIP`]).
+    pub fn is_linux(&self) -> bool {
+        self.chip == LINUX_CHIP
+    }
+
     /// Byte offset of the application image from the start of flash.
     pub fn app_offset(&self) -> u32 {
         match &self.bootloader {
@@ -213,6 +231,8 @@ pub enum LinkKind {
     },
     /// `uart "<periph>" tx= rx=`.
     Uart(UartPins),
+    /// `process`: the device is a process on the host (`mcu "linux"`).
+    Process,
 }
 
 /// Peripheral and pins of a UART.
@@ -278,6 +298,12 @@ pub enum BusKind {
         /// MOSI pin.
         mosi: Pin,
     },
+    /// `spi-bus "<n>" peripheral="spidev<number>"`: SPI bus `number` of the
+    /// Linux host, `/dev/spidev<number>.<chip select>`.
+    Spidev {
+        /// The bus number.
+        number: u8,
+    },
     /// `i2c-bus`.
     I2c {
         /// Peripheral instance.
@@ -294,7 +320,7 @@ impl BusKind {
     pub fn node_type(&self) -> &'static str {
         match self {
             BusKind::Uart { .. } => "uart-bus",
-            BusKind::Spi { .. } => "spi-bus",
+            BusKind::Spi { .. } | BusKind::Spidev { .. } => "spi-bus",
             BusKind::I2c { .. } => "i2c-bus",
         }
     }

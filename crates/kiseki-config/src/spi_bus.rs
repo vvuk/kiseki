@@ -113,7 +113,8 @@ impl SpiBusConfig {
     }
 }
 
-/// A board's `spi-bus` by name: its MCU pins (SCK, MISO, MOSI).
+/// A board's `spi-bus` by name: its MCU pins (SCK, MISO, MOSI). A bus of the
+/// Linux host has none; its name stands in for each.
 fn board_bus(b: &kiseki_board::Board, name: &str) -> Option<[String; 3]> {
     match b.bus("spi-bus", name).map(|x| &x.kind) {
         Some(BusKind::Spi {
@@ -123,6 +124,9 @@ fn board_bus(b: &kiseki_board::Board, name: &str) -> Option<[String; 3]> {
             miso.as_str().to_string(),
             mosi.as_str().to_string(),
         ]),
+        Some(BusKind::Spidev { number }) => {
+            Some(std::array::from_fn(|_| format!("spidev{number}")))
+        }
         _ => None,
     }
 }
@@ -131,7 +135,7 @@ fn board_bus(b: &kiseki_board::Board, name: &str) -> Option<[String; 3]> {
 fn board_bus_names(b: &kiseki_board::Board) -> Vec<&str> {
     b.buses
         .iter()
-        .filter(|x| matches!(x.kind, BusKind::Spi { .. }))
+        .filter(|x| x.kind.node_type() == "spi-bus")
         .map(|x| x.name.as_str())
         .collect()
 }

@@ -2953,6 +2953,7 @@ dependencies = [
 name = "kiseki-fw-support"
 version = "0.1.0"
 dependencies = [
+ "embedded-hal-async",
  "kiseki-board",
  "kiseki-proto",
 ]
@@ -3069,6 +3070,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "kiseki-linux"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "kiseki-fw-core",
+ "kiseki-fw-support",
+ "kiseki-host",
+ "kiseki-link",
+ "kiseki-proto",
+ "kiseki-time",
+ "signal-hook",
+ "spidev",
+ "thread-priority",
+]
+
+[[package]]
 name = "kiseki-machine"
 version = "0.1.0"
 dependencies = [
@@ -3078,6 +3095,7 @@ dependencies = [
  "kiseki-fw-support",
  "kiseki-host",
  "kiseki-link",
+ "kiseki-linux",
  "kiseki-motion-eval",
  "kiseki-proto",
  "kiseki-sim",
@@ -3141,6 +3159,7 @@ dependencies = [
  "kiseki-httpd",
  "kiseki-kdl",
  "kiseki-link",
+ "kiseki-linux",
  "kiseki-machine",
  "kiseki-monitor",
  "kiseki-printer",
@@ -5681,6 +5700,17 @@ dependencies = [
  "wasm-bindgen",
  "web-sys",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "spidev"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4f611021817865236902d15bdf8d729b0bd232141b568d56bb88409a8dc27397"
+dependencies = [
+ "bitflags 2.13.2",
+ "libc",
+ "nix 0.29.0",
 ]
 
 [[package]]

@@ -87,6 +87,13 @@ pub const APP_ALIGN: u32 = 2048;
 /// Checks an MCU's flash layout: size in range, application offset aligned
 /// and below the flash size.
 pub fn check_flash(mcu: &Mcu) -> Result<(), String> {
+    if mcu.is_linux() {
+        return if mcu.flash_kib == 0 && mcu.bootloader == model::Bootloader::None {
+            Ok(())
+        } else {
+            Err("a process on the Linux host has no flash and no bootloader".into())
+        };
+    }
     if !(1..=MAX_FLASH_KIB).contains(&mcu.flash_kib) {
         return Err(format!(
             "flash-kib {} is out of range (1..={MAX_FLASH_KIB})",
@@ -445,6 +452,21 @@ impl Board {
         self.buses
             .iter()
             .find(|b| b.name == name && b.kind.node_type() == node_type)
+    }
+
+    /// The Linux host's device node (`/dev/spidev1.0`) of accelerometer
+    /// `resource` on a board that is that host.
+    pub fn spidev_node(&self, resource: &str) -> Option<PathBuf> {
+        let ResourceKind::Accelerometer(a) = &self.resource(resource)?.kind else {
+            return None;
+        };
+        let model::DeviceBus::Spi { bus, cs } = &a.bus else {
+            return None;
+        };
+        let BusKind::Spidev { number } = self.bus("spi-bus", bus)?.kind else {
+            return None;
+        };
+        Some(format!("/dev/spidev{number}.{}", cs.chip_select()?).into())
     }
 
     /// The status LED: the `led` named "STATUS", else the first `led`.
@@ -956,6 +978,7 @@ impl Board {
                     add(rx, format!("link `{n}` rx"), lo.clone());
                     add(tx, format!("link `{n}` tx"), lo);
                 }
+                LinkKind::Process => {}
                 LinkKind::Uart(u) => {
                     for (p, w) in [(&u.tx, "tx"), (&u.rx, "rx")] {
                         if let Some(p) = p {
@@ -977,6 +1000,7 @@ impl Board {
                 BusKind::Spi {
                     sck, miso, mosi, ..
                 } => vec![(sck, "sck"), (miso, "miso"), (mosi, "mosi")],
+                BusKind::Spidev { .. } => vec![],
                 BusKind::I2c { scl, sda, .. } => vec![(scl, "scl"), (sda, "sda")],
             };
             for (p, w) in pins {
@@ -1143,6 +1167,123 @@ fn firmware_timer_warnings(b: &Board) -> Vec<Diagnostic> {
     out
 }
 
+/// What only a board that is the Linux host has (`mcu "linux"`): the
+/// `process` link, `spidev` buses and `CS<n>` pins; and what such a board may
+/// have: those, and an accelerometer.
+fn validate_linux(
+    b: &Board,
+    o: &dyn Fn(&'static str, &str) -> Origin,
+    err: &mut dyn FnMut(Origin, String, Option<&str>),
+) {
+    const ONLY: &str = "it is for a board that is the Linux host itself (`mcu \"linux\"`)";
+    let linux = b.mcu.is_linux();
+    for l in &b.links {
+        if linux != (l.kind == LinkKind::Process) {
+            err(
+                o("link", &l.name),
+                if linux {
+                    format!(
+                        "link `{}`: `mcu \"linux\"` has only a `process` link",
+                        l.name
+                    )
+                } else {
+                    format!("link `{}` is a `process` link: {ONLY}", l.name)
+                },
+                None,
+            );
+        }
+    }
+    for x in &b.buses {
+        let ty = x.kind.node_type();
+        if linux != matches!(x.kind, BusKind::Spidev { .. }) {
+            err(
+                o(ty, &x.name),
+                if linux {
+                    format!(
+                        "{ty} `{}`: a bus of `mcu \"linux\"` is an spi-bus with `peripheral=\"spidev<number>\"`",
+                        x.name
+                    )
+                } else {
+                    format!("{ty} `{}` is a spidev bus: {ONLY}", x.name)
+                },
+                None,
+            );
+        }
+    }
+    if linux {
+        let mut numbers = Vec::new();
+        for x in &b.buses {
+            if let BusKind::Spidev { number } = x.kind {
+                if numbers.contains(&number) {
+                    err(
+                        o("spi-bus", &x.name),
+                        format!("spi-bus `{}`: spidev{number} is declared twice", x.name),
+                        None,
+                    );
+                }
+                numbers.push(number);
+            }
+        }
+        let mut nodes = Vec::new();
+        for r in &b.resources {
+            if let Some(n) = b.spidev_node(&r.name) {
+                if nodes.contains(&n) {
+                    err(
+                        o("accelerometer", &r.name),
+                        format!(
+                            "accelerometer `{}`: {} already has a sensor",
+                            r.name,
+                            n.display()
+                        ),
+                        None,
+                    );
+                }
+                nodes.push(n);
+            }
+            let spi = match &r.kind {
+                ResourceKind::Accelerometer(d) => match &d.bus {
+                    model::DeviceBus::Spi { cs, .. } => cs.chip_select().is_some(),
+                    model::DeviceBus::I2c { .. } => true,
+                },
+                _ => {
+                    err(
+                        o(r.kind.node_type(), &r.name),
+                        format!(
+                            "{} `{}`: a board that is the Linux host has accelerometers only",
+                            r.kind.node_type(),
+                            r.name
+                        ),
+                        None,
+                    );
+                    continue;
+                }
+            };
+            if !spi {
+                err(
+                    o(r.kind.node_type(), &r.name),
+                    format!(
+                        "accelerometer `{}`: `cs=` on a spidev bus is its chip select, `CS<number>`",
+                        r.name
+                    ),
+                    Some("`/dev/spidev1.0` is `cs=\"CS0\"` on `peripheral=\"spidev1\"`"),
+                );
+            }
+        }
+    } else {
+        for (pin, users) in b.pin_uses() {
+            if pin.chip_select().is_some()
+                && let Some((who, at)) = users.first()
+            {
+                err(
+                    at.clone(),
+                    format!("{who}: `{pin}` is a spidev chip select: {ONLY}"),
+                    None,
+                );
+            }
+        }
+    }
+}
+
 fn validate(b: &Board, errs: &mut Vec<Diagnostic>) {
     let o = |t: &'static str, n: &str| -> Origin {
         b.origins
@@ -1175,6 +1316,8 @@ fn validate(b: &Board, errs: &mut Vec<Diagnostic>) {
             ),
         );
     }
+
+    validate_linux(b, &o, &mut err);
 
     // Pin names are in the chip's own notation: `P<port><n>` on an STM32,
     // `GPIO<n>` (0..=29) and the USB pins on an RP2040. A name of the
@@ -1539,7 +1682,9 @@ fn validate(b: &Board, errs: &mut Vec<Diagnostic>) {
     let is_link = |w: &str| w.starts_with("link `");
     for (pin, us) in users {
         let all_links = us.iter().all(|(w, _)| is_link(w));
-        if us.len() > 1 && !all_links && !declared.contains(&pin) {
+        // A chip select belongs to its bus: `validate_linux` checks those.
+        let select = pin.chip_select().is_some();
+        if us.len() > 1 && !all_links && !select && !declared.contains(&pin) {
             let names: Vec<&str> = us.iter().map(|(w, _)| w.as_str()).collect();
             err(
                 us[1].1.clone(),

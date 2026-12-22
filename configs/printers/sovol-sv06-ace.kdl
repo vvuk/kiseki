@@ -21,6 +21,12 @@
 // NOT A PRINTING CONFIG YET: nothing here has run on the printer; every
 // direction, the sensorless thresholds, the probe's trigger level and the
 // extruder's rotation distance need checking on the machine first.
+//
+// The bed's accelerometer is on the SPI pins of the built-in host, so
+// ks-printer must run on that host, with /dev/spidev1.0 there and readable
+// and writable by its user; without it the bring-up is refused. A machine
+// file for another host removes `device "host"`, `spi-bus "bed-spi"`,
+// `accelerometer "bed-accel"` and `resonance-test`.
 format-version 1
 
 // The main board on the host's UART at the default 250 000 baud (`baud=`;
@@ -33,6 +39,11 @@ device "main" board="sovol-sv06-ace-main" {
 // The toolhead on USB (found by its device id).
 device "toolhead" board="sovol-sv06-ace-toolhead" {
     link "usb" id="sv06-toolhead"
+}
+// The built-in Linux host itself: the bed's accelerometer is on its SPI
+// pins. ks-printer starts this device as a process; nothing is flashed.
+device "host" board="sovol-sv06-ace-host" {
+    link "process"
 }
 
 // Cartesian. Both Z motors drive the one Z axis and move together. Limits:
@@ -289,6 +300,18 @@ fan "board" output="main:BOARD-FAN" {
     with-motors { duty 1.0; off-delay 180; }
 }
 
+// The bed's LIS2DW on the host's SPI (/dev/spidev1.0). It rides on the bed,
+// so it measures Y; X would need the toolhead's LIS2DW, which no image can
+// read yet (bit-banged SPI). The chip's mounting is found by the measurement.
+spi-bus "bed-spi" from="host:SPI1-BUS"
+accelerometer "bed-accel" from="host:BED-LIS2DW" bus="bed-spi"
+resonance-test {
+    accel "bed-accel" axes="y"
+    // At max-accel 5000 the bed moves less than a microstep above 129 Hz.
+    frequency-range 5 125
+    sample-rate 1600
+}
+
 // The slicer's start G-code calls this: heat the bed, hotend to 150 °C (warm,
 // below oozing) while homing, then home Z again on the hot bed, heat the
 // hotend to its target last.
@@ -330,6 +353,5 @@ gcode-macro "END_PRINT" {
 // Not expressible yet, or out of scope here:
 //   * the bed mesh and input shaper values (stock has both; out of scope);
 //   * the filament switch (main:FIL-DET): no runout handling;
-//   * fan tachometers; the toolhead's LIS2DW (bit-banged SPI, no firmware reader) and
-//     the bed's LIS2DW on the host's SPI (K-906);
+//   * fan tachometers; the toolhead's LIS2DW (bit-banged SPI, no firmware reader);
 //   * the stock 100 mm limit on one extrude-only move.

@@ -25,8 +25,8 @@ use kiseki_config::{DeviceConfig, FirmwareConfig, LoadOptions, PrinterConfig, Tr
 use kiseki_kdl::Origin;
 use std::path::{Path, PathBuf};
 
-/// Why a device has nothing to build, if so: a simulated board or a `sim`
-/// link.
+/// Why a device has nothing to build, if so: a simulated board, a `sim`
+/// link or a process of the host.
 pub fn refuse_unbuildable(d: &DeviceConfig) -> Result<(), String> {
     if d.board.info.simulated {
         return Err(format!(
@@ -34,6 +34,14 @@ pub fn refuse_unbuildable(d: &DeviceConfig) -> Result<(), String> {
              real hardware (simulator only) and has no firmware ({})",
             d.name,
             d.board.id,
+            at(&d.origin)
+        ));
+    }
+    if matches!(d.link.transport, Transport::Process) {
+        return Err(format!(
+            "device `{}` is a process of the Linux host that ks-printer starts itself: there is \
+             no firmware to build or flash ({})",
+            d.name,
             at(&d.origin)
         ));
     }
@@ -358,7 +366,7 @@ fn load(args: &Args, at_: &Where) -> Result<(PathBuf, FirmwareView), String> {
 pub struct EveryDevice {
     /// The device's name.
     pub name: String,
-    /// Why it has nothing to build (a simulated board or a `sim` link), or
+    /// Why it has nothing to build (a simulated board, a `sim` link, a process of the host), or
     /// is not reached by `flash`, `backup` and `restore` ([`by_hand`]), if
     /// so: it is skipped.
     pub skip: Option<String>,

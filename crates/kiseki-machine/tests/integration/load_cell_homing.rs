@@ -30,6 +30,17 @@ const CONTACT_TOL: f64 = 0.005;
 /// recorded with. The sample phase at the contact depends on it.
 const XY_FAST: &str = "axis \"z\" { homing { xy-speed 300; } }";
 
+/// The two boards these scenarios were recorded with, without the Linux
+/// host's bed sensor: another device shifts the sample phase, which some of
+/// them depend on (K-1331; as for [`XY_FAST`]).
+fn boards_only(mut cfg: PrinterConfig) -> PrinterConfig {
+    assert_eq!(cfg.devices.pop().unwrap().name, "host");
+    let n = cfg.devices.len();
+    cfg.accelerometers.retain(|a| a.device < n);
+    cfg.spi_buses.retain(|b| b.device < n);
+    kiseki_machine::sim::with_model_calibration(cfg)
+}
+
 /// The load-cell SV06 ACE with `extra` nodes merged over it.
 fn lc_with(test: &str, extra: &str) -> PrinterConfig {
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
@@ -43,11 +54,11 @@ fn lc_with(test: &str, extra: &str) -> PrinterConfig {
     .unwrap();
     let mut o = opts();
     o.include_dirs.push(root().join("configs/sim"));
-    kiseki_machine::sim::with_model_calibration(PrinterConfig::load(&f, &o).unwrap())
+    boards_only(PrinterConfig::load(&f, &o).unwrap())
 }
 
 fn sv06_lc() -> PrinterConfig {
-    kiseki_machine::sim::with_model_calibration(
+    boards_only(
         PrinterConfig::load(
             root().join("configs/sim/sovol-sv06-ace-load-cell.kdl"),
             &opts(),

@@ -72,7 +72,7 @@ node "device" parent="" repeat="keyed" {
 node "link" parent="device" {
     help "How the host reaches the device: USB by device id, a serial path, CAN by device id, or simulated."
     doc "config.md#devices-and-links"
-    arg "name" type="string" required=#true help="The board's link name (\"usb\", \"can\", a UART link)"
+    arg "name" type="string" required=#true help="The board's link name (\"usb\", \"can\", a UART link, \"process\")"
     prop "id" type="string" help="Device id: finds the USB device, names a CAN device, and is checked at bring-up (baked into the image)"
     prop "path" type="path" help="Any serial path (USB or UART), e.g. /dev/serial/by-id/...; `id=` then checks the device"
     prop "interface" type="string" help="CAN interface on the host (`can0`); required with `link \"can\"`"

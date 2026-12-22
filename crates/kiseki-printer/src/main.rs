@@ -1004,6 +1004,9 @@ fn run(o: Opts) -> Result<i32, String> {
         }
         kiseki_printer::real_source(kiseki_machine::OpenOptions {
             force_can_reset: o.force_can_reset,
+            // This very program, also after an update replaced its file.
+            process_program: Some("/proc/self/exe".into()),
+            process_priority: mopts.hub.rt_priority,
             ..Default::default()
         })
     };
@@ -1763,6 +1766,16 @@ fn replay_cmd(a: cli::ReplayArgs) -> i32 {
 
 fn main() -> std::process::ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // Started by the daemon as a device of its own (`mcu "linux"`).
+    if let Some(r) = kiseki_linux::run_from_args(&args) {
+        return match r {
+            Ok(()) => std::process::ExitCode::SUCCESS,
+            Err(e) => {
+                error_line(&format!("ks-printer: {e}"));
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
     let o = match parse(&args) {
         Ok(Parsed::Opts(o)) => *o,
         Ok(Parsed::Replay(r)) => return code(replay_cmd(r)),

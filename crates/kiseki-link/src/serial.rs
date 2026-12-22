@@ -19,6 +19,7 @@ use serialport::{SerialPort, TTYPort};
 use std::collections::VecDeque;
 use std::io::{ErrorKind, Read};
 use std::os::fd::AsRawFd;
+use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
 /// Largest message the host side of a serial link sends or accepts. A host
@@ -83,6 +84,64 @@ const DEC: usize = cobs::decoder_capacity(SERIAL_MTU);
 /// Default [`SerialTx::write_timeout`].
 pub const WRITE_TIMEOUT: Duration = Duration::from_secs(1);
 
+/// The byte stream under a [`SerialLink`].
+enum Port {
+    /// A serial port or a pty.
+    Tty(TTYPort),
+    /// One end of a stream socket pair (a device that is a process of this
+    /// host, [`SerialLink::from_socket`]).
+    Socket(UnixStream),
+}
+
+impl Port {
+    fn name(&self) -> Option<String> {
+        match self {
+            Port::Tty(t) => t.name(),
+            Port::Socket(_) => Some("socket".into()),
+        }
+    }
+
+    fn try_clone(&self) -> Result<Port, SerialLinkError> {
+        Ok(match self {
+            Port::Tty(t) => Port::Tty(t.try_clone_native()?),
+            Port::Socket(s) => Port::Socket(s.try_clone()?),
+        })
+    }
+
+    /// Read what is there, waiting up to `timeout` for the first byte
+    /// (a zero timeout: poll once). `TimedOut` when nothing came.
+    fn read_within(&mut self, buf: &mut [u8], timeout: Duration) -> Result<usize, SerialLinkError> {
+        match self {
+            Port::Tty(t) => {
+                // serialport treats a zero timeout as "poll once".
+                t.set_timeout(timeout)?;
+                Ok(t.read(buf)?)
+            }
+            Port::Socket(s) => {
+                let mut pfd = [nix::poll::PollFd::new(
+                    s.as_raw_fd(),
+                    nix::poll::PollFlags::POLLIN,
+                )];
+                // Whole ms, rounded up: never a spin on the last one.
+                let ms = timeout.as_micros().div_ceil(1000).min(i32::MAX as u128) as i32;
+                match nix::poll::poll(&mut pfd, ms).map_err(std::io::Error::from)? {
+                    0 => Err(std::io::Error::from(ErrorKind::TimedOut).into()),
+                    _ => Ok(s.read(buf)?),
+                }
+            }
+        }
+    }
+}
+
+impl AsRawFd for Port {
+    fn as_raw_fd(&self) -> std::os::fd::RawFd {
+        match self {
+            Port::Tty(t) => t.as_raw_fd(),
+            Port::Socket(s) => s.as_raw_fd(),
+        }
+    }
+}
+
 /// Datagram link over a byte stream.
 pub struct SerialLink {
     tx: SerialTx,
@@ -91,7 +150,7 @@ pub struct SerialLink {
 
 /// Sending half of a [`SerialLink`].
 pub struct SerialTx {
-    port: TTYPort,
+    port: Port,
     buf: Vec<u8>,
     frames_tx: u64,
     tx_timeouts: u64,
@@ -104,7 +163,7 @@ pub struct SerialTx {
 
 /// Receiving half of a [`SerialLink`].
 pub struct SerialRx {
-    port: TTYPort,
+    port: Port,
     dec: Box<Decoder<DEC>>,
     rx: VecDeque<Vec<u8>>,
     chunk: Vec<u8>,
@@ -182,7 +241,10 @@ impl SerialLink {
     /// after the open: a UART driver that rounds its divisor may report
     /// the rate it set); `None` if it cannot be read.
     pub fn baud_rate(&self) -> Option<u32> {
-        self.rx.port.baud_rate().ok()
+        match &self.rx.port {
+            Port::Tty(t) => t.baud_rate().ok(),
+            Port::Socket(_) => None,
+        }
     }
 
     /// Use an already open port (e.g. one side of a pty pair). Discards
@@ -190,6 +252,17 @@ impl SerialLink {
     /// non-blocking mode.
     pub fn new(port: TTYPort) -> Result<Self, SerialLinkError> {
         let _ = port.clear(serialport::ClearBuffer::All);
+        Self::over(Port::Tty(port))
+    }
+
+    /// The link over one end of a stream socket pair: a device that is a
+    /// process of this host (`kiseki-linux`). The other end closing ends
+    /// the link with an error, as an unplugged port does.
+    pub fn from_socket(socket: UnixStream) -> Result<Self, SerialLinkError> {
+        Self::over(Port::Socket(socket))
+    }
+
+    fn over(port: Port) -> Result<Self, SerialLinkError> {
         // O_NONBLOCK is a property of the open file, shared by both halves:
         // reads still wait in poll (serialport's timeout), and writes return
         // what fits instead of blocking.
@@ -198,7 +271,7 @@ impl SerialLink {
             nix::fcntl::fcntl(fd, nix::fcntl::FcntlArg::F_GETFL).map_err(std::io::Error::from)?;
         let fl = nix::fcntl::OFlag::from_bits_truncate(fl) | nix::fcntl::OFlag::O_NONBLOCK;
         nix::fcntl::fcntl(fd, nix::fcntl::FcntlArg::F_SETFL(fl)).map_err(std::io::Error::from)?;
-        let txp = port.try_clone_native()?;
+        let txp = port.try_clone()?;
         Ok(Self {
             tx: SerialTx {
                 port: txp,
@@ -303,16 +376,20 @@ impl SerialRx {
 
     /// Read what is available within `timeout` and decode it.
     fn fill(&mut self, timeout: Duration) -> Result<(), SerialLinkError> {
-        // serialport treats a zero timeout as "poll once".
-        self.port.set_timeout(timeout)?;
-        let n = match self.port.read(&mut self.chunk) {
+        let n = match self.port.read_within(&mut self.chunk, timeout) {
             Ok(0) => {
                 return Err(std::io::Error::from(ErrorKind::UnexpectedEof).into());
             }
             Ok(n) => n,
-            Err(e) if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => 0,
-            Err(e) if e.kind() == ErrorKind::Interrupted => 0,
-            Err(e) => return Err(e.into()),
+            Err(SerialLinkError::Io(e))
+                if matches!(
+                    e.kind(),
+                    ErrorKind::TimedOut | ErrorKind::WouldBlock | ErrorKind::Interrupted
+                ) =>
+            {
+                0
+            }
+            Err(e) => return Err(e),
         };
         for &b in self.chunk.get(..n).unwrap_or(&[]) {
             match self.dec.push(b) {
@@ -433,6 +510,36 @@ mod tests {
         assert!(a.send(&vec![1; SERIAL_MTU + 1]).is_err());
     }
 
+    #[test]
+    fn a_socket_pair_carries_datagrams_and_its_end_is_an_error() {
+        let (a, b) = UnixStream::pair().unwrap();
+        let mut a = SerialLink::from_socket(a).unwrap();
+        let mut b = SerialLink::from_socket(b).unwrap();
+        let mut buf = vec![0u8; SERIAL_MTU];
+        assert_eq!(
+            b.recv_timeout(&mut buf, Duration::from_millis(5)).unwrap(),
+            None
+        );
+        for m in [&b"hello"[..], &[0, 0, 0], &[7; SERIAL_MTU]] {
+            a.send(m).unwrap();
+            let n = b
+                .recv_timeout(&mut buf, Duration::from_secs(2))
+                .unwrap()
+                .unwrap();
+            assert_eq!(&buf[..n], m);
+        }
+        assert_eq!(a.baud_rate(), None);
+        // The peer is gone: both directions say so, none waits.
+        a.send(b"last").unwrap();
+        drop(a);
+        assert_eq!(
+            b.recv_timeout(&mut buf, Duration::from_secs(2)).unwrap(),
+            Some(4)
+        );
+        assert!(b.recv_timeout(&mut buf, Duration::from_secs(2)).is_err());
+        assert!(b.send(b"x").is_err());
+    }
+
     /// A child process inherits none of an open link's descriptors: the
     /// daemon starts plugins and `ks-fw` while it holds the port.
     #[test]
@@ -464,13 +571,13 @@ mod tests {
         drop(s);
         let mut a = SerialLink::new(m).unwrap();
         let mut b = SerialLink::open_at(&path, 250_000).unwrap();
-        assert_eq!(b.rx.port.baud_rate().unwrap(), 250_000);
+        let Port::Tty(port) = &b.rx.port else {
+            panic!("a tty");
+        };
+        assert_eq!(port.baud_rate().unwrap(), 250_000);
         assert_eq!(b.baud_rate(), Some(250_000));
-        assert_eq!(b.rx.port.parity().unwrap(), serialport::Parity::None);
-        assert_eq!(
-            b.rx.port.flow_control().unwrap(),
-            serialport::FlowControl::None
-        );
+        assert_eq!(port.parity().unwrap(), serialport::Parity::None);
+        assert_eq!(port.flow_control().unwrap(), serialport::FlowControl::None);
         a.send(b"at 250000").unwrap();
         let mut buf = [0u8; 64];
         let n = b

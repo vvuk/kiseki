@@ -7194,3 +7194,69 @@ fn the_limits_of_a_motor_are_those_of_the_moves_that_turn_it() {
     c.axes[1].max_velocity = 60.0;
     near(c.motor_limits(belt, None), 120.0, 4000.0 * root2);
 }
+
+/// A device that is a process of the Linux host: a sensor on the host's own
+/// SPI. Nothing is built for it, and its link says nothing but its name.
+#[test]
+fn a_device_on_the_linux_host_loads() {
+    let c =
+        PrinterConfig::load(root().join("configs/printers/sovol-sv06-ace.kdl"), &opts()).unwrap();
+    let i = c.devices.iter().position(|d| d.name == "host").unwrap();
+    let d = &c.devices[i];
+    assert_eq!(
+        (d.link.kind, &d.link.transport),
+        (LinkClass::Process, &Transport::Process)
+    );
+    assert!(!d.has_image());
+    assert!(c.devices.iter().filter(|d| d.has_image()).count() == 2);
+    assert_eq!(c.accelerometers[0].device, i);
+    let b = c.expected_build(i);
+    assert_eq!((b.hash, b.derived, &b.error), (b.base, false, &None));
+
+    let cfg =
+        |link: &str| format!("{MIN}device \"host\" board=\"sovol-sv06-ace-host\" {{ {link}; }}\n");
+    load("linux-ok", &[("p.kdl", &cfg("link \"process\""))]).unwrap();
+    for key in [
+        "path=\"/dev/spidev1.0\"",
+        "id=\"bed\"",
+        "interface=\"can0\"",
+        "bitrate=500000",
+    ] {
+        let e = errors(
+            "linux-key",
+            &[("p.kdl", &cfg(&format!("link \"process\" {key}")))],
+        );
+        assert!(has(&e, "is a process of this host: it takes no"), "{key}");
+    }
+    let e = errors(
+        "linux-baud",
+        &[("p.kdl", &cfg("link \"process\" baud=115200"))],
+    );
+    assert!(has(&e, "a process link has no speed setting"));
+    let e = errors(
+        "linux-flash",
+        &[(
+            "p.kdl",
+            &cfg("link \"process\"; bootloader \"none\"; flash-kib 128"),
+        )],
+    );
+    assert!(has(&e, "no flash and no bootloader"));
+    let e = errors(
+        "linux-firmware",
+        &[(
+            "p.kdl",
+            &cfg("link \"process\"; firmware { watchdog #false; }"),
+        )],
+    );
+    assert!(has(&e, "it takes no `firmware`"));
+    let twice: String = ["a", "b"]
+        .iter()
+        .map(|n| {
+            format!(
+                "device \"{n}\" board=\"sovol-sv06-ace-host\" {{ link \"process\"; }}\nspi-bus \"s{n}\" from=\"{n}:SPI1-BUS\"\naccelerometer \"acc-{n}\" from=\"{n}:BED-LIS2DW\" bus=\"s{n}\"\n"
+            )
+        })
+        .collect();
+    let e = errors("linux-twice", &[("p.kdl", &format!("{MIN}{twice}"))]);
+    assert!(has(&e, "is the same sensor of this host"));
+}

@@ -116,6 +116,7 @@ impl Board {
                 LinkKind::Usb { dp, dm } => vec![dp, dm],
                 LinkKind::Can { rx, tx, .. } => vec![rx, tx],
                 LinkKind::Uart(u) => u.tx.iter().chain(u.rx.iter()).collect(),
+                LinkKind::Process => vec![],
             };
             for p in pins {
                 v.push((
@@ -131,6 +132,7 @@ impl Board {
                 BusKind::Spi {
                     sck, miso, mosi, ..
                 } => vec![sck, miso, mosi],
+                BusKind::Spidev { .. } => vec![],
                 BusKind::I2c { scl, sda, .. } => vec![scl, sda],
             };
             let who = format!("{} `{}`", b.kind.node_type(), b.name);

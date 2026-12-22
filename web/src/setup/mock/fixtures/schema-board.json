@@ -160,7 +160,7 @@
       "args": [
         {
           "count": 1,
-          "help": "Chip name as in the chip database, e.g. \"STM32G0B1RE\"",
+          "help": "Chip name as in the chip database, e.g. \"STM32G0B1RE\"; \"linux\" (and no children) for a sensor wired to the Linux host itself",
           "many": false,
           "name": "chip",
           "repeat": "single",
@@ -198,7 +198,7 @@
         },
         {
           "count": 1,
-          "help": "Total flash, bootloader included",
+          "help": "Total flash, bootloader included. Not on \"linux\"",
           "many": false,
           "name": "flash-kib",
           "range": [
@@ -236,7 +236,7 @@
       "children": [],
       "doc": "board-definition.md#rules-and-why",
       "example": "bootloader \"katapult\" offset=0x2000",
-      "help": "The bootloader the board ships with: \"none\", or its kind with the application offset. A printer config's device can override it.",
+      "help": "The bootloader the board ships with: \"none\", or its kind with the application offset. A printer config's device can override it. Not on \"linux\".",
       "name": "bootloader",
       "open": false,
       "parent": "mcu",
@@ -315,11 +315,12 @@
         "usb",
         "can",
         "uart",
+        "process",
         "termination"
       ],
       "doc": "board-definition.md#choosing-a-link",
       "example": "link \"usb\" {\n    usb dp=\"PA12\" dm=\"PA11\"\n}",
-      "help": "A way the host can talk to the board: exactly one of usb, can, uart. The first listed is the default.",
+      "help": "A way the host can talk to the board: exactly one of usb, can, uart, process. The first listed is the default.",
       "name": "link",
       "open": false,
       "parent": "",
@@ -460,6 +461,20 @@
     {
       "args": [],
       "children": [],
+      "doc": "board-definition.md#a-sensor-on-the-linux-host",
+      "example": "process",
+      "help": "The device is a process on the Linux host, started by ks-printer (mcu \"linux\" only).",
+      "name": "process",
+      "open": false,
+      "parent": "link",
+      "props": [],
+      "repeat": "single",
+      "required": false,
+      "values": []
+    },
+    {
+      "args": [],
+      "children": [],
       "doc": "board-definition.md#notes-on-nodes",
       "example": "termination jumper=\"120R\"",
       "help": "The CAN termination resistor is on a jumper: declares that jumper (its position is set in the printer config).",
@@ -583,7 +598,7 @@
       "props": [
         {
           "count": 1,
-          "help": "The chip's SPI peripheral instance, e.g. \"SPI1\", or \"none\" for a bit-banged bus",
+          "help": "The chip's SPI peripheral instance, e.g. \"SPI1\", or \"none\" for a bit-banged bus; \"spidev<n>\" (without pins) on mcu \"linux\"",
           "many": false,
           "name": "peripheral",
           "repeat": "single",
@@ -592,7 +607,7 @@
         },
         {
           "count": 1,
-          "help": "SCK pin",
+          "help": "SCK pin; not on a spidev bus",
           "many": false,
           "name": "sck",
           "repeat": "single",
@@ -601,7 +616,7 @@
         },
         {
           "count": 1,
-          "help": "MISO pin",
+          "help": "MISO pin; not on a spidev bus",
           "many": false,
           "name": "miso",
           "repeat": "single",
@@ -610,7 +625,7 @@
         },
         {
           "count": 1,
-          "help": "MOSI pin",
+          "help": "MOSI pin; not on a spidev bus",
           "many": false,
           "name": "mosi",
           "repeat": "single",
@@ -1951,7 +1966,7 @@
         },
         {
           "count": 1,
-          "help": "Chip select pin, on an SPI bus",
+          "help": "Chip select pin, on an SPI bus; \"CS<n>\" on a spidev bus",
           "many": false,
           "name": "cs",
           "repeat": "single",

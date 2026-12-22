@@ -49,6 +49,7 @@ the next target. Its config runs on the simulator and its images build.
 | BTT Octopus V1.1 | STM32F407, F446, F429 | USB or CAN | built; the F407's and F429's 12 MHz crystal is unverified, and the firmware does not measure it |
 | Sovol SV06 ACE main board | GD32F425 | UART | built |
 | Sovol SV06 ACE toolhead | STM32F103CB | USB | built |
+| Sovol SV06 ACE built-in host (a process, `kiseki-linux`) | Linux | socket pair | built |
 | BTT SKR Pico V1.0 | RP2040 | USB | built |
 | Sovol SV08 main board | STM32F103VE | USB | built: all six motors on four STEP ports and their driver lines; burst limit 2 steps per tick with six motors, 8 with the four Z as a joined motor group (estimates) |
 | Sovol SV08 toolhead | STM32F103CB | USB | partly built: the image builds; its board facts (heater polarity, thermistor pull-up, crystal, Katapult offset, driver values) are placeholders |
@@ -125,6 +126,7 @@ Image sizes and their budgets are in "Size" in
 | one host process per device, by lock file | built | `docs/protocol.md` |
 | ADXL345 accelerometer (STM32G0) | built | `fw/README.md` "Accelerometer" |
 | LIS2DW12 accelerometer (STM32G0, F103) | built | `fw/README.md` "Accelerometer" |
+| ADXL345 or LIS2DW12 on the Linux host's SPI, read by a process the daemon starts | built | `docs/board-definition.md` "A sensor on the Linux host" |
 | addressable LEDs (STM32G0; RP2040 on a PIO state machine) | built | `docs/thermal.md` "Addressable LEDs" |
 | analyser mirror pins | built | `docs/config.md` "Analyser mirror pins" |
 

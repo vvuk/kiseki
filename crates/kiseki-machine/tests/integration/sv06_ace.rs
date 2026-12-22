@@ -49,6 +49,26 @@ fn sv06_ace_homes_xy_sensorless_and_z_on_the_probe() {
     sim.stop();
 }
 
+/// The config's own `resonance-test` runs as it stands: Y, on the bed's
+/// sensor.
+#[test]
+fn sv06_ace_measures_y_with_the_beds_accelerometer() {
+    let cfg = sv06();
+    let (m, sim) = bring_up(&cfg, &sim_opts([60.0, 80.0, 20.0]));
+    m.home(&[]).unwrap();
+    m.resonance_check(&MeasureRequest {
+        axis: Some(Axis::Y),
+        accel: None,
+        f_min: None,
+        f_max: None,
+        max_accel: None,
+        test_time_shift: 0.0,
+    })
+    .unwrap();
+    drop(m);
+    sim.stop();
+}
+
 fn sv06_text() -> String {
     std::fs::read_to_string(root().join("configs/printers/sovol-sv06-ace.kdl")).unwrap()
 }

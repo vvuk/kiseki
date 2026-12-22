@@ -2243,6 +2243,7 @@ pub fn f1_swd_pin_users(
             BusKind::Spi {
                 sck, miso, mosi, ..
             } => vec![sck.to_string(), miso.to_string(), mosi.to_string()],
+            BusKind::Spidev { .. } => vec![],
             BusKind::I2c { scl, sda, .. } => vec![scl.to_string(), sda.to_string()],
         };
         for p in pins.iter().filter(|p| swd(p)) {

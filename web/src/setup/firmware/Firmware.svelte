@@ -14,7 +14,7 @@
   import type { Session } from '../session.svelte';
   import { DaemonFirmwareApi, saveBlob, type FirmwareApi } from './api';
   import { MockFirmwareApi } from './mock';
-  import { commonSteps, imageTag, importLine, methodGuide, optionLine, Poller, runsTag, shortHash, toolLine, zips } from './logic';
+  import { commonSteps, imageTag, importLine, isHost, methodGuide, optionLine, Poller, runsTag, shortHash, toolLine, zips } from './logic';
   import { flashOffer, JOB_POLL_MS, JobLog } from './flash';
   import FlashDialog from './FlashDialog.svelte';
   import FlashJobPanel from './FlashJobPanel.svelte';
@@ -179,7 +179,7 @@
 
   const methodTitle = (s: FirmwareStatus, d: FwDevice): string => {
     const m = d.methods[0];
-    if (!m) return d.simulated ? 'none (simulated)' : 'none';
+    if (!m) return isHost(d) ? 'none (a process of this computer)' : d.simulated ? 'none (simulated)' : 'none';
     return methodGuide(s, d, m).title;
   };
 </script>

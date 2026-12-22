@@ -1025,6 +1025,7 @@ impl SimPrinter {
                     LinkClass::Usb => LinkKind::Usb,
                     LinkClass::Can => LinkKind::Can,
                     LinkClass::Uart => LinkKind::Uart,
+                    LinkClass::Process => LinkKind::Virtual,
                 },
                 // The image's `can-bitrate` is the config's bitrate=
                 // (`cargo fw` derives it), so the simulated device

@@ -273,7 +273,7 @@
       "args": [
         {
           "count": 1,
-          "help": "The board's link name (\"usb\", \"can\", a UART link)",
+          "help": "The board's link name (\"usb\", \"can\", a UART link, \"process\")",
           "many": false,
           "name": "name",
           "repeat": "single",

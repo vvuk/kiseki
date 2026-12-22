@@ -20,6 +20,7 @@ kiseki-board.workspace = true
 # file hashes of the setup API
 sha2 = "0.11.2"
 kiseki-term.workspace = true
+kiseki-linux.workspace = true
 kiseki-machine = { workspace = true, features = ["sim"] }
 kiseki-gcode.workspace = true
 kiseki-host.workspace = true

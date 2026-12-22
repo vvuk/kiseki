@@ -10,9 +10,12 @@
 //! (`crate::adxl345::Adxl345`, `crate::lis2dw12::Lis2dw12`).
 //!
 //! Generic over the bus (`embedded_hal_async::spi::SpiDevice`: the device
-//! owns chip select, low for one transaction) and timed by embassy-time.
-//! A chip crate supplies the SPI device (the chip's mode and clock) and the
-//! hand-off to fw-core ([`AccelLink`]).
+//! owns chip select, low for one transaction) and over its time
+//! ([`TaskTime`]): embassy-time on a chip ([`EmbassyTime`]), a thread's
+//! clock in the Linux-process device (`kiseki-linux`, feature
+//! `accel-loop`, which has no embassy-time). A chip crate supplies the SPI
+//! device (the chip's mode and clock) and the hand-off to fw-core
+//! ([`AccelLink`]).
 //!
 //! What it does:
 //!
@@ -65,7 +68,6 @@ pub use embedded_hal_async::spi;
 
 use crate::accel_chip::{AccelChip, POLL_SAMPLES, Regs, poll_us};
 use core::marker::PhantomData;
-use embassy_time::{Duration, Instant, Timer, with_timeout};
 use embedded_hal_async::spi::{Operation, SpiDevice};
 use kiseki_proto::AccelRate;
 use kiseki_proto::{AccelChipId, AccelConfig, AccelConfigResult, AccelError, AccelStatus};
@@ -73,7 +75,8 @@ use kiseki_proto::{AccelChipId, AccelConfig, AccelConfigResult, AccelError, Acce
 /// Bound on one SPI transaction, µs (the longest, 7 bytes, takes 14 µs at
 /// 4 MHz plus the driver's set-up).
 pub const TRANSFER_TIMEOUT_US: u64 = 1_000;
-/// While no stream runs: how often the task looks for a job or a start, µs.
+/// While no stream runs: how often the task looks for a job or a start, µs
+/// (the default of [`TaskTime::IDLE_POLL_US`]).
 pub const IDLE_POLL_US: u64 = 1_000;
 /// Polls (four poll periods: 32 sample periods) in which the chip must
 /// deliver [`STALL_ENTRIES`] samples, else it is checked (the ADXL345's
@@ -82,6 +85,63 @@ pub const IDLE_POLL_US: u64 = 1_000;
 pub const STALL_POLLS: u8 = 4;
 /// Half the nominal samples of [`STALL_POLLS`] polls.
 pub const STALL_ENTRIES: u8 = STALL_POLLS * (POLL_SAMPLES as u8) / 2;
+
+/// The task's time. Every wait of the task goes through it. By value, and
+/// with futures passed through as they are: [`EmbassyTime`] adds next to
+/// nothing to the task's state (an STM32F103 image has about 100 B to
+/// spare).
+pub trait TaskTime: Copy {
+    /// What a [`TaskTime::bounded`] future that was given up returns.
+    type Late;
+    /// A point in time.
+    type Instant: Copy + PartialOrd;
+    /// How often an idle task looks for work, µs.
+    const IDLE_POLL_US: u64 = IDLE_POLL_US;
+    /// Now.
+    fn now(self) -> Self::Instant;
+    /// `us` after `t` (saturating).
+    fn after(t: Self::Instant, us: u64) -> Self::Instant;
+    /// Wait until `t` (at once when it has passed).
+    fn until(self, t: Self::Instant) -> impl Future<Output = ()>;
+    /// `f`, given up after `us`.
+    fn bounded<F: Future>(
+        self,
+        us: u64,
+        f: F,
+    ) -> impl Future<Output = Result<F::Output, Self::Late>>;
+}
+
+/// [`TaskTime`] on embassy-time: every chip's.
+#[cfg(any(feature = "accel-task", feature = "ldc1612-task", test))]
+#[derive(Debug, Clone, Copy)]
+pub struct EmbassyTime;
+
+#[cfg(any(feature = "accel-task", feature = "ldc1612-task", test))]
+impl TaskTime for EmbassyTime {
+    type Instant = embassy_time::Instant;
+    type Late = embassy_time::TimeoutError;
+
+    fn now(self) -> Self::Instant {
+        embassy_time::Instant::now()
+    }
+
+    fn after(t: Self::Instant, us: u64) -> Self::Instant {
+        t.checked_add(embassy_time::Duration::from_micros(us))
+            .unwrap_or(embassy_time::Instant::MAX)
+    }
+
+    fn until(self, t: Self::Instant) -> impl Future<Output = ()> {
+        embassy_time::Timer::at(t)
+    }
+
+    fn bounded<F: Future>(
+        self,
+        us: u64,
+        f: F,
+    ) -> impl Future<Output = Result<F::Output, Self::Late>> {
+        embassy_time::with_timeout(embassy_time::Duration::from_micros(us), f)
+    }
+}
 
 /// A running stream as the task sees it (fw-core's `AccelRun`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,21 +174,21 @@ pub trait AccelLink {
 struct Failed;
 
 /// The chip's registers with the per-transfer bound and the FIFO pop gap.
-struct Bus<'a, S, C> {
+struct Bus<'a, S, C, T: TaskTime> {
     spi: &'a mut S,
+    time: T,
     /// End of the last entry read (CS high), for the pop gap.
-    popped: Option<Instant>,
+    popped: Option<T::Instant>,
     chip: PhantomData<C>,
 }
 
-impl<S: SpiDevice, C: AccelChip> Bus<'_, S, C> {
+impl<S: SpiDevice, C: AccelChip, T: TaskTime> Bus<'_, S, C, T> {
     async fn xfer(&mut self, buf: &mut [u8]) -> Result<(), Failed> {
         let mut ops = [Operation::TransferInPlace(buf)];
-        let r = with_timeout(
-            Duration::from_micros(TRANSFER_TIMEOUT_US),
-            self.spi.transaction(&mut ops),
-        )
-        .await;
+        let r = self
+            .time
+            .bounded(TRANSFER_TIMEOUT_US, self.spi.transaction(&mut ops))
+            .await;
         match r {
             Ok(Ok(())) => Ok(()),
             _ => Err(Failed),
@@ -160,8 +220,8 @@ impl<S: SpiDevice, C: AccelChip> Bus<'_, S, C> {
         if let Some(t) = self.popped.take()
             && C::FIFO_POP_US > 0
         {
-            let gap = Duration::from_micros(u64::from(C::FIFO_POP_US) + 1);
-            Timer::at(t.checked_add(gap).unwrap_or(Instant::MAX)).await;
+            let gap = u64::from(C::FIFO_POP_US) + 1;
+            self.time.until(T::after(t, gap)).await;
         }
     }
 
@@ -175,7 +235,7 @@ impl<S: SpiDevice, C: AccelChip> Bus<'_, S, C> {
         self.pop_gap().await;
         let mut f = C::entry_frame();
         let r = self.xfer(&mut f).await;
-        self.popped = Some(Instant::now());
+        self.popped = Some(self.time.now());
         r?;
         let [_, a, b, c, d, e, g] = f;
         Ok([a, b, c, d, e, g])
@@ -193,8 +253,8 @@ impl<S: SpiDevice, C: AccelChip> Bus<'_, S, C> {
 }
 
 /// The configuration job (the chip left not measuring).
-async fn configure<S: SpiDevice, C: AccelChip>(
-    bus: &mut Bus<'_, S, C>,
+async fn configure<S: SpiDevice, C: AccelChip, T: TaskTime>(
+    bus: &mut Bus<'_, S, C, T>,
     cfg: &AccelConfig,
 ) -> AccelConfigResult {
     let failed = |_: Failed| AccelError::Bus;
@@ -216,8 +276,8 @@ async fn configure<S: SpiDevice, C: AccelChip>(
 
 /// Configure (the FIFO emptied), FIFO and measuring on, read back. The
 /// status that ends the stream, if one of these fails.
-async fn start<S: SpiDevice, C: AccelChip>(
-    bus: &mut Bus<'_, S, C>,
+async fn start<S: SpiDevice, C: AccelChip, T: TaskTime>(
+    bus: &mut Bus<'_, S, C, T>,
     cfg: &AccelConfig,
 ) -> Result<(), AccelStatus> {
     let failed = |_: Failed| AccelStatus::Bus;
@@ -231,8 +291,8 @@ async fn start<S: SpiDevice, C: AccelChip>(
 /// One poll: the FIFO count and every entry it counts, the first `discard`
 /// of them read and not pushed (counted down). The entries read, or the
 /// status that ends the stream.
-async fn poll<S: SpiDevice, C: AccelChip, L: AccelLink>(
-    bus: &mut Bus<'_, S, C>,
+async fn poll<S: SpiDevice, C: AccelChip, L: AccelLink, T: TaskTime>(
+    bus: &mut Bus<'_, S, C, T>,
     link: &mut L,
     discard: &mut u8,
 ) -> Result<u8, AccelStatus> {
@@ -254,8 +314,8 @@ async fn poll<S: SpiDevice, C: AccelChip, L: AccelLink>(
 }
 
 /// A chip that delivered too little ([`STALL_ENTRIES`]): why.
-async fn stalled<S: SpiDevice, C: AccelChip>(
-    bus: &mut Bus<'_, S, C>,
+async fn stalled<S: SpiDevice, C: AccelChip, T: TaskTime>(
+    bus: &mut Bus<'_, S, C, T>,
     cfg: &AccelConfig,
 ) -> AccelStatus {
     match bus.read(C::ID_REG).await {
@@ -271,16 +331,18 @@ async fn stalled<S: SpiDevice, C: AccelChip>(
 /// The poll rule: one period after the scheduled start, but at least a
 /// quarter period after the poll ended (a slow poll stretches the period,
 /// a late one does not cause a burst).
-pub fn next_poll(scheduled: Instant, end: Instant, period: Duration) -> Instant {
-    let a = scheduled.checked_add(period).unwrap_or(Instant::MAX);
-    let b = end
-        .checked_add(Duration::from_ticks(period.as_ticks() / 4))
-        .unwrap_or(Instant::MAX);
+pub fn next_poll<T: TaskTime>(
+    scheduled: T::Instant,
+    end: T::Instant,
+    period_us: u64,
+) -> T::Instant {
+    let a = T::after(scheduled, period_us);
+    let b = T::after(end, period_us / 4);
     if a > b { a } else { b }
 }
 
-fn period(rate: AccelRate) -> Duration {
-    Duration::from_micros(u64::from(poll_us(rate)))
+fn period(rate: AccelRate) -> u64 {
+    u64::from(poll_us(rate))
 }
 
 /// The accelerometer's bus for one period of use: a chip crate's SPI
@@ -319,14 +381,25 @@ impl<S: SpiDevice> SpiPort for Own<S> {
 }
 
 /// The sampling task for chip `C` on a device of its own (never returns).
+#[cfg(any(feature = "accel-task", feature = "ldc1612-task", test))]
 pub async fn run<C: AccelChip, S: SpiDevice, L: AccelLink>(spi: &mut S, link: &mut L) -> ! {
     run_port::<C, _, L>(&mut Own(spi), link).await
 }
 
-/// The sampling task for chip `C` on `port` (never returns): the port is
-/// opened while there is work (the start-up standby write, a job, a
-/// stream) and released when there is none.
+/// [`run_timed`] on embassy-time.
+#[cfg(any(feature = "accel-task", feature = "ldc1612-task", test))]
 pub async fn run_port<C: AccelChip, P: SpiPort, L: AccelLink>(port: &mut P, link: &mut L) -> ! {
+    run_timed::<C, P, L, _>(port, link, EmbassyTime).await
+}
+
+/// The sampling task for chip `C` on `port`, timed by `time` (never
+/// returns): the port is opened while there is work (the start-up standby
+/// write, a job, a stream) and released when there is none.
+pub async fn run_timed<C: AccelChip, P: SpiPort, L: AccelLink, T: TaskTime>(
+    port: &mut P,
+    link: &mut L,
+    time: T,
+) -> ! {
     // A chip a reset left measuring stops (no chip: the write goes nowhere,
     // harmlessly): owed until the port first opens.
     let mut standby = true;
@@ -337,14 +410,14 @@ pub async fn run_port<C: AccelChip, P: SpiPort, L: AccelLink>(port: &mut P, link
             job = link.take_job();
         }
         if !standby && job.is_none() && link.run().is_none() {
-            Timer::after_micros(IDLE_POLL_US).await;
+            time.until(T::after(time.now(), T::IDLE_POLL_US)).await;
             continue;
         }
         let Some(mut spi) = port.open() else {
-            Timer::after_micros(IDLE_POLL_US).await;
+            time.until(T::after(time.now(), T::IDLE_POLL_US)).await;
             continue;
         };
-        serve::<C, _, _>(&mut spi, link, &mut job, &mut standby).await;
+        serve::<C, _, _, T>(&mut spi, link, time, &mut job, &mut standby).await;
         drop(spi);
         port.release();
     }
@@ -352,14 +425,16 @@ pub async fn run_port<C: AccelChip, P: SpiPort, L: AccelLink>(port: &mut P, link
 
 /// Serve jobs and streams until there is no work left (returns with the
 /// chip not measuring).
-async fn serve<C: AccelChip, S: SpiDevice, L: AccelLink>(
+async fn serve<C: AccelChip, S: SpiDevice, L: AccelLink, T: TaskTime>(
     spi: &mut S,
     link: &mut L,
+    time: T,
     job: &mut Option<AccelConfig>,
     standby: &mut bool,
 ) {
-    let mut bus: Bus<'_, S, C> = Bus {
+    let mut bus: Bus<'_, S, C, T> = Bus {
         spi,
+        time,
         popped: None,
         chip: PhantomData,
     };
@@ -368,7 +443,7 @@ async fn serve<C: AccelChip, S: SpiDevice, L: AccelLink>(
     }
     // The stream being served (its run), if any.
     let mut serving: Option<u32> = None;
-    let mut next = Instant::now();
+    let mut next = time.now();
     // Polls and samples since the chip last delivered enough.
     let (mut polls, mut got) = (0u8, 0u8);
     // Entries of the stream still to be read and dropped.
@@ -401,7 +476,7 @@ async fn serve<C: AccelChip, S: SpiDevice, L: AccelLink>(
             if let Err(st) = start(&mut bus, &run.cfg).await {
                 link.event(st);
             }
-            next = Instant::now().checked_add(p).unwrap_or(Instant::MAX);
+            next = T::after(time.now(), p);
         } else {
             match poll(&mut bus, link, &mut discard).await {
                 Ok(n) => {
@@ -417,8 +492,8 @@ async fn serve<C: AccelChip, S: SpiDevice, L: AccelLink>(
                 }
                 Err(st) => link.event(st),
             }
-            next = next_poll(next, Instant::now(), p);
+            next = next_poll::<T>(next, time.now(), p);
         }
-        Timer::at(next).await;
+        time.until(next).await;
     }
 }

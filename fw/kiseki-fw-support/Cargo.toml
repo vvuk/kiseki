@@ -27,6 +27,9 @@ ldc1612-task = ["dep:embassy-time", "dep:embedded-hal", "dep:embedded-hal-async"
 # The accelerometer sampling task (`accel_task`, `adxl345_task`): async
 # over `embedded_hal_async::spi::SpiDevice`, embassy-time timers.
 accel-task = ["dep:embassy-time", "dep:embedded-hal-async"]
+# `accel_task` alone, on a time of the caller's (`accel_task::TaskTime`):
+# the Linux-process device (`kiseki-linux`), which has no embassy-time.
+accel-loop = ["dep:embedded-hal-async"]
 # `pio_line::Line` as an `embedded-io-async` UART (the RP2040 firmware).
 pio-line = ["dep:embassy-time", "dep:embedded-io-async"]
 

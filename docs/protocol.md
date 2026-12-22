@@ -193,7 +193,8 @@ The firmware build script computes it from its resolved options; the host
 computes the same value from the printer config
 (`kiseki_config::firmware_options::expected_build`, the function that also
 derives the options `cargo fw build` uses). `DeviceInfo::link` is the
-`LinkKind` (`Usb`, `Can`, `Uart`, `Virtual`) the image was built for.
+`LinkKind` (`Usb`, `Can`, `Uart`, `Virtual`) the image was built for
+(`Virtual`: no physical layer, a process of the host).
 Bring-up refuses a mismatch of either (`BoardMismatch`, `LinkMismatch`).
 
 `DeviceInfo::uid_hash` = fasthash64 with seed `0xA16231A7` of the chip's

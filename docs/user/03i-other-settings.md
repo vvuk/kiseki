@@ -74,7 +74,9 @@ resonance-test {
 `accelerometer` takes a sensor that the board file describes, with
 `from=`, on an [SPI bus](03e-devices-and-links.md#buses) that the config
 declares. The sensor is an ADXL345 or a LIS2DW12, on a board with an
-STM32G0 or STM32F103 chip. A device takes one accelerometer.
+STM32G0 or STM32F103 chip, or
+[on the printer's own computer](03e-devices-and-links.md#a-sensor-on-the-printers-own-computer).
+A device takes one accelerometer.
 
 `resonance-test` says which sensor measures which axis, and bounds the
 test: `max-accel` is the strongest shake it may use, `frequency-range`

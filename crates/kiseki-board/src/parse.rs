@@ -447,8 +447,19 @@ fn mcu(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<Mcu> {
     let mut tick_in_ram = Some(None);
     let mut katapult_baud = Some(None);
     let mut seen = Vec::new();
+    let linux = chip.as_deref() == Some(LINUX_CHIP);
     for c in children(node) {
         if !once(ctx, &mut seen, c) {
+            continue;
+        }
+        if linux {
+            ctx.err(
+                c.span().offset(),
+                format!(
+                    "`mcu \"linux\"` takes no `{}`: the device is a process on the Linux host",
+                    c.name().value()
+                ),
+            );
             continue;
         }
         match c.name().value() {
@@ -520,6 +531,17 @@ fn mcu(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<Mcu> {
                 "hse-hz, bootloader, flash-kib, swd, tick-in-ram",
             ),
         }
+    }
+    if linux {
+        return seen.is_empty().then(|| Mcu {
+            chip: LINUX_CHIP.to_string(),
+            hse_hz: None,
+            bootloader: Bootloader::None,
+            flash_kib: 0,
+            swd: None,
+            tick_in_ram: None,
+            katapult_baud: None,
+        });
     }
     if !seen.iter().any(|s| s == "flash-kib") {
         ctx.err_help(
@@ -627,18 +649,28 @@ fn link(ctx: &mut Ctx<'_>, node: &KdlNode, name: &str) -> Option<Link> {
                 kinds += 1;
                 kind = comm_pins(ctx, c).map(LinkKind::Uart);
             }
+            "process" => {
+                kinds += 1;
+                shape(ctx, c, 0, &[], false);
+                kind = Some(LinkKind::Process);
+            }
             "connector" => connector = child_str(ctx, c).map(Some),
             "termination" => {
                 shape(ctx, c, 0, &["jumper"], false);
                 term = req_str(ctx, c, "jumper").map(Some);
             }
-            _ => unknown_child(ctx, "link", c, "usb, can, uart, connector, termination"),
+            _ => unknown_child(
+                ctx,
+                "link",
+                c,
+                "usb, can, uart, process, connector, termination",
+            ),
         }
     }
     if kinds != 1 {
         ctx.err(
             node.span().offset(),
-            format!("link \"{name}\" needs exactly one of `usb`, `can`, `uart`"),
+            format!("link \"{name}\" needs exactly one of `usb`, `can`, `uart`, `process`"),
         );
         return None;
     }
@@ -715,14 +747,21 @@ fn bus(ctx: &mut Ctx<'_>, node: &KdlNode, ty: &str, name: &str) -> Option<Bus> {
         }
         "spi" => {
             let periph = bus_periph(ctx, node, want);
-            spi_pins(ctx, node)
-                .zip(periph)
-                .map(|((sck, miso, mosi), periph)| BusKind::Spi {
-                    periph,
-                    sck,
-                    miso,
-                    mosi,
-                })
+            let spidev = periph
+                .as_ref()
+                .and_then(|p| p.as_deref()?.strip_prefix("spidev"));
+            if let Some(n) = spidev {
+                spidev_bus(ctx, node, n)
+            } else {
+                spi_pins(ctx, node)
+                    .zip(periph)
+                    .map(|((sck, miso, mosi), periph)| BusKind::Spi {
+                        periph,
+                        sck,
+                        miso,
+                        mosi,
+                    })
+            }
         }
         _ => {
             let periph = bus_periph(ctx, node, want).flatten();
@@ -919,6 +958,31 @@ fn old_inner_bus_node(ctx: &mut Ctx<'_>, node: &KdlNode, ty: &str, name: &str, c
         ),
         Some(format!("write `{line}`")),
     );
+}
+
+/// `peripheral="spidev<n>"`: an SPI bus of the Linux host, which has no pins
+/// to name.
+fn spidev_bus(ctx: &mut Ctx<'_>, node: &KdlNode, n: &str) -> Option<BusKind> {
+    let mut ok = true;
+    for k in ["sck", "miso", "mosi"] {
+        if let Some(e) = prop(node, k) {
+            ctx.err(
+                e.span().offset(),
+                format!("a spidev bus takes no `{k}=`: its pins are the host's own"),
+            );
+            ok = false;
+        }
+    }
+    let number = n.parse().ok().filter(|v: &u8| v.to_string() == n);
+    if number.is_none() {
+        ctx.err_help(
+            node.span().offset(),
+            format!("`peripheral=\"spidev{n}\"`: a spidev bus is `spidev<number>`"),
+            Some("the host's `/dev/spidev1.0` is chip select CS0 of `peripheral=\"spidev1\"`"),
+        );
+    }
+    ok.then_some(number?)
+        .map(|number| BusKind::Spidev { number })
 }
 
 /// `sck= miso= mosi=` of an SPI bus.

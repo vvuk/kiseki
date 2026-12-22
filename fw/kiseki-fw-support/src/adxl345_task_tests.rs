@@ -882,14 +882,24 @@ fn a_new_configuration_after_a_stream_is_taken() {
 fn next_poll_keeps_the_period_and_a_gap() {
     let _g = start();
     let t = Instant::from_micros(1_000_000);
-    let p = Duration::from_micros(5_000);
-    assert_eq!(next_poll(t, t + Duration::from_micros(300), p), t + p);
+    let us = 5_000;
+    let p = Duration::from_micros(us);
+    assert_eq!(
+        next_poll::<EmbassyTime>(t, t + Duration::from_micros(300), us),
+        t + p
+    );
     // A slow poll stretches the period by at least a quarter of it.
     let end = t + Duration::from_micros(4_900);
-    assert_eq!(next_poll(t, end, p), end + Duration::from_micros(1_250));
+    assert_eq!(
+        next_poll::<EmbassyTime>(t, end, us),
+        end + Duration::from_micros(1_250)
+    );
     // A late one starts a period from its end's quarter, no burst.
     let end = t + Duration::from_micros(40_000);
-    assert_eq!(next_poll(t, end, p), end + Duration::from_micros(1_250));
+    assert_eq!(
+        next_poll::<EmbassyTime>(t, end, us),
+        end + Duration::from_micros(1_250)
+    );
 }
 
 #[test]

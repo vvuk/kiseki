@@ -925,6 +925,11 @@ fn main() {
                 t.tolerance_ppm()
             );
         }
+        // The board check refuses it on a microcontroller.
+        LinkKind::Process => fail(format!(
+            "link \"{}\" of board {} is a process of the Linux host",
+            device.link.name, board.id
+        )),
         LinkKind::Uart(u) => {
             let name = &device.link.name;
             if family != Family::F4 {

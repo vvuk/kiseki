@@ -398,6 +398,10 @@ representative and machine configs, `PROTOCOL_VERSION`).
 - Point-to-point per link, no routing layer. A link is reliable ordered
   datagrams: USB is CDC-ACM with COBS and CRC-16; CAN has its own
   fragmentation (not ISO-TP).
+- A sensor wired to the Linux host is a device like any other: a process
+  that runs the firmware core and speaks the protocol, started by the
+  daemon from its own executable, never something the machine reads
+  directly (user, 2026-12-22, K-906).
 - Classic CAN at 1 Mbit/s only; CAN FD is later work (user, 2026-11-27).
 - Frozen: the message header, stream framing, CAN fragmentation, the
   discovery subset needed to find a device, and the identify request with

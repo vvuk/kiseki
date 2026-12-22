@@ -37,6 +37,7 @@ pub async fn run<S: SpiDevice, L: AccelLink>(spi: &mut S, link: &mut L) -> ! {
 // What the tests take from here (`use super::*`).
 #[cfg(test)]
 use {
+    crate::accel_task::EmbassyTime,
     crate::adxl345 as chip,
     embassy_time::{Duration, Instant, Timer},
     embedded_hal_async::spi::Operation,

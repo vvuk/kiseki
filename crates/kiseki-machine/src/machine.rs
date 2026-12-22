@@ -151,7 +151,8 @@ pub fn device_claims(cfg: &PrinterConfig) -> Result<Vec<kiseki_link::owner::Clai
                     id: id.clone(),
                 });
             }
-            Transport::Sim => {}
+            // The spidev node has no lock: a second user shares the bus.
+            Transport::Process | Transport::Sim => {}
         }
     }
     Ok(out)
@@ -196,7 +197,7 @@ fn owner_device_name(cfg: &PrinterConfig, link: &str) -> String {
                         .as_deref()
                         .is_some_and(|p| link.contains(p))
             }
-            Transport::Sim => false,
+            Transport::Process | Transport::Sim => false,
         })
         .map(|d| d.name.as_str())
         .collect();
@@ -224,12 +225,19 @@ pub struct OpenOptions {
     /// Told when the bring-up waits for the devices' previous host
     /// (`None`: silent). Replaces the one in `discovery`.
     pub progress: Option<kiseki_host::can_discovery::Progress>,
+    /// The program that is run for a device that is a process of this host
+    /// (`mcu "linux"`): one whose `main` calls
+    /// [`kiseki_linux::run_from_args`]. `None`: this program has none, and such
+    /// a device is refused.
+    pub process_program: Option<std::path::PathBuf>,
+    /// The real-time priority such a process asks for (the hub's).
+    pub process_priority: Option<u8>,
 }
 
 /// [`open_links_report`] with options.
 pub fn open_links_with(
     cfg: &PrinterConfig,
-    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))] opts: &OpenOptions,
+    opts: &OpenOptions,
 ) -> Result<(Vec<MachineLink>, Vec<String>), MachineError> {
     if let Some(d) = cfg.devices.iter().find(|d| d.board.info.simulated) {
         return Err(MachineError::Open {
@@ -325,7 +333,9 @@ pub fn open_links_with(
         .devices
         .iter()
         .zip(&mut can)
-        .map(|(d, slot)| match &d.link.transport {
+        .enumerate()
+        .map(|(i, (d, slot))| match &d.link.transport {
+            Transport::Process => open_process(cfg, i, opts),
             // Opened already (a bridging device), or now.
             Transport::Serial { .. } | Transport::UsbId { .. } => match slot.take() {
                 Some(l) => Ok(l),
@@ -398,6 +408,46 @@ pub fn check_port_baud(
     } else {
         Ok(None)
     }
+}
+
+/// Start the process of device `i`, which is this host itself
+/// ([`kiseki_linux`]), and link to it.
+fn open_process(
+    cfg: &PrinterConfig,
+    i: usize,
+    opts: &OpenOptions,
+) -> Result<MachineLink, MachineError> {
+    let d = &cfg.devices[i];
+    let err = |msg: String| MachineError::Open {
+        device: d.name.clone(),
+        link: d.link.transport.to_string(),
+        msg,
+    };
+    let program = opts.process_program.as_deref().ok_or_else(|| {
+        err("only ks-printer starts a device that is a process of this host".into())
+    })?;
+    let accel = cfg
+        .accelerometers
+        .iter()
+        .find(|a| a.device == i)
+        .map(|a| {
+            Ok::<_, MachineError>(kiseki_linux::AccelSpec {
+                kind: a.kind,
+                spidev: d.board.spidev_node(&a.resource).ok_or_else(|| {
+                    err(format!("accelerometer `{}` is on no spidev bus", a.name))
+                })?,
+            })
+        })
+        .transpose()?;
+    let spec = kiseki_linux::Spec {
+        name: d.name.clone(),
+        build_hash: cfg.expected_build(i).hash,
+        accel,
+        rt_priority: opts.process_priority,
+    };
+    kiseki_linux::start(program, &spec, &Clock::real())
+        .map(MachineLink::Serial)
+        .map_err(err)
 }
 
 /// Open the serial link of a device on a `path=` or `id=` link; a note
@@ -1417,6 +1467,7 @@ impl Machine {
             Transport::Serial { path } => path.clone(),
             Transport::UsbId { id } => format!("USB device `{id}`"),
             Transport::Can { interface, id, .. } => format!("CAN {interface} device `{id}`"),
+            Transport::Process => "its process on this host".into(),
             Transport::Sim => "the simulator".into(),
         };
         let map_err = |d: &DeviceConfig, e: HostError| {
@@ -1510,6 +1561,7 @@ impl Machine {
                 LinkClass::Usb => LinkKind::Usb,
                 LinkClass::Can => LinkKind::Can,
                 LinkClass::Uart => LinkKind::Uart,
+                LinkClass::Process => LinkKind::Virtual,
             };
             if info.link != want {
                 return Err(MachineError::LinkMismatch {

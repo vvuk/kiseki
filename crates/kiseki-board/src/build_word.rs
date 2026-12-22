@@ -192,6 +192,8 @@ impl LinkCode {
             LinkKind::Usb { .. } => LinkCode::Usb,
             LinkKind::Can { .. } => LinkCode::Can,
             LinkKind::Uart(_) => LinkCode::Uart,
+            // Nothing is built for it.
+            LinkKind::Process => LinkCode::Sim,
         }
     }
 

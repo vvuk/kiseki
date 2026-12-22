@@ -209,13 +209,21 @@ pub fn devices(cfg: &PrinterConfig, seen: &Observed, saved_dir: Option<&Path>) -
                 Bootloader::None => "none".to_string(),
                 Bootloader::Kind { kind, .. } => kind.clone(),
             };
-            let simulated =
-                d.board.info.simulated || matches!(d.link.transport, kiseki_config::Transport::Sim);
+            // Nothing to build or flash: the page treats a process of this
+            // host as it does a simulated device, with its own reason.
+            let simulated = !d.has_image();
             let rp2040 = ChipFamily::of_chip(&mcu.chip) == Some(ChipFamily::Rp2040);
             let (methods, no_method) = if simulated {
                 (
                     Vec::new(),
-                    Some("a simulated board or a `sim` link: there is nothing to flash".into()),
+                    Some(
+                        if matches!(d.link.transport, kiseki_config::Transport::Process) {
+                            "a process of this host, started by ks-printer: there is nothing to flash"
+                        } else {
+                            "a simulated board or a `sim` link: there is nothing to flash"
+                        }
+                        .into(),
+                    ),
                 )
             } else {
                 methods(
