@@ -745,7 +745,7 @@ How-to and flags: `docs/user/04-building-firmware.md`,
 ## Extensions and plugins
 
 Design: `docs/proposals/extensions-proposal.md`,
-`docs/proposals/plugin-interface-proposal.md` (not built).
+`docs/proposals/plugin-interface-proposal.md` (partly built).
 
 - Extensions run out of process (an extension host the daemon starts and
   supervises, over the daemon API), not in-process; in-process may come

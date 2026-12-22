@@ -930,6 +930,77 @@ idle when its turn comes, because a command queued before it opened an
 eddy calibration session for example, the printer is faulted, which turns
 every heater off. It is a convenience, not a safety stop; that is `estop`.
 
+**A session** is for a program that moves the machine step by step.
+`gcode.run` answers when its motion has finished, so a series of them
+stops after every line. In a session each call is answered as soon as it
+is accepted, and the moves run on as one:
+
+| method | params | does |
+|---|---|---|
+| `session.open` | none | Waits for its turn in the queue, then answers with the number of the session. Everything else queued waits until the session ends, and a job is refused from the moment you ask for the session. |
+| `session.call` | `session` and one of the operations below | Runs one operation. A move is answered once it is queued. |
+| `session.close` | `session` | Ends the session. Answered when its motion has finished. |
+| `motion.position` | none | `queued`, where the queued motion ends, and `live`, where the toolhead is. In mm, `null` for an axis that is not homed. Works outside a session too. One client may have 16 of these waiting. |
+
+| operation | does |
+|---|---|
+| `move`: `x`, `y`, `z`, `e` (mm, absolute), `feed` (mm/s) | A straight move in machine coordinates. `G92` and the G-code offset do not apply. |
+| `gcode`: a line | One line of G-code, or a macro. |
+| `pa`: `advance`, `smooth_time` | Sets pressure advance. |
+| `home`: `axes` (none: all) | Homes. Answered when done. |
+| `idle`: `{}` | Waits until everything queued has run. |
+
+```text
+> {"id":5,"method":"session.open"}
+{"id":5,"result":{"session":1},"seq":440}
+> {"id":6,"method":"session.call","params":{"session":1,"move":{"x":60,"feed":100}}}
+{"id":6,"result":{"output":[],"machine":"ready (motors enabled)"},"seq":441}
+> {"id":7,"method":"session.close","params":{"session":1}}
+```
+
+You can send calls ahead without waiting for the answers. When one is
+refused, the calls the daemon received before it sent that answer are not
+run, and are answered `cancelled`. A call that arrives after that runs,
+even if you had not read the refusal when you sent it. So before you send a
+move that depends on another one, such as a travel that needs a lift, wait
+for the answer to the first. `session.close` always closes.
+
+A session ends early when you call `machine.abort`, when its connection
+closes, or when its client sends nothing for 300 s while nothing is queued.
+A program that needs a longer pause sends a call that waits, such as
+`TEMPERATURE_WAIT` or a `G4` followed by `idle`. If you send
+`session.close` and then disconnect, the session ends normally.
+
+The 300 s limit does not find every program that is stuck. Any request
+counts, so one that only polls the state keeps its session open, and so
+does a plugin with a timer running. `machine.abort` (in a job
+`job.cancel`) and `estop` always work.
+
+`machine.abort` also drops a job that waits to start behind the command it
+ends. The `job.start` is answered `cancelled`, and the event log says so. A
+job that is already starting or printing is not affected: the abort is
+refused, and `job.cancel` ends the job.
+
+The toolhead comes to rest at the end of the move under way or the one
+after it, and the machine stays ready. An arc, and a move that feeds
+filament, stop within about a second of motion. A long travel move without
+filament runs to its end; only `estop` stops it at once. An abort during a
+homing faults the machine, as it does on the console.
+
+What a session set on the heaters and fans:
+
+- A target or fan speed that was accepted but was still waiting behind the
+  dropped motion is applied at the end if it is lower than the present one.
+  An `M104 S0` that was answered always takes effect.
+- When the client has left or gone silent, the heaters this session raised
+  are turned off. A heater that somebody else has set since is left alone,
+  also when they set the same target.
+- After `session.close` or `machine.abort` the heaters keep their targets.
+
+`G90`/`G91` and `M82`/`M83` go back to what they were before the session.
+The console shows the G-code lines a session ran, except its moves, and
+every call that was refused. The event log says how many moves it made.
+
 For [excluding an object](#excluding-an-object), `job.objects` returns
 the running job's objects with their outlines and the bed limits, and
 `job.exclude_object {name, job?}` excludes one. The `job` object carries

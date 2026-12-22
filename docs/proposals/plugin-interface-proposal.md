@@ -1,13 +1,15 @@
 # Plugin interface: proposal
 
 Status: **ACCEPTED** (user, 2026-12-14); slice P1a (the manifest at
-config load) built, see "As built: P1a" at the end. A general plugin interface for
+config load) built, see "As built: P1a" at the end; the sessions, the
+host protocol and `needs` are built too, see "As built: slice 2" in
+[extensions-proposal.md](extensions-proposal.md). A general plugin interface for
 the host, replacing sections 5.4 and 6 of
 [plugin-proposal-phase-correction.md](plugin-proposal-phase-correction.md)
 (the `kiseki-plugin-abi` vtables). Section 11 lists the decisions.
 
 Sources: [extensions-proposal.md](extensions-proposal.md) (the extension
-host, sessions, lockstep; slice 1 built, the rest not),
+host, sessions, lockstep; slices 1 and 2 built),
 [api-object-model-proposal.md](api-object-model-proposal.md) section 7.6,
 the resonance measurement code, [decisions.md](../decisions.md) "Extensions and
 plugins", the phase-correction proposal, and for
@@ -509,7 +511,7 @@ No decision is open.
 
 Section 3 without any plugin code: the manifest is read and checked at
 config load, its commands are in the dispatch, and every call to one
-fails because no extension host exists yet (K-389, K-388). Simulator
+fails because nothing starts an extension host yet (K-388, K-751). Simulator
 only; nothing of it depends on hardware.
 
 Where things are:
@@ -536,11 +538,10 @@ Where things are:
 - `PrinterConfig::plugins` and `PrinterConfig::plugin_command` (the
   dispatch table's plugin entries). The `plugin` node is a named node
   (one namespace, `remove`), skipped by a firmware load.
-- `crates/kiseki-gcode/src/lib.rs`: `Command::Unknown` asks the config
-  for a plugin command before the unknown-command policy and fails it
-  ("`NAME`: plugin `p` is not running", `MachineError::Refused`): from
-  the console, a macro body (also through a computed word) and a file
-  job alike. `macros.rs` enforces the manifest's type when an extension
+- `crates/kiseki-gcode/src/plugin.rs`: a line that calls a plugin command
+  is a `Command::Plugin`, from the console, a macro body (also through a
+  computed word) and a file job alike; without a host it fails "`NAME`:
+  plugin `p` is not running" (`MachineError::Refused`). `macros.rs` enforces the manifest's type when an extension
   value is read (none can be yet).
 - `kiseki-api`: `MacroInfo.plugin` (absent for a macro); `macros.list`
   (`kiseki-printer` `convert::macros`) lists plugin commands beside the
@@ -585,13 +586,12 @@ Deviations and choices:
 - `stream:` takes only `accel`, the one source designed; others join the
   list with their sources.
 - A parameter default may be a `"{expr}"` as in a macro; it is compiled
-  against the config but nothing evaluates it until a host exists.
+  against the config and evaluated at the call.
 - The literal checks of a body call (a written-out value of the wrong
   type, or a number outside `min`/`max`) now also apply to calls between
   macros: such a call failed every time that line ran before; now the
   config does not load, also when the line never runs (inside an `IF`
   that is never true).
-- Not built: anything that runs, the `needs` enforcement (nothing can be
-  called), `ext.<plugin>` objects in the model, methods, stages, the web
+- Not built: starting a plugin's program, `ext.<plugin>` objects in the model, methods, stages, the web
   page's treatment beyond the list (the control page shows plugin
   commands as macro buttons; a click fails "not running").

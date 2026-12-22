@@ -1770,8 +1770,8 @@ once it has executed).
 
 The manifest is read and checked
 ([plugin-interface-proposal.md](proposals/plugin-interface-proposal.md)
-section 3); no plugin code runs yet, so every plugin command fails
-"plugin NAME is not running".
+section 3); nothing starts a plugin's program yet, so every plugin
+command fails "plugin NAME is not running".
 
 ```kdl
 plugin "shaketune" path="~/kiseki-plugins/shaketune" {
@@ -1790,7 +1790,7 @@ The manifest, `<path>/plugin.kdl` (its errors name that file):
 |---|---|
 | `plugin "name" version="..." api=N license="..."` | once, required: all four; `api` inside the daemon's range (0 to 0 today) |
 | `extension python="module"` or `extension exec="path"` | once, optional, exactly one of the two (`exec` relative to the plugin's directory; neither is started yet); required when the manifest has a `command`, `method` or `object` |
-| `needs "word" ...` | once, optional: `motion`, `excite`, `stream:accel`, `files`, `driver-registers`, `stage`, `overlay`; any other word or a repeated one is an error |
+| `needs "word" ...` | once, optional: `motion`, `excite`, `stream:accel`, `files`, `driver-registers`, `stage`, `overlay`; any other word or a repeated one is an error. What the plugin may call: `motion` every method that changes the machine (sessions, G-code, heaters, fans, jobs), `excite` `resonance.measure`, `stream:accel` `accel.record` and `accel.data`; reads and `estop` need no word; `setup.*`, `machine.recover`, `session.reconnect`, `config.reload` and `files.delete` are refused to every plugin. A line of G-code that does what another word is for needs that word beside `motion`: `SET_TMC_FIELD` and `STALLGUARD_TUNE` need `driver-registers`, `LOAD_CELL_CALIBRATE_DELAY` needs `overlay`, and `M999` is refused to every plugin. The lines inside a macro of the printer config are not looked at: the macro is the owner's, and a plugin with `motion` may call it |
 | `command "NAME" [group=] [visible=] { description "..."; param ... }` | a G-code command: named as a macro (upper case, not a built-in, a control word or a command the G-code layer skips such as `SET_PRINT_STATS_INFO`), its `param` children exactly as a `gcode-macro`'s; no body |
 | `method "verb" class="read\|queued"` | an API method `<plugin>.<verb>` (verb: lower-case words joined by `.`); declared only, not served |
 | `object { field "name" type="number\|bool\|string" }` | once: the fields of `ext.<plugin>`; a macro reads them as `printer.ext.<plugin>.<field>`, typed |

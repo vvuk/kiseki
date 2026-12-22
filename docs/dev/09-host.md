@@ -422,10 +422,11 @@ so the tests run it in virtual time. Its threads are:
 |---|---|
 | `daemon-command` | Brings the session up, then runs everything that changes the machine, one command at a time: console lines, typed calls and the print job. Every blocking machine call happens here. |
 | `daemon-intake` | Takes requests from the inbox. Answers reads, runs the immediate methods, hands actions to the actions thread, and puts the rest on the command queue. |
-| `daemon-actions` | Applies output actions (`heater.set_target`, `fan.set`) one at a time. |
+| `daemon-actions` | Applies output actions (`heater.set_target`, `fan.set`) one at a time. When none waits it answers `motion.position`, which needs the machine lock; those reads have a bound of their own per client, so they never cost an action its place. |
 | `daemon-publisher` | Every 250 ms and after every command: one look at the machine if its lock is free, the object model and the state document rebuilt, events derived, each subscriber's delta sent. |
 | `daemon-files` | Lists and deletes files, so that directory I/O never sits in front of an emergency stop. |
 | `daemon-journal` | Writes the job journal to disk. |
+| `daemon-ext` | One per extension host: the bridge ("Sessions and extension hosts" below). On a real clock `daemon-ext-read` reads the host beside it. |
 
 The rest of the process runs in real time, outside any virtual world:
 
@@ -454,10 +455,117 @@ command thread until it ends, and other queued commands are refused
 meanwhile.
 
 `machine.abort` ends the running console command without setting the
-emergency-stop latch. It is refused while a job prints or is paused:
-`job.cancel` ends a job. `queue.clear` drops
-the commands that are waiting. `machine.skip_dwell` ends a dwell being
+emergency-stop latch. It is refused while a job starts, prints or is
+paused: `job.cancel` ends a job. A `job.start` that still waits behind the
+command is dropped with it. `queue.clear` drops the commands that are
+waiting. `machine.skip_dwell` ends a dwell being
 waited out and touches nothing else.
+
+### Sessions and extension hosts
+
+Code: `core_ext.rs` in `kiseki-printer`, `plugin.rs` in `kiseki-gcode`,
+the wire types in `kiseki_api::ext`. The design is in
+[`docs/proposals/extensions-proposal.md`](../proposals/extensions-proposal.md)
+and
+[`docs/proposals/plugin-interface-proposal.md`](../proposals/plugin-interface-proposal.md).
+
+A *session* lends the command thread to one client. `session.open` waits
+in the queue as any command does. From its turn until its end, the thread
+runs that client's `session.call`s and nothing else, so at most one
+session is ever open. A call is answered when it is *accepted*: a move
+when it is in the motion queue. A client that waits for each answer
+therefore still gets one continuous run through the lookahead, and the
+answer is its backpressure. `idle`, `home` and G-code that waits (`M400`,
+`M109`) are answered when they have finished. `motion.position` gives both
+ends of the queue: where it ends and where the toolhead is.
+
+A client that is slow to send the next move gets a planned stop, because
+the queue always ends at rest.
+
+A refused call also cancels the calls received before its answer went out,
+as a file or a batch stops at its first error. The intake numbers what it
+receives, and the session remembers the last number at the refusal.
+
+A session also ends early, on `machine.abort`, when its client leaves or
+is silent, on an emergency stop, and at shutdown. Calls that wait are then
+answered `cancelled` and later ones refused. Except after an emergency
+stop, the motion ends in a planned stop and the machine stays ready. For
+that, `machine.abort` does not raise the machine's abort flag while a
+session has only moves queued: the flag would fault a machine in motion.
+While an operation of the session waits on the machine (a homing, a heat
+wait, a macro) the flag is raised, and does what it does to a console
+command.
+
+So that the stop comes soon, the session loop never blocks inside the
+motion queue. It queues an arc chord by chord, and a move that feeds
+filament in pieces of about 1 s under the limits in force, and looks for a
+stop between them.
+
+*Silent* means that for `SILENT_MAX` (300 s) no operation ran or waited,
+no motion was queued, and the client sent nothing. A host that gave a
+timer in its last yield is waiting, not silent. A host's yields alone do
+not count as sending something, because a host whose command was lost
+still yields. The rule misses a lost command when anything else in the host
+has a timer or sends requests; cancel, abort and `estop` always work.
+
+A client that has sent `session.close`, and a host that has answered its
+command, has ended the session itself. If it then goes away, the motion
+runs out and the heaters keep their targets. To keep that order, a host's
+end goes through the intake behind the host's last messages.
+
+What was queued before a plugin command runs out before its session opens,
+in a job too, so breaking the session off drops nothing that is not its
+own.
+
+**Heaters and fans** (`outputs.rs` in `kiseki-gcode`). `M104` and `M106`
+are queued with the motion, and a planned stop drops the ones that have
+not run. The session therefore queues a marker behind each. At its end, a
+value whose marker never ran is applied if it is lower than the present
+one, and never if it is higher. If nobody drives the session any more
+(its host died or hung, its client left, or either is silent), every
+heater the session raised that still has the session's target is turned
+off, unless another client has set it since, be it to the same target.
+This includes targets the client set with `heater.set_target` while
+its session was open. If a person aborts and the client is gone as well,
+the heaters go off. A session inside a job leaves this to the job, which
+turns every heater off when it fails.
+
+The interpreter's `G90`/`G91` and `M82`/`M83` are saved when a session
+starts and set back on every end, as for a macro.
+
+**A plugin's command** runs in a session that the daemon opens for it on
+the plugin's extension host. `kiseki_gcode::plugin` has the two sides of
+this: `PluginHost`, which the daemon implements, and `PluginSession`, the
+session as the thread that runs it sees it. Outside a job,
+`Interpreter::run_session` drives it. In a job the runner's own loop does,
+and serves pause, cancel and console lines between operations. A command
+that fails in a job fails the job. A session cannot start another plugin
+command.
+
+**An extension host** is the process that serves one plugin.
+`DaemonHandle::attach_host` takes the connection to one as a `HostIo`,
+which carries whole messages and says nothing about the process or its
+language. A bridge thread then speaks the host protocol: `ext.hello`,
+`ext.yield` and `ext.log` from the host, `ext.invoke`, `ext.cancel` and
+`ext.tick` to it. The host is an ordinary client of the API besides, held
+to the `needs` of its manifest: another call is refused `forbidden`. The
+table `ACCESS` in `core_ext.rs` lists every method, and does not compile
+when a method is missing. `line_access` does the same for a line of G-code
+that has the effect of another word.
+Nothing in `ks-printer` starts such a process.
+
+A host works until nothing is ready and then *yields*. In a virtual world
+the bridge reads the host while it holds the world's run token, so time
+stands still until the yield. The host's work takes no virtual time, and a
+test with a host is as repeatable as one without. On a real clock the
+yields tell a host that waits from one that hangs. A host that works for
+10 s in a session, or for 60 s outside one, counts as hung. The time runs
+from the first message it has not yielded after. The thread that reads the
+host keeps this watch and closes the connection, because the bridge itself
+can be stuck sending to a host that does not read. In a virtual world
+nothing watches a send. A hung host and one that exits end the same way:
+its session is broken off as above, and the plugin's commands fail until
+another host takes its place.
 
 ### The emergency stop
 
@@ -468,7 +576,8 @@ it:
 2. closes an open eddy calibration session;
 3. refuses every queued command, each with its own answer;
 4. calls `Machine::halt`: heaters off, every device halted, the machine
-   `Faulted`, motors kept enabled.
+   `Faulted`, motors kept enabled;
+5. ends an open session and answers its calls `cancelled`.
 
 The latch stays set until a `machine.recover` requested after the stop
 has succeeded. While it is set, nothing but `machine.recover` is queued,

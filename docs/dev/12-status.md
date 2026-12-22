@@ -194,7 +194,8 @@ Image sizes and their budgets are in "Size" in
 | saved data (`depends-on`, the eddy calibration) | built | `docs/config.md` "Saved data" |
 | the `toolhead` node: extruder, hotend heater and part fan of one toolhead | built: the config node, the machine's active toolhead (E axis, cold-extrusion heater, per-toolhead pressure advance), `T<n>` of the one toolhead, `M104`/`M109 T<n>`, M106 through it; the API's `toolheads.t<n>` with name, tool number and relations, Moonraker's `extruder`/`extruder<n>`, the web, `ks-tui` and `ks-gui` find the hotend and part fan through the toolhead. Tool changing is not built | `docs/config.md` "Toolhead", `docs/host-architecture.md` "The active toolhead", `docs/dev/09-host.md` "The object model" |
 | telemetry, the monitor feed, recordings and replay | built | `docs/monitor.md` |
-| plugins | partly built: manifests are read and checked at config load; nothing runs a plugin | `docs/proposals/plugin-interface-proposal.md` |
+| sessions: a series of moves and G-code from one API client (`session.*`, `motion.position`) | built | [chapter 9](09-host.md) |
+| plugins | partly built: manifests are read and checked at config load, and the daemon serves a plugin's commands through an extension host with its `needs` enforced; nothing starts a host, so no plugin runs | `docs/proposals/plugin-interface-proposal.md`, [chapter 9](09-host.md) |
 | what the printer can do, reported in the API (the `capabilities` object, probe kinds, accelerometers, how each axis homes) | built: the daemon and API side (the `capabilities` object, the static facts on the objects, the machine's refusals sharing its rules); the web interface disables Measure mesh, Level Z, the resonance check and measurement per axis and an axis's Home with the daemon's reason, and takes heater roles from their kind; `ks-gui`'s Calibrate lists only the pages the config allows, with Measure per axis; `ks-tui`'s Calibrate keys are dimmed with the reason | `docs/dev/09-host.md` "The object model", `docs/user/07-web-interface.md`, `docs/user/17-touchscreen-interface.md`, `docs/user/08-terminal-interface.md` |
 | extensions in Python | designed | `docs/proposals/extensions-proposal.md` |
 
@@ -234,8 +235,8 @@ Image sizes and their budgets are in "Size" in
 
 | subject | document |
 |---|---|
-| Python extensions and extension sessions | `docs/proposals/extensions-proposal.md` |
-| extension hosts, streams and motion stages for plugins | `docs/proposals/plugin-interface-proposal.md`, `docs/proposals/plugin-proposal-phase-correction.md` |
+| Python extensions | `docs/proposals/extensions-proposal.md` |
+| starting extension hosts, streams and motion stages for plugins | `docs/proposals/plugin-interface-proposal.md`, `docs/proposals/plugin-proposal-phase-correction.md` |
 | a stop broadcast on CAN | `docs/triggered-stops.md` |
 | housekeeping in an interrupt of its own; a second core | `docs/proposals/firmware-contexts-proposal.md` |
 | an RP2040 main board (BTT SKR Pico V1.0; the `burst` and `precise-pio` step outputs with the motion tick on core 1 are built): the simulator's model of the PIO step output's timing (it runs `burst`-shaped) is designed, not built | `docs/proposals/rp2040-motion-proposal.md`, `docs/proposals/rp2040-pio-step-redesign.md` |

@@ -2,7 +2,8 @@
 
 Status: **PROPOSED** (2026-12-03, bean ksk-u9b3; section 4 brought in
 line with the user's macro decisions of the same day). Slice 1 (section
-4) is built: see "As built: slice 1" at the end; the rest is not. The
+4) and slice 2 (sessions, the host protocol) are built: see "As built" at
+the end; the rest is not. The
 user decisions of 2026-12-03 (rows under "Extensions and plugins" in
 [decisions.md](../decisions.md)) are the frame; everything else is PROPOSED
 or OPEN as marked, and section 12 lists what needs the user.
@@ -1195,3 +1196,95 @@ Supersedes the run-time parts of the two sections above (`Part::Quoted`,
 - One quoted-number message, `macros::quoted_not_text`, for macro
   parameters and built-in keys.
 
+## As built: slice 2 (K-389)
+
+Sections 2, 5.3, 5.4 and 6 without a host process: sessions, the host
+protocol, the bridge with lockstep, and a stand-in host in Rust for the
+tests. [plugin-interface-proposal.md](plugin-interface-proposal.md) wins
+where the two differ, so a plugin's commands come from its `plugin.kdl`,
+one host serves one plugin, and there is no `ext.register` and no
+`ext.command.add`. How it works: `docs/dev/09-host.md` "Sessions and
+extension hosts". Simulator only.
+
+Where things are:
+
+- `crates/kiseki-api/src/ext.rs`: the parameters and results of
+  `session.open`, `session.call`, `session.close` and `motion.position`
+  (methods of the API for any client), and the host protocol (`ToHost`,
+  `FromHost`), which is not in `METHODS`. `ErrorCode::Forbidden` is new.
+- `crates/kiseki-gcode/src/plugin.rs`: `PluginHost` and `PluginSession`
+  (what the command thread sees of a host and a session),
+  `Interpreter::run_session` and `parse_line_with`; `job.rs`
+  `Runner::session` for a command inside a job.
+- `crates/kiseki-printer/src/core_ext.rs`: the open session, `HostIo`,
+  `DaemonHandle::attach_host`, the bridge, `ACCESS` (the table from
+  methods to `needs`) and `line_access` (the same for G-code lines).
+- `crates/kiseki-gcode/src/outputs.rs`: what a session set on heaters and
+  fans, and what its end does about it.
+- Tests: `crates/kiseki-printer/tests/integration/ext.rs`, with the
+  stand-in in `standin.rs`, and those on a real clock in
+  `tests/server.rs`.
+
+The host protocol, one JSON message per frame:
+
+| message | direction | meaning |
+|---|---|---|
+| `ext.hello {plugin, version}` | to the daemon, first, with an id | answered `{now, lockstep, options}`; a plugin the config does not name, or one that has a host, ends the connection |
+| `ext.yield {seen, until}` | to the daemon | nothing is ready. `seen` counts every message read so far; a yield that has not seen all that was sent is ignored, so that a message that crosses it is not lost |
+| `ext.log {level, message}` | to the daemon | an event "plugin NAME: ..." |
+| any API request | to the daemon | as any client's, within `needs` |
+| `ext.invoke {command, params, session}` | to the host, with an id | run a command; the response `{output}` ends it and its session; one that is not understood fails the command |
+| `ext.cancel {session, reason}` | to the host | the session has ended; clean up |
+| `ext.tick {now}` | to the host | the `until` of the last yield has come |
+
+Decisions of section 12 taken as recommended: 1a (an answer means
+accepted), 2a (one API), 4a (a dead host is a failed command).
+
+Deviations and choices:
+
+- `needs "motion"` covers every method that changes the machine: heaters,
+  fans and jobs have no word of their own, and a session's G-code reaches
+  them anyway. A line that does what `driver-registers` or `overlay`
+  names needs that word too (`docs/config.md` "Plugins").
+- Inside a session a line cannot call another plugin command, its own
+  included.
+- The motion queued before a plugin's command runs out before the command
+  starts. From the console the command also ends at rest before the next
+  line of a macro or batch runs; in a job its motion runs on into the next
+  line.
+- A host that dies while one of its operations waits on the machine (a
+  homing, a heat wait) is acted on when that operation ends. In a paused
+  job it is acted on at the resume.
+- **PROPOSED**, for the user to confirm: when a session ends because its
+  host died, hung or fell silent, or its client left or fell silent, every
+  heater whose target the session raised, and that still has the session's
+  target, is turned off. An abort by a person, a normal end and an error
+  answer keep the targets. A job that fails turns every heater off.
+- **PROPOSED**, for the user to confirm: a session is silent after 300 s
+  (`SILENT_MAX` in `crates/kiseki-gcode/src/plugin.rs`). Any request of the
+  client counts as sending something, not only `session.call`. A command
+  that waits longer sets a timer or makes a call that waits.
+  A timer or polling therefore keeps a session open, also when its
+  command was lost; cancel, abort and `estop` always work.
+- **PROPOSED**, for the user to confirm: `machine.abort` also drops a job
+  that waits to start behind the command it ends.
+- A lower heater target or fan speed that was accepted is applied when the
+  motion it waited behind is dropped.
+- A refused call cancels the ones received before its answer went out.
+- A client's own session holds the idle timeout off only while it runs
+  something.
+- A `config.reload` ends the hosts whose plugin's options, directory or
+  manifest changed. A node that only moved in its file changes nothing.
+
+The seams for what comes next:
+
+- A process host (Python, or `exec` from K-751) is a `HostIo` over its
+  socket: `close` kills it. Start, restart and backoff belong to it.
+- A `HostIo` carries `HostMessage::Text` and `HostMessage::Binary`; both
+  count in `seen`. A binary message from a host is refused until K-752 and
+  K-757 use it. Streams need a bounded lane of their own there: the present
+  one ends a host at 4096 waiting messages.
+- `HostIo::recv` must refuse a message above `MAX_HOST_MESSAGE` before it
+  has read it into memory.
+- A handle for a move (K-1279) is a further field of `SessionCallResult`,
+  the result type of `session.call` alone.
