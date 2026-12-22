@@ -347,7 +347,8 @@ impl Machine {
         }
         self.at_rest(&g, "clear a motor-offset stage")?;
         if g.offsets[motor].installed().is_some() {
-            g.offset_event(&[motor], OffsetChange::Off(None));
+            let who = by.and_then(|b| b.on_behalf).map(String::from);
+            g.offset_event(&[motor], OffsetChange::Off(who));
         }
         let old = g.offsets[motor].clear();
         // As in an install.

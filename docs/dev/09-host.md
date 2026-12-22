@@ -648,9 +648,13 @@ C ABI, and behind its feature `load` the loader.
 - `stage.configure`, `stage.clear` and `stage.set` are answered on the
   thread that reads the host, because during a job the command thread waits
   for the very command that calls them. They may wait for the machine lock,
-  so the intake never runs them, and it answers any other client
-  `forbidden`. The time they take does not count towards the watch for a
-  hung host.
+  so the intake never runs them. Of any other client it answers
+  `stage.configure` and `stage.set` with `forbidden`, and hands
+  `stage.clear` to the actions thread (`clear_for_client`): the printer's
+  owner can take off a stage whose plugin is gone. The stage's own drop
+  then runs on that thread, and one that does not return holds up
+  `heater.set_target` and `fan.set`, not `estop`. The time they take does
+  not count towards the watch for a hung host.
 - `stage.configure` announces the length of its parameters in
   `params_len`. With more than 0, the next message of the host must be one
   binary frame of that length. Any other message fails the call. It is the

@@ -1383,7 +1383,7 @@ export interface Methods {
     params: { motor: string; reg: number; value: number };
     result: DriverRegResult;
   };
-  /** The three `stage` methods: from the plugin whose stage it is only. */
+  /** `stage.configure` and `stage.set`: from the plugin whose stage it is only. */
   'stage.configure': {
     params: {
       stage: string;
@@ -1394,7 +1394,8 @@ export interface Methods {
     };
     result: Empty;
   };
-  'stage.clear': { params: { stage: string; motor: string }; result: Empty };
+  /** From a client that is no plugin: `plugin` says whose stage it is. */
+  'stage.clear': { params: { stage: string; motor: string; plugin: S }; result: Empty };
   'stage.set': {
     params: { stage: string; motor: S; controls: { [name: string]: number } };
     result: Empty;

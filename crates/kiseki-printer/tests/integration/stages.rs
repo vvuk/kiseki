@@ -9,7 +9,9 @@
 use crate::host_process::{
     Rig, again, idle, kill, line, load, log, logged, plugin, ready, restart, run, world,
 };
-use kiseki_api::ext::{HostStatus, StageClearParams, StageMotorState, StageState};
+use kiseki_api::ext::{
+    HostStatus, StageClearParams, StageConfigureParams, StageMotorState, StageSetParams, StageState,
+};
 use kiseki_api::{ApiError, Call, ErrorCode, HomeParams, JobStartParams, Summary};
 use kiseki_config::PrinterConfig;
 use kiseki_machine::TraceSample;
@@ -204,14 +206,83 @@ fn a_plugin_configures_controls_and_clears_its_stage() {
     let t = traced(&r, || drop(run(&c, "G1 X60 F6000").unwrap()));
     assert!(t.is_empty());
 
-    // Nobody else calls it.
-    let e = c
-        .call(Call::StageClear(StageClearParams {
+    // Nobody else configures or controls it.
+    for call in [
+        Call::StageConfigure(StageConfigureParams::default()),
+        Call::StageSet(StageSetParams {
             stage: "lead".into(),
-            motor: "stepper-y".into(),
+            motor: None,
+            controls: [("gain".to_string(), 0.5)].into(),
+        }),
+    ] {
+        assert_eq!(c.call(call).unwrap_err().code, ErrorCode::Forbidden);
+    }
+}
+
+/// The plugin is given up while a print runs with its stage. The printer's
+/// owner pauses the print, takes the stage off, and the print goes on.
+#[test]
+fn the_owner_takes_off_the_stage_of_a_plugin_that_is_gone() {
+    let (r, c) = up("gone");
+    lead(&c, "DO=configure TEXT=\"speed 0.0005\"").unwrap();
+    // Another plugin cannot: here the plugin gives another one's name.
+    let e = run(&c, "STAGE DO=clear-of TEXT=other").unwrap_err();
+    assert!(e.message.contains("only its own stages"), "{e:?}");
+    stages(&c, "DO=clear-of TEXT=tune MOTOR=stepper-y");
+    again(&r, &c, "exit");
+    r.wait(&c, HostStatus::Failed);
+
+    let clear = |plugin: Option<&str>, stage: &str, motor: &str| {
+        c.call(Call::StageClear(StageClearParams {
+            stage: stage.into(),
+            motor: motor.into(),
+            plugin: plugin.map(String::from),
         }))
-        .unwrap_err();
-    assert_eq!(e.code, ErrorCode::Forbidden);
+    };
+    let on = || c.state().unwrap().ext["tune"]["stages"][0]["motors"].to_string();
+    let t = traced(&r, || {
+        job(&r, &c, &"G1 X60 F6000\nG1 X10\n".repeat(30));
+        r.clock.sleep(Duration::from_secs(5));
+        let e = clear(Some("tune"), "lead", "stepper-x").unwrap_err();
+        assert_eq!(e.code, ErrorCode::Refused);
+        assert!(e.message.contains("wait for the queue first"), "{e:?}");
+        c.call(Call::JobPause).unwrap();
+        r.clock.sleep(Duration::from_secs(10));
+        assert_eq!(c.state().unwrap().summary, Summary::Paused);
+    });
+    assert!(near(seconds(&t), 0.0005), "{}", seconds(&t));
+    for (plugin, stage, motor, why) in [
+        (None, "lead", "stepper-x", "`plugin` is missing"),
+        (Some("tone"), "lead", "stepper-x", "no plugin `tone`"),
+        (Some("tune"), "led", "stepper-x", "declares no stage `led`"),
+        (Some("tune"), "lead", "z9", "no stepper `z9`"),
+        (
+            Some("tune"),
+            "other",
+            "stepper-x",
+            "has the stage tune/lead",
+        ),
+    ] {
+        let e = clear(plugin, stage, motor).unwrap_err();
+        assert!(e.message.contains(why), "{e:?}");
+        assert!(on().contains("stepper-x"));
+    }
+    clear(Some("tune"), "lead", "stepper-x").unwrap();
+    // The answer follows the state; a second time there is nothing to do.
+    assert_eq!(on(), "[]");
+    clear(Some("tune"), "lead", "stepper-x").unwrap();
+    let t = traced(&r, || {
+        c.call(Call::JobResume).unwrap();
+        idle(&c);
+    });
+    assert!(t.is_empty());
+    let last = last_job(&c);
+    assert!(last.contains("\"state\":\"done\""), "{last}");
+    r.clock.sleep(Duration::from_secs(1));
+    let l = log(&c);
+    let off: Vec<_> = l.iter().filter(|l| l.contains("is taken off")).collect();
+    let who = "plugin tune: stage lead is taken off stepper-x (by client ";
+    assert!(off.len() == 1 && off[0].contains(who), "{l:#?}");
 }
 
 #[test]

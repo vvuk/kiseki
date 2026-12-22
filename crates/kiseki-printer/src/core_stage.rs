@@ -2,7 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 //! Motion stages of plugins: their libraries, the `stage.*` calls of the
-//! plugin that owns them, and what the state says of them
+//! plugin that owns them (and `stage.clear` of the printer's owner), and what
+//! the state says of them
 //! (`docs/proposals/plugin-interface-proposal.md` section 5). The machine
 //! has the stage itself (`kiseki_machine::offset`), `kiseki_stage` the
 //! library's side.
@@ -19,7 +20,7 @@
 //! intake must not.
 
 use super::*;
-use kiseki_api::ext::{StageMotorState, StageState};
+use kiseki_api::ext::{StageClearParams, StageMotorState, StageState};
 use kiseki_config::plugin::{Control, PluginConfig, Stage};
 use kiseki_machine::{OffsetCaller, OffsetChange, OffsetControl, OffsetEvent, OffsetStatus};
 use kiseki_stage::StageLibrary;
@@ -170,19 +171,57 @@ fn values(
     st.controls.iter().enumerate().map(one).collect()
 }
 
+/// `stage.clear` of a client that is no plugin: the printer's owner takes off
+/// a stage of any plugin, also of one that does not run any more. Waits for
+/// the machine lock; not for the intake thread.
+pub(in crate::core) fn clear_for_client(
+    s: &Shared,
+    c: ClientId,
+    call: &Call,
+) -> Result<Value, ApiError> {
+    let method = call.method();
+    let Call::StageClear(StageClearParams {
+        plugin: Some(plugin),
+        ..
+    }) = call
+    else {
+        return Err(ApiError::new(
+            ErrorCode::BadRequest,
+            format!("{method}: `plugin` is missing: whose stage it is"),
+        ));
+    };
+    let p = lock(&s.plugins).iter().find(|p| p.name == *plugin).cloned();
+    let p = p.ok_or_else(|| {
+        let e = format!("{method}: the config has no plugin `{plugin}`");
+        ApiError::new(ErrorCode::Refused, e)
+    })?;
+    let who = format!("by client {}", c.0);
+    run(s, &p, c, call, &[], Some(&who), &|| Ok(()))
+}
+
 /// A `stage.*` call of the plugin `p`, whose client is `c`; `params`: the
-/// bytes that came with a `stage.configure`; `allowed`: whether `c` is still
-/// the plugin's host. Waits for the machine lock; not for the intake thread.
+/// bytes that came with a `stage.configure`; `on_behalf`: `c` is not the
+/// plugin but this; `allowed`: whether `c` may still ask. Waits for the
+/// machine lock; not for the intake thread.
 pub(super) fn run(
     s: &Shared,
     p: &PluginConfig,
     c: ClientId,
     call: &Call,
     params: &[u8],
+    on_behalf: Option<&str>,
     allowed: &dyn Fn() -> Result<(), String>,
 ) -> Result<Value, ApiError> {
     let method = call.method();
     let refused = |why: String| ApiError::new(ErrorCode::Refused, format!("{method}: {why}"));
+    if let Call::StageClear(q) = call
+        && q.plugin.as_ref().is_some_and(|n| *n != p.name)
+    {
+        return Err(ApiError::new(
+            ErrorCode::Forbidden,
+            format!("{method}: plugin {}: only its own stages", p.name),
+        ));
+    }
     let (stage, motor) = match call {
         Call::StageConfigure(q) => (&q.stage, Some(&q.motor)),
         Call::StageClear(q) => (&q.stage, Some(&q.motor)),
@@ -202,6 +241,7 @@ pub(super) fn run(
     let owner = owner(&p.name, &st.name);
     let by = OffsetCaller {
         owner: &owner,
+        on_behalf,
         allowed,
     };
     let motors = m.motor_offsets();

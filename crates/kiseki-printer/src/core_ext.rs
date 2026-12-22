@@ -1629,18 +1629,16 @@ impl Bridge {
             )),
             // The next process is started only after this connection counts
             // as closed: what is allowed here comes before all of its calls.
-            _ => {
-                self.permit(call).and_then(|()| {
-                    stage::run(&self.s, &config, client, call, bytes, &|| match &self
-                        .out
-                        .lock()
-                        .closed
-                    {
-                        None => Ok(()),
-                        Some(why) => Err(format!("the program that asked has ended: {why}")),
-                    })
+            _ => self.permit(call).and_then(|()| {
+                stage::run(&self.s, &config, client, call, bytes, None, &|| match &self
+                    .out
+                    .lock()
+                    .closed
+                {
+                    None => Ok(()),
+                    Some(why) => Err(format!("the program that asked has ended: {why}")),
                 })
-            }
+            }),
         };
         heard(&self.s, client);
         // The host waited for the daemon meanwhile, it did not hang.

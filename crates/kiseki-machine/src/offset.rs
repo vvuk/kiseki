@@ -195,6 +195,9 @@ pub struct OffsetStatus {
 pub struct OffsetCaller<'a> {
     /// See [`OffsetStatus::owner`].
     pub owner: &'a str,
+    /// Who asks in the owner's place: the reason that
+    /// [`OffsetChange::Off`] gives.
+    pub on_behalf: Option<&'a str>,
     /// Asked under the machine lock right before the change; an error
     /// refuses it. The checks of an install, and the wait for the lock, take
     /// long enough for a caller to be replaced by its successor.
@@ -206,6 +209,7 @@ impl<'a> OffsetCaller<'a> {
     pub fn new(owner: &'a str) -> Self {
         Self {
             owner,
+            on_behalf: None,
             allowed: &|| Ok(()),
         }
     }

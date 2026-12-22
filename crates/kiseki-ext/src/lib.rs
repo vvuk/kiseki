@@ -712,6 +712,7 @@ impl Printer {
         self.call::<Ack>(&Call::StageClear(StageClearParams {
             stage: stage.into(),
             motor: motor.into(),
+            plugin: None,
         }))
         .map(|_| ())
     }

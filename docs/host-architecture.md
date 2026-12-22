@@ -1413,16 +1413,17 @@ again. The first reason is kept in `OffsetStatus::muted`. The stages that
 one change takes off make one `OffsetEvent` per owner
 (`try_take_offset_events`), as does a violation.
 
-**Without the position.** A stage may declare that its offset depends on the
-speed alone (`MotorOffset::uses_position`, a bit in `OffsetBounds::flags`).
-The host then gives it 0 for every position, in the install checks and while
-printing (`offset::call`, the one way to a stage's `eval`). The position is
-withheld, so the declaration itself is not taken on trust. That the stage is
-a pure function stays its author's promise, as for every stage: one that adds
-up the velocity knows its own travel, which no check finds. No change of
-the reference mutes it; a violation does, and no homing or recover brings it
-back from that. `OffsetStatus::uses_position` says which kind is installed.
-All else is the same for both kinds, and that makes going on safe:
+**Without the position.** A stage may declare that its offset depends on
+the speed alone (`MotorOffset::uses_position`, a bit in
+`OffsetBounds::flags`). The host then gives it 0 for every position, in
+the install checks and while printing (`offset::call`, the one way to a
+stage's `eval`). The position is withheld, so the declaration itself is
+not taken on trust. That the stage is a pure function stays its author's
+promise, as for every stage: one that adds up the velocity knows its own
+travel, which no check finds. No change of the reference mutes it; a
+violation does, and no homing or recover brings it back from that.
+`OffsetStatus::uses_position` says which kind is installed. All else is
+the same for both kinds, and that makes going on safe:
 
 | change | the offset before it | what follows |
 |---|---|---|

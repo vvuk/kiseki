@@ -8,9 +8,9 @@
 //! else in the option `start`.
 #![allow(clippy::disallowed_methods, clippy::panic)]
 
-use kiseki_ext::kiseki_api::GcodeRunParams;
-use kiseki_ext::kiseki_api::ext::StageConfigureParams;
+use kiseki_ext::kiseki_api::ext::{StageClearParams, StageConfigureParams};
 use kiseki_ext::kiseki_api::objects::{ObjectsGetParams, ObjectsGetResult};
+use kiseki_ext::kiseki_api::{Ack, GcodeRunParams};
 use kiseki_ext::{Call, Command, Error, Level, Move, Next, Printer};
 use serde_json::Value;
 use std::io::Write as _;
@@ -274,6 +274,15 @@ fn stage(p: &mut Printer, c: &Command) -> Result<Vec<String>, Error> {
         "clear" => {
             p.idle()?;
             p.clear_stage(&name, &motor)?;
+        }
+        // In the name of the plugin TEXT.
+        "clear-of" => {
+            p.idle()?;
+            p.call::<Ack>(&Call::StageClear(StageClearParams {
+                stage: name,
+                motor,
+                plugin: Some(text),
+            }))?;
         }
         "set" => p.set_stage(&name, (motor != "all").then_some(motor.as_str()), &given)?,
         // One that does not look at what its wait returned.

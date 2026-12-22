@@ -961,6 +961,7 @@ fn fixture() -> Value {
         Call::StageClear(ext::StageClearParams {
             stage: "lead".into(),
             motor: "stepper-x".into(),
+            plugin: Some("tune".into()),
         }),
         Call::StageSet(ext::StageSetParams {
             stage: "lead".into(),

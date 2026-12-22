@@ -757,5 +757,7 @@ Deviations from 5.3 and 5.4:
   stage is on it. It has the share held back, not the raw counts.
 - A motor is named by its `stepper` node (`stepper-x`), and its facts are
   the fields of `steppers.<name>`; there is no `motors.<name>`.
+- `stage.clear` is open to a client that is no plugin and names the plugin.
+  A plugin that is gone could not take its stage off otherwise.
 - A motor has one stage. A second one, also of the same plugin, is refused
   until the first is cleared.

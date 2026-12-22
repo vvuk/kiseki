@@ -481,7 +481,7 @@ struct Inbox {
 /// `busy` (`docs/proposals/explicit-actions-proposal.md` section 4).
 pub const ACTIONS_BOUND: usize = 16;
 
-/// `motion.position` and `driver.reg.*` calls one client may have waiting.
+/// Calls of [`read_intake`] that one client may have waiting.
 const READS_BOUND: usize = 16;
 
 /// One output action, as the intake accepted it.
@@ -507,8 +507,8 @@ struct Action {
 #[derive(Default)]
 struct ActionInbox {
     items: VecDeque<Action>,
-    /// Position reads: apart, so that they never take an action's place,
-    /// and served when no action waits.
+    /// The calls of [`read_intake`]: apart, so that they never take an
+    /// action's place, and served when no action waits.
     reads: VecDeque<Action>,
     /// The thread has taken an action and not answered it yet.
     in_flight: bool,
@@ -3605,11 +3605,9 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
         Call::ExtRestart(p) => {
             return s.respond(c, Some(id), ext::restart(s, &p));
         }
-        call @ (Call::MotionPosition | Call::DriverRegRead(_) | Call::DriverRegWrite(_)) => {
-            return read_intake(s, c, id, call);
-        }
+        call if is_read(&call) => return read_intake(s, c, id, call),
         // A plugin's own do not come here (`core_ext`, `Bridge::stage`).
-        call @ (Call::StageConfigure(_) | Call::StageClear(_) | Call::StageSet(_)) => {
+        call @ (Call::StageConfigure(_) | Call::StageSet(_)) => {
             let e = ApiError::new(
                 ErrorCode::Forbidden,
                 format!("{}: only for the plugin whose stage it is", call.method()),
@@ -4523,8 +4521,8 @@ fn action_intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
     action_queue(s, c, id, call, line, estop_seq);
 }
 
-/// `motion.position` and `driver.reg.*`: answered by the actions thread
-/// when no output action waits.
+/// `motion.position`, `driver.reg.*` and a client's `stage.clear`: answered by
+/// the actions thread when no output action waits.
 fn read_intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
     let estop_seq = lock(&s.live).estop_seq;
     action_queue(s, c, id, call, String::new(), estop_seq);
@@ -4534,7 +4532,10 @@ fn read_intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
 fn is_read(call: &Call) -> bool {
     matches!(
         call,
-        Call::MotionPosition | Call::DriverRegRead(_) | Call::DriverRegWrite(_)
+        Call::MotionPosition
+            | Call::DriverRegRead(_)
+            | Call::DriverRegWrite(_)
+            | Call::StageClear(_)
     )
 }
 
@@ -4671,6 +4672,9 @@ fn crossing_context(s: &Shared) -> Option<String> {
 fn apply_action(s: &Arc<Shared>, a: &Action) -> Result<Value, ApiError> {
     if matches!(a.call, Call::MotionPosition) {
         return ext::position(s);
+    }
+    if matches!(a.call, Call::StageClear(_)) {
+        return ext::stage::clear_for_client(s, a.client, &a.call);
     }
     if is_read(&a.call) {
         return driver::register(s, a);

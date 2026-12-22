@@ -1152,6 +1152,7 @@
       "method": "stage.clear",
       "params": {
         "motor": "stepper-x",
+        "plugin": "tune",
         "stage": "lead"
       }
     },

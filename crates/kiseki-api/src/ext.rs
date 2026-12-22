@@ -212,6 +212,10 @@ pub struct StageClearParams {
     pub stage: String,
     /// The motor.
     pub motor: String,
+    /// The plugin whose stage it is: needed from a client that is no plugin.
+    /// A plugin can name only itself, and need not.
+    #[serde(default)]
+    pub plugin: Option<String>,
 }
 
 /// `stage.set` parameters: live controls of an installed stage.

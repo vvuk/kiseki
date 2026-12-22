@@ -971,10 +971,12 @@ pub enum Call {
     /// TMC5160's microstep table (0x60 to 0x69) is open to writes.
     DriverRegWrite(driver::DriverRegWriteParams),
     /// `stage.configure` -> [`Ack`]: put a motion stage on a motor. Only
-    /// from the plugin whose stage it is, as the two below. Refused unless
+    /// from the plugin whose stage it is, as `stage.set`. Refused unless
     /// nothing moves and nothing is queued.
     StageConfigure(ext::StageConfigureParams),
-    /// `stage.clear` -> [`Ack`]: take it off (same condition).
+    /// `stage.clear` -> [`Ack`]: take it off (same condition, so also while
+    /// a job is paused). From its plugin, or from a client that is no plugin
+    /// and names it.
     StageClear(ext::StageClearParams),
     /// `stage.set` -> [`Ack`]: set its live controls, at any time; a move
     /// has one set of values.
@@ -3421,6 +3423,7 @@ mod tests {
             Call::StageClear(ext::StageClearParams {
                 stage: "s".into(),
                 motor: "x".into(),
+                plugin: None,
             }),
             Call::StageSet(ext::StageSetParams {
                 stage: "s".into(),
