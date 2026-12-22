@@ -110,6 +110,24 @@ Designs not yet fully built are in `docs/proposals/<feature>-proposal.md`
 `docs/dev/12-status.md`. A proposal is deleted once every slice is built
 (hwtests still pending do not count).
 
+## Reading code
+
+Everything you print stays in your context, and some source files are over
+100 KB.
+
+- Know which revision you read: the main checkout is often behind `main`.
+  Read a branch as it is, in its workspace; read `main` in a fresh
+  workspace or with `jj file show -r main <path>`. Never rebase or update a
+  checkout only to read.
+- Locate with `grep` first, then read only the function you need (about
+  150 lines at a time).
+- Do not chain several file dumps in one shell call, and do not print a
+  whole source file of more than 300 lines. A review still reads all the
+  code its claims depend on, in slices.
+- Coordinator only: for a question that spans more than three files, send
+  an `explore` or `scout` sub-agent; ask for conclusions with `file:line`,
+  not code. Sub-agents read for themselves.
+
 ## Working rules
 
 - **Clean-room.** Never read, consult or port Klipper, Kalico, Moonraker,
