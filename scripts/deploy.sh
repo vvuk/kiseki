@@ -7,13 +7,13 @@
 # machine with glibc 2.31 or newer, e.g. the Raspberry Pi CM5 of a Voron
 # Trident): cross-builds the host programs here with cargo-zigbuild, builds the firmware images of a
 # printer config's devices, builds the web app, and copies all of it with the
-# configs into a fresh directory HOST:~/kiseki/<id>/, then points
-# HOST:~/kiseki/current at it. Nothing is built on the host; it needs ssh,
+# configs into a fresh directory HOST:~/kiseki-dev/<id>/, then points
+# HOST:~/kiseki-dev/current at it. Nothing is built on the host; it needs ssh,
 # rsync and coreutils only.
 # docs/development.md "Developing for a printer host that cannot build".
 #
 # On the host, a deploy never writes into a directory that already has its
-# final name: it is copied into ~/kiseki/.stage-*, finished there (the
+# final name: it is copied into ~/kiseki-dev/.stage-*, finished there (the
 # host-written config files carried over, COMPLETE written last), renamed and
 # only then made `current`. Only directories with COMPLETE count as deploys.
 set -eu
@@ -40,8 +40,8 @@ options:
   --dry-run     build nothing but the firmware images (as --no-build), show
                 what rsync would copy; change nothing on the host
 
-On the host: ~/kiseki/<id>/{bin,fw,configs,web/dist,DEPLOY,CONFIGS.sha256,COMPLETE},
-~/kiseki/current -> <id>. <id> is the jj change and commit of the working
+On the host: ~/kiseki-dev/<id>/{bin,fw,configs,web/dist,DEPLOY,CONFIGS.sha256,COMPLETE},
+~/kiseki-dev/current -> <id>. <id> is the jj change and commit of the working
 copy (its parent when the working copy is empty), with "-dirty" when the
 working copy has changes, and ".2", ".3", ... when that name is taken.
 
@@ -49,8 +49,17 @@ Files under current/configs that the tree does not have (written on the host,
 e.g. <printer>.saved-data.kdl with the calibrations) are carried into the new
 deploy. A file the tree also has that was changed on the host since the last
 deploy stops the deploy (see --overwrite-host-edits).
+
+KISEKI_DEPLOY_DIR=NAME deploys to ~/NAME instead of ~/kiseki-dev (~/kiseki is
+where scripts/install.sh puts a release).
 EOF
 }
+
+# The deploy directory, under the home directory on the host.
+dir=${KISEKI_DEPLOY_DIR:-kiseki-dev}
+case $dir in
+*[!A-Za-z0-9._-]* | .* | -*) echo "deploy: KISEKI_DEPLOY_DIR must be a plain directory name (letters, digits, . _ -)" >&2; exit 2 ;;
+esac
 
 host=
 config=
@@ -191,10 +200,10 @@ rsync -a --delete configs/ "$stage/configs/"
 # The host's side: the current deploy, the files under its configs/ with
 # their checksums, and what that deploy shipped. A dry run creates nothing.
 # shellcheck disable=SC2016 # expanded on the host
-state=$(ssh -o BatchMode=yes "$host" sh -s -- "${dry:-0}" <<'EOF'
+state=$(ssh -o BatchMode=yes "$host" sh -s -- "${dry:-0}" "$dir" <<'EOF'
 set -eu
-[ "$1" = 1 ] || mkdir -p kiseki
-cd kiseki 2>/dev/null || exit 0
+[ "$1" = 1 ] || mkdir -p "$2"
+cd "$2" 2>/dev/null || exit 0
 echo "dir"
 [ -d current ] || exit 0
 echo "current $(readlink current)"
@@ -244,11 +253,11 @@ fi
 staging=.stage-$id-$$-$t0
 link=
 [ -n "$prev" ] && link=--link-dest=../current/
-echo "== deploying $id to $host:~/kiseki/"
+echo "== deploying $id to $host:~/$dir/"
 t1=$(date +%s)
 if [ -n "$dry" ]; then
     if ! printf '%s\n' "$state" | grep -qx dir; then
-        echo "dry run: no ~/kiseki on $host, everything would be copied; nothing changed on $host"
+        echo "dry run: no ~/$dir on $host, everything would be copied; nothing changed on $host"
         exit 0
     fi
 fi
@@ -256,10 +265,10 @@ fi
 # hard-linked whatever its time stamp (a rebuild gives the same binary a new
 # one). rsync's own status decides: --stats is printed on a partial copy too.
 stats=$stage.stats
-if ! rsync -a --no-times -c --stats $link ${dry:+--dry-run} "$stage/" "$host:kiseki/$staging/" >"$stats"; then
-    echo "deploy: rsync failed; $host:~/kiseki/current is unchanged" >&2
+if ! rsync -a --no-times -c --stats $link ${dry:+--dry-run} "$stage/" "$host:$dir/$staging/" >"$stats"; then
+    echo "deploy: rsync failed; $host:~/$dir/current is unchanged" >&2
     # shellcheck disable=SC2029 # $staging expands here on purpose
-    [ -n "$dry" ] || ssh -o BatchMode=yes "$host" "rm -rf -- 'kiseki/$staging'" || true
+    [ -n "$dry" ] || ssh -o BatchMode=yes "$host" "rm -rf -- '$dir/$staging'" || true
     exit 1
 fi
 grep -E '^(Number of (regular )?files transferred|Total transferred file size|Total bytes sent)' "$stats" || true
@@ -274,10 +283,10 @@ fi
 # none may be empty or hold a space), give it its name, point current at it (atomically)
 # and prune the oldest finished deploys.
 # shellcheck disable=SC2016 # expanded on the host
-final=$(ssh -o BatchMode=yes "$host" sh -s -- "$staging" "$id" "$keep" "${prev:-none}" <<'EOF'
+final=$(ssh -o BatchMode=yes "$host" sh -s -- "$staging" "$id" "$keep" "${prev:-none}" "$dir" <<'EOF'
 set -eu
-cd kiseki
-s=$1 id=$2 keep=$3 prev=$4
+s=$1 id=$2 keep=$3 prev=$4 dir=$5
+cd "$dir"
 [ -d "$s" ] && [ -f "$s/DEPLOY" ] || { echo "deploy: no staged copy $s" >&2; exit 1; }
 # configs/ gets its own files (no hard links into older deploys, so an edit
 # here changes this deploy only), then the host-written files and the
@@ -302,7 +311,7 @@ c=0
 for d in $(ls -1td -- */ | sed 's,/$,,'); do
     case $d in run | current) continue ;; esac
     if [ ! -f "$d/COMPLETE" ]; then
-        [ -f "$d/DEPLOY" ] && echo "not finished, left alone: ~/kiseki/$d" >&2
+        [ -f "$d/DEPLOY" ] && echo "not finished, left alone: ~/$dir/$d" >&2
         continue
     fi
     c=$((c + 1))
@@ -310,7 +319,7 @@ for d in $(ls -1td -- */ | sed 's,/$,,'); do
 done
 # Staging directories of interrupted deploys.
 find . -maxdepth 1 -name '.stage-*' -mmin +60 -exec rm -rf {} +
-echo "on host  $(du -sh --apparent-size "$n" | cut -f1) in ~/kiseki/$n ($(du -sh . | cut -f1) in ~/kiseki, hard links counted once)" >&2
+echo "on host  $(du -sh --apparent-size "$n" | cut -f1) in ~/$dir/$n ($(du -sh . | cut -f1) in ~/$dir, hard links counted once)" >&2
 EOF
 )
 
@@ -319,4 +328,4 @@ echo "deployed $final (build $((t1 - t0)) s, copy $((t2 - t1)) s):"
 [ -f "$stage/web/dist/index.html" ] && echo "  web/dist                                 $(find "$stage/web/dist" -type f | wc -l) files"
 echo "  configs                                  $(find "$stage/configs" -type f | wc -l) files"
 echo "current  -> $final"
-echo "run:     ssh $host 'cd ~/kiseki/current && ./bin/ks-printer ...'"
+echo "run:     ssh $host 'cd ~/$dir/current && ./bin/ks-printer ...'"

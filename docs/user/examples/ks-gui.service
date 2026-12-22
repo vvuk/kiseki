@@ -9,7 +9,7 @@
 # lines marked `+` run as root; ks-gui itself runs as User=, the user
 # that runs ks-printer. Replace USER with that user's name and UID with
 # its number (`id -u USER`), adjust the path of ks-gui (scripts/install.sh
-# puts it in ~/kiseki/bin, scripts/deploy.sh in ~/kiseki/current/bin), then as root:
+# puts it in ~/kiseki/bin, scripts/deploy.sh in ~/kiseki-dev/current/bin), then as root:
 #   cp ks-gui.service /etc/systemd/system/
 #   systemctl daemon-reload && systemctl enable --now ks-gui
 #

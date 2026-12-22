@@ -720,18 +720,18 @@ of every device of the config (`cargo fw build --config PRINTER.kdl --device NAM
 fw plan`'s list of devices, so includes and `remove` count), builds the
 web app (`web/dist`; the daemon serves it from files, found next to its
 binary, so it is copied) and copies all of it with `configs/` to
-`HOST:~/kiseki/<id>/`. The config must be under `configs/` (only that is
+`HOST:~/kiseki-dev/<id>/`. The config must be under `configs/` (only that is
 copied); a relative path is taken from the directory the script is run in.
 
 ```
-~/kiseki/<id>/bin/            the six host programs
-~/kiseki/<id>/fw/             <printer>-<device>.elf per device
-~/kiseki/<id>/configs/        configs/ of the tree (boards, printers, sim), plus host-written files
-~/kiseki/<id>/web/dist/       the web app
-~/kiseki/<id>/DEPLOY          id, build time, config, commit
-~/kiseki/<id>/CONFIGS.sha256  checksums of the configs/ files this deploy shipped
-~/kiseki/<id>/COMPLETE        written last: only a directory with it is a deploy
-~/kiseki/current -> <id>      switched atomically after the copy
+~/kiseki-dev/<id>/bin/            the six host programs
+~/kiseki-dev/<id>/fw/             <printer>-<device>.elf per device
+~/kiseki-dev/<id>/configs/        configs/ of the tree (boards, printers, sim), plus host-written files
+~/kiseki-dev/<id>/web/dist/       the web app
+~/kiseki-dev/<id>/DEPLOY          id, build time, config, commit
+~/kiseki-dev/<id>/CONFIGS.sha256  checksums of the configs/ files this deploy shipped
+~/kiseki-dev/<id>/COMPLETE        written last: only a directory with it is a deploy
+~/kiseki-dev/current -> <id>      switched atomically after the copy
 ```
 
 `<id>` is `<jj change>-<commit>` of the working copy (of its parent when the
@@ -739,7 +739,7 @@ working copy is empty), with `-dirty` when the working copy has changes,
 and `.2`, `.3`, ... when a directory of that name exists already (a
 redeploy of the same tree with other switches, or after a rebuild). A
 deploy never writes into an existing deploy, `current` least of all: rsync
-copies into a fresh `~/kiseki/.stage-*` (`--link-dest` against `current`),
+copies into a fresh `~/kiseki-dev/.stage-*` (`--link-dest` against `current`),
 and only when rsync exits 0 is the copy finished on the host (host-written
 config files carried over, `COMPLETE` written), renamed to its final name
 and made `current`. A failed or interrupted copy leaves `current` as it
@@ -754,6 +754,10 @@ in that deploy). `--no-build` deploys what is built and says so in
 build hash still is, at bring-up); `--no-fw` and `--no-web` leave those
 out; `--dry-run` builds nothing but the firmware images (it implies
 `--no-build`), shows what rsync would copy and changes nothing on the host.
+
+`KISEKI_DEPLOY_DIR=NAME` puts the deploys in `~/NAME` instead; set it for
+`scripts/remote-run.sh` (below) too. `~/kiseki` is left to a release
+(`scripts/install.sh`).
 
 **Files written on the host.** A deploy replaces `configs/` wholesale. A
 file under `current/configs/` that the tree does not have (written on the
@@ -771,8 +775,8 @@ configs in the tree, not on the host.
 
 ```sh
 scripts/deploy.sh bigfoot configs/printers/trident-manta-ebb36.kdl
-ssh bigfoot 'cd ~/kiseki/current && ./bin/ks-printer check --config configs/printers/trident-manta-ebb36.kdl'
-ssh -t bigfoot 'cd ~/kiseki/current && ./bin/ks tui'
+ssh bigfoot 'cd ~/kiseki-dev/current && ./bin/ks-printer check --config configs/printers/trident-manta-ebb36.kdl'
+ssh -t bigfoot 'cd ~/kiseki-dev/current && ./bin/ks tui'
 ```
 
 The binaries need glibc 2.30 at most (`aarch64-linux-gnu-objdump -T
@@ -843,12 +847,12 @@ fw` without cargo; `ks-fw flash --elf FILE` writes a prebuilt image
 
 **Run one binary on the host** (`.cargo/config.toml` sets
 `scripts/remote-run.sh` as the runner of `aarch64-unknown-linux-gnu`): it
-copies the binary to `HOST:~/kiseki/run/bin/` and runs it over ssh in
-`~/kiseki/current`, so relative config paths resolve against the last
+copies the binary to `HOST:~/kiseki-dev/run/bin/` and runs it over ssh in
+`~/kiseki-dev/current`, so relative config paths resolve against the last
 deploy. That deploy may be of another tree: the binary is this tree's, the
 configs, `fw/` and web app are the deploy's (a changed config format then
 fails to load; the firmware build hash still guards bring-up). Without a
-deploy it says so and runs in `~/kiseki`. `KISEKI_REMOTE_HOST` names the
+deploy it says so and runs in `~/kiseki-dev`. `KISEKI_REMOTE_HOST` names the
 host; unset, the runner refuses. When stdin is a terminal the program gets
 one on the host (`ssh -t`; stdout and stderr then both come through it):
 Ctrl-C reaches it, and a dropped connection hangs it up. When stdin is not
@@ -875,7 +879,7 @@ KISEKI_REMOTE_HOST=bigfoot cargo test --target aarch64-unknown-linux-gnu -p kise
 
 For nextest, build an archive here and run it there; the host then needs
 the `cargo-nextest` binary (a prebuilt aarch64 Linux release from
-nexte.st, 0.9.123 or newer, copied to `~/kiseki/` for example; it runs
+nexte.st, 0.9.123 or newer, copied to `~/kiseki-dev/` for example; it runs
 without cargo).
 Turn debug info off: with it the whole workspace archives to 2.2 GB, without
 it to 236 MB (`-p` keeps it smaller still):
@@ -884,10 +888,10 @@ it to 236 MB (`-p` keeps it smaller still):
 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_DEV_STRIP=debuginfo \
   cargo nextest archive --workspace --target aarch64-unknown-linux-gnu \
     --archive-file target/kiseki-tests-aarch64.tar.zst
-rsync target/kiseki-tests-aarch64.tar.zst bigfoot:kiseki/
+rsync target/kiseki-tests-aarch64.tar.zst bigfoot:kiseki-dev/
 # on the host, from a directory holding the source tree's files the tests read:
-~/kiseki/cargo-nextest nextest run --archive-file ~/kiseki/kiseki-tests-aarch64.tar.zst \
-    --workspace-remap ~/kiseki/src -E 'package(kiseki-motion-eval)'
+~/kiseki-dev/cargo-nextest nextest run --archive-file ~/kiseki-dev/kiseki-tests-aarch64.tar.zst \
+    --workspace-remap ~/kiseki-dev/src -E 'package(kiseki-motion-eval)'
 ```
 
 Tests that read files of the source tree (configs, fixtures) need those

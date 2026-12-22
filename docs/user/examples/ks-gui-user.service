@@ -14,7 +14,7 @@
 # `loginctl enable-linger USER` starts the user's manager, and so this
 # unit, at boot without a login.
 #
-# ExecStart is the layout of scripts/deploy.sh (~/kiseki/current/bin).
+# ExecStart is the layout of scripts/deploy.sh (~/kiseki-dev/current/bin).
 # scripts/install.sh puts ks-gui in ~/kiseki/bin: change the path then.
 # The socket is $XDG_RUNTIME_DIR/kiseki.sock, which ks-gui finds by
 # itself, as the daemon does.
@@ -34,7 +34,7 @@ Description=Kiseki touchscreen interface (ks-gui)
 [Service]
 Type=simple
 Environment=KS_GUI_FB=fb0
-ExecStart=%h/kiseki/current/bin/ks-gui --fb /dev/${KS_GUI_FB}
+ExecStart=%h/kiseki-dev/current/bin/ks-gui --fb /dev/${KS_GUI_FB}
 # When ks-gui ends, its last frame would stay on the screen: clear the
 # framebuffer to black (dd stops at the end of the device with an error,
 # which is expected; the leading - ignores it). Needs the video group.

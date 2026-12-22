@@ -112,11 +112,11 @@ the CM5): hwtest 270 (board facts) comes before its first Kiseki
 power-up. The Octopus H723 tests (74, 106 to 131) are for an Octopus,
 which the Trident does not have. Deploy the tree from this machine with `scripts/deploy.sh bigfoot
 configs/machines/bigfoot.kdl` (host programs, the `main` and
-`tool` images under `fw/`, configs, web app into `~/kiseki/<id>/`,
-`~/kiseki/current` pointing at it), then run the commands of a test there
-from the deployed directory: `ssh -t bigfoot 'cd ~/kiseki/current &&
+`tool` images under `fw/`, configs, web app into `~/kiseki-dev/<id>/`,
+`~/kiseki-dev/current` pointing at it), then run the commands of a test there
+from the deployed directory: `ssh -t bigfoot 'cd ~/kiseki-dev/current &&
 ./bin/ks-device ...'`. Where a test below says `ks-device` or
-`ks-printer`, it is `./bin/<name>` in `~/kiseki/current`; `cargo
+`ks-printer`, it is `./bin/<name>` in `~/kiseki-dev/current`; `cargo
 fw` stays on this machine. `docs/development.md` "Developing for a
 printer host that cannot build".
 

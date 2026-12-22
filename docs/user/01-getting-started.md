@@ -748,19 +748,19 @@ scripts/deploy.sh printer-host configs/printers/trident-manta-ebb36.kdl
 ```
 
 This copies the host programs, the firmware images for the config's
-devices, the web interface and `configs/` to `~/kiseki/<version>/` on the
+devices, the web interface and `configs/` to `~/kiseki-dev/<version>/` on the
 printer's computer. There, run:
 
 ```sh
-cd ~/kiseki/current
+cd ~/kiseki-dev/current
 ./bin/ks-printer serve --config configs/printers/trident-manta-ebb36.kdl
 ```
 
-* `~/kiseki/current` points at the last complete deploy. A failed deploy
+* `~/kiseki-dev/current` points at the last complete deploy. A failed deploy
   leaves it unchanged. The five newest deploys are kept (`--keep N`
   changes that).
-* The programs are in `~/kiseki/current/bin/` and the firmware images in
-  `~/kiseki/current/fw/`.
+* The programs are in `~/kiseki-dev/current/bin/` and the firmware images in
+  `~/kiseki-dev/current/fw/`.
 * Each deploy replaces `configs/`, so edit configs in your source tree,
   not on the printer's computer. If a config was edited there since the
   last deploy, the deploy stops and lists the files. Copy the change back
