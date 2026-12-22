@@ -44,10 +44,60 @@ pub mod reg {
     pub const TSTEP: u8 = 0x12;
     /// TPWMTHRS (W).
     pub const TPWMTHRS: u8 = 0x13;
+    /// MSLUT[0], the first of the eight registers (0x60..=0x67) of the
+    /// microstep table: one bit per entry, the first quarter of the
+    /// current wave (W, p. 47).
+    pub const MSLUT0: u8 = 0x60;
+    /// MSLUT[7], the last of them.
+    pub const MSLUT7: u8 = 0x67;
+    /// MSLUTSEL, the table's four segments and their slopes (W, pp. 47,
+    /// 50).
+    pub const MSLUTSEL: u8 = 0x68;
+    /// MSLUTSTART, START_SIN in bits 7..0 and START_SIN90 in bits 23..16
+    /// (W, p. 47).
+    pub const MSLUTSTART: u8 = 0x69;
+    /// MSCNT, microstep counter 0..=1023: the position in the microstep
+    /// table for coil B, 256 per full step (R, p. 47). A step changes it by
+    /// 256 / microsteps: up with DIR low, down with DIR high (section 15.2,
+    /// p. 95).
+    pub const MSCNT: u8 = 0x6A;
+    /// MSCURACT, the two coils' entries of the table now: coil B in bits
+    /// 8..0, coil A in bits 24..16, signed (R, p. 47).
+    pub const MSCURACT: u8 = 0x6B;
     /// CHOPCONF (RW).
     pub const CHOPCONF: u8 = 0x6C;
     /// DRV_STATUS (R).
     pub const DRV_STATUS: u8 = 0x6F;
+
+    /// Registers that can be read, of those a STEP/DIR driver has (the
+    /// motion controller and the encoder, 0x20..=0x3D, are left out): R, RW
+    /// and R+WC in the register map (pp. 32-57). A read of a write-only one
+    /// returns nothing of use.
+    pub fn readable(reg: u8) -> bool {
+        // IFCNT 0x02, OTP_READ 0x07, FACTORY_CONF 0x08, OFFSET_READ 0x0C;
+        // PWM_SCALE, PWM_AUTO, LOST_STEPS 0x71..=0x73.
+        matches!(
+            reg,
+            GCONF
+                | GSTAT
+                | 0x02
+                | IOIN
+                | 0x07
+                | 0x08
+                | 0x0C
+                | TSTEP
+                | MSCNT
+                | MSCURACT
+                | CHOPCONF
+                | DRV_STATUS
+                | 0x71..=0x73
+        )
+    }
+
+    /// The microstep table: MSLUT[0..7], MSLUTSEL and MSLUTSTART.
+    pub fn microstep_table(reg: u8) -> bool {
+        (MSLUT0..=MSLUTSTART).contains(&reg)
+    }
 }
 
 /// GCONF bits (p. 32).

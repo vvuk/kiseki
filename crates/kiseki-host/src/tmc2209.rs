@@ -66,10 +66,41 @@ pub mod reg {
     /// SG_RESULT, StallGuard4 load value 0..510, updated every full step
     /// (R, Rev. 1.09 p. 29).
     pub const SG_RESULT: u8 = 0x41;
+    /// MSCNT, microstep counter 0..=1023: the position in the microstep
+    /// table for coil A, 256 per full step (R, Rev. 1.09 p. 31). A step
+    /// changes it by 256 / microsteps: up with DIR low, down with DIR high
+    /// (section 13.2, p. 64). The chip has no register for the table.
+    pub const MSCNT: u8 = 0x6A;
+    /// MSCURACT, the two coils' entries of the table now: coil B in bits
+    /// 8..0, coil A in bits 24..16, signed (R, Rev. 1.09 p. 31).
+    pub const MSCURACT: u8 = 0x6B;
     /// CHOPCONF, chopper configuration (RW, pp. 32-34).
     pub const CHOPCONF: u8 = 0x6C;
     /// DRV_STATUS, driver status (R, p. 37).
     pub const DRV_STATUS: u8 = 0x6F;
+
+    /// Registers that can be read: R, RW and R+WC in the register map
+    /// (Rev. 1.09 pp. 23-37). What a read of another one returns is not
+    /// stated.
+    pub fn readable(reg: u8) -> bool {
+        // FACTORY_CONF 0x07; PWMCONF, PWM_SCALE, PWM_AUTO 0x70..=0x72.
+        matches!(
+            reg,
+            GCONF
+                | GSTAT
+                | IFCNT
+                | OTP_READ
+                | IOIN
+                | 0x07
+                | TSTEP
+                | SG_RESULT
+                | MSCNT
+                | MSCURACT
+                | CHOPCONF
+                | DRV_STATUS
+                | 0x70..=0x72
+        )
+    }
 }
 
 /// `IOIN.VERSION` of the TMC2209 (bits 31..24): 0x21 (p. 25).

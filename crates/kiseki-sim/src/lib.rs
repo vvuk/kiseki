@@ -629,6 +629,9 @@ pub struct SimResources {
     /// playback's rings ([`SimStepOutput::PreciseDma`]). Empty: a
     /// synthetic map (STEP on port A, DIR on port B, pin = motor).
     pub step_pins: Vec<SimMotorPins>,
+    /// Bit `i`: motor `i`'s DIR pin is active low, so that it is low for
+    /// positive steps (what the driver chip's MSCNT counts by).
+    pub dir_active_low: u8,
 }
 
 /// The simulated bus number of motor `motor`'s socket line.
@@ -654,6 +657,7 @@ impl Default for SimResources {
             line_chips: [None; 8],
             spi_chips: 0,
             step_pins: Vec::new(),
+            dir_active_low: 0,
         }
     }
 }
@@ -793,6 +797,11 @@ impl SimResources {
             line_chips,
             spi_chips,
             step_pins,
+            dir_active_low: steppers
+                .iter()
+                .take(8)
+                .enumerate()
+                .fold(0, |m, (i, (_, s))| m | (u8::from(s.dir.active_low) << i)),
         })
     }
 }
@@ -1511,6 +1520,17 @@ pub struct SimHal {
 }
 
 impl SimHal {
+    /// `steps` of `motor` reached its pins (negative: backwards, or ones
+    /// taken back that were played ahead of time): its driver counts them.
+    /// Never with [`Self::outputs`] locked.
+    fn at_driver(&self, motor: usize, steps: i64) {
+        let low = motor < 8 && self.resources.dir_active_low & (1 << motor) != 0;
+        if let Ok(mut t) = self.tmc.lock() {
+            let up = if low { steps } else { -steps };
+            t.stepped(motor, up, self.clock.world_now());
+        }
+    }
+
     /// Burst with motor groups: one burst's counts (every joined member's
     /// already fanned out) reach the pins, counted per motor as the
     /// ungrouped burst counts its samples ([`SimOutputs::steps`]). An
@@ -1527,6 +1547,11 @@ impl SimHal {
                 }
             }
         }
+        for (m, &c) in p.iter().enumerate() {
+            if c != 0 && (m >= 8 || self.resources.unavailable_motors & (1 << m) == 0) {
+                self.at_driver(m, i64::from(c));
+            }
+        }
     }
 
     /// Timed output: run the event handler for what is due before the
@@ -1537,6 +1562,9 @@ impl SimHal {
         let mut played = Vec::new();
         t.seal_and_play(now, &mut played);
         let stats = t.stats();
+        for &(_, motor, dir) in &played {
+            self.at_driver(usize::from(motor), i64::from(dir));
+        }
         if let Ok(mut o) = self.outputs.lock() {
             for &(_, motor, dir) in &played {
                 if let Some(s) = o.steps.get_mut(usize::from(motor)) {
@@ -1552,6 +1580,9 @@ impl SimHal {
     fn dma_record(&mut self, played: Vec<(Tick, u8, i8)>) {
         let Some(d) = self.dma.as_ref() else { return };
         let stats = d.stats();
+        for &(_, motor, dir) in &played {
+            self.at_driver(usize::from(motor), i64::from(dir));
+        }
         if let Ok(mut o) = self.outputs.lock() {
             for &(_, motor, dir) in &played {
                 if let Some(s) = o.steps.get_mut(usize::from(motor)) {
@@ -1978,6 +2009,7 @@ impl StepOutput for SimHal {
         }
         let Some(t) = self.timed.as_mut() else { return };
         let mut gone = u64::from(t.clear());
+        let mut back = Vec::new();
         if let Ok(mut o) = self.outputs.lock() {
             // Played ahead of time in the simulator: steps after now never
             // reached the pins.
@@ -1988,6 +2020,7 @@ impl StepOutput for SimHal {
                     if let Some(s) = o.steps.get_mut(usize::from(e.1)) {
                         *s -= i64::from(e.2);
                     }
+                    back.push(e);
                     gone += 1;
                 } else {
                     keep.push(e);
@@ -1995,6 +2028,9 @@ impl StepOutput for SimHal {
             }
             o.timed_log = keep;
             o.discarded_steps += gone;
+        }
+        for (_, motor, dir) in back {
+            self.at_driver(usize::from(motor), -i64::from(dir));
         }
     }
     fn step(&mut self, motor: u8, steps: i32) {
@@ -2029,6 +2065,9 @@ impl StepOutput for SimHal {
             if self.record_steps {
                 o.step_log.push((tick, motor, steps));
             }
+        }
+        if steps != 0 {
+            self.at_driver(usize::from(motor), i64::from(steps));
         }
     }
     fn set_enabled(&mut self, motor: u8, on: bool) {
@@ -3249,6 +3288,9 @@ impl<const M: usize, const Q: usize> Core for CoreN<M, Q> {
                 job.motor,
                 job.driver.kind.spi(),
             );
+            if let Ok(mut b) = hooks.tmc.lock() {
+                b.at(hal.clock.world_now());
+            }
             let r = match (hooks.tmc.lock(), route) {
                 (Err(_), _) => Err(kiseki_proto::DriverError::Bus),
                 (Ok(mut b), Some(Route::Spi)) => match b.spi.get_mut(m) {

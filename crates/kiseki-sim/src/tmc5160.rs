@@ -15,7 +15,8 @@
 //! 0x30 (p. 34); write-only registers (GLOBALSCALER, IHOLD_IRUN,
 //! TPOWERDOWN, TPWMTHRS, ...) read 0; DRV_STATUS standstill and CS_ACTUAL
 //! (IRUN while enabled, bits 20..16, p. 56); GLOBALSCALER keeps 8 bits
-//! (256 = full scale is kept as 0, p. 36). Faults: [`SpiFault`].
+//! (256 = full scale is kept as 0, p. 36); MSCNT follows the STEP pulses
+//! as the simulated TMC2209's does (`tmc.rs`). Faults: [`SpiFault`].
 
 use kiseki_fw_core::tmc_spi::{self, Datagram};
 use kiseki_proto::DriverError;
@@ -33,6 +34,8 @@ pub mod reg {
     pub const GLOBALSCALER: u8 = 0x0B;
     /// IHOLD_IRUN.
     pub const IHOLD_IRUN: u8 = 0x10;
+    /// MSCNT.
+    pub const MSCNT: u8 = 0x6A;
     /// CHOPCONF.
     pub const CHOPCONF: u8 = 0x6C;
     /// DRV_STATUS.
@@ -92,6 +95,7 @@ pub struct SimTmc5160 {
     pub fault: SpiFault,
     /// Every command latched, as (address byte, data).
     pub log: Vec<(u8, u32)>,
+    pub(crate) pulses: crate::tmc::Pulses,
 }
 
 impl Default for SimTmc5160 {
@@ -112,12 +116,22 @@ impl SimTmc5160 {
             enabled: false,
             fault: SpiFault::None,
             log: Vec::new(),
+            pulses: crate::tmc::Pulses::default(),
         }
     }
 
     /// Register value as written (also write-only ones).
     pub fn raw(&self, r: u8) -> u32 {
         self.regs.get(&r).copied().unwrap_or(0)
+    }
+
+    /// `up` STEP pulses at `at` with DIR low, less than 0: with DIR high.
+    pub fn stepped(&mut self, up: i64, at: std::time::Instant) {
+        if self.fault != SpiFault::Absent {
+            self.pulses.stepped(self.raw(reg::CHOPCONF), up, at);
+            let n = crate::tmc::mscnt_after(self.raw(reg::MSCNT), self.raw(reg::CHOPCONF), up);
+            self.regs.insert(reg::MSCNT, n);
+        }
     }
 
     /// Power cycle: every register back to its reset value.
@@ -150,8 +164,9 @@ impl SimTmc5160 {
                 } else {
                     0
                 };
-                (1 << 31) | (cs << 16) | ot
+                self.pulses.stst() | (cs << 16) | ot
             }
+            reg::MSCNT => self.pulses.mscnt(self.raw(r)),
             r if readable(r) => self.raw(r),
             _ => 0,
         }
@@ -185,7 +200,7 @@ impl SimTmc5160 {
             if r == reg::GSTAT {
                 let g = self.raw(reg::GSTAT) & !data;
                 self.regs.insert(reg::GSTAT, g);
-            } else {
+            } else if r != reg::MSCNT {
                 self.regs.insert(r, kept(r, data));
             }
             self.next = data;

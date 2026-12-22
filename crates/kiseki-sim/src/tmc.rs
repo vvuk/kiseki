@@ -36,9 +36,18 @@
 //! DIAG, which keeps following `blocked` alone. A driver error ([`DriverFlag`], injected to fire once the
 //! motor moves) sets its GSTAT/DRV_STATUS bits and drives DIAG high, as
 //! DIAG shows errors too (Rev. 1.09 fig. 15.1, p. 69).
+//!
+//! `MSCNT` follows the STEP pulses ([`mscnt_after`]), enabled or not, from
+//! 0 at power-up. With `intpol` it is behind by all but one 1/256 step of
+//! the last pulse until `DRV_STATUS.stst` is set, 2^20 clocks after it: the
+//! worst that MicroPlyer's spreading of a pulse over the next step interval
+//! can do ([`Pulses`]). Not modelled: a different start position, the MS1/MS2
+//! pins as the resolution (`GCONF.mstep_reg_select` 0), `GCONF.shaft`, and
+//! `MSCURACT` (reads 0).
 
 use kiseki_fw_core::tmc_uart::{self, Request};
 use kiseki_proto::DriverError;
+use std::time::{Duration, Instant};
 
 /// Register addresses (datasheet section 5, p. 22 onwards).
 pub mod reg {
@@ -68,6 +77,10 @@ pub mod reg {
     pub const SGTHRS: u8 = 0x40;
     /// SG_RESULT.
     pub const SG_RESULT: u8 = 0x41;
+    /// MSCNT.
+    pub const MSCNT: u8 = 0x6A;
+    /// MSCURACT.
+    pub const MSCURACT: u8 = 0x6B;
     /// CHOPCONF.
     pub const CHOPCONF: u8 = 0x6C;
     /// DRV_STATUS.
@@ -181,6 +194,7 @@ pub struct SimTmc2209 {
     drv_error_bits: u32,
     /// SG_RESULT as last updated.
     sg_result: u32,
+    pulses: Pulses,
 }
 
 /// Simulated free-running SG_RESULT at `full_steps_per_s` and current
@@ -193,6 +207,63 @@ pub fn sg_free(full_steps_per_s: f64, irun: u32) -> u32 {
         return 0;
     }
     v.round().clamp(0.0, 510.0) as u32
+}
+
+/// The microstep counter `mscnt` after `up` STEP pulses with DIR low (less
+/// than 0: with DIR high) at the resolution of `chopconf` (MRES, bits
+/// 27..24): each is 256 / microsteps, modulo 1024. A counter between two
+/// positions of the resolution goes to the nearest one first. Full, half and
+/// quarter steps have their positions half a step off zero: 128 + 256 n,
+/// 64 + 128 n, 32 + 64 n (TMC2209 Rev. 1.09 section 13.2, p. 64; TMC5160
+/// Rev. 1.17 section 15.2, p. 95).
+pub(crate) fn mscnt_after(mscnt: u32, chopconf: u32, up: i64) -> u32 {
+    // MRES 0 = 256 microsteps ... 8 = full step.
+    let width = 1i64 << ((chopconf >> 24) & 0xF).min(8);
+    let first = if width >= 64 { width / 2 } else { 0 };
+    let at = (i64::from(mscnt) - first + width / 2).div_euclid(width) * width + first;
+    (at + up * width).rem_euclid(1024) as u32
+}
+
+/// The STEP pulses a chip has seen, as far as time matters: its standstill
+/// flag, and how far MicroPlyer's interpolation may be behind (TMC2209 Rev.
+/// 1.09 p. 65, TMC5160 Rev. 1.17 p. 96).
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Pulses {
+    /// The last pulse, and the 1/256 steps still to come right after it.
+    last: Option<(Instant, i64)>,
+    /// When the register read under way takes place.
+    pub now: Option<Instant>,
+    /// [`SimTmcBus::never_stands`].
+    pub never_stands: bool,
+}
+
+impl Pulses {
+    /// `up` pulses at `at` with the resolution and `intpol` of `chopconf`.
+    pub fn stepped(&mut self, chopconf: u32, up: i64, at: Instant) {
+        let width = 1i64 << ((chopconf >> 24) & 0xF).min(8);
+        let behind = if chopconf & (1 << 28) != 0 {
+            up.signum() * (width - 1)
+        } else {
+            0
+        };
+        self.last = Some((at, behind));
+    }
+
+    fn behind(&self) -> Option<i64> {
+        let (at, behind) = self.last?;
+        let stands = Duration::from_secs_f64(f64::from(1 << 20) / FCLK_HZ);
+        (self.never_stands || self.now?.saturating_duration_since(at) < stands).then_some(behind)
+    }
+
+    /// `DRV_STATUS.stst` (bit 31).
+    pub fn stst(&self) -> u32 {
+        u32::from(self.behind().is_none()) << 31
+    }
+
+    /// What a read of MSCNT gives when the pulses add up to `mscnt`.
+    pub fn mscnt(&self, mscnt: u32) -> u32 {
+        (i64::from(mscnt) - self.behind().unwrap_or(0)).rem_euclid(1024) as u32
+    }
 }
 
 /// Is `reg` readable? (R, RW and R+WC registers in the register map.)
@@ -232,6 +303,7 @@ impl SimTmc2209 {
             error_latched: false,
             drv_error_bits: 0,
             sg_result: 0,
+            pulses: Pulses::default(),
         }
     }
 
@@ -267,6 +339,15 @@ impl SimTmc2209 {
     pub fn set_raw(&mut self, r: u8, v: u32) {
         if let Some(x) = self.regs.get_mut(usize::from(r)) {
             *x = v;
+        }
+    }
+
+    /// `up` STEP pulses at `at` with DIR low, less than 0: with DIR high.
+    pub fn stepped(&mut self, up: i64, at: Instant) {
+        if self.fault != TmcFault::Unpowered {
+            self.pulses.stepped(self.raw(reg::CHOPCONF), up, at);
+            self.regs[usize::from(reg::MSCNT)] =
+                mscnt_after(self.raw(reg::MSCNT), self.raw(reg::CHOPCONF), up);
         }
     }
 
@@ -379,13 +460,14 @@ impl SimTmc2209 {
             reg::IFCNT => u32::from(self.ifcnt),
             reg::TSTEP => self.tstep,
             reg::SG_RESULT => self.sg_result,
+            reg::MSCNT => self.pulses.mscnt(self.raw(r)),
             // VERSION 0x21 (p. 25), ENN (bit 0: 1 = disabled), others 0.
             reg::IOIN => (0x21 << 24) | u32::from(!self.enabled),
             reg::DRV_STATUS => {
                 let irun = (self.raw(reg::IHOLD_IRUN) >> 8) & 0x1F;
                 let cs = if self.enabled { irun } else { 0 };
                 let stealth = self.raw(reg::GCONF) & (1 << 2) == 0;
-                (1 << 31) | (u32::from(stealth) << 30) | (cs << 16) | self.drv_error_bits
+                self.pulses.stst() | (u32::from(stealth) << 30) | (cs << 16) | self.drv_error_bits
             }
             _ => self.raw(r),
         }
@@ -399,7 +481,12 @@ impl SimTmc2209 {
                 let g = self.raw(reg::GSTAT) & !(v & 0x7);
                 self.regs[usize::from(reg::GSTAT)] = g;
             }
-            reg::IFCNT | reg::OTP_READ | reg::IOIN | reg::DRV_STATUS => {}
+            reg::IFCNT
+            | reg::OTP_READ
+            | reg::IOIN
+            | reg::MSCNT
+            | reg::MSCURACT
+            | reg::DRV_STATUS => {}
             _ => {
                 if let Some(x) = self.regs.get_mut(usize::from(r)) {
                     *x = v;
@@ -455,6 +542,8 @@ pub struct SimTmcBus {
     /// Simulated TMC5160 per motor (`None`: no SPI driver there), on the
     /// device's SPI bus ([`crate::SimTmc5160`]).
     pub spi: Vec<Option<crate::SimTmc5160>>,
+    /// No chip ever reports standstill (`DRV_STATUS.stst`).
+    pub never_stands: bool,
 }
 
 impl SimTmcBus {
@@ -464,6 +553,7 @@ impl SimTmcBus {
             chips: (0..n).map(|i| SimTmc2209::new(i as u8)).collect(),
             transactions: 0,
             spi: Vec::new(),
+            never_stands: false,
         }
     }
 
@@ -482,6 +572,31 @@ impl SimTmcBus {
                 .collect(),
             transactions: 0,
             spi: Vec::new(),
+            never_stands: false,
+        }
+    }
+
+    /// STEP pulses of `motor`, as [`SimTmc2209::stepped`] counts them, on
+    /// whichever chip it has.
+    pub fn stepped(&mut self, motor: usize, up: i64, at: Instant) {
+        if let Some(Some(c)) = self.spi.get_mut(motor) {
+            c.stepped(up, at);
+        }
+        if let Some(c) = self.chips.get_mut(motor) {
+            c.stepped(up, at);
+        }
+    }
+
+    /// The register traffic from here on takes place at `now` (never told:
+    /// every motor stands still).
+    pub fn at(&mut self, now: Instant) {
+        for c in &mut self.chips {
+            c.pulses.now = Some(now);
+            c.pulses.never_stands = self.never_stands;
+        }
+        for c in self.spi.iter_mut().flatten() {
+            c.pulses.now = Some(now);
+            c.pulses.never_stands = self.never_stands;
         }
     }
 
@@ -531,6 +646,53 @@ impl SimTmcBus {
 mod tests {
     use super::*;
     use tmc_uart::Op;
+
+    #[test]
+    fn mscnt_follows_the_steps() {
+        let chop = |microsteps: u32| (8 - microsteps.trailing_zeros()) << 24;
+        assert_eq!(mscnt_after(0, chop(16), 5), 80, "16 units a step");
+        assert_eq!(mscnt_after(80, chop(16), -6), 1008, "down through 0");
+        assert_eq!(mscnt_after(1016, chop(32), 2), 8, "up through 1023");
+        assert_eq!(mscnt_after(3, chop(256), 1), 4);
+        assert_eq!(mscnt_after(128, chop(1), 5), 384, "full steps");
+        assert_eq!(mscnt_after(384, chop(1), -2), 896);
+        assert_eq!(mscnt_after(64, chop(2), 1), 192, "half steps");
+        assert_eq!(mscnt_after(32, chop(4), -1), 992, "quarter steps");
+        assert_eq!(mscnt_after(0, chop(16), 64 * 1_000_003), 0);
+        // Coarser from between two positions: the nearest first.
+        assert_eq!(mscnt_after(70, chop(4), 1), 160);
+        assert_eq!(mscnt_after(1000, chop(4), 1), 32);
+        assert_eq!(mscnt_after(70, chop(32), 1), 80);
+        // Through the bus: read-only, back to 0 with the power, no count
+        // without it.
+        let mut b = SimTmcBus::new(1);
+        let read = |b: &mut SimTmcBus| b.transact(0, Op::Read { reg: reg::MSCNT });
+        let t = kiseki_time::World::new(1).now();
+        b.stepped(0, 7, t);
+        assert_eq!(read(&mut b), Ok(7), "256 microsteps after a reset");
+        b.transact(
+            0,
+            Op::Write {
+                reg: reg::MSCNT,
+                value: 0,
+            },
+        )
+        .unwrap();
+        assert_eq!(read(&mut b), Ok(7));
+        b.chips[0].power_cycle();
+        b.chips[0].fault = TmcFault::Unpowered;
+        b.stepped(0, 7, t);
+        b.chips[0].fault = TmcFault::None;
+        assert_eq!(read(&mut b), Ok(0));
+        // Interpolated: behind until the chip says that it stands still.
+        b.chips[0].set_raw(reg::CHOPCONF, chop(16) | 1 << 28);
+        b.stepped(0, 3, t);
+        for (ms, stst, mscnt) in [(1, 0, 33), (87, 0, 33), (88, 1, 48)] {
+            b.at(t + Duration::from_millis(ms));
+            let status = b.transact(0, Op::Read { reg: 0x6F }).unwrap();
+            assert_eq!((status >> 31, read(&mut b)), (stst, Ok(mscnt)), "{ms}");
+        }
+    }
 
     #[test]
     fn defaults_ifcnt_and_faults() {
