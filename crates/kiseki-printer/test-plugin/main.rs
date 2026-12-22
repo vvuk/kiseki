@@ -252,6 +252,9 @@ fn run(p: &mut Printer, c: &Command) -> Result<Vec<String>, Error> {
         }
         "hang" => {
             moves(p, n, 5.0)?;
+            // Yields once: a tick of the command before may still be unread,
+            // and work begun before a command has the longer limit.
+            p.now()?;
             loop {
                 std::thread::sleep(Duration::from_secs(30));
             }
