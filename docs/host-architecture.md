@@ -1293,6 +1293,15 @@ print path has it: homing, probing, single moves and the resonance
 excitation run without. The offset is zero at rest, so rest positions
 and the mirror do not depend on it.
 
+**Why on the host.** A device could not run such a correction well. Host and
+device evaluate the same segments bit-exactly ([motion.md](motion.md)
+"Bit-exactness requirement"), so a device that shifted positions would have
+to be mirrored by the host, arithmetic, tables and all. The smaller boards
+have no floating-point unit and little RAM, flash and time per motion tick
+to spare. Moving only the step times within a tick is not enough either: a
+correction of several microsteps moves steps across ticks. A device also
+cannot load a plugin's library.
+
 **Install.** `Machine::motor_offset_install_for` (also to replace, by the
 same owner only) and `motor_offset_clear` are refused while anything moves
 or is queued, with nothing changed (`MachineError::NotAtRest`, the API's
@@ -1344,6 +1353,12 @@ queue-time guarantee off (`min_queue_time` 0) the budget of the default
 guarantee counts.
 `OffsetStatus::available` gives the number; the refusal lists need and
 available for every band. A stage leaves out what does not fit at speed.
+
+A ripple costs segments by the distance travelled, so by the second it costs
+more the faster the motor turns. At a merge tolerance of 0.1 microsteps one
+sinusoidal ripple of 0.15 to 2 microsteps takes about 1 to 2 segments per
+period, much the same at motion ticks of 5 to 20 kHz. Several harmonics add
+up.
 
 **What the checks sample.** Their cost is bounded: about 1.6 million
 samples whatever the stage declares, so 2 s or less per motor for a stage

@@ -1967,7 +1967,10 @@ Outside a command the plugin moves the machine in a session of its own,
 of the plugin was called first. Serve the command and try again. While the
 plugin has a session, `gcode.run` and every other call that waits in the
 command queue is refused with the same code, because it would wait for the
-session to end. Use the session's own calls, such as `Printer::gcode`.
+session to end. Use the session's own calls, such as `Printer::gcode`,
+which is answered when the line is accepted. Without a session,
+`gcode.run` (through `Printer::call`) is answered only when the motion of
+the line has ended.
 
 A program that keeps something about where a motor stands keeps the
 stepper's `reference_epoch` with it: the field changes whenever the motor

@@ -778,10 +778,10 @@ Design: `docs/proposals/extensions-proposal.md`,
   correction that needs more segments than the budget has at some speed
   is faded out by the plugin, moves are not slowed for it (user,
   2026-12-21).
-- Phase correction and Shake&Tune are to be rebuilt as GPL-3 plugins
-  outside this repo; the daemon stays MPL-2.0 and ships no plugin code. A
-  plugin's process may render images the daemon serves as artifacts (user,
-  2026-12-14).
+- Phase correction is rebuilt, and Shake&Tune is to be rebuilt, as GPL-3
+  plugins outside this repo; the daemon stays MPL-2.0 and ships no plugin
+  code. A plugin's process may render images the daemon serves as artifacts
+  (user, 2026-12-14).
 
 ## `unsafe` register
 

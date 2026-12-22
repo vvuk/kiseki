@@ -7,23 +7,23 @@ built" at the end; the sessions, the host protocol and `needs` are
 built too, see "As built: slice 2" in
 [extensions-proposal.md](extensions-proposal.md), and so are the programs
 that a manifest names with `exec=`, see "As built: `exec` hosts" there. A
-general plugin interface for the host, replacing sections 5.4 and 6 of
-[plugin-proposal-phase-correction.md](plugin-proposal-phase-correction.md)
-(the `kiseki-plugin-abi` vtables). Section 11 lists the decisions.
+general plugin interface for the host, replacing the `kiseki-plugin-abi`
+vtables of a first draft written for phase correction alone (*the draft*
+below; it is no longer in the repository). Section 11 lists the decisions.
 
 Sources: [extensions-proposal.md](extensions-proposal.md) (the extension
 host, sessions, lockstep; slices 1 and 2 built),
 [api-object-model-proposal.md](api-object-model-proposal.md) section 7.6,
 the resonance measurement code, [decisions.md](../decisions.md) "Extensions and
-plugins", the phase-correction proposal, and for
+plugins", the draft, and for
 Shake&Tune only its README and the command list of its documentation
 index (what it does for the user; none of its code was read).
 
 ## 1. What is wrong with the first draft
 
-The phase-correction draft's analysis of *where* the correction must run
-(its sections 3 and 4: on the host, after shaping, before segment
-fitting) stands. Its interface does not generalise:
+The draft's analysis of *where* the correction must run (on the host,
+after shaping, before segment fitting) stands. Its interface does not
+generalise:
 
 | problem | where |
 |---|---|
@@ -168,7 +168,7 @@ One method family for every sampled source, replacing the draft's
 - `stream.close {stream}`; a stream ends with its session, on cancel, on
   a fault, and at its time limit (the CAN bounds of the resonance design
   stay as built: at most 120 s, the bus share enforced by the device).
-- **Machine change needed** (the draft's 5.3, kept): today a recording
+- **Machine change needed**: today a recording
   refuses all motion (`accel_record.rs`) and a measurement owns the queue
   (`measure.rs`). A stream opened *inside a session* must allow that
   session's moves and excitation, and only those.
@@ -227,11 +227,11 @@ they are sketched only and built when such a plugin is.
 ### 4.5 Device access
 
 - `driver.reg.read {motor, reg}` and `driver.reg.write` (needs
-  `driver-registers`): at standstill only, refused during a job, as the
-  draft's 5.2. Driver facts (kind, microsteps, interpolation, chopper
-  mode, current, sense resistor, steps per mm, direction) are fields of
-  the `motors.<name>` object, not a struct in an ABI: every client gets
-  them, and a new driver adds fields without a version bump.
+  `driver-registers`): at standstill only, refused during a job. Driver
+  facts (kind, microsteps, interpolation, chopper mode, current, sense
+  resistor, steps per mm, direction) are fields of the `motors.<name>`
+  object, not a struct in an ABI: every client gets them, and a new driver
+  adds fields without a version bump.
 - Later, not designed: a raw I2C/SPI transfer on a declared bus, for
   host-side drivers of slow sensors. New *device-side* code (a probe
   that must stop a move, a new step source) is firmware work and is not
@@ -345,14 +345,14 @@ What the host guarantees and enforces, so the stage does not have to:
   configures it again. Stale parameters give an uncorrected move, never a
   wrong one. A stage that declares that it does not use the position is
   given 0 for it and goes on.
-- The adaptive cubic fitter of the draft's 5.1 is host code and serves
+- The adaptive cubic fitter is host code and serves
   every `motor-offset` stage.
 - **Motor groups** (user, 2026-12-14; `docs/proposals/motor-groups-proposal.md`
   section 3, K-809): a joined group has one step stream, so a stage on a
   motor of a grouped kinematics role is refused at configure, with an
   error naming the role and pointing to its opt-out (`group=#false`).
 
-The device and the wire are untouched (the draft's section 3 holds), and
+The device and the wire are untouched, and
 a virtual-time test of a stage is an ordinary simulator test.
 
 ### 5.3 Data between the extension and its stage
@@ -496,11 +496,10 @@ process, nothing in firmware.
 | `accel_start/poll/stop` | `stream.open` |
 | the daemon loads one `.so` holding everything | an extension process (a Rust binary using a small client crate, or Python) and a stage library holding only the evaluator |
 
-The draft's host work in 5.1 (fitter), 5.2 (registers, simulated
-`MSCNT`) and 5.3 (recording with motion) is unchanged; only who calls it
-changes. The draft's requirement that enable, disable and trim never
-block segment streaming is met by the controls channel (5.3), and
-no table is ever swapped under a moving motor.
+The draft's host work (fitter, registers, simulated `MSCNT`, recording with
+motion) is unchanged; only who calls it changes. The draft's requirement
+that enable, disable and trim never block segment streaming is met by the
+controls channel (5.3), and no table is ever swapped under a moving motor.
 
 ## 8. Fit check against other plugin types
 

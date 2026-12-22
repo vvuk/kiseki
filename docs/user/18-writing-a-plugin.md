@@ -79,11 +79,12 @@ takes the lag of all motors in one string and takes it apart itself. A
 number with `min` and `max` is better where it is enough, because
 `ks-printer check` then finds a wrong value.
 
-A `command` is declared with its parameters as a macro is. Kiseki checks
-the values before the program sees them. In a print file, a command of a
-plugin waits for the moves before it to end, as `M400` does, and the
-toolhead stands still until it is done. This leaves a short stop, about
-0.2 s. The console refuses the command while a file prints.
+A `command` is declared with its parameters as a macro is. Kiseki checks the
+values before the program sees them. A `bool` parameter takes `true` or
+`false` in lower case; `TRUE` and `1` are refused. In a print file, a
+command of a plugin waits for the moves before it to end, as `M400` does,
+and the toolhead stands still until it is done. This leaves a short stop,
+about 0.2 s. The console refuses the command while a file prints.
 
 `during-job=#true` is for a command that moves nothing. It runs during a
 print, from the file and from the console, and the motion goes on. Kiseki
@@ -94,10 +95,19 @@ queued, and refuses what it still asks for after that. `set_stage` then
 fails, and the program should go back to its old value, as `LAG_GAIN` does
 ([Commands during a print](../config.md#commands-during-a-print)).
 
+While an emergency stop is latched, Kiseki refuses every command of a
+plugin, also one that only reports. The program keeps running, so put what
+the user needs to know then in the fields of its `object`, which
+`set_state` sets and the state shows.
+
 A `control` is a number that the program can change without taking the stage
 off, also while the printer moves. A change from a print file holds from the
 first move after the line, one from the console about 0.3 s later. So
 `LAG_GAIN` is made for finding a value while a test piece prints.
+
+The names of a stage and its controls are written with `_`, like the names of
+plugins. The names of options are written with `-`, like the other nodes of
+the printer config.
 
 ## The program
 
@@ -223,6 +233,15 @@ breaks it is switched off and the print fails. The example computes both
 limits in its program from the motor's highest speed and acceleration,
 `steppers.<name>.max_velocity` and `max_accel` in the state, and `eval` keeps
 the first one itself.
+
+The motor does not get your offset exactly. Kiseki sends its motion to the
+board in segments, which may differ from the ideal path by the
+`merge-tolerance` of the [device](../config.md#devices-and-links): 0.1
+microsteps by default, 0.25 on CAN. With 16 microsteps and 40 mm per turn,
+0.1 microsteps is 1.25 µm. The difference can also add a ripple of its own,
+so correcting one harmonic of an error can leave a few tenths of a
+micrometre at another. A smaller tolerance lessens this and costs more
+segments, so fine ripples can be corrected only up to a lower speed.
 
 `uses_position` is `false` because the speed is enough. Such a stage goes on
 when the printer is homed in the middle of a print. One that uses the
