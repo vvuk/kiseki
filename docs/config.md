@@ -1789,7 +1789,7 @@ The manifest, `<path>/plugin.kdl` (its errors name that file):
 |---|---|
 | `plugin "name" version="..." api=N license="..."` | once, required: all four; `api` inside the daemon's range (0 to 0 today) |
 | `extension python="module"` or `extension exec="path"` | once, optional, exactly one of the two (`exec` a program, relative to the plugin's directory; `python` is read but not supported yet: its commands fail); required when the manifest has a `command`, `method` or `object` |
-| `needs "word" ...` | once, optional: `motion`, `excite`, `stream:accel`, `files`, `driver-registers`, `stage`, `overlay`; any other word or a repeated one is an error. What the plugin may call: `motion` every method that changes the machine (sessions, G-code, heaters, fans, jobs), `excite` `resonance.measure`, `stream:accel` `accel.record` and `accel.data`; reads and `estop` need no word; `setup.*`, `machine.recover`, `session.reconnect`, `config.reload` and `files.delete` are refused to every plugin. A line of G-code that does what another word is for needs that word beside `motion`: `SET_TMC_FIELD` and `STALLGUARD_TUNE` need `driver-registers`, `LOAD_CELL_CALIBRATE_DELAY` needs `overlay`, and `M999` is refused to every plugin. The lines inside a macro of the printer config are not looked at: the macro is the owner's, and a plugin with `motion` may call it |
+| `needs "word" ...` | once, optional: `motion`, `excite`, `stream:accel`, `files`, `driver-registers`, `stage`, `overlay`; any other word or a repeated one is an error. What the plugin may call: `motion` every method that changes the machine (sessions, G-code, heaters, fans, jobs), `excite` `resonance.measure`, `stream:accel` `accel.record` and `accel.data`; `driver-registers` `driver.reg.read` and `driver.reg.write` (a microstep table written with it can heat a motor beyond its `run-current` and stays after the plugin is gone: [host-architecture.md](host-architecture.md#driver-registers)), reads and `estop` need no word; `setup.*`, `machine.recover`, `session.reconnect`, `config.reload` and `files.delete` are refused to every plugin. A line of G-code that does what another word is for needs that word beside `motion`: `SET_TMC_FIELD` and `STALLGUARD_TUNE` need `driver-registers`, `LOAD_CELL_CALIBRATE_DELAY` needs `overlay`, and `M999` is refused to every plugin. The lines inside a macro of the printer config are not looked at: the macro is the owner's, and a plugin with `motion` may call it |
 | `command "NAME" [group=] [visible=] { description "..."; param ... }` | a G-code command: named as a macro (upper case, not a built-in, a control word or a command the G-code layer skips such as `SET_PRINT_STATS_INFO`), its `param` children exactly as a `gcode-macro`'s; no body |
 | `method "verb" class="read\|queued"` | an API method `<plugin>.<verb>` (verb: lower-case words joined by `.`); declared only, not served |
 | `object { field "name" type="number\|bool\|string" }` | once: the fields of `ext.<plugin>`; a macro reads them as `printer.ext.<plugin>.<field>`, typed |
@@ -1881,6 +1881,13 @@ of the plugin was called first. Serve the command and try again. While the
 plugin has a session, `gcode.run` and every other call that waits in the
 command queue is refused with the same code, because it would wait for the
 session to end. Use the session's own calls, such as `Printer::gcode`.
+
+A program that keeps something about where a motor stands keeps the
+stepper's `reference_epoch` with it: the field changes whenever the motor
+is enabled, released, homed or stopped by a fault. It must not be kept in a
+file: the numbers start over with the daemon. `Printer::read_driver_register` gives it
+together with a register of the driver
+([host-architecture.md](host-architecture.md#driver-registers)).
 
 A program in another language speaks the same protocol, which
 [chapter 9 of the developer guide](dev/09-host.md#sessions-and-extension-hosts)

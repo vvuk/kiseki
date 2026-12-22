@@ -439,6 +439,136 @@ any other tool number is refused
 * The machine services the devices until the planned end and checks every
   motor stopped exactly at its mirror end position (bit-exact).
 
+### Motor references
+
+`crate::references`. What a motor's microstep count says about its place,
+and about its driver's microstep counter, holds only while the motor stays
+energised and its axis referenced. The *position reference* of a motor is
+lost, or replaced, when
+
+| change | motors |
+|---|---|
+| `enabled` | all; none when `machine.enable` finds the machine ready, every motor on where the host has it and no driver reset since its setup (`GSTAT`), because the devices then leave the drivers alone. A driver that does not answer counts as reset |
+| `disabled` | all: a release, also by the idle timeout or after a fault |
+| `homed` | those that move the axis, also when it was homed before |
+| `unhomed` | those that move the axis: a failed homing or Z tilt, a guard stop, `STALLGUARD_TUNE`, a TOFF back from 0 |
+| `faulted` | all: the devices stopped them where they were |
+| `recovered` | all: the recover read their positions from the devices |
+| `driver-setup` | all at bring-up, one when its TOFF comes back from 0 |
+
+`Inner::reference_lost` is the one place for this. It mutes the motor's
+`motor-offset` stage and gives the motor a new *reference epoch*
+(`MotorPosition::reference_epoch`), a number that is another one after
+every change and that never comes back while the daemon runs. Whoever keeps
+something about a motor's place keeps the epoch with it and compares. A
+daemon that is started again counts from the same number again, so an epoch
+kept from before its start proves nothing.
+`homed` cannot serve for that: it stays true when a homed axis is homed
+again.
+
+A driver that loses its supply while its motor is on loses its microstep
+position, and its epoch stays until the next `machine.enable`, homing or
+other change above: nothing asks the drivers for a reset in between.
+Whoever relies on an `MSCNT` read earlier can read `GSTAT` for that. The
+enable gives new epochs and mutes the stages, but it does not set the driver
+up again; bringing the machine up does.
+
+`Inner::reference_changed` keeps a `MotorEvent` besides, with the change,
+the axis and, per motor, the microsteps where it stands and its new epoch.
+One change is one event, however many motors it is about. A homing sets
+the reference several times on its way and gives one event at its end.
+The position is not known from a fault to the recover: the events in
+between have none, and `steppers.<name>.usteps` is `null`. A homing that a
+fault ends gives `faulted` and no `unhomed`. `disabled` names only the motors
+whose release the device confirmed; the epoch of the others changes all
+the same. The machine keeps the last 256 events until they are taken
+(`Machine::take_motor_events`).
+
+Code that finds an axis no longer trustworthy only clears its `homed`
+flag. `Inner::note_unhomed` compares the flags with what was last reported
+of each axis and does the rest. It runs before every look from outside (status,
+position, events), before a stage is installed and before a run, so
+nothing sees an unhomed axis with its old epoch.
+
+### Driver registers
+
+`crate::driver_reg`: `Machine::read_driver_register` and
+`write_driver_register` give a plugin one register of a stepper's TMC2209
+or TMC5160. Both answer with the register's value, the microsteps where
+the motor stands and its reference epoch, all from one moment, so that an
+`MSCNT` can be set against a position.
+
+**Reading** needs the machine configured, with nothing moving, nothing
+queued and no recording running, with the motors enabled or not. A
+register that the datasheet calls write-only, or does not list, is refused
+(`reg::readable` of each chip). A read changes nothing. A TMC5160 must
+first answer with its version, since a dead reply line reads as 0.
+
+`MSCNT` and `MSCURACT` are read only once the chip reports standstill
+(`DRV_STATUS.stst`), 2^20 of its clocks after the last STEP pulse, about
+90 ms. With `interpolate` the chip spreads each pulse over the time to the
+next one, so right after a motion the counter can still be up to a whole
+microstep short. The call waits for that without the machine lock, for at
+most 300 ms, and is refused if the flag does not come.
+
+**Writing** follows a list of what is allowed. A register is on it only if
+Kiseki never writes it and relies on no value in it, and if no value in it
+changes the current scale, the chopper, the resolution, the enable or a
+protection, turns the motor or burns a fuse. That leaves
+
+| chip | registers |
+|---|---|
+| TMC5160 | the microstep table: `MSLUT0` to `MSLUT7`, `MSLUTSEL`, `MSLUTSTART` (0x60 to 0x69) |
+| TMC2209 | none |
+
+Every other write is refused, whoever asks. The registers that a setup
+writes (`GCONF`, `IHOLD_IRUN`, `TPOWERDOWN`, `CHOPCONF`, `GLOBALSCALER`,
+...) belong to the host: it compares them with what it wrote before it
+changes a running driver, and a silent change would be either undone or
+taken for a reset. `COOLCONF` scales the current, `PWMCONF` is the
+StealthChop chopper, and `VACTUAL` turns a TMC2209's motor by itself.
+
+A write also needs the motors released, because the device refuses these
+registers on an enabled motor. The device takes the driver for not set up
+after any write, and the host marks it as set up again. A driver that has
+lost its setup must not be marked, so the device must hold the driver
+configured before the write, and `GSTAT.reset` must be clear before and
+after it. If anything fails after the write was sent, or an emergency stop
+comes then, the machine faults and the drivers are set up afresh before a
+motor is energised. An emergency stop waits for one of the requests at
+most.
+
+After such a fault, and after a table of which only some registers were
+written, the microstep table may be damaged. The setup does not touch it,
+so the machine comes up and enables the motors with the damaged table.
+Only switching the motor supply off and on restores it; the fault's text
+says so.
+
+A table stays in the chip until the chip loses its supply. A driver setup
+does not write it, so it neither restores a table that was lost nor
+removes one. The chip counts along the table step by step and takes its
+absolute start value from `MSLUTSTART` only when `MSCNT` passes zero, so
+write a table while `MSCNT` is 0 (TMC5160 Rev. 1.17 pp. 47, 106).
+
+**What a table can do.** It is the coil current itself, as a share of the
+run or hold current, and Kiseki does not check its contents:
+
+- It can heat the motor and the driver more than the configured current
+  does. A sine wave has one coil low while the other is high. A flat table
+  holds both at the peak at once, which is twice the copper loss, moving or
+  standing. The peak of one coil stays at the configured current's (at most
+  255 against the default wave's 248).
+- A table whose differences do not fit its start values runs the coil value
+  past the 9 bits of its register, and the current jumps to the other
+  sign. The same happens for up to a turn of `MSCNT` when a stronger table,
+  the default one included, is written over a weaker one.
+- It outlives the plugin that wrote it, the session, a new driver setup and
+  a restart of the daemon. Only the loss of the driver's supply brings the
+  default wave back.
+
+That the word `driver-registers` alone lets a plugin do this is PROPOSED,
+pending the user.
+
 ### Homing
 
 `crates/kiseki-machine/src/homing.rs`. Once per homing call
@@ -1268,9 +1398,8 @@ leads its offset to zero too, whatever the stage returns.
 is evaluated with one set of values, from the next move committed (what
 is already committed keeps the old ones).
 
-**Muted.** When a motor's position reference may have changed (enable,
-disable, homing or setting its axis, a fault, driver setup) its stage is
-not applied until it is installed again. The first reason is kept in
+**Muted.** When a motor's position reference changes ("Motor references"
+above) its stage is not applied until it is installed again. The first reason is kept in
 `OffsetStatus::muted`.
 
 **Violations.** An output that is not finite or outside `max_offset`, a

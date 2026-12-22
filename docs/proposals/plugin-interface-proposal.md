@@ -336,10 +336,11 @@ What the host guarantees and enforces, so the stage does not have to:
   more than 10 microseconds per sample for long.
 - **Muted** during homing, probing, excitation and any move that does not
   come through the print path: the host's rule, not the plugin's.
-- **Epochs**: when a motor's position reference changes (enable,
-  disable, home, fault, driver re-init) the host mutes the stage for that
-  motor until the extension configures it again. Stale parameters give an
-  uncorrected move, never a wrong one.
+- **Epochs**: when a motor's position reference changes (enable of a motor
+  that was off or whose driver was reset, disable, home, fault, driver
+  re-init) the host mutes the stage for that motor until the extension
+  configures it again. Stale parameters give an uncorrected move, never a
+  wrong one.
 - The adaptive cubic fitter of the draft's 5.1 is host code and serves
   every `motor-offset` stage.
 - **Motor groups** (user, 2026-12-14; `docs/proposals/motor-groups-proposal.md`
@@ -664,6 +665,31 @@ Deviations and choices:
 - Not built: `ext.<plugin>` objects in the model, methods, stages, the web
   page's treatment beyond the list (the control page shows plugin
   commands as macro buttons).
+
+## As built: driver registers and motor events (K-756)
+
+Section 4.5 and, of 5.2, the epochs. How it works:
+`docs/host-architecture.md` "Motor references" and "Driver registers",
+`docs/dev/09-host.md` "Driver registers and motor events". Deviations:
+
+- The driver facts are fields of the existing `steppers.<name>` object;
+  there is no `motors.<name>`.
+- Only a TMC5160's microstep table can be written, and only with the
+  motors released (the device refuses it on an enabled motor).
+- A fact the design does not name: `mscnt_step`, which relates `MSCNT` to
+  `usteps`, DIR polarity included.
+- Three more events than designed: `unhomed`, `recovered` and
+  `driver-setup`.
+- *PROPOSED, pending the user:* `driver-registers` alone lets a plugin write
+  any microstep table. A table can heat a motor to about twice what its run
+  current does, and it stays in the driver until the motor supply is
+  switched off (`docs/host-architecture.md` "Driver registers"). A write
+  that fails or is interrupted leaves such a table without a faulty plugin,
+  and the machine can be brought up and enabled with it. Kiseki could
+  instead check that a table is consistent and no hotter than the default
+  wave, refuse the enable after an unfinished table until the driver has
+  lost its supply, or ask for a word of its own in the printer config.
+- A paused job's own command cannot use the registers either.
 
 ## As built: P4a (K-755)
 

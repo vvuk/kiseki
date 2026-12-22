@@ -422,7 +422,7 @@ so the tests run it in virtual time. Its threads are:
 |---|---|
 | `daemon-command` | Brings the session up, then runs everything that changes the machine, one command at a time: console lines, typed calls and the print job. Every blocking machine call happens here. |
 | `daemon-intake` | Takes requests from the inbox. Answers reads, runs the immediate methods, hands actions to the actions thread, and puts the rest on the command queue. |
-| `daemon-actions` | Applies output actions (`heater.set_target`, `fan.set`) one at a time. When none waits it answers `motion.position`, which needs the machine lock; those reads have a bound of their own per client, so they never cost an action its place. |
+| `daemon-actions` | Applies output actions (`heater.set_target`, `fan.set`) one at a time. When none waits it answers `motion.position` and `driver.reg.*`, which need the machine lock; those have a bound of their own per client, so they never cost an action its place. |
 | `daemon-publisher` | Every 250 ms and after every command: one look at the machine if its lock is free, the object model and the state document rebuilt, events derived, each subscriber's delta sent. |
 | `daemon-files` | Lists and deletes files, so that directory I/O never sits in front of an emergency stop. |
 | `daemon-journal` | Writes the job journal to disk. |
@@ -516,6 +516,32 @@ end goes through the intake behind the host's last messages.
 What was queued before a plugin command runs out before its session opens,
 in a job too, so breaking the session off drops nothing that is not its
 own.
+
+**Driver registers and motor events** (`core_driver.rs`).
+`driver.reg.read` and `driver.reg.write` run on the actions thread as
+`motion.position` does, because a session holds the command thread. The
+machine decides which registers and that nothing moves
+([host-architecture.md](../host-architecture.md#driver-registers)); the
+daemon decides whose turn it is (`driver::turn`):
+
+- in a job, only the client whose plugin command the job runs, and nobody
+  while the job is paused;
+- with a session open, only its owner, once it has no call left to run;
+- otherwise anybody. A plugin needs `driver-registers`.
+
+The publisher takes the machine's motor events with each look at the
+machine and sends them on the `event` topic with the field `motors`, after
+the state that goes with them. `ks-moonraker` leaves them out of the
+console. `steppers.<name>.reference_epoch` changes with every one of
+them, so a client that follows the state alone misses nothing. Several
+threads look at the machine; they put its events into one queue under the
+machine lock, and each sends only what was taken before its own look, so
+the events go out in the machine's order (`driver::MotorQueue`). The
+release at a session's end is sent too. Each event is an entry of the
+bounded event log, so many homings and enables push older entries out
+sooner. Each session starts its epochs 2^32 above the last one's
+(`MachineOptions::epochs_above`); a new daemon starts from the first
+again.
 
 **Heaters and fans** (`outputs.rs` in `kiseki-gcode`). `M104` and `M106`
 are queued with the motion, and a planned stop drops the ones that have
@@ -791,6 +817,8 @@ The facts beside it are static fields of the objects:
 | `config.axes.<x/y/z>.homing` | `switch`, `sensorless`, `eddy`, `load_cell`; `null` without homing |
 | `heaters.<name>.kind` | `bed`, `hotend`, `chamber`, `other` |
 | `steppers.<name>.driver` | `tmc2209`, `tmc5160`; `null` for a driver Kiseki does not set up |
+| `steppers.<name>`, motor | `microsteps`, `steps_per_mm`, `direction` (-1 with `invert-direction`) |
+| `steppers.<name>`, driver | `mscnt_step`, `interpolate`, `chopper`, `run_current`, `sense_ohm`; `null` without a `driver` |
 | `toolheads.t<n>.firmware_retraction` | its extruder has `retraction` |
 | `probes.<name>` | `kind`, `offset.x`, `offset.y`, `z_endstop` |
 | `accelerometers.<name>` | `device`, `chip`, and the `axes` that `resonance-test` measures with it |

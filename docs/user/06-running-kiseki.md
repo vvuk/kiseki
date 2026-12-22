@@ -1001,6 +1001,55 @@ What a session set on the heaters and fans:
 The console shows the G-code lines a session ran, except its moves, and
 every call that was refused. The event log says how many moves it made.
 
+**Driver registers.** Two methods give a program a register of a
+stepper's TMC2209 or TMC5160, for example its microstep counter `MSCNT`
+(106):
+
+| method | params | does |
+|---|---|---|
+| `driver.reg.read` | `motor`: the stepper's name; `reg`: the register's address | Reads a register that can be read. |
+| `driver.reg.write` | the same and `value` | Writes the microstep table of a TMC5160 (`reg` 96 to 105) while the motors are released. Every other register is refused: Kiseki sets it itself, or it is not safe to change. |
+
+Both answer with the `value`, and with `usteps` and `reference_epoch` of
+the stepper at the same moment. They are refused while anything moves or
+is queued. During a job only a plugin command that the job itself runs may
+use them, after an `idle`. While a session is open only its client may.
+A read of `MSCNT` or `MSCURACT` (107) right after a move takes about
+0.1 s, because it waits until the driver reports that the motor stands
+still.
+
+> **Warning:** a microstep table sets the current of each motor coil.
+> Kiseki does not check what is in it. A wrong table can heat the motor and
+> the driver to about twice what your `run-current` does, or make the
+> current jump while the motor is on. It stays in the driver after the
+> program, the plugin and Kiseki have ended. A write that fails or is
+> interrupted, also by an emergency stop, can leave a damaged table, and
+> neither `M999` nor a new start repairs it. In both cases switch the motor
+> supply off and on before you enable the motors again.
+
+A table is lost when the driver loses its supply, and nothing writes it
+again for you.
+
+**Where a motor stands.** `steppers.<name>` has the motor's position in
+microsteps (`usteps`), its driver and its settings. A position is worth
+nothing any more once the motor was released or homed. The field
+`reference_epoch` is another number after every such change, so keep it
+with whatever you note about a position, and compare. Throw away what you
+noted when `ks-printer` itself was started again: the numbers then start
+over. From a fault until `M999` the position is not known and `usteps` is
+`null`. The topic `event`
+tells of the same changes as they happen. Such an event has the field
+`motors`:
+
+```text
+{"topic":"event","data":{...,"message":"x homed","motors":{"change":"homed","axis":"x","motors":[{"name":"stepper-x","usteps":-1205,"reference_epoch":4294967311}]}}}
+```
+
+`change` is `enabled`, `disabled`, `homed` (also when the axis was homed
+before), `unhomed`, `faulted`, `recovered` or `driver-setup`. In `faulted`,
+and in the `disabled` at the end of a session, `usteps` is `null`, because
+the motors stopped at a place that is not known.
+
 For [excluding an object](#excluding-an-object), `job.objects` returns
 the running job's objects with their outlines and the bed limits, and
 `job.exclude_object {name, job?}` excludes one. The `job` object carries

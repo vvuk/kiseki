@@ -115,6 +115,7 @@ Image sizes and their budgets are in "Size" in
 | TMC5160 socket modules (Manta, Octopus) | built | `docs/tmc5160.md` |
 | driver current changed on an enabled motor | built | `docs/tmc2209.md` |
 | `SET_TMC_FIELD`: TOFF of a running TMC2209 or TMC5160 (0: bridges off, steps still run) | built | `docs/tmc2209.md` "Changing one field" |
+| driver registers for plugins (`driver.reg.*`: read, and the TMC5160's microstep table written), motor events and reference epochs | built | `docs/host-architecture.md` "Driver registers", "Motor references" |
 | hardware watchdog | tested | [chapter 5](05-firmware-architecture.md) |
 | RP2040 image run from SRAM, stack below it; safe pin levels from the first microseconds of the boot and on every fault path; watchdog reset scope checked | built | `docs/rp2040.md` "Image in SRAM", "Safe states" |
 | RP2040 motors (SKR Pico): burst output with cycle-counted pulse waits, TMC2209s on UART1, step limit 25, analyser mirrors on GPIO0, GPIO1, GPIO29; the `bench-stream` image with core 1's tick statistics (`ks-device tick-bench`) and `steps-per-tick-limit` | built | `docs/rp2040.md` "Motors", "Step pulse timing", "Tick statistics and the bench image" |
