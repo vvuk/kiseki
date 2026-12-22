@@ -90,7 +90,8 @@ the nozzle is not on the part. The console refuses the commands while a
 file prints, so the gain cannot be changed by hand then.
 
 **All motors lead, or none does.** When the stage of one motor breaks its
-limits, or one motor cannot have a stage, the lead goes off on every motor
+limits or is taken off by hand (`stage.clear` of the API), or one motor
+cannot have a stage, the lead goes off on every motor
 and the event log says why. It stays off until `LAG_ENABLE`. If a motor in
 `lag` is the reason, take it out first, with `LAG_SET` and `LAG=0` or in
 the config. A print fails when the limits are broken.

@@ -11,7 +11,10 @@
 //! what should be and then has `look_after` do the rest.
 
 use kiseki_ext::kiseki_api::objects::{ObjectsGetParams, ObjectsGetResult, ObjectsListResult};
-use kiseki_ext::{Call, Command, Error, ErrorCode, Level, Next, Printer, StageMotorState};
+use kiseki_ext::{
+    Call, Command, Error, ErrorCode, Level, Next, Printer, StageGone, StageGoneBy, StageMotorState,
+    StageState,
+};
 use lag_compensation::Lead;
 use std::collections::BTreeMap;
 
@@ -71,8 +74,8 @@ struct Plugin {
     motors: BTreeMap<String, Motor>,
     gain: f64,
     enabled: bool,
-    /// Why no motor leads until `LAG_ENABLE`: a stage broke its limits, or
-    /// a motor cannot have one.
+    /// Why no motor leads until `LAG_ENABLE`: a stage broke its limits or was
+    /// taken off by hand, or a motor cannot have one.
     stopped: Option<String>,
 }
 
@@ -113,10 +116,15 @@ fn motors(option: &str) -> Result<BTreeMap<String, Motor>, String> {
     Ok(motors)
 }
 
-/// The motors that have the stage, as Kiseki knows them: what is.
-fn on_motors(p: &mut Printer) -> Result<Vec<StageMotorState>, Error> {
+/// The stage as Kiseki knows it: what is.
+fn stage_now(p: &mut Printer) -> Result<StageState, Error> {
     let stage = p.stages()?.into_iter().find(|s| s.name == STAGE);
-    Ok(stage.map(|s| s.motors).unwrap_or_default())
+    stage.ok_or_else(|| format!("the manifest has no stage {STAGE}").into())
+}
+
+/// The motors that have it.
+fn on_motors(p: &mut Printer) -> Result<Vec<StageMotorState>, Error> {
+    stage_now(p).map(|s| s.motors)
 }
 
 fn has(on: &[StageMotorState], motor: &str) -> bool {
@@ -146,16 +154,21 @@ impl Plugin {
     /// stage is gone after a new start of the machine, and off after it broke
     /// its limits. Returns whether to look again soon.
     fn look_after(&mut self, p: &mut Printer) -> Result<bool, Error> {
-        let on = on_motors(p)?;
-        for (name, m) in &mut self.motors {
-            m.placed &= has(&on, name);
-        }
+        let StageState {
+            motors: on, gone, ..
+        } = stage_now(p)?;
         let is_broken =
             |s: &&StageMotorState| s.muted.is_some() && self.motors.contains_key(&s.motor);
         let broken = on.iter().find(is_broken);
         if let (Some(s), None) = (broken, &self.stopped) {
             let why = s.last_violation.as_deref().unwrap_or("no reason given");
             self.stop(p, format!("{}: it broke its limits: {why}", s.motor))?;
+        }
+        // The owner of the printer has the last word.
+        let by_hand =
+            |g: &&StageGone| g.by == StageGoneBy::Client && self.motors.contains_key(&g.motor);
+        if let (Some(g), None) = (gone.iter().find(by_hand), &self.stopped) {
+            self.stop(p, format!("{}: its stage was taken off by hand", g.motor))?;
         }
         let state = p.objects().get("machine").map(|m| &m["state"]);
         let is_up = state.is_some_and(|s| s == "configured" || s == "ready");
@@ -171,6 +184,9 @@ impl Plugin {
     /// take it off those that should have none. Returns whether something is
     /// left to do later.
     fn place_all(&mut self, p: &mut Printer, on: &[StageMotorState]) -> Result<bool, Error> {
+        for (name, m) in &mut self.motors {
+            m.placed &= has(on, name);
+        }
         let extra = on.iter().map(|s| s.motor.clone());
         let extra = extra.filter(|name| !self.motors.contains_key(name));
         let missing = self.motors.iter().filter(|(_, m)| !m.placed);
@@ -256,16 +272,21 @@ impl Plugin {
             "LAG_GAIN" => self.gain = c.param("GAIN")?,
             "LAG_ENABLE" => {
                 // One that broke its limits is off until it is placed again.
-                let mut on = on_motors(p)?;
-                on.retain(|s| s.muted.is_some());
-                if !on.is_empty() || self.motors.values().any(|m| !m.placed) {
+                let on = on_motors(p)?;
+                let broken = on.iter().filter(|s| s.muted.is_some());
+                let broken: Vec<_> = broken.map(|s| s.motor.clone()).collect();
+                if !broken.is_empty() || !self.is_complete(&on) {
                     p.idle()?;
                 }
-                for s in on {
-                    p.clear_stage(STAGE, &s.motor)?;
+                for motor in broken {
+                    p.clear_stage(STAGE, &motor)?;
                 }
                 self.enabled = true;
                 self.stopped = None;
+                // Before `look_after`, for which one that was taken off by
+                // hand stays off.
+                let on = on_motors(p)?;
+                self.place_all(p, &on)?;
             }
             "LAG_DISABLE" => self.enabled = false,
             "LAG_STATUS" => {}

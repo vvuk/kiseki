@@ -68,7 +68,7 @@ mod wire;
 pub use kiseki_api;
 pub use kiseki_api::driver::DriverRegResult;
 pub use kiseki_api::ext::{MotionPositionResult as Position, SessionMove as Move};
-pub use kiseki_api::ext::{StageMotorState, StageState};
+pub use kiseki_api::ext::{StageGone, StageGoneBy, StageMotorState, StageState};
 pub use kiseki_api::{ApiError, Call, ErrorCode, Level};
 
 use kiseki_api::driver::{DriverRegReadParams, DriverRegWriteParams};
@@ -1085,7 +1085,7 @@ mod tests {
             "{e:?}"
         );
 
-        let state = json!({"stages": [{"name": "lead", "kind": "motor-offset", "error": null, "motors": []}]});
+        let state = json!({"stages": [{"name": "lead", "kind": "motor-offset", "error": null, "motors": [], "gone": []}]});
         d.send(&json!({"id": 6, "result": {"seq": 1, "generation": 1, "objects": {"ext.tune": state}}}));
         assert_eq!(p.stages().unwrap()[0].name, "lead");
         assert!(next(&mut d)["params"]["select"].get("ext.tune").is_some());

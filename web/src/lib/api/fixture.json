@@ -531,6 +531,12 @@
       "stages": [
         {
           "error": "lib/liblead.so: not found",
+          "gone": [
+            {
+              "by": "client",
+              "motor": "stepper-y"
+            }
+          ],
           "kind": "motor-offset",
           "motors": [
             {
@@ -2049,6 +2055,12 @@
           "stages": [
             {
               "error": "lib/liblead.so: not found",
+              "gone": [
+                {
+                  "by": "client",
+                  "motor": "stepper-y"
+                }
+              ],
               "kind": "motor-offset",
               "motors": [
                 {
@@ -5772,6 +5784,12 @@
           "stages": [
             {
               "error": "lib/liblead.so: not found",
+              "gone": [
+                {
+                  "by": "client",
+                  "motor": "stepper-y"
+                }
+              ],
               "kind": "motor-offset",
               "motors": [
                 {
@@ -6623,6 +6641,12 @@
           "stages": [
             {
               "error": "lib/liblead.so: not found",
+              "gone": [
+                {
+                  "by": "client",
+                  "motor": "stepper-y"
+                }
+              ],
               "kind": "motor-offset",
               "motors": [
                 {

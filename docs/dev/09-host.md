@@ -679,6 +679,11 @@ C ABI, and behind its feature `load` the loader.
 - The tag of a `stage.configure` lies with the instance in the machine
   (`OffsetCaller::tag`), so it is there as long as the instance is and says
   nothing of the plugin's current process.
+- The machine also keeps, per motor, which owner's stage was there and who
+  took it off (`OffsetGone`), changed under the same lock as the stage. At
+  the end of a session the daemon takes this over (`stages_gone`) and gives
+  it to the next machine before that is visible, so a plugin never sees a
+  machine that has forgotten a client's `stage.clear`.
 - The machine queues an event when a stage goes on a motor, is taken off,
   or stops being applied. The daemon logs them in that order
   (`publish_events`). A change that takes off no applied stage makes none.

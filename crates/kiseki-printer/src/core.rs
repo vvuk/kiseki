@@ -687,6 +687,9 @@ struct Shared {
     host_states: Mutex<BTreeMap<String, kiseki_api::ext::HostState>>,
     /// The motion stages of plugins, loaded (`core_stage.rs`).
     stages: Mutex<ext::stage::Libraries>,
+    /// What became of the stages of the last machine: the next one starts
+    /// with it.
+    stages_gone: Mutex<kiseki_machine::OffsetsGone>,
     /// Held by the thread that logs the machine's stage events.
     stage_events: Mutex<()>,
     /// The plugins of the config in use.
@@ -1715,6 +1718,7 @@ impl Daemon {
             run_plugins,
             host_states: Mutex::default(),
             stages: Mutex::default(),
+            stages_gone: Mutex::default(),
             stage_events: Mutex::default(),
             plugins: Mutex::new(cfg.as_ref().map(|c| c.plugins.clone()).unwrap_or_default()),
             actions: Monitor::new(clock, ActionInbox::default()),
@@ -5328,6 +5332,8 @@ impl CommandThread {
         m.set_recover_gate(Some(Arc::new(move || {
             gate.upgrade().is_none_or(|s| s.recover_allowed())
         })));
+        // Taken: what it says is old from here on.
+        m.motor_offsets_were(std::mem::take(&mut *lock(&s.stages_gone)));
         // An `estop` during bring-up (or latched before it: a reconnect
         // keeps the latch) is acted on under the lock that makes the
         // machine visible, so a stop either finds the machine (and halts
@@ -5398,7 +5404,7 @@ impl CommandThread {
             }
             m.set_recover_gate(None);
             // The log's last word on a stage is that it is off.
-            m.motor_offsets_gone("the session ended");
+            *lock(&s.stages_gone) = m.motor_offsets_gone("the session ended");
             ext::stage::publish_events(&s, &m);
             drop(m);
         }

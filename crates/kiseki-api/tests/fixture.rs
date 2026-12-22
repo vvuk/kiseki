@@ -696,6 +696,10 @@ fn kinds() -> Vec<(&'static str, Object)> {
                         violations: 1,
                         last_violation: Some("too large".into()),
                     }],
+                    gone: vec![ext::StageGone {
+                        motor: "stepper-y".into(),
+                        by: ext::StageGoneBy::Client,
+                    }],
                 }],
             }),
         ),

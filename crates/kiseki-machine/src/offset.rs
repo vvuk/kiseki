@@ -156,6 +156,11 @@ pub struct OffsetStatus {
     pub owner: String,
     /// [`OffsetCaller::tag`] of the install; empty: none, or no stage.
     pub tag: String,
+    /// The owners whose stage was on the motor and is not any more, with who
+    /// took it off; also from machines before this one
+    /// ([`crate::Machine::motor_offsets_were`]). An install removes its
+    /// owner's.
+    pub gone: Vec<(String, OffsetGone)>,
     /// It uses the motor's position, so a change of the position reference
     /// mutes it ([`MotorOffset::uses_position`]); `false` without a stage.
     pub uses_position: bool,
@@ -194,6 +199,21 @@ pub struct OffsetStatus {
     /// Trace samples dropped because the recorder was full.
     pub trace_dropped: u64,
 }
+
+/// Who took a stage off a motor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OffsetGone {
+    /// Its owner.
+    Owner,
+    /// Somebody in the owner's place ([`OffsetCaller::on_behalf`]), also when
+    /// the stage was not there at that moment.
+    OnBehalf,
+    /// Nobody: it went with its machine.
+    Machine,
+}
+
+/// [`OffsetStatus::gone`] by stepper, to carry over to the next machine.
+pub type OffsetsGone = Vec<(String, Vec<(String, OffsetGone)>)>;
 
 /// Who asks for a change of a motor's stage.
 #[derive(Clone, Copy)]
@@ -285,6 +305,8 @@ pub(crate) struct OffsetSlot {
     last_violation: Option<String>,
     /// Whose violations those are.
     counted: String,
+    /// See [`OffsetStatus::gone`].
+    pub gone: Vec<(String, OffsetGone)>,
     pub trace: Option<Trace>,
     trace_dropped: u64,
 }
@@ -301,6 +323,7 @@ impl OffsetSlot {
             self.violations = 0;
             self.last_violation = None;
         }
+        self.gone.retain(|g| g.0 != inst.owner);
         let old = self.inst.replace(inst);
         self.muted = None;
         self.evaluations = 0;
@@ -313,12 +336,28 @@ impl OffsetSlot {
     }
 
     /// Remove the instance (same condition as [`Self::install`]) and
-    /// return it.
+    /// return it. `by`: see [`OffsetStatus::gone`].
     #[must_use]
-    pub fn clear(&mut self) -> Option<Installed> {
+    pub fn clear(&mut self, by: OffsetGone) -> Option<Installed> {
+        self.note_gone(by);
         self.muted = None;
         self.controls.clear();
         self.inst.take()
+    }
+
+    /// The instance, if any, is about to go.
+    pub fn note_gone(&mut self, by: OffsetGone) {
+        if let Some(i) = &self.inst {
+            // An install has removed what was there of this owner.
+            self.gone.push((i.owner.clone(), by));
+        }
+    }
+
+    /// Somebody in `owner`'s place does not want its stage here, and it is not
+    /// here now.
+    pub fn note_unwanted(&mut self, owner: &str) {
+        self.gone.retain(|g| g.0 != owner);
+        self.gone.push((owner.to_string(), OffsetGone::OnBehalf));
     }
 
     pub fn installed(&self) -> Option<&Installed> {
@@ -425,6 +464,7 @@ impl OffsetSlot {
         OffsetStatus {
             installed: self.inst.is_some(),
             owner: self.owner().to_string(),
+            gone: self.gone.clone(),
             tag: self.inst.as_ref().map_or("", |i| &i.tag).to_string(),
             uses_position: self.inst.as_ref().is_some_and(|i| i.bounds.uses_position()),
             muted: self.muted.clone(),

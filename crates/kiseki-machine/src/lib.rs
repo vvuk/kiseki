@@ -70,7 +70,7 @@ pub use heater::{HeaterRun, HeaterStatus, HoldStats};
 pub use neopixel::{NeopixelStatus, PixelRange};
 pub use offset::{
     Band, MotorOffset, OffsetBounds, OffsetCaller, OffsetChange, OffsetControl, OffsetEvent,
-    OffsetStatus, TraceSample,
+    OffsetGone, OffsetStatus, OffsetsGone, TraceSample,
 };
 pub use peripherals::{FanStatus, LedStatus, SensorStatus};
 pub use probe::{PointProbe, ProbeKind};

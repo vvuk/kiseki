@@ -10,7 +10,9 @@
 use crate::host_process::{
     self, Rig, beside_the_tests, idle, line, load_on, log, logged, plugin, run, world,
 };
-use kiseki_api::ext::{ExtRestartParams, HostStatus, StageMotorState, StageState};
+use kiseki_api::ext::{
+    ExtRestartParams, HostStatus, StageClearParams, StageMotorState, StageState,
+};
 use kiseki_api::{AccelRecordParams, Call, ErrorCode, HomeParams, JobStartParams, Summary};
 use kiseki_config::{LoadOptions, PrinterConfig};
 use kiseki_printer::{HostLimits, LocalClient};
@@ -463,6 +465,37 @@ fn disabled_stays_disabled() {
     r.clock.sleep(Duration::from_secs(3));
     assert_eq!(leading(&c), ["stepper-x", "stepper-y"]);
     assert_eq!(logged(&c, "the lead is off"), 0, "{:#?}", log(&c));
+}
+
+/// The printer's owner takes the stage off one motor: no motor leads any more,
+/// over a new machine and a new start of the program, until it is asked for.
+#[test]
+fn a_stage_taken_off_by_hand_stays_off() {
+    let (r, c) = up("hand");
+    c.call(Call::StageClear(StageClearParams {
+        stage: "lag".into(),
+        motor: "stepper-x".into(),
+        plugin: Some(NAME.into()),
+    }))
+    .unwrap();
+    let off = || {
+        r.clock.sleep(Duration::from_secs(5));
+        assert_eq!(on_x(&c), None);
+        assert_eq!(leading(&c), [""; 0]);
+        let out = lines(&c);
+        assert!(out[0].contains("stepper-x: its stage was taken off by hand"));
+    };
+    off();
+    c.call(Call::SessionReconnect).unwrap();
+    off();
+    assert_eq!(logged(&c, "taken off by hand"), 1, "{:#?}", log(&c));
+    restart(&r, &c);
+    off();
+    run(&c, "LAG_ENABLE").unwrap();
+    assert_eq!(leading(&c), ["stepper-x", "stepper-y"]);
+    c.call(Call::SessionReconnect).unwrap();
+    r.clock.sleep(Duration::from_secs(5));
+    assert_eq!(leading(&c), ["stepper-x", "stepper-y"]);
 }
 
 /// A lag that the motor cannot follow is refused with the largest one that

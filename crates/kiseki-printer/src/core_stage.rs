@@ -20,9 +20,13 @@
 //! intake must not.
 
 use super::*;
-use kiseki_api::ext::{MAX_TAG, StageClearParams, StageMotorState, StageState};
+use kiseki_api::ext::{
+    MAX_TAG, StageClearParams, StageGone, StageGoneBy, StageMotorState, StageState,
+};
 use kiseki_config::plugin::{Control, PluginConfig, Stage};
-use kiseki_machine::{OffsetCaller, OffsetChange, OffsetControl, OffsetEvent, OffsetStatus};
+use kiseki_machine::{
+    OffsetCaller, OffsetChange, OffsetControl, OffsetEvent, OffsetGone, OffsetStatus,
+};
 use kiseki_stage::StageLibrary;
 
 /// The libraries by plugin and stage, or why one is not loaded.
@@ -93,6 +97,14 @@ pub(in crate::core) fn objects(
 ) -> Vec<(String, objects::PluginObj)> {
     let plugins = lock(&s.plugins);
     let libs = lock(&s.stages);
+    // With no machine, what the last one left.
+    let left = lock(&s.stages_gone);
+    let gone = left.iter().filter(|_| motors.is_empty());
+    let gone = gone.map(|(motor, g)| (motor, g));
+    let gone = gone.chain(motors.iter().map(|(motor, o)| (motor, &o.gone)));
+    let gone: Vec<(&String, &String, OffsetGone)> = gone
+        .flat_map(|(motor, g)| g.iter().map(move |(o, by)| (motor, o, *by)))
+        .collect();
     let state = |p: &PluginConfig, st: &Stage| StageState {
         name: st.name.clone(),
         kind: st.kind.clone(),
@@ -116,6 +128,18 @@ pub(in crate::core) fn objects(
                     .then(|| (o.held_back as f64 / o.evaluations as f64 * 1e3).round() / 1e3),
                 violations: o.violations,
                 last_violation: o.last_violation.clone(),
+            })
+            .collect(),
+        gone: gone
+            .iter()
+            .filter(|(_, o, _)| **o == owner(&p.name, &st.name))
+            .map(|(motor, _, by)| StageGone {
+                motor: (*motor).clone(),
+                by: match by {
+                    OffsetGone::Owner => StageGoneBy::Plugin,
+                    OffsetGone::OnBehalf => StageGoneBy::Client,
+                    OffsetGone::Machine => StageGoneBy::Machine,
+                },
             })
             .collect(),
     };
@@ -310,7 +334,9 @@ pub(super) fn run(
             if o.installed && !mine(o) {
                 return Err(refused(format!("{} has the stage {}", q.motor, o.owner)));
             }
-            if o.installed {
+            // A client's word counts also when the stage is not there now: the
+            // plugin would put it back.
+            if o.installed || on_behalf.is_some() {
                 m.motor_offset_clear_for(by, i).map_err(failed)?;
             }
         }

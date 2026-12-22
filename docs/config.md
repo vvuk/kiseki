@@ -2018,7 +2018,16 @@ ends, and the program finds it in `Printer::stages` when it starts again.
 and, for each motor it is on, its `tag`, `uses_position`, `muted`, the `controls`,
 `held_back` (the share of the motion in which the motor's queue had no room
 for the offset), `violations` and `last_violation`. The last two start again
-when another stage is put on the motor. After a violation, which is an
+when another stage is put on the motor. `gone` lists the motors that the
+stage was on and is not any more, with who took it off (`by`): `plugin` for
+the plugin itself, `client` for the owner of the printer (below), `machine`
+when the machine ended with it. The owner's `stage.clear` is noted as `client`
+also when the stage is not on the motor at that moment, because the plugin may
+be about to put it back. `client` stays over a new start of the
+machine or the plugin, until the plugin configures the stage again. The
+daemon forgets it when it ends. A plugin that keeps its stages in place by
+itself should leave a motor with `client` alone until it is asked. After a
+violation, which is an
 offset beyond the promised limits or a panic, the print stops as failed and
 the stage is muted.
 
@@ -2028,7 +2037,8 @@ printer can take it off with the API method `stage.clear`, which needs the
 names of the plugin, the stage and the motor (`plugin`, `stage`, `motor`)
 from a client that is not a plugin. As for the plugin itself, nothing may
 move or be queued: pause a print first, and it goes on without the stage
-when you resume it. The event log says which client took the stage off. A
+when you resume it. The event log says which client took the stage off, and
+the plugin finds it in `gone`. A
 plugin cannot take off another plugin's stage.
 
 A stage cannot be put on a motor of a motor group, on one that turns with

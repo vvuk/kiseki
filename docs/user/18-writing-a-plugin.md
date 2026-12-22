@@ -152,7 +152,9 @@ Five habits of the example are worth keeping:
   example reports it once and waits for `LAG_ENABLE`.
 * **What stops stays stopped.** When the stage has broken its limits, the
   print has failed for a reason. The example does not switch the lead on
-  again until somebody asks.
+  again until somebody asks. It does the same when the owner of the printer
+  took the stage off a motor by hand, which `gone` in the stage's state
+  says.
 * **All motors or none.** On a CoreXY, one belt that is corrected alone
   bends every corner. The example puts the stage on each motor switched
   off, and switches all of them on together. If one motor cannot have it, no

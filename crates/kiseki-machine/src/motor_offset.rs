@@ -12,8 +12,8 @@
 use crate::machine::{Inner, STEP_MARGIN, lock, step_cap};
 use crate::offset::{
     EVAL_MAX_RUN, Installed, MotorOffset, OffsetCaller, OffsetChange, OffsetControl, OffsetEvent,
-    OffsetStatus, SEGMENT_SHARE, Site, TRACE_MAX, Trace, TraceSample, WINDOW, check_stage,
-    declared,
+    OffsetGone, OffsetSlot, OffsetStatus, OffsetsGone, SEGMENT_SHARE, Site, TRACE_MAX, Trace,
+    TraceSample, WINDOW, check_stage, declared,
 };
 use crate::seg_budget::BucketParams;
 use crate::{Machine, MachineError, State};
@@ -345,7 +345,8 @@ impl Machine {
     }
 
     /// Remove motor `motor`'s stage. Refused while anything moves or is
-    /// queued. Nothing installed: nothing to do. On a faulted machine this
+    /// queued. Nothing installed: nothing to do, but that a clear in the
+    /// owner's place is noted ([`OffsetGone::OnBehalf`]). On a faulted machine this
     /// waits for the queue to be dropped, which follows at once.
     pub fn motor_offset_clear(&self, motor: usize) -> Result<(), MachineError> {
         self.clear_offset(None, motor)
@@ -373,12 +374,21 @@ impl Machine {
             g.offset_allowed(motor, by)
                 .map_err(|e| MachineError::Refused(format!("stepper `{name}`: {e}")))?;
         }
-        self.at_rest(&g, "clear a motor-offset stage")?;
-        if g.offsets[motor].installed().is_some() {
-            let who = by.and_then(|b| b.on_behalf).map(String::from);
-            g.offset_event(&[motor], OffsetChange::Off(who));
+        if g.offsets[motor].installed().is_none() {
+            // The owner may be about to put it there: it is to know.
+            if let Some(b) = by.filter(|b| b.on_behalf.is_some()) {
+                g.offsets[motor].note_unwanted(b.owner);
+            }
+            return Ok(());
         }
-        let old = g.offsets[motor].clear();
+        self.at_rest(&g, "clear a motor-offset stage")?;
+        let who = by.and_then(|b| b.on_behalf).map(String::from);
+        let gone = match who {
+            Some(_) => OffsetGone::OnBehalf,
+            None => OffsetGone::Owner,
+        };
+        g.offset_event(&[motor], OffsetChange::Off(who));
+        let old = g.offsets[motor].clear(gone);
         // As in an install.
         drop(g);
         drop(old);
@@ -460,12 +470,33 @@ impl Machine {
 
     /// The machine goes, and its stages with it: an event for those that were
     /// applied until now, with the reason `why`. Changes nothing else.
-    pub fn motor_offsets_gone(&self, why: &str) {
+    /// Returns what the next machine is to be told
+    /// ([`Self::motor_offsets_were`]). Once, as the last thing.
+    pub fn motor_offsets_gone(&self, why: &str) -> OffsetsGone {
         let mut g = lock(&self.inner);
         let on: Vec<usize> = (0..g.offsets.len())
             .filter(|&i| g.offsets[i].applied().is_some())
             .collect();
         g.offset_event(&on, OffsetChange::Off(Some(why.into())));
+        let Inner {
+            offsets, motors, ..
+        } = &mut *g;
+        let of = |(o, m): (&mut OffsetSlot, &crate::machine::Motor)| {
+            o.note_gone(OffsetGone::Machine);
+            (m.stepper.clone(), std::mem::take(&mut o.gone))
+        };
+        offsets.iter_mut().zip(motors.iter()).map(of).collect()
+    }
+
+    /// What became of the stages of the machine before this one, for
+    /// [`OffsetStatus::gone`]. Before anything is installed.
+    pub fn motor_offsets_were(&self, gone: OffsetsGone) {
+        let mut g = lock(&self.inner);
+        for (stepper, gone) in gone {
+            if let Some(i) = g.motors.iter().position(|m| m.stepper == stepper) {
+                g.offsets[i].gone = gone;
+            }
+        }
     }
 
     /// What happened to installed stages since the last call, oldest first

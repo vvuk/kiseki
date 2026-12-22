@@ -10,7 +10,8 @@ use crate::host_process::{
     Rig, again, idle, kill, library, line, load, log, logged, plugin, ready, restart, run, world,
 };
 use kiseki_api::ext::{
-    HostStatus, StageClearParams, StageConfigureParams, StageMotorState, StageSetParams, StageState,
+    HostStatus, StageClearParams, StageConfigureParams, StageGone, StageGoneBy, StageMotorState,
+    StageSetParams, StageState,
 };
 use kiseki_api::{ApiError, Call, ErrorCode, HomeParams, JobStartParams, Summary};
 use kiseki_config::PrinterConfig;
@@ -277,6 +278,60 @@ fn the_owner_takes_off_the_stage_of_a_plugin_that_is_gone() {
     let off: Vec<_> = l.iter().filter(|l| l.contains("is taken off")).collect();
     let who = "plugin tune: stage lead is taken off stepper-x (by client ";
     assert!(off.len() == 1 && off[0].contains(who), "{l:#?}");
+}
+
+/// Who took a stage off a motor last: the plugin, a client, or the end of
+/// the machine. A client's word stays over a new machine and a new process,
+/// also while there is no machine, until the plugin configures the stage
+/// again.
+#[test]
+fn the_state_says_why_a_motor_has_no_stage_any_more() {
+    let (r, c) = up("why");
+    let gone = |c: &LocalClient| -> Vec<(String, StageGoneBy)> {
+        let s = c.state().unwrap().ext["tune"]["stages"].clone();
+        let s: Vec<StageState> = serde_json::from_value(s).unwrap();
+        assert!(s[1].gone.is_empty(), "the other stage never was there");
+        let of = |g: &StageGone| (g.motor.clone(), g.by);
+        s[0].gone.iter().map(of).collect()
+    };
+    let is = |by: StageGoneBy| vec![("stepper-x".to_string(), by)];
+    assert_eq!(gone(&c), []);
+    lead(&c, "DO=configure").unwrap();
+    assert_eq!(gone(&c), []);
+    assert_eq!(lead(&c, "DO=clear"), None);
+    assert_eq!(gone(&c), is(StageGoneBy::Plugin));
+    lead(&c, "DO=configure").unwrap();
+    assert_eq!(gone(&c), []);
+    let reconnect = || {
+        c.call(Call::SessionReconnect).unwrap();
+        r.clock.sleep(Duration::from_secs(3));
+        ready(&c);
+    };
+    reconnect();
+    assert_eq!(gone(&c), is(StageGoneBy::Machine));
+    let clear = || {
+        c.call(Call::StageClear(StageClearParams {
+            stage: "lead".into(),
+            motor: "stepper-x".into(),
+            plugin: Some("tune".into()),
+        }))
+        .unwrap();
+    };
+    // It is not there now, but the plugin may be about to put it back.
+    clear();
+    assert_eq!(gone(&c), is(StageGoneBy::Client));
+    lead(&c, "DO=configure").unwrap();
+    assert_eq!(gone(&c), []);
+    clear();
+    assert_eq!(gone(&c), is(StageGoneBy::Client));
+    // Nothing is there: the plugin itself took nothing off.
+    lead(&c, "DO=clear");
+    reconnect();
+    reconnect();
+    again(&r, &c, "ok");
+    assert_eq!(gone(&c), is(StageGoneBy::Client));
+    lead(&c, "DO=configure").unwrap();
+    assert_eq!(gone(&c), []);
 }
 
 #[test]

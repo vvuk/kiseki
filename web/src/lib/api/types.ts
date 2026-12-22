@@ -1154,6 +1154,12 @@ export interface StageState {
   /** Why its library is not loaded; null: it is. */
   error: S;
   motors: StageMotorState[];
+  /** Motors it was on; in neither list: it has not been there since the daemon started. */
+  gone: StageGone[];
+}
+export interface StageGone {
+  motor: string;
+  by: 'plugin' | 'client' | 'machine';
 }
 export interface StageMotorState {
   motor: string;

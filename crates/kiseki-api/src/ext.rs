@@ -250,6 +250,32 @@ pub struct StageState {
     pub error: Option<String>,
     /// The motors it is on.
     pub motors: Vec<StageMotorState>,
+    /// The motors it was on and is not any more, since the daemon started. A
+    /// motor that is neither here nor in `motors` has not had the stage.
+    pub gone: Vec<StageGone>,
+}
+
+/// A motor that a stage was on.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct StageGone {
+    /// The motor.
+    pub motor: String,
+    /// Who took the stage off.
+    pub by: StageGoneBy,
+}
+
+/// Who took a stage off a motor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum StageGoneBy {
+    /// The plugin itself.
+    Plugin,
+    /// A client, in the name of the printer's owner, also when the stage was
+    /// not on the motor at that moment. This stays over a new start of the
+    /// machine, until the plugin configures the stage again.
+    Client,
+    /// Nobody: the machine that it was on ended.
+    Machine,
 }
 
 /// A stage on a motor.
