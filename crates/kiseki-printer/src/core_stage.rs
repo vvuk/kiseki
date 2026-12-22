@@ -20,7 +20,7 @@
 //! intake must not.
 
 use super::*;
-use kiseki_api::ext::{StageClearParams, StageMotorState, StageState};
+use kiseki_api::ext::{MAX_TAG, StageClearParams, StageMotorState, StageState};
 use kiseki_config::plugin::{Control, PluginConfig, Stage};
 use kiseki_machine::{OffsetCaller, OffsetChange, OffsetControl, OffsetEvent, OffsetStatus};
 use kiseki_stage::StageLibrary;
@@ -106,6 +106,7 @@ pub(in crate::core) fn objects(
             .filter(|(_, o)| o.installed && o.owner == owner(&p.name, &st.name))
             .map(|(motor, o)| StageMotorState {
                 motor: motor.clone(),
+                tag: o.tag.clone(),
                 uses_position: o.uses_position,
                 muted: o.muted.clone(),
                 controls: names(st).zip(o.controls.iter().copied()).collect(),
@@ -248,8 +249,18 @@ pub(super) fn run(
     let by = OffsetCaller {
         owner: &owner,
         on_behalf,
+        tag: match call {
+            Call::StageConfigure(q) => &q.tag,
+            _ => "",
+        },
         allowed,
     };
+    if by.tag.len() > MAX_TAG {
+        return Err(refused(format!(
+            "a tag of {} bytes, at most {MAX_TAG}",
+            by.tag.len()
+        )));
+    }
     let motors = m.motor_offsets();
     let mine = |o: &OffsetStatus| o.installed && o.owner == owner;
     let at = match motor {

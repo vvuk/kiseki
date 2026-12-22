@@ -161,6 +161,7 @@ fn a_plugin_configures_controls_and_clears_its_stage() {
 
     let m = lead(&c, "DO=configure").unwrap();
     assert_eq!((m.muted.clone(), m.held_back), (None, None));
+    assert_eq!(m.tag, "lead 0.0005");
     assert_eq!(m.controls, [("gain".to_string(), 1.0)].into());
     let t = traced(&r, || drop(run(&c, "G1 X60 F6000").unwrap()));
     assert!(near(seconds(&t), 0.0005), "{}", seconds(&t));
@@ -302,6 +303,11 @@ fn refusals_say_why() {
         (
             "DO=configure TEXT=\"panic\"",
             "panic: in eval, as the test asked",
+        ),
+        // The test plugin's tag is the text.
+        (
+            &format!("DO=configure TEXT=\"lead 0.{}5\"", "0".repeat(60)),
+            "a tag of 68 bytes, at most 64",
         ),
         // More than the motor's queue and link give.
         ("DO=configure TEXT=\"ripple 1 6 8000\"", "segments/s, "),
@@ -453,7 +459,8 @@ fn a_stage_outlives_its_extension() {
     assert!(near(seconds(&t), 0.0005), "{}", seconds(&t));
     assert_eq!(logged(&c, "started again in 1 s"), 1);
     r.wait(&c, HostStatus::Ready);
-    assert_eq!(lead(&c, "").unwrap().muted, None);
+    let m = lead(&c, "").unwrap();
+    assert_eq!((m.muted, m.tag.as_str()), (None, "lead 0.0005"));
     c.call(Call::MachineHome(HomeParams {
         axes: vec!["x".into()],
     }))

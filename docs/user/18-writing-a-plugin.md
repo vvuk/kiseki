@@ -160,7 +160,9 @@ Five habits of the example are worth keeping:
 * **The program may start in the middle of anything.** The stage stays in
   force without the program, also during a print. A new start asks Kiseki
   which motors have it, takes over the gain in force, and takes the stage
-  off a motor that should have none.
+  off a motor that should have none. It gives each stage its lag as a *tag*
+  when it configures it, so that `LAG_STATUS` can say which lag a stage
+  from before has.
 
 The state has no field that says that nothing moves any more, so the
 example asks again once a second. Keep what it does then small: it reads two

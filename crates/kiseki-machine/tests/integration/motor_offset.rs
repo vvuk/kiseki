@@ -2424,6 +2424,7 @@ fn a_caller_that_was_replaced_changes_nothing() {
     let by = |allowed| OffsetCaller {
         owner: "p/s",
         on_behalf: None,
+        tag: "",
         allowed,
     };
     refused(

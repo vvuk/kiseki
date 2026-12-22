@@ -1157,6 +1157,8 @@ export interface StageState {
 }
 export interface StageMotorState {
   motor: string;
+  /** What the plugin called the instance; empty: nothing. */
+  tag: string;
   /** False: a change of the motor's position reference does not mute it. */
   uses_position: boolean;
   /** Why it is not applied until it is configured again; null: applied. */
@@ -1396,6 +1398,8 @@ export interface Methods {
       params_len: number;
       controls: { [name: string]: number };
       reference_epoch: N;
+      /** At most 64 bytes. */
+      tag: string;
     };
     result: Empty;
   };

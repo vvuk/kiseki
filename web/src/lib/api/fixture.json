@@ -541,6 +541,7 @@
               "last_violation": "too large",
               "motor": "stepper-x",
               "muted": "home",
+              "tag": "lead 0.001",
               "uses_position": true,
               "violations": 1
             }
@@ -1169,7 +1170,8 @@
         "motor": "stepper-x",
         "params_len": 16,
         "reference_epoch": 4294967300,
-        "stage": "lead"
+        "stage": "lead",
+        "tag": "lead 0.001"
       }
     },
     "stage.set": {
@@ -2057,6 +2059,7 @@
                   "last_violation": "too large",
                   "motor": "stepper-x",
                   "muted": "home",
+                  "tag": "lead 0.001",
                   "uses_position": true,
                   "violations": 1
                 }
@@ -5779,6 +5782,7 @@
                   "last_violation": "too large",
                   "motor": "stepper-x",
                   "muted": "home",
+                  "tag": "lead 0.001",
                   "uses_position": true,
                   "violations": 1
                 }
@@ -6629,6 +6633,7 @@
                   "last_violation": "too large",
                   "motor": "stepper-x",
                   "muted": "home",
+                  "tag": "lead 0.001",
                   "uses_position": true,
                   "violations": 1
                 }

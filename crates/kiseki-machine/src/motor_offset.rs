@@ -314,6 +314,7 @@ impl Machine {
         self.at_rest(&g, INSTALL)?;
         let old = g.offsets[motor].install(Installed {
             owner: by.owner.to_string(),
+            tag: by.tag.to_string(),
             stage,
             bounds,
             ranges: controls.to_vec(),

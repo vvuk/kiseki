@@ -80,7 +80,7 @@ fn main() -> Result<(), Error> {
         // says.
         "own-stage" => {
             let text = std::fs::read_to_string("own")?;
-            let r = p.configure_stage("lead", "stepper-x", text.as_bytes(), &[], None);
+            let r = p.configure_stage("lead", "stepper-x", text.as_bytes(), &[], None, "");
             p.log(Level::Info, &format!("own `{text}`: {r:?}"))?;
         }
         _ => eprintln!("up"),
@@ -223,7 +223,7 @@ fn keep_stage(mut p: Printer) -> Result<(), Error> {
         let on = &p.objects()["ext.tune"]["stages"][0]["motors"][0];
         let muted = on["muted"].as_str().map(String::from);
         if homed && (on.is_null() || muted.is_some()) {
-            let r = p.configure_stage("lead", "stepper-x", b"lead 0.0005", &[], None);
+            let r = p.configure_stage("lead", "stepper-x", b"lead 0.0005", &[], None, "");
             // A refusal: it moves, or a command goes first. Tried again.
             if r.is_ok() {
                 p.log(Level::Info, &format!("kept, it was {muted:?}"))?;
@@ -265,11 +265,11 @@ fn stage(p: &mut Printer, c: &Command) -> Result<Vec<String>, Error> {
         // As a plugin should: at rest.
         "configure" => {
             p.idle()?;
-            p.configure_stage(&name, &motor, text.as_bytes(), &given, None)?;
+            p.configure_stage(&name, &motor, text.as_bytes(), &given, None, &text)?;
         }
         "configure-moving" => {
             x(p, 60.0, 5.0)?;
-            p.configure_stage(&name, &motor, text.as_bytes(), &given, None)?;
+            p.configure_stage(&name, &motor, text.as_bytes(), &given, None, &text)?;
         }
         "clear" => {
             p.idle()?;
@@ -298,7 +298,7 @@ fn stage(p: &mut Printer, c: &Command) -> Result<Vec<String>, Error> {
                 p.gcode("G28 X")?;
                 p.idle()?;
             }
-            p.configure_stage(&name, &motor, text.as_bytes(), &[], epoch)?;
+            p.configure_stage(&name, &motor, text.as_bytes(), &[], epoch, "")?;
         }
         // The bytes are missing, or are others than were said.
         "broken" => {

@@ -154,6 +154,8 @@ pub struct OffsetStatus {
     /// Whose it is ([`crate::Machine::motor_offset_install_for`]); empty:
     /// nobody's in particular.
     pub owner: String,
+    /// [`OffsetCaller::tag`] of the install; empty: none, or no stage.
+    pub tag: String,
     /// It uses the motor's position, so a change of the position reference
     /// mutes it ([`MotorOffset::uses_position`]); `false` without a stage.
     pub uses_position: bool,
@@ -201,6 +203,8 @@ pub struct OffsetCaller<'a> {
     /// Who asks in the owner's place: the reason that
     /// [`OffsetChange::Off`] gives.
     pub on_behalf: Option<&'a str>,
+    /// What an install puts there, in the owner's words, for the status.
+    pub tag: &'a str,
     /// Asked under the machine lock right before the change; an error
     /// refuses it. The checks of an install, and the wait for the lock, take
     /// long enough for a caller to be replaced by its successor.
@@ -213,6 +217,7 @@ impl<'a> OffsetCaller<'a> {
         Self {
             owner,
             on_behalf: None,
+            tag: "",
             allowed: &|| Ok(()),
         }
     }
@@ -248,6 +253,7 @@ pub enum OffsetChange {
 pub(crate) struct Installed {
     /// See [`OffsetStatus::owner`].
     pub owner: String,
+    pub tag: String,
     pub stage: Arc<dyn MotorOffset>,
     pub bounds: OffsetBounds,
     pub ranges: Vec<OffsetControl>,
@@ -419,6 +425,7 @@ impl OffsetSlot {
         OffsetStatus {
             installed: self.inst.is_some(),
             owner: self.owner().to_string(),
+            tag: self.inst.as_ref().map_or("", |i| &i.tag).to_string(),
             uses_position: self.inst.as_ref().is_some_and(|i| i.bounds.uses_position()),
             muted: self.muted.clone(),
             controls: self.controls.clone(),
@@ -1443,6 +1450,7 @@ mod tests {
         }
         let inst = Installed {
             owner: String::new(),
+            tag: String::new(),
             stage: Arc::new(One),
             bounds: One.bounds(),
             ranges: Vec::new(),

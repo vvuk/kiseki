@@ -676,6 +676,9 @@ C ABI, and behind its feature `load` the loader.
   does not use the position: a change during the checks matters no more than
   one after them. The daemon learns that only from the instance, so a number
   that the plugin gave is compared for every stage.
+- The tag of a `stage.configure` lies with the instance in the machine
+  (`OffsetCaller::tag`), so it is there as long as the instance is and says
+  nothing of the plugin's current process.
 - The machine queues an event when a stage goes on a motor, is taken off,
   or stops being applied. The daemon logs them in that order
   (`publish_events`). A change that takes off no applied stage makes none.

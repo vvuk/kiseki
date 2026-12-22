@@ -203,7 +203,16 @@ pub struct StageConfigureParams {
     /// this call only.
     #[serde(default)]
     pub reference_epoch: Option<u64>,
+    /// What the instance is, in the plugin's words, at most [`MAX_TAG`]
+    /// bytes: a value it was made with or a hash of its parameters.
+    /// [`StageMotorState::tag`] gives it back as long as the instance is
+    /// there, also to a later start of the plugin.
+    #[serde(default)]
+    pub tag: String,
 }
+
+/// The longest [`StageConfigureParams::tag`], bytes.
+pub const MAX_TAG: usize = 64;
 
 /// `stage.clear` parameters: take a stage off a motor.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -248,6 +257,9 @@ pub struct StageState {
 pub struct StageMotorState {
     /// The motor, as `stage.configure` names it.
     pub motor: String,
+    /// What the plugin called the instance when it configured it; empty:
+    /// nothing.
+    pub tag: String,
     /// The stage uses the motor's position, so it is muted when the position
     /// reference changes; `false`: it goes on, and only a violation mutes it.
     pub uses_position: bool,

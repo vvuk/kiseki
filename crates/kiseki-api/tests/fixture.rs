@@ -688,6 +688,7 @@ fn kinds() -> Vec<(&'static str, Object)> {
                     error: Some("lib/liblead.so: not found".into()),
                     motors: vec![ext::StageMotorState {
                         motor: "stepper-x".into(),
+                        tag: "lead 0.001".into(),
                         uses_position: true,
                         muted: Some("home".into()),
                         controls: controls(),
@@ -960,6 +961,7 @@ fn fixture() -> Value {
             params_len: 16,
             controls: controls(),
             reference_epoch: Some(4_294_967_300),
+            tag: "lead 0.001".into(),
         }),
         Call::StageClear(ext::StageClearParams {
             stage: "lead".into(),

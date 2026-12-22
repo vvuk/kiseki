@@ -1976,6 +1976,11 @@ refused if the motor was enabled, released or homed since; measure again
 and repeat the call. The daemon itself refuses a stage when that happens
 while the stage is made and checked.
 
+The last argument of `configure_stage` is a tag: up to 64 bytes in your own
+words, for example the value that the stage was made with, or a hash of the
+parameters. The state gives it back with the stage. A program that starts
+again and finds its stage in force can so tell which one it is.
+
 A stage that uses the position stops being applied when the motor's position
 reference changes: when the motor is enabled, released or homed, or after a
 fault. The state then says why (`muted`), and the stage stays off until the
@@ -2010,7 +2015,7 @@ motors, up to about 2 s later. A stage keeps working when the program
 ends, and the program finds it in `Printer::stages` when it starts again.
 
 `ext.<plugin>.stages` lists each stage with `error` (why it is not loaded)
-and, for each motor it is on, `uses_position`, `muted`, the `controls`,
+and, for each motor it is on, its `tag`, `uses_position`, `muted`, the `controls`,
 `held_back` (the share of the motion in which the motor's queue had no room
 for the offset), `violations` and `last_violation`. The last two start again
 when another stage is put on the motor. After a violation, which is an

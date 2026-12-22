@@ -79,8 +79,8 @@ struct Plugin {
 struct Motor {
     /// Seconds, more than 0.
     lag: f64,
-    /// The stage on the motor is this program's, with this lag. One that was
-    /// there before may have another.
+    /// The stage on the motor is this program's. One that was there before
+    /// may have another lag, or be of an older build.
     placed: bool,
 }
 
@@ -135,8 +135,10 @@ fn place(p: &mut Printer, motor: &str, lag: f64) -> Result<(), Error> {
         return p.clear_stage(STAGE, motor);
     }
     let params = stage(p, motor, lag)?.to_params();
-    // No `reference_epoch`: the stage does not use the position.
-    p.configure_stage(STAGE, motor, &params, &[("enabled", 0.0)], None)
+    // No `reference_epoch`: the stage does not use the position. The lag as
+    // its tag, for the status after a new start of this program.
+    let controls = [("enabled", 0.0)];
+    p.configure_stage(STAGE, motor, &params, &controls, None, &lag.to_string())
 }
 
 impl Plugin {
@@ -278,7 +280,9 @@ impl Plugin {
 
     /// The answer to `LAG_STATUS`, from what is on the motors.
     fn status(&self, on: &[StageMotorState]) -> Vec<String> {
-        const EARLIER: &str = "on, with the lag of an earlier start until nothing moves";
+        let earlier =
+            |s: &StageMotorState| format!("on, with a lag of {} s until nothing moves", s.tag);
+        let waits = "waits until the machine is up and at rest";
         let mut lines = Vec::new();
         if let Some(why) = &self.stopped {
             lines.push(format!("stopped: {why}. LAG_ENABLE tries again"));
@@ -287,12 +291,13 @@ impl Plugin {
             let state = match on.iter().find(|s| s.motor == *name) {
                 _ if self.stopped.is_some() => "off".into(),
                 _ if !self.enabled => "disabled".into(),
-                _ if !self.is_complete(on) => "waits until the machine is up and at rest".into(),
-                Some(s) if m.placed => {
+                _ if !self.is_complete(on) => waits.into(),
+                None => waits.into(),
+                Some(s) if s.tag == m.lag.to_string() => {
                     let held = s.held_back.unwrap_or_default() * 100.0;
                     format!("on, held back in {held:.1} % of the motion")
                 }
-                _ => EARLIER.into(),
+                Some(s) => earlier(s),
             };
             lines.push(format!(
                 "{name}: lag {} s, gain {}: {state}",
@@ -300,7 +305,10 @@ impl Plugin {
             ));
         }
         for s in on.iter().filter(|s| !self.motors.contains_key(&s.motor)) {
-            let state = if self.leads(on) { EARLIER } else { "off" };
+            let state = match self.leads(on) {
+                true => earlier(s),
+                false => "off".into(),
+            };
             lines.push(format!("{}: {state}", s.motor));
         }
         if lines.is_empty() {
@@ -386,6 +394,7 @@ mod tests {
     fn the_status_says_what_is_on_the_motors() {
         let on = |motor: &str| StageMotorState {
             motor: motor.into(),
+            tag: "0.002".into(),
             uses_position: false,
             muted: None,
             controls: BTreeMap::new(),
@@ -404,17 +413,17 @@ mod tests {
         };
         let waits = "x: lag 0.001 s, gain 1: waits until the machine is up and at rest";
         is(&plugin, &[], &[waits]);
-        let earlier = "on, with the lag of an earlier start until nothing moves";
+        let earlier = "on, with a lag of 0.002 s until nothing moves";
         let x = format!("x: lag 0.001 s, gain 1: {earlier}");
         let y = format!("y: {earlier}");
         is(&plugin, &[on("x"), on("y")], &[&x, &y]);
-        plugin.motors.get_mut("x").unwrap().placed = true;
-        let x = "x: lag 0.001 s, gain 1: on, held back in 25.0 % of the motion";
+        plugin.motors.get_mut("x").unwrap().lag = 0.002;
+        let x = "x: lag 0.002 s, gain 1: on, held back in 25.0 % of the motion";
         is(&plugin, &[on("x")], &[x]);
         plugin.enabled = false;
-        is(&plugin, &[on("x")], &["x: lag 0.001 s, gain 1: disabled"]);
+        is(&plugin, &[on("x")], &["x: lag 0.002 s, gain 1: disabled"]);
         plugin.stopped = Some("why".into());
-        let x = "x: lag 0.001 s, gain 1: off";
+        let x = "x: lag 0.002 s, gain 1: off";
         is(
             &plugin,
             &[on("x")],

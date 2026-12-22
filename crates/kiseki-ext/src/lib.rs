@@ -679,6 +679,11 @@ impl Printer {
     /// `steppers.<motor>` or [`Self::read_driver_register`]. Refused when the
     /// motor was enabled, released or homed since; measure again then.
     ///
+    /// `tag`: what the instance is, in your words, at most 64 bytes, or `""`:
+    /// a value it is made with or a hash of `params`. [`Self::stages`] gives
+    /// it back, also to a later start of this program, which can so tell
+    /// whether the stage it finds is the one it would configure.
+    ///
     /// The stage stays when this program ends. It is off (`muted`) once the
     /// motor's position reference is another one (enabled, homed), until it
     /// is configured again. A stage that does not use the position
@@ -690,6 +695,7 @@ impl Printer {
         params: &[u8],
         controls: &[(&str, f64)],
         epoch: Option<u64>,
+        tag: &str,
     ) -> Result<(), Error> {
         let len = params.len();
         if len > MAX_MESSAGE {
@@ -701,6 +707,7 @@ impl Printer {
             params_len: len as u32,
             controls: named(controls),
             reference_epoch: epoch,
+            tag: tag.into(),
         });
         let id = self.send(&call)?;
         if len > 0 {
@@ -1037,9 +1044,10 @@ mod tests {
             b"\x00\xff\n",
             &[("gain", 0.5)],
             Some(7),
+            "half",
         )
         .unwrap();
-        p.configure_stage("lead", "stepper-x", b"", &[], None)
+        p.configure_stage("lead", "stepper-x", b"", &[], None, "")
             .unwrap();
         p.set_stage("lead", None, &[("gain", 1.0)]).unwrap();
         p.clear_stage("lead", "stepper-x").unwrap();
@@ -1047,6 +1055,7 @@ mod tests {
         assert_eq!(m["method"], "stage.configure");
         assert_eq!(m["params"]["params_len"], 3);
         assert_eq!(m["params"]["reference_epoch"], 7);
+        assert_eq!(m["params"]["tag"], "half");
         assert_eq!(m["params"]["controls"], json!({"gain": 0.5}));
         let mut b = [0; FRAME_HEADER + 3];
         d.0.read_exact(&mut b).unwrap();
@@ -1063,7 +1072,14 @@ mod tests {
         );
         assert_eq!(next(&mut d)["method"], "stage.clear");
         // Too many are refused here, before anything is sent.
-        let e = p.configure_stage("lead", "stepper-x", &vec![0; MAX_MESSAGE + 1], &[], None);
+        let e = p.configure_stage(
+            "lead",
+            "stepper-x",
+            &vec![0; MAX_MESSAGE + 1],
+            &[],
+            None,
+            "",
+        );
         assert!(
             matches!(e, Err(ref e) if e.to_string().contains("at most")),
             "{e:?}"
