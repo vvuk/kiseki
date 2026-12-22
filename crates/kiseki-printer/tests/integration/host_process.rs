@@ -72,7 +72,111 @@ pub(crate) fn load_on(dir: &Path, base: &str, plugins: &str) -> PrinterConfig {
 }
 
 pub(crate) fn plugin() -> &'static Path {
-    Path::new(env!("CARGO_BIN_EXE_test-plugin"))
+    static CHECKED: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    CHECKED.get_or_init(|| {
+        let own = Path::new(env!("CARGO_MANIFEST_DIR")).join("test-plugin/main.rs");
+        program(env!("CARGO_BIN_EXE_test-plugin").into(), own)
+    })
+}
+
+/// A shared library that the build of the workspace's tests made as the
+/// example `name` of `kiseki-stage`.
+pub(crate) fn library(name: &str) -> PathBuf {
+    let p = beside_the_tests(&format!("examples/lib{name}.so"));
+    let sources = sources_of(&format!("lib{name}"));
+    not_older(p, sources)
+}
+
+/// The program `p` of a plugin, built from `main` and the client crate.
+pub(crate) fn program(p: PathBuf, main: PathBuf) -> PathBuf {
+    not_older(p, sources_of_program(main))
+}
+
+/// The sources of a plugin's program whose own is `main`. Cargo lists none for
+/// a program that the tests only use. The example `tune` of the client crate
+/// has the same crates; its own file is in no other program.
+fn sources_of_program(main: PathBuf) -> Vec<PathBuf> {
+    let mut sources = sources_of("tune");
+    let all = sources.len();
+    sources.retain(|s| !s.ends_with("examples/tune/main.rs"));
+    assert_eq!(
+        sources.len() + 1,
+        all,
+        "the example's own file: {sources:?}"
+    );
+    sources.push(main);
+    sources
+}
+
+/// A program is compared with what it is built from and nothing else, and one
+/// that is older than any of it is refused.
+#[test]
+fn a_stale_program_is_refused() {
+    let own = Path::new(env!("CARGO_MANIFEST_DIR")).join("test-plugin/main.rs");
+    let sources = sources_of_program(own.clone());
+    let has = |end: &str| sources.iter().any(|s| s.ends_with(end));
+    assert!(has("kiseki-ext/src/lib.rs") && has("kiseki-api/src/lib.rs"));
+    assert!(
+        sources.contains(&own) && !has("tune/main.rs"),
+        "{sources:?}"
+    );
+
+    let dir = std::env::temp_dir().join(format!("kiseki-stale-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let [source, built] = ["source", "built"].map(|n| dir.join(n));
+    std::fs::write(&source, "").unwrap();
+    std::fs::write(&built, "").unwrap();
+    not_older(built.clone(), vec![source.clone()]);
+    // Changed after the build, with its old file time put back.
+    let old = std::fs::metadata(&source).unwrap().modified().unwrap();
+    // The file system's clock is coarse.
+    #[allow(clippy::disallowed_methods)]
+    std::thread::sleep(Duration::from_millis(50));
+    let f = std::fs::File::create(&source).unwrap();
+    f.set_modified(old).unwrap();
+    let stale = std::panic::catch_unwind(|| not_older(built, vec![source]));
+    let _ = std::fs::remove_dir_all(dir);
+    let why = *stale.unwrap_err().downcast::<String>().unwrap();
+    assert!(why.contains("is older than"), "{why}");
+}
+
+/// `name` below the directory in which cargo puts what it builds for tests.
+pub(crate) fn beside_the_tests(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_BIN_EXE_test-plugin")).with_file_name(name)
+}
+
+/// The sources of an example, those of the workspace's own crates that it
+/// depends on included: cargo writes them beside it.
+fn sources_of(example: &str) -> Vec<PathBuf> {
+    let p = beside_the_tests(&format!("examples/{example}.d"));
+    let list = std::fs::read_to_string(&p)
+        .unwrap_or_else(|e| panic!("{}: {e}: build the workspace's tests", p.display()));
+    let (_, sources) = list.trim_end().split_once(": ").unwrap();
+    // A space in a path is written `\ `.
+    let sources = sources.replace("\\ ", "\0");
+    let each = sources.split(' ').map(|s| s.replace('\0', " ").into());
+    each.collect()
+}
+
+/// `p`, which must be younger than every one of `sources`. A build of one
+/// package alone leaves the files of the others as they were, and cargo takes a
+/// source with an old file time for unchanged: a test would pass on code that is
+/// not there any more. The time looked at is that of the last change of any
+/// kind (`ctime`), which nothing sets back.
+fn not_older(p: PathBuf, sources: Vec<PathBuf>) -> PathBuf {
+    use std::os::unix::fs::MetadataExt as _;
+    let of = |p: &Path| std::fs::metadata(p).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
+    let made = of(&p);
+    for s in sources {
+        let m = of(&s);
+        assert!(
+            (m.ctime(), m.ctime_nsec()) <= (made.mtime(), made.mtime_nsec()),
+            "{} is older than {}: `touch` that file and build the workspace's tests",
+            p.display(),
+            s.display()
+        );
+    }
+    p
 }
 
 /// For the tests of a hang, which wait it out in real time. Everything

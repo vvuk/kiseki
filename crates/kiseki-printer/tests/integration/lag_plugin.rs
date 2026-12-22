@@ -7,7 +7,9 @@
 //! motor, not on what the plugin or the machine report.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
-use crate::host_process::{Rig, idle, line, load_on, log, logged, plugin, run, world};
+use crate::host_process::{
+    self, Rig, beside_the_tests, idle, line, load_on, log, logged, plugin, run, world,
+};
 use kiseki_api::ext::{ExtRestartParams, HostStatus, StageMotorState, StageState};
 use kiseki_api::{AccelRecordParams, Call, ErrorCode, HomeParams, JobStartParams, Summary};
 use kiseki_config::{LoadOptions, PrinterConfig};
@@ -29,13 +31,6 @@ fn source() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/plugins/lag-compensation")
 }
 
-/// A file that the build of the workspace's tests made.
-fn built(name: &str) -> PathBuf {
-    let p = plugin().with_file_name(name);
-    assert!(p.is_file(), "{}: build the workspace's tests", p.display());
-    p
-}
-
 /// The plugin as its README installs it, with `library` as its library, in
 /// a printer config with the option `lag` and `more`.
 fn config(dir: &Path, library: &str, lag: &str, more: &str) -> PrinterConfig {
@@ -52,9 +47,15 @@ fn config_on(base: &str, dir: &Path, library: &str, lag: &str, more: &str) -> Pr
     }
     std::fs::copy(source().join("plugin.kdl"), d.join("plugin.kdl")).unwrap();
     let program = d.join("bin/lag_compensation");
+    let built = beside_the_tests(NAME);
+    let built = host_process::program(built, source().join("src/main.rs"));
     let _ = std::fs::remove_file(&program);
-    std::os::unix::fs::symlink(built("lag_compensation"), program).unwrap();
-    std::fs::copy(built(library), d.join("lib/liblag_compensation.so")).unwrap();
+    std::os::unix::fs::symlink(built, program).unwrap();
+    std::fs::copy(
+        host_process::library(library),
+        d.join("lib/liblag_compensation.so"),
+    )
+    .unwrap();
     load_on(
         dir,
         base,
@@ -63,7 +64,7 @@ fn config_on(base: &str, dir: &Path, library: &str, lag: &str, more: &str) -> Pr
 }
 
 /// The plugin's `src/lib.rs`, built as an example of `kiseki-stage`.
-const LIBRARY: &str = "examples/liblag_compensation.so";
+const LIBRARY: &str = NAME;
 
 fn up_with(tag: &str, library: &str, lag: &str) -> (Rig, LocalClient) {
     up_on(ENDER, tag, library, lag, |_| {})
@@ -405,7 +406,7 @@ fn a_stage_that_cannot_be_replaced_is_off() {
     near(lead(&r, &c), 0.0);
     let said = "the lead is off on every motor: ";
     assert_eq!(logged(&c, said), 1, "{:#?}", log(&c));
-    std::fs::copy(built(LIBRARY), so).unwrap();
+    std::fs::copy(host_process::library(LIBRARY), so).unwrap();
     restart(&r, &c);
     run(&c, "LAG_ENABLE").unwrap();
     near(lead(&r, &c), LAG);
@@ -546,7 +547,7 @@ fn the_motor_of_another_plugin_is_left_alone() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("gcode")).unwrap();
     std::fs::create_dir_all(dir.join("other")).unwrap();
-    std::fs::copy(built("examples/libtest_stage.so"), dir.join("other/s.so")).unwrap();
+    std::fs::copy(host_process::library("test_stage"), dir.join("other/s.so")).unwrap();
     std::fs::write(
         dir.join("other/plugin.kdl"),
         format!(
@@ -595,7 +596,7 @@ fn the_motor_of_another_plugin_is_left_alone() {
 fn after_a_violation_every_motor_is_off_until_asked() {
     let (r, c) = up_with(
         "violation",
-        "examples/libtest_stage.so",
+        "test_stage",
         "stepper-x=0.0005 stepper-y=0.0005",
     );
     assert_eq!(leading(&c), ["stepper-x", "stepper-y"]);

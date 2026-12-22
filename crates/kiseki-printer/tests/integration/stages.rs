@@ -7,7 +7,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
 use crate::host_process::{
-    Rig, again, idle, kill, line, load, log, logged, plugin, ready, restart, run, world,
+    Rig, again, idle, kill, library, line, load, log, logged, plugin, ready, restart, run, world,
 };
 use kiseki_api::ext::{
     HostStatus, StageClearParams, StageConfigureParams, StageMotorState, StageSetParams, StageState,
@@ -16,20 +16,13 @@ use kiseki_api::{ApiError, Call, ErrorCode, HomeParams, JobStartParams, Summary}
 use kiseki_config::PrinterConfig;
 use kiseki_machine::TraceSample;
 use kiseki_printer::{HostLimits, LocalClient};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::mpsc;
 use std::time::Duration;
 
 /// Machine motor 0.
 const X: usize = 0;
 const NEEDS: &str = "needs \"motion\" \"stage\"";
-
-/// The shared library of an example of `kiseki-stage`, built with the tests.
-fn library(name: &str) -> PathBuf {
-    let p = plugin().with_file_name(format!("examples/lib{name}.so"));
-    assert!(p.is_file(), "{}: build the workspace's tests", p.display());
-    p
-}
 
 /// The plugin `tune` with the stages `lead` and `other`, both from
 /// `stage.so` in its directory.
