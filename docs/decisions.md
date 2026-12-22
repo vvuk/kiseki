@@ -761,10 +761,15 @@ Design: `docs/proposals/extensions-proposal.md`,
   load without running plugin code. Its parts: an **extension** (out of
   process, command time) and **motion stages** (shared libraries the
   daemon calls at print time behind one small ABI per stage kind, with no
-  host API). The two share no memory and never call each other; a
-  parameter change applies at the motor's next rest. An extension host is
-  any program speaking the envelope and the yield rule; one host process
-  per plugin (user, 2026-12-14, for now).
+  host API). The two share no memory and never call each other. An
+  extension host is any program speaking the envelope and the yield rule;
+  one host process per plugin (user, 2026-12-14, for now).
+- A stage kind is general: the host knows an offset, opaque parameters,
+  controls and declared limits, never what a stage is for. A stage is
+  installed or replaced only when nothing moves and the queue is empty; a
+  correction that needs more segments than the budget has at some speed
+  is faded out by the plugin, moves are not slowed for it (user,
+  2026-12-21).
 - Phase correction and Shake&Tune are to be rebuilt as GPL-3 plugins
   outside this repo; the daemon stays MPL-2.0 and ships no plugin code. A
   plugin's process may render images the daemon serves as artifacts (user,

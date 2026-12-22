@@ -257,14 +257,32 @@ when a plugin needs one; a kind is a host feature, a stage is plugin
 code. Custom input shapers need no stage: a shaper is a list of pulses,
 so it is data (`SET_INPUT_SHAPER` with a pulse table), not code.
 
+**What the host knows of a stage.** A kind is not written for one plugin.
+The host knows an offset per motor, an opaque parameter block, named
+numeric controls, the limits the stage declares and when a motor's
+position reference is lost. It does not know what the offset is for: a
+profile, a harmonic, an electrical angle or a calibration is the
+plugin's, and so is the choice of what to leave out when the segment
+budget is short.
+
+`motor-offset` carries corrections that vanish at standstill (a ripple in
+position, a lead proportional to speed). It does not carry one that must
+hold an offset at rest (leadscrew error, backlash): that would change
+rest positions, homing and the mirror, and needs a kind of its own.
+
 ### 5.2 The `motor-offset` contract
 
 ```rust
 pub struct OffsetBounds {
     pub max_offset: f64,      // microsteps, |offset| never above this
     pub max_rate: f64,        // microsteps/s the offset adds to velocity
-    pub min_period_s: f64,    // fastest oscillation: the fitter's density hint
+    pub n_bands: u32,         // 0: no ripple
+    pub bands: [Band; 8],     // by speed, ascending
 }
+
+/// Up to `max_speed` (microsteps/s) the offset repeats no faster than once
+/// per `ripple` microsteps of motor travel. Above the last band: no ripple.
+pub struct Band { pub max_speed: f64, pub ripple: f64 }
 
 pub trait MotorOffset: Send + Sync {
     fn bounds(&self) -> OffsetBounds;
@@ -278,16 +296,42 @@ pub trait MotorOffset: Send + Sync {
 What the host guarantees and enforces, so the stage does not have to:
 
 - An instance is **immutable**. Changing parameters means building a new
-  instance from a parameter blob, which the host swaps in while the
-  motor is at rest (5.3). The plugin writes no lock-free code.
+  instance from a parameter blob, which the host installs while nothing
+  moves (5.3). The plugin writes no lock-free code.
 - **Zero at rest**: the host requires `eval(vel = 0) == 0` and checks it
   when an instance is installed, so rest positions, `close_at_rest`,
   homing results and the host/device mirror are untouched.
-- **Bounds are enforced**: the planner reserves `max_rate` and the
-  segment-rate budget implied by `min_period_s` (as it reserves for
-  pressure advance); output outside `max_offset` or non-finite disables
-  the stage and fails the running command. Nothing a stage returns can
-  push a segment past `step_cap` or the device's limits.
+- **Bounds are enforced**: the planner reserves `max_rate` (as it
+  reserves for pressure advance); output outside `max_offset` or
+  non-finite disables the stage and fails the running command. Nothing a
+  stage returns can push a segment past `step_cap` or the device's
+  limits.
+- **Segment budget.** A ripple is fixed in motor travel, so its segments
+  per second grow with speed; a single time period would reserve the
+  worst case for every move. The stage declares its shortest ripple per
+  speed band. At install the host fits the stage's output with its own
+  fitter over each band and gets the segments per microstep it costs (a
+  stage never needs to know the fitter or the merge tolerance); a stage
+  whose cost at a band's top speed exceeds its share of the motor's
+  sustained budget (*PROPOSED*: three quarters) or of the link's is
+  refused, with the need and what is available per band in the error. The
+  available rate is also a field of the motor's object, so a plugin can
+  choose before it asks. The host never slows a move to make room for a
+  ripple: **the plugin fades it out with speed** (user, 2026-12-21).
+- **The budget at run time.** The install checks a ripple by itself; the
+  path takes segments too, and on short chords, small circles and short
+  moves both do not fit. The host counts the segments really made, per
+  motor, and **holds the offset back** where the path leaves no room: it
+  leads it to zero at `max_rate`, and back when the budget has recovered
+  (*PROPOSED*, section 11). No move is slowed. It is no violation: the
+  print goes on uncorrected there, and the host counts it in the motor's
+  state, marks it in the trace and logs it when it is a considerable part
+  of a run.
+- **Time.** `eval` may take 1 microsecond per sample (*PROPOSED*). The
+  host times it at install, on the machine it will run on, and refuses a
+  slower one. While printing a stage is stopped, like one that breaks its
+  bounds, when the time it takes makes the motion late, or when it takes
+  more than 10 microseconds per sample for long.
 - **Muted** during homing, probing, excitation and any move that does not
   come through the print path: the host's rule, not the plugin's.
 - **Epochs**: when a motor's position reference changes (enable,
@@ -312,7 +356,7 @@ API and all usable only by the plugin that owns the stage:
 
 | channel | direction | for | takes effect |
 |---|---|---|---|
-| **parameters** | extension -> stage | the stage's whole data set: tables, origins, the profile | when the motor is next at rest |
+| **parameters** | extension -> stage | the stage's whole data set, in the plugin's own format | at once; only accepted while nothing moves |
 | **controls** | extension -> stage | a few named numbers changed while printing: a gain, a trim, on/off | from the next piece the motion thread evaluates |
 | **trace** | stage -> extension | what the stage was given and what it returned | a stream |
 
@@ -322,14 +366,16 @@ both ends are the same plugin at the same version, so the host does not
 interpret it. The host hands the bytes to the library's `create`, which
 returns an instance or an error text (answered to the extension as the
 call's refusal: a bad table is reported, not installed). The host runs
-the rest check and installs the instance at the next point where that
-motor is at rest. Every lookahead run ends at rest, and the offset is
-zero at rest on both the old and the new instance, so the swap is
-continuous without the plugin doing anything. The call does not flush
-the queue: a profile can be replaced during a print and applies from
-the next run. `flush=#true` makes it a flush point for a caller that
-wants it applied before its next move. `stage.clear {stage, motor}`
-removes the instance by the same rule.
+the install checks and installs the instance.
+
+A stage is installed, replaced or cleared only when all motion has
+stopped and the queue is empty (user, 2026-12-21); otherwise the call is
+refused and nothing changes. It is not refused because a job runs: a
+command called from the start macro, or after a homing in mid-print,
+waits for its session's motion to end and then configures. So an
+instance either applies from the next move or the caller has an error,
+and every queued move was planned with the reserve of the instance it
+runs with. What must change while printing is a control.
 
 **Controls.** The manifest declares them, with ranges:
 
@@ -351,11 +397,13 @@ it). `OffsetBounds` must hold for every value in the declared ranges.
 
 **Trace.** `stream.open {source: "stages.<plugin>.<stage>", motor}`
 gives the samples the host evaluated: print time, position, velocity,
-offset. The host records them around the call; the stage stays a pure
-function and calls nothing. With an accelerometer stream on the same
-print-time clock this is what a verify command needs. The state object
+offset, the offset applied and whether the host held it back. The host
+records them around the call; the stage stays a pure function and calls
+nothing. With an accelerometer stream on the same print-time clock this
+is what a verify command needs. The state object
 `ext.<plugin>.stages.<stage>` carries, per motor: installed, muted and
-why, the controls, and counts of evaluations and of bound violations.
+why, the controls, and counts of evaluations, of samples held back and of
+violations.
 
 **Lifetimes.** The host does not persist parameters. After a daemon
 restart no stage is installed; the extension configures it again from
@@ -433,7 +481,7 @@ process, nothing in firmware.
 |---|---|
 | `PluginVtable::filter_eval_batch`, `filter_active` | a `motor-offset` stage (5.2); "active" is "an instance is installed" |
 | `on_motor_event` | the motor events and the epoch mute (5.2, 5.3) |
-| tables double-buffered and swapped atomically by the plugin | `stage.configure` (swap at rest, by the host) and `stage.set` controls (5.3) |
+| tables double-buffered and swapped atomically by the plugin | `stage.configure` (installed by the host while nothing moves) and `stage.set` controls (5.3) |
 | `motor_info`, `CMotorInfo` | `motors.<name>` object fields |
 | `read_driver_reg`, `write_driver_reg` | `driver.reg.*` |
 | `register_gcode`, `publish_state`, `data_dir`, `log` | manifest `command`, `ext.state.set`, `ext.data_dir`, `ext.log` |
@@ -444,8 +492,8 @@ process, nothing in firmware.
 The draft's host work in 5.1 (fitter), 5.2 (registers, simulated
 `MSCNT`) and 5.3 (recording with motion) is unchanged; only who calls it
 changes. The draft's requirement that enable, disable and trim never
-block segment streaming is met by the controls channel (5.3), with the
-atomic swap done by the host.
+block segment streaming is met by the controls channel (5.3), and
+no table is ever swapped under a moving motor.
 
 ## 8. Fit check against other plugin types
 
@@ -498,14 +546,33 @@ Decided (user, 2026-12-14):
   this repo.
 - One host process per plugin for now; shared hosts
   (extensions-proposal 5.1) may come later.
-- A parameter change applies at the motor's next rest, without a flush,
-  also during a print (5.3), for now.
 
 - A plugin's process may render images and publish them as artifacts
   (4.3). "The host renders nothing" (2026-12-11) is about the printer
   daemon, which only serves the files.
 
-No decision is open.
+Decided (user, 2026-12-21):
+
+- The interface is general: the host knows nothing of what a stage is for
+  (5.1). The tests carry two unrelated stages, a ripple in position and a
+  lead proportional to speed; needing a host change for the second would
+  show the seam is too narrow.
+- A stage is installed, replaced or cleared only when nothing moves and
+  the queue is empty (5.3). Replaces "at the motor's next rest, also
+  during a print" (2026-12-14).
+- A stage declares its shortest ripple per speed range, and the plugin
+  fades out what does not fit; the host does not slow moves for it (5.2).
+
+*PROPOSED*, for the user to decide:
+
+- The host holds an offset back where the path leaves its queue no room
+  (5.2). The alternatives are to slow the path, which the decision above
+  rules out, and to let the queue run below its guaranteed time.
+- `eval` may take 1 microsecond per sample at install; while printing a
+  stage is stopped for real lateness only, with 10 microseconds per sample
+  as a guard (5.2).
+- A stage's ripple may take three quarters of the motor's sustained
+  segment rate and of the link's (5.2).
 
 ## As built: P1a (K-750, 2026-12-14)
 

@@ -163,19 +163,25 @@ Unlike Klipper's `queue_step` (which emits one command per pulse or
 short constant-accel run, ~10× traffic), Kiseki emits **order-3 cubic
 segments**:
 
-- At 50 mm/s, H4 (`0.2 mm` spatial period on a `0.8 mm` electrical cycle)
-  oscillates at `250 Hz` (`4 ms` period). One cubic approximates roughly
-  half a cycle within `0.1 µstep` merge tolerance → **~250–500 segs/s
-  per corrected motor** (fewer when H1/H2 dominate).
-- Comparing against `Inner::seg_rate_limits` (`crates/kiseki-machine/src/machine.rs`):
-  - **USB:** Link throughput is `~12,000 segs/s` (`USB_USABLE_BYTES_PER_S = 400 KB/s`,
-    `20 B/seg`, `link_fraction = 0.6`). The tighter cap is the per-motor
-    queue-time guarantee `rate_q = 0.6 * 64 / 0.1 = 384 segs/s` (for
-    `QUEUE_DEPTH = 64`, `min_queue_time = 100 ms`). Outer-wall speeds
-    (20–100 mm/s) fit; at high travel speeds (>120–150 mm/s) with H4
-    active, `link_limit` will throttle speed unless `vfade` fades the
-    correction out above wall speeds (which `phase_sk.c` already does) or
-    `QUEUE_DEPTH` is increased on USB mainboards.
+- A ripple costs segments per distance, not per second. Measured with
+  the P4a fitter on the simulator (10 kHz motion tick, merge tolerance
+  0.1 microsteps, 80 microsteps/mm, 0.8 mm electrical cycle, assumed
+  amplitudes in microsteps):
+
+  | ripples | segments per mm of motor travel | at 50 mm/s |
+  |---|---|---|
+  | H1 2.0 + H2 1.0 | 3.8 | 188/s |
+  | H1 2.0 + H2 1.0 + H4 0.5 | 6.3 | 313/s |
+
+  A single ripple costs 0.9 to 2 segments per period (amplitude 0.15 to
+  2), about the same at 5, 10 and 20 kHz.
+- Comparing against the segment budget (`docs/host-architecture.md`,
+  "Segment rate limits"):
+  - **USB:** the per-motor queue-time budget is the tighter limit: 572
+    segments/s sustained at queue depth 127 with the 100 ms guarantee.
+    All of it would carry H1 + H2 + H4 to about 90 mm/s and H1 + H2 to
+    about 150 mm/s; three quarters of it, to about 68 and 114 mm/s. The
+    plugin fades each harmonic out above what fits.
   - **CAN:** `rate_link ≈ 1,371 segs/s` shared across the bus. On Trident
     (Manta M8P + EBB36) and Sovol Zero (H750 + F103), X/Y motors sit on
     the **USB mainboard**, so CAN toolhead bandwidth is unaffected.
