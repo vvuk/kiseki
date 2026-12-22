@@ -500,14 +500,18 @@ fn trident_bind(perturb: Option<u64>) -> Rec {
 /// devices advertise a queue depth of 127 instead of 64, so the resonance
 /// check's reported queue segment rate (`QUEUE_FILL x depth /
 /// min_queue_time`) is 762 per second where it was 384; the excitation,
-/// its segments and every other stream are unchanged. See the module docs before changing a line.
+/// its segments and every other stream are unchanged.
+/// Re-recorded for the sample times fitted to every read of the
+/// accelerometer (K-752; `corexy_accel` events only): the measured mode and
+/// its alignment changed with the times, and its bound has the time of the
+/// first read; every segment is unchanged. See the module docs before changing a line.
 const GOLDEN: &[(&str, &str, usize, u64, &str)] = &[
     (
         "corexy_accel",
         "events",
         6,
-        0xd76db5c3256f064f,
-        "f8b1c02ad11b578e076a064f",
+        0xa688e69488785b0d,
+        "f8b1c02ad11b578ea2f05b0d",
     ),
     (
         "corexy_accel",

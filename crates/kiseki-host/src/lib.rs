@@ -22,6 +22,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 pub mod accel;
+mod accel_fit;
 pub mod can_discovery;
 pub mod clock;
 pub mod dynamic;

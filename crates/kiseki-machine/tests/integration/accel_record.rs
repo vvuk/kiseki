@@ -128,12 +128,13 @@ fn a_recording_at_rest_summarises_the_stream() {
         assert!(c.max < Duration::from_millis(1), "{c:?}");
     }
     // K-642: the alignment bound with its terms, from the final models:
-    // the stretch's stated error (the whole stream's, one stretch) and
+    // the stretch's stated error (the whole stream's, one stretch), what
+    // the device needs between its count and the first read, and
     // the clock models' uncertainty.
     let al = &rec.align;
     assert_eq!(al.stretch_from, Some(0));
     assert!(
-        (al.fit_ms - f.error / rec.tick_rate_hz * 1e3).abs() < 1e-9,
+        (al.fit_ms - 0.14 - f.error / rec.tick_rate_hz * 1e3).abs() < 1e-9,
         "{al:?}"
     );
     assert!(al.clock_ms > 0.0 && al.clock_ms < 1.0, "{al:?}");
@@ -143,17 +144,9 @@ fn a_recording_at_rest_summarises_the_stream() {
         "{al:?}"
     );
     assert!(al.bound_ms < kiseki_machine::ALIGN_MAX_MS, "{al:?}");
-    // The fit is the largest term on a healthy simulated sensor (about
-    // two sample periods), so a refusal would name it.
-    assert!(
-        al.fit_ms > al.clock_ms && al.fit_ms > al.motion_ms,
-        "{al:?}"
-    );
-    assert!(
-        al.dominant(&rec.device).contains("timing fit"),
-        "{}",
-        al.dominant(&rec.device)
-    );
+    // Every read counts, so the sample times are far better known than one
+    // sample period (0.62 ms).
+    assert!(al.fit_ms - 0.14 < 0.1, "{al:?}");
     assert_eq!(r.m.state(), State::Configured);
     assert_eq!(r.m.position().motors, before);
     // The chip read only what the stream asked.
@@ -191,8 +184,8 @@ fn a_lis2dw12_shows_its_low_bits_and_refuses_3200_hz() {
     assert!((rec.stats.mean_g[2] - 1.0).abs() < 0.01, "{:?}", rec.stats);
 }
 
-/// Late polls overflow the chip's FIFO: each flagged batch is counted as
-/// an overflow and opens a stretch of its own, each with its own fit.
+/// Late polls overflow the chip's FIFO: each is counted and opens a stretch
+/// of its own at the first sample after it, each with its own fit.
 #[test]
 fn overflows_split_the_fit_into_stretches() {
     let r = rig();

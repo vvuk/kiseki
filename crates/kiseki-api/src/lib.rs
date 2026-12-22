@@ -1952,7 +1952,7 @@ pub struct AccelFitInfo {
     pub period_ticks: f64,
     /// The real rate, Hz (the device's tick rate over the period).
     pub rate_hz: f64,
-    /// Reads that emptied the FIFO used for the slope.
+    /// Reads used for the fit.
     pub reads: u64,
     /// Reads left out as late (more than two nominal periods above the
     /// line).
@@ -2054,7 +2054,7 @@ pub struct AccelRecordResult {
     pub end: String,
     /// Samples recorded.
     pub samples: u64,
-    /// Reads that emptied the FIFO (the fits' input).
+    /// Reads of the chip's FIFO, one per batch (the fits' input).
     pub reads: u64,
     /// Batches taken.
     pub batches: u64,
@@ -2109,17 +2109,17 @@ pub struct AccelSampleRow {
     pub z: i16,
 }
 
-/// One read row of `accel.data`: a read that emptied the FIFO.
+/// One read row of `accel.data`: the read of a batch's last sample.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AccelReadRow {
-    /// Index of the newest sample at the read.
+    /// Index of the newest sample in the FIFO at its poll.
     pub i: u64,
     /// Device tick of the read.
     pub t: u64,
-    /// Ticks above its stretch's line; absent without a fit.
+    /// Ticks from that sample to the poll; absent without a fit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub r: Option<f64>,
-    /// Left out of the slope as late.
+    /// Left out of the fit as late.
     pub late: bool,
 }
 

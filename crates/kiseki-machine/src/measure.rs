@@ -21,7 +21,7 @@ use crate::queue::ExciteSource;
 use crate::resonance::{self, AxisResult, Options, Recording};
 use crate::{Machine, MachineError, State};
 use kiseki_config::{Axis, Transport};
-use kiseki_host::accel::{AccelEnd, AccelStream, raw_to_g};
+use kiseki_host::accel::{AccelEnd, AccelStream, Nominal, raw_to_g};
 use kiseki_proto::{AccelConfig, AccelKind, AccelRange, AccelRate, AccelStatus};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -142,7 +142,7 @@ pub struct MeasureResult {
     /// Samples analysed.
     pub samples: usize,
     /// Samples lost on the link or the device (index gaps) and in chip
-    /// FIFO overflows (the batch that flagged one is left out).
+    /// FIFO overflows.
     pub lost: u64,
     /// Chip FIFO overflows flagged.
     pub overflows: usize,
@@ -317,23 +317,37 @@ impl Inner {
         Ok((check, checked, acc))
     }
 
+    /// Whether the stream of accelerometer `acc` at `rate` Hz is within the
+    /// share of its device's CAN bus that is known to fit. `Err`: the bus's
+    /// bit rate and the highest sample rate that is.
+    pub(crate) fn can_rate_fits(&self, acc: usize, rate: u16) -> Result<(), (u32, Option<u16>)> {
+        let br = self.cfg.accelerometers.get(acc).and_then(|a| {
+            let d = self.cfg.devices.get(a.device)?;
+            d.can_bitrate
+        });
+        let Some(br) = br else {
+            return Ok(());
+        };
+        let fits = |r: u16| {
+            let share = f64::from(r) / kiseki_proto::ACCEL_BATCH_LEN as f64
+                * f64::from(kiseki_proto::ACCEL_CAN_BATCH_BITS)
+                / f64::from(br);
+            share <= kiseki_config::accelerometer::KNOWN_CAN_SHARE + 1e-9
+        };
+        if fits(rate) {
+            return Ok(());
+        }
+        Err((br, [3200u16, 1600, 800].into_iter().find(|&r| fits(r))))
+    }
+
     /// The hint for a stream that fills its CAN path (decision 11): `None`
     /// when the stream is within the share known to fit. Names the highest
     /// sample rate whose share of this bus's bit rate fits.
     fn can_rate_hint(&self, acc: usize) -> Option<String> {
         let ac = self.cfg.accelerometers.get(acc)?;
-        let br = self.cfg.devices[ac.device].can_bitrate?;
         let rate = self.cfg.resonance_test.sample_rate;
-        let share = |r: u16| {
-            f64::from(r) / kiseki_proto::ACCEL_BATCH_LEN as f64
-                * f64::from(kiseki_proto::ACCEL_CAN_BATCH_BITS)
-                / f64::from(br)
-        };
-        let fits = |r: u16| share(r) <= kiseki_config::accelerometer::KNOWN_CAN_SHARE + 1e-9;
-        if fits(rate) {
-            return None;
-        }
-        let remedy = match [3200u16, 1600, 800].into_iter().find(|&r| fits(r)) {
+        let (br, best) = self.can_rate_fits(acc, rate).err()?;
+        let remedy = match best {
             Some(r) => format!(
                 "set resonance-test sample-rate to {r} (the highest rate known to fit a {} kbit/s bus)",
                 br / 1000
@@ -525,6 +539,8 @@ impl Machine {
             let chip = configure_accel(&mut g, acc, &check)?;
             let mut check = check;
             check.chip_id = Some(chip);
+            let ticks = f64::from(g.devs[dev].info.caps.tick_rate_hz.max(1));
+            let nominal = Nominal::new(ticks, f64::from(check.sample_rate));
             let c = &mut g.devs[dev].client;
             let sid = c.accel_start(idx, check.stream_seconds).map_err(|e| {
                 MachineError::Resonance(format!(
@@ -539,7 +555,9 @@ impl Machine {
                 acc,
                 dev,
                 idx,
-                AccelStream::new(idx, near).with_stream(sid),
+                AccelStream::new(idx, near)
+                    .with_stream(sid)
+                    .with_nominal(nominal),
             )
         };
         let hold = Holding {
@@ -805,8 +823,7 @@ impl Machine {
 /// Times, sensor values (mm/s²) and the commanded acceleration at the same
 /// instants, from the stream: one timing fit per stretch between chip FIFO
 /// overflows (an overflow loses samples before any index is given, so
-/// the indices after it no longer follow the same line); the batch that
-/// flagged one is left out (a gap: the analysis skips what touches it).
+/// the indices after it no longer follow the same line).
 /// Times are print time of the excitation's run (its epoch is 0, where
 /// the schedule starts). Returns the arrays (times, values, commanded,
 /// sample indices), the samples lost and the alignment bound, ms.
@@ -829,7 +846,7 @@ fn recording(
 > {
     let dv = &g.devs[dev];
     let tick_rate = f64::from(dv.info.caps.tick_rate_hz.max(1));
-    let nominal = tick_rate / f64::from(rate);
+    let nominal = Nominal::new(tick_rate, f64::from(rate));
     let ov: Vec<u64> = stream.overflows().to_vec();
     let samples = stream.samples();
     // Stretches [lo, hi) of indices between overflow flags.
@@ -847,12 +864,7 @@ fn recording(
     let mut prev: Option<f64> = None;
     for w in bounds.windows(2) {
         let (lo, hi) = (w[0], w[1]);
-        let fit = stream.fit_range(lo, hi, nominal);
-        let skip_to = if ov.contains(&lo) {
-            lo + kiseki_proto::ACCEL_BATCH_LEN as u64
-        } else {
-            lo
-        };
+        let fit = stream.fit_range(lo, hi, &nominal);
         for s in samples.iter().filter(|s| s.index >= lo && s.index < hi) {
             let Some(fit) = fit else {
                 lost += 1;
@@ -865,10 +877,6 @@ fn recording(
                 if missed > 0.0 {
                     lost += missed as u64;
                 }
-            }
-            if s.index < skip_to {
-                lost += 1;
-                continue;
             }
             let tick = fit.tick_of(s.index);
             let at = dv.clock.instant_at(tick);
@@ -912,7 +920,8 @@ pub struct AlignBound {
     pub bound_ms: f64,
     /// The fit's stated error at the worst sample, ms.
     pub fit_ms: f64,
-    /// The accelerometer device's clock uncertainty at the worst sample, ms.
+    /// The accelerometer device's clock uncertainty at the worst sample, on
+    /// CAN with half a clock answer's time, ms.
     pub clock_ms: f64,
     /// The motion devices' clock uncertainty, ms (0 with none).
     pub motion_ms: f64,
@@ -941,6 +950,20 @@ impl AlignBound {
     }
 }
 
+/// How far a clock model over CAN may be off without a sign of it, s: a
+/// clock's answer is two frames and takes longer than the question, and half
+/// of the difference goes into the clock. At most that is all of the
+/// answer, at two frame times per frame.
+fn one_way_s(can_bitrate: Option<u32>) -> f64 {
+    const ANSWER_BITS: f64 = 2.0 * 2.0 * 135.0;
+    can_bitrate.map_or(0.0, |br| ANSWER_BITS / 2.0 / f64::from(br.max(1)))
+}
+
+/// From the device's count of a chip's samples to its first read, s: at most
+/// this, with no sign of it in the reads. The fit takes the count to be at the
+/// first read, so all its times are late by it.
+const COUNT_TO_READ_S: f64 = 140e-6;
+
 /// The alignment bound over `samples` (stretch's first index, the stretch
 /// fit's stated error in ticks, the sample's host instant by the final
 /// clock model of device `dev`) and the motion devices' clocks at
@@ -954,11 +977,12 @@ pub(crate) fn align_bound(
     let dv = &g.devs[dev];
     let tick_rate = f64::from(dv.info.caps.tick_rate_hz.max(1));
     let mut worst = 0.0f64;
+    let one_way = |d: usize| one_way_s(g.cfg.devices[d].can_bitrate);
     let (mut fit_s, mut clock_s) = (0.0f64, 0.0f64);
     let mut stretch_from = None;
     for (from, err_ticks, at) in samples {
-        let f = err_ticks / tick_rate;
-        let c = dv.clock.uncertainty(at).as_secs_f64();
+        let f = err_ticks / tick_rate + COUNT_TO_READ_S;
+        let c = dv.clock.uncertainty(at).as_secs_f64() + one_way(dev);
         // As `f64::max`: a NaN never becomes the worst.
         if f + c > worst {
             (worst, fit_s, clock_s) = (f + c, f, c);
@@ -969,7 +993,11 @@ pub(crate) fn align_bound(
     }
     let (mut motion_s, mut motion_device) = (0.0f64, None);
     for m in &g.motors {
-        let u = g.devs[m.device].clock.uncertainty(motion_at).as_secs_f64();
+        let mut u = g.devs[m.device].clock.uncertainty(motion_at).as_secs_f64();
+        // What is wrong with one clock both ways cancels.
+        if m.device != dev {
+            u += one_way(m.device);
+        }
         if u > motion_s {
             motion_s = u;
             motion_device = Some(g.cfg.devices[m.device].name.clone());

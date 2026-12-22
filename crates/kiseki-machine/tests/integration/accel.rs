@@ -34,7 +34,7 @@
 
 use crate::common;
 use common::*;
-use kiseki_host::accel::{AccelEnd, AccelFit, AccelRefused, AccelStream, raw_to_g};
+use kiseki_host::accel::{AccelEnd, AccelFit, AccelRefused, AccelStream, Nominal, raw_to_g};
 use kiseki_machine::Machine;
 use kiseki_machine::sim::SimPrinter;
 use kiseki_machine::sim::plant::{AxisPlant, SimPlantSpec, log_velocity};
@@ -157,12 +157,12 @@ impl Rig {
         self.dwell(s, 300);
     }
 
-    fn nominal_period(&self) -> f64 {
+    fn nominal(&self) -> Nominal {
         let dev = self.dev;
         let rate = self
             .m
             .with_devices(|d, _| f64::from(d[dev].info.caps.tick_rate_hz));
-        rate / f64::from(RATE.hz())
+        Nominal::new(rate, f64::from(RATE.hz()))
     }
 
     /// Host instant and its bound for every sample of `s`.
@@ -205,7 +205,7 @@ struct Report {
 /// truth, timestamps against the truth, values against the plant.
 fn check(r: &Rig, s: &AccelStream) -> Report {
     let spec = r.spec;
-    let fit = s.fit(r.nominal_period()).expect("a fit");
+    let fit = s.fit(&r.nominal()).expect("a fit");
     let times = r.host_times(s, &fit);
     let a = r.sim.accel().unwrap();
     let a = a.lock().unwrap();
@@ -348,28 +348,13 @@ fn check(r: &Rig, s: &AccelStream) -> Report {
         "noise {} g rms, model {want}",
         rep.rms_vs_truth
     );
-    // Host timestamps, the mean signed error: the fit's line sits on the
-    // earliest read that emptied the FIFO. Over hundreds of polls
-    // (unsynchronised with the chip's samples) the newest sample's own
-    // wait shrinks to nothing, but its read still starts after the poll's
-    // earlier entries were read: a bias of about (entries per poll - 1) x
-    // the read time (here 8 x 20 µs at most), plus the clock model's
-    // offset (tens of µs). So the mean lies in [-uncertainty, poll reads +
-    // offset]: within [-period/8, period/2] at 1600 Hz (seen 180 to
-    // 195 µs, period 625 µs), while a bias of a whole period (a wrong index
-    // origin) falls outside it on either side.
+    // Host timestamps, the mean signed error: neither late by the reads of
+    // a poll nor by a part of a period.
     rep.mean_time_err_us = tsum / tn * 1e6;
-    let reads_us = f64::from(spec.poll_samples + 1) * spec.read_us;
     assert!(
-        reads_us < period * 1e6 / 2.0 - 100.0,
-        "the bound below assumes the poll's reads fit half a period"
-    );
-    assert!(
-        rep.mean_time_err_us >= -period * 1e6 / 8.0 && rep.mean_time_err_us <= period * 1e6 / 2.0,
-        "mean signed timestamp error {} us, outside [-{} us, {} us]",
-        rep.mean_time_err_us,
-        period * 1e6 / 8.0,
-        period * 1e6 / 2.0
+        rep.mean_time_err_us.abs() < 60.0,
+        "mean signed timestamp error {} us",
+        rep.mean_time_err_us
     );
     rep.rms_vs_plant_at_truth_g = (qsq / qn).sqrt();
     assert!(
@@ -509,13 +494,9 @@ fn overflow_bus_error_restart_and_reboot_follow_the_stop_rules() {
         for x in s.samples() {
             assert_eq!(x.raw, g.truth()[pushed[x.index as usize] as usize].raw);
         }
-        // The flagged batch holds the first sample read after the loss.
+        // The next line begins with the first sample read after the loss.
         let first_after = pushed.windows(2).position(|w| w[1] - w[0] > 1).unwrap() as u64 + 1;
-        let ov = s.overflows()[0];
-        assert!(
-            ov <= first_after && first_after < ov + 8,
-            "{ov} {first_after}"
-        );
+        assert_eq!(s.overflows(), [first_after]);
     }
 
     // Stopped: nothing more is read. Started again: indices from 0, the FIFO
@@ -532,7 +513,7 @@ fn overflow_bus_error_restart_and_reboot_follow_the_stop_rules() {
         assert!(first >= t_start, "a sample from before the start");
         assert_eq!(s2.samples()[0].index, 0);
         assert!(s2.samples().len() > 400);
-        assert!(s2.fit(r.nominal_period()).is_some());
+        assert!(s2.fit(&r.nominal()).is_some());
     }
 
     // The sensor stops answering mid-stream: the last batch says so, the

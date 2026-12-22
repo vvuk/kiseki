@@ -21,7 +21,7 @@
 use crate::machine::Inner;
 use crate::measure::{AlignBound, align_bound};
 use crate::{Machine, MachineError, State};
-use kiseki_host::accel::{AccelEnd, AccelFit, AccelGap, AccelStream, FitRead, raw_to_g};
+use kiseki_host::accel::{AccelEnd, AccelFit, AccelGap, AccelStream, FitRead, Nominal, raw_to_g};
 use kiseki_proto::{AccelConfig, AccelKind, AccelRange, AccelRate, AccelStatus};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -67,15 +67,13 @@ pub struct AxisStats {
 /// The fit of one stretch of indices between chip FIFO overflows.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RecordStretch {
-    /// First index (0, or the first index of a batch that flagged an
-    /// overflow).
+    /// First index (0, or the first after an overflow).
     pub from: u64,
     /// One past the last index (`None`: to the end of the stream).
     pub to: Option<u64>,
     /// Samples in it.
     pub samples: u64,
-    /// The fit (`None`: fewer than two usable reads, or a slope more than
-    /// 10 % off nominal).
+    /// The fit (`None`: no read, or the chip more than 12 % off nominal).
     pub fit: Option<AccelFit>,
 }
 
@@ -91,16 +89,17 @@ pub struct RecordedSample {
     pub raw: [i16; 3],
 }
 
-/// One read that emptied the FIFO, against its stretch's fit.
+/// One batch's read, against its stretch's fit.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RecordedRead {
-    /// Index of the newest sample at the read.
+    /// Index of the newest sample in the FIFO at its poll.
     pub index: u64,
     /// Extended device tick of the read.
     pub tick: u64,
-    /// Ticks above its stretch's line (`None`: no fit).
+    /// Ticks from that sample to the poll ([`FitRead::residual`]; `None`:
+    /// no fit).
     pub residual: Option<f64>,
-    /// Left out of its stretch's slope as late.
+    /// Left out of its stretch's fit as late.
     pub late: bool,
 }
 
@@ -150,7 +149,7 @@ pub struct AccelRecording {
     pub refused: u64,
     /// Every gap in the indices.
     pub gaps: Vec<AccelGap>,
-    /// First index of every batch that flagged a chip FIFO overflow.
+    /// The first sample after every chip FIFO overflow.
     pub overflows: Vec<u64>,
     /// The samples' figures.
     pub stats: AxisStats,
@@ -255,7 +254,7 @@ pub fn axis_stats(kind: AccelKind, range: AccelRange, samples: &[RecordedSample]
 #[allow(clippy::type_complexity)]
 fn timing(
     stream: &AccelStream,
-    nominal: f64,
+    nominal: &Nominal,
 ) -> (
     Option<AccelFit>,
     Vec<RecordStretch>,
@@ -268,7 +267,7 @@ fn timing(
     bounds.push(u64::MAX);
     let mut stretches = Vec::new();
     let mut samples = Vec::with_capacity(stream.samples().len());
-    let mut reads = Vec::with_capacity(stream.reads().len());
+    let mut reads = Vec::new();
     for w in bounds.windows(2) {
         let (lo, hi) = (w[0], w[1]);
         let fr = stream.fit_range_reads(lo, hi, nominal);
@@ -293,18 +292,15 @@ fn timing(
                 residual: Some(r.residual),
                 late: r.late,
             })),
-            None => reads.extend(
-                stream
-                    .reads()
-                    .iter()
-                    .filter(|&&(k, _)| k >= lo && k < hi)
-                    .map(|&(k, t)| RecordedRead {
-                        index: k,
-                        tick: t,
-                        residual: None,
-                        late: false,
-                    }),
-            ),
+            None => {
+                let rs = stream.reads(lo, hi).into_iter();
+                reads.extend(rs.map(|(index, tick)| RecordedRead {
+                    index,
+                    tick,
+                    residual: None,
+                    late: false,
+                }));
+            }
         }
         stretches.push(RecordStretch {
             from: lo,
@@ -506,7 +502,10 @@ impl Machine {
             (dev, idx, kind, device, id.devid, sid, near, tick_rate)
         };
         let streaming = Streaming { m: self, dev, idx };
-        let mut stream = AccelStream::new(idx, near).with_stream(sid);
+        let nominal = Nominal::new(tick_rate, f64::from(req.rate_hz));
+        let mut stream = AccelStream::new(idx, near)
+            .with_stream(sid)
+            .with_nominal(nominal);
         let mut tally = Tally {
             batches: 0,
             statuses: [0; 6],
@@ -605,8 +604,7 @@ impl Machine {
                 None => format!("stopped after the {} s asked", req.seconds),
             }
         });
-        let nominal = tick_rate / f64::from(req.rate_hz);
-        let (whole, stretches, samples, reads) = timing(&stream, nominal);
+        let (whole, stretches, samples, reads) = timing(&stream, &nominal);
         // The bound `resonance.measure` would get from these samples, by
         // the final clock model (the one it uses), the motion devices'
         // clocks at the stop.

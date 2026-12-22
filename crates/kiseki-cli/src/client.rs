@@ -1090,8 +1090,9 @@ pub const ACCEL_CSV_HEADER: &str = "kind,index,tick,x,y,z,residual,late";
 
 /// Every row of recording `id` as CSV: one `sample` row per sample (index,
 /// device tick from its stretch's fit, raw X, Y, Z), then one `read` row
-/// per read that emptied the FIFO (index of the newest sample, device tick
-/// of the read, ticks above its stretch's line, 1 if left out as late).
+/// per batch's read (index of the newest sample in the FIFO at its poll,
+/// device tick of the read, ticks from that sample to the poll, 1 if left
+/// out as late).
 /// A field without a value (no fit) is empty.
 /// One `read` row of the CSV: `late` is empty where `residual` is (a
 /// stretch without a fit).

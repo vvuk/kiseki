@@ -79,6 +79,9 @@ pub struct SimAccelSpec {
     /// plus the chip's 5 µs pop time), µs; the entries of a poll get read
     /// ticks this far apart.
     pub read_us: f64,
+    /// From the count of the FIFO's entries to the read of the first, µs
+    /// (default 0): the end of the count's transaction and the chip's pause.
+    pub count_us: f64,
     /// The task polls every this many nominal sample periods (default 8: a
     /// quarter of the FIFO, so a poll may be late by 24 periods before the
     /// FIFO overflows).
@@ -95,6 +98,7 @@ impl Default for SimAccelSpec {
             noise_g: 0.004,
             seed: 0x5eed_acce1,
             read_us: 20.0,
+            count_us: 0.0,
             poll_samples: 8,
         }
     }

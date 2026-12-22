@@ -3602,8 +3602,9 @@ fn accel_task<const M: usize, const Q: usize>(
                 l.accel_event(hal, 0, kiseki_proto::AccelStatus::Overflow);
             }
             let read = (a.spec.read_us * 1e-6 * hal.tick_rate).round() as u32;
+            let first = now.wrapping_add((a.spec.count_us * 1e-6 * hal.tick_rate).round() as u32);
             for (i, (raw, left)) in entries.into_iter().enumerate() {
-                let t = now.wrapping_add(read.wrapping_mul(i as u32));
+                let t = first.wrapping_add(read.wrapping_mul(i as u32));
                 l.accel_push(hal, 0, t, left, raw);
             }
         }

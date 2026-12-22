@@ -651,8 +651,11 @@ The summary has these parts:
 * **Sample timing**: a fit of sample time over the whole stream and, when
   there were overflows, over each stretch between them. For each it gives
   device ticks per sample and the real rate in Hz, the reads used and
-  those left out as late, the largest residual above the fitted line, and
-  the error in ticks and in milliseconds.
+  those left out as late, the longest that a sample waited in the chip for
+  the device to look (`spread`, about a sample period), and how far a
+  sample's time can be off, in ticks and in milliseconds. That is a few
+  hundredths of a millisecond for most chips, and up to three quarters of
+  a sample period for one within 0.2 % of its nominal rate.
 * **Clocks**: each device's clock model uncertainty at the start, at the
   end and at most, the accelerometer's device first. These are read every
   50 ms during the recording.
@@ -664,8 +667,8 @@ The summary has these parts:
   refuses above 3 ms and names the larger term: "the timing fit" (the
   read times bend away from a straight line) or "the clock model of device
   X". A recording has no run, so the motion devices' term is read at the
-  stop, and all samples count, including the batch after a FIFO overflow
-  that a measurement skips.
+  stop. The bound also has 0.14 ms for the time between the device's
+  count of the samples and its first read, which nothing shows.
 
 With a FILE, it also writes every sample, and every read that the fit
 uses, as CSV with the columns `kind,index,tick,x,y,z,residual,late`:
@@ -673,7 +676,7 @@ uses, as CSV with the columns `kind,index,tick,x,y,z,residual,late`:
 | kind | index | tick | x, y, z | residual | late |
 |---|---|---|---|---|---|
 | `sample` | the sample's index from the start of the stream | device tick from its stretch's fit | raw words as the chip gave them | | |
-| `read` | the index of the newest sample at the read | device tick of the read | | ticks above the stretch's fitted line | `1` if left out as late |
+| `read` | the index of the newest sample in the chip when the device looked | device tick of the read | | ticks from that sample to the look | `1` if left out as late |
 
 A field is empty where there is no value: the `tick` of a sample, and the
 `residual` and `late` of a read, in a stretch without a fit. The device

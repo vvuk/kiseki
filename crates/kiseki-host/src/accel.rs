@@ -14,11 +14,11 @@
 //!   older than it) is refused and counted;
 //! * every gap, with where it is and how many samples the device itself
 //!   dropped in it ([`AccelBatch::dropped`]; the rest was lost on the link);
-//! * the batches that flagged a chip FIFO overflow (samples lost in the chip
-//!   before any index was given: the indices show nothing, the flag does);
-//! * the read times of the batches whose read emptied the FIFO
-//!   (`left == 0`, review F18), from which [`AccelStream::fit`] gives the
-//!   real sample period and the tick of every sample.
+//! * where the chip's FIFO overflowed (samples lost in the chip before any
+//!   index was given: the indices show nothing, the batch's flag does, and
+//!   with that batch lost too, the time that passed);
+//! * every batch's read, from which [`AccelStream::fit`] gives the real
+//!   sample period and the tick of every sample (`accel_fit`).
 //!
 //! Gaps longer than half the index space (32768 samples, about 10 s at
 //! 3200 Hz) cannot be told from a stale batch and are refused as one.
@@ -39,7 +39,16 @@
 //! is refused. [`crate::Client::accel_start`] also drops every batch of an
 //! earlier stream, so a stream the host starts never sees one.
 
+pub use crate::accel_fit::Nominal;
+use crate::accel_fit::{self, MOST, Read};
 use kiseki_proto::{AccelBatch, AccelKind, AccelRange, AccelStatus, extend_tick};
+
+/// How far back [`AccelStream::fit_latest`] looks, s: the one that leaves
+/// least open.
+const WINDOWS_S: [f64; 4] = [8.0, 4.0, 2.0, 1.0];
+/// How fast a chip's rate may drift, part per second: over `s` seconds its
+/// samples leave the best straight line by a sixteenth of this times `s²`.
+const DRIFT: f64 = 1e-5;
 
 /// One sample.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,33 +109,33 @@ pub struct AccelFit {
     pub period: f64,
     /// Reads the fit used.
     pub reads: usize,
-    /// Bound on the error of [`AccelFit::tick_of`] (device ticks): one
-    /// sample period (a read that emptied the FIFO came at most a period
-    /// plus its read time after the newest sample) plus the fit's residual
-    /// spread over every read it used (up to two nominal periods: reads
-    /// further above the line are left out as late). Converting to host
-    /// time adds the device clock model's uncertainty
-    /// (`ClockModel::uncertainty`).
+    /// How far [`AccelFit::tick_of`] can be from the tick at which the chip
+    /// finished a sample (device ticks), over the samples it was asked for:
+    /// how far apart the lines are that the reads allow. The chip's own
+    /// filter is not in it, nor is the device clock model's uncertainty
+    /// (`ClockModel::uncertainty`), which host time adds.
     pub error: f64,
-    /// The residual spread above the line over the reads used, ticks (the
-    /// part of [`AccelFit::error`] beyond one period).
+    /// The longest that the newest sample of a poll had waited for it,
+    /// ticks: about a period.
     pub spread: f64,
-    /// Reads left out of the slope as late (more than two nominal periods
-    /// above the line).
+    /// Reads left out as late: the device did something else between
+    /// counting the FIFO's entries and reading them.
     pub late: usize,
+    /// Ticks that reading one FIFO entry takes.
+    pub read: f64,
 }
 
 /// One read of a fit ([`AccelStream::fit_range_reads`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FitRead {
-    /// Index of the newest sample at the read.
+    /// Index of the newest sample in the FIFO at the read's poll.
     pub index: u64,
     /// Extended device tick of the read.
     pub tick: u64,
-    /// Ticks above the fitted line (`tick - AccelFit::tick_of(index)`; at
-    /// least 0).
+    /// Ticks from that sample ([`AccelFit::tick_of`]) to the poll: 0 to a
+    /// period, give or take [`AccelFit::error`].
     pub residual: f64,
-    /// Left out of the slope as late.
+    /// Left out as late ([`AccelFit::late`]).
     pub late: bool,
 }
 
@@ -152,10 +161,13 @@ pub struct AccelStream {
     next: Option<u64>,
     /// Last extended tick (to extend the next).
     last_tick: Option<u64>,
-    /// (index of the newest sample at the read, extended read tick) of
-    /// every batch with `left == 0`.
-    reads: Vec<(u64, u64)>,
+    /// Every batch's read.
+    reads: Vec<Read>,
     overflows: Vec<u64>,
+    nominal: Option<Nominal>,
+    /// The first sample after batches were lost on the link, until the next
+    /// read tells whether a FIFO overflow was reported in one of them.
+    unsure: Option<u64>,
     refused: Vec<(u16, AccelRefused)>,
     end: Option<AccelEnd>,
     /// Extended read tick of the newest batch taken.
@@ -180,6 +192,13 @@ impl AccelStream {
     /// batch's id is the stream's.
     pub fn with_stream(mut self, id: u8) -> Self {
         self.stream = Some(id);
+        self
+    }
+
+    /// The chip's nominal rate: with it, an overflow whose batch was lost on
+    /// the link is found by the time that passed.
+    pub fn with_nominal(mut self, n: Nominal) -> Self {
+        self.nominal = Some(n);
         self
     }
 
@@ -216,6 +235,7 @@ impl AccelStream {
             }
             return Err(AccelRefused::OtherStream);
         }
+        let gaps = self.gaps.len();
         let first = match self.next {
             None => u64::from(b.first),
             Some(next) => {
@@ -241,6 +261,7 @@ impl AccelStream {
                 device_dropped: u64::from(b.dropped).min(first),
             });
         }
+        let lost = self.gaps.get(gaps).copied();
         let n = usize::from(b.count).min(kiseki_proto::ACCEL_BATCH_LEN);
         for i in 0..n {
             if let Some(raw) = b.sample(i) {
@@ -259,17 +280,78 @@ impl AccelStream {
         if n > 0 {
             self.last_tick = Some(tick);
             self.newest = Some(tick);
-            if b.left == 0 {
-                self.reads.push((first + n as u64 - 1, tick));
-            }
-        }
-        if b.status == AccelStatus::Overflow {
-            self.overflows.push(first);
+            self.read(b, first, first + n as u64 - 1, tick, lost);
         }
         if b.status.terminal() {
             self.end = Some(AccelEnd::Device(b.status));
         }
         Ok(())
+    }
+
+    /// Note batch `b`'s read: its samples are `first..=last`, and `lost` is
+    /// the gap before them.
+    fn read(&mut self, b: &AccelBatch, first: u64, last: u64, tick: u64, lost: Option<AccelGap>) {
+        let mut r = Read {
+            last,
+            left: b.left,
+            tick,
+            // Where its poll began is not known.
+            poll: ((last + u64::from(b.left) + 1).saturating_sub(MOST), last),
+        };
+        // The poll before it read all that it had counted.
+        let after = self
+            .reads
+            .last()
+            .filter(|_| lost.is_none())
+            .map(|p| (p.newest() + 1, p.newest() == r.newest(), p.poll));
+        match after {
+            Some((_, true, poll)) => r.poll = poll,
+            Some((next, ..)) => r.poll = (next, next),
+            None => {}
+        }
+        if b.status == AccelStatus::Overflow {
+            // The batch may have begun before the overflow. A full FIFO is
+            // 32 entries, or 33 with those in the chip's output registers.
+            let full = (r.newest() + 1).saturating_sub(MOST - 1);
+            let from = match after {
+                Some((next, ..)) if next + 1 >= full => next,
+                _ => full,
+            };
+            let from = from.clamp(first, last);
+            if lost.is_none() {
+                r.poll = (from, from);
+            }
+            self.overflows.push(from);
+            self.unsure = None;
+        } else if lost.is_some_and(|g| g.count > g.device_dropped) && self.nominal.is_some() {
+            self.unsure.get_or_insert(first);
+        } else if let Some(at) = self.unsure
+            && lost.is_none()
+            && r.poll.0 == r.poll.1
+        {
+            self.unsure = None;
+            if self.jumped(at, &r) {
+                self.overflows.push(at);
+            }
+        }
+        self.reads.push(r);
+    }
+
+    /// Whether the chip lost samples just before sample `at`: `r`, a read
+    /// after it, came too late for the line of the reads before.
+    fn jumped(&self, at: u64, r: &Read) -> bool {
+        let Some(n) = &self.nominal else {
+            return false;
+        };
+        let back = (2e6 * n.us / n.period) as u64;
+        let from = self.overflows.last().copied().unwrap_or(0);
+        let reads = self.reads_in(from.max(at.saturating_sub(back)), at);
+        let k = r.newest();
+        let Some((f, _)) = accel_fit::fit(reads, n, k, k, 0.0) else {
+            return false;
+        };
+        let waited = r.tick as f64 - (r.last - r.poll.0) as f64 * f.read - f.tick_of(k);
+        waited > 1.1 * f.period + f.error
     }
 
     /// Every sample taken, in index order.
@@ -287,9 +369,16 @@ impl AccelStream {
         self.gaps.iter().map(|g| g.count).sum()
     }
 
-    /// First index of every batch that flagged a chip FIFO overflow.
+    /// The first sample after every overflow of the chip's FIFO: from it on
+    /// the samples follow another line.
     pub fn overflows(&self) -> &[u64] {
         &self.overflows
+    }
+
+    /// The samples from this one on may follow another line than those
+    /// before: batches were lost, and the next one will tell.
+    pub fn unsure(&self) -> Option<u64> {
+        self.unsure
     }
 
     /// Batches refused (their `first` and why).
@@ -303,133 +392,70 @@ impl AccelStream {
         self.end
     }
 
-    /// Fit `tick = t0 + period x index` to the reads that emptied the FIFO,
-    /// given the nominal period (device ticks per sample) as a sanity
-    /// bound: least squares for the slope, then the line moved down to the
-    /// earliest read (each such read comes after its newest sample, by up
-    /// to a period plus the read time; late polls only add delay), with
-    /// reads more than two nominal periods above the line left out of the
-    /// slope (late polls). `None` with fewer than two usable reads or a
-    /// slope more than 10 % off nominal.
-    pub fn fit(&self, nominal_period: f64) -> Option<AccelFit> {
-        self.fit_range(0, u64::MAX, nominal_period)
+    /// Fit `tick = t0 + period x index` to every read (`accel_fit`), given
+    /// the chip's nominal rate. `None` without a read, or when the chip runs
+    /// more than 12 % off nominal.
+    pub fn fit(&self, nominal: &Nominal) -> Option<AccelFit> {
+        self.fit_range(0, u64::MAX, nominal)
     }
 
-    /// [`AccelStream::fit`] over the reads of the samples with an index in
-    /// `lo..hi` only: a stretch between two chip FIFO overflows
+    /// [`AccelStream::fit`] over the samples with an index in `lo..hi` only:
+    /// a stretch between two chip FIFO overflows
     /// ([`AccelStream::overflows`]), whose indices no longer follow one line
     /// across the overflow (samples were lost before any index was given).
-    pub fn fit_range(&self, lo: u64, hi: u64, nominal_period: f64) -> Option<AccelFit> {
-        self.fit_range_reads(lo, hi, nominal_period).map(|(f, _)| f)
+    pub fn fit_range(&self, lo: u64, hi: u64, nominal: &Nominal) -> Option<AccelFit> {
+        self.fit_range_reads(lo, hi, nominal).map(|(f, _)| f)
     }
 
-    /// [`AccelStream::fit_range`] with every read of the range: its
-    /// residual from the fitted line and whether it was left out as late.
+    /// [`AccelStream::fit_range`] with every read of the range against the
+    /// line.
     pub fn fit_range_reads(
         &self,
         lo: u64,
         hi: u64,
-        nominal_period: f64,
+        nominal: &Nominal,
     ) -> Option<(AccelFit, Vec<FitRead>)> {
-        let reads: Vec<(u64, u64)> = self
-            .reads
-            .iter()
-            .copied()
-            .filter(|&(k, _)| k >= lo && k < hi)
-            .collect();
-        let pts: Vec<(f64, f64)> = reads.iter().map(|&(k, t)| (k as f64, t as f64)).collect();
-        // The reads the slope uses: every one at first, the late ones left
-        // out over up to three passes.
-        let mut keep = vec![true; pts.len()];
-        let used = |keep: &[bool]| -> Vec<(f64, f64)> {
-            pts.iter()
-                .zip(keep)
-                .filter(|(_, k)| **k)
-                .map(|(p, _)| *p)
-                .collect()
-        };
-        let mut line = None;
-        for _ in 0..3 {
-            let use_ = used(&keep);
-            if use_.len() < 2 {
-                return None;
-            }
-            let (a, p) = lsq(&use_)?;
-            line = Some((a, p));
-            let mut changed = false;
-            for (i, &(k, t)) in pts.iter().enumerate() {
-                if keep[i] && t - (a + p * k) > 2.0 * nominal_period {
-                    keep[i] = false;
-                    changed = true;
-                }
-            }
-            if !changed {
-                break;
+        let reads = self.reads_in(lo, hi);
+        let first = (reads.first()?.last + 1).saturating_sub(kiseki_proto::ACCEL_BATCH_LEN as u64);
+        accel_fit::fit(reads, nominal, first.max(lo), reads.last()?.last, 0.0)
+    }
+
+    /// The line that is best for the newest samples, `from..=to`, by the
+    /// reads of the last seconds (no line holds for long when the chip's
+    /// rate drifts), none of them before sample `lo`.
+    pub fn fit_latest(&self, lo: u64, from: u64, to: u64, nominal: &Nominal) -> Option<AccelFit> {
+        let second = 1e6 * nominal.us;
+        let mut best: Option<AccelFit> = None;
+        for s in WINDOWS_S {
+            let back = (s * second / nominal.period) as u64;
+            let reads = self.reads_in(lo.max(to.saturating_sub(back)).min(from), to + 1);
+            let bend = DRIFT * s * s / 16.0 * second;
+            if let Some((f, _)) = accel_fit::fit(reads, nominal, from, to, bend)
+                && best.is_none_or(|b| f.error < b.error)
+            {
+                best = Some(f);
             }
         }
-        let (_, p) = line?;
-        if p.is_nan() || p <= 0.0 || (p / nominal_period - 1.0).abs() > 0.1 {
-            return None;
-        }
-        // Lowest residual over every read: the read closest after its sample.
-        let t0 = pts
-            .iter()
-            .map(|&(k, t)| t - p * k)
-            .fold(f64::INFINITY, f64::min);
-        let spread = used(&keep)
-            .iter()
-            .map(|&(k, t)| t - p * k - t0)
-            .fold(0.0f64, f64::max);
-        let n_used = keep.iter().filter(|k| **k).count();
-        let out = reads
-            .iter()
-            .zip(&keep)
-            .map(|(&(k, t), &kept)| FitRead {
-                index: k,
-                tick: t,
-                residual: t as f64 - p * k as f64 - t0,
-                late: !kept,
-            })
-            .collect();
-        Some((
-            AccelFit {
-                t0,
-                period: p,
-                reads: n_used,
-                error: p + spread,
-                spread,
-                late: reads.len() - n_used,
-            },
-            out,
-        ))
+        best
+    }
+
+    fn reads_in(&self, lo: u64, hi: u64) -> &[Read] {
+        let at = |k| self.reads.partition_point(|r| r.last < k);
+        let (a, b) = (at(lo), at(hi));
+        self.reads.get(a..b.max(a)).unwrap_or_default()
+    }
+
+    /// The reads of the samples in `lo..hi`: the newest sample in the FIFO
+    /// at the poll, and the read's tick.
+    pub fn reads(&self, lo: u64, hi: u64) -> Vec<(u64, u64)> {
+        let r = self.reads_in(lo, hi).iter();
+        r.map(|r| (r.newest(), r.tick)).collect()
     }
 
     /// The newest read tick (extended) seen, to extend a later stream's.
     pub fn last_tick(&self) -> Option<u64> {
         self.last_tick
     }
-
-    /// Ticks of the batches (for diagnostics): the reads used by the fit.
-    pub fn reads(&self) -> &[(u64, u64)] {
-        &self.reads
-    }
-}
-
-/// Least squares `t = a + p k`.
-fn lsq(pts: &[(f64, f64)]) -> Option<(f64, f64)> {
-    let n = pts.len() as f64;
-    let mk = pts.iter().map(|p| p.0).sum::<f64>() / n;
-    let mt = pts.iter().map(|p| p.1).sum::<f64>() / n;
-    let (mut sxy, mut sxx) = (0.0, 0.0);
-    for &(k, t) in pts {
-        sxy += (k - mk) * (t - mt);
-        sxx += (k - mk) * (k - mk);
-    }
-    if sxx <= 0.0 {
-        return None;
-    }
-    let p = sxy / sxx;
-    Some((mt - p * mk, p))
 }
 
 /// Raw counts of chip `kind` at `range` to g ([`AccelKind::g_per_lsb`]:
@@ -487,11 +513,12 @@ mod tests {
             let t_poll = start as f64 + poll * (poll_i + 1) as f64 + late(poll_i);
             poll_i += 1;
             // Samples taken by t_poll.
-            while avail < n_samples && taken(avail) <= t_poll {
+            while taken(avail) <= t_poll {
                 avail += 1;
             }
             let n = avail.saturating_sub(next);
-            for j in 0..n {
+            // Those after the last batch asked for are not given.
+            for j in 0..n.min(n_samples - next) {
                 let t_read = t_poll + read * j as f64;
                 let left = (n - 1 - j) as u8;
                 if cur.is_empty() {
@@ -527,21 +554,25 @@ mod tests {
     /// 10 MHz ticks; 1600 Hz nominal = 6250 ticks.
     const NOM: f64 = 6250.0;
 
+    fn nom() -> Nominal {
+        Nominal::new(10e6, 1600.0)
+    }
+
     #[test]
     fn the_fit_finds_the_real_rate_of_a_sensor_off_nominal() {
         for err in [0.007, -0.01, 0.0] {
             let period = NOM / (1.0 + err);
-            // 20 s of samples, polls every 5 ms, 2 µs reads, ticks near the
+            // 20 s of samples, polls every 5 ms, 20 µs reads, ticks near the
             // u32 wrap.
             let start = 0xFFF0_0000u64;
-            let b = stream_batches(32_000, period, 50_000.0, 20.0, start, |_| 0.0);
+            let b = stream_batches(32_000, period, 50_000.0, 200.0, start, |_| 0.0);
             let mut s = AccelStream::new(0, start);
             for x in &b {
                 s.push(x).unwrap();
             }
             assert_eq!(s.samples().len(), 32_000);
             assert!(s.gaps().is_empty());
-            let f = s.fit(NOM).unwrap();
+            let f = s.fit(&nom()).unwrap();
             assert!(
                 (f.period / period - 1.0).abs() < 1e-5,
                 "{err}: {}",
@@ -552,54 +583,91 @@ mod tests {
                 let truth = start as f64 + period * (k + 1) as f64;
                 let e = (f.tick_of(k) - truth).abs();
                 assert!(e <= f.error, "{err} {k}: {e} > {}", f.error);
-                assert!(f.tick_of(k) >= truth - 1.0, "never before the sample");
             }
-            assert!(f.error <= 2.0 * period);
+            // Half a period where the polls always meet the same phase.
+            let most = if err == 0.0 { 0.9 } else { 0.1 };
+            assert!(f.error <= most * period, "{err}: {f:?}");
             assert!((f.rate_hz(10e6) - 1600.0 * (1.0 + err)).abs() < 0.1);
         }
     }
 
     #[test]
-    fn late_polls_do_not_bend_the_fit() {
+    fn late_polls_and_held_up_reads_do_not_bend_the_fit() {
         let period = NOM / 1.007;
         // Every 7th poll 12 ms late (FIFO near full, still no overflow).
-        let b = stream_batches(16_000, period, 50_000.0, 20.0, 1000, |i| {
+        let mut b = stream_batches(16_000, period, 50_000.0, 200.0, 1000, |i| {
             if i % 7 == 3 { 120_000.0 } else { 0.0 }
         });
+        // Something held the device up for 1 ms after its poll had counted.
+        for x in b.iter_mut().step_by(97) {
+            x.tick = (x.read_tick() + 10_000).to_le_bytes();
+        }
         let mut s = AccelStream::new(0, 1000);
         for x in &b {
             s.push(x).unwrap();
         }
-        let f = s.fit(NOM).unwrap();
-        assert!((f.period / period - 1.0).abs() < 1e-5);
-        let truth = 1000.0 + period * 8001.0;
-        assert!((f.tick_of(8000) - truth).abs() <= f.error);
-        // The reads with their residuals: the late ones flagged and
-        // counted, the earliest on the line, the spread the largest
-        // residual of those used.
-        let (g, reads) = s.fit_range_reads(0, u64::MAX, NOM).unwrap();
+        let f = check_fit(&s, |k| 1000.0 + period * (k + 1) as f64, "late");
+        assert!((f.period / period - 1.0).abs() < 2e-5, "{f:?}");
+        assert!(f.error < 0.1 * period, "{f:?}");
+        assert!((f.read - 200.0).abs() < 51.0, "{f:?}");
+        let (g, reads) = s.fit_range_reads(0, u64::MAX, &nom()).unwrap();
         assert_eq!(g, f);
-        assert_eq!(reads.len(), s.reads().len());
+        assert_eq!(reads.len(), b.len());
         assert_eq!(reads.len(), f.reads + f.late);
-        assert!(f.late > 0, "{f:?}");
         assert_eq!(reads.iter().filter(|r| r.late).count(), f.late);
-        let min = reads.iter().map(|r| r.residual).fold(f64::MAX, f64::min);
-        assert!(min.abs() < 1e-6, "{min}");
-        let max_used = reads
-            .iter()
-            .filter(|r| !r.late)
-            .map(|r| r.residual)
-            .fold(0.0, f64::max);
-        assert!((max_used - f.spread).abs() < 1e-6);
-        assert!((f.error - f.period - f.spread).abs() < 1e-6);
-        for r in reads.iter().filter(|r| r.late) {
-            assert!(r.residual > 2.0 * NOM, "{r:?}");
+        assert!((21..=30).contains(&f.late), "{f:?}");
+        for r in &reads {
+            assert!(r.late || r.residual < 1.1 * period, "{r:?}");
+            assert!(r.residual > -f.error, "{r:?}");
+        }
+    }
+
+    /// Samples lost in an overflow, inside a batch: the line after it begins
+    /// at the right sample, also when the batch that told of it is lost.
+    #[test]
+    fn an_overflow_starts_a_line_at_the_first_sample_after_it() {
+        let period = NOM / 1.0003;
+        let all = |k: u64| 1000.0 + period * (k + 1) as f64;
+        for lost_batch in [false, true] {
+            let before = 8_004u64;
+            let lost = 41u64;
+            let at = |k: u64| if k < before { all(k) } else { all(k + lost) };
+            let mut b = stream_batches_at(24_000, at, 50_000.0, 200.0, 1000, |_| 0.0);
+            let hit = b
+                .iter()
+                .position(|x| u64::from(x.first) + 7 >= before)
+                .unwrap();
+            assert!(u64::from(b[hit].first) < before, "a mixed batch");
+            b[hit].status = AccelStatus::Overflow;
+            if lost_batch {
+                b.remove(hit);
+            }
+            let mut s = AccelStream::new(0, 1000).with_nominal(nom());
+            for x in &b {
+                s.push(x).unwrap();
+            }
+            let o = s.overflows()[0];
+            assert_eq!(s.overflows().len(), 1, "{:?}", s.overflows());
+            if lost_batch {
+                assert_eq!((s.lost(), s.unsure()), (8, None));
+                assert_eq!(o, u64::from(b[hit].first));
+            } else {
+                assert_eq!(s.lost(), 0);
+                assert!(o >= u64::from(b[hit].first) && o <= before, "{o}");
+            }
+            for (lo, hi) in [(0, o), (before.max(o), u64::MAX)] {
+                let f = s.fit_range(lo, hi, &nom()).unwrap();
+                for x in s.samples().iter().filter(|x| x.index >= lo && x.index < hi) {
+                    let e = f.tick_of(x.index) - at(x.index);
+                    assert!(e.abs() <= f.error && e.abs() < 0.5 * period, "{e} {f:?}");
+                }
+            }
         }
     }
 
     #[test]
     fn lost_and_duplicate_batches_are_counted_never_reordered() {
-        let b = stream_batches(800, NOM, 50_000.0, 20.0, 0, |_| 0.0);
+        let b = stream_batches(800, NOM, 50_000.0, 200.0, 0, |_| 0.0);
         let mut s = AccelStream::new(0, 0);
         s.push(&b[0]).unwrap();
         s.push(&b[1]).unwrap();
@@ -638,7 +706,7 @@ mod tests {
 
     #[test]
     fn indices_extend_across_the_u16_wrap_and_overflow_and_end_are_kept() {
-        let b = stream_batches(70_000, NOM, 50_000.0, 20.0, 0, |_| 0.0);
+        let b = stream_batches(70_000, NOM, 50_000.0, 200.0, 0, |_| 0.0);
         let mut s = AccelStream::new(0, 0);
         for x in &b {
             s.push(x).unwrap();
@@ -669,7 +737,10 @@ mod tests {
         s.push(&b[3]).unwrap();
         assert_eq!(s.gaps()[0].at, 0);
         assert_eq!(s.gaps()[0].count, 24);
-        assert!(s.fit(NOM).is_none(), "one read is not a fit");
+        // One read tells little more than its own instant.
+        let f = s.fit(&nom()).unwrap();
+        assert!(f.error > 0.5 * NOM && f.error < 3.5 * NOM, "{f:?}");
+        assert!(AccelStream::new(0, 0).fit(&nom()).is_none());
         let (a, r16) = (AccelKind::Adxl345, AccelRange::G16);
         assert_eq!(raw_to_g(a, r16, [256, -256, 0])[0], 256.0 * 0.0039);
         // Full resolution: the same scale in every range.
@@ -685,28 +756,15 @@ mod tests {
     }
 
     /// Every sample's fitted tick against the truth: inside the stated
-    /// error, and (`straight`: a constant rate) never before the sample was
-    /// taken. A drifting rate bends the truth away from any line, so the
-    /// line moved down to the lowest read can pass under it elsewhere; the
-    /// stated error still covers that (the spread holds the bend).
-    fn check_fit(
-        s: &AccelStream,
-        taken: impl Fn(u64) -> f64,
-        straight: bool,
-        what: &str,
-    ) -> AccelFit {
-        let f = s.fit(NOM).unwrap();
+    /// error.
+    fn check_fit(s: &AccelStream, taken: impl Fn(u64) -> f64, what: &str) -> AccelFit {
+        let f = s.fit(&nom()).unwrap();
         let mut worst = 0.0f64;
         for x in s.samples() {
             let truth = taken(x.index);
             let e = f.tick_of(x.index) - truth;
             worst = worst.max(e.abs());
             assert!(e.abs() <= f.error, "{what} {}: {e} > {}", x.index, f.error);
-            assert!(
-                !straight || e >= -1.0,
-                "{what} {}: before the sample ({e})",
-                x.index
-            );
         }
         println!("{what}: worst {worst:.0} ticks, bound {:.0}", f.error);
         f
@@ -719,19 +777,19 @@ mod tests {
             let period = NOM / (1.0 + err);
             let start = 0xFFF0_0000u64;
             let at = |k: u64| start as f64 + period * (k + 1) as f64;
-            let b = stream_batches_at(16_000, at, 50_000.0, 20.0, start, |_| 0.0);
+            let b = stream_batches_at(16_000, at, 50_000.0, 200.0, start, |_| 0.0);
             let mut s = AccelStream::new(0, start);
             for x in &b {
                 s.push(x).unwrap();
             }
-            let f = check_fit(&s, at, true, &format!("{err}"));
+            let f = check_fit(&s, at, &format!("{err}"));
             assert!((f.period / period - 1.0).abs() < 1e-5);
         }
         // The longest stream the device runs (ACCEL_STREAM_MAX_S, 120 s) at
         // 1600 Hz with the chip's rate drifting by 20 ppm over it (a few
         // kelvin), and late polls: the line bends by
-        // about 20e-6 x 192000 / 8 = 0.5 period at most from its best
-        // straight fit, which the stated error (period + spread) covers.
+        // about 20e-6 x 192000 / 8 = 0.5 period at most from a straight
+        // line, which the stated error covers.
         let period = NOM / 1.007;
         let n = 192_000u64;
         let drift = 20e-6;
@@ -739,7 +797,7 @@ mod tests {
             let x = k as f64;
             1000.0 + period * ((x + 1.0) + drift * x * x / (2.0 * n as f64))
         };
-        let b = stream_batches_at(n, at, 50_000.0, 20.0, 1000, |i| {
+        let b = stream_batches_at(n, at, 50_000.0, 200.0, 1000, |i| {
             if i % 11 == 5 { 100_000.0 } else { 0.0 }
         });
         let mut s = AccelStream::new(0, 1000);
@@ -747,14 +805,51 @@ mod tests {
             s.push(x).unwrap();
         }
         assert_eq!(s.samples().len() as u64, n);
-        let f = check_fit(&s, at, false, "drift");
-        assert!(f.error <= 3.0 * period, "{}", f.error);
+        let f = check_fit(&s, at, "drift");
+        assert!(f.error <= 1.0 * period, "{}", f.error);
+    }
+
+    /// A stream timed while it runs, by a chip whose rate drifts by 0.12 %
+    /// over the 120 s: each second's samples by the reads up to its end.
+    #[test]
+    fn a_live_fit_follows_a_drifting_rate() {
+        for (err, drift) in [
+            (0.0, 1.2e-3),
+            (-0.03, 1.2e-3),
+            (0.007, -1.2e-3),
+            (0.0, -1e-4),
+        ] {
+            let n = 192_000u64;
+            let period = NOM / (1.0 + err);
+            let at = |k: u64| {
+                let x = (k + 1) as f64;
+                1000.0 + period * (x + drift * x * x / (2.0 * n as f64))
+            };
+            let mut s = AccelStream::new(0, 1000);
+            for x in &stream_batches_at(n, at, 50_000.0, 200.0, 1000, |_| 0.0) {
+                s.push(x).unwrap();
+            }
+            let (mut worst, mut bound) = (0.0f64, 0.0f64);
+            for from in (0..n).step_by(1600) {
+                let to = from + 1599;
+                let f = s.fit_latest(0, from, to, &nom()).unwrap();
+                for k in [from, from + 800, to] {
+                    let e = (f.tick_of(k) - at(k)).abs();
+                    assert!(e <= f.error, "{err} {drift} {k}: {e} {f:?}");
+                    worst = worst.max(e);
+                }
+                bound = bound.max(f.error);
+            }
+            println!("live drift {err} {drift}: worst {worst:.0} ticks, bound {bound:.0}");
+            // Half a period, and what the reads' own time leaves open.
+            assert!(worst < 0.8 * NOM, "{err} {drift}: {worst}");
+        }
     }
 
     #[test]
     fn a_refused_empty_batch_records_no_gap() {
         // Review F5 (experiment E1).
-        let b = stream_batches(64, NOM, 50_000.0, 20.0, 0, |_| 0.0);
+        let b = stream_batches(64, NOM, 50_000.0, 200.0, 0, |_| 0.0);
         let mut s = AccelStream::new(0, 0);
         s.push(&b[0]).unwrap();
         let mut e = b[2];
@@ -771,7 +866,7 @@ mod tests {
         // A device that started a new stream mid-stream (another id,
         // indices from 0 again, ticks going on): the stream ends at its
         // first batch.
-        let b = stream_batches(800, NOM, 50_000.0, 20.0, 0, |_| 0.0);
+        let b = stream_batches(800, NOM, 50_000.0, 200.0, 0, |_| 0.0);
         let mut s = AccelStream::new(0, 0);
         for x in &b[..50] {
             s.push(x).unwrap();
