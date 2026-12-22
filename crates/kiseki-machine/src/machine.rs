@@ -13,6 +13,7 @@ use crate::queue::{
     AllowExtrusion, Engine, ExtrusionGuard, Item, MotionStats, PrintAction, Queue, QueueOptions,
     QueueState,
 };
+use crate::references::{MotorChange, Which};
 use kiseki_config::{Axis, DeviceConfig, HostLossTimeout, LinkClass, PrinterConfig, Transport};
 use kiseki_host::motion::Mirror;
 use kiseki_host::relay::{Hub, HubConfig, HubLink, RouteTiming};
@@ -483,6 +484,9 @@ pub struct MachineOptions {
     /// `--allow-firmware-mismatch`, a development escape hatch; never the
     /// daemon). Every other check stays.
     pub allow_firmware_mismatch: bool,
+    /// Every [`MotorPosition::reference_epoch`] is above this: a daemon
+    /// raises it for each session, so that no epoch comes back.
+    pub epochs_above: u64,
 }
 
 impl Default for MachineOptions {
@@ -498,6 +502,7 @@ impl Default for MachineOptions {
             max_segment_ticks: kiseki_motion_eval::MAX_DURATION,
             queue: QueueOptions::default(),
             allow_firmware_mismatch: false,
+            epochs_above: 0,
         }
     }
 }
@@ -797,9 +802,17 @@ pub struct MotorPosition {
     /// Device motor index.
     pub index: u8,
     /// Whole microsteps.
+    /// (While the machine is faulted: where the host had it before, not
+    /// where the device stopped it; a recover reads it again.)
     pub usteps: i64,
     /// Machine-frame travel, mm.
     pub mm: f64,
+    /// A number that is another one after every loss of the motor's
+    /// position reference: enable, release, homing (also of a homed axis),
+    /// an axis unhomed, a fault, the recover from it, a driver setup. It
+    /// says nothing else; one that was there before never comes back
+    /// ([`MachineOptions::epochs_above`]).
+    pub reference_epoch: u64,
 }
 
 /// Where the machine is.
@@ -1033,6 +1046,8 @@ pub(crate) struct Inner {
     pub last_timing: Option<(Instant, Vec<(u64, f64)>)>,
     /// Per motor: its `motor-offset` stage (`crate::offset`).
     pub offsets: Vec<crate::offset::OffsetSlot>,
+    /// The motors' position references (`crate::references`).
+    pub(crate) refs: crate::references::References,
 }
 
 /// What `Inner::link_limit` found for one move: its speed limit and what
@@ -1879,6 +1894,7 @@ impl Machine {
                 seg_density: vec![crate::queue::model::DENSITY_PRIORS; n_motors],
                 seg_budget: Default::default(),
                 offsets: vec![Default::default(); n_motors],
+                refs: crate::references::References::new(n_motors, opts.epochs_above),
                 last_dir: None,
                 shaping: crate::shaping::Shaping::new(&cfg, toolheads.active_of(&cfg)),
                 toolheads,
@@ -2123,7 +2139,7 @@ impl Machine {
             g.stall_detect[si] = settings.stall.is_some_and(|st| st.tcoolthrs != 0);
         }
         g.drivers_stale = false;
-        g.mute_offsets(None, "driver setup");
+        g.reference_changed(Which::All, MotorChange::DriverSetup);
         g.state = State::Configured;
         Ok(())
     }
@@ -2150,14 +2166,20 @@ impl Machine {
         g.begin_op()?;
         let cfg = g.cfg.clone();
         let mut changed = false;
+        // Enabled again with every motor on and where the host has it, and
+        // no driver reset since its setup: the devices leave such a motor
+        // alone, so no reference changes.
+        let mut same = g.state == State::Ready;
         for i in 0..g.motors.len() {
             let (d, m) = (g.motors[i].device, g.motors[i].index);
-            let was = g.devs[d]
+            let at = g.devs[d]
                 .client
                 .request::<kiseki_proto::Position>(&GetPosition { motor: m })
                 .ok()
-                .and_then(Result::ok)
-                .is_some_and(|p| p.enabled);
+                .and_then(Result::ok);
+            let was = at.as_ref().is_some_and(|p| p.enabled);
+            same &= was && at.is_some_and(|p| p.position == g.motors[i].raw);
+            same = same && g.driver_kept(i);
             // Fan first: a request whose reply is lost may still have
             // energised the driver, so the fan errs on the on side until
             // a confirmed release.
@@ -2208,7 +2230,9 @@ impl Machine {
             }
         }
         g.state = State::Ready;
-        g.mute_offsets(None, "enable");
+        if !same {
+            g.reference_changed(Which::All, MotorChange::Enabled);
+        }
         self.forget_tail();
         // The grouping as the device holds it (a join of an earlier
         // `enable` whose reply was lost, a device reset), before anything
@@ -2299,7 +2323,9 @@ impl Machine {
 
     /// Status (state, position, clocks).
     pub fn status(&self) -> Status {
-        Self::status_of(&lock(&self.inner))
+        let mut g = lock(&self.inner);
+        g.note_unhomed();
+        Self::status_of(&g)
     }
 
     /// [`Machine::status`] and [`Machine::fans`] in one look, only if the
@@ -2307,7 +2333,8 @@ impl Machine {
     /// approach, the enable settle, a recover). Never waits: for a
     /// publisher that must not stall behind a long operation.
     pub fn try_status(&self) -> Option<(Status, Vec<crate::FanStatus>)> {
-        let g = self.inner.try_lock()?;
+        let mut g = self.inner.try_lock()?;
+        g.note_unhomed();
         Some((Self::status_of(&g), g.peripherals.fan_status()))
     }
 
@@ -2396,19 +2423,22 @@ impl Machine {
         g.motors
             .iter()
             .zip(raws)
-            .map(|(m, &r)| MotorPosition {
+            .enumerate()
+            .map(|(i, (m, &r))| MotorPosition {
                 stepper: m.stepper.clone(),
                 device: g.cfg.devices[m.device].name.clone(),
                 index: m.index,
                 usteps: (r >> kiseki_motion_eval::FRAC_BITS) as i64,
                 mm: m.mm_at(r),
+                reference_epoch: g.refs.epoch(i),
             })
             .collect()
     }
 
     /// Toolhead and motor positions.
     pub fn position(&self) -> Position {
-        let g = lock(&self.inner);
+        let mut g = lock(&self.inner);
+        g.note_unhomed();
         // While a run streams, where the motors are now (from the streams
         // and the clock models); otherwise where they stand.
         let raws: Vec<RawPosition> = (0..g.motors.len()).map(|i| g.live_raw(i)).collect();
@@ -2427,18 +2457,7 @@ impl Machine {
         Position {
             toolhead: [0, 1, 2].map(|i| p.filter(|_| g.homed[i]).map(|p| p[i])),
             homed: g.homed,
-            motors: g
-                .motors
-                .iter()
-                .zip(&raws)
-                .map(|(m, &r)| MotorPosition {
-                    stepper: m.stepper.clone(),
-                    device: g.cfg.devices[m.device].name.clone(),
-                    index: m.index,
-                    usteps: (r >> kiseki_motion_eval::FRAC_BITS) as i64,
-                    mm: m.mm_at(r),
-                })
-                .collect(),
+            motors: Self::motors_of(&g, &raws),
         }
     }
 
@@ -4107,9 +4126,11 @@ impl Machine {
         g.eddy_probe_cal_abort();
         let q = g.queue.clone();
         g.drop_queue(&q, "shut down");
+        // Before the release: its event has no position, as the halt may
+        // have cut a move.
+        g.state = State::Shutdown;
         let released = g.release_each();
         g.motor_fans_idle();
-        g.state = State::Shutdown;
         g.homed = [false; 3];
         self.stop.store(true, Ordering::Relaxed);
         let mut out: Vec<DeviceEnd> = (0..g.devs.len())
@@ -5853,7 +5874,12 @@ impl Inner {
             self.halt_all(l.device);
             self.note_keepalive_lost();
             self.homed = [false; 3];
-            self.mute_offsets(None, "fault");
+            self.refs.all_unhomed();
+            if matches!(self.state, State::Faulted(_)) {
+                self.reference_lost(Which::All, MotorChange::Faulted);
+            } else {
+                self.reference_changed(Which::All, MotorChange::Faulted);
+            }
             if let Some(p) = self.eddy_probe.as_mut() {
                 p.session = None;
             }
@@ -5977,7 +6003,11 @@ impl Inner {
     /// Release every motor on a device whose link works; every refusal or
     /// missing answer, in motor order: `(device, stepper, error)`.
     pub(crate) fn release_each(&mut self) -> Vec<(usize, String, HostError)> {
-        self.mute_offsets(None, "disable");
+        // Before the first request: one whose answer is lost may have
+        // released its motor.
+        self.reference_lost(Which::All, MotorChange::Disabled);
+        self.refs.all_unhomed();
+        let mut released = Vec::new();
         let mut failed = Vec::new();
         for i in 0..self.motors.len() {
             let (d, m) = (self.motors[i].device, self.motors[i].index);
@@ -5986,10 +6016,14 @@ impl Inner {
             }
             let name = self.motors[i].stepper.clone();
             match self.devs[d].client.enable_motor(m, false) {
-                Ok(_) => self.peripherals.set_motor(&name, false),
+                Ok(_) => {
+                    self.peripherals.set_motor(&name, false);
+                    released.push(i);
+                }
                 Err(e) => failed.push((d, name, e)),
             }
         }
+        self.motor_event(MotorChange::Disabled, None, &released);
         // Released motors lose what Z tilt tracked (max-skew restarts),
         // but only once the release is known to have worked: a motor left
         // energised keeps its racking, which is then unknown.
@@ -6150,6 +6184,8 @@ impl Inner {
             })?;
             State::Configured
         };
+        // The positions read above replace what the fault left the host with.
+        self.reference_changed(Which::All, MotorChange::Recovered);
         // A `SET_TMC_FIELD` TOFF stays in the drivers (a recover writes no
         // driver register): say so, as the motors may be unpowered. In
         // Connected the next bring-up writes the config's values.

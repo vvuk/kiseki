@@ -33,10 +33,11 @@
 //! A triggered move is queued whole (at most the device queue depth,
 //! bean blt-em7r): each approach is three segments per motor.
 
-use crate::MachineError;
 use crate::kinematics::{HomeKind, KinematicsModel};
 use crate::machine::{Inner, MoveReport};
 use crate::planner::{self, Phases};
+use crate::references::{MotorChange, Which};
+use crate::{MachineError, State};
 use kiseki_config::{Axis, Direction};
 use kiseki_host::HostError;
 use kiseki_host::trigger::{MotorMove, Outcome, TriggerSource, TriggeredMove, TriggeredReport};
@@ -431,8 +432,11 @@ impl Inner {
         // unhomed every axis anyway; counting it keeps the G-code layer's
         // clearing on the safe side.
         *moved_out |= moved || matches!(r, Ok(_) | Err(MachineError::Faulted(_)));
-        if moved || r.is_ok() {
-            self.mute_offsets(Some(axis), "home");
+        if r.is_ok() {
+            self.reference_changed(Which::Axis(axis), MotorChange::Homed);
+        } else if moved && !matches!(self.state, State::Faulted(_)) {
+            // A fault has reported every motor.
+            self.reference_changed(Which::Axis(axis), MotorChange::Unhomed);
         }
         match r {
             Ok(r) => {
@@ -1317,7 +1321,8 @@ impl Inner {
                 ),
             ));
         }
-        self.mute_offsets(Some(axis), "home");
+        // The event comes at the homing's end.
+        self.reference_lost(Which::Axis(axis), MotorChange::Homed);
         let ai = axis.index();
         let start: Vec<f64> = self.motors.iter().map(|m| m.mm()).collect();
         let mut at: Vec<f64> = start.clone();

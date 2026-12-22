@@ -1859,9 +1859,8 @@ impl Inner {
                 });
             }
         }
-        // A motor whose axis lost its homing since its stage was installed
-        // may have lost its place too.
-        self.mute_unhomed();
+        // A motor whose axis lost its homing may have lost its place too.
+        self.note_unhomed();
         let staged = eng.excite.is_none();
         let clk = self.clock();
         // One start request per motor before the epoch. The round-trip

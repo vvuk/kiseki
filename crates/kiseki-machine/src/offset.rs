@@ -255,8 +255,6 @@ pub(crate) struct Installed {
     pub ranges: Vec<OffsetControl>,
     /// Segments/s its ripple needs at most.
     pub need: f64,
-    /// The axes homed at install.
-    pub homed: [bool; 3],
 }
 
 /// The bounded trace recorder of a motor.
@@ -1368,7 +1366,6 @@ mod tests {
             bounds: One.bounds(),
             ranges: Vec::new(),
             need: 0.0,
-            homed: [false; 3],
         };
         for (v, stopped) in [(0.7, false), (0.9, true)] {
             let p = BucketParams::for_depth(127, 0.1).unwrap();

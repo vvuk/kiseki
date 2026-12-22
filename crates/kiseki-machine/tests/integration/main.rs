@@ -27,6 +27,7 @@ mod clock_frame;
 mod continuous;
 mod corexy_mapping;
 mod determinism;
+mod driver_reg;
 mod eddy_guard;
 mod eddy_probe;
 mod extruder;

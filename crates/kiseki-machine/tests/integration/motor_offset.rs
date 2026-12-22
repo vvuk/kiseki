@@ -463,9 +463,9 @@ fn muted_outside_the_print_path_and_by_reference_changes() {
     m.enable().unwrap();
     assert_eq!(muted(&m).as_deref(), Some("disable"));
     install(&m);
+    // Enabled again with every motor on: no reference changes.
     m.enable().unwrap();
-    assert_eq!(muted(&m).as_deref(), Some("enable"));
-    install(&m);
+    assert_eq!(muted(&m), None);
     m.halt("test");
     assert!(matches!(m.state(), State::Faulted(_)));
     let _ = m.recover();

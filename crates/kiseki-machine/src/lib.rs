@@ -31,6 +31,7 @@ pub mod accel_record;
 pub mod bridge;
 pub mod contain;
 pub mod devices;
+mod driver_reg;
 mod error;
 mod guard;
 mod health;
@@ -42,6 +43,7 @@ mod machine;
 mod measure;
 mod motor_groups;
 mod motor_offset;
+mod references;
 pub use accel_record::{AccelRecordRequest, AccelRecording};
 pub use measure::{
     ALIGN_MAX_MS, AlignBound, MeasureCheck, MeasureProgress, MeasureRequest, MeasureResult,
@@ -86,6 +88,7 @@ pub mod trajectory;
 pub mod ztilt;
 pub use ztilt::{ZTiltEvent, ZTiltReport};
 
+pub use driver_reg::DriverRegister;
 pub use eddy_probe::{
     EddyProbeCalibrationReport, EddyProbeMeasurement, EddyProbeSessionInfo, EddyProbeStatus,
     SweepEvent,
@@ -111,4 +114,5 @@ pub use queue::{
     ActionContext, AllowExtrusion, CapturedMove, ExtrusionGuard, MAX_PLANNED_AHEAD, MotionStats,
     PENDING_AHEAD, PeriodicTask, PrintAction, QueueHealth, QueueOptions,
 };
+pub use references::{MotorChange, MotorEvent, MotorMark};
 pub use stall::StallTuneReport;

@@ -859,3 +859,31 @@ fn a_motor_on_another_device_than_the_diag_is_refused() {
     drop(m);
     sim.stop();
 }
+
+/// The move is a lost reference as a failed homing is, also of an axis that
+/// was not homed: another epoch and one event.
+#[test]
+fn a_tune_is_a_lost_reference() {
+    let cfg = ender("tune-epoch", false, false);
+    let (m, sim) = bring_up(&cfg, &sim_opts([100.0, 100.0, 50.0]));
+    for home in [false, true] {
+        if home {
+            m.home(&[Axis::X]).unwrap();
+        }
+        m.take_motor_events();
+        let before = m.position().motors[X].reference_epoch;
+        m.stall_tune(Axis::X, Some(20.0)).unwrap();
+        let e = m.take_motor_events();
+        assert_eq!(e.len(), 1, "{e:?}");
+        assert_eq!(
+            (e[0].change, e[0].axis),
+            (MotorChange::Unhomed, Some(Axis::X))
+        );
+        let at = &m.position().motors[X];
+        assert_ne!(at.reference_epoch, before);
+        assert_eq!(e[0].motors[0].reference_epoch, at.reference_epoch);
+        assert_eq!(e[0].motors[0].usteps, Some(at.usteps));
+    }
+    drop(m);
+    sim.stop();
+}

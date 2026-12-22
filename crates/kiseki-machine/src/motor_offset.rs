@@ -26,32 +26,6 @@ use std::time::Duration;
 const START_ROOM: Duration = Duration::from_millis(70);
 
 impl Inner {
-    /// A position-reference change (`why`): the stages of the motors that
-    /// move `axis` (`None`: of every motor) are not applied until they are
-    /// installed again.
-    pub(crate) fn mute_offsets(&mut self, axis: Option<Axis>, why: &str) {
-        for i in 0..self.offsets.len() {
-            if axis.is_none_or(|a| self.motor_map(i).c[a.index()] != 0.0) {
-                self.offsets[i].mute(why);
-            }
-        }
-    }
-
-    /// Mute the stages of motors an axis of which was homed when the stage
-    /// was installed and is not any more.
-    pub(crate) fn mute_unhomed(&mut self) {
-        for i in 0..self.offsets.len() {
-            let c = self.motor_map(i).c;
-            let homed = self.homed;
-            if self.offsets[i]
-                .installed()
-                .is_some_and(|x| (0..3).any(|a| x.homed[a] && c[a] != 0.0 && !homed[a]))
-            {
-                self.offsets[i].mute("home");
-            }
-        }
-    }
-
     /// The segment budget of a motor with a stage on device `d`: the
     /// planner's for the path, and no more than the motor's even part of
     /// the device's link. With the queue-time guarantee off the planner has
@@ -211,14 +185,14 @@ impl Machine {
                 "the ripple needs {need:.0} segments/s, {available:.0} are available"
             )));
         }
-        let homed = g.homed;
         self.at_rest(&g, OP)?;
+        // Of before the install: not this instance's.
+        g.note_unhomed();
         g.offsets[motor].install(Installed {
             stage,
             bounds,
             ranges: controls.to_vec(),
             need,
-            homed,
         });
         Ok(())
     }

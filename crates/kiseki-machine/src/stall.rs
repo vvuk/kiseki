@@ -52,6 +52,7 @@ use crate::homing::{Approach, HomingReport, TrigErr};
 use crate::kinematics::KinematicsModel;
 use crate::machine::{Inner, driver_settings};
 use crate::planner;
+use crate::references::{MotorChange, Which};
 use kiseki_config::{Axis, Chopper, Direction};
 use kiseki_host::HostError;
 use kiseki_host::trigger::Outcome;
@@ -967,6 +968,8 @@ impl Inner {
             }
         };
         self.abort_check(label)?;
+        // As a failed homing: also when the axis was not homed before.
+        self.reference_changed(Which::Axis(axis), MotorChange::Unhomed);
         if let Some(e) = sampler.err.take() {
             return Err(MachineError::Device {
                 device: self.cfg.devices[sampler.device].name.clone(),

@@ -887,7 +887,10 @@ impl Inner {
             .map(|i| self.axis_share(i, axis))
             .collect::<Result<Vec<f64>, String>>()
             .map_err(|m| MachineError::Refused(format!("setting {axis}: {m}")))?;
-        self.mute_offsets(Some(axis), "home");
+        self.reference_lost(
+            crate::references::Which::Axis(axis),
+            crate::MotorChange::Homed,
+        );
         for (m, c) in self.motors.iter_mut().zip(shares) {
             if c != 0.0 {
                 m.offset_mm += c * value - m.mm();
