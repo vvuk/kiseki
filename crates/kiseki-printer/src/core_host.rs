@@ -28,7 +28,6 @@ use kiseki_config::plugin::{Extension, PluginConfig};
 use nix::fcntl::{FcntlArg, OFlag, fcntl};
 use nix::poll::{PollFd, PollFlags, poll};
 use nix::sys::signal::{Signal, killpg};
-use nix::sys::wait::{Id, WaitPidFlag, WaitStatus, waitid};
 use nix::unistd::Pid;
 use std::io::{Error, ErrorKind, PipeReader, Read, Result as IoResult, Write};
 use std::os::fd::{AsRawFd, OwnedFd};
@@ -361,7 +360,9 @@ impl LogBudget {
 
 /// Whether `pid` has exited. It stays a zombie, so its number, and that of
 /// its group, are still its own.
+#[cfg(target_os = "linux")]
 fn exited(pid: Pid) -> bool {
+    use nix::sys::wait::{Id, WaitPidFlag, WaitStatus, waitid};
     let flags = WaitPidFlag::WEXITED | WaitPidFlag::WNOWAIT | WaitPidFlag::WNOHANG;
     !matches!(
         waitid(Id::Pid(pid), flags),
@@ -369,10 +370,22 @@ fn exited(pid: Pid) -> bool {
     )
 }
 
+/// Not reached: [`start`] spawns nothing here.
+#[cfg(not(target_os = "linux"))]
+fn exited(_: Pid) -> bool {
+    true
+}
+
 /// Start `plugin`'s program with a connection.
 fn start(p: &PluginConfig, send_max: Option<Duration>) -> Result<(Child, SocketIo), String> {
     let exe = p.exec_path().ok_or("it has no program")?;
     let go = || -> IoResult<(Child, SocketIo)> {
+        if !cfg!(target_os = "linux") {
+            return Err(Error::new(
+                ErrorKind::Unsupported,
+                "plugins run on Linux only",
+            ));
+        }
         let (ours, theirs) = UnixStream::pair()?;
         let (printed, stderr) = std::io::pipe()?;
         let mut io = SocketIo::new(ours, send_max)?;

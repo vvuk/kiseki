@@ -115,6 +115,7 @@ plugin declares. Kiseki reads the plugin's description, checks the config
 and the macros against it, and starts the plugin's program. A plugin can
 move the machine and runs as the same user as Kiseki, with all of Kiseki's
 environment variables, so install only one that you trust. Plugins written in Python do not run yet.
+Plugin programs and motion stages run on Linux only.
 
 Some plugins also contain a motion stage, a library that corrects the
 position of a motor while the printer prints. It runs inside Kiseki itself,

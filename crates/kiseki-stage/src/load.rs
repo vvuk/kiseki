@@ -34,6 +34,7 @@ use crate::{MAX_PARAMS, MotorOffset};
 use libloading::os::unix::{Library, RTLD_LOCAL, RTLD_NOW};
 use std::io::Write as _;
 use std::mem::ManuallyDrop;
+use std::os::fd::RawFd;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
 use std::ptr::NonNull;
@@ -64,6 +65,9 @@ impl StageLibrary {
     /// has not changed. The error says what is wrong with it, without the
     /// path.
     pub fn load(path: &Path) -> Result<Self, String> {
+        if !cfg!(target_os = "linux") {
+            return Err("plugins run on Linux only".into());
+        }
         let id = |m: &std::fs::Metadata| -> FileId {
             let ns = |s: i64, n: i64| i128::from(s) * 1_000_000_000 + i128::from(n);
             [
@@ -100,11 +104,9 @@ impl StageLibrary {
     /// try may work (a library that it needs was missing). The inner one: it
     /// is loaded and no use.
     fn load_bytes(bytes: &[u8]) -> Result<Result<Self, String>, String> {
-        use nix::sys::memfd::{MemFdCreateFlag, memfd_create};
         // Closed only if it is not loaded: the linker knows a library by this
         // path, and a number used again would name the old one.
-        let fd = memfd_create(c"kiseki-stage", MemFdCreateFlag::MFD_CLOEXEC)
-            .map_err(|e| format!("no memory file for it: {e}"))?;
+        let fd = memory_file()?;
         let copy = format!("/proc/self/fd/{fd}");
         let lib = Self::open(&copy, bytes).inspect_err(|_| {
             let _ = nix::unistd::close(fd);
@@ -213,6 +215,20 @@ impl StageLibrary {
             instance,
         }))
     }
+}
+
+/// An empty file in anonymous memory.
+#[cfg(target_os = "linux")]
+fn memory_file() -> Result<RawFd, String> {
+    use nix::sys::memfd::{MemFdCreateFlag, memfd_create};
+    memfd_create(c"kiseki-stage", MemFdCreateFlag::MFD_CLOEXEC)
+        .map_err(|e| format!("no memory file for it: {e}"))
+}
+
+/// Not reached: [`StageLibrary::load`] has refused.
+#[cfg(not(target_os = "linux"))]
+fn memory_file() -> Result<RawFd, String> {
+    Err("plugins run on Linux only".into())
 }
 
 /// An instance of a library.

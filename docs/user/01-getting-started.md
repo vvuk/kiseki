@@ -403,8 +403,9 @@ Every tagged release (`v*`) has packages on its GitHub releases page:
 | `kiseki-<tag>-aarch64-apple-darwin.tar.gz` | macOS on Apple silicon |
 
 The Linux programs run with glibc 2.31 or newer (Debian 11 or newer). On
-macOS, CAN and flashing an RP2040 through its ROM bootloader are not
-available. There is no Windows package.
+macOS, plugin programs and motion stages, CAN, sensors wired to the
+computer itself (`link "process"`) and flashing an RP2040 through its ROM
+bootloader are not available. There is no Windows package.
 
 ### What the installer does
 

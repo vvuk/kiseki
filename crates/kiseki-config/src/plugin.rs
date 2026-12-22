@@ -372,6 +372,9 @@ impl PluginConfig {
     /// without running it: whether the file is there. The config loads all
     /// the same ([`Self::exec_problem`]).
     pub fn stage_problem(&self, stage: &Stage) -> Option<String> {
+        if !cfg!(target_os = "linux") {
+            return Some("plugins run on Linux only".into());
+        }
         let p = self.stage_path(stage);
         match std::fs::metadata(&p) {
             Err(e) => Some(format!("{}: {e}", p.display())),
@@ -386,6 +389,9 @@ impl PluginConfig {
     pub fn exec_problem(&self) -> Option<String> {
         use std::os::unix::fs::PermissionsExt as _;
         let p = self.exec_path()?;
+        if !cfg!(target_os = "linux") {
+            return Some("plugins run on Linux only".into());
+        }
         match std::fs::metadata(&p) {
             Err(e) => Some(format!("{}: {e}", p.display())),
             Ok(m) if !m.is_file() => Some(format!("{} is not a file", p.display())),
