@@ -66,9 +66,11 @@
 mod wire;
 
 pub use kiseki_api;
+pub use kiseki_api::driver::DriverRegResult;
 pub use kiseki_api::ext::{MotionPositionResult as Position, SessionMove as Move};
 pub use kiseki_api::{ApiError, Call, ErrorCode, Level};
 
+use kiseki_api::driver::{DriverRegReadParams, DriverRegWriteParams};
 use kiseki_api::ext::{
     ExtHelloResult, ExtInvokeParams, ExtInvokeResult, SessionCallParams, SessionCallResult,
     SessionCloseParams, SessionOpenResult, SessionPa, ToHost,
@@ -570,6 +572,32 @@ impl Printer {
     /// Where the queued motion ends and where the toolhead is.
     pub fn position(&mut self) -> Result<Position, Error> {
         self.call(&Call::MotionPosition)
+    }
+
+    /// Read register `reg` of stepper `motor`'s driver (`needs
+    /// "driver-registers"`), with nothing moving: in a session after
+    /// [`Self::idle`]. The result has the motor's position and reference
+    /// epoch from the same moment.
+    pub fn read_driver_register(&mut self, motor: &str, reg: u8) -> Result<DriverRegResult, Error> {
+        let motor = motor.into();
+        self.call(&Call::DriverRegRead(DriverRegReadParams { motor, reg }))
+    }
+
+    /// Write the register `reg` of stepper `motor`'s driver, with the
+    /// motors released: only the microstep table of a TMC5160 (0x60 to
+    /// 0x69) is open to writes.
+    pub fn write_driver_register(
+        &mut self,
+        motor: &str,
+        reg: u8,
+        value: u32,
+    ) -> Result<DriverRegResult, Error> {
+        let motor = motor.into();
+        self.call(&Call::DriverRegWrite(DriverRegWriteParams {
+            motor,
+            reg,
+            value,
+        }))
     }
 
     /// Any request of the daemon API, within the manifest's `needs`, with

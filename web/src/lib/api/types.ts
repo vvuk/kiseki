@@ -221,7 +221,8 @@ export interface MotorDiagnostics {
   stepper: string;
   device: string;
   index: number;
-  usteps: number;
+  /** null from a fault to the recover */
+  usteps: N;
   mm: number;
 }
 
@@ -434,6 +435,15 @@ export interface Event {
   message: string;
   /** A progress line of a long operation (`z-tilt`, `bed-mesh`, `heater-calibrate`); null otherwise. */
   progress: S;
+  /** Motors whose position reference changed; null for any other event. */
+  motors: MotorsEvent | null;
+}
+export interface MotorsEvent {
+  change: 'enabled' | 'disabled' | 'homed' | 'unhomed' | 'faulted' | 'recovered' | 'driver-setup';
+  /** Of `homed` and `unhomed`. */
+  axis: S;
+  /** `usteps` is null from a fault to the recover, and at the session's end. */
+  motors: { name: string; usteps: N; reference_epoch: number }[];
 }
 
 export interface ConsoleEntry {
@@ -880,6 +890,12 @@ export interface MotionPositionResult {
   /** Where the toolhead is. */
   live: { x: N; y: N; z: N };
 }
+export interface DriverRegResult {
+  value: number;
+  /** Where the motor stands, from the same moment. */
+  usteps: number;
+  reference_epoch: number;
+}
 
 export interface HeaterCalibrateResult {
   heater: string;
@@ -1102,6 +1118,21 @@ export interface StepperObj {
   index: N;
   /** Its register-bus driver (`tmc2209`, `tmc5160`); null: none. */
   driver: S;
+  microsteps: N;
+  /** Microsteps per mm of the motor's travel. */
+  steps_per_mm: N;
+  /** 1, or -1 with `invert-direction`. */
+  direction: N;
+  /** What one microstep up in `usteps` adds to the driver's MSCNT, modulo 1024. */
+  mscnt_step: N;
+  interpolate: boolean | null;
+  /** `stealthchop`, `spreadcycle`. */
+  chopper: S;
+  run_current: N;
+  sense_ohm: N;
+  /** Another number after every loss of the motor's position reference. */
+  reference_epoch: N;
+  /** null from a fault to the recover. */
   usteps: N;
   mm: N;
 }
@@ -1318,6 +1349,13 @@ export interface Methods {
   'motion.position': { params: Empty; result: MotionPositionResult };
   /** Start a plugin's extension host again; refused while it holds a session. */
   'ext.restart': { params: { plugin: string }; result: Empty };
+  /** A register of a stepper's TMC2209 or TMC5160; nothing may move, refused during a job. */
+  'driver.reg.read': { params: { motor: string; reg: number }; result: DriverRegResult };
+  /** Only a TMC5160's microstep table (0x60 to 0x69), with the motors released. */
+  'driver.reg.write': {
+    params: { motor: string; reg: number; value: number };
+    result: DriverRegResult;
+  };
 }
 export type Method = keyof Methods;
 

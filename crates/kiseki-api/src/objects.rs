@@ -752,7 +752,7 @@ pub struct DeviceObj {
 }
 
 /// `steppers.<name>`: a stepper of the config.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct StepperObj {
     /// Its device, by object id (`devices.main`).
     #[schemars(extend("x-unit" = "none", "x-class" = "static"))]
@@ -769,7 +769,59 @@ pub struct StepperObj {
         "enum" = ["tmc2209", "tmc5160", null]
     ))]
     pub driver: Option<String>,
-    /// Whole microsteps.
+    /// Microsteps per full step.
+    #[serde(default)]
+    #[schemars(extend("x-unit" = "count", "x-class" = "static"))]
+    pub microsteps: Option<u16>,
+    /// Microsteps per mm of the motor's travel.
+    #[serde(default)]
+    #[schemars(extend("x-unit" = "usteps/mm", "x-class" = "static"))]
+    pub steps_per_mm: Option<f64>,
+    /// 1: `usteps` counts up as `mm` does; -1: the other way
+    /// (`invert-direction`).
+    #[serde(default)]
+    #[schemars(extend("x-unit" = "none", "x-class" = "static"))]
+    pub direction: Option<i8>,
+    /// What one microstep up in `usteps` adds to the driver's microstep
+    /// counter (MSCNT, modulo 1024), from the resolution and the board's
+    /// DIR polarity; `null` without a `driver`, as the fields below.
+    #[serde(default)]
+    #[schemars(extend("x-unit" = "count", "x-class" = "static"))]
+    pub mscnt_step: Option<i16>,
+    /// The driver interpolates to 256 microsteps.
+    #[serde(default)]
+    #[schemars(extend("x-unit" = "none", "x-class" = "static"))]
+    pub interpolate: Option<bool>,
+    /// The configured chopper mode; a sensorless homing may switch it
+    /// while it runs.
+    #[serde(default)]
+    #[schemars(extend(
+        "x-unit" = "none",
+        "x-class" = "static",
+        "enum" = ["stealthchop", "spreadcycle", null]
+    ))]
+    pub chopper: Option<String>,
+    /// The configured run current, RMS; the driver gets the nearest step
+    /// not above it.
+    #[serde(default)]
+    #[schemars(extend("x-unit" = "A", "x-class" = "static"))]
+    pub run_current: Option<f64>,
+    /// The sense resistor.
+    #[serde(default)]
+    #[schemars(extend("x-unit" = "ohm", "x-class" = "static"))]
+    pub sense_ohm: Option<f64>,
+    /// Another number after every loss of the motor's position reference:
+    /// enabled, released, homed (also when it was homed before), unhomed,
+    /// faulted, recovered, its driver set up. It means nothing else, and one
+    /// that was there before does not come back while the daemon runs. A
+    /// daemon that is started again gives the same numbers again: nothing
+    /// kept from before its start can be compared.
+    #[serde(default)]
+    #[schemars(extend("x-unit" = "none", "x-class" = "live"))]
+    pub reference_epoch: Option<u64>,
+    /// Whole microsteps; `null` from a fault to the recover, as the device
+    /// stopped the motor at a place the host has not read (`mm` is then
+    /// where the host had it).
     #[schemars(extend("x-unit" = "usteps", "x-class" = "diagnostic"))]
     pub usteps: Option<i64>,
     /// Machine-frame travel.
@@ -1202,7 +1254,7 @@ impl Model {
                         Object::Stepper(s) => Some(s),
                         _ => None,
                     })
-                    .filter(|(_, s)| s.usteps.is_some())
+                    .filter(|(_, s)| s.mm.is_some())
                     .map(|(n, s)| MotorDiagnostics {
                         stepper: n.into(),
                         device: s
@@ -1212,7 +1264,7 @@ impl Model {
                             .unwrap_or_default()
                             .into(),
                         index: s.index.unwrap_or(0),
-                        usteps: s.usteps.unwrap_or(0),
+                        usteps: s.usteps,
                         mm: s.mm.unwrap_or(0.0),
                     })
                     .collect(),

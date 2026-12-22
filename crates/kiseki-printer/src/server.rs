@@ -2390,6 +2390,7 @@ mod tests {
             level: Level::Info,
             message: "x".repeat(1000),
             progress: None,
+            motors: None,
         })));
         for _ in 0..2000 {
             out.send(&ev);

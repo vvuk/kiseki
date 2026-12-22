@@ -76,6 +76,7 @@ fn progress(seq: u64, name: &str, line: &str) -> kiseki_api::Event {
         level: kiseki_api::Level::Info,
         message: format!("{name}: {line}"),
         progress: Some(name.into()),
+        motors: None,
     }
 }
 

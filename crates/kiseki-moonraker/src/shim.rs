@@ -714,6 +714,10 @@ impl Shim {
     /// One event from the daemon: a warning or error is `!! `, anything
     /// else `// `, as Klipper's own responses are.
     pub fn event(&self, event: &Event) {
+        // Told to programs; a Klipper console says nothing at a homing.
+        if event.motors.is_some() {
+            return;
+        }
         if event.t_s < self.lock_state().since_t_s {
             return;
         }
@@ -1006,6 +1010,7 @@ mod tests {
             level: Level::Info,
             message: "old".into(),
             progress: None,
+            motors: None,
         });
         assert!(c.take().is_empty(), "replayed events are dropped");
         shim.event(&Event {
@@ -1014,6 +1019,7 @@ mod tests {
             level: Level::Error,
             message: "new".into(),
             progress: None,
+            motors: None,
         });
         let lines = c.take();
         assert_eq!(lines.len(), 1);

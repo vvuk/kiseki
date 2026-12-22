@@ -23,6 +23,7 @@ mod control;
 mod control_page;
 mod daemon;
 mod diagnostics;
+mod driver_reg;
 mod eddy;
 mod exclude_object;
 mod ext;

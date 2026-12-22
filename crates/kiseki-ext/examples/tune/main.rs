@@ -18,7 +18,8 @@ fn main() -> Result<(), Error> {
     let mut installed = false;
     loop {
         // Releasing the motors loses the homing, and with it what was
-        // installed. (Homing a homed axis again does not show here.)
+        // installed. (Homing a homed axis again does not show here; a
+        // stepper's `reference_epoch` changes with it.)
         installed &= homed(&p);
         if homed(&p) && !installed {
             match p.session(install) {

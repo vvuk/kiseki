@@ -32,6 +32,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
+pub mod driver;
 pub mod ext;
 pub mod objects;
 pub mod setup;
@@ -960,6 +961,15 @@ pub enum Call {
     /// again (also one that was given up); answered at once, the state shows
     /// when it is ready. Refused while the host holds a session.
     ExtRestart(ext::ExtRestartParams),
+    /// `driver.reg.read` -> [`driver::DriverRegResult`]: one register of a
+    /// stepper's TMC2209 or TMC5160. Only with nothing moving; refused
+    /// during a job, except to the job's own plugin command once its
+    /// session is idle.
+    DriverRegRead(driver::DriverRegReadParams),
+    /// `driver.reg.write` -> [`driver::DriverRegResult`]: as
+    /// `driver.reg.read`, and only with the motors released. Only a
+    /// TMC5160's microstep table (0x60 to 0x69) is open to writes.
+    DriverRegWrite(driver::DriverRegWriteParams),
     /// A `setup.*` method ([`setup::SetupCall`]): the config and board
     /// files over the API. Not in [`METHODS`]; the hello lists
     /// [`setup::METHODS`] after them.
@@ -968,7 +978,7 @@ pub enum Call {
 
 /// Every method of this API version with its class (the `hello` lists the
 /// names).
-pub const METHODS: [(&str, Class); 57] = [
+pub const METHODS: [(&str, Class); 59] = [
     ("state.get", Class::Read),
     ("subscribe", Class::Read),
     ("unsubscribe", Class::Read),
@@ -1026,6 +1036,8 @@ pub const METHODS: [(&str, Class); 57] = [
     ("session.close", Class::Queued),
     ("motion.position", Class::Read),
     ("ext.restart", Class::Immediate),
+    ("driver.reg.read", Class::Read),
+    ("driver.reg.write", Class::Action),
 ];
 
 impl Call {
@@ -1089,6 +1101,8 @@ impl Call {
             Self::SessionClose(_) => "session.close",
             Self::MotionPosition => "motion.position",
             Self::ExtRestart(_) => "ext.restart",
+            Self::DriverRegRead(_) => "driver.reg.read",
+            Self::DriverRegWrite(_) => "driver.reg.write",
             Self::Setup(c) => c.method(),
         }
     }
@@ -1130,6 +1144,8 @@ impl Call {
             Self::AccelRecord(p) => serde_json::to_value(p),
             Self::AccelData(p) => serde_json::to_value(p),
             Self::SessionCall(p) => serde_json::to_value(p),
+            Self::DriverRegRead(p) => serde_json::to_value(p),
+            Self::DriverRegWrite(p) => serde_json::to_value(p),
             Self::SessionClose(p) => serde_json::to_value(p),
             Self::ExtRestart(p) => serde_json::to_value(p),
             Self::Setup(c) => Ok(c.params()),
@@ -1209,6 +1225,8 @@ impl Call {
             "session.close" => Self::SessionClose(p(method, params)?),
             "motion.position" => Self::MotionPosition,
             "ext.restart" => Self::ExtRestart(p(method, params)?),
+            "driver.reg.read" => Self::DriverRegRead(p(method, params)?),
+            "driver.reg.write" => Self::DriverRegWrite(p(method, params)?),
             m if m.starts_with("setup.") => {
                 let v = match params {
                     None | Some(Value::Null) => Value::Object(serde_json::Map::new()),
@@ -2481,8 +2499,8 @@ pub struct MotorDiagnostics {
     pub device: String,
     /// Motor index on the device.
     pub index: u8,
-    /// Whole microsteps.
-    pub usteps: i64,
+    /// Whole microsteps; `null` from a fault to the recover.
+    pub usteps: Option<i64>,
     /// Machine-frame travel, mm.
     pub mm: f64,
 }
@@ -2978,6 +2996,10 @@ pub struct Event {
     /// `bed-mesh`, `heater-calibrate`); `null` for any other event.
     #[serde(default)]
     pub progress: Option<String>,
+    /// Motors that lost or got their position reference (enabled,
+    /// released, homed, ...); `null` for any other event.
+    #[serde(default)]
+    pub motors: Option<driver::MotorsEvent>,
 }
 
 /// One console line with its outcome (topic `console`).
@@ -3364,6 +3386,15 @@ mod tests {
             Call::ExtRestart(ext::ExtRestartParams {
                 plugin: "tune".into(),
             }),
+            Call::DriverRegRead(driver::DriverRegReadParams {
+                motor: "stepper-x".into(),
+                reg: 0x6A,
+            }),
+            Call::DriverRegWrite(driver::DriverRegWriteParams {
+                motor: "stepper-x".into(),
+                reg: 0x69,
+                value: 0x00F7_0000,
+            }),
         ];
         assert_eq!(calls.len(), METHODS.len());
         for (c, (name, class)) in calls.iter().zip(METHODS) {
@@ -3393,6 +3424,7 @@ mod tests {
             level: Level::Warn,
             message: "x".into(),
             progress: None,
+            motors: None,
         }));
         let line = n.to_line();
         assert!(line.starts_with(r#"{"topic":"event","data":{"#), "{line}");

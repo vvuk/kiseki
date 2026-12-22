@@ -18,7 +18,7 @@ use kiseki_api::objects::{
 use kiseki_api::{ConfigState, EddyState, FileInfo, JobReport, JobStatus};
 use kiseki_config::PrinterConfig;
 use kiseki_config::capabilities as caps;
-use kiseki_machine::{FanStatus, Machine, Status};
+use kiseki_machine::{FanStatus, Machine, State, Status};
 use std::time::Duration;
 
 /// What the config fixes for a generation: the names of every collection
@@ -55,8 +55,8 @@ pub(crate) struct Statics {
     pub capabilities: Option<CapabilitiesObj>,
     /// (heater name, what it heats: `bed`, `hotend`, ...).
     pub heater_kinds: Vec<(String, &'static str)>,
-    /// (stepper name, its register-bus driver: `tmc2209`, `tmc5160`).
-    pub stepper_drivers: Vec<(String, &'static str)>,
+    /// (stepper name, its object with the static fields filled in).
+    pub stepper_facts: Vec<(String, StepperObj)>,
     /// The bed probes (`kiseki_config::capabilities::probes`), by name.
     pub probes: Vec<(String, ProbeObj)>,
     /// The accelerometers, by name.
@@ -170,17 +170,10 @@ impl Statics {
                 .iter()
                 .map(|h| (h.name.clone(), h.kind.as_str()))
                 .collect(),
-            stepper_drivers: c
+            stepper_facts: c
                 .steppers
                 .iter()
-                .filter_map(|s| {
-                    let d = match s.driver.as_ref()?.kind {
-                        kiseki_config::ModuleKind::Tmc2209 => "tmc2209",
-                        kiseki_config::ModuleKind::Tmc5160 => "tmc5160",
-                        kiseki_config::ModuleKind::Plain => return None,
-                    };
-                    Some((s.name.clone(), d))
-                })
+                .map(|x| (x.name.clone(), stepper_facts(c, x)))
                 .collect(),
             probes: caps::probes(c)
                 .into_iter()
@@ -535,23 +528,59 @@ pub(crate) fn device(s: &Statics, name: &str, look: Option<&Look<'_>>) -> Device
     }
 }
 
+/// The static fields of `steppers.<name>`.
+fn stepper_facts(c: &PrinterConfig, x: &kiseki_config::StepperConfig) -> StepperObj {
+    use kiseki_config::{Chopper, ModuleKind};
+    let dev = c.devices.get(x.motor.device);
+    let kind = x.driver.as_ref().and_then(|d| match d.kind {
+        ModuleKind::Tmc2209 => Some("tmc2209"),
+        ModuleKind::Tmc5160 => Some("tmc5160"),
+        ModuleKind::Plain => None,
+    });
+    let d = x.driver.as_ref().filter(|_| kind.is_some());
+    // DIR is active for a step up, and a high DIR counts MSCNT down
+    // (TMC2209 datasheet Rev. 1.09 p. 64, TMC5160 Rev. 1.17 p. 95).
+    let up = dev
+        .and_then(|d| d.board.steppers().find(|(r, _)| r.name == x.motor.name))
+        .map(|(_, s)| if s.dir.active_low { 1 } else { -1 });
+    StepperObj {
+        device: dev.map(|d| format!("devices.{}", d.name)),
+        index: Some(x.motor.index),
+        driver: kind.map(String::from),
+        microsteps: Some(x.microsteps),
+        steps_per_mm: Some(x.steps_per_mm()),
+        direction: Some(if x.invert { -1 } else { 1 }),
+        mscnt_step: d
+            .and(up)
+            .map(|up| up * (256 / x.microsteps.clamp(1, 256)) as i16),
+        interpolate: d.map(|d| d.interpolate),
+        chopper: d.map(|d| {
+            match d.chopper {
+                Chopper::StealthChop => "stealthchop",
+                Chopper::SpreadCycle => "spreadcycle",
+            }
+            .to_string()
+        }),
+        run_current: d.map(|d| d.run_current),
+        sense_ohm: d.map(|d| d.sense_ohm),
+        ..StepperObj::default()
+    }
+}
+
 /// `steppers.<name>`.
 pub(crate) fn stepper(s: &Statics, name: &str, look: Option<&Look<'_>>) -> StepperObj {
     let m = look.and_then(|l| l.status.motors.iter().find(|m| m.stepper == name));
-    let cfg = s.steppers.iter().find(|(n, _, _)| n == name);
+    let cfg = s.stepper_facts.iter().find(|(n, _)| n == name);
+    let facts = cfg.map(|(_, f)| f.clone()).unwrap_or_default();
+    let stopped = look.is_some_and(|l| matches!(l.status.state, State::Faulted(_)));
     StepperObj {
-        device: m
-            .map(|m| m.device.clone())
-            .or_else(|| cfg.map(|c| c.1.clone()))
-            .map(|d| format!("devices.{d}")),
-        index: m.map(|m| m.index).or_else(|| cfg.map(|c| c.2)),
-        driver: s
-            .stepper_drivers
-            .iter()
-            .find(|(n, _)| n == name)
-            .map(|(_, d)| (*d).to_string()),
-        usteps: m.map(|m| m.usteps),
+        device: m.map(|m| format!("devices.{}", m.device)).or(facts.device),
+        index: m.map(|m| m.index).or(facts.index),
+        reference_epoch: m.map(|m| m.reference_epoch),
+        // Until a recover has read where the device stopped it.
+        usteps: m.filter(|_| !stopped).map(|m| m.usteps),
         mm: m.map(|m| m.mm),
+        ..facts
     }
 }
 
@@ -1075,7 +1104,9 @@ mod tests {
         assert_eq!(axes["z"]["homing"], json!("switch"));
         assert_eq!(v["heaters.bed"]["kind"], json!("bed"));
         assert_eq!(v["heaters.hotend"]["kind"], json!("hotend"));
-        assert_eq!(v["steppers.belt-a"]["driver"], json!("tmc2209"));
+        let a = &v["steppers.belt-a"];
+        assert_eq!(a["driver"], json!("tmc2209"));
+        assert_eq!(a["reference_epoch"], json!(null), "no machine");
         assert_eq!(v["toolheads.t0"]["firmware_retraction"], json!(false));
         assert_eq!(
             v["probes.z"],

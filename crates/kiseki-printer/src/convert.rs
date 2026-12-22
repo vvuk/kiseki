@@ -148,7 +148,7 @@ pub(crate) fn diagnostics(s: &Status, sim: Option<SimDiag>) -> kiseki_api::Diagn
                 stepper: m.stepper.clone(),
                 device: m.device.clone(),
                 index: m.index,
-                usteps: m.usteps,
+                usteps: (!matches!(s.state, State::Faulted(_))).then_some(m.usteps),
                 mm: m.mm,
             })
             .collect(),

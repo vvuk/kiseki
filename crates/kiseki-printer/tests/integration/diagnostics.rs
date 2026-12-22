@@ -212,7 +212,7 @@ fn trident_diagnostics_mesh_microsteps_can_bus_and_batch_stats() {
     assert!((dz - mc.mesh * mc.fade).abs() < 1e-3, "{dz} vs {mc:?}");
     // Every motor in microsteps; the simulated toolhead where the motors are.
     assert!(g.motors.len() >= 4);
-    assert!(g.motors.iter().any(|x| x.usteps != 0));
+    assert!(g.motors.iter().any(|x| x.usteps.is_some_and(|u| u != 0)));
     let th = g.sim_toolhead.unwrap();
     // X and Y (the simulator's Z has its own origin: the bed's tilt and
     // height).

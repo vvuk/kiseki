@@ -81,6 +81,7 @@ default-filter = """
           | test(=standing_segments::standing_segments_do_not_grow_the_learned_densities)))
     | (package(kiseki-printer) & binary(integration) & (
             test(=exclude_object::the_api_request_prints_what_the_gcode_command_prints)
+          | test(=host_process::a_program_never_misses_a_lost_reference)
           | test(=daemon::the_same_seed_gives_the_same_event_log)
           | test(=capabilities::capabilities_agree_with_the_refusals_on_every_config)))
     | (package(kiseki-tui) & kind(lib) & (

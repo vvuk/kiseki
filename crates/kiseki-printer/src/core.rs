@@ -68,6 +68,8 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
+#[path = "core_driver.rs"]
+mod driver;
 #[path = "core_ext.rs"]
 mod ext;
 #[path = "core_flash.rs"]
@@ -479,7 +481,7 @@ struct Inbox {
 /// `busy` (`docs/proposals/explicit-actions-proposal.md` section 4).
 pub const ACTIONS_BOUND: usize = 16;
 
-/// `motion.position` reads one client may have waiting.
+/// `motion.position` and `driver.reg.*` calls one client may have waiting.
 const READS_BOUND: usize = 16;
 
 /// One output action, as the intake accepted it.
@@ -720,6 +722,11 @@ struct Shared {
     published: Mutex<Published>,
     clients: Mutex<BTreeMap<ClientId, ClientEntry>>,
     next_client: AtomicU64,
+    /// Motor events taken from the machine and not sent (`core_driver.rs`);
+    /// taken under the machine lock, never held across another lock.
+    motor_events: Mutex<driver::MotorQueue>,
+    /// One sender of them at a time.
+    motor_send: Mutex<()>,
     /// Serialises assembling and storing the state document (never held
     /// across a look at the machine or any wait).
     build: Mutex<()>,
@@ -997,16 +1004,27 @@ impl Shared {
     }
 
     fn event(&self, level: Level, message: impl Into<String>) {
-        self.event_of(level, message.into(), None);
+        self.event_of(level, message.into(), None, None);
     }
 
     /// A progress line of the long operation `op` (an `info` event with
     /// `progress` set).
     fn progress_event(&self, op: &str, line: &str) {
-        self.event_of(Level::Info, format!("{op}: {line}"), Some(op.to_string()));
+        self.event_of(
+            Level::Info,
+            format!("{op}: {line}"),
+            Some(op.to_string()),
+            None,
+        );
     }
 
-    fn event_of(&self, level: Level, mut message: String, progress: Option<String>) {
+    fn event_of(
+        &self,
+        level: Level,
+        mut message: String,
+        progress: Option<String>,
+        motors: Option<kiseki_api::driver::MotorsEvent>,
+    ) {
         if let (cut, true) = bounded_str(&message, EVENT_TEXT_KEPT) {
             message = cut + " (truncated)";
         }
@@ -1019,6 +1037,7 @@ impl Shared {
                 level,
                 message,
                 progress,
+                motors,
             };
             p.event_bytes += event_size(&ev);
             p.events.push_back(ev.clone());
@@ -1372,6 +1391,12 @@ impl Shared {
     /// caused; only that connection (urgent changes still go to everyone).
     fn refresh(&self, wait: bool, force: Option<ClientId>) -> Arc<StateDoc> {
         let machine = self.machine();
+        // Taken before the look, sent after it is published: who gets one
+        // finds the state that goes with it.
+        if let Some(m) = &machine {
+            self.take_motor_events(m, wait);
+        }
+        let motors = lock(&self.motor_events).mark();
         // Stamped before the look: whatever the look sees happened at or
         // after `at`, so a session opened after `at` is never judged by it
         // (the idle reconcile in `eddy_doc`, finding 2 of the review).
@@ -1386,6 +1411,8 @@ impl Shared {
                     .map(|(st, f)| (st, f, m.try_eddy_probe_session()))
             }
         });
+        // No look (the lock was held): they wait for the next.
+        let motors = (machine.is_none() || look.is_some()).then_some(motors);
         let lock_hold = machine
             .as_ref()
             .map_or(Duration::ZERO, |m| m.longest_lock_hold().0);
@@ -1464,6 +1491,9 @@ impl Shared {
             );
         }
         self.push_objects(&built, force);
+        if let Some(mark) = motors {
+            self.send_motor_events(mark);
+        }
         doc
     }
 
@@ -1734,6 +1764,8 @@ impl Daemon {
             }),
             clients: Mutex::new(BTreeMap::new()),
             next_client: AtomicU64::new(1),
+            motor_events: Mutex::default(),
+            motor_send: Mutex::new(()),
             build: Mutex::new(()),
             stopping: AtomicBool::new(false),
             batch_lines: AtomicU64::new(0),
@@ -3561,9 +3593,11 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
             return ext::intake(s, c, id, call);
         }
         // Takes the machine lock, which this thread must not (K-705).
-        Call::MotionPosition => return position_intake(s, c, id),
         Call::ExtRestart(p) => {
             return s.respond(c, Some(id), ext::restart(s, &p));
+        }
+        call @ (Call::MotionPosition | Call::DriverRegRead(_) | Call::DriverRegWrite(_)) => {
+            return read_intake(s, c, id, call);
         }
         // Queued in order behind what is already queued, refused unless the
         // printer is idle (user decision 2026-12-07).
@@ -4426,7 +4460,7 @@ fn factors_line(p: &kiseki_api::FactorsParams) -> String {
 /// refused, with the error), then the caller's answer. Takes `published`
 /// and `clients` only: never the machine lock.
 fn action_answer(s: &Shared, c: ClientId, id: u64, line: String, r: Result<Value, ApiError>) {
-    // `motion.position` has none.
+    // `motion.position` and `driver.reg.*` have none.
     if !line.is_empty() {
         console_entry(s, c, line, Vec::new(), r.as_ref().err().cloned());
     }
@@ -4472,11 +4506,19 @@ fn action_intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
     action_queue(s, c, id, call, line, estop_seq);
 }
 
-/// `motion.position`: answered by the actions thread when no output action
-/// waits.
-fn position_intake(s: &Arc<Shared>, c: ClientId, id: u64) {
+/// `motion.position` and `driver.reg.*`: answered by the actions thread
+/// when no output action waits.
+fn read_intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
     let estop_seq = lock(&s.live).estop_seq;
-    action_queue(s, c, id, Call::MotionPosition, String::new(), estop_seq);
+    action_queue(s, c, id, call, String::new(), estop_seq);
+}
+
+/// The calls of [`read_intake`].
+fn is_read(call: &Call) -> bool {
+    matches!(
+        call,
+        Call::MotionPosition | Call::DriverRegRead(_) | Call::DriverRegWrite(_)
+    )
 }
 
 fn action_queue(s: &Arc<Shared>, c: ClientId, id: u64, call: Call, line: String, estop_seq: u64) {
@@ -4498,9 +4540,9 @@ fn action_queue(s: &Arc<Shared>, c: ClientId, id: u64, call: Call, line: String,
                 ErrorCode::Cancelled,
                 "the daemon is shutting down".into(),
             ))
-        } else if matches!(a.call, Call::MotionPosition) {
+        } else if is_read(&a.call) {
             if q.reads.iter().filter(|r| r.client == c).count() >= READS_BOUND {
-                let why = format!("too many position reads waiting ({READS_BOUND})");
+                let why = format!("too many of these calls waiting ({READS_BOUND})");
                 Some((a, ErrorCode::Busy, why))
             } else {
                 q.reads.push_back(a);
@@ -4612,6 +4654,9 @@ fn crossing_context(s: &Shared) -> Option<String> {
 fn apply_action(s: &Arc<Shared>, a: &Action) -> Result<Value, ApiError> {
     if matches!(a.call, Call::MotionPosition) {
         return ext::position(s);
+    }
+    if is_read(&a.call) {
+        return driver::register(s, a);
     }
     let method = a.call.method();
     let Some(m) = s.machine() else {
@@ -5200,6 +5245,8 @@ impl CommandThread {
             }
             let _ = s.persist_latch(&why);
         };
+        // A session's motors never have an epoch of an earlier one's.
+        self.mopts.epochs_above += 1 << 32;
         let started = Machine::start_with(cfg, links.links, self.mopts, &mut on_fault);
         let m = match started {
             Ok(m) => Arc::new(m),
@@ -5316,6 +5363,8 @@ impl CommandThread {
         }
         if let Some(m) = m {
             report = m.shutdown_report();
+            // Its release of the motors: sent with the next refresh.
+            s.take_motor_events(&m, true);
             for d in report.iter().flatten().filter(|d| !d.confirmed()) {
                 let mut what = d.unconfirmed.clone();
                 if let Some(why) = &d.link_failed {

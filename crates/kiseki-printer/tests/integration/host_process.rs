@@ -34,7 +34,7 @@ fn config(dir: &Path, start: &str, program: &Path) -> PrinterConfig {
         dir.join("tune/plugin.kdl"),
         r#"plugin "tune" version="1.0" api=0 license="MPL-2.0"
 extension exec="bin/tune"
-needs "motion"
+needs "motion" "driver-registers"
 command "TUNE" {
     param "N" type="number" default=3 min=0 max=1000
     param "MODE" type="string" default="moves"
@@ -300,6 +300,90 @@ fn a_program_serves_its_command() {
     c.call(Call::SessionReconnect).unwrap();
     ready(&c);
     assert_eq!(run(&c, "TUNE").unwrap(), ["3 moves"]);
+}
+
+#[test]
+fn a_program_relates_mscnt_to_the_position() {
+    let (r, c) = Rig::up(world(), "driver", "ok", plugin());
+    r.wait(&c, HostStatus::Ready);
+    assert_eq!(
+        run(&c, "TUNE MODE=driver").unwrap(),
+        ["follows true, same true, homed true, refused true"]
+    );
+}
+
+/// A plugin that follows the state alone finds a new epoch after every loss
+/// of a motor's reference, one never seen before, also across a reconnect
+/// and a reload that keeps its process. The event log of the run.
+fn epochs(tag: &str, perturb: Option<u64>) -> Vec<String> {
+    let (r, c) = Rig::up(kiseki_time::World::new(9), tag, "epochs", plugin());
+    r.clock.world().unwrap().set_perturbation(perturb);
+    let pid = r.wait(&c, HostStatus::Ready)["pid"].clone();
+    // What the plugin has seen, `null` (no machine) left out.
+    let seen = || -> Vec<u64> {
+        r.clock.sleep(Duration::from_millis(600));
+        let l = log(&c);
+        l.iter()
+            .filter_map(|l| l.split("epoch ").nth(1)?.parse().ok())
+            .collect()
+    };
+    let machine = |call: Call| drop(c.call(call).unwrap());
+    let home = || {
+        machine(Call::MachineHome(HomeParams {
+            axes: vec!["x".into()],
+        }));
+    };
+    let same = seen();
+    assert!(!same.is_empty());
+    run(&c, "G1 X40 F6000").unwrap();
+    assert_eq!(seen(), same, "a move is no loss");
+    let mut top = *same.last().unwrap();
+    let mut lost = |what: &str| {
+        let s = seen();
+        let now = *s.last().unwrap();
+        assert!(now > top, "{what}: {now} after {top}: {s:?}");
+        assert!(s.is_sorted_by(|a, b| a < b), "{what}: {s:?}");
+        top = now;
+    };
+    home();
+    lost("homed again");
+    // Released and enabled within one look of the publisher: it cannot look
+    // unchanged.
+    drop(run(&c, "M84").unwrap());
+    machine(Call::MachineEnable);
+    lost("released and enabled");
+    drop(run(&c, "M84").unwrap());
+    lost("released");
+    machine(Call::MachineEnable);
+    home();
+    lost("homed");
+    machine(Call::SessionReconnect);
+    lost("reconnected");
+    // Back to where the first session was, count for count.
+    machine(Call::MachineEnable);
+    home();
+    lost("homed after the reconnect");
+    r.next.lock().unwrap().gcode_offset.max_change += 1.0;
+    machine(Call::ConfigReload);
+    lost("reloaded");
+    machine(Call::MachineEnable);
+    home();
+    lost("homed after the reload");
+    machine(Call::Estop);
+    lost("stopped");
+    machine(Call::MachineRecover);
+    lost("recovered");
+    machine(Call::SessionReconnect);
+    lost("reconnected after a fault");
+    assert_eq!(r.host(&c)["pid"], pid, "one process saw it all");
+    log(&c)
+}
+
+#[test]
+fn a_program_never_misses_a_lost_reference() {
+    let a = epochs("epochs-a", None);
+    assert_eq!(a, epochs("epochs-b", None), "same seed, same log");
+    assert_eq!(a, epochs("epochs-c", Some(5)), "whatever the threads do");
 }
 
 #[test]

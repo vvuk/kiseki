@@ -27,16 +27,16 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-fn root() -> PathBuf {
+pub fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// The fixture Ender with two plugins: `tune` (needs motion) and `reader`
-/// (needs nothing).
+/// The fixture Ender with three plugins: `tune` (needs motion), `regs`
+/// (motion and driver-registers) and `reader` (nothing).
 pub fn config(tag: &str, keep: u32) -> PrinterConfig {
     let dir = std::env::temp_dir().join(format!("kiseki-ext-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    for d in ["tune", "reader"] {
+    for d in ["tune", "regs", "reader"] {
         std::fs::create_dir_all(dir.join(d)).unwrap();
     }
     std::fs::write(
@@ -65,6 +65,15 @@ command "PEEK"
     )
     .unwrap();
     std::fs::write(
+        dir.join("regs/plugin.kdl"),
+        r#"plugin "regs" version="1.0" api=0 license="MPL-2.0"
+extension exec="regs"
+needs "motion" "driver-registers"
+command "REGS"
+"#,
+    )
+    .unwrap();
+    std::fs::write(
         dir.join("top.kdl"),
         format!(
             r#"format-version 1
@@ -72,6 +81,7 @@ include "ender3-skr-mini-test-fixture.kdl"
 plugin "tune" path="tune" {{
     keep {keep}
 }}
+plugin "regs" path="regs"
 plugin "reader" path="reader"
 gcode-macro "AROUND" {{
     gcode """
@@ -105,8 +115,8 @@ gcode-macro "PARK" {{
     kiseki_machine::sim::with_model_calibration(cfg)
 }
 
-struct Rig {
-    clock: Clock,
+pub struct Rig {
+    pub clock: Clock,
     daemon: Option<Daemon>,
     dir: PathBuf,
     /// What a `config.reload` loads.
@@ -117,7 +127,7 @@ struct Rig {
 
 impl Rig {
     /// Up, homed, with `files` in the G-code directory.
-    fn up(seed: u64, tag: &str, files: &[(&str, &str)]) -> (Rig, LocalClient) {
+    pub fn up(seed: u64, tag: &str, files: &[(&str, &str)]) -> (Rig, LocalClient) {
         let dir = std::env::temp_dir().join(format!("kiseki-ext-gc-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -155,11 +165,11 @@ impl Rig {
         run(&c, "G1 X10 Y100 Z10 F6000").unwrap();
         (r, c)
     }
-    fn client(&self) -> LocalClient {
+    pub fn client(&self) -> LocalClient {
         self.daemon.as_ref().unwrap().handle().client()
     }
     /// A host for `plugin`; hung after 0.3 s of real time.
-    fn host(
+    pub fn host(
         &self,
         plugin: &str,
         script: impl FnMut(&mut Host, &kiseki_api::ext::ExtInvokeParams) -> Result<Vec<String>, String>
@@ -204,7 +214,7 @@ impl Drop for Rig {
     }
 }
 
-fn line(l: &str) -> Call {
+pub fn line(l: &str) -> Call {
     Call::GcodeRun(GcodeRunParams { line: l.into() })
 }
 
@@ -212,7 +222,7 @@ fn output(v: Value) -> Vec<String> {
     serde_json::from_value::<OutputResult>(v).unwrap().output
 }
 
-fn run(c: &LocalClient, l: &str) -> Result<Vec<String>, ApiError> {
+pub fn run(c: &LocalClient, l: &str) -> Result<Vec<String>, ApiError> {
     c.call(line(l)).map(output)
 }
 
@@ -220,18 +230,18 @@ fn position(c: &LocalClient) -> MotionPositionResult {
     serde_json::from_value(c.call(Call::MotionPosition).unwrap()).unwrap()
 }
 
-fn open(c: &LocalClient) -> u64 {
+pub fn open(c: &LocalClient) -> u64 {
     let v = c.call(Call::SessionOpen).unwrap();
     serde_json::from_value::<SessionOpenResult>(v)
         .unwrap()
         .session
 }
 
-fn in_session(session: u64, p: SessionCallParams) -> Call {
+pub fn in_session(session: u64, p: SessionCallParams) -> Call {
     Call::SessionCall(SessionCallParams { session, ..p })
 }
 
-fn close(session: u64) -> Call {
+pub fn close(session: u64) -> Call {
     Call::SessionClose(SessionCloseParams { session })
 }
 

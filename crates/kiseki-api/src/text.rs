@@ -218,7 +218,11 @@ pub fn diagnostics_text(d: &StateDoc) -> String {
         let _ = writeln!(
             s,
             "  stepper {}: {}:{} at {} usteps ({:.4} mm)",
-            m.stepper, m.device, m.index, m.usteps, m.mm
+            m.stepper,
+            m.device,
+            m.index,
+            m.usteps.map_or("?".to_string(), |u| u.to_string()),
+            m.mm
         );
     }
     for dev in &g.devices {
@@ -786,6 +790,7 @@ mod tests {
             level: Level::Info,
             message: "ok \u{1b}[2J\nnext".into(),
             progress: None,
+            motors: None,
         };
         let l = event_line(&e);
         assert!(!l.contains('\u{1b}'), "{l:?}");

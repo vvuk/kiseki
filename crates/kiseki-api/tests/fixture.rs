@@ -30,6 +30,19 @@ use kiseki_api::*;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
+/// An event's motors.
+fn motors() -> driver::MotorsEvent {
+    driver::MotorsEvent {
+        change: driver::MotorChange::Homed,
+        axis: Some("x".into()),
+        motors: vec![driver::MotorMark {
+            name: "stepper-x".into(),
+            usteps: Some(-1205),
+            reference_epoch: 7,
+        }],
+    }
+}
+
 /// `t_s` of the fixture's state document.
 const STATE_T: f64 = 12.5;
 
@@ -115,7 +128,7 @@ fn diagnostics() -> Diagnostics {
             stepper: "x".into(),
             device: "main".into(),
             index: 0,
-            usteps: 1680,
+            usteps: Some(1680),
             mm: 10.5,
         }],
         sim_toolhead: Some([10.5, 20.5, 0.55]),
@@ -632,6 +645,15 @@ fn kinds() -> Vec<(&'static str, Object)> {
                 device: Some("devices.main".into()),
                 index: Some(0),
                 driver: Some("tmc2209".into()),
+                microsteps: Some(16),
+                steps_per_mm: Some(80.0),
+                direction: Some(-1),
+                mscnt_step: Some(-16),
+                interpolate: Some(true),
+                chopper: Some("stealthchop".into()),
+                run_current: Some(0.58),
+                sense_ohm: Some(0.11),
+                reference_epoch: Some(7),
                 usteps: Some(12800),
                 mm: Some(40.0),
             }),
@@ -895,6 +917,15 @@ fn fixture() -> Value {
         Call::ExtRestart(ext::ExtRestartParams {
             plugin: "tune".into(),
         }),
+        Call::DriverRegRead(driver::DriverRegReadParams {
+            motor: "stepper-x".into(),
+            reg: 0x6A,
+        }),
+        Call::DriverRegWrite(driver::DriverRegWriteParams {
+            motor: "stepper-x".into(),
+            reg: 0x69,
+            value: 0x00F7_0000,
+        }),
     ];
     let model = model();
     let output = OutputResult {
@@ -991,6 +1022,7 @@ fn fixture() -> Value {
                     level: Level::Info,
                     message: "state: connecting -> idle".into(),
                     progress: Some("z-tilt".into()),
+                    motors: Some(motors()),
                 }],
                 more: true,
                 first_seq: 1,
@@ -1154,6 +1186,13 @@ fn fixture() -> Value {
                 },
                 live: some3(1.5),
             }),
+            Call::DriverRegRead(_) | Call::DriverRegWrite(_) => {
+                serde_json::to_value(driver::DriverRegResult {
+                    value: 80,
+                    usteps: -1205,
+                    reference_epoch: 7,
+                })
+            }
             // The `setup.*` methods are not in `METHODS` (nor in `calls`).
             Call::Setup(_) => unreachable!("not in the fixture"),
             Call::ResonanceCheck(_) => serde_json::to_value(res_check()),
@@ -1338,6 +1377,7 @@ fn fixture() -> Value {
                 level: Level::Error,
                 message: "machine faulted: emergency stop (api)".into(),
                 progress: Some("bed-mesh".into()),
+                motors: Some(motors()),
             })),
             "console": note(Notification::Console(ConsoleEntry {
                 seq: 4,
@@ -1432,10 +1472,12 @@ fn status_text_has_sensors_and_leds() {
         level: Level::Warn,
         message: "m".into(),
         progress: None,
+        motors: None,
     };
     assert_eq!(text::event_line(&e), "[warn] m");
     let e = Event {
         progress: Some("bed-mesh".into()),
+        motors: None,
         ..e
     };
     assert_eq!(text::event_line(&e), "[bed-mesh] m");

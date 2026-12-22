@@ -58,6 +58,7 @@ fn main() -> Result<(), Error> {
             return installer(p, start == "late-line");
         }
         "installer" => return installer(p, false),
+        "epochs" => return epochs(p),
         "self" => {
             ready(&mut p)?;
             let r = p.call::<Value>(&line("TUNE N=0"));
@@ -127,6 +128,30 @@ fn installer(mut p: Printer, by_line: bool) -> Result<(), Error> {
             };
             installed = r.is_ok();
             p.log(Level::Info, &format!("install: {r:?}"))?;
+        }
+        match p.next_command_until(None) {
+            Next::Command(c) => {
+                let r = run(&mut p, &c);
+                p.finish(&c, r)?;
+            }
+            Next::Changed | Next::Time => {}
+            Next::Closed => return Ok(()),
+        }
+    }
+}
+
+/// Says every reference epoch of X that it finds in the state.
+fn epochs(mut p: Printer) -> Result<(), Error> {
+    let of = "steppers.stepper-x";
+    let fields = vec!["reference_epoch".to_string()];
+    p.subscribe([(of.to_string(), Some(fields))].into())?;
+    let mut last = Value::Null;
+    loop {
+        let now = p.objects().get(of).map(|o| o["reference_epoch"].clone());
+        let now = now.unwrap_or_default();
+        if now != last {
+            p.log(Level::Info, &format!("epoch {now}"))?;
+            last = now;
         }
         match p.next_command_until(None) {
             Next::Command(c) => {
@@ -274,6 +299,30 @@ fn run(p: &mut Printer, c: &Command) -> Result<Vec<String>, Error> {
                 .stderr(Stdio::null())
                 .spawn()?;
             Ok(vec![child.id().to_string()])
+        }
+        // MSCNT against the position, from the client crate's calls alone.
+        "driver" => {
+            let of = "steppers.stepper-x";
+            p.subscribe([(of.to_string(), None)].into())?;
+            let step = p.objects()[of]["mscnt_step"].as_i64().unwrap_or(0);
+            x(p, 20.0, 50.0)?;
+            p.idle()?;
+            let a = p.read_driver_register("stepper-x", 0x6A)?;
+            x(p, 27.3, 50.0)?;
+            p.idle()?;
+            let b = p.read_driver_register("stepper-x", 0x6A)?;
+            let want = i64::from(a.value) + step * (b.usteps - a.usteps);
+            let follows = a.usteps != b.usteps && want.rem_euclid(1024) == i64::from(b.value);
+            p.home(&["x"])?;
+            let c = p.read_driver_register("stepper-x", 0x6A)?;
+            let w = p.write_driver_register("stepper-x", 0x60, 0);
+            let refused =
+                matches!(&w, Err(Error::Api(e)) if e.message.contains("not open to writes"));
+            Ok(vec![format!(
+                "follows {follows}, same {}, homed {}, refused {refused}",
+                a.reference_epoch == b.reference_epoch,
+                b.reference_epoch != c.reference_epoch
+            )])
         }
         "big" => Ok(vec!["x".repeat(2 << 20)]),
         m => Err(format!("no mode {m}").into()),

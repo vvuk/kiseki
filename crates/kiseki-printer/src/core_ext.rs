@@ -503,6 +503,30 @@ pub(super) fn client_left(s: &Shared, c: ClientId, why: &str) {
 /// Why the session of a client whose connection closed ends.
 pub(super) const LEFT: &str = "its client left";
 
+/// The open session, as `driver.reg.*` asks for `c`.
+pub(super) enum SessionUse {
+    /// None is open.
+    None,
+    /// Another client's.
+    Other,
+    /// Its own, with a call that runs or waits.
+    Busy,
+    /// Its own, opened with `session.open`.
+    Own,
+    /// Its own, of a plugin command that runs.
+    Command,
+}
+
+pub(super) fn session_use(s: &Shared, c: ClientId) -> SessionUse {
+    match &s.sessions.lock().open {
+        None => SessionUse::None,
+        Some(o) if o.owner != c || o.broken.is_some() => SessionUse::Other,
+        Some(o) if o.current.is_some() || !o.inbox.is_empty() => SessionUse::Busy,
+        Some(o) if o.command => SessionUse::Command,
+        Some(_) => SessionUse::Own,
+    }
+}
+
 /// Whether `c` owns the open session.
 pub(super) fn owns(s: &Shared, c: ClientId) -> bool {
     s.sessions
@@ -1022,6 +1046,8 @@ const ACCESS: [(&str, &str); METHODS.len()] = [
     ("session.close", "motion"),
     ("motion.position", FREE),
     ("ext.restart", NEVER),
+    ("driver.reg.read", "driver-registers"),
+    ("driver.reg.write", "driver-registers"),
 ];
 
 fn access(call: &Call) -> Access {

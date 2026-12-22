@@ -790,6 +790,7 @@ mod tests {
             level,
             message: m.into(),
             progress: None,
+            motors: None,
         }))
     }
 

@@ -658,6 +658,7 @@ fn the_events_follow_the_pages() {
         level: kiseki_api::Level::Info,
         message: format!("e{seq}"),
         progress: None,
+        motors: None,
     };
     let mut r = rig();
     r.sent(true);

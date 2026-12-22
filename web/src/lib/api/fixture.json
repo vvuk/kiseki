@@ -159,7 +159,9 @@
       "session.call",
       "session.close",
       "motion.position",
-      "ext.restart"
+      "ext.restart",
+      "driver.reg.read",
+      "driver.reg.write"
     ],
     "printer": "trident",
     "type": "hello"
@@ -554,10 +556,19 @@
       }
     },
     "stepper": {
+      "chopper": "stealthchop",
       "device": "devices.main",
+      "direction": -1,
       "driver": "tmc2209",
       "index": 0,
+      "interpolate": true,
+      "microsteps": 16,
       "mm": 40.0,
+      "mscnt_step": -16,
+      "reference_epoch": 7,
+      "run_current": 0.58,
+      "sense_ohm": 0.11,
+      "steps_per_mm": 80.0,
       "usteps": 12800
     },
     "toolhead": {
@@ -622,6 +633,17 @@
       "data": {
         "level": "error",
         "message": "machine faulted: emergency stop (api)",
+        "motors": {
+          "axis": "x",
+          "change": "homed",
+          "motors": [
+            {
+              "name": "stepper-x",
+              "reference_epoch": 7,
+              "usteps": -1205
+            }
+          ]
+        },
         "progress": "bed-mesh",
         "seq": 3,
         "t_s": 12.5
@@ -707,6 +729,23 @@
       "id": 18,
       "method": "config.reload",
       "params": {}
+    },
+    "driver.reg.read": {
+      "id": 58,
+      "method": "driver.reg.read",
+      "params": {
+        "motor": "stepper-x",
+        "reg": 106
+      }
+    },
+    "driver.reg.write": {
+      "id": 59,
+      "method": "driver.reg.write",
+      "params": {
+        "motor": "stepper-x",
+        "reg": 105,
+        "value": 16187392
+      }
     },
     "eddy.abort": {
       "id": 27,
@@ -1263,6 +1302,16 @@
         "session ended: every device halted, heaters off, motors released"
       ]
     },
+    "driver.reg.read": {
+      "reference_epoch": 7,
+      "usteps": -1205,
+      "value": 80
+    },
+    "driver.reg.write": {
+      "reference_epoch": 7,
+      "usteps": -1205,
+      "value": 80
+    },
     "eddy.abort": {
       "was_open": true
     },
@@ -1599,6 +1648,17 @@
         {
           "level": "info",
           "message": "state: connecting -> idle",
+          "motors": {
+            "axis": "x",
+            "change": "homed",
+            "motors": [
+              {
+                "name": "stepper-x",
+                "reference_epoch": 7,
+                "usteps": -1205
+              }
+            ]
+          },
           "progress": "z-tilt",
           "seq": 3,
           "t_s": 12.5
@@ -2142,10 +2202,19 @@
           }
         },
         "steppers.stepper_x": {
+          "chopper": "stealthchop",
           "device": "devices.main",
+          "direction": -1,
           "driver": "tmc2209",
           "index": 0,
+          "interpolate": true,
+          "microsteps": 16,
           "mm": 40.0,
+          "mscnt_step": -16,
+          "reference_epoch": 7,
+          "run_current": 0.58,
+          "sense_ohm": 0.11,
+          "steps_per_mm": 80.0,
           "usteps": 12800
         },
         "toolhead": {
@@ -4954,12 +5023,35 @@
           "fields": [
             {
               "class": "static",
+              "doc": "The configured chopper mode; a sensorless homing may switch it while it runs.",
+              "enum": [
+                "stealthchop",
+                "spreadcycle"
+              ],
+              "items": null,
+              "nullable": true,
+              "path": "chopper",
+              "type": "string",
+              "unit": "none"
+            },
+            {
+              "class": "static",
               "doc": "Its device, by object id (`devices.main`).",
               "enum": null,
               "items": null,
               "nullable": true,
               "path": "device",
               "type": "string",
+              "unit": "none"
+            },
+            {
+              "class": "static",
+              "doc": "1: `usteps` counts up as `mm` does; -1: the other way (`invert-direction`).",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "direction",
+              "type": "integer",
               "unit": "none"
             },
             {
@@ -4986,6 +5078,26 @@
               "unit": "none"
             },
             {
+              "class": "static",
+              "doc": "The driver interpolates to 256 microsteps.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "interpolate",
+              "type": "boolean",
+              "unit": "none"
+            },
+            {
+              "class": "static",
+              "doc": "Microsteps per full step.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "microsteps",
+              "type": "integer",
+              "unit": "count"
+            },
+            {
               "class": "diagnostic",
               "doc": "Machine-frame travel.",
               "enum": null,
@@ -4996,8 +5108,58 @@
               "unit": "mm"
             },
             {
+              "class": "static",
+              "doc": "What one microstep up in `usteps` adds to the driver's microstep counter (MSCNT, modulo 1024), from the resolution and the board's DIR polarity; `null` without a `driver`, as the fields below.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "mscnt_step",
+              "type": "integer",
+              "unit": "count"
+            },
+            {
+              "class": "live",
+              "doc": "Another number after every loss of the motor's position reference: enabled, released, homed (also when it was homed before), unhomed, faulted, recovered, its driver set up. It means nothing else, and one that was there before does not come back while the daemon runs. A daemon that is started again gives the same numbers again: nothing kept from before its start can be compared.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "reference_epoch",
+              "type": "integer",
+              "unit": "none"
+            },
+            {
+              "class": "static",
+              "doc": "The configured run current, RMS; the driver gets the nearest step not above it.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "run_current",
+              "type": "number",
+              "unit": "A"
+            },
+            {
+              "class": "static",
+              "doc": "The sense resistor.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "sense_ohm",
+              "type": "number",
+              "unit": "ohm"
+            },
+            {
+              "class": "static",
+              "doc": "Microsteps per mm of the motor's travel.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "steps_per_mm",
+              "type": "number",
+              "unit": "usteps/mm"
+            },
+            {
               "class": "diagnostic",
-              "doc": "Whole microsteps.",
+              "doc": "Whole microsteps; `null` from a fault to the recover, as the device stopped the motor at a place the host has not read (`mm` is then where the host had it).",
               "enum": null,
               "items": null,
               "nullable": true,
@@ -5677,10 +5839,19 @@
           }
         },
         "steppers.stepper_x": {
+          "chopper": "stealthchop",
           "device": "devices.main",
+          "direction": -1,
           "driver": "tmc2209",
           "index": 0,
+          "interpolate": true,
+          "microsteps": 16,
           "mm": 40.0,
+          "mscnt_step": -16,
+          "reference_epoch": 7,
+          "run_current": 0.58,
+          "sense_ohm": 0.11,
+          "steps_per_mm": 80.0,
           "usteps": 12800
         },
         "toolhead": {
