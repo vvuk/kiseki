@@ -505,6 +505,10 @@ fn install_refusals() {
     refused(install(Arc::new(Of(plain, |_, _| 0.01)), &[]), "at rest");
     let none = |_: f64, _: f64| 0.0;
     for (b, what) in [
+        (
+            OffsetBounds { flags: 2, ..plain },
+            "flags 0x2): a newer Kiseki is needed",
+        ),
         (OffsetBounds::new(f64::NAN, 1e3, &[]), "max_offset"),
         (OffsetBounds::new(1.0, 1e9, &[]), "step rate"),
         (OffsetBounds::new(1.0, 1.0, &[]), "go to zero"),
@@ -633,7 +637,23 @@ fn a_violation_stops_the_queue_and_turns_the_stage_off() {
         let mut w = (*Ripple::slow()).clone();
         // From X = 125 mm on.
         w.bad = Some((usteps(&m, X) as f64 + 105.0 * SPM, bad));
-        m.motor_offset_install(X, Arc::new(w), &gain(1.0)).unwrap();
+        m.motor_offset_install_for(OffsetCaller::new("p/s"), X, None, Arc::new(w), &gain(1.0))
+            .unwrap();
+        // The motor is its owner's until it is cleared.
+        let other = m.motor_offset_install_for(
+            OffsetCaller::new("p/t"),
+            X,
+            None,
+            Ripple::slow(),
+            &gain(1.0),
+        );
+        refused(other, "the stage p/s is installed there");
+        let all = m.motor_offsets();
+        assert_eq!(
+            (all[X].0.as_str(), all[X].1.owner.as_str()),
+            ("stepper-x", "p/s")
+        );
+        assert_eq!((all[Y].1.owner.as_str(), all[Y].1.installed), ("", false));
         m.motor_offset_trace(X, Some(1 << 21)).unwrap();
         let _ = m.take_captured_segments();
         let start = usteps(&m, X);
@@ -645,7 +665,7 @@ fn a_violation_stops_the_queue_and_turns_the_stage_off() {
         let e = r.unwrap_err();
         assert!(matches!(e, MachineError::Stopped(_)), "{e:?}");
         let e = e.to_string();
-        assert!(e.contains("stage of stepper `stepper-x`"), "{e}");
+        assert!(e.contains("stage p/s of stepper `stepper-x`"), "{e}");
         assert!(e.contains(what), "{e}");
         assert_eq!(m.state(), State::Ready);
         m.wait_idle().unwrap();
@@ -668,6 +688,26 @@ fn a_violation_stops_the_queue_and_turns_the_stage_off() {
         m.queue_move([Some(60.0), None, None], None, 60.0).unwrap();
         m.wait_idle().unwrap();
         assert_eq!(m.motor_offset_status(X).unwrap().evaluations, ev);
+        let why = st.last_violation.unwrap();
+        let e = m.try_take_offset_events().unwrap();
+        assert_eq!(e.len(), 2, "{e:?}");
+        assert_eq!(e[1].change, OffsetChange::Violation(why.clone()));
+        // It stays its owner's, over a clear too; another starts at none.
+        let count = |owner: &str| {
+            m.motor_offset_clear(X).unwrap();
+            m.motor_offset_install_for(
+                OffsetCaller::new(owner),
+                X,
+                None,
+                Ripple::slow(),
+                &gain(1.0),
+            )
+            .unwrap();
+            let st = m.motor_offset_status(X).unwrap();
+            (st.violations, st.last_violation)
+        };
+        assert_eq!(count("p/s"), (1, Some(why)));
+        assert_eq!(count("p/t"), (0, None));
     }
 }
 
@@ -1858,6 +1898,199 @@ fn a_clear_right_after_a_halt_works() {
         m.motor_offset_clear(X).unwrap();
         assert!(!m.motor_offset_status(X).unwrap().installed);
     }
+}
+
+/// A [`Lead`] that acts on the machine while it is checked (the machine is
+/// not locked then), and that looks at the lock when it is dropped.
+struct Meddler {
+    m: std::sync::Weak<Machine>,
+    during: fn(&Machine),
+    /// Drops, and how many of them found the machine locked.
+    drops: Arc<[std::sync::atomic::AtomicUsize; 2]>,
+}
+
+impl MotorOffset for Meddler {
+    fn bounds(&self) -> OffsetBounds {
+        (self.during)(&self.m.upgrade().unwrap());
+        OffsetBounds::new(16.0, 4000.0, &[])
+    }
+    fn eval(&self, _: u32, _: &[f64], _: &[f64], vel: &[f64], out: &mut [f64]) {
+        for (o, v) in out.iter_mut().zip(vel) {
+            *o = (0.0005 * v).clamp(-16.0, 16.0);
+        }
+    }
+}
+
+impl Drop for Meddler {
+    fn drop(&mut self) {
+        self.drops[0].fetch_add(1, Relaxed);
+        if self.m.upgrade().is_some_and(|m| m.try_status().is_none()) {
+            self.drops[1].fetch_add(1, Relaxed);
+        }
+    }
+}
+
+/// The drop of an instance is its author's code: it does not hold up what
+/// waits for the machine, whether it is replaced, refused or cleared.
+#[test]
+fn a_stage_is_dropped_with_the_machine_unlocked() {
+    let (m, _sim) = up(&ender());
+    let m = Arc::new(m);
+    let drops: Arc<[std::sync::atomic::AtomicUsize; 2]> = Arc::default();
+    let install = |owner: &str| {
+        let s = Meddler {
+            m: Arc::downgrade(&m),
+            during: |_| {},
+            drops: drops.clone(),
+        };
+        m.motor_offset_install_for(OffsetCaller::new(owner), X, None, Arc::new(s), &[])
+    };
+    let seen = || (drops[0].load(Relaxed), drops[1].load(Relaxed));
+    install("p/s").unwrap();
+    install("p/s").unwrap();
+    assert_eq!(seen(), (1, 0));
+    refused(install("p/t"), "the stage p/s is installed there");
+    assert_eq!(seen(), (2, 0));
+    m.motor_offset_clear(X).unwrap();
+    assert_eq!(seen(), (3, 0));
+}
+
+/// The motor is released, or homed again, while the stage is checked: it was
+/// made for a position reference that is gone, and nobody would mute it.
+#[test]
+fn a_reference_that_changes_during_the_check_refuses_the_install() {
+    let (m, _sim) = up(&ender());
+    let m = Arc::new(m);
+    let try_with = |during: fn(&Machine), r: Option<u64>| {
+        let s = Meddler {
+            m: Arc::downgrade(&m),
+            during,
+            drops: Arc::default(),
+        };
+        m.motor_offset_install_for(OffsetCaller::new("p/s"), X, r, Arc::new(s), &[])
+    };
+    let changed = "position reference changed meanwhile";
+    let release: fn(&Machine) = |m| {
+        m.disable().unwrap();
+        m.enable().unwrap();
+    };
+    let home_x: fn(&Machine) = |m| drop(m.home(&[Axis::X]).unwrap());
+    let home_y: fn(&Machine) = |m| drop(m.home(&[Axis::Y]).unwrap());
+    for during in [release, home_x] {
+        refused(try_with(during, None), changed);
+        assert!(!m.motor_offset_status(X).unwrap().installed);
+        m.home(&[]).unwrap();
+        // Over a stage that is there: that one is muted, not replaced.
+        try_with(|_| {}, None).unwrap();
+        refused(try_with(during, None), changed);
+        assert!(m.motor_offset_status(X).unwrap().muted.is_some());
+        m.home(&[]).unwrap();
+        m.motor_offset_clear(X).unwrap();
+    }
+    // Another axis is none of its business.
+    try_with(home_y, None).unwrap();
+    // From before the call.
+    let before = m.motor_reference_epoch(X).unwrap();
+    try_with(|_| {}, Some(before)).unwrap();
+    m.home(&[Axis::X]).unwrap();
+    refused(try_with(|_| {}, Some(before)), changed);
+}
+
+/// Whether the caller is still the one is looked at when the change is
+/// made, not when it was asked for.
+#[test]
+fn a_caller_that_was_replaced_changes_nothing() {
+    let (m, _sim) = up(&ender());
+    let asked = std::cell::Cell::new(0);
+    let gone = || {
+        asked.set(asked.get() + 1);
+        Err("replaced".to_string())
+    };
+    let by = |allowed| OffsetCaller {
+        owner: "p/s",
+        allowed,
+    };
+    refused(
+        m.motor_offset_install_for(by(&gone), X, None, Ripple::slow(), &gain(1.0)),
+        "stepper-x`: replaced",
+    );
+    assert!(!m.motor_offset_status(X).unwrap().installed);
+    m.motor_offset_install_for(
+        OffsetCaller::new("p/s"),
+        X,
+        None,
+        Ripple::slow(),
+        &gain(1.0),
+    )
+    .unwrap();
+    refused(
+        m.motor_offset_install_for(by(&gone), X, None, Ripple::slow(), &gain(0.5)),
+        "replaced",
+    );
+    refused(
+        m.motor_offset_set_controls_for(by(&gone), X, &[0.5]),
+        "replaced",
+    );
+    refused(m.motor_offset_clear_for(by(&gone), X), "replaced");
+    assert_eq!(asked.get(), 4);
+    let st = m.motor_offset_status(X).unwrap();
+    assert_eq!((st.installed, st.controls), (true, vec![1.0]));
+    // Nor does another owner.
+    let other = OffsetCaller::new("p/t");
+    let taken = "the stage p/s is installed there";
+    refused(m.motor_offset_set_controls_for(other, X, &[0.5]), taken);
+    refused(m.motor_offset_clear_for(other, X), taken);
+    m.motor_offset_clear_for(by(&|| Ok(())), X).unwrap();
+}
+
+/// One event when an applied stage goes off, whatever number of motors it
+/// is on, and none for a change that takes nothing off.
+#[test]
+fn every_mute_of_an_applied_stage_is_one_event() {
+    let (m, _sim) = up(&ender());
+    let events = || -> Vec<(String, String, OffsetChange)> {
+        let e = m.try_take_offset_events().unwrap();
+        let of = |e: OffsetEvent| (e.owner, e.steppers.join(" "), e.change);
+        e.into_iter().map(of).collect()
+    };
+    let muted = |at: &str, why: &str| {
+        let what = OffsetChange::Muted(why.into());
+        vec![("p/s".to_string(), at.to_string(), what)]
+    };
+    let install = |i: usize| {
+        let by = OffsetCaller::new("p/s");
+        m.motor_offset_install_for(by, i, None, Ripple::slow(), &gain(1.0))
+            .unwrap();
+        let on = (
+            "p/s".into(),
+            m.motor_offsets()[i].0.clone(),
+            OffsetChange::On,
+        );
+        assert_eq!(events(), [on]);
+    };
+    m.home(&[]).unwrap();
+    assert_eq!(events(), []);
+    install(X);
+    install(Y);
+    m.home(&[]).unwrap();
+    assert_eq!(
+        events(),
+        [muted("stepper-x", "home"), muted("stepper-y", "home")].concat()
+    );
+    for _ in 0..3 {
+        m.home(&[Axis::X]).unwrap();
+        m.enable().unwrap();
+    }
+    assert_eq!(events(), []);
+    install(X);
+    install(Y);
+    m.disable().unwrap();
+    m.enable().unwrap();
+    assert_eq!(events(), muted("stepper-x stepper-y", "disable"));
+    m.motor_offset_clear(X).unwrap();
+    m.motor_offset_clear(X).unwrap();
+    let off = ("p/s".into(), "stepper-x".into(), OffsetChange::Off);
+    assert_eq!(events(), [off]);
 }
 
 /// Pressure advance on the extruder with stages on X and Y, on moves that

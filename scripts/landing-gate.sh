@@ -134,7 +134,8 @@ cd "$ROOT"
 
 # Paths whose change requires the Miri lines at landing (AGENTS.md "Checks").
 MIRI_PATHS=(fw/kiseki-fw-support crates/kiseki-fw-core crates/kiseki-proto
-    crates/kiseki-motion-eval crates/kiseki-link scripts/check-miri.sh)
+    crates/kiseki-motion-eval crates/kiseki-link crates/kiseki-stage
+    scripts/check-miri.sh)
 # Where the branch left main: what it changed is taken from here (with land,
 # the branch contains main, so this is main).
 FORK='heads(::@ & ::main)'

@@ -30,6 +30,7 @@ kiseki-httpd = { path = "crates/kiseki-httpd" }
 kiseki-api = { path = "crates/kiseki-api" }
 kiseki-printer = { path = "crates/kiseki-printer" }
 kiseki-ext = { path = "crates/kiseki-ext" }
+kiseki-stage = { path = "crates/kiseki-stage" }
 kiseki-uf2 = { path = "crates/kiseki-uf2" }
 kiseki-term = { path = "crates/kiseki-term" }
 

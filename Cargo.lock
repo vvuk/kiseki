@@ -3080,6 +3080,7 @@ dependencies = [
  "kiseki-motion-eval",
  "kiseki-proto",
  "kiseki-sim",
+ "kiseki-stage",
  "kiseki-telemetry",
  "kiseki-thermal",
  "kiseki-time",
@@ -3183,6 +3184,15 @@ dependencies = [
  "serde",
  "serialport",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "kiseki-stage"
+version = "0.1.0"
+dependencies = [
+ "kiseki-stage",
+ "libloading",
+ "nix 0.26.4",
 ]
 
 [[package]]

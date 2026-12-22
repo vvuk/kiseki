@@ -68,7 +68,10 @@ pub mod planner;
 pub mod probe;
 pub use heater::{HeaterRun, HeaterStatus, HoldStats};
 pub use neopixel::{NeopixelStatus, PixelRange};
-pub use offset::{Band, MotorOffset, OffsetBounds, OffsetControl, OffsetStatus, TraceSample};
+pub use offset::{
+    Band, MotorOffset, OffsetBounds, OffsetCaller, OffsetChange, OffsetControl, OffsetEvent,
+    OffsetStatus, TraceSample,
+};
 pub use peripherals::{FanStatus, LedStatus, SensorStatus};
 pub use probe::{PointProbe, ProbeKind};
 mod queue;

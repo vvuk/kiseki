@@ -1,0 +1,50 @@
+[package]
+name = "kiseki-stage"
+description = "Motion stages of Kiseki plugins: the trait a stage implements, the macro that exports it from a shared library, and the loader of the daemon."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# A stage library is built outside this workspace with this crate alone and
+# needs no dependency; those below are the daemon's.
+[dependencies]
+# ISC. dlopen with a choice of flags, and its error texts.
+libloading = { version = "0.8.9", optional = true }
+nix = { workspace = true, optional = true }
+
+[features]
+# The daemon's side (`load`).
+load = ["dep:libloading", "dep:nix"]
+
+[dev-dependencies]
+kiseki-stage = { path = ".", features = ["load"] }
+
+# Stage libraries for the tests of `load` and of the daemon.
+[[example]]
+name = "test_stage"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "test_stage_wrong_abi"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "test_stage_no_symbol"
+crate-type = ["cdylib"]
+
+# The workspace's lints, but `unsafe_code` is `deny` instead of `forbid`:
+# `export` and `load` are the two sides of a C ABI (docs/decisions.md,
+# "`unsafe` register").
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+unused_must_use = "deny"
+
+[lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+indexing_slicing = "allow"
+needless_range_loop = "allow"

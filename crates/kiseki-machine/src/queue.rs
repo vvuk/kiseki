@@ -2116,6 +2116,7 @@ impl Inner {
                 ended = true;
             }
         }
+        let mut violated = Vec::new();
         for rd in &mut run.devs {
             for (i, m) in rd.tg.motors.iter_mut() {
                 // The slowest stage may not be the one that ran last.
@@ -2128,6 +2129,7 @@ impl Inner {
                     && let Some(why) = slot.harvest(&mut st.og, epoch, &self.motors[*i].stepper)
                 {
                     eng.offset_violation.get_or_insert(why);
+                    violated.push(*i);
                 }
             }
         }
@@ -2139,6 +2141,9 @@ impl Inner {
                 a.0 = end;
             }
             run.committed_end = end;
+        }
+        for i in violated {
+            self.offset_violated(i);
         }
         Ok(())
     }

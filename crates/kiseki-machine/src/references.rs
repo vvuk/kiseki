@@ -159,10 +159,11 @@ impl Inner {
     pub(crate) fn reference_lost(&mut self, which: Which, change: MotorChange) {
         self.refs.last += 1;
         let epoch = self.refs.last;
-        for i in self.motors_in(which) {
-            self.offsets[i].mute(change.mutes_as());
+        let motors = self.motors_in(which);
+        for &i in &motors {
             self.refs.epoch[i] = epoch;
         }
+        self.mute_motors(&motors, change.mutes_as());
     }
 
     /// [`Inner::reference_lost`] with its event.

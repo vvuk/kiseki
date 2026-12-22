@@ -1,0 +1,86 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+//! The stage library of the tests. Its parameters are a line of text:
+//!
+//! * `lead S`: ahead by S seconds, 16 microsteps at most;
+//! * `ripple AMP PERIOD TOP`: a sine over `PERIOD` microsteps of travel,
+//!   gone at rest and above `TOP` microsteps/s;
+//! * `panic`: panics in every `eval`;
+//! * anything else is refused.
+//!
+//! Its first control is a gain. At exactly [`TRAP`] `eval` panics, which no
+//! check at install finds; a second control, if there is one, is a factor.
+#![allow(clippy::panic, missing_docs)]
+
+use kiseki_stage::{Band, FromParams, MotorOffset, OffsetBounds, export_motor_offset};
+use std::f64::consts::TAU;
+
+/// The gain at which it panics.
+const TRAP: f64 = 0.77;
+const LEAD_MAX: f64 = 16.0;
+
+enum Stage {
+    Lead(f64),
+    Ripple { amp: f64, period: f64, top: f64 },
+    Panic,
+}
+
+impl FromParams for Stage {
+    fn from_params(params: &[u8]) -> Result<Self, String> {
+        let text = std::str::from_utf8(params).map_err(|e| e.to_string())?;
+        let mut words = text.split_whitespace();
+        let kind = words.next().unwrap_or_default();
+        let v = words
+            .map(|w| w.parse::<f64>().map_err(|e| format!("`{w}`: {e}")))
+            .collect::<Result<Vec<_>, _>>()?;
+        match (kind, v.as_slice()) {
+            ("lead", [s]) => Ok(Self::Lead(*s)),
+            ("ripple", [amp, period, top]) => Ok(Self::Ripple {
+                amp: *amp,
+                period: *period,
+                top: *top,
+            }),
+            ("panic", []) => Ok(Self::Panic),
+            ("panic-in-create", []) => panic!("the test asked for it"),
+            _ => Err(format!("no such table: `{text}`")),
+        }
+    }
+}
+
+impl MotorOffset for Stage {
+    fn bounds(&self) -> OffsetBounds {
+        match *self {
+            // Gains go up to 1.5.
+            Self::Lead(_) | Self::Panic => OffsetBounds::new(LEAD_MAX, 4000.0, &[]),
+            Self::Ripple { amp, period, top } => {
+                let rate = 1.5 * amp * TAU * top / period;
+                let band = Band {
+                    max_speed: top,
+                    ripple: period,
+                };
+                OffsetBounds::new(1.5 * amp, rate.max(15.0 * amp), &[band])
+            }
+        }
+    }
+
+    fn eval(&self, _motor: u32, controls: &[f64], pos: &[f64], vel: &[f64], out: &mut [f64]) {
+        let gain = controls.first().copied().unwrap_or(1.0);
+        assert!(gain != TRAP, "at the trap");
+        let gain = gain * controls.get(1).copied().unwrap_or(1.0);
+        for ((o, p), v) in out.iter_mut().zip(pos).zip(vel) {
+            *o = match *self {
+                Self::Lead(s) => (gain * s * v).clamp(-LEAD_MAX, LEAD_MAX),
+                Self::Ripple { amp, period, top } => {
+                    // Full from a tenth of `top` to half of it.
+                    let x = v.abs() / top;
+                    let fade = (10.0 * x).min(2.0 - 2.0 * x).clamp(0.0, 1.0);
+                    gain * amp * fade * (TAU * p / period).sin()
+                }
+                Self::Panic => panic!("in eval, as the test asked"),
+            };
+        }
+    }
+}
+
+export_motor_offset!(Stage);

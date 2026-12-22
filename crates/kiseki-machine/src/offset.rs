@@ -57,11 +57,8 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
 
-/// Most live controls a stage may declare.
-pub const MAX_CONTROLS: usize = 8;
-
-/// Most speed bands a stage may declare.
-pub const MAX_BANDS: usize = 8;
+/// What a stage is made of, as its author sees it.
+pub use kiseki_stage::{Band, MAX_BANDS, MAX_CONTROLS, MotorOffset, OffsetBounds};
 
 /// The share of a motor's sustained segment rate, and of its device's
 /// link rate, a stage's ripple may take; more is refused at install.
@@ -112,74 +109,6 @@ const HOLD_UNTIL: f64 = 0.95;
 /// Speeds tried per band at install.
 const BAND_SPEEDS: usize = 6;
 
-/// One speed range of a stage's ripple.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-pub struct Band {
-    /// Top of the range, microsteps/s of motor speed. It starts at the top
-    /// of the band before (the first at 0).
-    pub max_speed: f64,
-    /// Microsteps of motor travel: in this range the offset repeats no
-    /// faster than once per this distance.
-    pub ripple: f64,
-}
-
-/// What a stage promises about its output, for every input and every
-/// control value in the declared ranges.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct OffsetBounds {
-    /// Microsteps: `|offset|` is never above this.
-    pub max_offset: f64,
-    /// Microsteps per second: the most the offset adds to the motor's
-    /// velocity. The planner keeps this much of the motor's step rate free.
-    pub max_rate: f64,
-    /// Bands in use; 0: the offset has no ripple.
-    pub n_bands: u32,
-    /// The ripple by speed, ascending. Above the last band there is none.
-    pub bands: [Band; MAX_BANDS],
-}
-
-impl OffsetBounds {
-    /// Bounds with these bands (at most [`MAX_BANDS`] are kept; the count
-    /// is kept as given, so more are refused at install).
-    pub fn new(max_offset: f64, max_rate: f64, bands: &[Band]) -> Self {
-        let mut b = [Band::default(); MAX_BANDS];
-        for (to, from) in b.iter_mut().zip(bands) {
-            *to = *from;
-        }
-        Self {
-            max_offset,
-            max_rate,
-            n_bands: u32::try_from(bands.len()).unwrap_or(u32::MAX),
-            bands: b,
-        }
-    }
-
-    /// The bands in use.
-    pub fn bands(&self) -> &[Band] {
-        let n = usize::try_from(self.n_bands).unwrap_or(MAX_BANDS);
-        &self.bands[..n.min(MAX_BANDS)]
-    }
-}
-
-/// A `motor-offset` stage. Units and signs: the module docs.
-///
-/// `eval` runs on the thread that feeds the motors, in calls of at most 64
-/// samples while printing, once per motion tick for every motor it is
-/// installed on. It may take [`EVAL_MAX`] (1 microsecond) per sample on
-/// average, at every speed: an install that measures more is refused. While
-/// printing a stage is stopped when the time it takes makes the motion late,
-/// or when the stages take more than 10 microseconds per sample for long.
-pub trait MotorOffset: Send + Sync {
-    /// The stage's promise (read once, at install).
-    fn bounds(&self) -> OffsetBounds;
-    /// Pure: the same inputs give the same outputs. No I/O, no locks, no
-    /// allocation, no clock. `pos`, `vel` and `out` have the same length;
-    /// `out[i]` is the offset for `pos[i]`, `vel[i]`. Must give exactly 0
-    /// where `vel[i]` is 0 (checked at install). A panic counts as a
-    /// violation.
-    fn eval(&self, motor: u32, controls: &[f64], pos: &[f64], vel: &[f64], out: &mut [f64]);
-}
-
 /// A live control of a stage: its range and its value at install.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct OffsetControl {
@@ -215,6 +144,9 @@ pub struct TraceSample {
 pub struct OffsetStatus {
     /// An instance is installed (applied unless muted).
     pub installed: bool,
+    /// Whose it is ([`crate::Machine::motor_offset_install_for`]); empty:
+    /// nobody's in particular.
+    pub owner: String,
     /// Why the installed instance is not applied (a position-reference
     /// change: "enable", "disable", "home", "fault", "driver setup"; or
     /// "violation"); `None`: applied.
@@ -239,7 +171,8 @@ pub struct OffsetStatus {
     pub segments: u64,
     /// Segments the same motion would have taken without the stage.
     pub base_segments: u64,
-    /// Violations since the machine started.
+    /// Violations of this owner's stages on the motor since the machine
+    /// started; another owner's install starts at 0.
     pub violations: u64,
     /// The last violation's message.
     pub last_violation: Option<String>,
@@ -247,9 +180,57 @@ pub struct OffsetStatus {
     pub trace_dropped: u64,
 }
 
+/// Who asks for a change of a motor's stage.
+#[derive(Clone, Copy)]
+pub struct OffsetCaller<'a> {
+    /// See [`OffsetStatus::owner`].
+    pub owner: &'a str,
+    /// Asked under the machine lock right before the change; an error
+    /// refuses it. The checks of an install, and the wait for the lock, take
+    /// long enough for a caller to be replaced by its successor.
+    pub allowed: &'a dyn Fn() -> Result<(), String>,
+}
+
+impl<'a> OffsetCaller<'a> {
+    /// One that is always allowed.
+    pub fn new(owner: &'a str) -> Self {
+        Self {
+            owner,
+            allowed: &|| Ok(()),
+        }
+    }
+}
+
+/// What happened to installed stages ([`crate::Machine::try_take_offset_events`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OffsetEvent {
+    /// Whose stage it is.
+    pub owner: String,
+    /// The steppers, in config order.
+    pub steppers: Vec<String>,
+    /// What happened.
+    pub change: OffsetChange,
+}
+
+/// See [`OffsetEvent`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OffsetChange {
+    /// Installed: it is applied from now on.
+    On,
+    /// Taken off.
+    Off,
+    /// Applied until now, not any more: the reason, as in
+    /// [`OffsetStatus::muted`].
+    Muted(String),
+    /// The same after a violation: what it did.
+    Violation(String),
+}
+
 /// An installed instance.
 #[derive(Clone)]
 pub(crate) struct Installed {
+    /// See [`OffsetStatus::owner`].
+    pub owner: String,
     pub stage: Arc<dyn MotorOffset>,
     pub bounds: OffsetBounds,
     pub ranges: Vec<OffsetControl>,
@@ -279,16 +260,25 @@ pub(crate) struct OffsetSlot {
     base_segments: u64,
     violations: u64,
     last_violation: Option<String>,
+    /// Whose violations those are.
+    counted: String,
     pub trace: Option<Trace>,
     trace_dropped: u64,
 }
 
 impl OffsetSlot {
     /// Put `inst` in force. The caller made sure that nothing moves and
-    /// nothing is queued.
-    pub fn install(&mut self, inst: Installed) {
+    /// nothing is queued. Returns the one before: its drop is the stage's
+    /// own code and may take long, so not under the machine lock.
+    #[must_use]
+    pub fn install(&mut self, inst: Installed) -> Option<Installed> {
         self.controls = inst.ranges.iter().map(|c| c.value).collect();
-        self.inst = Some(inst);
+        if self.counted != inst.owner {
+            self.counted.clone_from(&inst.owner);
+            self.violations = 0;
+            self.last_violation = None;
+        }
+        let old = self.inst.replace(inst);
         self.muted = None;
         self.evaluations = 0;
         self.rate_limited = 0;
@@ -296,17 +286,30 @@ impl OffsetSlot {
         self.switched = 0;
         self.segments = 0;
         self.base_segments = 0;
+        old
     }
 
-    /// Remove the instance (same condition as [`Self::install`]).
-    pub fn clear(&mut self) {
-        self.inst = None;
+    /// Remove the instance (same condition as [`Self::install`]) and
+    /// return it.
+    #[must_use]
+    pub fn clear(&mut self) -> Option<Installed> {
         self.muted = None;
         self.controls.clear();
+        self.inst.take()
     }
 
     pub fn installed(&self) -> Option<&Installed> {
         self.inst.as_ref()
+    }
+
+    /// See [`OffsetStatus::owner`].
+    pub fn owner(&self) -> &str {
+        self.inst.as_ref().map_or("", |i| &i.owner)
+    }
+
+    /// See [`OffsetStatus::last_violation`].
+    pub fn last_violation(&self) -> &str {
+        self.last_violation.as_deref().unwrap_or_default()
     }
 
     /// The instance to plan for and to apply (`None`: none, or muted).
@@ -325,11 +328,13 @@ impl OffsetSlot {
     }
 
     /// Not applied from the next run on, until installed again. The first
-    /// reason since the install is kept.
-    pub fn mute(&mut self, why: &str) {
-        if self.inst.is_some() && self.muted.is_none() {
+    /// reason since the install is kept. Whether it was applied until now.
+    pub fn mute(&mut self, why: &str) -> bool {
+        let was = self.applied().is_some();
+        if was {
             self.muted = Some(why.to_string());
         }
+        was
     }
 
     /// Before the stage is evaluated: the trace room.
@@ -369,10 +374,14 @@ impl OffsetSlot {
         let why = og.violation.take()?;
         self.violations += 1;
         self.last_violation = Some(why.clone());
-        self.mute("violation");
+        let _ = self.mute("violation");
+        let owner = match self.owner() {
+            "" => String::new(),
+            o => format!("{o} "),
+        };
         Some(format!(
-            "motor-offset stage of stepper `{stepper}`: {why}; the stage is off until it is \
-             installed again"
+            "motor-offset stage {owner}of stepper `{stepper}`: {why}; the stage is off until it \
+             is installed again"
         ))
     }
 
@@ -385,6 +394,7 @@ impl OffsetSlot {
     pub fn status(&self, available: f64) -> OffsetStatus {
         OffsetStatus {
             installed: self.inst.is_some(),
+            owner: self.owner().to_string(),
             muted: self.muted.clone(),
             controls: self.controls.clone(),
             available,
@@ -453,6 +463,12 @@ fn control_sets(controls: &[OffsetControl]) -> Vec<Vec<f64>> {
 
 /// The declared numbers are usable.
 fn check_bounds(b: &OffsetBounds, controls: &[OffsetControl], site: &Site) -> Result<(), String> {
+    if b.flags != 0 {
+        return Err(format!(
+            "it asks for something this Kiseki does not have (flags {:#x}): a newer Kiseki is needed",
+            b.flags
+        ));
+    }
     if !(b.max_offset.is_finite() && b.max_offset >= 0.0) {
         return Err(format!(
             "max_offset {} is not a finite value >= 0",
@@ -1362,6 +1378,7 @@ mod tests {
             }
         }
         let inst = Installed {
+            owner: String::new(),
             stage: Arc::new(One),
             bounds: One.bounds(),
             ranges: Vec::new(),

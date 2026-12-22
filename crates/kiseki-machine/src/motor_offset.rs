@@ -11,8 +11,8 @@
 
 use crate::machine::{Inner, STEP_MARGIN, lock, step_cap};
 use crate::offset::{
-    EVAL_MAX_RUN, Installed, MotorOffset, OffsetControl, OffsetStatus, SEGMENT_SHARE, Site,
-    TRACE_MAX, Trace, TraceSample, WINDOW, check_stage,
+    EVAL_MAX_RUN, Installed, MotorOffset, OffsetCaller, OffsetChange, OffsetControl, OffsetEvent,
+    OffsetStatus, SEGMENT_SHARE, Site, TRACE_MAX, Trace, TraceSample, WINDOW, check_stage,
 };
 use crate::seg_budget::BucketParams;
 use crate::{Machine, MachineError};
@@ -25,7 +25,68 @@ use std::time::Duration;
 /// inside a stage must not stop the print there either.
 const START_ROOM: Duration = Duration::from_millis(70);
 
+/// Events kept until taken; the oldest go first (a front end that takes
+/// none, such as a one-shot run).
+const EVENTS_KEPT: usize = 64;
+
 impl Inner {
+    /// Mute the stages of `motors` for a change of the position reference
+    /// ([`Inner::reference_lost`]). One event for all that were applied until
+    /// now, none if there was no such stage.
+    pub(crate) fn mute_motors(&mut self, motors: &[usize], why: &str) {
+        let mut off = motors.to_vec();
+        off.retain(|&i| self.offsets[i].mute(why));
+        self.offset_event(&off, OffsetChange::Muted(why.into()));
+    }
+
+    /// Motor `i`'s stage was muted for a violation.
+    pub(crate) fn offset_violated(&mut self, i: usize) {
+        let why = self.offsets[i].last_violation().to_string();
+        self.offset_event(&[i], OffsetChange::Violation(why));
+    }
+
+    /// Keep an event for the stages installed on `motors`: one per owner.
+    fn offset_event(&mut self, motors: &[usize], change: OffsetChange) {
+        let mut events: Vec<OffsetEvent> = Vec::new();
+        for &i in motors {
+            let (owner, name) = (self.offsets[i].owner(), &self.motors[i].stepper);
+            match events.iter_mut().find(|e| e.owner == owner) {
+                Some(e) => e.steppers.push(name.clone()),
+                None => events.push(OffsetEvent {
+                    owner: owner.to_string(),
+                    steppers: vec![name.clone()],
+                    change: change.clone(),
+                }),
+            }
+        }
+        for e in events {
+            if self.offset_events.len() >= EVENTS_KEPT {
+                self.offset_events.pop_front();
+            }
+            self.offset_events.push_back(e);
+        }
+    }
+
+    /// Whether `by` may change motor `i`'s stage now.
+    fn offset_allowed(&self, i: usize, by: &OffsetCaller<'_>) -> Result<(), String> {
+        (by.allowed)()?;
+        let slot = &self.offsets[i];
+        if slot.installed().is_some() && slot.owner() != by.owner {
+            return Err(format!(
+                "the stage {} is installed there; a motor has one",
+                slot.owner()
+            ));
+        }
+        Ok(())
+    }
+
+    /// Motor `i`'s reference epoch, with every axis that lost its homing
+    /// until now taken into account.
+    fn epoch_now(&mut self, i: usize) -> u64 {
+        self.note_unhomed();
+        self.refs.epoch(i)
+    }
+
     /// The segment budget of a motor with a stage on device `d`: the
     /// planner's for the path, and no more than the motor's even part of
     /// the device's link. With the queue-time guarantee off the planner has
@@ -44,6 +105,15 @@ impl Inner {
         let on = self.motors.iter().filter(|m| m.device == d).count().max(1);
         p.rate = p.rate.min(self.seg_rate_limits(d).1 / on as f64);
         p
+    }
+
+    /// Every motor's stepper name and stage state.
+    pub(crate) fn offset_statuses(&self) -> Vec<(String, OffsetStatus)> {
+        let of = |(i, m): (usize, &crate::machine::Motor)| {
+            let s = self.offsets[i].status(self.offset_available(i));
+            (m.stepper.clone(), s)
+        };
+        self.motors.iter().enumerate().map(of).collect()
     }
 
     /// Segments/s the ripple of a stage on motor `i` may need: the share of
@@ -152,19 +222,51 @@ impl Machine {
         stage: Arc<dyn MotorOffset>,
         controls: &[OffsetControl],
     ) -> Result<(), MachineError> {
+        self.motor_offset_install_for(OffsetCaller::new(""), motor, None, stage, controls)
+    }
+
+    /// [`Self::motor_offset_install`] in the name of `by`'s owner, which the
+    /// status and a violation's message give. Refused as well while another
+    /// owner's stage is on the motor, and when `by` is not allowed any more
+    /// once the checks are done.
+    ///
+    /// `epoch`: the motor's reference epoch
+    /// ([`crate::MotorPosition::reference_epoch`]) from before the stage was
+    /// made. Refused when it is another one now or once the checks are done:
+    /// a stage made for the old reference would be applied to the new.
+    /// `None`: the one at the start of this call.
+    pub fn motor_offset_install_for(
+        &self,
+        by: OffsetCaller<'_>,
+        motor: usize,
+        epoch: Option<u64>,
+        stage: Arc<dyn MotorOffset>,
+        controls: &[OffsetControl],
+    ) -> Result<(), MachineError> {
         const OP: &str = "install a motor-offset stage";
         self.refuse_if_moving(OP)?;
-        let (name, site, available) = {
-            let g = lock(&self.inner);
+        let (name, site, available, now) = {
+            let mut g = lock(&self.inner);
             g.require_ready(OP)?;
             let name = g.offset_name(motor)?.to_string();
             let site = g.offset_site(motor);
-            (name, site, g.offset_available(motor))
+            let available = g.offset_available(motor);
+            (name, site, available, g.epoch_now(motor))
         };
         let refuse = |e: String| {
             MachineError::Refused(format!("motor-offset stage on stepper `{name}`: {e}"))
         };
         let site = site.map_err(refuse)?;
+        let epoch = epoch.unwrap_or(now);
+        let same = |now: u64| match now == epoch {
+            true => Ok(()),
+            false => Err(refuse(
+                "the motor's position reference changed meanwhile (it was enabled, released or \
+                 homed, or the machine faulted): make the stage again"
+                    .into(),
+            )),
+        };
+        same(now)?;
         // Without the machine lock: the checks run the stage's code many
         // thousand times, and heaters need the lock meanwhile.
         let (bounds, need) = check_stage(
@@ -178,6 +280,7 @@ impl Machine {
         .map_err(refuse)?;
         let mut g = lock(&self.inner);
         g.require_ready(OP)?;
+        same(g.epoch_now(motor))?;
         // Another stage may have taken link rate meanwhile.
         let available = g.offset_available(motor);
         if need > available {
@@ -185,31 +288,66 @@ impl Machine {
                 "the ripple needs {need:.0} segments/s, {available:.0} are available"
             )));
         }
+        g.offset_allowed(motor, &by).map_err(refuse)?;
         self.at_rest(&g, OP)?;
-        // Of before the install: not this instance's.
-        g.note_unhomed();
-        g.offsets[motor].install(Installed {
+        let old = g.offsets[motor].install(Installed {
+            owner: by.owner.to_string(),
             stage,
             bounds,
             ranges: controls.to_vec(),
             need,
         });
+        g.offset_event(&[motor], OffsetChange::On);
+        // Its drop is the stage's own code: not while heaters wait.
+        drop(g);
+        drop(old);
         Ok(())
+    }
+
+    /// Motor `motor`'s [`crate::MotorPosition::reference_epoch`].
+    pub fn motor_reference_epoch(&self, motor: usize) -> Result<u64, MachineError> {
+        let mut g = lock(&self.inner);
+        g.offset_name(motor)?;
+        Ok(g.epoch_now(motor))
     }
 
     /// Remove motor `motor`'s stage. Refused while anything moves or is
     /// queued. Nothing installed: nothing to do. On a faulted machine this
     /// waits for the queue to be dropped, which follows at once.
     pub fn motor_offset_clear(&self, motor: usize) -> Result<(), MachineError> {
+        self.clear_offset(None, motor)
+    }
+
+    /// [`Self::motor_offset_clear`] of a stage of `by`'s owner, refused for
+    /// another's and when `by` is not allowed any more.
+    pub fn motor_offset_clear_for(
+        &self,
+        by: OffsetCaller<'_>,
+        motor: usize,
+    ) -> Result<(), MachineError> {
+        self.clear_offset(Some(by), motor)
+    }
+
+    fn clear_offset(&self, by: Option<OffsetCaller<'_>>, motor: usize) -> Result<(), MachineError> {
         if matches!(self.state(), crate::State::Faulted(_)) {
             self.queue.wait_timeout(Duration::from_secs(1), |s| {
                 (s.idle && s.pending.is_empty()).then_some(())
             });
         }
         let mut g = lock(&self.inner);
-        g.offset_name(motor)?;
+        let name = g.offset_name(motor)?.to_string();
+        if let Some(by) = &by {
+            g.offset_allowed(motor, by)
+                .map_err(|e| MachineError::Refused(format!("stepper `{name}`: {e}")))?;
+        }
         self.at_rest(&g, "clear a motor-offset stage")?;
-        g.offsets[motor].clear();
+        if g.offsets[motor].installed().is_some() {
+            g.offset_event(&[motor], OffsetChange::Off);
+        }
+        let old = g.offsets[motor].clear();
+        // As in an install.
+        drop(g);
+        drop(old);
         Ok(())
     }
 
@@ -236,10 +374,33 @@ impl Machine {
         motor: usize,
         values: &[f64],
     ) -> Result<(), MachineError> {
+        self.set_offset_controls(None, motor, values)
+    }
+
+    /// [`Self::motor_offset_set_controls`] of a stage of `by`'s owner,
+    /// refused for another's and when `by` is not allowed any more.
+    pub fn motor_offset_set_controls_for(
+        &self,
+        by: OffsetCaller<'_>,
+        motor: usize,
+        values: &[f64],
+    ) -> Result<(), MachineError> {
+        self.set_offset_controls(Some(by), motor, values)
+    }
+
+    fn set_offset_controls(
+        &self,
+        by: Option<OffsetCaller<'_>>,
+        motor: usize,
+        values: &[f64],
+    ) -> Result<(), MachineError> {
         let mut g = lock(&self.inner);
         let name = g.offset_name(motor)?.to_string();
-        let slot = &mut g.offsets[motor];
         let refuse = |e: String| MachineError::Refused(format!("stepper `{name}`: {e}"));
+        if let Some(by) = &by {
+            g.offset_allowed(motor, by).map_err(refuse)?;
+        }
+        let slot = &mut g.offsets[motor];
         let ranges = &slot
             .installed()
             .ok_or_else(|| refuse("no motor-offset stage is installed".into()))?
@@ -261,6 +422,19 @@ impl Machine {
         }
         slot.controls = values.to_vec();
         Ok(())
+    }
+
+    /// What happened to installed stages since the last call, oldest first
+    /// (the last 64), without waiting for the machine lock: `None` when it
+    /// is held (the events stay for the next call).
+    pub fn try_take_offset_events(&self) -> Option<Vec<OffsetEvent>> {
+        Some(self.inner.try_lock()?.offset_events.drain(..).collect())
+    }
+
+    /// [`Self::motor_offset_status`] of every motor, with its stepper's name,
+    /// in machine order.
+    pub fn motor_offsets(&self) -> Vec<(String, OffsetStatus)> {
+        lock(&self.inner).offset_statuses()
     }
 
     /// The state of motor `motor`'s `motor-offset` stage, and the segment
@@ -321,10 +495,7 @@ mod tests {
         }
     }
 
-    /// An item planned before an install or a clear and queued after it is
-    /// sent back to be planned again, not queued with the old reserve.
-    #[test]
-    fn a_change_replans_a_planned_move() {
+    fn ender() -> (crate::sim::SimPrinter, Machine) {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let cfg = PrinterConfig::load(
             root.join("configs/printers/ender3-skr-mini-test-fixture.kdl"),
@@ -337,9 +508,17 @@ mod tests {
             start: Some([100.0, 100.0, 10.0]),
             ..Default::default()
         };
-        let (_sim, links) = crate::sim::SimPrinter::spawn(&cfg, &so).unwrap();
+        let (sim, links) = crate::sim::SimPrinter::spawn(&cfg, &so).unwrap();
         let m = Machine::start(cfg, links, Default::default()).unwrap();
         m.enable().unwrap();
+        (sim, m)
+    }
+
+    /// An item planned before an install or a clear and queued after it is
+    /// sent back to be planned again, not queued with the old reserve.
+    #[test]
+    fn a_change_replans_a_planned_move() {
+        let (_sim, m) = ender();
         let planned = || {
             let s = m.queue.lock();
             (s.fault_gen, s.shaping_gen)
@@ -356,5 +535,34 @@ mod tests {
         assert!(!queue(before));
         assert!(queue(planned()));
         m.wait_idle().unwrap();
+    }
+
+    /// An axis that is only marked as not homed has lost its reference as
+    /// well, with a stage on its motor and without.
+    #[test]
+    fn an_axis_that_is_not_homed_any_more_has_another_reference() {
+        let (_sim, m) = ender();
+        let unhome = || lock(&m.inner).homed[0] = false;
+        let install = |r: u64| {
+            let by = OffsetCaller::new("p/s");
+            m.motor_offset_install_for(by, 0, Some(r), Arc::new(Zero), &[])
+        };
+        m.home(&[Axis::X, Axis::Y]).unwrap();
+        let (x, y) = (
+            m.motor_reference_epoch(0).unwrap(),
+            m.motor_reference_epoch(1).unwrap(),
+        );
+        unhome();
+        let e = install(x).unwrap_err().to_string();
+        assert!(e.contains("position reference changed"), "{e}");
+        assert_eq!(m.motor_reference_epoch(1).unwrap(), y);
+        // Homed again, with a stage: muted when the next run starts.
+        m.home(&[Axis::X]).unwrap();
+        install(m.motor_reference_epoch(0).unwrap()).unwrap();
+        unhome();
+        m.queue_move([None, Some(50.0), None], None, 50.0).unwrap();
+        m.wait_idle().unwrap();
+        let st = m.motor_offset_status(0).unwrap();
+        assert_eq!(st.muted.as_deref(), Some("home"));
     }
 }

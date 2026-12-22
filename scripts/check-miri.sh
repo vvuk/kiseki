@@ -24,4 +24,7 @@ step env CARGO_TARGET_DIR="$HOME/.cache/kiseki-miri" cargo +nightly miri test \
     -p kiseki-fw-support --features build --target x86_64-unknown-linux-gnu -- log_ring spsc irq_cell dual_core mailbox step_event_ring::tests::ring_ uart_rx
 cd "$ROOT"
 step cargo +nightly miri test -p kiseki-fw-core -- ctx_ tests_schedule
+# The two sides of the stage ABI against each other; `dlopen` itself is out of
+# Miri's reach (crates/kiseki-stage/tests/load.rs).
+step cargo +nightly miri test -p kiseki-stage --lib --features load -- table_
 finish

@@ -636,6 +636,10 @@ pub struct Status {
     pub position: [Option<f64>; 3],
     /// Devices.
     pub devices: Vec<DeviceStatus>,
+    /// Every motor's `motor-offset` stage, by stepper name, in machine
+    /// order (one without a stage has only [`crate::OffsetStatus::available`]
+    /// and what is counted since the machine started).
+    pub offsets: Vec<(String, crate::OffsetStatus)>,
     /// Background clock samples taken since connect.
     pub clock_samples: u64,
     /// Faulted: time left until every driver is released
@@ -1048,6 +1052,8 @@ pub(crate) struct Inner {
     pub offsets: Vec<crate::offset::OffsetSlot>,
     /// The motors' position references (`crate::references`).
     pub(crate) refs: crate::references::References,
+    /// What happened to the stages, until taken.
+    pub(crate) offset_events: std::collections::VecDeque<crate::OffsetEvent>,
 }
 
 /// What `Inner::link_limit` found for one move: its speed limit and what
@@ -1895,6 +1901,7 @@ impl Machine {
                 seg_budget: Default::default(),
                 offsets: vec![Default::default(); n_motors],
                 refs: crate::references::References::new(n_motors, opts.epochs_above),
+                offset_events: Default::default(),
                 last_dir: None,
                 shaping: crate::shaping::Shaping::new(&cfg, toolheads.active_of(&cfg)),
                 toolheads,
@@ -2363,6 +2370,7 @@ impl Machine {
         let logical = live.map(|l| g.to_logical4([l[0], l[1], l[2], 0.0]));
         let known = |p: Option<[f64; 3]>| [0, 1, 2].map(|i| p.filter(|_| g.homed[i]).map(|p| p[i]));
         Status {
+            offsets: g.offset_statuses(),
             state: g.state.clone(),
             homed: g.homed,
             position: known(logical.map(|l| [l[0], l[1], l[2]])),
