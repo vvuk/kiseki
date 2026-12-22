@@ -27,7 +27,8 @@
 #             first
 #   images    the images only: each test config's build and its checks,
 #             and with `full` the refusals
-#   tests     the fw-support tests only
+#   tests     the tests of the host-testable crates only (rp-pio-can,
+#             fw-support)
 #             Any of these may be combined; without one, all three run, in
 #             the order lint, images, tests.
 #   --out DIR copy each image to DIR/<name>/ (<board>-<link>.elf, and .uf2),
@@ -225,6 +226,8 @@ fi
 # The fw-support tests last: the longest fixed step (minutes).
 if [ ${#names[@]} -eq 0 ] && stage tests; then
     cd "$ROOT/fw"
+    step cargo clippy -p rp-pio-can --target thumbv6m-none-eabi -- -D warnings
+    step cargo test -p rp-pio-can --target x86_64-unknown-linux-gnu
     step cargo test -p kiseki-fw-support --features build --target x86_64-unknown-linux-gnu
     cd "$ROOT"
 fi

@@ -1,6 +1,7 @@
 # CAN on the RP2040 by PIO
 
-Status: DECIDED design (user, 2026-12-21, K-1257), nothing built. The
+Status: DECIDED design (user, 2026-12-21, K-1257). Slice C1, the crate
+without hardware, is built; nothing has run on an RP2040. The
 constraints under "Given" and the four points under "Decisions" are the
 user's; the rest is PROPOSED. Plan K-PLAN-36. Read
 [../rp2040.md](../rp2040.md) "Two cores" and "Safe states", and
@@ -39,7 +40,7 @@ and most RP2040 toolheads have only a transceiver. PIO serves them all.
 |---|---|
 | an acknowledge | no acknowledge from us. Another node's counts just as well; if we are the only receiver, the sender repeats the frame |
 | the next frame to send | the frame waits for the next gap |
-| reading received bits, over 64 us | the frame is lost and counted, the receiver restarts at the next idle bus |
+| reading received bits, 32 us or more | the frame is lost and counted, the receiver goes on at the next idle bus |
 
 So a held-up interrupt costs a repeat or a delay, not a corrupted frame
 for other nodes.
@@ -60,21 +61,9 @@ rates use a larger divider.
 | | **all of the 32 instruction words** | **32** |
 
 One word is the receiver's glitch check and can go if a word is needed.
+The programs are in `fw/rp-pio-can/src/can.pio`.
 
 ### Receive
-
-```text
-p2:    jmp x-- poll
-hi:    in y, 1               ; a recessive bit (y = ~0)
-       irq set 4             ; the bit tick
-       set x, 17       [1]
-poll:  jmp pin p2
-       jmp pin p2            ; an edge counts when low twice, 25 ns apart
-edge:  nop             [24]  ; <- wrap target
-       jmp pin hi      [1]   ; the sample, 75 % into the bit
-       in null, 1            ; a dominant bit
-       irq set 4       [11]  ; -> wrap
-```
 
 **Synchronisation.** After a recessive sample the machine watches the
 line for the whole next bit, and the falling edge restarts its bit clock.
@@ -89,28 +78,18 @@ Every decision comes from a single read of the pin. An earlier version
 sampled with one instruction and branched on another, and lost a
 start-of-frame edge that fell between them.
 
-**No load on an idle bus.** After 11 recessive bits the interrupt parks
-the machine on a forced `wait 0 pin 0` (3.5.7, printed p. 330). The next
-start of frame starts it with no CPU involved. The CPU first checks the
-pin's edge latch (`IO_BANK0` `INTR`, 2.19.3), so a start of frame that has
-begun but not been pushed is never discarded.
+**No load on an idle bus.** After three words of free bus the interrupt
+parks the machine on a forced `wait 0 pin 0` (3.5.7, printed p. 330). The
+next start of frame starts it with no CPU involved. To wake it for a frame
+of our own the CPU overwrites the wait with a no-op, never with a jump: a
+jump could skip a bit tick, and the acknowledge machine would count one bit
+wrong from then on. Neither instruction is forced once an edge has been
+seen: the datasheet does not say whether a forced instruction cuts a
+running delay short, which would move the sample point. The CPU first
+checks the pin's edge latch (`IO_BANK0` `INTR`, 2.19.3), so a start of
+frame that has begun but not been pushed is never discarded.
 
 ### Transmit
-
-```text
-park:  wait 1 irq 5          ; <- wrap target
-cnt:   jmp pin c2
-       mov y, isr            ; dominant: count again
-c2:    jmp y-- cnt           ; 11 recessive bits
-rec:   set y, 2
-p:     jmp pin p2            ; someone's edge: our next bit starts now
-bit:   out x, 1
-       mov pins, x     [29]
-       jmp pin rec           ; bus recessive
-       jmp !x bit      [7]   ; dominant and ours; else let go -> wrap
-p2:    jmp y-- p
-       jmp bit
-```
 
 - The CPU loads the whole stuffed frame before it starts the machine
   (5 words at most, the joined FIFO holds 8), so a late CPU cannot stall
@@ -121,27 +100,29 @@ p2:    jmp y-- p
   bit boundary moves the bit clock. Later ones are our own edges coming
   back through the transceiver; following them would stretch every bit by
   its delay. This is CAN's rule for a transmitting node.
-- **After the CRC delimiter** the stream continues recessive. The
-  acknowledge reads as "dominant where we sent recessive" and stops the
-  machine, so the program knows nothing about frames. Whether the frame
-  went through is decided by the receiver, which reads our own frame back.
-- **Error flags** use the same machine: six dominant bits, started by a
-  forced jump to `bit`.
+- **After the CRC delimiter** the stream has the recessive acknowledge
+  slot and then six dominant bits. An acknowledge reads as "dominant where
+  we sent recessive" and stops the machine. Without one it sends the error
+  flag at the bit the standard gives, with no CPU involved, so no receiver
+  keeps a frame that will be repeated. Whether the frame went through is
+  decided by the receiver, which reads our own frame back.
+- **Other error flags** use the same machine, started by a forced jump to
+  `bit`.
+- **The words always end with a recessive bit**, because the machine
+  stalls with the pin as the last bit left it.
+- **One write stops the machine.** The CPU jumps it to the last instruction
+  of the acknowledge program, `set pins, 1` at address 31, from which it
+  wraps to its own parking place. So a CPU that dies at any moment leaves
+  the bus free.
+- **A frame starts early only on a free bus.** The machine counts 11 free
+  bits itself. When the CPU knows that some have passed it shortens the
+  count, and looks at the pin's edge latch directly before the start. A
+  start of frame that comes after that look is still low when the machine
+  begins to count, so it counts again. That holds while look and start are
+  less than half a bit apart, and is the one place where the CPU's time
+  matters to others: two register accesses, from RAM, with interrupts off.
 
 ### Acknowledge
-
-```text
-top:   wait 1 irq 4          ; <- wrap target; one tick per bit
-       in pins, 1            ; the last 32 raw bits
-       jmp x-- n             ; the position
-n:     jmp x!=y top
-       mov y, isr            ; at the CRC delimiter
-       out x, 32             ; the 32 bits the CPU expects there
-       jmp x!=y no
-       set pins, 0     [31]  ; ACK, one bit long
-no:    out x, 32       [7]   ; the position again
-       set pins, 1           ; -> wrap
-```
 
 The CPU cannot acknowledge by itself: from the last CRC bit's sample to
 the ACK slot is 1.25 us. It does not have to. When the last data bit is
@@ -152,7 +133,7 @@ hold. A wrong CRC never matches, and a command that comes too late has a
 position that has passed, so it does nothing.
 
 The last data bit and the delimiter's sample are at least 16 bits apart
-and the CPU sees bits in groups of 8, so it has **9 us** from the
+and the CPU sees bits in groups of 8, so it has **8.8 us** from the
 interrupt request to the finished command.
 
 The crate acknowledges a frame only when its receive queue has room. A
@@ -169,7 +150,7 @@ transmission, keeps the error counters.
 
 | budget | value | basis |
 |---|---|---|
-| request to finished acknowledge command | 9 us | derived, confirmed in the model |
+| request to finished acknowledge command | 8.8 us | derived, confirmed in the simulation |
 | of it, the handler's own work | 3 to 4 us | ESTIMATE |
 | left for critical sections and higher interrupts | about 5 us | from the two above |
 | load on core 0, bus 100 % busy | about 25 % | ESTIMATE |
@@ -177,39 +158,61 @@ transmission, keeps the error counters.
 | flash and RAM of the crate | about 5 KB and 1.5 KB (64 frames queued) | ESTIMATE |
 
 The handler must run from RAM; a cache miss in flash costs too much of
-the 9 us. All of a Kiseki image does. In the crate it is a feature.
+the 8.8 us. All of a Kiseki image does. In the crate it is a feature.
 
-## Feasibility: what has been checked
+### Late error flags
 
-The three programs were run in a scratch model: the PIO's instructions,
-FIFOs, input synchroniser and fractional divider at the cycle level, a
-model of the CPU with a set interrupt latency, transceiver and cable
-delays, and as the other node either a second copy or a conventional
-controller with 16 quanta per bit. The model is in
-`~/proj/kiseki-docs/notes/k1257-pio-can-model/`. **Nothing has run on an
+A conventional controller answers an error with an error flag at the next
+bit. Ours learns of it up to 8 bits later, plus the interrupt. So:
+
+- It sends a flag only while the frame it hits cannot have ended yet, and
+  not when somebody else's flag is already on the bus.
+- After the acknowledge slot no flag of ours could be in time. There six
+  dominant bits count as an error flag, and fewer as noise: the frame is
+  kept, as everybody else keeps it.
+- **What remains:** a frame that only our node reads wrong in about its
+  last 25 bits, and that another node acknowledges, is lost. In the
+  simulation one pulse per frame at our receiver only, at every bit in
+  turn, lost 17 of 77 frames that way. Without another node to acknowledge
+  the sender repeats it.
+
+## What has been checked
+
+`cargo test` in the crate runs the PIO's words on an interpreter (FIFOs,
+input synchroniser, fractional divider, forced instructions), with a set
+interrupt latency, time that passes at every register access, transceiver
+and cable delays, against a second copy or a conventional controller with
+16 quanta per bit. **Nothing has run on an
 RP2040.**
 
-| question | result in the model |
+| question | result in the simulation |
 |---|---|
-| clock difference between two nodes | no errors to 1.75 % either way, errors from 2 %. Two crystals differ by about 0.01 %. The CAN formula allows 0.98 % per node at this sample point |
-| propagation, there and back (transceivers and cable) | no errors to 820 ns, errors from 840 ns |
-| interrupt latency | every frame acknowledged to 9 us; from 10 us some are missed, and no frame is corrupted |
-| both nodes saturating the bus, clocks to 1 % apart, delays 60 to 230 ns, latency 1 to 8 us | 3 840 frames, all delivered in order, no errors |
-| own frames back to back, 8 bytes | 128 us each, a conventional controller 114: we need the end of one frame to load the next |
+| clock difference between two nodes | no errors to 1.6 % either way. Two crystals differ by about 0.01 %. The CAN formula allows 0.98 % per node at this sample point |
+| propagation, there and back (transceivers and cable) | no errors to 750 ns, errors from 780 ns |
+| interrupt latency | every frame acknowledged to 8.8 us; later some are missed, and no frame is damaged or taken twice |
+| both nodes saturating the bus, clocks to 1 % apart, delays 60 to 220 ns, latency 0.5 to 8 us | 3 840 frames, all delivered once, no errors |
+| two nodes starting within 3 us of each other, or while the CPU loads a frame at 10 to 500 ns per register access | no errors |
+| the CPU held up by 0.3 to 25 us before any one of its register accesses | all frames delivered once, no errors but missing acknowledges |
+| the CPU stopped for good before any one of them | the bus is free |
+| one pulse of 0.6 or 2.5 us at the sender, the receiver or both, over every bit of a frame | none of 3 240 frames lost |
+| pulses of 0.1 to 3 us at random, 12 per 50 frames | 7 of 30 000 frames lost, none damaged |
+| a missing acknowledge, a dead receiver path, a bus held dominant | error passive, bus-off and recovery as the standard has them |
+| own frames back to back, 8 bytes | 118 us each, a conventional controller 111: we need the end of one frame to load the next |
 
-What the model does not cover: noise, real transceiver asymmetry beyond
-60 ns, error frames and bus-off, extended frames, and the real handler's
-run time.
+A frame can be lost to one pulse in a rare case: the acknowledge machine
+reads the pin 75 ns after the receiver does. A pulse that starts or ends
+between the two, in the CRC, can make us acknowledge a frame we then drop.
+
+What the simulation does not cover: real transceiver asymmetry beyond
+60 ns, and the handler's run time.
 
 ## The crate
 
-Working name `rp-pio-can`.
-
 | layer | contents | needs hardware |
 |---|---|---|
-| `frame`, `stuff`, `crc` | raw bits to frames and back | no |
-| `node` | the protocol machine: receive states, transmit queue by priority, error counters, error passive, bus-off and recovery. Input: raw bits; output: commands | no |
-| `programs` | the PIO words, divider choice, position arithmetic | no |
+| `frame`, `codec` | raw bits to frames and back | no |
+| `node` | the protocol machine: receive states, transmit queue by priority, error counters, error passive, bus-off and recovery. It works on the PIO's registers through the trait `Block` | no |
+| `programs` | the PIO words, the state machines' setup, divider choice | no |
 | `driver` | registers, interrupt handler, async API on embassy-rp | yes |
 
 ```rust
@@ -304,8 +307,9 @@ So:
 
 | where | what |
 |---|---|
-| host, in the crate | the PIO words themselves on an interpreter, against a conventional controller model: the sweeps above, plus noise pulses, error frames, bus-off, extended frames; every frame length and stuffing pattern through encode and decode; fuzzed raw bits never panic |
+| host, in the crate | built: the sweeps above, every frame length and stuffing pattern through encode and decode, fuzzed raw bits and registers |
 | bench, crate only | two RP2040s, then one against a USB-CAN adapter: error counters stay 0 over millions of frames, handler time, bit timing on the analyser |
+| bench, forced instructions | whether one cuts a running delay short |
 | bench, clock tolerance | one node's divider detuned in steps, to see where errors start |
 | bench, `precise-pio` | the exact halt and the arm while the driver line is busy on the same PIO block |
 | bench, Kiseki | discovery, a print-shaped stream, cable pulled, bus shorted, two nodes on one bus |
@@ -314,7 +318,7 @@ So:
 
 | slice | what | size | depends on |
 |---|---|---|---|
-| C1 | the crate without hardware: programs, interpreter, reference node, protocol machine with error handling, host tests | about 2 500 lines, over half tests | |
+| C1 | built: the crate without hardware: programs, interpreter, reference node, protocol machine with error handling, host tests | 3 800 lines, over half tests | |
 | C2 | the embassy-rp driver, an example, a bench image; handler time measured | about 800 lines | C1 |
 | | **gate: C2 on the bench against a real CAN adapter. Only then C3** | | |
 | C3 | Kiseki's link: board file, build options, backend, safe level, PIO0 shared by the step output and the driver line, `cargo fw plan` lines, test configs for `burst` and `precise-pio`, docs | about 900 lines | C2 |
@@ -322,7 +326,7 @@ So:
 | C5 | RP2350 | about 200 lines | a board to test on |
 | C6 | the similarity check (decision 2), API review, then publish or offer to Embassy | | C2, the user's word |
 
-**The main risk** is the 9 us. If the measured handler is too slow or
+**The main risk** is the 8.8 us. If the measured handler is too slow or
 critical sections on core 0 too long, the remedies in order are: faster
 destuffing by table, a shorter group of bits near the end of a frame, and
 the unused state machine for a second, offset group.

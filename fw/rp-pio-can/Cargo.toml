@@ -1,0 +1,17 @@
+[package]
+name = "rp-pio-can"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "A classic CAN 2.0A/2.0B controller for the RP2040 on one PIO block."
+license = "MIT OR Apache-2.0"
+categories = ["embedded", "no-std"]
+keywords = ["can", "rp2040", "pio", "embassy"]
+publish = false
+
+[dependencies]
+embedded-can = "0.4.1"
+
+[dev-dependencies]
+pio-core = "0.3.0"
+pio-parser = "0.3.0"

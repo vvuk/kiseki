@@ -1683,6 +1683,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "rp-pio-can"
+version = "0.1.0"
+dependencies = [
+ "embedded-can",
+ "pio-core",
+ "pio-parser",
+]
+
+[[package]]
 name = "rp2040-boot2"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

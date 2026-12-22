@@ -1,0 +1,87 @@
+; SPDX-License-Identifier: MIT OR Apache-2.0
+;
+; The three programs of the CAN controller: 32 words, one whole PIO block.
+; 40 PIO cycles are one bit. `programs.rs` holds the assembled words and a
+; test compares them with this file.
+
+; ---------------------------------------------------------------------
+; State machine 0: the bit clock and the sampler.
+;   JMP pin, IN pin 0: CAN RX.   Y = all ones.
+;   Autopush at 8 bits, shift left, RX FIFO joined.
+; Every decision comes from one read of the pin. After a recessive bit the
+; loop at `poll` watches for the falling edge that restarts the bit clock;
+; after a dominant bit there is nothing to synchronise on.
+.program receive
+.origin 0
+again:
+    jmp x-- poll
+high:
+    irq set 4             ; the bit tick, for state machine 2: first, so
+                          ; that both machines read the pin close together
+    in y, 1               ; a recessive bit
+    set x, 17       [1]
+poll:
+    jmp pin again
+    jmp pin again         ; an edge counts when low twice, one cycle apart
+.wrap_target
+    nop             [24]
+    jmp pin high          ; the sample, 75 % into the bit
+    irq set 4             ; the bit tick
+    in null, 1      [12]  ; a dominant bit
+.wrap
+
+; ---------------------------------------------------------------------
+; State machine 1: the transmitter.
+;   JMP pin: CAN RX.   OUT pin: CAN TX.   ISR = the idle count.
+;   SET pin: CAN TX.   Autopull at 32 bits, shift left, TX FIFO joined.
+; The words are the whole stuffed frame, loaded before it starts.
+;
+; It wraps from address 31 to `park`, which the assembler cannot say: the
+; CPU stops the machine by a jump to the last instruction of the acknowledge
+; program, which lets go of the bus. That is one register write, so a CPU
+; that dies at any moment does not hold the bus.
+.program transmit
+.origin 10
+count:
+    jmp pin recessive
+    mov y, isr            ; dominant: count again
+recessive:
+    jmp y-- count         ; the bus was free long enough
+high:
+    set y, 1
+watch:
+    jmp pin quiet         ; an edge here is another node's: our bit starts
+bit:
+    out x, 1
+    mov pins, x     [31]
+    jmp pin high          ; the bus is recessive, 80 % into the bit
+    jmp !x bit      [5]   ; dominant, and so are we; else let go
+park:
+    wait 1 irq 5          ; flag 5 is never set: here until the CPU jumps
+quiet:
+    jmp y-- watch
+    jmp bit
+
+; ---------------------------------------------------------------------
+; State machine 2: the acknowledge.
+;   IN pin 0: CAN RX.   SET pin: CAN TX.   X = not (bits so far).
+;   Autopull at 32 bits, shift left.
+; The CPU loads the position of the CRC delimiter into Y, then the last 32
+; raw bits it expects there and the position again.
+.program acknowledge
+.origin 22
+.wrap_target
+top:
+    wait 1 irq 4
+    in pins, 1            ; the last 32 raw bits
+    jmp x-- test
+test:
+    jmp x!=y top
+    mov y, isr
+    out x, 32             ; what the CPU expects here
+    jmp x!=y no
+    set pins, 0     [31]  ; the acknowledge, one bit long
+no:
+    out x, 32       [7]   ; the position again
+    set pins, 1           ; address 31, also the transmitter's stop
+.wrap
