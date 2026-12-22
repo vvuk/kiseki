@@ -73,9 +73,7 @@ plugin "lag_compensation" path="~/kiseki-plugins/lag-compensation" {
 
 `lag` gives for each stepper the time in seconds, from 0 to 0.01. On a
 CoreXY printer the steppers are the two belt motors. A lag that a motor
-cannot follow is refused with the largest one that fits. For Z this is less
-than it could be, because the plugin takes the highest speed and
-acceleration of the toolhead for every motor.
+cannot follow is refused with the largest one that fits.
 
 | command | what it does |
 |---|---|

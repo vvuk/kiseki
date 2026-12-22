@@ -206,8 +206,9 @@ where the speed is 0, and must depend on nothing but what `eval` is given.
 `bounds` is a promise: the largest offset, and how fast it may change.
 Kiseki checks it when the stage is installed and while it runs. A stage that
 breaks it is switched off and the print fails. The example computes both
-limits in its program from the printer's highest speed and acceleration, and
-`eval` keeps the first one itself.
+limits in its program from the motor's highest speed and acceleration,
+`steppers.<name>.max_velocity` and `max_accel` in the state, and `eval` keeps
+the first one itself.
 
 `uses_position` is `false` because the speed is enough. Such a stage goes on
 when the printer is homed in the middle of a print. One that uses the

@@ -837,6 +837,19 @@ pub struct StepperObj {
     #[serde(default)]
     #[schemars(extend("x-unit" = "1/s", "x-class" = "live"))]
     pub stage_segment_rate: Option<f64>,
+    /// The highest speed that the config lets a move of the toolhead ask of
+    /// this motor: the toolhead's and the axes' limits, in the direction that
+    /// turns it most. Its step rate may hold it lower. `null` for a motor of
+    /// an extruder. With `max_accel` and `stage_max_rate`, what a motion stage
+    /// needs for the limits it declares.
+    #[serde(default)]
+    #[schemars(extend("x-unit" = "usteps/s", "x-class" = "static"))]
+    pub max_velocity: Option<f64>,
+    /// The highest acceleration, as `max_velocity`; the motor's own
+    /// `max-accel` counts too.
+    #[serde(default)]
+    #[schemars(extend("x-unit" = "usteps/s^2", "x-class" = "static"))]
+    pub max_accel: Option<f64>,
     /// A `max_rate` that a motion stage on this motor may declare, 0.1 %
     /// below the most: that follows the measured clock of the device.
     /// `null`: the motor takes no stage (it turns with the extruder, or

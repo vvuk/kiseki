@@ -23,10 +23,6 @@ const GAIN_MAX: f64 = 1.5;
 /// Seconds.
 const LAG_MAX: f64 = 0.01;
 
-/// A belt motor of a CoreXY turns up to so much faster than the toolhead
-/// moves.
-const MOTOR_SPEED: f64 = std::f64::consts::SQRT_2;
-
 fn main() -> Result<(), Error> {
     let mut p = Printer::connect(PLUGIN, env!("CARGO_PKG_VERSION"))?;
     let motors = match motors(&p.option::<String>("lag")?) {
@@ -314,11 +310,11 @@ impl Plugin {
     }
 }
 
-/// The stage of a motor, with limits from those of the printer.
+/// The stage of a motor, with limits from the motor's own.
 fn stage(p: &mut Printer, motor: &str, lag: f64) -> Result<Lead, Error> {
     let id = format!("steppers.{motor}");
     let get = ObjectsGetParams {
-        select: [("config".into(), None), (id.clone(), None)].into(),
+        select: [(id.clone(), None)].into(),
     };
     let r: ObjectsGetResult = match p.call(&Call::ObjectsGet(get)) {
         Err(Error::Api(e)) if e.code == ErrorCode::BadRequest => {
@@ -327,12 +323,10 @@ fn stage(p: &mut Printer, motor: &str, lag: f64) -> Result<Lead, Error> {
         }
         r => r?,
     };
-    let object = |id: &str| r.objects.get(id).cloned().unwrap_or_default();
-    let (stepper, limits) = (object(&id), &object("config")["kinematics"]);
-    let number = |v: Option<f64>| v.ok_or("the printer's limits are not known");
-    let per_mm = number(stepper["steps_per_mm"].as_f64())? * MOTOR_SPEED;
-    let speed = per_mm * number(limits["max_velocity"].as_f64())?;
-    let accel = per_mm * number(limits["max_accel"].as_f64())?;
+    let stepper = r.objects.get(&id).cloned().unwrap_or_default();
+    // A motor of an extruder has none, and takes no stage: Kiseki says so.
+    let speed = stepper["max_velocity"].as_f64().unwrap_or_default();
+    let accel = stepper["max_accel"].as_f64().unwrap_or(1.0);
     let most = lag * GAIN_MAX;
     let max_offset = most * speed;
     // Twice what the acceleration asks for, to catch up after a corner,
@@ -346,8 +340,8 @@ fn stage(p: &mut Printer, motor: &str, lag: f64) -> Result<Lead, Error> {
         // In whole hundredths of a millisecond, down.
         let fits = (lag * possible / max_rate * 1e5).floor() / 1e5;
         return Err(format!(
-            "a lag of {lag} s is too long for {motor}: at the printer's highest acceleration \
-             its lead would change faster than the motor can follow; at most {fits} s fits"
+            "a lag of {lag} s is too long for {motor}: at its highest acceleration its \
+             lead would change faster than the motor can follow; at most {fits} s fits"
         )
         .into());
     }

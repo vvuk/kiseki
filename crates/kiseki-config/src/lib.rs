@@ -1757,6 +1757,29 @@ impl PrinterConfig {
         &self.axes[a.index()]
     }
 
+    /// The highest speed and acceleration a motor may be asked for in moves
+    /// of the toolhead, mm/s and mm/s^2 of the motor's travel. `row`: how far
+    /// the motor turns per mm of X, Y and Z ([`kinematics::LinearMap::row`]);
+    /// `own`: its own `max-accel`. A bound over every direction: each axis at
+    /// its limit, and no more than the toolhead's own limit along the
+    /// direction that turns the motor most.
+    pub fn motor_limits(&self, row: [f64; 3], own: Option<f64>) -> (f64, f64) {
+        let along = row.iter().map(|c| c * c).sum::<f64>().sqrt();
+        let most = |toolhead: f64, of: fn(&AxisConfig) -> f64| {
+            let axes = Axis::ALL.iter().map(|a| {
+                let limit = of(self.axis(*a)).min(toolhead);
+                row[a.index()].abs() * limit
+            });
+            axes.sum::<f64>().min(along * toolhead)
+        };
+        let k = &self.kinematics;
+        let accel = most(k.max_accel, |a| a.max_accel);
+        (
+            most(k.max_velocity, |a| a.max_velocity),
+            own.map_or(accel, |own| accel.min(own)),
+        )
+    }
+
     /// The Z probe's X/Y offset from the nozzle (probe minus nozzle), mm:
     /// the eddy probe's `offset` when Z homes on it, else the switch
     /// probe's `probe-offset` (0 0 when none is given).

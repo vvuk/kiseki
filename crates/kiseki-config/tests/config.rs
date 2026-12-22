@@ -7166,3 +7166,31 @@ fn a_saved_sample_delay_of_a_renamed_load_cell_is_skipped() {
     .unwrap();
     assert!((c.load_cells[0].sample_delay_s - 0.02).abs() < 1e-12);
 }
+
+/// The most a move can ask of a motor: an axis motor has its axis's limits, a
+/// belt motor of a CoreXY turns sqrt(2) times faster than the toolhead moves
+/// when both axes allow it, and twice an axis's limit when that is lower.
+#[test]
+fn the_limits_of_a_motor_are_those_of_the_moves_that_turn_it() {
+    let mut c =
+        PrinterConfig::load(root().join("configs/sim/corexy-4z-ebb36.kdl"), &opts()).unwrap();
+    c.kinematics.max_velocity = 200.0;
+    c.kinematics.max_accel = 4000.0;
+    for (a, v) in c.axes.iter_mut().zip([500.0, 500.0, 20.0]) {
+        (a.max_velocity, a.max_accel) = (v, 10.0 * v);
+    }
+    let near = |got: (f64, f64), v: f64, a: f64| {
+        assert!(
+            (got.0 - v).abs() < 1e-9 && (got.1 - a).abs() < 1e-9,
+            "{got:?}"
+        );
+    };
+    let belt = [1.0, -1.0, 0.0];
+    let root2 = std::f64::consts::SQRT_2;
+    near(c.motor_limits(belt, None), 200.0 * root2, 4000.0 * root2);
+    near(c.motor_limits(belt, Some(3000.0)), 200.0 * root2, 3000.0);
+    near(c.motor_limits([0.0, 0.0, 1.0], None), 20.0, 200.0);
+    c.axes[0].max_velocity = 60.0;
+    c.axes[1].max_velocity = 60.0;
+    near(c.motor_limits(belt, None), 120.0, 4000.0 * root2);
+}

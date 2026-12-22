@@ -170,11 +170,15 @@ impl Statics {
                 .iter()
                 .map(|h| (h.name.clone(), h.kind.as_str()))
                 .collect(),
-            stepper_facts: c
-                .steppers
-                .iter()
-                .map(|x| (x.name.clone(), stepper_facts(c, x)))
-                .collect(),
+            stepper_facts: {
+                use kiseki_config::kinematics::{Kinematics, KinematicsModel as _};
+                let kin = Kinematics::from_config(c).ok();
+                let rows = kin.as_ref().and_then(|k| k.linear());
+                let row = |i| rows.map(|r| r.row(i));
+                (c.steppers.iter().enumerate())
+                    .map(|(i, x)| (x.name.clone(), stepper_facts(c, x, row(i))))
+                    .collect()
+            },
             probes: caps::probes(c)
                 .into_iter()
                 .map(|p| {
@@ -530,8 +534,13 @@ pub(crate) fn device(s: &Statics, name: &str, look: Option<&Look<'_>>) -> Device
     }
 }
 
-/// The static fields of `steppers.<name>`.
-fn stepper_facts(c: &PrinterConfig, x: &kiseki_config::StepperConfig) -> StepperObj {
+/// The static fields of `steppers.<name>`; `row`: what the motor turns per mm
+/// of X, Y and Z.
+fn stepper_facts(
+    c: &PrinterConfig,
+    x: &kiseki_config::StepperConfig,
+    row: Option<[f64; 3]>,
+) -> StepperObj {
     use kiseki_config::{Chopper, ModuleKind};
     let dev = c.devices.get(x.motor.device);
     let kind = x.driver.as_ref().and_then(|d| match d.kind {
@@ -542,6 +551,9 @@ fn stepper_facts(c: &PrinterConfig, x: &kiseki_config::StepperConfig) -> Stepper
     let d = x.driver.as_ref().filter(|_| kind.is_some());
     // DIR is active for a step up, and a high DIR counts MSCNT down
     // (TMC2209 datasheet Rev. 1.09 p. 64, TMC5160 Rev. 1.17 p. 95).
+    let limits = row
+        .filter(|r| r.iter().any(|c| *c != 0.0))
+        .map(|r| c.motor_limits(r, x.max_accel));
     let up = dev
         .and_then(|d| d.board.steppers().find(|(r, _)| r.name == x.motor.name))
         .map(|(_, s)| if s.dir.active_low { 1 } else { -1 });
@@ -551,6 +563,8 @@ fn stepper_facts(c: &PrinterConfig, x: &kiseki_config::StepperConfig) -> Stepper
         driver: kind.map(String::from),
         microsteps: Some(x.microsteps),
         steps_per_mm: Some(x.steps_per_mm()),
+        max_velocity: limits.map(|l| l.0 * x.steps_per_mm()),
+        max_accel: limits.map(|l| l.1 * x.steps_per_mm()),
         direction: Some(if x.invert { -1 } else { 1 }),
         mscnt_step: d
             .and(up)

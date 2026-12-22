@@ -1138,6 +1138,9 @@ export interface StepperObj {
   mm: N;
   /** Segments/s that the ripple of a motion stage may need here. */
   stage_segment_rate: N;
+  /** The highest speed and acceleration that a move may ask of it, usteps/s and usteps/s^2; null: an extruder's. */
+  max_velocity: N;
+  max_accel: N;
   /** The largest `max_rate` that a motion stage may declare here; null: it takes none. */
   stage_max_rate: N;
 }

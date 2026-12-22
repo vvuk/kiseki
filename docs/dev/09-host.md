@@ -684,6 +684,8 @@ C ABI, and behind its feature `load` the loader.
   Configure and clear refresh it before they answer. The segment rate that
   a motor has to spare for stages is `steppers.<name>.stage_segment_rate`,
   and the largest `max_rate` it accepts is `steppers.<name>.stage_max_rate`.
+  `max_velocity` and `max_accel` beside it are the most that the config lets a
+  move ask of the motor.
 
 **The client crate** `kiseki-ext` is the host's side for a program in Rust:
 the frames, the yields, sessions, cancelling, daemon time and typed calls,
@@ -873,7 +875,7 @@ The facts beside it are static fields of the objects:
 | `config.axes.<x/y/z>.homing` | `switch`, `sensorless`, `eddy`, `load_cell`; `null` without homing |
 | `heaters.<name>.kind` | `bed`, `hotend`, `chamber`, `other` |
 | `steppers.<name>.driver` | `tmc2209`, `tmc5160`; `null` for a driver Kiseki does not set up |
-| `steppers.<name>`, motor | `microsteps`, `steps_per_mm`, `direction` (-1 with `invert-direction`) |
+| `steppers.<name>`, motor | `microsteps`, `steps_per_mm`, `direction` (-1 with `invert-direction`), `max_velocity` and `max_accel` in microsteps (`null` for an extruder's) |
 | `steppers.<name>`, driver | `mscnt_step`, `interpolate`, `chopper`, `run_current`, `sense_ohm`; `null` without a `driver` |
 | `toolheads.t<n>.firmware_retraction` | its extruder has `retraction` |
 | `probes.<name>` | `kind`, `offset.x`, `offset.y`, `z_endstop` |

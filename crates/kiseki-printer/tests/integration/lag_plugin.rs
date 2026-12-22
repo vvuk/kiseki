@@ -466,11 +466,13 @@ fn disabled_stays_disabled() {
 }
 
 /// A lag that the motor cannot follow is refused with the largest one that
-/// it can, and that one is taken.
+/// it can, and that one is taken. The limits are the motor's own: Z, which
+/// never accelerates like that, takes the longest one.
 #[test]
 fn a_lag_that_is_too_long_names_one_that_fits() {
     let (_r, c) = up_on(ENDER, "long", LIBRARY, "", |cfg| {
         cfg.kinematics.max_accel = 60_000.0;
+        cfg.axes[0].max_accel = 60_000.0;
     });
     let e = run(&c, "LAG_SET MOTOR=stepper-x LAG=0.01").unwrap_err();
     println!("{e:?}");
@@ -478,7 +480,8 @@ fn a_lag_that_is_too_long_names_one_that_fits() {
     let (fits, _) = fits.split_once(" s fits").unwrap();
     assert!((0.001..0.01).contains(&fits.parse::<f64>().unwrap()));
     run(&c, &format!("LAG_SET MOTOR=stepper-x LAG={fits}")).unwrap();
-    assert_eq!(leading(&c), ["stepper-x"]);
+    run(&c, "LAG_SET MOTOR=stepper-z LAG=0.01").unwrap();
+    assert_eq!(leading(&c), ["stepper-x", "stepper-z"]);
     let e = run(&c, "LAG_SET MOTOR=stepper-x LAG=1.5").unwrap_err();
     assert!(e.message.contains("seconds: 2 ms is 0.002"), "{e:?}");
 }

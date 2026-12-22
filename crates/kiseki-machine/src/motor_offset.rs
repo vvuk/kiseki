@@ -17,7 +17,6 @@ use crate::offset::{
 };
 use crate::seg_budget::BucketParams;
 use crate::{Machine, MachineError, State};
-use kiseki_config::Axis;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -202,13 +201,7 @@ impl Inner {
             / self.devs[d].clock.rate.max(1.0);
         let cap = step_cap(self.step_limit(d));
         let capacity = STEP_MARGIN * cap / period;
-        let fastest: f64 = Axis::ALL
-            .iter()
-            .map(|a| {
-                let v = self.cfg.axis(*a).max_velocity;
-                c[a.index()].abs() * v.min(self.cfg.kinematics.max_velocity)
-            })
-            .sum();
+        let (fastest, _) = self.cfg.motor_limits([c[0], c[1], c[2]], None);
         Ok(Site {
             period,
             tolerance: self
@@ -533,7 +526,7 @@ mod tests {
     use super::*;
     use crate::offset::OffsetBounds;
     use crate::queue::Item;
-    use kiseki_config::{LoadOptions, PrinterConfig};
+    use kiseki_config::{Axis, LoadOptions, PrinterConfig};
 
     struct Zero;
     impl MotorOffset for Zero {
