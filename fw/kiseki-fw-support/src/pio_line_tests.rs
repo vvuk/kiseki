@@ -4,7 +4,7 @@
 
 //! Host tests of the PIO driver line: an interpreter of one PIO state
 //! machine as the RP2040 datasheet (chapter 3) describes it runs
-//! [`PROGRAM`]'s words, on a wire with a pull and a modelled TMC2209 that
+//! [`program`]'s words, on a wire with a pull and a modelled TMC2209 that
 //! hears the wire itself, and the firmware's own transaction
 //! (`tmc_uart_bus::transact`) runs over [`Line`] on embassy-time's mock
 //! clock.
@@ -186,6 +186,8 @@ impl Chip {
 // ------------------------------------------------- the machine, the wire
 
 struct Pio {
+    /// Where the program is loaded.
+    origin: u8,
     pc: u8,
     x: u32,
     osr: u32,
@@ -218,6 +220,7 @@ struct Pio {
 impl Pio {
     fn new(chip: Chip) -> Self {
         Self {
+            origin: ORIGIN,
             pc: 0,
             x: 0,
             osr: 0,
@@ -357,7 +360,7 @@ impl Pio {
             if self.delay > 0 {
                 self.delay -= 1;
             } else {
-                let i = PROGRAM[usize::from(self.pc - ORIGIN)];
+                let i = program(self.origin)[usize::from(self.pc - self.origin)];
                 self.execute(i, false);
             }
         }
@@ -389,7 +392,7 @@ impl Machine for Regs {
             return false;
         }
         (p.osr_count, p.isr_count, p.isr, p.delay) = (32, 0, 0, 0);
-        p.execute(EXEC_START, true);
+        p.execute(exec_start(p.origin), true);
         p.tx.push_back(f.count());
         p.tx.extend(f.words());
         assert!(p.tx.len() <= 4, "TX FIFO overrun");
@@ -533,6 +536,32 @@ fn the_line_is_driven_for_the_frame_only() {
         }
         assert!(!p.oe);
     }
+}
+
+/// Loaded beside the step output on PIO0 it is the same program: every
+/// jump moved, nothing else, and the same frames and replies.
+#[test]
+fn the_program_runs_at_either_place() {
+    let (a, b) = (program(ORIGIN), program(ORIGIN_PIO0));
+    for (x, y) in a.iter().zip(&b) {
+        let moved = if x >> 13 == 0 {
+            u16::from(ORIGIN_PIO0 - ORIGIN)
+        } else {
+            0
+        };
+        assert_eq!(x + moved, *y);
+        assert!(*y >> 13 != 0 || (ORIGIN_PIO0..32).contains(&((y & 31) as u8)));
+    }
+    let run = |origin| {
+        let mut b = Bench::new(Chip::new());
+        b.pio.borrow_mut().origin = origin;
+        assert_eq!(b.go(WRITE), Ok(0x0001_0F04));
+        assert_eq!(b.go(READ), Ok(0x2100_0040));
+        let p = b.pio.borrow();
+        assert_eq!(p.fights, 0);
+        (p.drive.clone(), p.chip.heard.clone())
+    };
+    assert_eq!(run(ORIGIN), run(ORIGIN_PIO0));
 }
 
 /// Reads and writes over the chip's whole SENDDELAY range, a bit time 4 %
@@ -748,7 +777,7 @@ fn the_program_fits_between_the_others() {
     assert!(led <= usize::from(ORIGIN));
     assert!(usize::from(ORIGIN) + LEN <= usize::from(crate::pio_run::MIRROR_AT));
     // Every jump stays inside the program.
-    for i in PROGRAM.iter().filter(|i| **i >> 13 == 0) {
+    for i in program(ORIGIN).iter().filter(|i| **i >> 13 == 0) {
         let to = (*i & 31) as u8;
         assert!((ORIGIN..ORIGIN + LEN as u8).contains(&to), "{i:#06x}");
     }

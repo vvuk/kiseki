@@ -24,7 +24,8 @@
 #![no_main]
 // `deny`, not `forbid`: the exceptions, each allowed on its item and listed
 // in docs/decisions.md, are the shared defmt logger's (logger.rs), the
-// NVIC priority writes below, the boot and fault assembly (ramimage.rs,
+// NVIC priority writes below, the atomic PIO `CTRL` stores (pio_ctrl.rs),
+// the boot and fault assembly (ramimage.rs,
 // panic.rs) and core 1's pinning and doorbell interrupt (core1.rs).
 #![deny(unsafe_code)]
 
@@ -60,6 +61,8 @@ mod neopixel;
 #[path = "../../kiseki-fw-stm32/src/outbox.rs"]
 mod outbox;
 mod panic;
+#[cfg(any(driver_line, neopixel, step_precise_pio))]
+mod pio_ctrl;
 #[cfg(driver_line)]
 mod pio_line;
 #[cfg(step_precise_pio)]
@@ -193,10 +196,18 @@ async fn main(_spawner: Spawner) {
     // precise-pio: its set-up's boot check (`pio_step::init`).
     #[cfg(step_precise_pio)]
     let pio_check;
+    #[cfg(driver_line)]
+    let driver_line;
     #[cfg(motors)]
     {
         board::motor_pins!(p);
         stepper::init();
+        // The driver's own line, before the step output's set-up: they
+        // can share a PIO block (`pio_line.rs`).
+        #[cfg(driver_line)]
+        {
+            driver_line = pio_line::Regs::new(board::driver_line_pin!(p));
+        }
         // precise-pio: STEP and DIR move to PIO0 at their
         // levels; the first motion tick starts the state machines.
         #[cfg(step_precise_pio)]
@@ -501,7 +512,7 @@ async fn main(_spawner: Spawner) {
             drivers::run(u, tx, rx, board::DriverUartIrqs)
         };
         #[cfg(driver_line)]
-        let driver_task = drivers::run_line(board::driver_line_pin!(p));
+        let driver_task = drivers::run_line(driver_line);
         embassy_futures::join::join3(
             join4(link_task, supervisor, eddy_probe_task, motion::link_work()),
             adc_task,

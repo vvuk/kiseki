@@ -95,6 +95,9 @@ pub fn force_terminal() {
     // state machines stop too.
     #[cfg(step_precise_pio)]
     crate::pio_step::force_terminal();
+    // The driver's line was on the same block: its pin released.
+    #[cfg(all(link_can, step_precise_pio, driver_line))]
+    crate::pio_line::release();
 }
 
 /// After `embassy_rp::init` (which resets IO_BANK0 and PADS_BANK0, so the

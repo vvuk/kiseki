@@ -872,9 +872,9 @@ fn motor_tables(
             )
         }
     };
-    // PIO1's state machines: the LED chain's, precise-pio's mirrors
-    // (`pio_step::mirrors`), its bench image's pulse counter and the
-    // driver line.
+    // The PIO blocks' state machines: the LED chain's, the step output's,
+    // precise-pio's mirrors (`pio_step::mirrors`), its bench image's pulse
+    // counter, the driver line and the CAN controller.
     let line = match &bus {
         Some(Rp2040Drivers::Line(n)) => Some(*n),
         _ => None,
@@ -883,7 +883,8 @@ fn motor_tables(
         .as_ref()
         .map_or(0, |x| x.step_pairs.len() + x.dir.iter().flatten().count());
     let bench = std::env::var_os("CARGO_FEATURE_BENCH_STREAM").is_some();
-    kiseki_fw_support::tables::rp2040_pio1_check(precise_pio, bench, copies, line)
+    let can = matches!(device.link.kind, LinkKind::Can { .. });
+    kiseki_fw_support::tables::rp2040_pio_check(can, precise_pio, bench, n, copies, line)
         .unwrap_or_else(|e| fail(e));
     if n == 0 {
         return 0;

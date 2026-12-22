@@ -601,19 +601,51 @@ fn rp2040_driver_bus(board: &kiseki_board::Board, name: &str) -> Result<Rp2040Dr
 /// a `header` ([`rp2040_header_pins`]).
 pub const RP2040_MIRROR_PINS: [u8; 3] = [0, 1, 29];
 
-/// Whether an RP2040 image's users of PIO1's four state machines fit
-/// together: 0 is the LED chain's; a `precise-pio` image runs each of
-/// its `copies` STEP and DIR mirrors on one from 1 up, and its bench image
+/// Whether an RP2040 image's users of its two PIO blocks fit together. A
+/// `burst` image's mirrors are SIO writes and take no state machine.
+///
+/// Without a CAN link the step output has PIO0 to itself, and on PIO1 0
+/// is the LED chain's; a `precise-pio` image runs each of its `copies`
+/// STEP and DIR mirrors on one from 1 up, and its bench image
 /// (`bench-stream`) counts pulses with 3; a driver line (`line`: its
-/// `GPIOn`) takes 3 ([`crate::pio_line::SM`]). A `burst` image's mirrors are
-/// SIO writes and take none.
-pub fn rp2040_pio1_check(
+/// `GPIOn`) takes 3 ([`crate::pio_line::SM`]).
+///
+/// A CAN link (`can`) has PIO1 whole: no mirrors, no pulse counter, and
+/// the driver line on PIO0 beside a `precise-pio` image's machines, one
+/// for each of the board's `motors`.
+pub fn rp2040_pio_check(
+    can: bool,
     precise_pio: bool,
     bench: bool,
+    motors: usize,
     copies: usize,
     line: Option<u8>,
 ) -> Result<(), String> {
     if !precise_pio {
+        return Ok(());
+    }
+    if can {
+        if bench {
+            return Err(
+                "`bench-stream` with step-output \"precise-pio\" and a CAN link: its pulse counter needs \
+                 PIO1, which is the CAN controller; build the bench image with the USB link, or with \
+                 step-output \"burst\""
+                    .into(),
+            );
+        }
+        if copies > 0 {
+            return Err(format!(
+                "step-mirror: {copies} STEP and DIR mirrors with step-output \"precise-pio\" and a CAN \
+                 link: they need PIO1, which is the CAN controller; use the USB link, step-output \
+                 \"burst\", or the motion-tick marker alone"
+            ));
+        }
+        if let Some(n) = line.filter(|_| motors > crate::pio_line::SM) {
+            return Err(format!(
+                "step-output \"precise-pio\" with a CAN link: {motors} motors take every state machine of \
+                 PIO0 and none is left for the driver line on GPIO{n}; use step-output \"burst\""
+            ));
+        }
         return Ok(());
     }
     if let Some(n) = line.filter(|_| bench) {
@@ -4659,7 +4691,7 @@ mod tests {
 
     #[test]
     fn rp2040_pio1_state_machines() {
-        let ok = |p, b, c, l| rp2040_pio1_check(p, b, c, l).is_ok();
+        let ok = |p, b, c, l| rp2040_pio_check(false, p, b, 4, c, l).is_ok();
         // Burst: mirrors on SIO, no pulse counter.
         assert!(ok(false, true, 3, Some(15)));
         // precise-pio without a line: as many mirrors as before.
@@ -4667,16 +4699,35 @@ mod tests {
         assert!(ok(true, true, 2, None) && !ok(true, true, 3, None));
         // With one: a mirror less, no bench image.
         assert!(ok(true, false, 2, Some(15)));
-        let e = rp2040_pio1_check(true, false, 3, Some(15)).unwrap_err();
+        let e = rp2040_pio_check(false, true, false, 1, 3, Some(15)).unwrap_err();
         assert!(
             e.contains("2 free") && e.contains("driver line on GPIO15"),
             "{e}"
         );
-        let e = rp2040_pio1_check(true, true, 0, Some(15)).unwrap_err();
+        let e = rp2040_pio_check(false, true, true, 1, 0, Some(15)).unwrap_err();
         assert!(
             e.contains("bench-stream") && e.contains("driver line on GPIO15"),
             "{e}"
         );
+    }
+
+    /// With a CAN link PIO1 is the controller's: precise-pio has the
+    /// driver line beside at most three motors, no mirrors, no counter;
+    /// burst needs no state machine of its own.
+    #[test]
+    fn rp2040_pio_blocks_beside_can() {
+        let c = |p, b, m, c, l| rp2040_pio_check(true, p, b, m, c, l);
+        for m in 1..=3 {
+            assert!(c(true, false, m, 0, Some(15)).is_ok());
+        }
+        assert!(c(true, false, 4, 0, None).is_ok());
+        assert!(c(false, true, 4, 3, Some(15)).is_ok());
+        let e = c(true, false, 4, 0, Some(15)).unwrap_err();
+        assert!(e.contains("4 motors") && e.contains("GPIO15"), "{e}");
+        let e = c(true, false, 1, 1, None).unwrap_err();
+        assert!(e.contains("step-mirror") && e.contains("CAN"), "{e}");
+        let e = c(true, true, 1, 0, None).unwrap_err();
+        assert!(e.contains("bench-stream") && e.contains("CAN"), "{e}");
     }
 
     /// A driver this image cannot drive refuses the build only while its

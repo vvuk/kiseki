@@ -45,18 +45,27 @@
 //! other sample is counted lost, which latches `InternalError`
 //! (`kiseki-fw-rp`'s `motion.rs`, through [`LostWatch`]).
 //!
-//! **The other core.** Core 0 writes only the note, the pads and `CTRL`
-//! = 0 (terminal); it reads nothing of the gate. Both cores write `CTRL`
-//! with a plain full store (core 0 the value 0, core 1's enable 0x0f0f),
-//! never a read-modify-write or a SET/CLR alias, so the bus orders the two
-//! stores and the later one wins. A force can land between any two of
-//! core 1's steps:
+//! **The other core.** Core 0 writes the note, the pads and `CTRL` = 0
+//! (terminal); it reads nothing of the gate. In an image with a CAN link
+//! it also runs the driver's own line on state machine 3 of the same
+//! block ([`crate::pio_line`]), whose enable bit is in the same register.
+//!
+//! So outside the terminal force each core changes only its own
+//! machines' bits ([`ctrl`]), by one store to the register's atomic set or
+//! clear address (RP2040 datasheet 2.1.2, printed p. 17: performed in the
+//! peripheral, in the time of an ordinary write), never by a read and a
+//! write back, which could restore an enable bit the other core has just
+//! cleared: a halted machine would step again. The bus orders the stores,
+//! and whatever the order, the step machines' bits are those of core 1's
+//! last store, or 0 after a terminal force's plain store of 0, which stops
+//! every machine of the block. A force can land between any two of core
+//! 1's steps:
 //!
 //! * Before the arm's second read of the note: core 1 reads it, goes
 //!   `Off` and enables nothing.
-//! * Between that read and the enable store: in the bench image a byte
-//!   load, a compare and branch, two stack and two literal loads, then the
-//!   `CTRL` store, about a dozen cycles. If core 0's `CTRL` = 0 lands
+//! * Between that read and the enable store: a byte load, a compare and
+//!   branch, stack and literal loads, then the store to `CTRL`'s set
+//!   address, about a dozen cycles. If core 0's `CTRL` = 0 lands
 //!   there, core 1's enable starts the machines again.
 //!   - Terminal force: the pad overrides hold STEP low whatever the
 //!     machines drive. Core 1's next tick start finds the note, halts
@@ -76,6 +85,28 @@
 //! emits no instruction, and the order seen in the image is the code's.
 
 use core::sync::atomic::{AtomicBool, Ordering, compiler_fence};
+
+/// The bits of a PIO block's `CTRL` (RP2040 datasheet 3.7, Table 377,
+/// printed p. 356) that belong to the state machines of `mask` (bit n =
+/// machine n), for a store to the register's set or clear address (module
+/// doc, "The other core").
+pub mod ctrl {
+    /// `SM_ENABLE`. Set: they run. Cleared: they stop, in one cycle.
+    pub const fn enable(mask: u8) -> u32 {
+        (mask & 0xF) as u32
+    }
+
+    /// `SM_RESTART` (self-clearing). Set: their internal state cleared.
+    pub const fn restart(mask: u8) -> u32 {
+        enable(mask) << 4
+    }
+
+    /// `CLKDIV_RESTART` (self-clearing). Set: their clock dividers at
+    /// phase 0, together.
+    pub const fn clkdiv_restart(mask: u8) -> u32 {
+        enable(mask) << 8
+    }
+}
 
 /// The step output's state (module doc).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -240,8 +271,8 @@ pub mod boot {
     /// A driver ENABLE pin not on SIO after the set-up, or its SIO output
     /// or output enable changed by it.
     pub const ENABLE: u32 = 4;
-    /// A driven STEP or DIR pin not on PIO0 after the set-up, or another
-    /// pin on PIO0.
+    /// A driven STEP or DIR pin, or the driver line's pin where the line is
+    /// on PIO0, not on PIO0 after the set-up, or another pin on PIO0.
     pub const PIO0_PINS: u32 = 5;
 }
 
@@ -288,11 +319,12 @@ pub fn check_before(b: &BootBefore) -> Result<(), u32> {
     fail(boot::STEP_HIGH_BEFORE, b.step_high)
 }
 
-/// The checks after the set-up (module [`boot`]); `step_dir` the driven
-/// motors' STEP and DIR pins, which must be PIO0's and the only ones.
-pub fn check_after(a: &BootAfter, step_dir: u32) -> Result<(), u32> {
+/// The checks after the set-up (module [`boot`]); `pio0` the pins that
+/// must be PIO0's and the only ones: the driven motors' STEP and DIR, and
+/// the driver line's in an image that has it there.
+pub fn check_after(a: &BootAfter, pio0: u32) -> Result<(), u32> {
     fail(boot::STEP_HIGH_AFTER, a.step_high)?;
-    fail(boot::PIO0_PINS, a.pio0 ^ step_dir)?;
+    fail(boot::PIO0_PINS, a.pio0 ^ pio0)?;
     fail(boot::ENABLE, a.enable_not_sio | a.enable_changed)
 }
 

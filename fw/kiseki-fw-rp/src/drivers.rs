@@ -74,19 +74,20 @@ pub async fn run<T: embassy_rp::uart::Instance>(
     serve(&mut uart, None, None).await;
 }
 
-/// Open the driver's own line (`board::driver_line_pin!`) and serve driver
-/// jobs forever.
+/// Serve driver jobs forever on the driver's own line (`regs`: set up by
+/// `main`, `None` when the baud rate has no divider).
 #[cfg(driver_line)]
-pub async fn run_line(pin: embassy_rp::Peri<'static, impl embassy_rp::gpio::Pin>) {
+pub async fn run_line(regs: Option<crate::pio_line::Regs>) {
     use kiseki_fw_support::pio_line::{GAP_BITS, Line, QUIET_BITS, SM, bits_us};
-    let Some(regs) = crate::pio_line::Regs::new(pin) else {
+    let Some(regs) = regs else {
         defmt::error!("no clock divider for {} baud: no driver line", BAUD);
         return;
     };
     let mut line = Line::new(regs);
     defmt::info!(
-        "driver line GPIO{} (PIO1 SM{}) at {} baud, addresses {=[?]}",
+        "driver line GPIO{} ({} SM{}) at {} baud, addresses {=[?]}",
         crate::board::DRIVER_LINE,
+        crate::pio_line::BLOCK,
         SM,
         BAUD,
         crate::board::DRIVER

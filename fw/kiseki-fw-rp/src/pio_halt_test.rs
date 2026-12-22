@@ -70,8 +70,10 @@
 //! the LED chain's program at 0 to 3 does not reach).
 
 use super::{Fifos, HALT_UNKNOWN, Steps, board, drain, exec, force_noted};
+use crate::pio_ctrl;
 use core::sync::atomic::{AtomicU32, Ordering};
 use embassy_rp::pac;
+use kiseki_fw_support::pio_gate::ctrl;
 use kiseki_fw_support::pio_run::{self as pr, Encoder, TxFifo, sweep};
 
 /// The result words (`ks-device halt-test` knows this layout).
@@ -282,7 +284,7 @@ pub fn run() {
     pio.fdebug().write(|w| w.set_rxunder(1));
     sm.shiftctrl().modify(|w| w.set_fjoin_tx(true));
     exec(0, pr::EXEC_JMP_TOP);
-    pio.ctrl().write(|w| w.set_sm_restart(1));
+    pio_ctrl::set(pio, ctrl::restart(1));
     put(
         word::JOIN,
         tx3 | tx_drained << 4
@@ -406,10 +408,7 @@ impl Tally {
             return;
         };
         counter_start();
-        pio.ctrl().write(|w| {
-            w.set_sm_enable(1);
-            w.set_clkdiv_restart(1);
-        });
+        pio_ctrl::set(pio, ctrl::enable(1) | ctrl::clkdiv_restart(1));
         let unknown = st.unknown;
         // Nothing of core 0's interrupts inside the run and the halt: the
         // wait (3 cycles a count, from SRAM) and the halt's length are its

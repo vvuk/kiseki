@@ -15,8 +15,16 @@
 //! * Boot ([`init`], core 0, before core 1 starts): the program loaded,
 //!   the machines configured and stopped, their pin latches set to the
 //!   pins' present SIO levels (STEP low, DIR as `stepper::init` drove it),
-//!   then STEP and DIR moved to FUNCSEL PIO0: no edge. Core 0 writes no
-//!   PIO0 or motor GPIO register after this.
+//!   then STEP and DIR moved to FUNCSEL PIO0: no edge. After this core
+//!   0 writes no motor GPIO register, and on PIO0 only the driver line's
+//!   own state machine (an image with a CAN link: `pio_line.rs`, its
+//!   program and pin set up before [`init`]).
+//! * `CTRL` holds the enable bits of both cores' machines: outside the
+//!   terminal force this file changes its own machines' only, through
+//!   `pio_ctrl` (atomic set and clear, no read and write back). The other
+//!   registers it writes are its machines' own, or take a write per
+//!   machine (`FDEBUG`: write 1 to clear); `FSTAT`, `FLEVEL` and
+//!   `DBG_PADOUT` are read, and masked.
 //! * When the output may run is `kiseki_fw_support::pio_gate`'s state
 //!   machine (`Gate`: idle, armed, off; the force note), host-tested
 //!   through boot, moves, lock-outs, both forces and a force racing the
@@ -117,9 +125,10 @@
 use crate::board;
 use crate::hal::{TICK_HZ, TickTimer};
 use crate::motion::MOTION_TICK_TICKS;
+use crate::pio_ctrl;
 use core::sync::atomic::{AtomicU32, Ordering};
 use embassy_rp::pac;
-use kiseki_fw_support::pio_gate::{ForceNote, Gate, LostWatch, Machines};
+use kiseki_fw_support::pio_gate::{ForceNote, Gate, LostWatch, Machines, ctrl};
 use kiseki_fw_support::pio_run::{self as pr, Encoder, TxFifo};
 use kiseki_fw_support::step::OverrunMonitor;
 use kiseki_fw_support::step_interval::{Chord, Filler, LEAD_TICKS};
@@ -167,6 +176,23 @@ const SM_MASK: u8 = {
         i += 1;
     }
     m
+};
+
+// The driver line's machine is not a motor's, on either block.
+const _: () = assert!(
+    !cfg!(all(driver_line, link_can)) || SM_MASK & (1 << kiseki_fw_support::pio_line::SM) == 0
+);
+
+/// The driver line's pin when it is on PIO0 too (`pio_line.rs`), as a mask.
+const LINE_PIN: u32 = {
+    #[cfg(all(driver_line, link_can))]
+    {
+        1 << board::DRIVER_LINE
+    }
+    #[cfg(not(all(driver_line, link_can)))]
+    {
+        0
+    }
 };
 
 /// Per motor: its DIR is active low (`board::MOTORS`, as a plain table).
@@ -229,8 +255,8 @@ fn exec(sm: usize, instr: u16) {
 /// set-up, no fault force noted (the boot's safe levels are not one) and
 /// every driven STEP pin low on its pad, else the set-up does not run;
 /// after it, every driven STEP pin low on its pad and in PIO0's latch
-/// (`DBG_PADOUT`), exactly the driven STEP and DIR pins on PIO0
-/// (`FUNCSEL`), and every driver ENABLE pin still on SIO with its output
+/// (`DBG_PADOUT`), exactly the driven STEP and DIR pins and the driver
+/// line's, where it is on PIO0, on PIO0 (`FUNCSEL`), and every driver ENABLE pin still on SIO with its output
 /// and output enable as before. `Err` locks the device out with its link
 /// up, and the caller then keeps the gate `Off` ([`Steps::refuse`]): the
 /// machines are never armed.
@@ -246,7 +272,9 @@ pub fn init(
             boot::FORCE => "precise-pio: a fault force noted before the step output was set up",
             boot::STEP_HIGH_BEFORE => "precise-pio: a STEP pin high before its hand-over to PIO0",
             boot::STEP_HIGH_AFTER => "precise-pio: a STEP pin high after its hand-over to PIO0",
-            boot::PIO0_PINS => "precise-pio: PIO0 does not own exactly the STEP and DIR pins",
+            boot::PIO0_PINS => {
+                "precise-pio: PIO0 does not own exactly the STEP, DIR and driver line pins"
+            }
             _ => "precise-pio: a driver ENABLE pin off SIO or changed by the set-up",
         };
         Fail::new(STEP_OUTPUT, v, why)
@@ -283,7 +311,7 @@ pub fn init(
             enable_not_sio: enable_pins & !funcsel(crate::safe::FUNCSEL_SIO),
             enable_changed: (after.0 ^ before.0) | (after.1 ^ before.1),
         },
-        step_dir,
+        step_dir | LINE_PIN,
     )
     .map_err(fail)
 }
@@ -291,7 +319,7 @@ pub fn init(
 /// [`init`]'s register work.
 fn setup(_pio: embassy_rp::Peri<'static, embassy_rp::peripherals::PIO0>) {
     let pio = pac::PIO0;
-    pio.ctrl().write(|_| {});
+    pio_ctrl::clear(pio, ctrl::enable(SM_MASK));
     for (i, w) in pr::PROGRAM.iter().enumerate() {
         pio.instr_mem(i).write(|r| r.set_instr_mem(*w));
     }
@@ -341,10 +369,7 @@ fn setup(_pio: embassy_rp::Peri<'static, embassy_rp::peripherals::PIO0>) {
         exec(m, pr::EXEC_SET_PINDIRS_1);
         exec(m, pr::EXEC_JMP_TOP);
     }
-    pio.ctrl().write(|w| {
-        w.set_sm_restart(SM_MASK);
-        w.set_clkdiv_restart(SM_MASK);
-    });
+    pio_ctrl::set(pio, ctrl::restart(SM_MASK) | ctrl::clkdiv_restart(SM_MASK));
     // The latches equal the SIO levels: the pins change hands without an
     // edge.
     for d in board::MOTORS.iter().filter(|d| d.available) {
@@ -374,9 +399,7 @@ const MIRROR_SM0: usize = 1;
 /// follows the pad 3 to 4 cycles late with no CPU (`build.rs` refuses
 /// more pairs than free state machines). The mirror pin's PIO1 latch is
 /// set to its SIO level before it moves to PIO1: no edge. The motion-tick
-/// marker stays on SIO (`stepper::toggle_marker`). Core 0 writes PIO1's
-/// `CTRL` by read-modify-write here, at boot, before the LED chain and
-/// the bench counter (same core, later) touch it.
+/// marker stays on SIO (`stepper::toggle_marker`).
 #[cfg(step_mirror)]
 fn mirrors() {
     let p1 = pac::PIO1;
@@ -429,11 +452,10 @@ fn mirrors() {
         mask |= 1 << sm;
         sm += 1;
     }
-    p1.ctrl().modify(|w| {
-        w.set_sm_restart(mask);
-        w.set_clkdiv_restart(mask);
-        w.set_sm_enable(w.sm_enable() | mask);
-    });
+    pio_ctrl::set(
+        p1,
+        ctrl::restart(mask) | ctrl::clkdiv_restart(mask) | ctrl::enable(mask),
+    );
 }
 
 /// Halts whose count was unknown since boot ([`Steps::halt`], core 1
@@ -506,7 +528,8 @@ pub fn force_recoverable() {
 
 /// The terminal force's part (`safe::force_terminal`, either core, after
 /// the pad overrides, which drive STEP low whatever PIO0 does: 2.19.6.1,
-/// Table 286): note the force and stop every machine (one `CTRL` store).
+/// Table 286): note the force and stop every machine of the block, the
+/// driver line's too (one plain `CTRL` store of 0).
 /// Core 1 could enable them again only in an arm it began before the note;
 /// the panic path forces again once core 1 is held in reset.
 #[inline(always)]
@@ -828,10 +851,10 @@ impl Steps {
     /// every machine enabled, their dividers restarted together.
     #[inline(always)]
     fn enable(&mut self) {
-        pac::PIO0.ctrl().write(|w| {
-            w.set_sm_enable(SM_MASK);
-            w.set_clkdiv_restart(SM_MASK);
-        });
+        pio_ctrl::set(
+            pac::PIO0,
+            ctrl::enable(SM_MASK) | ctrl::clkdiv_restart(SM_MASK),
+        );
         // Normally `t0` itself; a later tick (the spin cut short) moves
         // the origin with it: the words are lengths, so nothing else
         // changes.
@@ -958,7 +981,7 @@ impl Steps {
 
     /// The exact halt (the gate's: fw-core's `discard_steps`, a lock-out
     /// or a `Shutdown` fault; and the first tick after a force). One
-    /// `CTRL` write stops every machine in the same cycle; after the
+    /// `CTRL` write stops every step machine in the same cycle; after the
     /// settle (`pr::HALT_SETTLE`: the stop and the last pin write through
     /// their register stages) per machine its address, TX level, STEP
     /// level (`DBG_PADOUT`) and Y (forced `mov isr, y` and `push`, STEP
@@ -974,7 +997,7 @@ impl Steps {
     #[inline(never)]
     pub fn halt(&mut self) {
         let pio = pac::PIO0;
-        pio.ctrl().write(|_| {});
+        pio_ctrl::clear(pio, ctrl::enable(SM_MASK));
         cortex_m::asm::delay(pr::HALT_SETTLE);
         let lv = pio.flevel().read().0;
         let pad = pio.dbg_padout().read();
@@ -1052,7 +1075,7 @@ impl Steps {
                 pio.sm(m).shiftctrl().modify(|w| w.set_fjoin_tx(true));
             }
         }
-        pio.ctrl().write(|w| w.set_sm_restart(SM_MASK));
+        pio_ctrl::set(pio, ctrl::restart(SM_MASK));
         pio.fdebug().write(|w| {
             w.set_txstall(SM_MASK);
             w.set_txover(SM_MASK);

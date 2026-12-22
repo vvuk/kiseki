@@ -2,30 +2,51 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The registers of the TMC2209's own line (board `comm-pin`): PIO1 state
-//! machine 3 with the program of `kiseki_fw_support::pio_line`, which has
-//! the design and the tests. Core 0, thread mode only; no interrupt, no
-//! DMA.
+//! The registers of the TMC2209's own line (board `comm-pin`): state
+//! machine 3 of PIO1, or of PIO0 in an image whose CAN link has PIO1, with
+//! the program of `kiseki_fw_support::pio_line`, which has the design and
+//! the tests. Core 0, thread mode only; no interrupt, no DMA.
 //!
-//! PIO1 is shared: nothing here resets the block or touches another state
-//! machine, its FIFOs or its instructions. `CTRL` holds every machine's
-//! enable bit and is changed by read-modify-write, as by the block's other
-//! users, all of them core 0's thread mode (`neopixel.rs`, `pio_step.rs`);
-//! only `neopixel::stop` runs elsewhere, on terminal paths, after which
-//! the LED line is held by its pad override.
+//! The block is shared: with the LED chain and a `precise-pio` image's
+//! mirrors on PIO1 (core 0's thread mode too), with the step output on
+//! PIO0, whose machines core 1 starts and halts. So nothing here resets
+//! the block or touches another state machine, its FIFOs or its
+//! instructions, and `CTRL`, which holds every machine's enable bit, is
+//! changed through `pio_ctrl` (atomic, this machine's bits only).
+//! [`Regs::new`] runs before core 1 starts, so the program and the pin are
+//! in place before the step output runs, and its boot check sees the pin.
 //!
 //! Until [`Regs::new`] the pin is as reset leaves it: an input with the
 //! pad's pull-down. From then on it is an input with the pull-up, driven
-//! only while the program sends a frame. A forced or halted device leaves
-//! the machine alone: it ends its frame and releases the line by itself.
+//! only while the program sends a frame. A lock-out or a recoverable force
+//! leaves the machine alone: it ends its frame and releases the line by
+//! itself. So does a terminal force, except where the machine is on PIO0
+//! beside the `precise-pio` step output: that force stops every machine of
+//! the block, this one too, in the middle of a frame if there is one, and
+//! then releases the pin ([`release`]).
 
+use crate::pio_ctrl;
 use embassy_rp::pac;
+use kiseki_fw_support::pio_gate::ctrl;
 use kiseki_fw_support::pio_line::{
-    EXEC_HIGH, EXEC_RELEASE, EXEC_START, Frame, Machine, ORIGIN, PROGRAM, SM, clkdiv,
+    self as pl, EXEC_HIGH, EXEC_RELEASE, Frame, LEN, Machine, SM, clkdiv,
 };
 
-/// FUNCSEL of PIO1 (datasheet 2.19.2, Table 280: F7).
-const FUNCSEL_PIO1: u8 = 7;
+/// The block, its name, where the program is loaded, and the pin function
+/// that is the block's (datasheet 2.19.2, Table 280: F6, F7).
+const PIO: pac::pio::Pio = if cfg!(link_can) { pac::PIO0 } else { pac::PIO1 };
+/// See [`PIO`].
+pub const BLOCK: &str = if cfg!(link_can) { "PIO0" } else { "PIO1" };
+const ORIGIN: u8 = if cfg!(link_can) {
+    pl::ORIGIN_PIO0
+} else {
+    pl::ORIGIN
+};
+const FUNCSEL: u8 = if cfg!(link_can) { 6 } else { 7 };
+const PROGRAM: [u16; LEN] = pl::program(ORIGIN);
+
+/// This machine's bit in `CTRL`'s fields.
+const ME: u8 = 1 << SM;
 
 const _: () = assert!(clkdiv(crate::board::SYSCLK_HZ, crate::drivers::BAUD).is_some());
 
@@ -33,26 +54,40 @@ const _: () = assert!(clkdiv(crate::board::SYSCLK_HZ, crate::drivers::BAUD).is_s
 pub struct Regs(());
 
 fn enable(on: bool) {
-    pac::PIO1.ctrl().modify(|w| {
-        let others = w.sm_enable() & !(1 << SM);
-        w.set_sm_enable(others | u8::from(on) << SM);
-    });
+    if on {
+        pio_ctrl::set(PIO, ctrl::enable(ME));
+    } else {
+        pio_ctrl::clear(PIO, ctrl::enable(ME));
+    }
 }
 
 /// Executed at once, also while the machine is stopped (datasheet 3.5.7).
+#[inline(always)]
 fn exec(instr: u16) {
-    pac::PIO1.sm(SM).instr().write(|w| w.set_instr(instr));
+    PIO.sm(SM).instr().write(|w| w.set_instr(instr));
+}
+
+/// The terminal force's part on PIO0 (`safe::force_terminal`, either core,
+/// after the block's machines are stopped): the pin an input again, so that
+/// a frame cut short does not leave it driven against the driver's answer.
+/// One store, to this machine's own instruction register; the pull-up then
+/// holds the line high.
+#[cfg(all(link_can, step_precise_pio))]
+#[inline(always)]
+pub fn release() {
+    exec(EXEC_RELEASE);
 }
 
 impl Regs {
     /// Load the program, set the machine up for the pin and
-    /// `drivers::BAUD`, and give the pin to PIO1, released with the pad's
+    /// `drivers::BAUD`, and give the pin to the block, released with the pad's
     /// pull-up. `None` when the baud rate has no divider. Once, thread
-    /// mode; PIO1 is out of reset (`embassy_rp::init`).
+    /// mode, before core 1 starts; the block is out of reset
+    /// (`embassy_rp::init`).
     pub fn new(pin: embassy_rp::Peri<'static, impl embassy_rp::gpio::Pin>) -> Option<Self> {
         let n = pin.pin();
         let (int, frac) = clkdiv(crate::board::SYSCLK_HZ, crate::drivers::BAUD)?;
-        let pio = pac::PIO1;
+        let pio = PIO;
         let sm = pio.sm(SM);
         enable(false);
         for (i, w) in PROGRAM.iter().enumerate() {
@@ -97,7 +132,7 @@ impl Regs {
         pac::IO_BANK0
             .gpio(usize::from(n))
             .ctrl()
-            .write(|w| w.set_funcsel(FUNCSEL_PIO1));
+            .write(|w| w.set_funcsel(FUNCSEL));
         Some(Self(()))
     }
 }
@@ -110,7 +145,7 @@ fn settle() {
 
 impl Machine for Regs {
     fn start(&mut self, frame: &Frame) -> bool {
-        let pio = pac::PIO1;
+        let pio = PIO;
         let sm = pio.sm(SM);
         enable(false);
         exec(EXEC_RELEASE);
@@ -125,11 +160,8 @@ impl Machine for Regs {
         }
         // Shift counters, input shift register and delay cleared, the
         // divider at phase 0, the program at its top.
-        pio.ctrl().modify(|w| {
-            w.set_sm_restart(1 << SM);
-            w.set_clkdiv_restart(1 << SM);
-        });
-        exec(EXEC_START);
+        pio_ctrl::set(pio, ctrl::restart(ME) | ctrl::clkdiv_restart(ME));
+        exec(pl::exec_start(ORIGIN));
         pio.txf(SM).write_value(frame.count());
         for w in frame.words() {
             pio.txf(SM).write_value(*w);
@@ -139,9 +171,9 @@ impl Machine for Regs {
     }
 
     fn rx(&mut self) -> Option<u32> {
-        if pac::PIO1.fstat().read().rxempty() & (1 << SM) != 0 {
+        if PIO.fstat().read().rxempty() & (1 << SM) != 0 {
             return None;
         }
-        Some(pac::PIO1.rxf(SM).read())
+        Some(PIO.rxf(SM).read())
     }
 }

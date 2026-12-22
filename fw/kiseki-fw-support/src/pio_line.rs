@@ -47,19 +47,26 @@
 //! and is skipped; a low stop bit ends the reception, so the transaction
 //! ends as `NoReply` at its timeout. Four bytes make a word.
 
-/// The state machine (of PIO1). PIO1's others: 0 the LED chain, 1 and up
-/// the analyser mirrors of a `precise-pio` image; its bench image counts
-/// pulses with 3 (`crate::tables::rp2040_pio1_check` refuses the clashes).
+/// The state machine, on either block. PIO1's others: 0 the LED chain, 1
+/// and up the analyser mirrors of a `precise-pio` image; its bench image
+/// counts pulses with 3. PIO0's others: the step output's, one per motor
+/// from 0 up. `crate::tables::rp2040_pio_check` refuses the clashes.
 pub const SM: usize = 3;
 
-/// Where the program is loaded: 4 to 18, between the LED chain's (0 to 3)
-/// and the mirrors' and the bench counter's (27, 28 to 30).
+/// Where the program is loaded on PIO1: 4 to 18, between the LED chain's
+/// (0 to 3) and the mirrors' and the bench counter's (27, 28 to 30).
 pub const ORIGIN: u8 = 4;
+
+/// Where it is loaded on PIO0, in an image whose CAN link has PIO1: 17 to
+/// 31, right after the step output's (0 to 16).
+pub const ORIGIN_PIO0: u8 = 17;
 
 /// Program length.
 pub const LEN: usize = 15;
 
 const _: () = assert!(ORIGIN as usize + LEN <= crate::pio_run::MIRROR_AT as usize);
+const _: () = assert!(crate::pio_run::PROGRAM.len() <= ORIGIN_PIO0 as usize);
+const _: () = assert!(ORIGIN_PIO0 as usize + LEN == 32);
 
 /// Machine cycles per bit time.
 pub const CYCLES_PER_BIT: u32 = 16;
@@ -85,8 +92,8 @@ pub const QUIET_BITS: u32 = crate::sw_uart::REDRIVE_BITS;
 /// our idle high begin, or that byte would count as the frame's first.
 pub const GAP_BITS: u32 = 6;
 
-const fn at(offset: u8) -> u16 {
-    ORIGIN.wrapping_add(offset) as u16
+const fn at(origin: u8, offset: u8) -> u16 {
+    origin.wrapping_add(offset) as u16
 }
 
 /// `delay` cycles after an instruction (no side-set: 5 bits).
@@ -94,7 +101,7 @@ const fn wait(cycles: u16) -> u16 {
     cycles << 8
 }
 
-/// The program, for [`ORIGIN`] (16 cycles per bit; the pin is the OUT,
+/// The program, loaded at `origin` (16 cycles per bit; the pin is the OUT,
 /// SET, IN and JMP pin):
 ///
 /// ```text
@@ -122,23 +129,25 @@ const fn wait(cycles: u16) -> u16 {
 /// OUT and IN shift right with autopull and autopush at 32 bits.
 /// Encodings: RP2040 datasheet 3.4, Table 373, printed p. 312, and
 /// 3.4.2 to 3.4.10.
-pub const PROGRAM: [u16; LEN] = [
-    0x6020,
-    0xE001,
-    EXEC_DRIVE,
-    0x6001 | wait(7),
-    0x4001 | wait(6),
-    0x0040 | at(3),
-    EXEC_RELEASE | wait(15),
-    0x20A0,
-    0x2020 | wait(7),
-    0x00C0 | at(8),
-    0xE027 | wait(14),
-    0x4001 | wait(14),
-    0x0040 | at(11),
-    0x00C0 | at(8),
-    at(14),
-];
+pub const fn program(origin: u8) -> [u16; LEN] {
+    [
+        0x6020,
+        0xE001,
+        EXEC_DRIVE,
+        0x6001 | wait(7),
+        0x4001 | wait(6),
+        0x0040 | at(origin, 3),
+        EXEC_RELEASE | wait(15),
+        0x20A0,
+        0x2020 | wait(7),
+        0x00C0 | at(origin, 8),
+        0xE027 | wait(14),
+        0x4001 | wait(14),
+        0x0040 | at(origin, 11),
+        0x00C0 | at(origin, 8),
+        at(origin, 14),
+    ]
+}
 
 const EXEC_DRIVE: u16 = 0xE081;
 /// `set pindirs, 0`, forced by the firmware: the line released.
@@ -146,7 +155,9 @@ pub const EXEC_RELEASE: u16 = 0xE080;
 /// `set pins, 1`, forced at set-up: the level the pin has when driven.
 pub const EXEC_HIGH: u16 = 0xE001;
 /// `jmp` to the program's start, forced before a frame.
-pub const EXEC_START: u16 = at(0);
+pub const fn exec_start(origin: u8) -> u16 {
+    at(origin, 0)
+}
 
 /// The clock divider for `baud` at a system clock of `sys_hz`, as the
 /// integer and the 1/256ths (datasheet 3.5.5), rounded to the nearest.

@@ -39,14 +39,18 @@
 //! low (OUTOVER beats the PIO function) and then [`stop`]s the DMA and
 //! the state machine.
 
+use crate::pio_ctrl;
 use embassy_rp::pac;
 use kiseki_fw_core::MAX_LED_BYTES;
 use kiseki_fw_support::neopixel::{
     PIO_JMP_0, PIO_OUT_SHIFT_RIGHT, PIO_PULL_BITS, PIO_SET_PINDIRS_1, PIO_SET_PINS_LOW, Timing,
 };
+use kiseki_fw_support::pio_gate::ctrl;
 
 /// The state machine (of PIO1).
 const SM: usize = 0;
+/// Its bit in `CTRL`'s fields.
+const ME: u8 = 1 << SM;
 /// The DMA channel.
 const CH: usize = 0;
 /// FUNCSEL of PIO1 (datasheet 2.19.2, Table 280: F7).
@@ -88,8 +92,7 @@ impl Chain {
         let sm = pio.sm(SM);
         // PIO1 and the DMA are out of reset (`embassy_rp::init`); the
         // state machine is disabled until its configuration is complete.
-        pio.ctrl()
-            .modify(|w| w.set_sm_enable(w.sm_enable() & !(1 << SM)));
+        pio_ctrl::clear(pio, ctrl::enable(ME));
         for (i, w) in prog.iter().enumerate() {
             pio.instr_mem(i).write(|r| r.set_instr_mem(*w));
         }
@@ -116,18 +119,14 @@ impl Chain {
             w.set_set_count(1);
             w.set_sideset_count(0);
         });
-        pio.ctrl().modify(|w| {
-            w.set_sm_restart(1 << SM);
-            w.set_clkdiv_restart(1 << SM);
-        });
+        pio_ctrl::set(pio, ctrl::restart(ME) | ctrl::clkdiv_restart(ME));
         // Executed at once although the state machine is disabled
         // (datasheet 3.7, CTRL SM_ENABLE, printed p. 356): the PIO's level
         // of the pin low, the pin a PIO output, the program counter to 0.
         for i in [PIO_SET_PINS_LOW, PIO_SET_PINDIRS_1, PIO_JMP_0] {
             sm.instr().write(|w| w.set_instr(i));
         }
-        pio.ctrl()
-            .modify(|w| w.set_sm_enable(w.sm_enable() | (1 << SM)));
+        pio_ctrl::set(pio, ctrl::enable(ME));
         let ch = pac::DMA.ch(CH);
         ch.ctrl_trig().write(|_| {});
         ch.write_addr().write_value(pio.txf(SM).as_ptr() as u32);
@@ -234,9 +233,7 @@ pub fn port() -> Option<&'static mut kiseki_fw_core::LedPort<Driver>> {
 #[inline(always)]
 pub fn stop() {
     pac::DMA.chan_abort().write(|w| w.set_chan_abort(1 << CH));
-    pac::PIO1
-        .ctrl()
-        .modify(|w| w.set_sm_enable(w.sm_enable() & !(1 << SM)));
+    pio_ctrl::clear(pac::PIO1, ctrl::enable(ME));
 }
 
 /// Thread mode: advance the chain's transmit state (`LinkCtx::led_poll`:
