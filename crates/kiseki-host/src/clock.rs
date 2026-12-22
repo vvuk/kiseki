@@ -144,6 +144,8 @@ pub struct ClockModel {
     pub offset: f64,
     /// Quality of the last fit (see [`ClockModel::uncertainty`]).
     quality: Quality,
+    /// The last break that did not end the window.
+    suspicion: Suspicion,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -159,6 +161,15 @@ struct Quality {
 }
 
 impl Quality {
+    /// With `by` seconds more for every sample.
+    fn widened(&self, by: f64) -> Self {
+        let mut q = self.clone();
+        for k in &mut q.kept {
+            k.1 += by;
+        }
+        q
+    }
+
     /// `sum |w_i(t)| * E_i + W/2 * min_a (|t - a| + sum |w_i(t)| * |x_i - a|)`
     /// at host time `t` (seconds since the epoch), `W` = [`WANDER_PPM`];
     /// infinite without a usable fit.
@@ -172,6 +183,8 @@ impl Quality {
     /// at the weighted median of `t` (weight 1) and the `x_i` (weights
     /// `|w_i|`): near `t` for a window spread up to it, near the samples
     /// for a tight cluster far from `t` (a connect burst extrapolated).
+    ///
+    /// Every `E_i` may have been widened ([`Quality::widened`]).
     fn bound(&self, t: f64) -> f64 {
         if self.kept.len() < 2 || self.sxx <= 0.0 {
             return f64::INFINITY;
@@ -262,6 +275,27 @@ const BREAK_Z: f64 = 5.0;
 /// restart (a slow ramp on a coarse link).
 const BREAK_FLOOR_FRACTION: f64 = 0.5;
 
+/// How far off the line the newest sample can be, as a multiple of the mean
+/// of those after a break: a rate step makes a ramp, which ends at twice its
+/// mean.
+const BREAK_RAMP: f64 = 2.0;
+
+/// Fits after a break that did not end the window for which the figure stays
+/// widened: as many as the longest suffix has samples. After a real step of
+/// the rate the test does not fire at every sample.
+const BREAK_HOLD: usize = 24;
+
+/// A restart must have a figure this many times that of the kept window, or
+/// less. To take the lower of the two picks, now and then, a fit over 16
+/// samples that understates its error by chance.
+const BREAK_BETTER: f64 = 0.7;
+
+/// How far off the line, in robust standard deviations of the window, the
+/// newest samples may be and still count as ordinary scatter
+/// ([`Break::alike`]). On a toolhead whose accelerometer streams chance
+/// gives 3 to 6; a quiet link that turns noisy, hundreds.
+const BREAK_ALIKE: f64 = 8.0;
+
 /// Least residual scatter the break test assumes (host timestamping).
 const BREAK_SD_MIN: f64 = 0.5e-6;
 
@@ -324,6 +358,28 @@ pub const SAMPLE_DITHER_MAX: Duration = Duration::from_millis(1);
 pub fn sample_dither(clock: &kiseki_time::Clock) -> Duration {
     let max = SAMPLE_DITHER_MAX.as_nanos() as u64;
     Duration::from_nanos(clock.random_u64() % max)
+}
+
+/// The newest samples of the window are off the line of the older ones
+/// ([`ClockModel::trend_break`]).
+struct Break {
+    /// How many samples to keep.
+    keep: usize,
+    /// How far the newest are off in the mean, seconds.
+    off: f64,
+    /// Whether none of them is farther off than the window's own scatter
+    /// explains: it can be chance. If not, the link or the clock has changed.
+    alike: bool,
+}
+
+/// A break that did not end the window: the clock may have changed its rate
+/// inside it.
+#[derive(Debug, Clone, Default)]
+struct Suspicion {
+    /// How far off the line can be because of it, seconds.
+    off: f64,
+    /// For how many more fits.
+    fits: usize,
 }
 
 /// One candidate fit over a set of kept samples.
@@ -423,6 +479,7 @@ impl ClockModel {
             rate: f64::from(nominal_hz),
             offset: 0.0,
             quality: Quality::default(),
+            suspicion: Suspicion::default(),
         }
     }
 
@@ -479,6 +536,7 @@ impl ClockModel {
                 let ext = self.extend_near(tick, mid);
                 self.obs.clear();
                 self.quality = Quality::default();
+                self.suspicion = Suspicion::default();
                 self.ext = TickExtender { last: Some(ext) };
                 ext
             }
@@ -531,6 +589,14 @@ impl ClockModel {
         Some(self.epoch + Duration::from_secs_f64(s))
     }
 
+    /// Whether the clock may have changed its rate inside the window: the
+    /// newest samples left the line a moment ago and the window was kept.
+    /// The figure allows for that; what it says about earlier instants is no
+    /// better than what an earlier model said.
+    pub fn suspect(&self) -> bool {
+        self.suspicion.fits > 0
+    }
+
     /// Number of observations.
     pub fn len(&self) -> usize {
         self.obs.len()
@@ -544,7 +610,7 @@ impl ClockModel {
     fn fit(&mut self) {
         let last_s = self.obs.iter().map(|o| o.host_s).fold(0.0, f64::max);
         loop {
-            let Some(best) = self.fit_window(last_s) else {
+            let Some(best) = self.fit_window(&self.obs, last_s) else {
                 // Fewer than two samples, or every one at one host instant:
                 // no rate.
                 if let Some(first) = self.obs.iter().min_by_key(|o| o.rtt) {
@@ -560,14 +626,27 @@ impl ClockModel {
             if self.obs.len() > MIN_SHRINK {
                 // The newest samples left the line the older ones follow
                 // (a rate step, a link that changed): start over from the
-                // samples after the break.
-                if let Some(keep) = self.trend_break(&best) {
-                    let keep = keep.max(MIN_SHRINK);
-                    if keep < self.obs.len() {
-                        let cut = self.obs.len() - keep;
+                // samples after the break. But on a link with much scatter
+                // chance alone looks like a break now and then, and the few
+                // newest samples say far less than the window. So the line
+                // stays if the window's scatter explains them, and a restart
+                // has no clearly lower figure than the line with what the
+                // newest are off it allowed for.
+                if let Some(b) = self.trend_break(&best) {
+                    let cut = self.obs.len() - b.keep.max(MIN_SHRINK).min(self.obs.len());
+                    let off = BREAK_RAMP * b.off;
+                    let widened = best.quality.widened(off).bound(last_s + HORIZON_S);
+                    let anew = self.fit_window(&self.obs[cut..], last_s);
+                    let better = anew.is_some_and(|f| f.u < BREAK_BETTER * widened);
+                    if cut > 0 && (better || !b.alike) {
                         self.obs.drain(..cut);
+                        self.suspicion = Suspicion::default();
                         continue;
                     }
+                    self.suspicion = Suspicion {
+                        off,
+                        fits: BREAK_HOLD,
+                    };
                 }
             }
             let excess = self.inconsistency(&best);
@@ -581,30 +660,33 @@ impl ClockModel {
             }
             self.rate = best.rate;
             self.offset = best.offset;
-            let mut quality = best.quality;
-            // Still inconsistent at the smallest window: widen every
-            // sample's bound by the largest violation.
-            for k in &mut quality.kept {
-                k.1 += excess;
+            // Widen every sample's bound by the largest violation, if it is
+            // still inconsistent at the smallest window, and by what a break
+            // that did not end the window can put the line off.
+            let mut off = 0.0;
+            if self.suspicion.fits > 0 {
+                off = self.suspicion.off;
+                self.suspicion.fits -= 1;
             }
+            let quality = best.quality.widened(excess + off);
             self.quality = Quality { last_s, ..quality };
             return;
         }
     }
 
-    /// The best candidate fit over the window, `None` without one: over the
+    /// The best candidate fit over `obs`, `None` without one: over the
     /// samples of two frames or those of one ([`Missing`]). Those of two are
     /// also tried by each length of the tick: a byte that takes less than
     /// allowed for would else let the fit stay with old samples. Off CAN all
     /// samples are of full length, and this is one fit over the window.
-    fn fit_window(&self, last_s: f64) -> Option<Fit> {
+    fn fit_window(&self, obs: &[ClockObs], last_s: f64) -> Option<Fit> {
         let full = |o: &ClockObs| usize::from(o.len) == Missing::FULL;
-        if self.obs.iter().all(full) {
-            return self.fit_samples(self.obs.clone(), last_s);
+        if obs.iter().all(full) {
+            return self.fit_samples(obs.to_vec(), last_s);
         }
         let mut best: Option<Fit> = None;
         for lens in [5..=5, 4..=5, 4..=4, 3..=3] {
-            let v = self.obs.iter().filter(|o| lens.contains(&o.len)).copied();
+            let v = obs.iter().filter(|o| lens.contains(&o.len)).copied();
             if let Some(f) = self.fit_samples(v.collect(), last_s)
                 && best.as_ref().is_none_or(|b| f.u < b.u)
             {
@@ -652,7 +734,7 @@ impl ClockModel {
 
     /// A break in the window's residuals: the newest samples sit off the
     /// line the older ones follow, by more than their scatter explains.
-    /// Returns how many newest samples to keep. On CAN only the samples
+    /// On CAN only the samples
     /// count whose answers took as many frames as the newest one's,
     /// once there are more than [`MIN_SHRINK`] of them.
     ///
@@ -669,7 +751,7 @@ impl ClockModel {
     /// step shows as a ramp in the newest residuals and is found in a
     /// fraction of a second to a few seconds, depending on its size and the
     /// link's scatter.
-    fn trend_break(&self, f: &Fit) -> Option<usize> {
+    fn trend_break(&self, f: &Fit) -> Option<Break> {
         let short = |o: &ClockObs| o.len < 4;
         let newest = short(self.obs.last()?);
         let same = |o: &&ClockObs| short(o) == newest;
@@ -759,7 +841,15 @@ impl ClockModel {
                 // With those of another length among them.
                 let from = suf.first()?.0;
                 let first = self.obs.iter().position(|o| o.host_s >= from)?;
-                return Some(self.obs.len() - first);
+                // As they are, not clipped: that is for the test only.
+                let off = |p: &(f64, f64)| p.1 - (ym + b * (p.0 - xm));
+                let mean = suf.iter().map(off).sum::<f64>() / s as f64;
+                let far = suf.iter().map(|p| off(p).abs()).fold(0.0, f64::max);
+                return Some(Break {
+                    keep: self.obs.len() - first,
+                    off: mean.abs().max(d.abs()),
+                    alike: far <= BREAK_ALIKE * sigma,
+                });
             }
         }
         None
@@ -823,7 +913,8 @@ impl ClockModel {
     /// sample instants are not locked to the link's poll grid
     /// ([`sample_dither`], one 1 ms frame); the clock rate wanders within
     /// [`WANDER_PPM`] or steps by enough for the break test to catch
-    /// ([`ClockModel::trend_break`]).
+    /// ([`ClockModel::trend_break`]). For some seconds after a break that
+    /// did not end the window every `E_i` is wider.
     pub fn uncertainty(&self, at: Instant) -> Duration {
         let t = if at >= self.epoch {
             at.duration_since(self.epoch).as_secs_f64()
@@ -1589,6 +1680,101 @@ mod tests {
                     assert!(max_err < limit, "{max_err:e}");
                 }
             }
+        }
+    }
+
+    /// K-1323: a toolhead's answers while its accelerometer streams have so
+    /// much scatter that chance looks like a break now and then. A restart
+    /// from the few newest of them put the figure at 1.5 to 2.6 ms, in 27 of
+    /// 150 runs of a minute. Recorded exchanges in random order, in pieces of
+    /// 2 s: the figure stays low on a steady clock and covers the error, also
+    /// over a step of the rate, and a large step still restarts the model.
+    #[test]
+    fn scatter_is_not_taken_for_a_break() {
+        const PIECE: usize = 20;
+        let (mut kept, mut worse) = (0, 0);
+        let csv = include_str!("../testdata/clock-zero-toolhead-stream.csv");
+        let x: Vec<Vec<f64>> = csv
+            .lines()
+            .filter(|l| !l.starts_with('#'))
+            .map(|l| {
+                l.split(',')
+                    .map(|v| v.parse::<f64>().unwrap() * 1e-6)
+                    .collect()
+            })
+            .collect();
+        for (ppm, runs) in [(0.0, 40), (5.0, 20), (20.0, 20), (300.0, 10)] {
+            let truth = |t: f64| 1e9 + 8e6 * (t + ppm * 1e-6 * (t - 40.0).max(0.0));
+            let (mut spikes, mut restarts) = (0, 0);
+            for seed in 1..=runs {
+                let c = kiseki_time::World::new(seed);
+                let mut m = ClockModel::new(8_000_000, &c).on_can(Some(1_000_000));
+                let base = c.now() + Duration::from_millis(1);
+                let at = |s: f64| base + Duration::from_secs_f64(s);
+                let mut g = Lcg(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+                let (mut t, mut most, mut least_len) = (1.0, 0.0f64, WINDOW);
+                for n in 0..39 {
+                    let from = (g.f() * (x.len() - PIECE) as f64) as usize;
+                    for v in &x[from..from + PIECE] {
+                        t += v[2].clamp(0.05, 0.3);
+                        let back = t + v[1];
+                        m.add(at(t - v[0]), (truth(t) as u64) as u32, at(back));
+                        if n < 7 {
+                            continue;
+                        }
+                        least_len = least_len.min(m.len());
+                        if m.suspect() && m.suspicion.fits == BREAK_HOLD - 1 {
+                            // Kept just now: no worse than starting over.
+                            let last_s = m.quality.last_s;
+                            let h = last_s + HORIZON_S;
+                            let anew = m.fit_window(&m.obs[m.len() - MIN_SHRINK..], last_s);
+                            kept += 1;
+                            worse +=
+                                usize::from(anew.is_some_and(|f| f.u < 0.65 * m.quality.bound(h)));
+                        }
+                        for q in [back, back + 0.1] {
+                            let err = (m.tick_at_f64(at(q)) - truth(q)).abs() / 8e6;
+                            let u = m.uncertainty(at(q)).as_secs_f64();
+                            assert!(
+                                err <= u || ppm > 20.0,
+                                "{ppm} ppm, seed {seed}, {q:.1} s: {err:e} > {u:e}"
+                            );
+                            most = most.max(u);
+                        }
+                    }
+                }
+                spikes += usize::from(most > 1.2e-3);
+                restarts += usize::from(least_len < WINDOW);
+            }
+            println!("{ppm} ppm: {spikes} of {runs} runs over 1.2 ms, {restarts} with a restart");
+            if ppm < 10.0 {
+                // Now and then a restart has a clearly lower figure; the old rule
+                // restarted in a quarter of the runs.
+                assert_eq!(spikes, 0, "{ppm} ppm");
+                assert!(restarts * 10 <= runs as usize, "{ppm} ppm: {restarts}");
+            } else if ppm > 100.0 {
+                assert_eq!(restarts, runs as usize, "{ppm} ppm");
+            }
+        }
+        println!("windows kept {kept}, with a clearly higher figure than a restart {worse}");
+        assert!(kept > 20 && worse == 0, "{kept} {worse}");
+    }
+
+    /// K-1323 review finding 1: 4.5 s after a step of 30 ppm on a frame-grid
+    /// link the break test does not fire at one sample, with the old samples
+    /// still in the window: the figure stays widened.
+    #[test]
+    fn a_kept_window_stays_widened_after_a_step() {
+        let link = Link::Frame {
+            base: 60e-6,
+            phase: 0.0,
+            up: 0.0,
+        };
+        let truth = |t: f64| 1.0e9 + 8e6 * (t + 30e-6 * (t - 40.0).max(0.0));
+        for seed in [55, 56, 57] {
+            run_link(seed, link, &truth, 600, 24, &mut |q, err, u| {
+                assert!(err.abs() <= u, "seed {seed}, {q:.1} s: {err:e} > {u:e}");
+            });
         }
     }
 

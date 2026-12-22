@@ -1030,9 +1030,9 @@ impl ClockTrack {
     /// present model `c` by it where it knows them better. Not those before
     /// the window: the clock may have changed its rate there, which is why
     /// the window begins where it does. Nor by a model that has only begun
-    /// ([`LOOK_BACK_MIN`]).
+    /// ([`LOOK_BACK_MIN`]), or whose window may have such a change inside.
     pub fn look_back(&mut self, c: &ClockModel) {
-        if c.len() < LOOK_BACK_MIN {
+        if c.len() < LOOK_BACK_MIN || c.suspect() {
             return;
         }
         let Some(since) = c.since() else { return };
@@ -1185,7 +1185,7 @@ mod align_tests {
     /// hundred have a mark beyond it, with or without the look back).
     #[test]
     fn a_poor_stretch_of_clock_answers_is_made_good_by_the_next() {
-        for (seed, step) in (1..=8u64).flat_map(|s| [(s, 0.0), (s, 20e-6), (s, 100e-6)]) {
+        for (seed, step) in (1..=8u64).flat_map(|s| [(s, 0.0), (s, 10e-6), (s, 20e-6)]) {
             let w = kiseki_time::World::new(seed);
             let mut m = ClockModel::new(8_000_000, &w).on_can(Some(1_000_000));
             let base = w.now() + Duration::from_millis(1);

@@ -293,7 +293,11 @@ which is why a triggered move takes extra samples after the trigger.
 When the newest samples stop following the line of the older ones, for
 example after a step in the rate, the model shrinks its window to the
 recent samples and grows it back one sample at a time
-(`ClockModel::trend_break`).
+(`ClockModel::trend_break`). On a link with much scatter chance can look
+like such a step. If the scatter explains it and a restart gives no
+clearly lower bound, the model keeps the window. For the next 24 samples
+it then widens the bound by what the recent samples are off the line, and
+`suspect` is true.
 
 The model cannot see a constant asymmetry between the two directions of
 a link. "Clock maintenance" in `docs/host-architecture.md` lists

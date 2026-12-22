@@ -304,24 +304,33 @@ Configured and Ready; Faulted refuses them until `recover`. Details:
   wandering within a 3 ppm band (NTP frequency updates), whatever its
   shape. With fewer than 10 samples each counts with half its round trip.
 * **Consistency checks** on every new sample restart the fit from recent
-  samples when they fail: a break test (the newest 3, 6, 12 or 24 samples
-  off the older line by more than 5 standard errors and half the
+  samples when they fail: a break test (the newest 3, 6, 12 or 24
+  samples off the older line by more than 5 standard errors and half the
   per-sample floor keep only themselves, at least 16), and every sample
-  within its own allowance of the line (a violation halves the window, to
-  at least 16).
+  within its own allowance of the line (a violation halves the window,
+  to at least 16). The window stays after a break if none of the newest
+  samples is off the line by more than 8 robust standard deviations of
+  the window and a restart gives no clearly lower figure (0.7 times).
+  Twice what they are off in the mean is then added to every sample's
+  `E_i`, for this fit and the next 23. On a link with much scatter
+  chance looks like a break now and then, and a fit over the 16 newest
+  samples has a figure of 1 to 2 ms. The price: after a real step on
+  such a link the figure can stay high until the old samples have left
+  the window (13 s).
 * **What it rests on**: a high-confidence bound, not a certain one. It
   assumes equal base delay both ways (a constant asymmetry is invisible,
   [triggered-stops.md](triggered-stops.md)); sample instants not locked
   to the link's poll grid and a grid of at most 1 ms (next item); waits
-  near the least round trip spread enough for the order statistic; a rate
-  that wanders within 3 ppm or steps enough for the break test. Not
-  covered: rate steps of 50 ppm and more for their first second, a reply
-  grid coarser than 1 ms. Unit tests in `crates/kiseki-host/src/clock.rs`
-  replay recorded Trident traces (`crates/kiseki-host/testdata/`) and
-  model links with the truth known. After `recover` (8 samples) the
-  figure is wide and the first move usually re-syncs; a run start that
-  still fails the check after 3 re-syncs is a refusal (a fault on the
-  queue path).
+  near the least round trip spread enough for the order statistic; a
+  rate that wanders within 3 ppm or steps enough for the break test. Not
+  covered: rate steps of 30 ppm and more, on a link with 1 ms frames for
+  up to 5 s after the step (rare at 30 ppm, common from 100 ppm), a
+  reply grid coarser than 1 ms. Unit tests in
+  `crates/kiseki-host/src/clock.rs` replay recorded Trident traces
+  (`crates/kiseki-host/testdata/`) and model links with the truth known.
+  After `recover` (8 samples) the figure is wide and the first move
+  usually re-syncs; a run start that still fails the check after 3
+  re-syncs is a refusal (a fault on the queue path).
 * **Dithered sample instants.** A request sent at a fixed period meets the
   same phase of the USB poll frame every time, so a slow phase would hide
   the late midpoints. Every clock sample (background, `sync_clock`
