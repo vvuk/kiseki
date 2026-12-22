@@ -23,7 +23,9 @@ fw/
     src/usb_link.rs      CDC-ACM + stream framing <-> kiseki-fw-core LinkCtx (link "usb")
     src/usb_link_common.rs
                          the USB link's HAL-independent half (ids, strings, session flag, transmit path), shared with kiseki-fw-rp by #[path]
-    src/can_link.rs      CAN framing/discovery via kiseki-fw-core CanPort (link "can"); the controller in can_link/fdcan.rs (G0, classic) or can_link/bxcan.rs (F103, F4)
+    src/can_link_common.rs
+                         the CAN link's receive and transmit loops around kiseki-fw-core's CanPort, and its monitor, shared with kiseki-fw-rp
+    src/can_link.rs      CAN link (link "can") on the STM32: fw-core access, frames; the controller in can_link/fdcan.rs (G0, classic) or can_link/bxcan.rs (F103, F4)
     src/entropy.rs       per-boot CAN twin-check nonce (ADC noise, LSI jitter)
     src/hal.rs           fw-core traits in two halves: BoardHal (motion interrupt), BoardLink (thread mode)
     src/drivers.rs       the one driver task: every driver job dispatched by the driver table's route (UART bus, line, SPI); the drivers' pins at boot
@@ -50,13 +52,14 @@ fw/
     src/motion.rs        fw-core contexts with no motors: MotionCtx on SysTick (10 kHz), LinkCtx in thread mode
     src/hal.rs           fw-core traits (no outputs), device tick = system timer (1 MHz)
     src/usb_link.rs      CDC-ACM + stream framing: the receive loop (suspend ends the session); identity and transmit are the shared usb_link_common.rs
+    src/can_link.rs      CAN link (link "can"): rp-pio-can's controller on PIO1, under the shared can_link_common.rs
     src/ldc1612.rs       LDC1612 driver seams on embassy-rp I2C (bus port, fw-core hand-off) for fw-support's shared task
     src/status.rs        watchdog feed, LED, reset cause
-    (outbox.rs, usb_link_common.rs and logger.rs: the STM32 crate's files, by #[path])
+    (outbox.rs, usb_link_common.rs, can_link_common.rs and logger.rs: the STM32 crate's files, by #[path])
   kiseki-fw-support/     host-testable: step timing, 1200-baud touch rule, CAN bit timing, nonce
                          mixer, LDC1612 registers + I2C bus recovery (no_std), board -> resource
                          tables and probe bus choice (feature `build`, used by build.rs)
-  rp-pio-can/            a CAN controller for the RP2040 by PIO: a standalone crate (MIT OR Apache-2.0, no Kiseki dependency) with its own README, tested on the host, with an example and a bench image in `rp-pio-can-example/`; no firmware uses it yet
+  rp-pio-can/            a CAN controller for the RP2040 by PIO: a standalone crate (MIT OR Apache-2.0, no Kiseki dependency) with its own README, tested on the host, with an example and a bench image in `rp-pio-can-example/`; kiseki-fw-rp's CAN link uses it
 ```
 
 Host tests, run from `fw/` (the workspace default target is thumbv6m, so the host target must be named): `(cd fw && cargo test -p kiseki-fw-support --features build --target x86_64-unknown-linux-gnu)`. The unit-test line reports the tests (the count grows with the crate); the second `test result` line is the doc tests and reports 0. From the repo root without `cd fw` nothing of this crate runs (it is not in the root workspace).
@@ -3854,6 +3857,8 @@ cargo fw build --test-config fw/test-configs/full/skr-pico-precise-pio-mirror.kd
 cargo fw build --test-config fw/test-configs/full/skr-pico-precise-pio-log-off.kdl  # precise-pio with logging off
 cargo fw build --test-config fw/test-configs/full/skr-pico-precise-pio-software-pwm.kdl  # precise-pio, fans on software PWM
 cargo fw build --test-config fw/test-configs/sht36-v3.kdl               # Mellow Fly SHT36 V3, the most complete image (driver on a PIO line, LDC1612, log on), with clippy
+cargo fw build --test-config fw/test-configs/sht36-v3-can.kdl           # on its CAN link with precise-pio: the CAN controller on PIO1, the driver line beside the step output on PIO0, with clippy
+cargo fw build --test-config fw/test-configs/full/sht36-v3-can-burst.kdl  # on its CAN link at 500 kbit/s with burst
 cargo fw build --test-config fw/test-configs/full/sht36-v3-precise-pio.kdl  # its precise-pio image: one motor, LED chain and driver line on PIO1
 cargo fw build --test-config fw/test-configs/full/sht36-v3-unused-e.kdl  # its extruder left unused
 ```

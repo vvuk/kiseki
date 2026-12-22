@@ -1080,7 +1080,9 @@ More than 64 devices: the rest stay unassigned, with a warning.
 ### CAN firmware duties
 
 `kiseki_fw_core::can_port::CanPort` (shared by the STM32 firmware's
-`can_link.rs`, FDCAN and bxCAN, and the simulator's CAN device):
+`can_link.rs`, FDCAN and bxCAN, the RP2040's controller by PIO, and the
+simulator's CAN device). Where the RP2040 differs is in
+[rp2040.md](rp2040.md) "CAN link":
 
 - Every received frame goes to `CanNode::on_frame` with
   `Device::host_active()`; discovery frames never reach `Device::handle`.
@@ -1104,11 +1106,13 @@ More than 64 devices: the rest stay unassigned, with a warning.
   temperature sensor and VREFINT conversions at the shortest sampling, LSI
   captures against the crystal clock, the tick after each, and the UID,
   through a SplitMix64 mixer. The UID alone would not do (clones share it);
-  the G0B1 has no RNG.
+  the G0B1 has no RNG. The RP2040 takes the random bit of its ring
+  oscillator instead.
 - Accept filters: `0x7E0` and the node's host id only.
 - Bit timing derived at build time from the crystal, exact rates only,
   sample point 75 % above 800 kbit/s, 80 % above 500 kbit/s, else 87.5 %;
-  the host adapter must use the same sample point.
+  the host adapter must use the same sample point. The RP2040 samples at
+  75 % at every rate.
 - A frame not sent within 50 ms (`can_port::TX_TIMEOUT_US`) is cancelled
   with the rest of its message, so a lone node never spins or blocks.
 - Receive: the CAN interrupt drains the hardware FIFOs into a 64-frame RAM

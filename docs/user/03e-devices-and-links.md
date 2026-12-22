@@ -46,6 +46,17 @@ carries the bus; see
 [A mainboard as the CAN adapter](03j-can-adapter.md). A CAN link also
 takes `bitrate=`, which must be the rate the interface is set to.
 
+A board with an RP2040, such as the Mellow Fly SHT36 V3, has no CAN
+hardware in its chip: Kiseki's firmware does that work. It uses the part of
+the chip that would drive addressable LEDs, so a `neopixel` on such a
+board stays dark while the board is on CAN. The configuration check warns
+about it. When the board is the only device on the bus, the adapter
+repeats a frame now and then while both send. `ip -details -statistics
+link show can0` then counts a few bus errors, and nothing is wrong. A
+count that keeps rising while the printer is idle is a wiring fault: check
+the termination and the two bus wires. This has not yet been tested on a
+printer.
+
 A UART link needs `path=`: a UART cannot be searched for. `baud=` is its
 rate, 57600 to 12000000, default 250000. The firmware is built with that
 rate, so after changing `baud=` build and flash the board again; a board

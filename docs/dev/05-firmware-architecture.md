@@ -438,7 +438,7 @@ to the DMA streams as integers. The ring and cell modules of
 | `motion.rs` | the motion interrupt, the two contexts, `link_work`, the overrun guard wiring |
 | `hal.rs` | fw-core's traits for this board in two halves, `BoardHal` (motion interrupt) and `BoardLink` (thread mode); the step output glue; the safe levels; tick statistics |
 | `chip/mod.rs`, `chip/g0.rs`, `chip/h7.rs`, `chip/f1.rs` | the chip boundary: clock trees, GPIO blocks and pin modes for the early safe levels, watchdog, reset cause, USB, ADC, boot checks, priorities; on the F103 also the device tick (TIM2 cascaded into TIM3, as it has no 32-bit timer) |
-| `usb_link.rs`, `can_link.rs`, `outbox.rs` | the link tasks and the transmit queue; `can_link.rs` is the controller-independent part, `can_link/fdcan.rs` (G0) and `can_link/bxcan.rs` (F103, F4) the controllers |
+| `usb_link.rs`, `can_link.rs`, `outbox.rs` | the link tasks and the transmit queue; `can_link_common.rs` has the CAN loops that the RP2040 image shares, `can_link.rs` what the STM32 needs around them, `can_link/fdcan.rs` (G0) and `can_link/bxcan.rs` (F103, F4) the controllers |
 | `can_bridge.rs` | the USB-to-CAN bridge of an H7 main board |
 | `status.rs` | the supervisor: watchdog feed, status LED patterns, reset cause, delayed reboot, statistics log |
 | `adc.rs` | thermistor sampling |

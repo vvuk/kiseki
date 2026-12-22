@@ -124,6 +124,13 @@ expect_out 'neopixel "board"' \
     cargo fw plan --test-config fw/test-configs/sht36-v3.kdl
 bfw --test-config fw/test-configs/full/sht36-v3-precise-pio.kdl
 bfw --test-config fw/test-configs/full/sht36-v3-unused-e.kdl
+# On its CAN link (the controller by PIO), which is not flashed over CAN.
+expect_out 'no bootloader, CAN, board mellow-fly-sht36-v3' \
+    cargo fw plan --test-config fw/test-configs/sht36-v3-can.kdl
+expect_out 'can-bitrate "500000"' \
+    cargo fw plan --test-config fw/test-configs/full/sht36-v3-can-burst.kdl
+expect_refusal 'an RP2040 is not flashed over CAN' \
+    cargo fw flash --board mellow-fly-sht36-v3 --config-node 'link "can" interface="can0" id="sht36"' --dry-run
 expect_refusal 'the RP2040 image has no SPI bus' \
     cargo fw plan --board mellow-fly-sht36-v3 --config-node 'spi-bus "s" from="main:SPI0-BUS"'
 expect_refusal 'GPIO29 cannot be a mirror pin' \

@@ -37,7 +37,7 @@ simple test objects. Both home Z with an eddy probe.
 | BTT SKR Pico V1.0 | RP2040 | not tested |
 | Sovol SV08 main board | STM32F103VE | not tested; firmware for all six motors, at most 2 steps per motion tick (20 000 steps/s) per motor with all six driven, 8 while the four Z run as a joined motor group (estimates) |
 | Sovol SV08 toolhead | STM32F103CB | not tested; heater polarity, thermistor pull-up, crystal and driver values are placeholders: do not heat |
-| Mellow Fly SHT36 V3, Plus, Max | RP2040 | not tested; firmware over USB only, without the accelerometer, the MAX31865 and CAN |
+| Mellow Fly SHT36 V3, Plus, Max | RP2040 | not tested; without the accelerometer and the MAX31865, and on CAN without the RGB chain |
 
 The firmware also builds for the STM32H743VI, for which there is no board
 file yet. It has not been tested.
@@ -79,10 +79,10 @@ Seven notes on these boards:
   output can overheat the hotend. The SV08 main board's firmware builds
   with all six motors and their drivers' wires, its step pins on four
   GPIO ports; its step-rate limit with all six driven is an estimate
-  (above). The SHT36 V3's firmware builds for USB, with the extruder, the
-  heater, the fans, the thermistors, the inputs, the RGB chain and the
-  eddy sensor of the Max; the RP2040 firmware has no SPI (the
-  accelerometer, the MAX31865 of the Plus and Max) and no CAN.
+  (above). The SHT36 V3's firmware builds for USB and CAN, with the extruder,
+  the heater, the fans, the thermistors, the inputs, the RGB chain (USB
+  only) and the eddy sensor of the Max; the RP2040 firmware has no SPI
+  (the accelerometer, the MAX31865 of the Plus and Max).
 
 ## Features
 
@@ -93,6 +93,7 @@ Seven notes on these boards:
 | USB | tested |
 | CAN through a mainboard's CAN bridge | tested on the Sovol Zero |
 | CAN through another adapter | not tested |
+| CAN on an RP2040 board | not tested |
 | UART to the printer's own Linux host (STM32F4 only) | not tested |
 | flashing through Katapult over UART | not tested |
 | flashing through Katapult over USB | tested |

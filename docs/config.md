@@ -825,7 +825,8 @@ for a board with more than four steppers or an active-low STEP pin,
 `unused-motors` and `hardware-pwm`; `tick-in-ram` is refused (the image
 always runs from SRAM), and so are the STM32's precise step outputs,
 `spare-pins` and `status-pin` (not built for an RP2040 yet):
-[rp2040.md](rp2040.md).
+[rp2040.md](rp2040.md). On a CAN link its image has no LED driver: a
+`neopixel` on the device loads with a warning and stays dark.
 
 **Options from the steppers** (in the build hash: a change of used motors
 or modules needs a new image):
@@ -1309,7 +1310,8 @@ stepper-mirror {
   build hash: changing it means a new image). On an RP2040 the mirror
   pins are GPIO0, GPIO1 and GPIO29 only (the SKR Pico's free header
   pins), and only those the board file has on a `header`: the Mellow Fly
-  SHT36 V3 has none, because chips on the board use them.
+  SHT36 V3 has none, because chips on the board use them. With a CAN link
+  and `precise-pio` only the motion-tick marker can be mirrored.
 * Layering: a later layer's node merges into the included one (its
   `stepper` entries keyed by name); `remove stepper-mirror` drops it. An
   empty `stepper-mirror {}` changes nothing over an included mirror and is

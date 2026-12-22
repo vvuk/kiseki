@@ -1,7 +1,8 @@
 # CAN on the RP2040 by PIO
 
-Status: DECIDED design (user, 2026-12-21, K-1257). Slices C1 and C2, the
-crate with its driver, are built; nothing has run on an RP2040. The
+Status: DECIDED design (user, 2026-12-21, K-1257). Slices C1 to C3, the
+crate with its driver and Kiseki's link, are built; nothing has run on an
+RP2040. The
 constraints under "Given" and the four points under "Decisions" are the
 user's; the rest is PROPOSED. Plan K-PLAN-36. Read
 [../rp2040.md](../rp2040.md) "Two cores" and "Safe states", and
@@ -288,6 +289,23 @@ training included can2040. Hence the check in decision 2.
 - **Simulator**: a device on CAN works as today. Bit timing is tested in
   the crate, not in the printer simulator.
 
+*As built.* [../rp2040.md](../rp2040.md) "CAN link", "A driver's own line"
+and "Safe states" describe it. Where it differs from the above or adds to
+it:
+
+- The linker script of the crate is not used: a Kiseki image runs from RAM
+  as a whole. `fw/check-rp-ram.sh` proves that core 1 takes no critical
+  section.
+- The driver line and its pin are set up before core 1 starts, so that the
+  step output's boot check covers them.
+- `step-mirror`'s motion-tick marker is still there in a `precise-pio`
+  image, because it needs no state machine.
+- `ks-fw flash` refuses the device and names the way over USB; a run over
+  every device skips it.
+- The image refuses to enter the ROM bootloader, which has USB only.
+- The terminal force also releases the driver line's pin, whose machine it
+  stops.
+
 ### PIO0 beside CAN
 
 Without CAN nothing moves: the LED chain and the driver's own line are on
@@ -344,12 +362,12 @@ So:
 |---|---|---|---|
 | C1 | built: the crate without hardware: programs, interpreter, reference node, protocol machine with error handling, host tests | 3 800 lines, over half tests | |
 | C2 | built: the embassy-rp driver, an example, a bench image; handler time emulated, not measured | 800 lines | C1 |
-| C3 | Kiseki's link: board file, build options, backend, safe level, PIO0 shared by the step output and the driver line, `cargo fw plan` lines, test configs for `burst` and `precise-pio`, docs | about 900 lines | C2 |
+| C3 | built: Kiseki's link: board file, build options, backend, safe level, PIO0 shared by the step output and the driver line, `cargo fw plan` lines, test configs for `burst` and `precise-pio`, docs | about 900 lines | C2 |
 | C4 | flashing over CAN (K-828), directly after C3 | own design first | C3 |
 | C5 | RP2350 | about 200 lines | a board to test on |
 | C6 | the similarity check (decision 2), API review, then publish or offer to Embassy | | C2, the user's word |
 
-C3 is built before C2 has run on a bench (user, 2026-12-21), so it may need
+C3 was built before C2 has run on a bench (user, 2026-12-21), so it may need
 rework after it.
 
 **The main risk** is the 8.8 us, of which the handler leaves about 1. If

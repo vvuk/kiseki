@@ -83,6 +83,8 @@ you named the target with `--port`, `--usb-path`, `--katapult-uuid`,
 | Sovol SV06 ACE main board | Katapult over a UART | none |
 | Eddy USB | the RP2040 ROM bootloader | copying a UF2 file |
 | SKR Pico V1.0 | the RP2040 ROM bootloader | copying a UF2 file |
+| Mellow Fly SHT36 V3 on USB | the RP2040 ROM bootloader | copying a UF2 file |
+| Mellow Fly SHT36 V3 on CAN | none | copying a UF2 file, over USB |
 
 A probe flash works for boards on USB. The tool cannot find a CAN or
 UART board for a probe flash, so those boards have no alternative; `debug-run`
@@ -518,6 +520,24 @@ ks-fw flash --config configs/printers/ender3-skr-mini-eddy.kdl --device eddy
 bootloader, writes and verifies the image, reboots the board and waits
 for it to come back.
 
+**A board on CAN.** An RP2040 board whose link is CAN (the Mellow Fly SHT36
+V3) cannot be flashed over the bus, and `ks-fw flash --device` refuses it.
+Without `--device`, `flash` skips the board, flashes the others and warns
+at the end that this one was not flashed. `ks-device bootloader` is refused
+too. Build its image from the printer's config and copy the file by hand:
+
+1. Run `cargo fw build --config <printer config> --device <name>`. The
+   `uf2:` line names the file.
+2. Turn the printer off and disconnect the board from its power and the
+   CAN cable.
+3. Hold the board's BOOT button while you plug its USB port into a
+   computer. A drive appears.
+4. Copy the `.uf2` file to the drive. The board restarts by itself.
+5. Unplug USB and connect the board again.
+
+On the SHT36 V3 the jumpers between the chip and the CAN and RS232 ports
+must be set to CAN.
+
 **An Eddy USB flashed with an earlier Kiseki** needs this flash once:
 its build hash changed when the RP2040 began to take the same build
 options as the STM32 boards (the `neopixel` option). Until then the
@@ -586,7 +606,9 @@ cargo fw flash --config configs/printers/ender3-skr-mini-eddy.kdl --out images  
 ```
 
 Without `--device`, `flash` writes every device of the config that has
-firmware; devices on a simulated board or a `sim` link are skipped.
+firmware; devices on a simulated board or a `sim` link are skipped. An
+RP2040 board on CAN is skipped too, with a warning at the end: flash it by
+hand ([RP2040 ROM bootloader](#rp2040-rom-bootloader)).
 Flashing every board in one run has not yet been tested on a printer.
 The run has three stages and stops at the first failure:
 
@@ -635,7 +657,7 @@ it, flash that device alone, with `--device NAME` and the flag.
 `--dry-run` prints every device's build and flash plan in the order of
 the flash; in a checkout it too needs `--out`. A config with exactly one
 device to write is flashed as with `--device`, and needs no `--out` in a
-checkout.
+checkout, unless it also has a board to flash by hand.
 
 `--out` means two things. With one device to write, it copies the image
 as `<config>-<device>.elf`. Without `--device` and with several devices,

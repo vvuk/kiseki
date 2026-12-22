@@ -52,7 +52,7 @@ the next target. Its config runs on the simulator and its images build.
 | BTT SKR Pico V1.0 | RP2040 | USB | built |
 | Sovol SV08 main board | STM32F103VE | USB | built: all six motors on four STEP ports and their driver lines; burst limit 2 steps per tick with six motors, 8 with the four Z as a joined motor group (estimates) |
 | Sovol SV08 toolhead | STM32F103CB | USB | partly built: the image builds; its board facts (heater polarity, thermistor pull-up, crystal, Katapult offset, driver values) are placeholders |
-| Mellow Fly SHT36 V3, Plus, Max | RP2040 | USB | partly built: the extruder and its TMC2209, the heater, fans, thermistors, inputs, RGB chain and LDC1612; not its accelerometer and MAX31865 (no SPI) or CAN |
+| Mellow Fly SHT36 V3, Plus, Max | RP2040 | USB or CAN | partly built: the extruder and its TMC2209, the heater, fans, thermistors, inputs, RGB chain (USB only) and LDC1612; not its accelerometer and MAX31865 (no SPI) |
 
 The two SV06 ACE boards have board files and a printer config that runs
 on the simulator. The main board's image builds from that config: its
@@ -80,8 +80,8 @@ several ports, 1 step per 10 kHz tick with all six driven: an estimate,
 unmeasured). The whole board's image builds within the F103 frame and
 size budgets ([`fw/README.md`](../../fw/README.md) "Sovol SV08
 boards"). The SHT36
-V3's image builds from its board file over USB, its extruder's driver on
-a PIO line; it has no SPI and no CAN
+V3's image builds from its board file for USB and CAN, its extruder's
+driver on a PIO line; it has no SPI
 ([`docs/rp2040.md`](../rp2040.md) "What the image drives").
 
 Image sizes and their budgets are in "Size" in
@@ -96,6 +96,7 @@ Image sizes and their budgets are in "Size" in
 | CAN link on the STM32F103 | tested | [chapter 3](03-wire-protocol.md) |
 | CAN link on the STM32G0 (EBB36) | built | [chapter 3](03-wire-protocol.md) |
 | CAN link on the STM32F4 (Octopus V1.1 F407, F446, F429) | built | `fw/README.md` "STM32F4 and GD32F425" |
+| CAN link on the RP2040, the controller by PIO (SHT36 V3) | built | `docs/rp2040.md` "CAN link" |
 | USB link on the STM32F103 (SV06 ACE toolhead) | built | `fw/README.md` |
 | UART link on the STM32F4 (SV06 ACE main board) | built | `fw/README.md` "UART link" |
 | CAN bridge in a main board, STM32H750 | tested | `docs/gs-usb-interface.md` |
@@ -239,7 +240,7 @@ Image sizes and their budgets are in "Size" in
 | housekeeping in an interrupt of its own; a second core | `docs/proposals/firmware-contexts-proposal.md` |
 | an RP2040 main board (BTT SKR Pico V1.0; the `burst` and `precise-pio` step outputs with the motion tick on core 1 are built): the simulator's model of the PIO step output's timing (it runs `burst`-shaped) is designed, not built | `docs/proposals/rp2040-motion-proposal.md`, `docs/proposals/rp2040-pio-step-redesign.md` |
 | lighter USB traffic on a shared hub | `docs/proposals/usb-traffic-proposal.md` |
-| a CAN link on the RP2040, by PIO (the controller's crate `fw/rp-pio-can` is built, the link is not) | `docs/proposals/rp2040-can-proposal.md` |
+| flashing an RP2040 over CAN, and the CAN link on the RP2350 | `docs/proposals/rp2040-can-proposal.md` |
 | a firmware backup of an RP2040 through its ROM bootloader | `docs/proposals/firmware-backup-proposal.md` |
 | config overlays and conditionals | `docs/config.md` |
 

@@ -62,7 +62,8 @@ board's image builds with all six motors on their four STEP ports
 (`fw/test-configs/sv08-main.kdl`: six driver lines); the tests of K-1225
 flash it, and the inspection test (K-1218) stays on the
 stock firmware or Katapult in place. The SHT36's image builds for USB
-(`cargo fw build --board mellow-fly-sht36-v3`; `docs/rp2040.md` "What the
+(`cargo fw build --board mellow-fly-sht36-v3`) and for CAN (with
+`--config-node 'link "can"'`; `docs/rp2040.md` "What the
 image drives") and goes on through the ROM bootloader (hold BOOT), which
 replaces Mellow's Katapult. Its inspection test is done before the first
 flash. The facts to read are the ones the board files mark
