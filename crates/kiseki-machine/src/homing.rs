@@ -431,6 +431,9 @@ impl Inner {
         // unhomed every axis anyway; counting it keeps the G-code layer's
         // clearing on the safe side.
         *moved_out |= moved || matches!(r, Ok(_) | Err(MachineError::Faulted(_)));
+        if moved || r.is_ok() {
+            self.mute_offsets(Some(axis), "home");
+        }
         match r {
             Ok(r) => {
                 if axis == Axis::Z {
@@ -1314,6 +1317,7 @@ impl Inner {
                 ),
             ));
         }
+        self.mute_offsets(Some(axis), "home");
         let ai = axis.index();
         let start: Vec<f64> = self.motors.iter().map(|m| m.mm()).collect();
         let mut at: Vec<f64> = start.clone();

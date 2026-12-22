@@ -455,6 +455,247 @@ impl Open {
     }
 }
 
+/// What a fitted segment must keep ([`Fitter`]).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct FitLimits {
+    tolerance: f64,
+    max_n: u64,
+    cap: f64,
+}
+
+impl FitLimits {
+    pub(crate) fn new(tolerance: f64, max_chunk: u32, cap: f64) -> Self {
+        Self {
+            tolerance: tolerance.max(1e-6),
+            max_n: u64::from(max_chunk).clamp(1, FIT_CUBIC_MAX),
+            // Half of what the planner keeps free (`STEP_MARGIN`): a motion
+            // at its limit must not be cut into single samples.
+            cap: cap * (1.0 + crate::machine::STEP_MARGIN) / 2.0,
+        }
+    }
+}
+
+/// A segment found by [`Fitter::next_segment`].
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Fitted {
+    /// First sample and samples.
+    pub k_first: u64,
+    pub n: u64,
+    /// The emitted polynomial's `[a1, a2, a3]` in samples from the one
+    /// before `k_first` (`a0` is the exact position carried in).
+    c: [f64; 3],
+    /// The ideal at its last sample.
+    pub end: f64,
+}
+
+/// Greedy fit of a trajectory given sample by sample (a motor with a
+/// `motor-offset` stage, `crate::offset`): from the exact position carried
+/// in, the longest polynomial that stays within the tolerance of every
+/// sample. Knows nothing of the pieces the samples came from, so a segment
+/// may span them, and a corner is where one ends. The samples of the last,
+/// still growing segment are kept until more arrive.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Fitter {
+    /// Ideal positions: `y[at]` is the sample before the open segment.
+    y: Vec<f64>,
+    at: usize,
+    /// The sample `y[at]` belongs to.
+    k0: u64,
+    /// Samples the open segment covers so far (0: none), its polynomial.
+    n: u64,
+    c: [f64; 3],
+    /// Length of the last segment (the search starts near it).
+    last_n: u64,
+}
+
+impl Fitter {
+    /// Start at sample `k0`, whose ideal is `y0`.
+    pub(crate) fn start(&mut self, k0: u64, y0: f64) {
+        self.y.clear();
+        self.y.push(y0);
+        (self.at, self.k0, self.n) = (0, k0, 0);
+    }
+
+    /// Samples given and not in a finished segment.
+    pub(crate) fn waiting(&self) -> u64 {
+        (self.y.len() - self.at).saturating_sub(1) as u64
+    }
+
+    /// Give the next samples.
+    pub(crate) fn extend(&mut self, y: impl Iterator<Item = f64>) {
+        self.room().extend(y);
+    }
+
+    /// Where the next samples are appended.
+    pub(crate) fn room(&mut self) -> &mut Vec<f64> {
+        self.y.drain(..self.at);
+        self.at = 0;
+        &mut self.y
+    }
+
+    /// The next finished segment, from the exact position `p`: the longest
+    /// that fits, once samples beyond it are known. `None`: every sample is
+    /// in the open segment.
+    pub(crate) fn next_segment(&mut self, p: f64, lim: &FitLimits) -> Option<Fitted> {
+        let avail = self.waiting();
+        let top = avail.min(lim.max_n);
+        if self.n < top {
+            let y = &self.y[self.at..];
+            // Doubling from the last length, then bisection.
+            let (mut lo, mut hi) = (self.n, top + 1);
+            let mut guess = (2 * lo).max(self.last_n).clamp(lo + 1, top);
+            loop {
+                match fit_samples(y, p, guess, lim) {
+                    Some(c) => {
+                        (lo, self.c) = (guess, c);
+                        if guess == top {
+                            break;
+                        }
+                        guess = (2 * guess).min(top);
+                    }
+                    None => {
+                        hi = guess;
+                        break;
+                    }
+                }
+            }
+            while hi - lo > 1 && lo < top {
+                let mid = lo + (hi - lo) / 2;
+                match fit_samples(y, p, mid, lim) {
+                    Some(c) => (lo, self.c) = (mid, c),
+                    None => hi = mid,
+                }
+            }
+            self.n = lo;
+        }
+        (self.n < avail).then(|| self.take())
+    }
+
+    /// The open segment as it is (`None`: no samples wait). Call after
+    /// [`Self::next_segment`] gave `None`.
+    pub(crate) fn flush(&mut self) -> Option<Fitted> {
+        (self.n > 0).then(|| self.take())
+    }
+
+    fn take(&mut self) -> Fitted {
+        let n = self.n;
+        self.at += n as usize;
+        let f = Fitted {
+            k_first: self.k0 + 1,
+            n,
+            c: self.c,
+            end: self.y[self.at],
+        };
+        self.k0 += n;
+        self.last_n = n;
+        self.n = 0;
+        f
+    }
+}
+
+/// The polynomial over `n` samples through `y[0]` (the ideal at the sample
+/// before), `y[n]` and, for more than two samples, `y` at a third and two
+/// thirds, plus the anchoring line from the exact position `p`:
+/// `[a1, a2, a3]`, when it stays within `tolerance + min(|p - y[0]|,
+/// KINK_TOLERANCE)` of `y[1..=n]`, within the evaluator's cubic bound and
+/// below the cap. One sample always fits (its step is checked when it is
+/// emitted).
+fn fit_samples(y: &[f64], p: f64, n: u64, lim: &FitLimits) -> Option<[f64; 3]> {
+    let nu = n as usize;
+    if n == 1 {
+        return Some([y[1] - p, 0.0, 0.0]);
+    }
+    let f0 = y[0];
+    let nf = n as f64;
+    let (b, c, e) = if n == 2 {
+        let c = ((y[2] - f0) - 2.0 * (y[1] - f0)) / 2.0;
+        (y[1] - f0 - c, c, 0.0)
+    } else {
+        // b i + c i² + e i³ = y - f0 at i = i1, i2, n (as `fit_with`).
+        let (i1, i2) = (nu / 3, 2 * nu / 3);
+        let (x1, x2) = (i1 as f64, i2 as f64);
+        let (z1, z2, z3) = ((y[i1] - f0) / x1, (y[i2] - f0) / x2, (y[nu] - f0) / nf);
+        let z12 = (z2 - z1) / (x2 - x1);
+        let z23 = (z3 - z2) / (nf - x2);
+        let e = (z23 - z12) / (nf - x1);
+        let c = z12 - e * (x1 + x2);
+        (z1 - c * x1 - e * x1 * x1, c, e)
+    };
+    let carry = p - f0;
+    let a1 = b - carry / nf;
+    let (d1, d2, d3) = (a1 + c + e, 2.0 * c + 6.0 * e, 6.0 * e);
+    let bound = d1.abs() + nf * d2.abs() + nf * (nf - 1.0) / 2.0 * d3.abs();
+    // Also refuses what is not finite.
+    if !bound.is_finite() || bound > CUBIC_D1_BOUND {
+        return None;
+    }
+    let q = Quad {
+        k0: 0,
+        a0: p,
+        a1,
+        a2: c,
+        a3: e,
+    };
+    if q.peak_step(n) > lim.cap {
+        return None;
+    }
+    let limit = lim.tolerance + carry.abs().min(KINK_TOLERANCE);
+    (1..=nu)
+        .all(|i| (q.at_f(i as f64) - y[i]).abs() <= limit)
+        .then_some([a1, c, e])
+}
+
+/// Samples of a motor with a stage that wait for it: one quadratic, and the
+/// control values of the move they belong to.
+#[derive(Debug, Clone)]
+struct Interval {
+    ka: u64,
+    kb: u64,
+    grid: SampleGrid,
+    q: Quad,
+    controls: std::sync::Arc<[f64]>,
+    /// The run ends with it.
+    last: bool,
+}
+
+/// A motor's `motor-offset` stage in a run ([`MotorGen::add_interval`]).
+///
+/// The stage runs once per sample, so a slow move of a minute costs it as
+/// much as a hundred short ones. Moves are committed whole all the same:
+/// their samples wait in `todo` and are evaluated as print time comes near
+/// ([`DeviceGen::advance`]).
+#[derive(Debug, Clone)]
+pub(crate) struct Staged {
+    pub og: crate::offset::OffsetGen,
+    /// The generator as it would run without the stage: only its segment
+    /// counts are used (what the motion alone costs). Fed at commit.
+    pub base: MotorGen,
+    /// The control values of the moves committed from now on.
+    pub controls: std::sync::Arc<[f64]>,
+    todo: VecDeque<Interval>,
+    fit: Fitter,
+    /// The run's end needs standing samples for the offset to reach zero.
+    unsettled: bool,
+    /// The run's last interval is evaluated: the samples the motor has to
+    /// stand after it.
+    ended: Option<u64>,
+    /// Moving segments accounted so far.
+    seen: u64,
+}
+
+impl Staged {
+    /// Account for the segments since the last call (`sent`: the motor's
+    /// count now), over `dt` s.
+    fn account(&mut self, sent: u64, dt: f64) {
+        self.og.spend(dt, sent - self.seen);
+        self.seen = sent;
+    }
+}
+
+/// Samples of the final segment of a run with a stage: the whole-microstep
+/// target is at most half a microstep from the commanded end.
+const CLOSE_SAMPLES: u64 = 16;
+
 /// Why a segment could not be built (a planning error: the caller faults).
 #[derive(Debug, Clone, PartialEq)]
 pub struct GenError(pub String);
@@ -494,6 +735,12 @@ pub struct MotorGen {
     /// How segments are fitted.
     pub fit: FitOptions,
     open: Option<Open>,
+    /// `open` is the run's last interval, to end at rest
+    /// ([`DeviceGen::close_rest`]).
+    final_open: bool,
+    /// The motor's `motor-offset` stage in this run (`crate::offset`);
+    /// `None`: the generator is exactly the one without stages.
+    pub(crate) stage: Option<Box<Staged>>,
 }
 
 impl MotorGen {
@@ -515,7 +762,363 @@ impl MotorGen {
             cubics: 0,
             fit: FitOptions::DEFAULT,
             open: None,
+            final_open: false,
+            stage: None,
         }
+    }
+
+    /// Run this motor through `og` (before any sample is given).
+    pub(crate) fn set_stage(&mut self, og: crate::offset::OffsetGen) {
+        let base = self.clone();
+        self.stage = Some(Box::new(Staged {
+            og,
+            base,
+            controls: std::sync::Arc::new([]),
+            todo: VecDeque::new(),
+            fit: Fitter::default(),
+            unsettled: false,
+            ended: None,
+            seen: 0,
+        }));
+    }
+
+    /// Moving segments ([`Self::moving`]) of the motion alone, without
+    /// what a stage adds.
+    pub(crate) fn base_moving(&self) -> u64 {
+        self.stage.as_ref().map_or(self.moving, |s| s.base.moving)
+    }
+
+    /// Add the samples `ka..kb` of an ideal trajectory that is one
+    /// quadratic over them (`quad` as for [`Self::add_with`]) on `grid`.
+    /// With a stage they wait for [`DeviceGen::advance`].
+    pub(crate) fn add_interval(
+        &mut self,
+        ka: u64,
+        kb: u64,
+        grid: &SampleGrid,
+        quad: impl Fn(u64) -> Quad,
+    ) -> Result<(), GenError> {
+        let Some(st) = &mut self.stage else {
+            return self.add_with(ka, kb, quad);
+        };
+        if kb > ka {
+            st.todo.push_back(Interval {
+                ka,
+                kb,
+                grid: *grid,
+                q: quad(ka),
+                controls: st.controls.clone(),
+                last: false,
+            });
+            let _ = st.base.add_with(ka, kb, quad);
+            st.base.out.clear();
+        }
+        Ok(())
+    }
+
+    /// The last interval of a run ([`DeviceGen::close_rest`] comes next).
+    pub(crate) fn add_closing(
+        &mut self,
+        ka: u64,
+        kb: u64,
+        grid: &SampleGrid,
+        quad: impl Fn(u64) -> Quad,
+    ) -> Result<(), GenError> {
+        match &mut self.stage {
+            None => self.close()?,
+            Some(st) => {
+                let _ = st.base.close();
+            }
+        }
+        self.add_interval(ka, kb, grid, quad)
+    }
+
+    /// Evaluate the stage for the waiting samples that are `due`, in
+    /// windows of [`crate::offset::WINDOW`]; the last interval of a run as a
+    /// whole. What the stage has no part in goes on at once.
+    fn advance(
+        &mut self,
+        due: &impl Fn(u64) -> bool,
+        time: &mut crate::offset::EvalTime,
+    ) -> Result<(), GenError> {
+        let Some(mut st) = self.stage.take() else {
+            return Ok(());
+        };
+        let r = self.advance_staged(&mut st, due, time);
+        self.stage = Some(st);
+        r
+    }
+
+    fn advance_staged(
+        &mut self,
+        st: &mut Staged,
+        due: &impl Fn(u64) -> bool,
+        time: &mut crate::offset::EvalTime,
+    ) -> Result<(), GenError> {
+        while let Some(iv) = st.todo.front_mut() {
+            // No stage any more, or the motor stands with no offset: a
+            // stage's offset is zero then, and standing intervals merge as
+            // they do without one.
+            let free = !st.og.engaged() || (iv.q.flat() && st.og.off == 0.0);
+            if !free && !due(iv.ka) {
+                break;
+            }
+            let mut now = iv.clone();
+            if !free && !iv.last {
+                now.kb = iv.kb.min(iv.ka + crate::offset::WINDOW);
+            }
+            if now.kb == iv.kb {
+                st.todo.pop_front();
+            } else {
+                iv.ka = now.kb;
+            }
+            if now.last {
+                st.ended = Some(self.staged_closing(st, &now, free, time)?);
+            } else if free {
+                self.uncorrected(st, &now)?;
+            } else {
+                // The host leads the offset to zero where the motor
+                // stands: nothing depends on the stage doing so.
+                let zero_at = now.q.flat().then_some(now.ka);
+                self.correct(st, &now, zero_at, time)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The samples of `iv` without an offset.
+    fn uncorrected(&mut self, st: &mut Staged, iv: &Interval) -> Result<(), GenError> {
+        self.flush_fit(st)?;
+        self.add_with(iv.ka, iv.kb, |_| iv.q)?;
+        st.account(self.moving, (iv.kb - iv.ka) as f64 * iv.grid.period);
+        Ok(())
+    }
+
+    /// The last interval of a run: the samples each motor of the device
+    /// must stand afterwards, 0 as a rule.
+    ///
+    /// A stage's offset has to be zero at the end, and may move at
+    /// `max_rate` only (the planner left room for no more). It is led to
+    /// zero ahead of the last [`CLOSE_SAMPLES`]; where the interval is too
+    /// short for what is carried in, the motor stands a few samples more
+    /// while it goes to zero.
+    fn staged_closing(
+        &mut self,
+        st: &mut Staged,
+        iv: &Interval,
+        free: bool,
+        time: &mut crate::offset::EvalTime,
+    ) -> Result<u64, GenError> {
+        let kc = iv.kb.saturating_sub(CLOSE_SAMPLES).max(iv.ka);
+        let mut rest = iv.clone();
+        if !free && kc > iv.ka {
+            rest.ka = kc;
+            let zero_at = if iv.q.flat() { iv.ka } else { kc - 1 };
+            let mut a = iv.clone();
+            while a.ka < kc {
+                a.kb = kc.min(a.ka + crate::offset::WINDOW);
+                self.correct(st, &a, Some(zero_at), time)?;
+                a.ka = a.kb;
+            }
+        }
+        if st.og.off == 0.0 {
+            // What is left is the motion alone: one open segment, which
+            // `close_at_rest` replaces.
+            self.flush_fit(st)?;
+            self.close_open()?;
+            self.uncorrected(st, &rest)?;
+            self.final_open = true;
+            return Ok(0);
+        }
+        self.correct(st, &rest, Some(rest.ka), time)?;
+        st.unsettled = true;
+        Ok(st.og.settle_samples(iv.grid.period) + CLOSE_SAMPLES)
+    }
+
+    /// End the stream on `target` after the last interval (up to sample
+    /// `kb`), standing `settle` samples more (the most any motor of the
+    /// device needs).
+    fn close_rest(
+        &mut self,
+        kb: u64,
+        settle: u64,
+        grid: &SampleGrid,
+        target: RawPosition,
+        time: &mut crate::offset::EvalTime,
+    ) -> Result<(), GenError> {
+        if let Some(mut st) = self.stage.take() {
+            let r = if st.unsettled {
+                self.settle(&mut st, kb, settle, grid, time)
+            } else {
+                Ok(())
+            };
+            let unsettled = st.unsettled;
+            self.stage = Some(st);
+            r?;
+            if unsettled {
+                self.close_at_rest(target)?;
+                return self.account_end();
+            }
+        }
+        if std::mem::take(&mut self.final_open) {
+            self.close_at_rest(target)?;
+        }
+        if settle > 0 {
+            self.stand(kb, settle);
+            self.close_at_rest(target)?;
+        }
+        self.account_end()
+    }
+
+    fn account_end(&mut self) -> Result<(), GenError> {
+        if let Some(st) = &mut self.stage {
+            st.account(self.moving, 0.0);
+        }
+        Ok(())
+    }
+
+    /// The offset goes to zero while the motor stands from sample `kb` on;
+    /// the last [`CLOSE_SAMPLES`] of `settle` are left open for the final
+    /// segment.
+    fn settle(
+        &mut self,
+        st: &mut Staged,
+        kb: u64,
+        settle: u64,
+        grid: &SampleGrid,
+        time: &mut crate::offset::EvalTime,
+    ) -> Result<(), GenError> {
+        // Where the motion alone ended: the last ideal less its offset.
+        let at = st.fit.y.last().copied().unwrap_or(raw_f64(self.tail)) - st.og.off;
+        let kc = kb + settle.saturating_sub(CLOSE_SAMPLES);
+        let still = Interval {
+            ka: kb,
+            kb: kc,
+            grid: *grid,
+            q: Quad {
+                k0: kb,
+                a0: at,
+                a1: 0.0,
+                a2: 0.0,
+                a3: 0.0,
+            },
+            controls: st.controls.clone(),
+            last: true,
+        };
+        // The stage is not called: the offset is on its way to zero.
+        self.correct(st, &still, Some(kb), time)?;
+        self.flush_fit(st)?;
+        self.close_open()?;
+        self.stand(kc, kb + settle - kc);
+        Ok(())
+    }
+
+    /// An open segment of `n` samples from `k` in which the motor stands.
+    fn stand(&mut self, k: u64, n: u64) {
+        let p = raw_f64(self.tail);
+        let q = Quad {
+            k0: k,
+            a0: p,
+            a1: 0.0,
+            a2: 0.0,
+            a3: 0.0,
+        };
+        self.open = Some(Open {
+            k_first: k,
+            n,
+            quad: q,
+            end_ideal: p,
+            parts: vec![(q, k, k + n - 1)],
+            start: p,
+        });
+    }
+
+    /// The samples of `iv` plus the stage's offset, fitted; `zero_at` as
+    /// [`crate::offset::Span::zero_at`].
+    fn correct(
+        &mut self,
+        st: &mut Staged,
+        iv: &Interval,
+        zero_at: Option<u64>,
+        time: &mut crate::offset::EvalTime,
+    ) -> Result<(), GenError> {
+        let Some(before) = iv.ka.checked_sub(1) else {
+            return Err(GenError("a stage's samples start at 1".into()));
+        };
+        self.close_open()?;
+        if st.fit.waiting() == 0 {
+            // Every segment ends on its ideal (up to rounding).
+            st.fit.start(before, raw_f64(self.tail));
+        }
+        let (q, period) = (iv.q, iv.grid.period);
+        let base = |k: u64| {
+            let i = k as f64 - q.k0 as f64;
+            (q.at(k), (q.a1 + i * (2.0 * q.a2 + 3.0 * i * q.a3)) / period)
+        };
+        let span = crate::offset::Span {
+            from: iv.ka,
+            to: iv.kb,
+            t0: iv.grid.t(iv.ka),
+            period,
+            zero_at,
+            cap: self.cap,
+        };
+        st.og.fill(span, &iv.controls, base, st.fit.room(), time);
+        self.emit_fitted(st)?;
+        st.account(self.moving, (iv.kb - iv.ka) as f64 * period);
+        Ok(())
+    }
+
+    /// Emit every finished segment of the stage's fit.
+    fn emit_fitted(&mut self, st: &mut Staged) -> Result<(), GenError> {
+        let lim = FitLimits::new(self.tolerance, self.max_chunk, self.cap);
+        while let Some(f) = st.fit.next_segment(raw_f64(self.tail), &lim) {
+            self.emit_fit(f)?;
+        }
+        Ok(())
+    }
+
+    /// Emit what the stage's fit still holds.
+    fn flush_fit(&mut self, st: &mut Staged) -> Result<(), GenError> {
+        match st.fit.flush() {
+            Some(f) => self.emit_fit(f),
+            None => Ok(()),
+        }
+    }
+
+    fn emit_fit(&mut self, f: Fitted) -> Result<(), GenError> {
+        let start = raw_f64(self.tail);
+        let quad = Quad {
+            k0: f.k_first - 1,
+            a0: start,
+            a1: f.c[0],
+            a2: f.c[1],
+            a3: f.c[2],
+        };
+        self.open = Some(Open {
+            k_first: f.k_first,
+            n: f.n,
+            quad,
+            end_ideal: f.end,
+            parts: vec![(quad, f.k_first, f.k_first + f.n - 1)],
+            start,
+        });
+        self.close_open()
+    }
+
+    /// Emit the open segment when its first sample is before `due`
+    /// (`due(k)`), so the device gets it in time.
+    fn close_due(&mut self, due: impl Fn(u64) -> bool) -> Result<(), GenError> {
+        if let Some(st) = &mut self.stage
+            && st.base.open_first().is_some_and(&due)
+        {
+            let _ = st.base.close();
+            st.base.out.clear();
+        }
+        if self.open_first().is_some_and(due) {
+            self.close()?;
+        }
+        Ok(())
     }
 
     /// Add the samples `ka..kb` of piece `p` (`ka` must follow the samples
@@ -643,6 +1246,15 @@ impl MotorGen {
 
     /// Emit the open segment (if any).
     pub fn close(&mut self) -> Result<(), GenError> {
+        if let Some(mut st) = self.stage.take() {
+            let r = self.flush_fit(&mut st);
+            self.stage = Some(st);
+            r?;
+        }
+        self.close_open()
+    }
+
+    fn close_open(&mut self) -> Result<(), GenError> {
         let Some(o) = self.open.take() else {
             return Ok(());
         };
@@ -757,12 +1369,17 @@ impl MotorGen {
 
     /// First sample of the open (not yet emitted) segment.
     pub fn open_first(&self) -> Option<u64> {
-        self.open.as_ref().map(|o| o.k_first)
+        match (&self.open, &self.stage) {
+            (Some(o), _) => Some(o.k_first),
+            (None, Some(s)) if s.fit.waiting() > 0 => Some(s.fit.k0 + 1),
+            _ => None,
+        }
     }
 
     /// Samples given but not emitted yet.
     pub fn open_samples(&self) -> u64 {
-        self.open.as_ref().map_or(0, |o| o.n)
+        let fit = self.stage.as_ref().map_or(0, |s| s.fit.waiting());
+        self.open.as_ref().map_or(0, |o| o.n) + fit
     }
 }
 
@@ -789,9 +1406,32 @@ pub struct DeviceGen {
     pub next_k: u64,
     /// Motors (machine motor index, generator).
     pub motors: Vec<(usize, MotorGen)>,
+    /// The run's end, while a stage has samples before it to evaluate.
+    closing: Option<Closing>,
+}
+
+/// The end of a run that waits for a stage ([`DeviceGen::close_rest`]).
+#[derive(Debug, Clone)]
+struct Closing {
+    /// The sample after the last interval, and its grid.
+    kb: u64,
+    grid: SampleGrid,
+    targets: Vec<RawPosition>,
+    /// A motor's last segment had to go out already
+    /// ([`DeviceGen::close_due`]).
+    early: bool,
 }
 
 impl DeviceGen {
+    /// A device whose motors stand, before sample 1.
+    pub fn new(motors: Vec<(usize, MotorGen)>) -> Self {
+        Self {
+            next_k: 1,
+            motors,
+            closing: None,
+        }
+    }
+
     /// Give piece `p` to every motor; the last piece of a run gets at least
     /// one sample and is closed at rest onto `rest_targets` (per motor, in
     /// order). Returns the samples given.
@@ -805,20 +1445,114 @@ impl DeviceGen {
         let mut kb = grid.first_at_or_after(p.t1(), ka);
         if rest_targets.is_some() {
             kb = kb.max(ka + 1);
-            for (_, m) in &mut self.motors {
-                m.close()?;
-            }
         }
         for (_, m) in &mut self.motors {
-            m.add(p, grid, ka, kb)?;
+            let map = m.map;
+            let quad = |k| piece_quad(&map, p, grid, k);
+            if rest_targets.is_some() {
+                m.add_closing(ka, kb, grid, quad)?;
+            } else {
+                m.add_interval(ka, kb, grid, quad)?;
+            }
         }
-        if let Some(t) = rest_targets {
-            for ((_, m), &t) in self.motors.iter_mut().zip(t) {
+        match rest_targets {
+            Some(t) => self.close_rest(kb, grid, t)?,
+            None => self.next_k = kb,
+        }
+        Ok(self.next_k - ka)
+    }
+
+    /// End every motor on its target after the run's last interval (up to
+    /// sample `kb`). With a stage on the device this waits until
+    /// [`Self::advance`] has evaluated it: only then is known whether the
+    /// motors, which share their samples, have to stand a little longer.
+    pub(crate) fn close_rest(
+        &mut self,
+        kb: u64,
+        grid: &SampleGrid,
+        targets: &[RawPosition],
+    ) -> Result<(), GenError> {
+        if targets.len() != self.motors.len() {
+            return Err(GenError(
+                "no rest target for a motor of the device".to_string(),
+            ));
+        }
+        let staged = self.motors.iter().any(|(_, m)| m.stage.is_some());
+        for ((_, m), &t) in self.motors.iter_mut().zip(targets) {
+            if let Some(st) = &mut m.stage {
+                let _ = st.base.close_at_rest(t);
+                st.base.out.clear();
+                if let Some(iv) = st.todo.back_mut() {
+                    iv.last = true;
+                }
+            } else if staged {
+                m.final_open = true;
+            } else {
                 m.close_at_rest(t)?;
             }
         }
         self.next_k = kb;
-        Ok(kb - ka)
+        self.closing = staged.then(|| Closing {
+            kb,
+            grid: *grid,
+            targets: targets.to_vec(),
+            early: false,
+        });
+        Ok(())
+    }
+
+    /// Every segment up to the run's end is made (false only while a stage
+    /// has a run's last samples to evaluate).
+    pub(crate) fn closed(&self) -> bool {
+        self.closing.is_none()
+    }
+
+    /// Evaluate the stages for the samples that are `due`. When that ends a
+    /// run: the samples the motors stand after its last move, else `None`.
+    pub(crate) fn advance(
+        &mut self,
+        due: impl Fn(u64) -> bool,
+        time: &mut crate::offset::EvalTime,
+    ) -> Result<Option<u64>, GenError> {
+        for (_, m) in &mut self.motors {
+            m.advance(&due, time)?;
+        }
+        let ended = self
+            .motors
+            .iter()
+            .filter_map(|(_, m)| m.stage.as_ref())
+            .try_fold(0, |a: u64, st| Some(a.max(st.ended?)));
+        let (Some(mut settle), Some(c)) = (ended, self.closing.take_if(|_| ended.is_some())) else {
+            return Ok(None);
+        };
+        if c.early {
+            settle = settle.max(CLOSE_SAMPLES);
+        }
+        for ((_, m), &t) in self.motors.iter_mut().zip(&c.targets) {
+            m.close_rest(c.kb, settle, &c.grid, t, time)?;
+        }
+        self.next_k = c.kb + settle;
+        Ok(Some(settle))
+    }
+
+    /// Emit every open segment whose first sample is `due`, so the device
+    /// gets it in time. A motor whose last segment is due while the run's
+    /// end still waits for a stage gets it now, at rest on its target; the
+    /// end then comes with a segment in which every motor stands.
+    pub(crate) fn close_due(&mut self, due: impl Fn(u64) -> bool) -> Result<(), GenError> {
+        for (j, (_, m)) in self.motors.iter_mut().enumerate() {
+            if !m.final_open {
+                m.close_due(&due)?;
+            } else if let Some(c) = &mut self.closing
+                && let Some(&t) = c.targets.get(j)
+                && m.open_first().is_some_and(&due)
+            {
+                m.close_at_rest(t)?;
+                m.final_open = false;
+                c.early = true;
+            }
+        }
+        Ok(())
     }
 
     /// Close every motor's open segment (end of a commit batch).
@@ -835,6 +1569,67 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
     use super::*;
     use kiseki_motion_eval::state_after;
+
+    /// The streaming fit of a sine on a line with a corner, however the
+    /// samples are cut into calls: every sample in one segment, within the
+    /// tolerance plus the carried rounding, each segment starting where the
+    /// one before ended; and a line is one segment.
+    #[test]
+    fn the_streaming_fit_keeps_the_tolerance_across_calls() {
+        let lim = FitLimits::new(0.1, 1 << 24, 3.0);
+        let ideal = |k: u64| {
+            let x = k as f64;
+            let line = if k < 1500 { 0.8 * x } else { 2400.0 - 0.8 * x };
+            line + 2.0 * (x / 13.0).sin()
+        };
+        let mut runs = Vec::new();
+        for chunk in [1u64, 7, 256, 3000] {
+            let mut f = Fitter::default();
+            let mut p = ideal(0);
+            f.start(0, p);
+            let (mut next, mut segs, mut k) = (1, Vec::new(), 0);
+            while next <= 3000 {
+                let to = (next + chunk).min(3001);
+                f.extend((next..to).map(ideal));
+                next = to;
+                loop {
+                    let g = match f.next_segment(p, &lim) {
+                        Some(g) => g,
+                        None if next > 3000 => match f.flush() {
+                            Some(g) => g,
+                            None => break,
+                        },
+                        None => break,
+                    };
+                    assert_eq!(g.k_first, k + 1);
+                    for i in 1..=g.n {
+                        let t = i as f64;
+                        let y = p + t * (g.c[0] + t * (g.c[1] + t * g.c[2]));
+                        let e = (y - ideal(k + i)).abs();
+                        // One sample goes to its ideal exactly.
+                        assert!(e <= 0.1 + 1e-9, "{chunk}: {e} at {}", k + i);
+                    }
+                    k += g.n;
+                    p = ideal(k);
+                    segs.push(g.n);
+                }
+            }
+            assert_eq!(k, 3000, "chunk {chunk}");
+            assert_eq!(f.waiting(), 0);
+            runs.push(segs.len());
+        }
+        println!("segments by chunk: {runs:?}");
+        let (lo, hi) = (runs.iter().min().unwrap(), runs.iter().max().unwrap());
+        assert!(hi - lo <= hi / 10, "{runs:?}");
+
+        let mut f = Fitter::default();
+        f.start(0, 0.5);
+        for k in 1..=5000u64 {
+            f.extend(std::iter::once(0.5 + 0.7 * k as f64));
+            assert!(f.next_segment(0.5, &lim).is_none());
+        }
+        assert_eq!(f.flush().unwrap().n, 5000);
+    }
 
     /// A motor along a polyline of `chords` pieces of `len` samples with
     /// alternating per-sample velocities `v[0]`, `v[1]`: the generator's

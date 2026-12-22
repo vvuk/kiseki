@@ -273,8 +273,9 @@ impl FailedThread {
 /// The process's panic hook (`ks-printer` installs it; tests install
 /// the same): runs on the panicking thread before it unwinds (it may hold
 /// any lock). It prints the panic with `default`; then, unless the thread
-/// runs contained monitor-feed code ([`monitor::contained`]: that panic
-/// only turns the feed off), it records the thread in `failed` without
+/// runs contained code ([`kiseki_machine::contain`]: a panic in the monitor
+/// feed only turns the feed off, one in a motion stage only the stage), it
+/// records the thread in `failed` without
 /// taking a lock and calls `on_failure` (the exit timer), nothing else.
 pub fn panic_hook(
     default: Box<dyn Fn(&std::panic::PanicHookInfo<'_>) + Send + Sync>,
@@ -283,7 +284,7 @@ pub fn panic_hook(
 ) -> Box<dyn Fn(&std::panic::PanicHookInfo<'_>) + Send + Sync> {
     Box::new(move |info| {
         default(info);
-        if monitor::contained() {
+        if kiseki_machine::contain::contained() {
             return;
         }
         failed.record(std::thread::current().name().unwrap_or("unnamed"));

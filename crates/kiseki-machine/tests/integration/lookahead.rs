@@ -303,10 +303,8 @@ fn sampled_segments_follow_the_ideal_trajectory() {
             })
             .collect();
         let start: Vec<i128> = maps.iter().map(|m| m.target(pts[0])).collect();
-        let mut dg = DeviceGen {
-            next_k: 1,
-            motors: maps
-                .iter()
+        let mut dg = DeviceGen::new(
+            maps.iter()
                 .zip(&start)
                 .enumerate()
                 .map(|(i, (m, &s))| {
@@ -315,7 +313,7 @@ fn sampled_segments_follow_the_ideal_trajectory() {
                     (i, g)
                 })
                 .collect(),
-        };
+        );
         let end = *pts.last().unwrap();
         let targets: Vec<i128> = maps.iter().map(|m| m.target(end)).collect();
         for (i, p) in all.iter().enumerate() {

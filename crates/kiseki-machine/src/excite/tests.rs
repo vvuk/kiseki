@@ -141,13 +141,10 @@ fn emitted_segments_follow_the_ideal_within_the_rounding_bound() {
         k_ref: 1,
         period: 1.0 / 20_000.0 * (1.0 + 37e-6), // a drifting device clock
     };
-    let mut tg = DeviceGen {
-        next_k: 1,
-        motors: vec![
-            (0, MotorGen::new(map, start, 0.1, 1 << 16, 6.0)),
-            (1, MotorGen::new(map, start, 0.1, 1 << 16, 6.0)),
-        ],
-    };
+    let mut tg = DeviceGen::new(vec![
+        (0, MotorGen::new(map, start, 0.1, 1 << 16, 6.0)),
+        (1, MotorGen::new(map, start, 0.1, 1 << 16, 6.0)),
+    ]);
     let c = [80.0, 0.0];
     let p0 = [raw_f64(start), raw_f64(start)];
     let n = s.knots.len() - 1;
@@ -542,10 +539,8 @@ fn emit_all(s: &Schedule, c: &[f64], start: RawPosition) -> Result<Vec<Vec<Segme
         c: [c[0], 0.0, 0.0, 0.0],
         base: 0.5,
     };
-    let mut tg = DeviceGen {
-        next_k: 1,
-        motors: c
-            .iter()
+    let mut tg = DeviceGen::new(
+        c.iter()
             .enumerate()
             .map(|(i, _)| {
                 (
@@ -554,7 +549,7 @@ fn emit_all(s: &Schedule, c: &[f64], start: RawPosition) -> Result<Vec<Vec<Segme
                 )
             })
             .collect(),
-    };
+    );
     let p0 = vec![raw_f64(start); c.len()];
     let end_p = s.knots.last().unwrap().p;
     let targets: Vec<RawPosition> = c

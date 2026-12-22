@@ -3498,10 +3498,10 @@ impl Interpreter {
             kiseki_machine::RANGE_WAIT_MAX,
         ) {
             Ok(w) => w,
-            // Only the drain's stop (a Thermal error) is the abort's own;
+            // Only the drain's stop is the abort's own;
             // a refused name or range, a bad state or a fault is reported
             // as itself.
-            Err(MachineError::Thermal(_)) if m.abort_raised() => {
+            Err(MachineError::Stopped(_)) if m.abort_raised() => {
                 m.clear_abort_after_command();
                 return Err(stopped(&source, "aborted"));
             }

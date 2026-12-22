@@ -310,3 +310,58 @@ fn failed_thread_keeps_the_first_name_without_a_lock() {
     f.record("b");
     assert_eq!(f.get(), Some("a"));
 }
+
+/// A panic of a motion stage on the motion thread, in a move: the hook of
+/// `ks-printer` records nothing and starts no exit, the queue stops with
+/// the reason and the machine moves on without the stage.
+#[test]
+fn a_panic_in_a_motion_stage_only_stops_the_queue() {
+    use kiseki_machine::sim::SimPrinter;
+    use kiseki_machine::{Machine, MachineError, MachineOptions, MotorOffset, OffsetBounds, State};
+    use std::sync::atomic::AtomicBool;
+
+    /// Panics once armed (after the checks of the install).
+    struct Armed(Arc<AtomicBool>);
+    impl MotorOffset for Armed {
+        fn bounds(&self) -> OffsetBounds {
+            OffsetBounds::new(1.0, 1000.0, &[])
+        }
+        fn eval(&self, _: u32, _: &[f64], _: &[f64], _: &[f64], out: &mut [f64]) {
+            assert!(!self.0.load(Ordering::SeqCst), "injected");
+            out.fill(0.0);
+        }
+    }
+
+    let (failed, timers) = install_hook();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let cfg = PrinterConfig::load(
+        root.join("configs/printers/ender3-skr-mini-test-fixture.kdl"),
+        &LoadOptions::default(),
+    )
+    .unwrap();
+    let cfg = kiseki_machine::sim::with_model_calibration(cfg);
+    let so = SimOptions {
+        clock: Some(kiseki_time::World::new(94)),
+        start: Some([100.0, 100.0, 10.0]),
+        ..SimOptions::default()
+    };
+    let (_sim, links) = SimPrinter::spawn(&cfg, &so).unwrap();
+    let m = Machine::start(cfg, links, MachineOptions::default()).unwrap();
+    m.enable().unwrap();
+    m.home(&[]).unwrap();
+    let armed: Arc<AtomicBool> = Arc::default();
+    m.motor_offset_install(0, Arc::new(Armed(armed.clone())), &[])
+        .unwrap();
+    armed.store(true, Ordering::SeqCst);
+    let e = m
+        .queue_move([Some(150.0), None, None], None, 60.0)
+        .and_then(|()| m.wait_idle())
+        .unwrap_err();
+    assert!(matches!(e, MachineError::Stopped(_)), "{e:?}");
+    assert!(e.to_string().contains("injected"), "{e}");
+    assert_eq!(failed.get(), None, "a contained panic was recorded");
+    assert_eq!(timers.load(Ordering::SeqCst), 0, "the exit timer started");
+    assert_eq!(m.state(), State::Ready);
+    m.queue_move([Some(120.0), None, None], None, 60.0).unwrap();
+    m.wait_idle().unwrap();
+}

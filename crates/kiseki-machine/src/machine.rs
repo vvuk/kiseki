@@ -1031,6 +1031,8 @@ pub(crate) struct Inner {
     /// TEST HOOK: the last resonance recording's sample indices and their
     /// print times, with the run's epoch ([`Machine::last_measure_timing`]).
     pub last_timing: Option<(Instant, Vec<(u64, f64)>)>,
+    /// Per motor: its `motor-offset` stage (`crate::offset`).
+    pub offsets: Vec<crate::offset::OffsetSlot>,
 }
 
 /// What `Inner::link_limit` found for one move: its speed limit and what
@@ -1274,7 +1276,7 @@ impl std::fmt::Debug for Machine {
 }
 
 #[track_caller]
-fn lock(m: &Lock<Inner>) -> LockGuard<'_, Inner> {
+pub(crate) fn lock(m: &Lock<Inner>) -> LockGuard<'_, Inner> {
     m.lock()
 }
 
@@ -1876,6 +1878,7 @@ impl Machine {
                 periodic: Vec::new(),
                 seg_density: vec![crate::queue::model::DENSITY_PRIORS; n_motors],
                 seg_budget: Default::default(),
+                offsets: vec![Default::default(); n_motors],
                 last_dir: None,
                 shaping: crate::shaping::Shaping::new(&cfg, toolheads.active_of(&cfg)),
                 toolheads,
@@ -2120,6 +2123,7 @@ impl Machine {
             g.stall_detect[si] = settings.stall.is_some_and(|st| st.tcoolthrs != 0);
         }
         g.drivers_stale = false;
+        g.mute_offsets(None, "driver setup");
         g.state = State::Configured;
         Ok(())
     }
@@ -2204,6 +2208,7 @@ impl Machine {
             }
         }
         g.state = State::Ready;
+        g.mute_offsets(None, "enable");
         self.forget_tail();
         // The grouping as the device holds it (a join of an earlier
         // `enable` whose reply was lost, a device reset), before anything
@@ -2857,7 +2862,7 @@ impl Machine {
             }
             let mut s = self.queue.lock();
             if let Some(m) = s.stopped.take() {
-                return Err(MachineError::Thermal(m));
+                return Err(MachineError::Stopped(m));
             }
             if s.idle && s.pending.is_empty() {
                 return Ok(DrainTicket { mark: None });
@@ -2963,7 +2968,7 @@ impl Machine {
         self.queue.notify_all();
         match self.wait_idle() {
             Ok(()) => Ok(()),
-            Err(MachineError::Thermal(m)) if m.starts_with("motion stopped:") => self.wait_idle(),
+            Err(MachineError::Stopped(m)) if m.starts_with("motion stopped:") => self.wait_idle(),
             Err(e) => Err(e),
         }
     }
@@ -3310,7 +3315,7 @@ impl Machine {
     /// fault generation `g0` was read (with the Ready check). `Ok(false)`:
     /// not queued, the shaping settings are no longer those of generation
     /// `sg` under which the item was planned.
-    fn push(&self, item: Item, g0: u64, sg: Option<u64>) -> Result<bool, MachineError> {
+    pub(crate) fn push(&self, item: Item, g0: u64, sg: Option<u64>) -> Result<bool, MachineError> {
         self.push_with(item, g0, sg, self.cornering)
     }
 
@@ -3378,7 +3383,7 @@ impl Machine {
             let clk = self.clock.clone();
             let r = self.queue.wait_timeout(Duration::from_millis(100), |s| {
                 if let Some(m) = s.stopped.take() {
-                    return Some(Err(MachineError::Thermal(m)));
+                    return Some(Err(MachineError::Stopped(m)));
                 }
                 if s.fault_gen != g0 {
                     return Some(Err(s.gen_error()));
@@ -3839,7 +3844,7 @@ impl Machine {
     }
 
     /// Refuse an at-rest operation while the print-time queue has motion.
-    fn refuse_if_moving(&self, op: &str) -> Result<(), MachineError> {
+    pub(crate) fn refuse_if_moving(&self, op: &str) -> Result<(), MachineError> {
         let s = self.queue.lock();
         if s.idle && s.pending.is_empty() {
             Ok(())
@@ -4864,7 +4869,7 @@ impl Inner {
     }
 
     /// Motion ticks per second of device `d` (fitted clock rate).
-    fn tick_rate(&self, d: usize) -> f64 {
+    pub(crate) fn tick_rate(&self, d: usize) -> f64 {
         let d = &self.devs[d];
         d.clock.rate.max(1.0) / f64::from(d.info.caps.motion_tick_ticks.max(1))
     }
@@ -4912,7 +4917,8 @@ impl Inner {
             }
             let cap = STEP_MARGIN
                 * step_cap(self.step_limit(self.motors[i].device))
-                * self.tick_rate(self.motors[i].device);
+                * self.tick_rate(self.motors[i].device)
+                - self.offsets[i].rate_reserve();
             let need: f64 = on.iter().map(|&j| map.c[j].abs() * lim_v[j]).sum();
             if need > cap {
                 sv = sv.min(cap / need);
@@ -5210,9 +5216,10 @@ impl Inner {
                 // 0.5 % below the cap: wire rounding and the clock-rate
                 // estimate. With shaping this stays a bound on the wire
                 // (`Inner::mixed_axis_caps`, `Inner::advance_limits`).
-                v = v.min(
-                    STEP_MARGIN * step_cap(self.step_limit(self.motors[i].device)) * f / share,
-                );
+                // A motion stage's `max_rate` is kept free.
+                let free = STEP_MARGIN * step_cap(self.step_limit(self.motors[i].device)) * f
+                    - self.offsets[i].rate_reserve();
+                v = v.min(free / share);
             }
         }
         if let (Some(x), Some(al)) = (x, self.advance_limits()) {
@@ -5846,6 +5853,7 @@ impl Inner {
             self.halt_all(l.device);
             self.note_keepalive_lost();
             self.homed = [false; 3];
+            self.mute_offsets(None, "fault");
             if let Some(p) = self.eddy_probe.as_mut() {
                 p.session = None;
             }
@@ -5969,6 +5977,7 @@ impl Inner {
     /// Release every motor on a device whose link works; every refusal or
     /// missing answer, in motor order: `(device, stepper, error)`.
     pub(crate) fn release_each(&mut self) -> Vec<(usize, String, HostError)> {
+        self.mute_offsets(None, "disable");
         let mut failed = Vec::new();
         for i in 0..self.motors.len() {
             let (d, m) = (self.motors[i].device, self.motors[i].index);

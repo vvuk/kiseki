@@ -446,12 +446,12 @@ fn dropped_g10(seed: u64, via_interpreter: bool) {
     if via_interpreter {
         let r = it.run_line(&m, "M400", 3);
         assert!(
-            matches!(&r, Err(GcodeError::Machine { source: MachineError::Thermal(s), .. }) if s.contains("dropped")),
+            matches!(&r, Err(GcodeError::Machine { source: MachineError::Stopped(s), .. }) if s.contains("dropped")),
             "{r:?}"
         );
     } else {
         let r = m.wait_idle();
-        assert!(matches!(&r, Err(MachineError::Thermal(_))), "{r:?}");
+        assert!(matches!(&r, Err(MachineError::Stopped(_))), "{r:?}");
     }
     m.clear_abort_after_command();
     // Nothing of the G10 ran; M114 shows the real Z (after a stop the

@@ -60,7 +60,7 @@ fn drop_reported_elsewhere(m: &Machine) {
     m.clock().sleep(Duration::from_secs(2));
     m.abort();
     let r = m.wait_idle();
-    assert!(matches!(&r, Err(MachineError::Thermal(_))), "{r:?}");
+    assert!(matches!(&r, Err(MachineError::Stopped(_))), "{r:?}");
     m.clear_abort_after_command();
     assert_ne!(m.motion_drops(), before);
 }

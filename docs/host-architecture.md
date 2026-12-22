@@ -1136,6 +1136,180 @@ per segment on stream links. `v <= L rate_link / Σ n_m`.
 
 Both limits are quantised down in 5 % steps so neighbouring moves cruise.
 
+### Motor-offset stages
+
+`crate::offset` (the stage, its checks, its run-time side),
+`crate::motor_offset` (the calls on `Machine`), `trajectory::Fitter`.
+Status of the plugin interface this is part of: `docs/dev/12-status.md`.
+
+A stage adds a position offset to one motor's trajectory, after shaping
+and pressure advance and before the segments are made. It is a
+`MotorOffset`: an immutable, pure function from the motor's commanded
+position and velocity, and a few live control values, to an offset in
+microsteps. The host does not know what the offset is for. Only the
+print path has it: homing, probing, single moves and the resonance
+excitation run without. The offset is zero at rest, so rest positions
+and the mirror do not depend on it.
+
+**Install.** `Machine::motor_offset_install` (also to replace) and
+`motor_offset_clear` are refused while anything moves or is queued, with
+nothing changed; a job may be running. Right after a halt a clear waits
+for the queue to be dropped. The checks run without the machine
+lock; the state is then checked again under it, together with the queue's.
+A move that another thread planned before the change and queues after it is
+planned again (`shaping_gen`). The install is refused, with the reason,
+when:
+
+* the motor belongs to a motor group (leader or follower: one step
+  stream) or turns with the extruder;
+* the declared bounds are unusable: `max_rate` above half the motor's
+  step rate, `max_offset` longer than 0.1 s of `max_rate`, bands not
+  ascending, a ripple shorter than 4 motion ticks at its band's top speed;
+* the output is not exactly zero at velocity 0, leaves `max_offset`,
+  changes faster than `max_rate` at a constant speed, or ripples above the
+  last band, at any corner of the control ranges (with more than four
+  controls: all at the minimum, all at the maximum and each alone at
+  its extremes). These are samples, not a proof; the run-time checks
+  below hold for every sample;
+* it takes more than 1 microsecond per sample on this host, as
+  `MotorOffset` states, at any of the speeds timed: 2 to 100 % of the
+  motor's, and the middle of each band. The quickest round of each speed
+  counts, and rounds go on for 50 ms while one is over the limit, for a
+  processor that was interrupted or clocked down;
+* the ripple needs more segments than it may take.
+
+**Ripple.** A stage declares, by motor speed, the shortest travel over
+which its offset repeats (`OffsetBounds::bands`; none: no ripple). The
+install runs the stage at six speeds in each band, both ways, through the
+same fitter as the print path, and keeps the segments per second by speed.
+They may take three quarters of the motor's sustained rate ("Segment rate
+limits": 429 segments/s at full queue depth) and, together with the other
+stages on the device, three quarters of its link rate. With the
+queue-time guarantee off (`min_queue_time` 0) the budget of the default
+guarantee counts.
+`OffsetStatus::available` gives the number; the refusal lists need and
+available for every band. A stage leaves out what does not fit at speed.
+
+**What the checks sample.** Their cost is bounded: about 1.6 million
+samples whatever the stage declares, so 2 s or less per motor for a stage
+at the time limit, during which the caller waits. Rest is tried at 4,736
+positions with every control set. At speed, 192 velocities are tried with
+every set, each at every position when there is one set and at every n-th
+otherwise (n is 16 with four controls), shifted from one to the next. The
+trial fits share half a million samples: with three bands and no controls
+the full 64 ripples at the top speeds, with many controls fewer ripples.
+A fault that shows only at one corner of the controls and in few places,
+or a long ripple above the last band with four controls and eight bands,
+can get by; the run-time checks find it when it happens.
+
+**Planner.** It keeps `max_rate` free of the motor's step rate, and
+nothing else: segments are budgeted for the path alone, so no move is
+slower with a stage than without one. The motors' learned densities come
+from a plain generator running beside the staged one.
+
+**Held back.** Ripple and path together may still need more segments than
+the queue sustains: on short chords, small circles and short moves, most
+of all at a shallow queue. The generator therefore counts the segments it
+really makes against a bucket of its own (`offset::Bucket`: the planner's
+burst and refill, the refill at most the motor's even part of the link).
+It looks every 64 samples. Below 35 % of the burst the offset is led to
+zero at `max_rate`, and above 95 % it comes back. The print goes on
+uncorrected meanwhile. This is no violation; it shows in three places:
+
+* `OffsetStatus::held_back` (samples, to compare with `evaluations`) and
+  `switched` (times);
+* `held_back` on each trace sample;
+* a line in the log at the end of a run, with the stepper and the share,
+  when that is a tenth of the run and half a second at least.
+
+On a slow link the budget is small and recovers slowly, so one dense
+stretch can keep the offset held back for most of a job.
+
+The two thresholds were chosen by measurement on 63 jobs at each of queue
+depth 127 and 64 (circles, zigzags and random short moves, plain and with
+input shaping, with ripples and leads). A lower first threshold leaves
+less queued, a higher one or a lower second one switches more often and
+holds back more:
+
+| below | until | least queued, depth 127 / 64 | held back, mean |
+|---|---|---|---|
+| 0 | 50 % | 134 / 118 ms | 3.3 / 6.1 % |
+| 20 % | 95 % | 136 / 124 ms | 4.2 / 6.3 % |
+| 35 % | 95 % | 145 / 125 ms | 3.8 / 6.3 % |
+| 50 % | 95 % | 150 / 128 ms | 3.8 / 6.9 % |
+| 70 % | 95 % | 150 / 130 ms | 4.4 / 11.6 % |
+
+**Evaluation.** Moves are committed whole, but a stage runs once per
+motion tick, and the motion thread holds the machine lock meanwhile. The
+samples of a motor with a stage therefore wait (`trajectory::Staged`) and
+are evaluated as print time comes near, one queue horizon ahead (250 ms).
+Only the last interval of a run is evaluated as a whole. The lead before a
+run's start includes the time the stages may take until then (15 ms per
+motor at 10 kHz, 70 ms at least), so it is longer than the usual 100 ms
+only with many stages or a slow link. With a stage, a long move rides out a stall of the
+host of about 150 ms and no more, like any dense path: only that much of
+it is in the device's queue. Without one its few long segments are there
+from the start.
+
+**Fit.** The fitter takes the longest cubic that stays within the merge
+tolerance of every sample, across the boundaries of moves.
+
+**Applied offset.** It follows the stage's output at `max_rate` at most.
+A term in the velocity steps at a corner; the applied offset gets there a
+little later, and no output can take the motor past its step limit. The
+same rule leads the offset to zero ahead of the last 16 samples of a run.
+Where the last move is too short for that, every motor of the device
+stands for the few samples it still takes, at most `max_offset / max_rate`;
+what is queued for the run's end (a fan, a temperature) waits for that.
+Where a motor stands inside a run (a dwell, a move of other axes) the host
+leads its offset to zero too, whatever the stage returns.
+
+**Controls** may be set at any time, inside their declared ranges; a move
+is evaluated with one set of values, from the next move committed (what
+is already committed keeps the old ones).
+
+**Muted.** When a motor's position reference may have changed (enable,
+disable, homing or setting its axis, a fault, driver setup) its stage is
+not applied until it is installed again. The first reason is kept in
+`OffsetStatus::muted`.
+
+**Violations.** An output that is not finite or outside `max_offset`, a
+panic, an offset for which there is no room below the step limit (the
+planner's reserve makes that impossible; it is checked all the same), or a
+stage that is too slow. The offset then goes to zero at `max_rate`, the
+stage is muted ("violation"), the toolhead is brought to rest and the
+queue is dropped; the next queue call returns
+`MachineError::Stopped` with the reason. The machine stays Ready. A panic
+is contained (`crate::contain`), so the panic hook of `ks-printer` does
+not end the daemon. A stage that never returns cannot be stopped: the
+motion thread waits for it with the machine lock held. The error comes
+when the stop is decided; a move already committed is still run to its
+end, without the offset, as at any requested stop.
+
+**Too slow** (`offset::EvalTime`) means that the stages make the motion
+late, not that they exceed a rate. A stage is stopped
+
+* in a run, when samples are evaluated less than 150 ms ahead of print time
+  (when segments are due) and the stages' own time is the larger part of
+  the delay;
+* before a run starts, when the stages have used up the lead, or would with
+  another call as slow as the last two;
+* as a guard for the processor, when the stages together are 250 ms over
+  10 microseconds per sample.
+
+So interruptions of the thread add up to about 100 ms before they stop
+anything, and a stage that takes a little more than at install prints on.
+The stage that took the most time is stopped, and none is called again in
+that run. A single call longer than what is left (about 80 ms before a
+start, 200 ms in a run) still faults the machine, with a start in the past
+or an empty queue; the fault then carries the stage's name and what it
+took.
+
+**Trace.** `motor_offset_trace` records what the stage was given, what it
+returned and what was applied, in a bounded buffer; when it is full,
+samples are dropped and counted, and the motion thread never waits. The
+largest is 2^18 samples per motor (26 s at 10 kHz, about 15 MB).
+
 ### Thermal with continuous motion
 
 * **One periodic mechanism, every state.** Thermal control (react to each

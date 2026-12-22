@@ -1,10 +1,11 @@
 # Plugin interface: proposal
 
-Status: **ACCEPTED** (user, 2026-12-14); slice P1a (the manifest at
-config load) built, see "As built: P1a" at the end; the sessions, the
-host protocol and `needs` are built too, see "As built: slice 2" in
-[extensions-proposal.md](extensions-proposal.md). A general plugin interface for
-the host, replacing sections 5.4 and 6 of
+Status: **ACCEPTED** (user, 2026-12-14); slices P1a (the manifest at
+config load) and P4a (the `motor-offset` seam in the machine) built, see
+"As built" at the end; the sessions, the host protocol and `needs` are
+built too, see "As built: slice 2" in
+[extensions-proposal.md](extensions-proposal.md). A general plugin
+interface for the host, replacing sections 5.4 and 6 of
 [plugin-proposal-phase-correction.md](plugin-proposal-phase-correction.md)
 (the `kiseki-plugin-abi` vtables). Section 11 lists the decisions.
 
@@ -662,3 +663,37 @@ Deviations and choices:
 - Not built: starting a plugin's program, `ext.<plugin>` objects in the model, methods, stages, the web
   page's treatment beyond the list (the control page shows plugin
   commands as macro buttons; a click fails "not running").
+
+## As built: P4a (K-755)
+
+Sections 5.1 and 5.2, and of 5.3 the machine's side of configure,
+controls and trace, as Rust calls on `Machine` (`motor_offset_install`,
+`_clear`, `_set_controls`, `_status`, `_trace`, `_take_trace`). How it
+works: `docs/host-architecture.md` "Motor-offset stages". Tests:
+`crates/kiseki-machine/tests/integration/motor_offset.rs`, with two
+unrelated stages, a ripple in position and a lead proportional to speed.
+What a ripple costs is known at install. What a lead costs depends on the
+path (each corner takes segments of its own), so nothing at install and
+nothing in `OffsetStatus::available` tells its author; `held_back` does,
+once it ran.
+
+Deviations from 5.1 to 5.3:
+
+- The applied offset is limited to `max_rate`. A stage whose output jumps
+  (a lead at a corner) is followed a little later instead of being
+  refused or stopped; the count is `OffsetStatus::rate_limited`, and a
+  trace sample has both the output and what was applied.
+- A stage that needs more segments than it was found to need at install
+  is held back like any other, not stopped.
+- A violation leads the offset to zero and stops the queue at the
+  shortest stop; it does not let queued moves run uncorrected.
+- The last move of a run is corrected too. When the offset cannot reach
+  zero inside it, the motors of the device stand a few samples more.
+- Install is also refused for a motor that turns with the extruder.
+- Further install limits, *PROPOSED*: `max_rate` at most half the motor's
+  step rate, `max_offset` at most 0.1 s of `max_rate`, a ripple of at
+  least 4 motion ticks.
+- Controls apply from the next move committed, not from the next piece.
+
+Not built: the loader and the `kiseki-stage` crate (5.4), the daemon API
+and the state object (5.3).

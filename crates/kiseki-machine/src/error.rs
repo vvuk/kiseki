@@ -227,6 +227,12 @@ pub enum MachineError {
     /// samples, abort, analysis refusal); the machine is at rest.
     #[error("resonance measurement: {0}")]
     Resonance(String),
+    /// The motion thread stopped the queue without a fault (a requested
+    /// stop, an abort during a dwell, a motion stage that broke its
+    /// promise): the toolhead was brought to rest and what was still queued
+    /// was dropped. Reported once.
+    #[error("{0}")]
+    Stopped(String),
     /// A heater wait or calibration did not complete (the machine is not
     /// faulted by it; the heater keeps its target unless stated).
     #[error("{0}")]

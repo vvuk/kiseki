@@ -52,6 +52,7 @@ mod machine;
 mod mesh;
 mod motion;
 mod motor_groups;
+mod motor_offset;
 mod octopus;
 mod periph;
 mod planner;

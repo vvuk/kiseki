@@ -228,6 +228,7 @@ impl Inner {
         let drives: Vec<Axis> = Axis::ALL.into_iter().filter(|a| axes[a.index()]).collect();
         let mut unhomed = Vec::new();
         if old == 0 && value != 0 {
+            self.offsets[si].mute("driver setup");
             for &a in &drives {
                 if self.homed[a.index()] {
                     self.homed[a.index()] = false;

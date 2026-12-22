@@ -40,7 +40,6 @@ use kiseki_machine::telemetry::FeedItem;
 use kiseki_monitor::feed::{Hub, MonitorStatus, PING_EVERY};
 use kiseki_monitor::history::{History, Pushed};
 use kiseki_telemetry::Record;
-use std::cell::Cell;
 use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
@@ -72,38 +71,8 @@ const POLL: Duration = Duration::from_millis(200);
 #[cfg(panic = "abort")]
 compile_error!("ks-printer needs panic = \"unwind\": the monitor feed's panics are contained");
 
-thread_local! {
-    static CONTAINED: Cell<bool> = const { Cell::new(false) };
-}
-
-/// Whether this thread is running feed code inside [`contain`] now: the
-/// panic hook prints such a panic and records nothing. Never panics (it
-/// runs in the panic hook): a thread-local already gone reads `false`.
-pub fn contained() -> bool {
-    CONTAINED.try_with(Cell::get).unwrap_or(false)
-}
-
-/// Clears the mark however [`contain`]'s closure ends.
-struct Mark(bool);
-
-impl Drop for Mark {
-    fn drop(&mut self) {
-        CONTAINED.with(|c| c.set(self.0));
-    }
-}
-
-/// Run feed code `f` with the thread's "contained" mark set: a panic in it
-/// is caught here and returned as its message. Only feed code goes in here
-/// (module docs).
-pub fn contain<R>(f: impl FnOnce() -> R) -> Result<R, String> {
-    let _mark = Mark(CONTAINED.with(|c| c.replace(true)));
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(|p| {
-        p.downcast_ref::<&str>()
-            .map(|s| (*s).to_string())
-            .or_else(|| p.downcast_ref::<String>().cloned())
-            .unwrap_or_else(|| "a panic".into())
-    })
-}
+/// The containment itself (shared with motion stages).
+pub use kiseki_machine::contain::{contain, contained};
 
 /// Why a feed request is refused before it is served.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -64,6 +64,7 @@ default-filter = """
           | test(=mesh::lifetime_homing_z_discards_it_x_keeps_it_unhomed_suspends_it)
           | test(=motor_groups::halt_during_joined_z_homing)
           | test(=motor_groups::ztilt_split_refused_nothing_moved)
+          | test(/^motor_offset::matrix_/)
           | test(=thermal::fault_injection_ends_with_heaters_off)
           | test(=thermal::range_wait_for_a_heater_to_cool_with_zero_target)))
     | (package(kiseki-gcode) & binary(integration) & (

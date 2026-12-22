@@ -493,7 +493,7 @@ impl QueueState {
     /// stop (taken: reported once) or the fault.
     pub(crate) fn gen_error(&mut self) -> crate::MachineError {
         match self.stopped.take() {
-            Some(m) => crate::MachineError::Thermal(m),
+            Some(m) => crate::MachineError::Stopped(m),
             None => crate::MachineError::Faulted(self.fault.clone().unwrap_or_default()),
         }
     }
@@ -694,6 +694,8 @@ struct Run {
     last_spec: Option<MoveSpec>,
     /// The final stop is committed (streams carry the end flag).
     finished_planning: bool,
+    /// When the actions bound to the run's end fire (once planned).
+    last_action: Option<f64>,
     started: bool,
     actions: Vec<(f64, Duration, PrintAction)>,
     end_check_since: Option<Instant>,
@@ -703,6 +705,11 @@ struct Run {
     /// `shape` was set up (at the first commit, from the shapers in force
     /// and the advance the first move was queued with).
     shape_init: bool,
+    /// The time the motor-offset stages take.
+    stage_time: crate::offset::EvalTime,
+    /// What the first of them to break its promise did: the queue was
+    /// stopped for it.
+    violation: Option<String>,
 }
 
 impl Run {
@@ -774,6 +781,9 @@ pub(crate) struct Engine {
     pub(crate) excite: Option<ExciteSource>,
     /// How the last excitation ended (taken by the measurement).
     pub(crate) excite_end: Option<ExciteEnd>,
+    /// A motor-offset stage broke its promise while a move was committed
+    /// (the message): the queue stops as for a requested stop.
+    offset_violation: Option<String>,
 }
 
 /// The resonance excitation as the print-time queue's second source of
@@ -945,7 +955,7 @@ fn can_frames(n: usize) -> u64 {
     }
 }
 
-fn pt(epoch: Instant, t: Instant) -> f64 {
+pub(crate) fn pt(epoch: Instant, t: Instant) -> f64 {
     if t >= epoch {
         (t - epoch).as_secs_f64()
     } else {
@@ -953,7 +963,7 @@ fn pt(epoch: Instant, t: Instant) -> f64 {
     }
 }
 
-fn at_pt(epoch: Instant, s: f64) -> Instant {
+pub(crate) fn at_pt(epoch: Instant, s: f64) -> Instant {
     if s >= 0.0 {
         epoch + secs(s)
     } else {
@@ -986,7 +996,13 @@ impl Inner {
             let late = woke.saturating_duration_since(w);
             eng.stats.wake_late_max_interval = eng.stats.wake_late_max_interval.max(late);
         }
-        let r = self.step(&mut eng, q);
+        let r = self.step(&mut eng, q).map_err(|mut l| {
+            // A stage that was stopped in this run may be why it was late.
+            if let Some(v) = eng.run.as_ref().and_then(|r| r.violation.as_ref()) {
+                l.reason = format!("{}; in this run: {v}", l.reason);
+            }
+            l
+        });
         let end = clk.now();
         eng.stats.pass_max_interval = eng
             .stats
@@ -1026,6 +1042,7 @@ impl Inner {
         self.engine.cold = None;
         self.engine.cold_fault = None;
         self.engine.req_stop = None;
+        self.engine.offset_violation = None;
         self.engine.excite = None;
         self.engine.stats.last_fault = Some(reason.to_string());
         let mut s = q.lock();
@@ -1441,6 +1458,7 @@ impl Inner {
         }
         self.skip_run_dwell(q, eng);
         self.commit(eng, more)?;
+        self.run_stages(eng)?;
         {
             // The dwell under way inside the run, for `Machine::skip_dwell`.
             let from = match (&eng.run, eng.window.front()) {
@@ -1455,6 +1473,7 @@ impl Inner {
             q.lock().pending.clear();
             eng.cold_fault = Some(r);
         }
+        self.stop_for_violation(eng, q)?;
         if let Some(m) = eng.req_stop.take() {
             self.queue_stop(q, eng, m);
         }
@@ -1471,7 +1490,9 @@ impl Inner {
         self.sample_async(eng);
         self.service(&skip)?;
         if self.run_done(eng)? {
-            eng.run = None;
+            if let Some(r) = eng.run.take() {
+                self.note_held_back(&r);
+            }
             if let Some(r) = eng.cold_fault.take() {
                 return Err(Self::cold_fault(&r));
             }
@@ -1838,14 +1859,29 @@ impl Inner {
                 });
             }
         }
+        // A motor whose axis lost its homing since its stage was installed
+        // may have lost its place too.
+        self.mute_unhomed();
+        let staged = eng.excite.is_none();
         let clk = self.clock();
         // One start request per motor before the epoch. The round-trip
         // floor in `start_lead` is defensive here: after enable has measured
         // `req_cost` no test fails without it (review of ksk-6kxy, note 9:
         // 40 and 60 ms up-links on the Ender and the CoreXY).
         let need = self.start_lead(self.motors.iter().map(|m| (m.device, 1)));
-        let lead = self.opts.lead.max(need);
-        let epoch = clk.now() + lead;
+        let lead = self
+            .opts
+            .lead
+            .max(need + self.offset_lead(self.stage_horizon()));
+        let opened = clk.now();
+        let epoch = opened + lead;
+        let stage_time = crate::offset::EvalTime::new(crate::offset::Pace {
+            opened,
+            start_by: opened + lead.saturating_sub(need),
+            epoch,
+            horizon: self.stage_horizon(),
+            close: self.close_horizon(),
+        });
         let mut rdevs = Vec::new();
         for &d in &devs {
             let dv = &self.devs[d];
@@ -1874,6 +1910,15 @@ impl Inner {
                     cap,
                 );
                 g.fit = self.opts.queue.fit;
+                if staged && let Some(inst) = self.offsets.get(i).and_then(|s| s.applied()) {
+                    let og = crate::offset::OffsetGen::new(
+                        inst,
+                        i as u32,
+                        self.offset_budget(d),
+                        clk.clone(),
+                    );
+                    g.set_stage(og);
+                }
                 motors.push((i, g));
                 streams.push(RunStream {
                     motor: i,
@@ -1891,7 +1936,7 @@ impl Inner {
             let n_slots = streams.len();
             rdevs.push(RunDev {
                 dev: d,
-                tg: DeviceGen { next_k: 1, motors },
+                tg: DeviceGen::new(motors),
                 streams,
                 start_tick,
                 mt,
@@ -1915,11 +1960,14 @@ impl Inner {
             committed_exit: 0.0,
             last_spec: None,
             finished_planning: false,
+            last_action: None,
             started: false,
             actions: Vec::new(),
             end_check_since: None,
             shape: None,
             shape_init: false,
+            stage_time,
+            violation: None,
         });
         Ok(())
     }
@@ -1944,7 +1992,8 @@ impl Inner {
             .map_or(0.0, |t| now.saturating_duration_since(t).as_secs_f64());
         eng.last_step = Some(now);
         let Some(r) = &eng.run else { return };
-        if !r.started || r.finished_planning || now < r.epoch {
+        let planned = r.finished_planning && r.devs.iter().all(|rd| rd.tg.closed());
+        if !r.started || planned || now < r.epoch {
             return;
         }
         let npt = pt(r.epoch, now);
@@ -1997,9 +2046,7 @@ impl Inner {
     fn close_due(&mut self, eng: &mut Engine) -> Result<(), Lost> {
         let Some(r) = &mut eng.run else { return Ok(()) };
         let npt = pt(r.epoch, self.clock().now());
-        let limit = npt
-            + (self.opts.queue.horizon.as_secs_f64() / 2.0)
-                .max(self.opts.queue.min_queue_time.as_secs_f64() * 1.5);
+        let limit = npt + self.close_horizon().as_secs_f64();
         for rd in &mut r.devs {
             let g = {
                 let c = &self.devs[rd.dev].clock;
@@ -2009,18 +2056,136 @@ impl Inner {
                     period: rd.mt / c.rate.max(1.0),
                 }
             };
-            for (_, m) in &mut rd.tg.motors {
-                if let Some(k) = m.open_first()
-                    && g.t(k) < limit
+            rd.tg.close_due(|k| g.t(k) < limit).map_err(|e| Lost {
+                device: Some(rd.dev),
+                reason: format!("segment generation: {}", e.0),
+            })?;
+        }
+        Ok(())
+    }
+
+    /// How far ahead of print time open segments are emitted.
+    fn close_horizon(&self) -> Duration {
+        (self.opts.queue.horizon / 2).max(self.opts.queue.min_queue_time * 3 / 2)
+    }
+
+    /// How far ahead of print time motor-offset stages are evaluated: as
+    /// far as moves are committed, and well before segments are due: by the
+    /// difference an evaluation may be delayed
+    /// ([`crate::offset::EvalTime`]).
+    fn stage_horizon(&self) -> Duration {
+        let ahead = self.close_horizon() + Duration::from_millis(100);
+        self.opts.queue.horizon.max(ahead)
+    }
+
+    /// Evaluate the motor-offset stages for the committed motion up to
+    /// [`Self::stage_horizon`]: a long move is committed whole, but its
+    /// samples cost time, and this thread holds the machine lock.
+    fn run_stages(&mut self, eng: &mut Engine) -> Result<(), Lost> {
+        let horizon = self.stage_horizon().as_secs_f64();
+        let now = self.clock().now();
+        let Some(run) = &mut eng.run else {
+            return Ok(());
+        };
+        let (epoch, limit) = (run.epoch, pt(run.epoch, now) + horizon);
+        let mut end = run.committed_end;
+        let mut ended = false;
+        run.stage_time.pass(run.started);
+        for rd in &mut run.devs {
+            for (i, g) in rd.tg.motors.iter_mut() {
+                if let (Some(st), Some(slot)) = (g.stage.as_mut(), self.offsets.get(*i)) {
+                    slot.prepare(&mut st.og);
+                }
+            }
+            let g = {
+                let c = &self.devs[rd.dev].clock;
+                SampleGrid {
+                    t_ref: pt(epoch, c.instant_at(rd.start_tick as f64)),
+                    k_ref: 1,
+                    period: rd.mt / c.rate.max(1.0),
+                }
+            };
+            let settle = rd
+                .tg
+                .advance(|k| g.t(k) < limit, &mut run.stage_time)
+                .map_err(|e| Lost {
+                    device: Some(rd.dev),
+                    reason: format!("segment generation: {}", e.0),
+                })?;
+            if let Some(n) = settle.filter(|n| *n > 0) {
+                end = end.max(run.committed_end + n as f64 * g.period);
+                ended = true;
+            }
+        }
+        for rd in &mut run.devs {
+            for (i, m) in rd.tg.motors.iter_mut() {
+                // The slowest stage may not be the one that ran last.
+                if let (Some(st), Some((motor, why))) = (m.stage.as_mut(), run.stage_time.slow())
+                    && motor as usize == *i
                 {
-                    m.close().map_err(|e| Lost {
-                        device: Some(rd.dev),
-                        reason: format!("segment generation: {}", e.0),
-                    })?;
+                    st.og.violate(why.to_string());
+                }
+                if let (Some(st), Some(slot)) = (m.stage.as_mut(), self.offsets.get_mut(*i))
+                    && let Some(why) = slot.harvest(&mut st.og, epoch, &self.motors[*i].stepper)
+                {
+                    eng.offset_violation.get_or_insert(why);
                 }
             }
         }
+        if ended {
+            // The motors stand a little longer for an offset to go to zero:
+            // what waits for the run's end waits for that too.
+            let from = run.last_action.unwrap_or(f64::INFINITY);
+            for a in run.actions.iter_mut().filter(|a| a.0 >= from) {
+                a.0 = end;
+            }
+            run.committed_end = end;
+        }
         Ok(())
+    }
+
+    /// The queue stop for a stage that broke its promise. The offset is on
+    /// its way to zero in what is committed; the rest of the queue becomes
+    /// the shortest stop.
+    fn stop_for_violation(&mut self, eng: &mut Engine, q: &Queue) -> Result<(), Lost> {
+        let (Some(r), None, Some(run)) =
+            (eng.offset_violation.take(), &eng.cold_fault, &mut eng.run)
+        else {
+            return Ok(());
+        };
+        if run.violation.is_some() {
+            // Another motor's stage while the stop for the first one runs:
+            // there is nothing more to stop.
+            note!("machine: {r}");
+            return Ok(());
+        }
+        run.violation = Some(r.clone());
+        q.lock().pending.clear();
+        if !eng.window.is_empty() {
+            self.stop_window(eng)?;
+        }
+        eng.req_stop.get_or_insert(format!(
+            "{r}; the toolhead was brought to rest and the rest of the queue was dropped"
+        ));
+        Ok(())
+    }
+
+    /// A line in the log for every stage held back for a considerable part
+    /// of the run that ended.
+    fn note_held_back(&self, run: &Run) {
+        for rd in &run.devs {
+            let period = rd.mt / self.devs[rd.dev].clock.rate.max(1.0);
+            for (i, m) in &rd.tg.motors {
+                if let Some(share) = m.stage.as_ref().and_then(|st| st.og.held_share(period)) {
+                    note!(
+                        "machine: the motor-offset stage of stepper `{}` was held back for {:.0} % \
+                         of this run: the path left its queue no room",
+                        self.motors[*i].stepper,
+                        share * 100.0
+                    );
+                }
+            }
+        }
     }
 
     /// Commit window moves that start within the horizon. With `more`
@@ -2185,6 +2350,16 @@ impl Inner {
         let epoch = run.epoch;
         let end_pose = w.spec.end;
         let n = pieces.len();
+        // Motor-offset stages: one move sees one set of control values.
+        for rd in run.devs.iter_mut() {
+            for (i, g) in rd.tg.motors.iter_mut() {
+                if let (Some(st), Some(slot)) = (g.stage.as_mut(), self.offsets.get(*i))
+                    && *st.controls != *slot.controls
+                {
+                    st.controls = slot.controls.as_slice().into();
+                }
+            }
+        }
         if !run.shape_init {
             run.shape_init = true;
             let mut sh = self.shaping;
@@ -2303,9 +2478,15 @@ impl Inner {
                         continue;
                     };
                     let lseen = rd.learn_seen.get(slot).copied().unwrap_or(0);
-                    let n = g.moving.saturating_sub(lseen) as f64;
+                    // What the motion alone costs, without a stage.
+                    let n = g.base_moving().saturating_sub(lseen) as f64;
                     if let Some(x) = rd.learn_seen.get_mut(slot) {
-                        *x = g.moving;
+                        *x = g.base_moving();
+                    }
+                    if g.stage.is_some()
+                        && let Some(o) = self.offsets.get_mut(*i)
+                    {
+                        o.count_base(n as u64);
                     }
                     if let Some(d) = self.seg_density.get_mut(*i) {
                         let w = model::DENSITY_WEIGHT;
@@ -2325,6 +2506,7 @@ impl Inner {
         }
         if last {
             run.finished_planning = true;
+            run.last_action = Some(at);
             if let Some(s) = &run.shape {
                 run.committed_end += s.taps().span;
             }
@@ -2353,7 +2535,9 @@ impl Inner {
                         device: Some(rd.dev),
                         reason: "no first segment".into(),
                     })?;
-                    let end = run.finished_planning && rd.tg.motors[slot].1.out.is_empty();
+                    let end = run.finished_planning
+                        && rd.tg.closed()
+                        && rd.tg.motors[slot].1.out.is_empty();
                     let st = &mut rd.streams[slot];
                     let body = StreamStart {
                         motor: st.index,
@@ -2424,6 +2608,7 @@ impl Inner {
             }
         }
         for rd in run.devs.iter_mut() {
+            let planned = run.finished_planning && rd.tg.closed();
             for slot in 0..rd.streams.len() {
                 loop {
                     let st = &rd.streams[slot];
@@ -2436,7 +2621,7 @@ impl Inner {
                     }
                     let out = &mut rd.tg.motors[slot].1.out;
                     let Some(seg) = out.pop_front() else { break };
-                    let end = run.finished_planning && out.is_empty();
+                    let end = planned && out.is_empty();
                     let st = &mut rd.streams[slot];
                     let body = EnqueueSegment {
                         motor: st.index,

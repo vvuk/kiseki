@@ -29,6 +29,7 @@ macro_rules! note {
 
 pub mod accel_record;
 pub mod bridge;
+pub mod contain;
 pub mod devices;
 mod error;
 mod guard;
@@ -40,6 +41,7 @@ pub mod lookahead;
 mod machine;
 mod measure;
 mod motor_groups;
+mod motor_offset;
 pub use accel_record::{AccelRecordRequest, AccelRecording};
 pub use measure::{
     ALIGN_MAX_MS, AlignBound, MeasureCheck, MeasureProgress, MeasureRequest, MeasureResult,
@@ -58,11 +60,13 @@ pub use load_cell_probe::{
 };
 pub mod excite;
 pub mod heater;
+pub mod offset;
 pub mod peripherals;
 pub mod planner;
 pub mod probe;
 pub use heater::{HeaterRun, HeaterStatus, HoldStats};
 pub use neopixel::{NeopixelStatus, PixelRange};
+pub use offset::{Band, MotorOffset, OffsetBounds, OffsetControl, OffsetStatus, TraceSample};
 pub use peripherals::{FanStatus, LedStatus, SensorStatus};
 pub use probe::{PointProbe, ProbeKind};
 mod queue;

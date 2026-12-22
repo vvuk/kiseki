@@ -636,7 +636,7 @@ pub fn emit(
     }
     let lo = grid.t(ka);
     let period = grid.period;
-    for (slot, (_, m)) in tg.motors.iter_mut().enumerate() {
+    for (_, m) in &mut tg.motors {
         let map = m.map;
         let taps = stage.motor_taps(&map);
         let bps = stage.breakpoints(&taps, lo, to);
@@ -655,15 +655,12 @@ pub fn emit(
             if ke <= k {
                 continue;
             }
-            if last && rest_targets.is_some() {
-                m.close()?;
-            }
             // Every sample of the interval lies in one quadratic: take it
             // at the middle of the samples.
             let tr = grid.t(k);
             let probe = (tr + grid.t(ke - 1)) / 2.0;
             let c = stage.motor_poly(&map, &taps, tr, probe);
-            m.add_with(k, ke, |kk| {
+            let quad = |kk| {
                 let x = grid.t(kk) - tr;
                 Quad {
                     k0: kk,
@@ -672,19 +669,20 @@ pub fn emit(
                     a2: c[2] * period * period,
                     a3: 0.0,
                 }
-            })?;
+            };
+            if last && rest_targets.is_some() {
+                m.add_closing(k, ke, grid, quad)?;
+            } else {
+                m.add_interval(k, ke, grid, quad)?;
+            }
             k = ke;
         }
-        if let Some(t) = rest_targets {
-            let target = t
-                .get(slot)
-                .copied()
-                .ok_or_else(|| GenError("no rest target for a motor of the device".to_string()))?;
-            m.close_at_rest(target)?;
-        }
     }
-    tg.next_k = kb;
-    Ok(kb - ka)
+    match rest_targets {
+        Some(t) => tg.close_rest(kb, grid, t)?,
+        None => tg.next_k = kb,
+    }
+    Ok(tg.next_k - ka)
 }
 
 #[cfg(test)]
