@@ -986,6 +986,13 @@ pub enum Call {
     /// `motion.moves` -> [`ext::MotionMovesResult`]: when the moves of a
     /// `session.call` run.
     MotionMoves(ext::MotionMovesParams),
+    /// `stream.open` -> [`ext::StreamOpenResult`]: sample a sensor while
+    /// the session moves. Only from a plugin, in a session that is not a
+    /// job's, with nothing moving; in order with its `session.call`s.
+    StreamOpen(ext::StreamOpenParams),
+    /// `stream.close` -> [`ext::StreamCloseResult`]: end it, in order too.
+    /// It ends with its session as well.
+    StreamClose(ext::StreamCloseParams),
     /// `ext.data_dir` -> [`ext::ExtDataDirResult`]: the directory of the
     /// plugin that asks.
     ExtDataDir,
@@ -999,7 +1006,7 @@ pub enum Call {
 
 /// Every method of this API version with its class (the `hello` lists the
 /// names).
-pub const METHODS: [(&str, Class); 65] = [
+pub const METHODS: [(&str, Class); 67] = [
     ("state.get", Class::Read),
     ("subscribe", Class::Read),
     ("unsubscribe", Class::Read),
@@ -1063,6 +1070,8 @@ pub const METHODS: [(&str, Class); 65] = [
     ("stage.clear", Class::Immediate),
     ("stage.set", Class::Action),
     ("motion.moves", Class::Read),
+    ("stream.open", Class::Queued),
+    ("stream.close", Class::Queued),
     ("ext.data_dir", Class::Immediate),
     ("ext.state.set", Class::Immediate),
 ];
@@ -1134,6 +1143,8 @@ impl Call {
             Self::StageClear(_) => "stage.clear",
             Self::StageSet(_) => "stage.set",
             Self::MotionMoves(_) => "motion.moves",
+            Self::StreamOpen(_) => "stream.open",
+            Self::StreamClose(_) => "stream.close",
             Self::ExtDataDir => "ext.data_dir",
             Self::ExtStateSet(_) => "ext.state.set",
             Self::Setup(c) => c.method(),
@@ -1185,6 +1196,8 @@ impl Call {
             Self::StageClear(p) => serde_json::to_value(p),
             Self::StageSet(p) => serde_json::to_value(p),
             Self::MotionMoves(p) => serde_json::to_value(p),
+            Self::StreamOpen(p) => serde_json::to_value(p),
+            Self::StreamClose(p) => serde_json::to_value(p),
             Self::ExtStateSet(p) => serde_json::to_value(p),
             Self::Setup(c) => Ok(c.params()),
             _ => Ok(Value::Object(serde_json::Map::new())),
@@ -1269,6 +1282,8 @@ impl Call {
             "stage.clear" => Self::StageClear(p(method, params)?),
             "stage.set" => Self::StageSet(p(method, params)?),
             "motion.moves" => Self::MotionMoves(p(method, params)?),
+            "stream.open" => Self::StreamOpen(p(method, params)?),
+            "stream.close" => Self::StreamClose(p(method, params)?),
             "ext.data_dir" => Self::ExtDataDir,
             "ext.state.set" => Self::ExtStateSet(p(method, params)?),
             m if m.starts_with("setup.") => {
@@ -3456,6 +3471,8 @@ mod tests {
                 controls: BTreeMap::new(),
             }),
             Call::MotionMoves(ext::MotionMovesParams { moves: vec![7] }),
+            Call::StreamOpen(ext::StreamOpenParams::default()),
+            Call::StreamClose(ext::StreamCloseParams { stream: 1 }),
             Call::ExtDataDir,
             Call::ExtStateSet(ext::ExtStateSetParams::default()),
         ];

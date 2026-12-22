@@ -132,7 +132,7 @@ impl Machine {
         let mut g = self.inner.lock();
         if g.state != State::Configured {
             g.require_ready("SET_TMC_FIELD")?;
-        } else if g.recording {
+        } else if g.recording || g.streaming.is_some() {
             // A recording runs at rest with the motors released too: as
             // in Ready, nothing changes under it.
             return Err(MachineError::Refused(

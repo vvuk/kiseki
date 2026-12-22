@@ -29,9 +29,14 @@ const MAX_FROM_DAEMON: usize = 64 << 20;
 /// keeps for it: one more, and the connection ends.
 const UNREAD_MAX: usize = 4096;
 
+pub(crate) enum Message {
+    Text(String),
+    Binary(Vec<u8>),
+}
+
 pub(crate) struct Wire {
     stream: UnixStream,
-    messages: Receiver<String>,
+    messages: Receiver<Message>,
     closed: Arc<AtomicBool>,
     own_process: bool,
 }
@@ -46,12 +51,13 @@ impl Wire {
             .name("kiseki-ext-read".into())
             .spawn(move || {
                 while let Ok((kind, bytes)) = read_frame(&mut r) {
-                    // The daemon sends no binary message yet; it still counts.
-                    let text = match kind {
-                        FrameKind::Text => String::from_utf8_lossy(&bytes).into_owned(),
-                        FrameKind::Binary => String::new(),
+                    let m = match kind {
+                        FrameKind::Text => {
+                            Message::Text(String::from_utf8_lossy(&bytes).into_owned())
+                        }
+                        FrameKind::Binary => Message::Binary(bytes),
                     };
-                    match tx.try_send(text) {
+                    match tx.try_send(m) {
                         Ok(()) => {}
                         Err(TrySendError::Disconnected(_)) => return,
                         Err(TrySendError::Full(_)) => {
@@ -105,12 +111,12 @@ impl Wire {
     }
 
     /// A message that has arrived.
-    pub(crate) fn ready(&self) -> Option<String> {
+    pub(crate) fn ready(&self) -> Option<Message> {
         self.messages.try_recv().ok()
     }
 
     /// The next message; `None`: the daemon has closed.
-    pub(crate) fn wait(&self) -> Option<String> {
+    pub(crate) fn wait(&self) -> Option<Message> {
         self.messages.recv().ok()
     }
 

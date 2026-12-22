@@ -123,6 +123,7 @@ Seven notes on these boards:
 | `precise-pio` step output (RP2040) | not tested with motors: tested on the bare SKR Pico (exact halt on a fault, long step runs); its waveform and the printer image's first move not yet |
 | input shaping, pressure advance | not tested |
 | resonance measurement with an accelerometer | not tested |
+| a plugin that records the accelerometer during its moves | not tested |
 
 ### Homing and levelling
 

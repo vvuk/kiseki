@@ -943,6 +943,7 @@ is accepted, and the moves run on as one:
 | `session.call` | `session` and one of the operations below | Runs one operation. A move is answered once it is queued. |
 | `session.close` | `session` | Ends the session. Answered when its motion has finished. |
 | `motion.position` | none | `queued`, where the queued motion ends, and `live`, where the toolhead is. In mm, `null` for an axis that is not homed. Works outside a session too. One client may have 16 of these waiting. |
+| `motion.moves` | `moves`: up to 1024 of the numbers that `session.call` answers as `moves` | For each, `start` and `end` of what it moved, `cruise` (the longest part in which every motor has a constant speed, or `null`) and `cut_short`. Seconds on the daemon's clock. `cruise` has its own `start` and `end`, the `speed` along the path in mm/s, the `position` of the toolhead at its start (X, Y, Z, E in mm, machine frame), and `motors`: for each stepper its microsteps `usteps` at the start, its `speed` in microsteps per second and the `reference_epoch` of the count. `null` while the queue may still change them, at most until shortly before the move. The last 4096 are kept. |
 
 | operation | does |
 |---|---|

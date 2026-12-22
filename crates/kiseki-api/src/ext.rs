@@ -218,6 +218,116 @@ pub struct CruiseMotor {
     pub reference_epoch: u64,
 }
 
+/// `stream.open` parameters.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct StreamOpenParams {
+    /// What to sample, an object id: `accelerometers.<name>`.
+    pub source: String,
+    /// Samples per second: 800, 1600 or 3200; `null`: `sample-rate` of the
+    /// config's `resonance-test`.
+    #[serde(default)]
+    pub rate: Option<u16>,
+    /// Range, g: 2, 4, 8 or 16 (`null`: 16).
+    #[serde(default)]
+    pub range: Option<u8>,
+    /// It ends by itself after so many seconds, at most 120 (`null`: 120).
+    #[serde(default)]
+    pub seconds: Option<f64>,
+}
+
+/// `stream.open` ->. The samples follow as [`StreamBatch`]es.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StreamOpenResult {
+    /// Its number, for `stream.close` and in its batches.
+    pub stream: u64,
+    /// What each column of a row is; the first is the print time.
+    pub columns: Vec<String>,
+    /// The unit of each column.
+    pub units: Vec<String>,
+    /// Samples per second, nominal.
+    pub rate: u16,
+    /// Range, g.
+    pub range: u8,
+    /// Its time limit, s.
+    pub seconds: f64,
+    /// How well the sample times can agree with those of the motion, at
+    /// best, ms. As [`StreamCloseResult::align_ms`].
+    pub align_ms: f64,
+}
+
+/// `stream.close` parameters.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct StreamCloseParams {
+    /// The stream.
+    pub stream: u64,
+}
+
+/// `stream.close` ->. What was sampled before it may still follow, up to the
+/// batch without rows.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct StreamCloseResult {
+    /// Why it ended, if it had ended by itself before.
+    pub ended: Option<String>,
+    /// Samples given a time, those of dropped batches included.
+    pub samples: u64,
+    /// Batches with samples.
+    pub batches: u64,
+    /// Of those, dropped because the client did not read fast enough.
+    pub dropped_batches: u64,
+    /// Samples in them.
+    pub dropped_samples: u64,
+    /// Gaps in the samples from the sensor.
+    pub gaps: u64,
+    /// Samples lost before they got here.
+    pub lost: u64,
+    /// Overflows of the sensor's buffer: more was lost, how much is not
+    /// known.
+    pub overflows: u64,
+    /// A bound on the error of a sample's time against the motion's, ms: the
+    /// time at which the chip had the sample ready. The delay of the chip's
+    /// own filter comes before that and is not included.
+    pub align_ms: f64,
+}
+
+/// A batch of a stream, a binary message: the stream's number and the
+/// batch's, counted from 0 with the dropped ones (both `u64`), then rows of
+/// `f64`, one per column; all little-endian. One without rows is the last.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct StreamBatch {
+    /// The stream.
+    pub stream: u64,
+    /// Its number: a jump means dropped batches.
+    pub batch: u64,
+    /// The rows, one after the other.
+    pub values: Vec<f64>,
+}
+
+impl StreamBatch {
+    /// As a message.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut b = Vec::with_capacity(16 + 8 * self.values.len());
+        b.extend(self.stream.to_le_bytes());
+        b.extend(self.batch.to_le_bytes());
+        for v in &self.values {
+            b.extend(v.to_le_bytes());
+        }
+        b
+    }
+
+    /// From a message; `None`: not one.
+    pub fn parse(b: &[u8]) -> Option<Self> {
+        let (words, []) = b.as_chunks::<8>() else {
+            return None;
+        };
+        let (head, rows) = words.split_first_chunk::<2>()?;
+        Some(Self {
+            stream: u64::from_le_bytes(head[0]),
+            batch: u64::from_le_bytes(head[1]),
+            values: rows.iter().map(|w| f64::from_le_bytes(*w)).collect(),
+        })
+    }
+}
+
 /// `ext.data_dir` ->.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ExtDataDirResult {

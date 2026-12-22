@@ -1068,6 +1068,17 @@ where
         Ok(stream)
     }
 
+    /// [`Client::accel_stop`] without waiting for the answer.
+    pub fn send_accel_stop(&mut self, accel: u8) -> Result<(), HostError> {
+        self.send_request::<AccelStreamEp>(&AccelStream {
+            accel,
+            on: false,
+            seconds: 0,
+            stream: 0,
+        })
+        .map(|_| ())
+    }
+
     /// Stop accelerometer `accel`'s stream (`Ok` if it was not running).
     /// Batches already received stay until taken.
     pub fn accel_stop(&mut self, accel: u8) -> Result<(), HostError> {

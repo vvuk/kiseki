@@ -78,6 +78,7 @@ fn main() -> Result<(), Error> {
         }
         "busy" => return busy(p),
         "mute" => return mute(p),
+        "state" => return state(p),
         "keep-stage" => return keep_stage(p),
         // Configures at once, outside any session, with what the file `own`
         // says.
@@ -169,6 +170,24 @@ fn epochs(mut p: Printer) -> Result<(), Error> {
             last = now;
         }
         match p.next_command_until(None) {
+            Next::Command(c) => {
+                let r = run(&mut p, &c);
+                p.finish(&c, r)?;
+            }
+            Next::Changed | Next::Time => {}
+            Next::Closed => return Ok(()),
+        }
+    }
+}
+
+/// Sets a field of its object as often as it may.
+fn state(mut p: Printer) -> Result<(), Error> {
+    let mut n = 0;
+    loop {
+        p.set_state(&[("best", n.into())])?;
+        n += 1;
+        let until = p.now()? + 0.05;
+        match p.next_command_until(Some(until)) {
             Next::Command(c) => {
                 let r = run(&mut p, &c);
                 p.finish(&c, r)?;

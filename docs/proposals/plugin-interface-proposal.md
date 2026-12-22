@@ -761,3 +761,35 @@ Deviations from 5.3 and 5.4:
   A plugin that is gone could not take its stage off otherwise.
 - A motor has one stage. A second one, also of the same plugin, is refused
   until the first is cleared.
+
+## As built: streams, print times of moves, and what a plugin keeps (K-752, K-1279)
+
+Section 4.1, and of 4.3 the data directory. How it works:
+`docs/dev/09-host.md` "Sessions and extension hosts"; for a plugin's author:
+`docs/config.md` "Writing a plugin in Rust". Tests:
+`crates/kiseki-printer/tests/integration/streams.rs` with a real process, the
+simulated ADXL345 and the mechanical plant. Simulator only.
+
+Deviations and choices:
+
+- A stream opens only inside a session, and only for a plugin's program: no
+  other client of the API takes binary messages. At rest and without a
+  session there is `accel.record`.
+- One stream at a time, not in a job, and only from rest.
+- Homing and probing are refused while it is open, instead of ending it: a
+  trigger that is armed ends the device's stream.
+- A call answers with a number, not with the times: they are known only once
+  the queue commits the move. `motion.moves` gives them, any number at once,
+  to any client.
+- The handle covers whatever one operation queued, a whole macro too.
+- A print time is a time on the daemon's clock, the one that `ext.tick`
+  gives.
+- The samples have the axes of the chip, in g, as in `accel.record`.
+- The first second of samples comes late, once there are enough reads to
+  fit their times to.
+- `ext.<plugin>` has every field of the manifest's `object`, `null` without
+  a value. The values go when the program ends.
+- The simulator has a data directory of its own, `plugins-sim`.
+
+Not built: excitation (4.2), artifacts (4.3), and any source but
+accelerometers.

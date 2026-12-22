@@ -1796,10 +1796,10 @@ The manifest, `<path>/plugin.kdl` (its errors name that file):
 |---|---|
 | `plugin "name" version="..." api=N license="..."` | once, required: all four; `api` inside the daemon's range (0 to 0 today) |
 | `extension python="module"` or `extension exec="path"` | once, optional, exactly one of the two (`exec` a program, relative to the plugin's directory; `python` is read but not supported yet: its commands fail); required when the manifest has a `command`, `method` or `object` |
-| `needs "word" ...` | once, optional: `motion`, `excite`, `stream:accel`, `files`, `driver-registers`, `stage`, `overlay`; any other word or a repeated one is an error. What the plugin may call: `motion` every method that changes the machine (sessions, G-code, heaters, fans, jobs), `excite` `resonance.measure`, `stream:accel` `accel.record` and `accel.data`; `driver-registers` `driver.reg.read` and `driver.reg.write` (a microstep table written with it can heat a motor beyond its `run-current` and stays after the plugin is gone: [host-architecture.md](host-architecture.md#driver-registers)), reads and `estop` need no word; `setup.*`, `machine.recover`, `session.reconnect`, `config.reload` and `files.delete` are refused to every plugin. A line of G-code that does what another word is for needs that word beside `motion`: `SET_TMC_FIELD` and `STALLGUARD_TUNE` need `driver-registers`, `LOAD_CELL_CALIBRATE_DELAY` needs `overlay`, and `M999` is refused to every plugin. The lines inside a macro of the printer config are not looked at: the macro is the owner's, and a plugin with `motion` may call it |
+| `needs "word" ...` | once, optional: `motion`, `excite`, `stream:accel`, `files`, `driver-registers`, `stage`, `overlay`; any other word or a repeated one is an error. What the plugin may call: `motion` every method that changes the machine (sessions, G-code, heaters, fans, jobs), `excite` `resonance.measure`, `stream:accel` `accel.record`, `accel.data`, `stream.open` and `stream.close`, `files` `ext.data_dir`; `driver-registers` `driver.reg.read` and `driver.reg.write` (a microstep table written with it can heat a motor beyond its `run-current` and stays after the plugin is gone: [host-architecture.md](host-architecture.md#driver-registers)), reads and `estop` need no word; `setup.*`, `machine.recover`, `session.reconnect`, `config.reload` and `files.delete` are refused to every plugin. A line of G-code that does what another word is for needs that word beside `motion`: `SET_TMC_FIELD` and `STALLGUARD_TUNE` need `driver-registers`, `LOAD_CELL_CALIBRATE_DELAY` needs `overlay`, and `M999` is refused to every plugin. The lines inside a macro of the printer config are not looked at: the macro is the owner's, and a plugin with `motion` may call it |
 | `command "NAME" [group=] [visible=] [during-job=] { description "..."; param ... }` | a G-code command: named as a macro (upper case, not a built-in, a control word or a command the G-code layer skips such as `SET_PRINT_STATS_INFO`), its `param` children exactly as a `gcode-macro`'s; no body; `during-job=#true` (default `#false`): it moves nothing and may run while a job prints ([Commands during a print](#commands-during-a-print)) |
 | `method "verb" class="read\|queued"` | an API method `<plugin>.<verb>` (verb: lower-case words joined by `.`); declared only, not served |
-| `object { field "name" type="number\|bool\|string" }` | once: the fields of `ext.<plugin>`; a macro reads them as `printer.ext.<plugin>.<field>`, typed; `stages` is taken (the daemon's own, for a plugin with stages) |
+| `object { field "name" type="number\|bool\|string" }` | once: the fields of `ext.<plugin>`; a macro reads them as `printer.ext.<plugin>.<field>`, typed; the plugin's program sets them, and they are `null` until it does and whenever it does not run; `stages` is taken (the daemon's own, for a plugin with stages) |
 | `option "name" type="number\|bool\|string" [default=] [min=] [max=]` | what the config node may set (kebab-case name; `min`/`max` for numbers; the default inside them) |
 | `stage "name" kind="motor-offset" lib="path" { control "name" default= min= max= }` | a motion stage (needs `stage` in `needs`): `lib` is a shared library, relative to the plugin's directory; at most 8 controls, numbers the plugin can change while the printer prints; the daemon loads it when it starts the extension, so a stage of a plugin without one is never loaded. See [Writing a motion stage](#writing-a-motion-stage) |
 
@@ -1863,9 +1863,10 @@ the console, and the motion goes on. Kiseki keeps it to the promise. While
 such a command runs, its plugin
 
 * may read everything that it may read otherwise, write to the log, set
-  controls of its motion stages (`stage.set`) and call `estop`;
-* may not move, home, wait for the motion or run a line of G-code. These
-  fail with the code `forbidden`;
+  controls of its motion stages (`stage.set`) and fields of its object
+  (`ext.state.set`), use its data directory and call `estop`;
+* may not move, home, wait for the motion, run a line of G-code or record a
+  sensor. These fail with the code `forbidden`;
 * may not change a heater or fan, control the job, open a session or put a
   stage on a motor or take it off. These fail with the code `busy`, and work
   again after the command.
@@ -1970,6 +1971,119 @@ is enabled, released, homed or stopped by a fault. It must not be kept in a
 file: the numbers start over with the daemon. `Printer::read_driver_register` gives it
 together with a register of the driver
 ([host-architecture.md](host-architecture.md#driver-registers)).
+
+#### Recording a sensor
+
+With `needs "stream:accel"`, `Printer::open_stream` samples an accelerometer
+of the config while the session moves. `Printer::move_to` returns a handle,
+and `Printer::move_times` tells for it when the move starts and ends and
+which part of it has a constant speed. Samples and moves have one clock,
+that of `Printer::now`:
+
+```rust
+p.idle()?;
+let source = "accelerometers.toolhead".to_string();
+let of = StreamOpenParams { source, ..Default::default() };
+let (samples, lost) = p.with_stream(of, |p, s| {
+    let h = p.move_to(Move { x: Some(150.0), feed: 60.0, ..Default::default() })?;
+    let t = p.move_times(h)?;
+    // Each is a time in s, then g along the axes of the chip.
+    p.cruise_samples(s, &t)
+})?;
+```
+
+`with_stream` closes the stream also when the closure fails.
+`Printer::open_stream` and `close_stream` do the two halves by themselves; a
+`Stream` that is dropped is closed before the session's next operation.
+`Printer::gcode_moves` runs a line of G-code or a macro and returns a handle
+for all its moves.
+
+- A stream opens only at rest and only in a session that is not a print's.
+  It runs for 120 s at most and ends with the session, whatever ends that.
+- While it is open the machine makes plain moves and dwells of that session
+  and nothing else. Homing, probing, bed mesh and Z tilt, a resonance
+  measurement, driver registers and putting a stage on a motor are refused.
+  So is turning the motors on or off. Close the stream first. A stage's
+  controls can be set, and at rest a stage can be taken off.
+- On a CAN bus the samples may take a quarter of the bus, because the
+  device's clock is measured over the same bus. That is 1600 Hz at 1 Mbit/s
+  and 800 Hz at 500 kbit/s. A higher rate is refused, and the refusal names
+  the rate that fits.
+- The first samples come about a second after the opening, because their
+  times have to be fitted. `align_ms` bounds the error of a sample's time
+  against the motion's. See [How good the times are](#how-good-the-times-are).
+- The motion never waits for the plugin. A plugin that computes for longer
+  than about two seconds without a call loses samples, and `close_stream`
+  says how many.
+- The constant part of a move leaves out what the input shaper smears into
+  it, so every motor turns at a constant speed there. A short move has none,
+  and an arc has none. Of several moves in one handle it is the longest
+  straight part.
+- `cruise.position` is where the motors have the toolhead at `cruise.start`,
+  and `cruise.motors` gives each motor's microsteps there and its speed. At
+  the time `t` of the constant part a motor is at
+  `usteps + speed * (t - start)`. The count is that of
+  `steppers.<name>.usteps`, so a reading of the driver's table position
+  (MSCNT) taken before the stream gives the electrical angle. It holds while
+  `reference_epoch` is the same. What a motion stage adds to a motor is not in
+  it: with a stage on, add the stage's own offset.
+- A move that a stop cut short has `cut_short` set and the times of what was
+  made of it.
+
+#### How good the times are
+
+A sample's time is the instant at which the chip had it ready. The chip only
+says how many samples it holds when the device reads it, so the daemon fits
+the chip's real rate to those reads. Measured in the simulator, as the
+largest error of any sample:
+
+| chip's rate | largest error |
+|---|---|
+| 0.25 % or more off its nominal rate | 0.2 ms |
+| within 0.2 % of it, 3200 Hz | 0.25 ms |
+| within 0.2 % of it, 1600 Hz | 0.45 ms |
+| within 0.2 % of it, 800 Hz | 0.75 ms |
+
+A chip close to its nominal rate is always read at the same point of its
+period, and nothing tells which. That leaves up to about half a period, and
+the error can change by as much during a stream. `align_ms` allows up to
+three quarters of a period for it. A sample lost in the chip's buffer or on
+the way does not shift the later ones.
+
+Between counting the chip's samples and reading the first, the device needs
+some time that nothing shows, and every sample's time is late by it. The
+table leaves it out. `align_ms` allows 0.14 ms for it, which is an estimate
+and not measured on a board.
+
+The fit follows a rate that drifts by up to 0.001 % a second, 0.12 % over a
+stream of 120 s. A chip that warms up faster can be further off than
+`align_ms` says.
+
+On CAN the difference between the two directions of the bus comes on top,
+because a clock measurement cannot see it. The simulator delays only what the
+device sends, which adds 0.25 ms at 1 Mbit/s and 0.5 ms at 500 kbit/s. That
+is more than a real bus should have. `align_ms` includes it.
+
+The chip's own filter delays the acceleration before all this. That delay is
+in no figure here, `align_ms` included, and the datasheets of the ADXL345
+(Rev. 0) and the LIS2DW12 (DS11811 Rev 9) do not give it. It is constant for a
+rate. A plugin that needs the phase at a motor's angle can remove it by
+measuring in both directions, or against an offset it knows, for example one
+that its own stage adds.
+
+#### Keeping something
+
+`Printer::data_dir` (`needs "files"`) gives the plugin a directory of its
+own, `plugins/<name>` in the printer's data directory (`plugins-sim/<name>`
+with `--sim`). What is to outlast the program goes there: Kiseki never
+deletes it.
+
+`Printer::set_state` sets the fields that the manifest's `object` declares.
+A value of another type is refused, and so are a number that is not finite
+and a field that is not declared.
+The values are gone when the program ends, for whatever reason, so set them
+again when it starts. They may take 16 KiB together, and 20 calls a second
+are accepted.
 
 A program in another language speaks the same protocol, which
 [chapter 9 of the developer guide](dev/09-host.md#sessions-and-extension-hosts)

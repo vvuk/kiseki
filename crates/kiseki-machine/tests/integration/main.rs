@@ -18,6 +18,7 @@
 mod common;
 
 mod accel;
+mod accel_live;
 mod accel_record;
 mod accel_share;
 mod advance_live;

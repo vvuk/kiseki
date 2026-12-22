@@ -27,6 +27,7 @@ macro_rules! note {
     }};
 }
 
+pub mod accel_live;
 pub mod accel_record;
 pub mod bridge;
 pub mod contain;

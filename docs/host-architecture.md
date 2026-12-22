@@ -646,8 +646,10 @@ or lost link during the enable faults the machine with the motors on,
 as any halt does. The enable and the homing are one operation for
 `Machine::abort`: an abort raised after the enable's last look at the
 flag ends the call (Faulted) instead of being cleared by the homing's
-start. If the homing is then refused before anything moved, the
-machine stays Ready with the motors on and every axis unhomed.
+start. Whatever can refuse the homing without asking a device is
+checked before the enable, so such a refusal leaves released motors off
+(Configured). A later refusal, before anything moved, leaves the machine
+Ready with the motors on and every axis unhomed.
 
 **A failed homing unhomes every axis** (user decision 2026-12-06). Once
 anything of a `Machine::home` call moved, any failure leaves X, Y and Z

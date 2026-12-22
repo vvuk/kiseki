@@ -173,7 +173,7 @@ impl Inner {
                 "a resonance measurement is already running".into(),
             ));
         }
-        if self.recording {
+        if self.recording || self.streaming.is_some() {
             return Err(MachineError::Refused(
                 "an accelerometer recording is running (it ends by itself; machine.abort stops it)"
                     .into(),

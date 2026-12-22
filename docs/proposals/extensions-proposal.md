@@ -1278,12 +1278,9 @@ Deviations and choices:
 
 The seams for what comes next:
 
-- A `HostIo` carries `HostMessage::Text` and `HostMessage::Binary`; both
-  count in `seen`. A binary message from a host is refused until K-752 and
-  K-757 use it. Streams need a bounded lane of their own there: the present
-  one ends a host at 4096 waiting messages.
-- A handle for a move (K-1279) is a further field of `SessionCallResult`,
-  the result type of `session.call` alone.
+- Streams and the handles of moves are built on them:
+  [plugin-interface-proposal.md](plugin-interface-proposal.md), "As built:
+  streams, print times of moves, and what a plugin keeps".
 
 ## As built: `exec` hosts (K-751)
 

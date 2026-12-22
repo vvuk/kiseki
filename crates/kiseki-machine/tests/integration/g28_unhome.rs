@@ -384,10 +384,9 @@ fn a_stop_during_the_enable_of_a_homing_ends_it() {
     }
 }
 
-/// The enable succeeds and the homing is then refused before anything
-/// moved: Ready, motors on, every axis unhomed.
+/// A homing with released motors that is refused turns none on.
 #[test]
-fn a_homing_refused_after_the_enable_leaves_the_motors_on() {
+fn a_refused_homing_leaves_released_motors_off() {
     // The eddy probe fixture: Z homes at an xy-position, X and Y first.
     let cfg = config("ender3-skr-mini-test-fixture.kdl");
     let (m, sim) = bring_up(&cfg, &sim_opts([100.0, 100.0, 5.0]));
@@ -397,7 +396,7 @@ fn a_homing_refused_after_the_enable_leaves_the_motors_on() {
     let e = m.home_moved(&[Axis::Z], &mut moved).unwrap_err();
     assert!(e.to_string().contains("home X and Y first"), "{e}");
     assert!(!moved);
-    assert_eq!(m.state(), State::Ready);
+    assert_eq!(m.state(), State::Configured);
     assert_eq!(m.homed(), [false; 3]);
     drop(m);
     sim.stop();

@@ -50,6 +50,25 @@
 //! the same result every time, provided that the plugin does not use other
 //! clocks or threads.
 //!
+//! **Measuring.** [`Printer::with_stream`] records a sensor while the
+//! session moves, and [`Printer::move_times`] says when a move ran, on the
+//! same clock:
+//!
+//! ```no_run
+//! # use kiseki_ext::{Error, Move, Printer, StreamOpenParams};
+//! # fn sweep(p: &mut Printer, x: f64) -> Result<(), Error> {
+//! let source = "accelerometers.toolhead".to_string();
+//! let of = StreamOpenParams { source, ..Default::default() };
+//! let (samples, lost) = p.with_stream(of, |p, s| {
+//!     let h = p.move_to(Move { x: Some(x), feed: 60.0, ..Default::default() })?;
+//!     let t = p.move_times(h)?;
+//!     // The part of the move at constant speed: time, x, y, z.
+//!     p.cruise_samples(s, &t)
+//! })?;
+//! # Ok(())
+//! # }
+//! ```
+//!
 //! **Outside a command** a program may move the machine too, in a session
 //! of its own ([`Printer::session`]), and follow the printer's state
 //! ([`Printer::subscribe`]). [`Printer::next_command_until`] waits for a
@@ -73,11 +92,16 @@
 //! daemon's log. Standard input is the connection: a program that the
 //! plugin starts must be given another (`Stdio::null()`).
 
+mod stream;
 mod wire;
+
+pub use stream::{Row, Stream};
 
 pub use kiseki_api;
 pub use kiseki_api::driver::DriverRegResult;
-pub use kiseki_api::ext::{CruiseMotor, CruiseTimes, MoveTimes};
+pub use kiseki_api::ext::{
+    CruiseMotor, CruiseTimes, MoveTimes, StreamCloseResult, StreamOpenParams, StreamOpenResult,
+};
 pub use kiseki_api::ext::{MotionPositionResult as Position, SessionMove as Move};
 pub use kiseki_api::ext::{StageGone, StageGoneBy, StageMotorState, StageState};
 pub use kiseki_api::{ApiError, Call, ErrorCode, Level};
@@ -266,6 +290,8 @@ pub struct Printer {
     own: Option<u64>,
     /// Sessions ended from outside, with the reason.
     cancelled: BTreeMap<u64, String>,
+    /// The stream that is open here.
+    stream: Option<stream::Incoming>,
     objects: Mirror,
     /// `objects` changed since [`Next::Changed`].
     changed: bool,
@@ -327,6 +353,7 @@ impl Printer {
             opening: BTreeSet::new(),
             own: None,
             cancelled: BTreeMap::new(),
+            stream: None,
             objects: Mirror::default(),
             changed: false,
         };
@@ -467,6 +494,7 @@ impl Printer {
 
     fn left(&mut self, session: u64) {
         self.session = None;
+        self.stream = None;
         self.cancelled.retain(|s, _| *s > session);
     }
 
@@ -554,6 +582,7 @@ impl Printer {
     /// A call that the open session runs in its turn.
     fn in_order<T: DeserializeOwned>(&mut self, call: &Call) -> Result<T, Error> {
         let session = self.in_session()?;
+        self.close_dropped();
         match self.call(call) {
             Err(Error::Api(e)) => Err(match self.cancelled.get(&session) {
                 Some(why) => Error::Cancelled(why.clone()),
@@ -572,6 +601,16 @@ impl Printer {
         })
     }
 
+    /// [`Self::gcode`] with a handle for all moves of the line, for
+    /// [`Self::move_times`].
+    pub fn gcode_moves(&mut self, line: &str) -> Result<(Vec<String>, MoveHandle), Error> {
+        self.run(SessionCallParams {
+            gcode: Some(line.into()),
+            ..Default::default()
+        })
+        .map(|r| (r.output, MoveHandle(r.moves)))
+    }
+
     /// Queue a straight move: mm, absolute, in machine coordinates, at
     /// `feed` mm/s. Axes not given stay. The handle tells when it runs
     /// ([`Self::move_times`]).
@@ -584,7 +623,7 @@ impl Printer {
     }
 
     /// When a move runs: its start and end, and the part of it at constant
-    /// speed, as [`Self::now`] counts time.
+    /// speed, as [`Self::now`] and the rows of a [`Stream`] count time.
     /// Waits until that is known: when the motion queue has settled the
     /// move's speeds, about a second before it runs at the latest, or a stop
     /// has dropped it ([`MoveTimes::cut_short`]).
@@ -1012,7 +1051,7 @@ impl Printer {
     /// (`ext.yield`), with the time `until` which to wait at most, and
     /// wait. `false`: the daemon has closed.
     fn read(&mut self, until: Option<f64>) -> bool {
-        let text = match self.wire.ready() {
+        let message = match self.wire.ready() {
             Some(t) => t,
             None => {
                 let y = json!({
@@ -1028,6 +1067,15 @@ impl Printer {
             }
         };
         self.seen += 1;
+        let text = match message {
+            wire::Message::Text(t) => t,
+            wire::Message::Binary(b) => {
+                if let Some(s) = &mut self.stream {
+                    s.take(&b);
+                }
+                return true;
+            }
+        };
         match ToHost::parse(&text) {
             Some(ToHost::Invoke(id, p)) => {
                 let ExtInvokeParams {

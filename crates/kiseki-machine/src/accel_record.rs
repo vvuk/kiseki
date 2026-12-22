@@ -27,12 +27,12 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 /// How often the recording takes the batches and reads the clock models.
-const POLL: Duration = Duration::from_millis(50);
+pub(crate) const POLL: Duration = Duration::from_millis(50);
 /// A stream that sends nothing for this long has stopped: the recording
 /// ends.
 pub const RECORD_SILENT: Duration = Duration::from_secs(2);
 /// Batches still arriving after the stop are taken for this long.
-const DRAIN: Duration = Duration::from_millis(100);
+pub(crate) const DRAIN: Duration = Duration::from_millis(100);
 
 /// What a recording is asked for.
 #[derive(Debug, Clone, PartialEq)]
@@ -312,7 +312,7 @@ fn timing(
     (whole, stretches, samples, reads)
 }
 
-fn end_text(e: AccelEnd) -> String {
+pub(crate) fn end_text(e: AccelEnd) -> String {
     match e {
         AccelEnd::Device(AccelStatus::TimeLimit) => {
             "the device ended the stream at its time limit".into()
@@ -341,10 +341,23 @@ struct Tally {
 }
 
 /// Stops the stream on every exit.
-struct Streaming<'a> {
-    m: &'a Machine,
-    dev: usize,
-    idx: u8,
+pub(crate) struct Streaming<'a> {
+    pub m: &'a Machine,
+    pub dev: usize,
+    pub idx: u8,
+}
+
+/// A stream that was started ([`Machine::accel_begin`]).
+pub(crate) struct Begun {
+    pub dev: usize,
+    pub idx: u8,
+    pub kind: AccelKind,
+    pub range: AccelRange,
+    pub device: String,
+    pub chip_id: u8,
+    pub sid: u8,
+    pub near: u64,
+    pub tick_rate: f64,
 }
 
 impl Drop for Streaming<'_> {
@@ -352,7 +365,15 @@ impl Drop for Streaming<'_> {
         // Best effort: the device ends the stream at its own time limit.
         let mut g = self.m.inner.lock();
         g.recording = false;
-        let _ = g.devs[self.dev].client.accel_stop(self.idx);
+        let live = g.streaming.take().is_some();
+        let c = &mut g.devs[self.dev].client;
+        if live {
+            // Moves may run: waiting for the answer, or for one that is
+            // lost, would hold the machine from them.
+            let _ = c.send_accel_stop(self.idx);
+        } else {
+            let _ = c.accel_stop(self.idx);
+        }
     }
 }
 
@@ -375,7 +396,7 @@ impl Inner {
                 "accel record: a resonance measurement is running".into(),
             ));
         }
-        if self.recording {
+        if self.recording || self.streaming.is_some() {
             return Err(MachineError::Refused(
                 "accel record: another recording is running".into(),
             ));
@@ -424,6 +445,99 @@ impl Inner {
 }
 
 impl Machine {
+    /// Configure and start accelerometer `req.accel`, at rest. `live`: the
+    /// thread that may move the machine while it streams (`None`: nobody).
+    /// Ended by dropping a [`Streaming`].
+    pub(crate) fn accel_begin(
+        &self,
+        req: &AccelRecordRequest,
+        live: Option<std::thread::ThreadId>,
+    ) -> Result<Begun, MachineError> {
+        let rate = rate_of(req.rate_hz).ok_or_else(|| {
+            MachineError::Refused(format!(
+                "accel record: rate {} Hz: give 800, 1600 or 3200",
+                req.rate_hz
+            ))
+        })?;
+        let range = range_of(req.range_g).ok_or_else(|| {
+            MachineError::Refused(format!(
+                "accel record: range {} g: give 2, 4, 8 or 16",
+                req.range_g
+            ))
+        })?;
+        let mut g = self.inner.lock();
+        let acc = g.accel_record_check(req)?;
+        if live.is_some()
+            && let Err((br, best)) = g.can_rate_fits(acc, req.rate_hz)
+        {
+            let instead = match best {
+                Some(r) => format!("{r} Hz fits"),
+                None => "none is known to fit".into(),
+            };
+            return Err(MachineError::Refused(format!(
+                "accel record: at {} Hz the stream leaves too little of device `{}`'s {} kbit/s CAN bus to move meanwhile; {instead}",
+                req.rate_hz,
+                g.cfg.devices[g.cfg.accelerometers[acc].device].name,
+                br / 1000
+            )));
+        }
+        g.begin_op()?;
+        let (dev, idx, kind) = {
+            let a = &g.cfg.accelerometers[acc];
+            (a.device, a.index, a.kind)
+        };
+        let device = g.cfg.devices[dev].name.clone();
+        let what = format!(
+            "accelerometer `{}` ({}, {} Hz, ±{} g) on device `{device}`",
+            req.accel,
+            kind.name(),
+            req.rate_hz,
+            req.range_g
+        );
+        let id = g.devs[dev]
+            .client
+            .configure_accel(&AccelConfig {
+                accel: idx,
+                kind,
+                rate,
+                range,
+            })
+            .map_err(|e| {
+                let hint = if kind.has_rate(rate) {
+                    String::new()
+                } else {
+                    format!(" (the {} has no {} Hz rate)", kind.name(), req.rate_hz)
+                };
+                MachineError::Refused(format!("{what}: refused: {e}{hint}"))
+            })?;
+        let near = g.devs[dev].clock.tick_at(self.clock().now());
+        let dev_s = (req.seconds.ceil() as u16)
+            .saturating_add(1)
+            .min(kiseki_proto::ACCEL_STREAM_MAX_S);
+        let sid = g.devs[dev]
+            .client
+            .accel_start(idx, dev_s)
+            .map_err(|e| MachineError::Refused(format!("{what}: start refused: {e}")))?;
+        let tick_rate = f64::from(g.devs[dev].info.caps.tick_rate_hz.max(1));
+        // From here motion is refused until the stream is stopped
+        // ([`Streaming`] clears it), or left to the thread named.
+        match live {
+            None => g.recording = true,
+            Some(t) => g.streaming = Some(t),
+        }
+        Ok(Begun {
+            dev,
+            idx,
+            kind,
+            range,
+            device,
+            chip_id: id.devid,
+            sid,
+            near,
+            tick_rate,
+        })
+    }
+
     /// Record accelerometer `req.accel` at rest (`accel.record`): configure
     /// it at the rate and range asked, stream for `req.seconds`, stop, and
     /// return every sample with the summary (see the module). Nothing
@@ -442,65 +556,18 @@ impl Machine {
         // Busy by itself (the idle timeout): it may run with the machine
         // lock free, and a caller need not hold the machine busy.
         let _busy = self.hold_busy();
-        let rate = rate_of(req.rate_hz).ok_or_else(|| {
-            MachineError::Refused(format!(
-                "accel record: rate {} Hz: give 800, 1600 or 3200",
-                req.rate_hz
-            ))
-        })?;
-        let range = range_of(req.range_g).ok_or_else(|| {
-            MachineError::Refused(format!(
-                "accel record: range {} g: give 2, 4, 8 or 16",
-                req.range_g
-            ))
-        })?;
         let clock = self.clock().clone();
-        let (dev, idx, kind, device, chip_id, sid, near, tick_rate) = {
-            let mut g = self.inner.lock();
-            let acc = g.accel_record_check(req)?;
-            g.begin_op()?;
-            let (dev, idx, kind) = {
-                let a = &g.cfg.accelerometers[acc];
-                (a.device, a.index, a.kind)
-            };
-            let device = g.cfg.devices[dev].name.clone();
-            let what = format!(
-                "accelerometer `{}` ({}, {} Hz, ±{} g) on device `{device}`",
-                req.accel,
-                kind.name(),
-                req.rate_hz,
-                req.range_g
-            );
-            let id = g.devs[dev]
-                .client
-                .configure_accel(&AccelConfig {
-                    accel: idx,
-                    kind,
-                    rate,
-                    range,
-                })
-                .map_err(|e| {
-                    let hint = if kind.has_rate(rate) {
-                        String::new()
-                    } else {
-                        format!(" (the {} has no {} Hz rate)", kind.name(), req.rate_hz)
-                    };
-                    MachineError::Refused(format!("{what}: refused: {e}{hint}"))
-                })?;
-            let near = g.devs[dev].clock.tick_at(clock.now());
-            let dev_s = (req.seconds.ceil() as u16)
-                .saturating_add(1)
-                .min(kiseki_proto::ACCEL_STREAM_MAX_S);
-            let sid = g.devs[dev]
-                .client
-                .accel_start(idx, dev_s)
-                .map_err(|e| MachineError::Refused(format!("{what}: start refused: {e}")))?;
-            let tick_rate = f64::from(g.devs[dev].info.caps.tick_rate_hz.max(1));
-            // From here motion is refused until the stream is stopped
-            // ([`Streaming`] clears it).
-            g.recording = true;
-            (dev, idx, kind, device, id.devid, sid, near, tick_rate)
-        };
+        let Begun {
+            dev,
+            idx,
+            kind,
+            range,
+            device,
+            chip_id,
+            sid,
+            near,
+            tick_rate,
+        } = self.accel_begin(req, None)?;
         let streaming = Streaming { m: self, dev, idx };
         let nominal = Nominal::new(tick_rate, f64::from(req.rate_hz));
         let mut stream = AccelStream::new(idx, near)

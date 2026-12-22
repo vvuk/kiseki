@@ -1048,6 +1048,10 @@ pub(crate) struct Inner {
     /// from its start of the stream to its stop): every motion command is
     /// refused ([`Inner::require_ready`]); a recording runs at rest.
     pub recording: bool,
+    /// A live accelerometer stream runs ([`crate::accel_live`]): the thread
+    /// that opened it may queue moves, everything else that needs the
+    /// machine is refused ([`Inner::require_ready`]).
+    pub streaming: Option<std::thread::ThreadId>,
     /// TEST HOOK: the last resonance recording's sample indices and their
     /// print times, with the run's epoch ([`Machine::last_measure_timing`]).
     pub last_timing: Option<(Instant, Vec<(u64, f64)>)>,
@@ -1875,6 +1879,7 @@ impl Machine {
                 mesh: None,
                 measuring: false,
                 recording: false,
+                streaming: None,
                 last_timing: None,
                 toolhead: ToolheadLimits::of_config(&cfg),
                 motors,
@@ -2178,6 +2183,9 @@ impl Machine {
                 });
             }
         }
+        if g.streaming.is_some() {
+            g.require_free("enable motors")?;
+        }
         g.begin_op()?;
         let cfg = g.cfg.clone();
         let mut changed = false;
@@ -2292,6 +2300,9 @@ impl Machine {
                     state: s.clone(),
                 });
             }
+        }
+        if g.streaming.is_some() {
+            g.require_free("disable motors")?;
         }
         // Released motors end a calibration session (decision 6 of the
         // daemon calibration proposal): Z can be moved by hand now.
@@ -3606,12 +3617,13 @@ impl Machine {
         // refusal below.
         let enabled = self.state() == State::Configured;
         if enabled {
-            // What refuses from config and kinematics alone refuses before
-            // anything is energised.
+            // What refuses refuses before anything is energised.
             {
-                let g = lock(&self.inner);
-                for &a in &axes {
-                    g.per_axis_homing(a)?;
+                let mut g = lock(&self.inner);
+                g.require_free("home")?;
+                g.homing_refused(&axes)?;
+                if let Some(&first) = axes.first() {
+                    g.validate_homing(first)?;
                 }
             }
             match self.enable() {
@@ -3640,29 +3652,11 @@ impl Machine {
             }));
         }
         g.begin_op()?;
-        // Z with `xy-position` moves X/Y there first (`move_to_homing_xy`).
-        let z_xy = g
-            .cfg
-            .axis(Axis::Z)
-            .homing
-            .as_ref()
-            .is_some_and(|h| h.xy.is_some());
-        g.eddy_probe_refuse_xy("home", axes.iter().any(|a| *a != Axis::Z || z_xy))?;
-        // An axis the kinematics homes in motor space: refused before the
-        // first axis moves, so nothing changed.
-        for &a in &axes {
-            g.per_axis_homing(a)?;
-        }
         // The hops (`homing { hop }`), Z first (it lifts the nozzle before
         // any X/Y motion), then X, Y: planned, and the first axis's own
         // homing checked, before the first hop moves, so a refusal still
         // means nothing moved.
-        let mut hops = Vec::new();
-        for &a in &axes {
-            if let Some(h) = g.plan_hop(a)? {
-                hops.push(h);
-            }
-        }
+        let mut hops = g.homing_refused(&axes)?;
         hops.sort_by_key(|h| h.axis != Axis::Z);
         let z_hopped = hops.iter().any(|h| h.axis == Axis::Z);
         if !hops.is_empty()
@@ -4812,15 +4806,37 @@ impl Inner {
         self.hub.clock()
     }
 
+    /// Whether an open accelerometer stream leaves room for `op`. A stop
+    /// is always allowed. What arms a trigger, or holds the sensors' and
+    /// drivers' buses, is not.
+    fn stream_allows(&self, op: &str) -> bool {
+        match self.streaming {
+            None => true,
+            Some(_) if op == "stop motion" => true,
+            Some(t) => {
+                matches!(op, "move" | "dwell" | "queue an action")
+                    && t == std::thread::current().id()
+            }
+        }
+    }
+
+    /// Whether nothing under way refuses `op`, whatever the state.
+    fn require_free(&self, op: &str) -> Result<(), MachineError> {
+        let why = if self.measuring {
+            "a resonance measurement is running (it ends by itself; machine.abort stops it)"
+        } else if self.recording {
+            "an accelerometer recording is running (it runs at rest; machine.abort ends it)"
+        } else if !self.stream_allows(op) {
+            "an accelerometer stream is open, which allows only plain moves of its session (close the stream first)"
+        } else {
+            return Ok(());
+        };
+        Err(MachineError::Refused(format!("{op}: {why}")))
+    }
+
     pub(crate) fn require_ready(&self, op: &'static str) -> Result<(), MachineError> {
         match &self.state {
-            State::Ready if self.measuring => Err(MachineError::Refused(format!(
-                "{op}: a resonance measurement is running (it ends by itself; machine.abort stops it)"
-            ))),
-            State::Ready if self.recording => Err(MachineError::Refused(format!(
-                "{op}: an accelerometer recording is running (it runs at rest; machine.abort ends it)"
-            ))),
-            State::Ready => Ok(()),
+            State::Ready => self.require_free(op),
             State::Faulted(r) => Err(MachineError::Faulted(r.clone())),
             s => Err(MachineError::State {
                 op,

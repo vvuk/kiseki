@@ -904,6 +904,26 @@ export interface MoveTimes {
   } | null;
   cut_short: boolean;
 }
+export interface StreamOpenResult {
+  stream: number;
+  columns: string[];
+  units: string[];
+  rate: number;
+  range: number;
+  seconds: number;
+  align_ms: number;
+}
+export interface StreamCloseResult {
+  ended: string | null;
+  samples: number;
+  batches: number;
+  dropped_batches: number;
+  dropped_samples: number;
+  gaps: number;
+  lost: number;
+  overflows: number;
+  align_ms: number;
+}
 export interface MotionPositionResult {
   /** Where the queue ends. */
   queued: { x: N; y: N; z: N; e: number };
@@ -1433,7 +1453,12 @@ export interface Methods {
   'stage.clear': { params: { stage: string; motor: string; plugin: S }; result: Empty };
   /** When the moves of `session.call`s run; null: not known yet. */
   'motion.moves': { params: { moves: number[] }; result: { moves: (MoveTimes | null)[] } };
-  /** `ext.data_dir` and `ext.state.set`: from a plugin only. */
+  /** `stream.*`, `ext.data_dir` and `ext.state.set`: from a plugin only. */
+  'stream.open': {
+    params: { source: string; rate?: N; range?: N; seconds?: N };
+    result: StreamOpenResult;
+  };
+  'stream.close': { params: { stream: number }; result: StreamCloseResult };
   'ext.data_dir': { params: Empty; result: { dir: string } };
   'ext.state.set': {
     params: { values: Record<string, string | number | boolean | null> };

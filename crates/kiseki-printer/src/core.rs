@@ -698,6 +698,8 @@ struct Shared {
     stage_events: Mutex<()>,
     /// The plugins of the config in use.
     plugins: Mutex<Vec<kiseki_config::plugin::PluginConfig>>,
+    /// The number of the last stream.
+    last_stream: AtomicU64,
     /// What the running plugins gave for their objects.
     plugin_values: Mutex<ext::state::Values>,
     /// [`DaemonOptions::plugin_data`].
@@ -1729,6 +1731,7 @@ impl Daemon {
             stages: Mutex::default(),
             stages_gone: Mutex::default(),
             stage_events: Mutex::default(),
+            last_stream: AtomicU64::new(0),
             plugin_values: Mutex::default(),
             plugin_data,
             plugins: Mutex::new(cfg.as_ref().map(|c| c.plugins.clone()).unwrap_or_default()),
@@ -3568,7 +3571,13 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
     };
     // A plugin's own session is open: it would wait for itself.
     if call.class() == Class::Queued
-        && !matches!(call, Call::SessionCall(_) | Call::SessionClose(_))
+        && !matches!(
+            call,
+            Call::SessionCall(_)
+                | Call::SessionClose(_)
+                | Call::StreamOpen(_)
+                | Call::StreamClose(_)
+        )
         && let Some(e) = ext::waits_for_itself(s, c, &call)
     {
         return s.respond(c, Some(id), Err(e));
@@ -3613,7 +3622,10 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
         call @ (Call::HeaterSetTarget(_) | Call::FanSet(_)) => {
             return action_intake(s, c, id, call);
         }
-        call @ (Call::SessionCall(_) | Call::SessionClose(_)) => {
+        call @ (Call::SessionCall(_)
+        | Call::SessionClose(_)
+        | Call::StreamOpen(_)
+        | Call::StreamClose(_)) => {
             return ext::intake(s, c, id, call);
         }
         // Takes the machine lock, which this thread must not (K-705).

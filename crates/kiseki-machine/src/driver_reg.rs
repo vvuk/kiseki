@@ -208,7 +208,7 @@ impl Machine {
     fn registers_free(&self, g: &Inner, op: &'static str) -> Result<(), MachineError> {
         if g.state != State::Configured {
             g.require_ready(op)?;
-        } else if g.recording {
+        } else if g.recording || g.streaming.is_some() {
             return Err(refuse(op, "an accelerometer recording is running".into()));
         }
         if let Some(why) = g.halt_gate.pending() {

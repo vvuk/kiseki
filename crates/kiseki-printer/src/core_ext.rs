@@ -52,6 +52,8 @@ mod host;
 pub(super) mod stage;
 #[path = "core_plugin_state.rs"]
 pub(super) mod state;
+#[path = "core_stream.rs"]
+pub(super) mod stream;
 
 pub use host::{CRASH_LIMIT, CRASH_WINDOW, SocketIo};
 pub(super) use host::{join_supervised, restart, supervise_all};
@@ -80,9 +82,10 @@ pub const MAX_HOST_MESSAGE: usize = kiseki_api::ext::MAX_MESSAGE;
 pub enum HostMessage {
     /// A line of JSON without the newline.
     Text(String),
-    /// A binary frame. Counts in `ext.yield`'s `seen` as a text does. None
-    /// is sent yet; one from a host has the parameters of the
-    /// `stage.configure` right before it.
+    /// A binary frame. Counts in `ext.yield`'s `seen` as a text does. One
+    /// to a host is a batch of a stream (`kiseki_api::ext::StreamBatch`),
+    /// one from a host has the parameters of the `stage.configure` right
+    /// before it.
     Binary(Vec<u8>),
 }
 
@@ -224,6 +227,7 @@ impl Sessions {
             returning: false,
             cancel_to: 0,
             heard: false,
+            stream: None,
             beside: BTreeMap::new(),
             others: BTreeMap::new(),
             moves: 0,
@@ -261,6 +265,8 @@ struct Open {
     cancel_to: u64,
     /// Its owner has sent something since the last look.
     heard: bool,
+    /// Its stream, until it is closed.
+    stream: Option<Arc<Monitor<stream::Ctl>>>,
     /// The heater targets its owner set beside it.
     beside: BTreeMap<String, Beside>,
     /// The heaters another client has set, and when last.
@@ -304,6 +310,8 @@ enum Req {
     Call(u64, SessionOp),
     /// A call that is refused when its turn comes.
     Refused(Option<u64>, ApiError),
+    /// `stream.open` or `stream.close`.
+    Stream(u64, Call),
     Close(u64),
     Returned(Result<Vec<String>, String>),
 }
@@ -380,6 +388,21 @@ pub(super) fn refused(s: &Shared, c: ClientId, id: Option<u64>, e: ApiError) {
 pub(super) fn intake(s: &Shared, c: ClientId, id: u64, call: Call) {
     let method = call.method();
     let (sid, req) = match call {
+        // They name no session: a client has at most one.
+        Call::StreamOpen(_) | Call::StreamClose(_) => {
+            let g = s.sessions.lock();
+            match g.open.as_ref().filter(|o| o.owner == c) {
+                Some(o) => (o.id, Req::Stream(id, call)),
+                None => {
+                    drop(g);
+                    let e = ApiError::state(
+                        s.quick_summary(),
+                        format!("{method}: no session of this client is open"),
+                    );
+                    return s.respond(c, Some(id), Err(e));
+                }
+            }
+        }
         Call::SessionClose(p) => (p.session, Req::Close(id)),
         Call::SessionCall(p) => {
             let sid = p.session;
@@ -407,7 +430,7 @@ pub(super) fn intake(s: &Shared, c: ClientId, id: u64, call: Call) {
                 ErrorCode::State,
                 "belongs to a command and ends when it returns".into(),
             )),
-            Some(o) if at <= o.cancel_to && matches!(req, Req::Call(..)) => {
+            Some(o) if at <= o.cancel_to && matches!(req, Req::Call(..) | Req::Stream(..)) => {
                 drop(g);
                 return s.respond(c, Some(id), Err(after_refusal()));
             }
@@ -523,11 +546,14 @@ pub(super) fn end(s: &Shared, which: impl Fn(u64, ClientId) -> bool, why: &str) 
         let current = o.current.take();
         let mut waiting: Vec<Option<u64>> = current.iter().map(|c| Some(c.id)).collect();
         waiting.extend(o.inbox.drain(..).filter_map(|r| match r {
-            Req::Call(id, _) | Req::Close(id) => Some(Some(id)),
+            Req::Call(id, _) | Req::Close(id) | Req::Stream(id, _) => Some(Some(id)),
             Req::Refused(id, _) => Some(id),
             Req::Returned(_) => None,
         }));
         waiting.extend(o.close.take().map(Some));
+        if let Some(c) = &o.stream {
+            stream::end(c);
+        }
         let still = o.still.is_some();
         let end = (o.id, o.owner, current, waiting);
         if still && !o.returning {
@@ -679,7 +705,9 @@ fn kept_still(s: &Shared, c: ClientId, call: &Call) -> Option<ApiError> {
         }
     }
     let (code, what) = match call {
-        Call::SessionCall(_) => (ErrorCode::Forbidden, "it can only read and set controls"),
+        Call::SessionCall(_) | Call::StreamOpen(_) | Call::StreamClose(_) => {
+            (ErrorCode::Forbidden, "it can only read and set controls")
+        }
         _ => (ErrorCode::Busy, "call it afterwards"),
     };
     Some(ApiError::new(
@@ -754,6 +782,8 @@ struct Held {
     host: Option<Arc<Monitor<Out>>>,
     /// The handle of what the operation that runs queues.
     moves: Option<u64>,
+    /// The thread of its last stream.
+    stream: Option<Joiner<()>>,
 }
 
 impl Held {
@@ -765,6 +795,7 @@ impl Held {
             id,
             host,
             moves: None,
+            stream: None,
         }
     }
 
@@ -777,7 +808,7 @@ impl Held {
             let mut calls = Vec::new();
             o.inbox.retain(|r| {
                 calls.extend(match r {
-                    Req::Call(id, _) => Some(Some(*id)),
+                    Req::Call(id, _) | Req::Stream(id, _) => Some(Some(*id)),
                     Req::Refused(id, _) => Some(*id),
                     Req::Close(_) | Req::Returned(_) => return true,
                 });
@@ -818,7 +849,7 @@ impl PluginSession for Held {
                         o.other_calls += u64::from(!is_move);
                     }
                     Req::Close(id) => o.close = Some(*id),
-                    Req::Refused(..) | Req::Returned(_) => {}
+                    Req::Refused(..) | Req::Returned(_) | Req::Stream(..) => {}
                 }
                 Some(Some(req))
             })
@@ -832,6 +863,10 @@ impl PluginSession for Held {
             Req::Returned(r) => SessionNext::Done(r),
             Req::Refused(id, e) => {
                 self.refuse(id, e);
+                return None;
+            }
+            Req::Stream(id, call) => {
+                self.stream_call(id, call);
                 return None;
             }
         })
@@ -924,6 +959,8 @@ impl Drop for Held {
         if let (Some(id), Some(m)) = (self.moves.take(), self.s.machine()) {
             m.moves_end(id, false);
         }
+        // Before the next command, which may move.
+        self.stream_over();
         let over = {
             let mut g = self.s.sessions.lock();
             let over = g.open.take_if(|o| o.id == self.id);
@@ -1124,6 +1161,8 @@ struct Attached {
 #[derive(Default)]
 struct Out {
     items: VecDeque<HostMessage>,
+    /// Batches of a stream: sent only when `items` is empty.
+    lane: stream::Lane,
     /// Messages sent so far.
     sent: u64,
     /// The messages it has not yielded after yet: the number of each and
@@ -1281,6 +1320,8 @@ const ACCESS: [(&str, &str); METHODS.len()] = [
     ("stage.clear", "stage"),
     ("stage.set", "stage"),
     ("motion.moves", FREE),
+    ("stream.open", "stream:accel"),
+    ("stream.close", "stream:accel"),
     ("ext.data_dir", "files"),
     ("ext.state.set", FREE),
 ];
@@ -1620,6 +1661,7 @@ impl Bridge {
                 let until = self.wake(y.until);
                 let mut o = self.out.lock();
                 o.unread.clear();
+                o.lane.read(y.seen);
                 o.until = until;
             }
             // What it printed while it worked: whole, at this instant.
@@ -1684,6 +1726,7 @@ impl Bridge {
                     {
                         let mut o = self.out.lock();
                         while o.unread.pop_front_if(|(n, _)| *n <= y.seen).is_some() {}
+                        o.lane.read(y.seen);
                         if o.unread.is_empty() && o.items.is_empty() {
                             o.until = until;
                             o.changed = true;
@@ -1733,12 +1776,20 @@ impl Bridge {
     /// error is why the bridge ends.
     fn next(&self) -> Result<Vec<HostMessage>, String> {
         let tick = self.out.lock().until;
+        // A tick that is due goes before samples.
+        let due = tick.is_some_and(|t| t.0 <= self.s.clock.now() + TICK_MIN);
         let got = self.out.wait_until(tick.map(|t| t.0), |o| {
             if let Some(why) = &o.closed {
                 return Some(Err(why.clone()));
             }
-            (std::mem::take(&mut o.changed) || !o.items.is_empty())
-                .then(|| Ok(o.items.drain(..).collect()))
+            if std::mem::take(&mut o.changed) || !o.items.is_empty() {
+                return Some(Ok(o.items.drain(..).collect()));
+            }
+            // One at a time: what comes meanwhile goes first.
+            if due {
+                return None;
+            }
+            o.lane.next().map(|b| Ok(vec![HostMessage::Binary(b)]))
         });
         match (got, tick) {
             (Some(r), _) => r,
@@ -1760,6 +1811,9 @@ impl Bridge {
                 o.until = None;
                 let n = o.sent;
                 o.unread.push_back((n, now));
+                if let HostMessage::Binary(b) = &m {
+                    o.lane.sent(n, b.len());
+                }
             }
             self.io.send(&m).map_err(|e| {
                 // Closed by the reader: it knows why.

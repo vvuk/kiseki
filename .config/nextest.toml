@@ -50,6 +50,7 @@ default-filter = """
           | test(=ztilt_eddy::no_path_after_a_correction_goes_below_the_homed_approach_floor)
           | test(=probe::switch_probe_at_a_nonzero_homing_position)
           | test(=periph::cooling_fan_holds_the_sensor_and_never_faults_when_it_cannot)
+          | test(=accel_live::the_times_hold_at_every_rate_and_rate_error)
           | test(=accel_share::the_hotend_holds_through_a_120_s_stream_that_outruns_the_can_path)
           | test(=accel_share::supervision_of_the_streaming_toolheads_hotend_reacts_in_its_normal_time)
           | test(=bridge::the_sovol_zero_rising_hotend_sensor_faults_open_short_and_stuck)

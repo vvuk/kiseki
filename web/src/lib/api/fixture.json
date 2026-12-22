@@ -167,6 +167,8 @@
       "stage.clear",
       "stage.set",
       "motion.moves",
+      "stream.open",
+      "stream.close",
       "ext.data_dir",
       "ext.state.set"
     ],
@@ -816,7 +818,7 @@
       "params": {}
     },
     "ext.data_dir": {
-      "id": 64,
+      "id": 66,
       "method": "ext.data_dir",
       "params": {}
     },
@@ -828,7 +830,7 @@
       }
     },
     "ext.state.set": {
-      "id": 65,
+      "id": 67,
       "method": "ext.state.set",
       "params": {
         "values": {
@@ -1222,6 +1224,23 @@
       "id": 1,
       "method": "state.get",
       "params": {}
+    },
+    "stream.close": {
+      "id": 65,
+      "method": "stream.close",
+      "params": {
+        "stream": 1
+      }
+    },
+    "stream.open": {
+      "id": 64,
+      "method": "stream.open",
+      "params": {
+        "range": 16,
+        "rate": 1600,
+        "seconds": 30.5,
+        "source": "accelerometers.toolhead"
+      }
     },
     "subscribe": {
       "id": 2,
@@ -6876,6 +6895,36 @@
       "session": "up",
       "summary": "printing",
       "t_s": 12.5
+    },
+    "stream.close": {
+      "align_ms": 1.25,
+      "batches": 20,
+      "dropped_batches": 1,
+      "dropped_samples": 80,
+      "ended": "the device ended the stream at its time limit",
+      "gaps": 1,
+      "lost": 16,
+      "overflows": 1,
+      "samples": 1600
+    },
+    "stream.open": {
+      "align_ms": 0.75,
+      "columns": [
+        "time",
+        "x",
+        "y",
+        "z"
+      ],
+      "range": 16,
+      "rate": 1600,
+      "seconds": 30.5,
+      "stream": 1,
+      "units": [
+        "s",
+        "g",
+        "g",
+        "g"
+      ]
     },
     "subscribe": {
       "topics": [

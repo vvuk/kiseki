@@ -87,7 +87,8 @@ toolhead stands still until it is done. This leaves a short stop, about
 
 `during-job=#true` is for a command that moves nothing. It runs during a
 print, from the file and from the console, and the motion goes on. Kiseki
-refuses it everything but reading and setting controls. It should answer at
+refuses it everything but reading, setting controls and setting the plugin's
+own state. It should answer at
 once: a print skips a command that takes longer than the moves already
 queued, and refuses what it still asks for after that. `set_stage` then
 fails, and the program should go back to its old value, as `LAG_GAIN` does
@@ -240,6 +241,17 @@ with `MSCNT` and `usteps` from one answer of `driver.reg.read`, and
 every start, because the driver keeps it when the board restarts. The
 simulator starts it at 0, where a program that forgets this seems to work.
 Start the simulator with `--sim-mscnt MOTOR:400` to see whether yours does.
+
+The driver also counts the steps that the stage's own offset adds, while `p`
+leaves them out. With the offset `o`, in microsteps, the counter is
+
+`MSCNT + mscnt_step × (p + o - usteps - 0.5)`
+
+An offset that depends on the electrical angle therefore depends on itself.
+Solve it at the corrected position `p + o`: begin with `o = 0`, compute the
+offset from the angle there, and repeat with the result until it no longer
+changes. A stage that takes the angle at `p` alone leaves part of the error
+it is meant to remove. In one case that was 1.3 µm of 20 µm.
 
 ## Your own plugin
 

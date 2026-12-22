@@ -465,6 +465,26 @@ impl Inner {
         }
     }
 
+    /// Why homing `axes` is refused, as far as no device is asked; else
+    /// their hops.
+    pub(crate) fn homing_refused(&self, axes: &[Axis]) -> Result<Vec<Hop>, MachineError> {
+        // Z with `xy-position` moves X/Y there first (`move_to_homing_xy`).
+        let z = self.cfg.axis(Axis::Z).homing.as_ref();
+        let z_xy = z.is_some_and(|h| h.xy.is_some());
+        self.eddy_probe_refuse_xy("home", axes.iter().any(|a| *a != Axis::Z || z_xy))?;
+        // An axis the kinematics homes in motor space: refused before the
+        // first axis moves, so nothing changed.
+        for &a in axes {
+            self.per_axis_homing(a)?;
+        }
+        let hops = axes.iter().map(|&a| self.plan_hop(a));
+        Ok(hops
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .flatten()
+            .collect())
+    }
+
     /// The hop of `axis` before a homing that includes it (`homing { hop }`,
     /// [`crate::Machine::home_moved`]), planned without moving: `None` for
     /// no hop (unset, 0, or a homed axis already at the limit it hops

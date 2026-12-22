@@ -422,7 +422,8 @@ so the tests run it in virtual time. Its threads are:
 |---|---|
 | `daemon-command` | Brings the session up, then runs everything that changes the machine, one command at a time: console lines, typed calls and the print job. Every blocking machine call happens here. |
 | `daemon-intake` | Takes requests from the inbox. Answers reads, runs the immediate methods, hands actions to the actions thread, and puts the rest on the command queue. |
-| `daemon-actions` | Applies output actions (`heater.set_target`, `fan.set`) one at a time. When none waits it answers `motion.position` and `driver.reg.*`, which need the machine lock; those have a bound of their own per client, so they never cost an action its place. |
+| `daemon-actions` | Applies output actions (`heater.set_target`, `fan.set`) one at a time. When none waits it answers `motion.position`, `motion.moves` and `driver.reg.*`, which need the machine lock; those have a bound of their own per client, so they never cost an action its place. |
+| `daemon-stream` | One while a plugin's sample stream is open: takes the samples, gives them their time and hands them to the bridge. |
 | `daemon-publisher` | Every 250 ms and after every command: one look at the machine if its lock is free, the object model and the state document rebuilt, events derived, each subscriber's delta sent. |
 | `daemon-files` | Lists and deletes files, so that directory I/O never sits in front of an emergency stop. |
 | `daemon-journal` | Writes the job journal to disk. |
@@ -571,8 +572,9 @@ command.
 **A command with `during-job`** promises not to move anything, and runs
 beside the motion (`Still` in `kiseki_gcode::plugin`). Nothing is drained
 before it. The daemon enforces the promise (`kept_still`): while the command
-runs, the host may read, call `estop` and set controls of its stages. A
-`session.call` is refused `forbidden`. Any other call is refused `busy`,
+runs, the host may read (its data directory included), call `estop` and set
+controls of its stages and fields of its object. A `session.call` and
+`stream.open` are refused `forbidden`. Any other call is refused `busy`,
 because it may come from the plugin's own loop, which tries again.
 
 The job's thread waits for the answer and feeds no motion meanwhile. So that
@@ -767,6 +769,59 @@ daemon see to that, in any language:
   taken out and answered `busy` (`give_back`).
 - A host's own `gcode.run` that calls a command of the same plugin fails.
   A host that sends it without waiting for the answer is refused as well.
+
+**Print times of moves.** While an operation of a session runs, everything
+it queues carries one handle, a macro's moves included
+(`Machine::moves_begin`, `move_log.rs`). The motion thread notes the times
+of each piece when it commits it, because its speeds are final then.
+`session.call` answers with the handle, and `motion.moves` with the times.
+What a stop drops is never committed: once the queue is empty, such a move
+counts as cut short.
+
+**Streams.** `stream.open` and `stream.close` (`core_stream.rs`) run on the
+command thread, in order with the session's operations. That thread is then
+the only one that may move the machine, and only with plain moves
+(`accel_live.rs`, `Inner::stream_allows`). What else happens while a stream
+is open:
+
+| event | result |
+|---|---|
+| a move, an arc or a dwell of the session | runs |
+| homing, probing, bed mesh, Z tilt, turning the motors on or off, a measurement or recording, `SET_TMC_FIELD`, `driver.reg.*`, `stage.configure` | refused; the stream goes on |
+| a queued command of another client | waits for the end of the session, as always |
+| a heater or fan set, `stage.set`, `stage.clear` at rest | works |
+| a job | refused, because a session is open; `stream.open` is refused in a job's session |
+| the session ends, is aborted or cancelled, or its host dies | the stream is ended before the next command runs |
+| a fault or an emergency stop | the motion stops as always; the stream ends with the session |
+| the time limit, or a sensor that fails | the stream ends, the session goes on |
+
+On CAN a stream may take a quarter of the bus (`KNOWN_CAN_SHARE`). Above that
+the answers to the clock requests wait behind the batches, the clock model
+gets worse than motion allows, and the next moves would fault the machine.
+
+A thread of the stream takes the samples every 50 ms, gives them their print
+time and puts them into the *lane* of the host's bridge. The lane holds
+256 KiB. A batch that does not fit is dropped and counted. The bridge sends
+from the lane only when no other message waits and no tick is due, and only
+while fewer than 48 KiB of samples are on their way to a host that has not
+yielded since. The connection holds more than that, so a reply, a tick or a
+cancel is never blocked by samples.
+
+The times come from a fit over the last 8, 4, 2 or 1 s, whichever has the
+least error (`accel_fit.rs` of `kiseki-host`). Every read of the chip bounds
+the line of its sample times from both sides: the newest sample it returned
+was ready, and the one after the last in the buffer was not. The fit is the
+middle of all lines within those bounds, and its error the distance to the
+outermost. A read that spans an overflow is left out, and the fit begins anew
+after it.
+
+The stream's stop is sent without waiting for the answer, since the machine
+is locked meanwhile and the moves need it.
+
+A batch is a binary message: the stream's number and the batch's as `u64`,
+then rows of `f64`, all little-endian. The columns are in the answer to
+`stream.open`. A batch without rows is the last. The answer to
+`stream.close` may overtake it.
 
 How a host shares time with the daemon:
 
