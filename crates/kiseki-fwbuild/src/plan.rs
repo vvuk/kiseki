@@ -293,8 +293,8 @@ pub fn find_root(starts: &[&Path]) -> Option<PathBuf> {
 /// release package, `scripts/build-release-package.sh`: `kiseki/bin/ks-fw`
 /// beside `kiseki/fw` and `kiseki/configs`), else `built_from`, the
 /// checkout the tool was compiled in. A checkout's `target/<profile>/` has
-/// no `fw/` beside it, and a deploy's `fw/` holds images, not the
-/// workspace, so a tool in either keeps using its checkout.
+/// no `fw/` beside it, so a tool there keeps using its checkout. A tool in a
+/// deploy tree, whose `fw/` holds images, builds nothing and does not ask.
 pub fn tree_root(exe: Option<&Path>, built_from: &Path) -> PathBuf {
     package_root(exe).unwrap_or_else(|| built_from.to_path_buf())
 }

@@ -76,6 +76,43 @@ fn above_bin(exe: Option<&Path>) -> Option<PathBuf> {
     exe.parent().and_then(Path::parent).map(Path::to_path_buf)
 }
 
+/// The name the image of `device` has in the `fw/` of the deploy tree `tree`:
+/// `<config>-<device>.elf`, `<config>` the file stem of the printer config
+/// that `scripts/deploy.sh` built the images of and named in `DEPLOY`. The
+/// caller's own config may have another name (it may include that one).
+/// `None` when `DEPLOY` names no config. Nothing else is taken for the
+/// device's image: two boards of one kind can have the same build hash, so
+/// a wrong guess would not be noticed.
+pub fn deployed_name(tree: &Path, device: &str) -> Option<String> {
+    let text = std::fs::read_to_string(tree.join("DEPLOY")).ok()?;
+    let config = text.lines().find_map(|l| {
+        let (key, value) = l.split_once(char::is_whitespace)?;
+        (key == "config").then(|| value.trim())
+    })?;
+    let stem = config.strip_suffix(".kdl")?.rsplit('/').next()?;
+    Some(format!("{stem}-{device}.elf"))
+}
+
+/// The image of `device` in the deploy tree `tree` ([`deployed_name`]), if
+/// it is there.
+pub fn deployed_image(tree: &Path, device: &str) -> Option<PathBuf> {
+    let p = tree.join("fw").join(deployed_name(tree, device)?);
+    p.is_file().then_some(p)
+}
+
+/// The ELF files in `dir`, sorted.
+pub fn elf_files(dir: &Path) -> Vec<PathBuf> {
+    let mut all: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "elf") && p.is_file())
+        .collect();
+    all.sort();
+    all
+}
+
 /// The include directory a release package or deploy tree adds (searched
 /// last).
 pub fn package_include_dir(tree: &Path) -> PathBuf {

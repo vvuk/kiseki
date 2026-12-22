@@ -365,6 +365,261 @@ fn a_deploys_ks_fw_flashes_a_config_kept_elsewhere() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// `flash` without `--elf` in a deploy tree takes the image named after the
+/// device: a dry run says so, a terminal is asked, and without one nothing
+/// is chosen. Commands that build say what `fw/` holds; `backup` works.
+#[cfg(unix)]
+#[test]
+fn a_deploys_ks_fw_offers_the_image_of_the_device() {
+    let d = deployed("deploy-offer");
+    let tool = plan_from(&d, &["flash", TRIDENT, "--device", "tool"]);
+    std::fs::create_dir_all(d.join("bin")).unwrap();
+    std::fs::create_dir_all(d.join("fw")).unwrap();
+    std::fs::write(
+        d.join("DEPLOY"),
+        "id x\nconfig   configs/machines/crankyfrank.kdl\n",
+    )
+    .unwrap();
+    let exe = d.join("bin/ks-fw");
+    std::fs::hard_link(env!("CARGO_BIN_EXE_ks-fw"), &exe)
+        .or_else(|_| std::fs::copy(env!("CARGO_BIN_EXE_ks-fw"), &exe).map(|_| ()))
+        .unwrap();
+    // The deploy is of `crankyfrank`, the user's config is `printer.kdl`.
+    let image = d.join("fw/crankyfrank-tool.elf");
+    let good = firmware_elf(tool.flash.app_start, 256, Some(tool.build_hash));
+    std::fs::write(&image, &good).unwrap();
+    std::fs::write(
+        d.join("printer.kdl"),
+        "format-version 1\ninclude \"printers/trident-manta-ebb36.kdl\"\n",
+    )
+    .unwrap();
+    let run = |args: &str| {
+        let out = Command::new(&exe)
+            .current_dir(&d)
+            .env("CARGO", "/nonexistent/cargo-must-not-run")
+            .env("KISEKI_DATA", d.join("data"))
+            .args(args.split(' '))
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        (
+            out.status.code(),
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            ),
+        )
+    };
+    let flash = "flash --config printer.kdl --device tool";
+    let offer = "There is a file with a name matching device tool: crankyfrank-tool.elf.";
+    let (code, text) = run(&format!("{flash} --dry-run"));
+    assert_eq!(code, Some(0), "{text}");
+    assert!(
+        text.contains(offer) && text.contains("it may be flashed"),
+        "{text}"
+    );
+    // No terminal: nothing is chosen, --yes or not.
+    let (code, text) = run(&format!("{flash} --yes"));
+    assert_eq!(code, Some(2), "{text}");
+    assert!(
+        text.contains("only contains prebuilt ELF files")
+            && text.contains(&format!("give --elf {}", image.display()))
+            && text.contains("Nothing was touched."),
+        "{text}"
+    );
+    // Every device: one without an image stops the run.
+    let every = "flash --config printer.kdl";
+    let (code, text) = run(&format!("{every} --dry-run"));
+    assert_eq!(code, Some(2), "{text}");
+    assert!(
+        text.contains("named for device main") && !text.contains("named for device tool"),
+        "{text}"
+    );
+    let (code, text) = run("flash --config printer.kdl --device main --dry-run");
+    assert_eq!(code, Some(2), "{text}");
+    assert!(
+        text.contains(
+            "None of them is named for device main (crankyfrank-main.elf): use --elf FILE"
+        ),
+        "{text}"
+    );
+    for args in [
+        "build --config printer.kdl --device tool",
+        "flash --config printer.kdl --device tool --force-rebuild",
+    ] {
+        let (code, text) = run(args);
+        assert_eq!(code, Some(1), "{args}: {text}");
+        assert!(
+            text.contains("only contains prebuilt ELF files")
+                && text.contains("crankyfrank-tool.elf"),
+            "{args}: {text}"
+        );
+    }
+    let (code, text) = run("backup --config printer.kdl --device tool --out x.bin --dry-run");
+    assert_eq!(code, Some(0), "{text}");
+
+    // Every device's image there: listed, and checked in a dry run.
+    let main = plan_from(&d, &["flash", TRIDENT, "--device", "main"]);
+    let main_image = d.join("fw/crankyfrank-main.elf");
+    std::fs::write(
+        &main_image,
+        firmware_elf(main.flash.app_start, 256, Some(main.build_hash)),
+    )
+    .unwrap();
+    let (code, text) = run(&format!("{every} --dry-run"));
+    assert_eq!(code, Some(0), "{text}");
+    for want in [
+        "  tool: crankyfrank-tool.elf",
+        "  main: crankyfrank-main.elf",
+        "device tool (1 of 2)",
+        "flash order: tool, main",
+    ] {
+        assert!(text.contains(want), "{want}: {text}");
+    }
+    assert_eq!(text.matches("it may be flashed").count(), 2, "{text}");
+    let (code, text) = run(&format!("{every} --yes"));
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("There is no terminal to ask"), "{text}");
+    // One of them another board's: refused, naming the device.
+    std::fs::write(&main_image, &good).unwrap();
+    let (code, text) = run(&format!("{every} --dry-run"));
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("device `main`"), "{text}");
+    let (code, text) = run(&format!("{every} --port /dev/null --dry-run"));
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("give --device NAME"), "{text}");
+
+    // A terminal is asked, unless the identity check refuses the image.
+    if Command::new("script").arg("--version").output().is_ok() {
+        std::fs::write(
+            &main_image,
+            firmware_elf(main.flash.app_start, 256, Some(main.build_hash)),
+        )
+        .unwrap();
+        let one = format!("{offer} Use it? [y/N]");
+        let bad = firmware_elf(tool.flash.app_start, 256, None);
+        for (args, image_bytes, question, answer, want) in [
+            (flash, &good, one.as_str(), "n\n", "No image chosen"),
+            (flash, &good, &one, "\n", "No image chosen"),
+            (every, &good, "Use these? [y/N]", "\n", "No images chosen"),
+            (flash, &bad, "", "y\n", "carries no build identity"),
+            (every, &bad, "", "y\n", "carries no build identity"),
+        ] {
+            std::fs::write(&image, image_bytes).unwrap();
+            use std::io::Write as _;
+            let mut c = Command::new("script")
+                .current_dir(&d)
+                .env("NO_COLOR", "1")
+                .env("KISEKI_DATA", d.join("data"))
+                .args(["-qec", &format!("'{}' {args}", exe.display()), "/dev/null"])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            c.stdin
+                .as_mut()
+                .unwrap()
+                .write_all(answer.as_bytes())
+                .unwrap();
+            let out = c.wait_with_output().unwrap();
+            let text = String::from_utf8_lossy(&out.stdout);
+            assert_eq!(out.status.code(), Some(2), "{answer:?}: {text}");
+            assert!(
+                text.contains(question)
+                    && text.contains(want)
+                    && (!question.is_empty() || !text.contains("[y/N]")),
+                "{answer:?}: {text}"
+            );
+        }
+    }
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Only `<deployed config>-<device>.elf` is a device's image: neither the
+/// caller's config name nor another device's longer name finds one (two
+/// boards of one kind may have the same build hash).
+#[test]
+fn a_deployed_image_is_found_by_its_exact_name() {
+    use kiseki_config::search::deployed_image;
+    let d = std::env::temp_dir().join(format!("kiseki-fwbuild-images-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(d.join("fw")).unwrap();
+    for f in ["x-left-spare.elf", "x-main.elf", "y-tool.elf"] {
+        std::fs::write(d.join("fw").join(f), "").unwrap();
+    }
+    assert_eq!(deployed_image(&d, "main"), None, "no DEPLOY");
+    std::fs::write(d.join("DEPLOY"), "id  a\nconfig   none\n").unwrap();
+    assert_eq!(deployed_image(&d, "main"), None, "no config");
+    std::fs::write(d.join("DEPLOY"), "id  a\nconfig   configs/machines/x.kdl\n").unwrap();
+    let fw = |f: &str| Some(d.join("fw").join(f));
+    assert_eq!(deployed_image(&d, "main"), fw("x-main.elf"));
+    assert_eq!(deployed_image(&d, "left-spare"), fw("x-left-spare.elf"));
+    assert_eq!(deployed_image(&d, "spare"), None);
+    assert_eq!(deployed_image(&d, "tool"), None);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Every device from a deploy, one image of another config (only the config
+/// hash differs): a note before the question, and after a yes the run goes
+/// on to look for the boards (USB, in an empty private directory).
+#[cfg(unix)]
+#[test]
+fn a_deploys_images_of_an_earlier_config_go_on_with_a_note() {
+    if Command::new("script").arg("--version").output().is_err() {
+        eprintln!("script(1) not found: skipping");
+        return;
+    }
+    let config = "configs/printers/ender3-skr-mini-eddy.kdl";
+    let d = deployed("deploy-note");
+    std::fs::create_dir_all(d.join("bin")).unwrap();
+    std::fs::create_dir_all(d.join("fw")).unwrap();
+    std::fs::write(d.join("DEPLOY"), format!("id x\nconfig   {config}\n")).unwrap();
+    let exe = d.join("bin/ks-fw");
+    std::fs::hard_link(env!("CARGO_BIN_EXE_ks-fw"), &exe)
+        .or_else(|_| std::fs::copy(env!("CARGO_BIN_EXE_ks-fw"), &exe).map(|_| ()))
+        .unwrap();
+    for (dev, other) in [("main", 1), ("eddy", 0)] {
+        let p = plan_from(&d, &["flash", config, "--device", dev]);
+        std::fs::write(
+            d.join(format!("fw/ender3-skr-mini-eddy-{dev}.elf")),
+            firmware_elf(p.flash.app_start, 512, Some(p.build_hash ^ other)),
+        )
+        .unwrap();
+    }
+    let fake = d.join("fake");
+    for sub in ["by-id", "sys", "locks"] {
+        std::fs::create_dir_all(fake.join(sub)).unwrap();
+    }
+    use std::io::Write as _;
+    let mut c = Command::new("script")
+        .current_dir(&d)
+        .env("NO_COLOR", "1")
+        .env("KISEKI_DATA", d.join("data"))
+        .env("KISEKI_LOCK_DIR", fake.join("locks"))
+        .env("KISEKI_TEST_BY_ID_DIR", fake.join("by-id"))
+        .env("KISEKI_TEST_SYS_DIR", fake.join("sys"))
+        .args([
+            "-qec",
+            &format!("'{}' flash --config {config}", exe.display()),
+            "/dev/null",
+        ])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    c.stdin.as_mut().unwrap().write_all(b"y\n").unwrap();
+    let out = c.wait_with_output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(!out.status.success(), "{text}");
+    let note = text.find("config hash differs").expect(&text);
+    let asked = text.find("Use these? [y/N]").expect(&text);
+    assert!(note < asked, "{text}");
+    assert!(text[asked..].contains("Checking 2 devices"), "{text}");
+    assert!(!text.contains("was replaced"), "{text}");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 /// The board's name or path is not in the build hash (review of ksk-uxyw,
 /// finding 3): a config outside any `configs/` tree, with its board in its
 /// own `boards/` directory (named there by path), resolves to the checkout's

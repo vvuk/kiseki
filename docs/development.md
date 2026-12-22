@@ -842,7 +842,8 @@ which are Linux only. Windows is not built: the host programs do not
 build there yet (K-772).
 
 Flashing from the printer host: the deployed `ks-fw` is `cargo
-fw` without cargo; `ks-fw flash --elf FILE` writes a prebuilt image
+fw` without cargo; `ks-fw flash` offers the deploy's own images, and
+`ks-fw flash --elf FILE` writes any prebuilt image
 (docs/user/05-flashing.md).
 
 **Run one binary on the host** (`.cargo/config.toml` sets

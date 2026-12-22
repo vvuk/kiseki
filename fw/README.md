@@ -649,7 +649,8 @@ holds `fw/Cargo.toml` and `configs/` (a release package from
 `scripts/build-release-package.sh`: `kiseki/bin/ks-fw` beside `kiseki/fw/`
 and `kiseki/configs/`), that is the tree; otherwise it is the checkout the
 tool was compiled in (`cargo fw` and a `target/*/ks-fw`, which have no
-`fw/` beside their directory, and a deploy, whose `fw/` holds images). `plan::tree_root`. The package
+`fw/` beside their directory). A deploy, whose `fw/` holds images, builds
+nothing. `plan::tree_root`. The package
 carries the host crates `fw/` uses by path under `crates/` and the root `Cargo.toml`
 (they inherit their package fields from it), and by default `fw/vendor/`
 with the source replacement in the package root's `.cargo/config.toml`

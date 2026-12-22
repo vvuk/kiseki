@@ -105,8 +105,16 @@ impl From<String> for Stop {
 
 /// fw/ and configs/: beside the binary in a release package, else the
 /// checkout this tool was built from. Returns the tree's root
-/// (canonical) and the package root when it runs from one.
+/// (canonical) and the package root when it runs from one. A deploy tree
+/// has no firmware source: refused there, also where the checkout exists.
 fn tree() -> Result<(PathBuf, Option<PathBuf>), String> {
+    if let Some(deploy) = kiseki_config::search::deploy_tree() {
+        return Err(format!(
+            "{}\nTo flash one of them: ks-fw flash --elf FILE. To build, use the checkout the deploy \
+             was made from; saved images need a release package",
+            only_images(&deploy)
+        ));
+    }
     let exe = std::env::current_exe().ok();
     let built_from = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let package = plan::package_root(exe.as_deref());
@@ -124,6 +132,34 @@ fn tree() -> Result<(PathBuf, Option<PathBuf>), String> {
     }
     let repo = std::fs::canonicalize(&repo).map_err(|e| format!("{}: {e}", repo.display()))?;
     Ok((repo, package))
+}
+
+/// What the `fw/` of the deploy tree `deploy` holds, for a message.
+fn only_images(deploy: &std::path::Path) -> String {
+    let dir = deploy.join("fw");
+    let names = kiseki_config::search::elf_files(&dir)
+        .iter()
+        .filter_map(|p| p.file_name())
+        .map(|n| n.to_string_lossy().into_owned())
+        .collect::<Vec<_>>();
+    format!(
+        "The {}/ directory only contains prebuilt ELF files, not the firmware source: {}",
+        dir.display(),
+        if names.is_empty() {
+            "none now".to_string()
+        } else {
+            names.join(", ")
+        }
+    )
+}
+
+/// The root `backup` and `restore` find a board by id in: they build
+/// nothing, so in a deploy tree it is [`nearest_root`]; else [`tree`]'s.
+fn board_root(a: &args::Args, cwd: &std::path::Path) -> Result<PathBuf, String> {
+    match kiseki_config::search::deploy_tree() {
+        Some(_) => Ok(nearest_root(a, cwd)),
+        None => tree().map(|(repo, _)| repo),
+    }
 }
 
 /// The firmware source id of the tree at `repo` ([`source::compute`]).
@@ -195,7 +231,17 @@ fn build_inner(argv: &[String]) -> Result<Option<kiseki_flash::FlashPlan>, Stop>
         f.auto_backup = auto;
     }
     if let Some(elf) = &a.elf {
-        return flash_only(&a, &cwd, elf);
+        return flash_only(&a, &cwd, Image::Given(elf));
+    }
+    // `flash` in a deploy tree, which cannot build: its own image of the
+    // device. --out and --force-rebuild ask for a build: refused by `tree`.
+    if let (Some(d), Some(_), None, false) = (
+        kiseki_config::search::deploy_tree(),
+        &a.flash,
+        &a.out,
+        a.force_rebuild,
+    ) {
+        return flash_only(&a, &cwd, Image::Deployed(&d));
     }
     let (repo, package) = tree()?;
     let out = a.out.as_ref().map(|d| {
@@ -372,7 +418,7 @@ fn backup_plan(
     cwd: &std::path::Path,
     out: &str,
 ) -> Result<Option<kiseki_flash::FlashPlan>, Stop> {
-    let (repo, _) = tree()?;
+    let repo = board_root(a, cwd)?;
     let at = plan::Where {
         repo,
         cwd: cwd.to_path_buf(),
@@ -640,7 +686,7 @@ fn restore_plan(
 ) -> Result<Option<kiseki_flash::FlashPlan>, Stop> {
     let src = (!file.is_empty()).then(|| cwd.join(file));
     if src.as_ref().is_none_or(|s| s.is_dir()) {
-        let (repo, _) = tree()?;
+        let repo = board_root(a, cwd)?;
         let at = plan::Where {
             repo,
             cwd: cwd.to_path_buf(),
@@ -654,7 +700,7 @@ fn restore_plan(
         return restore_every(a, at, src.as_deref()).map(|()| None);
     }
     let spec = kiseki_flash::restore::load(&cwd.join(file)).map_err(Stop::Flash)?;
-    let (repo, _) = tree()?;
+    let repo = board_root(a, cwd)?;
     let at = plan::Where {
         repo,
         cwd: cwd.to_path_buf(),
@@ -944,24 +990,11 @@ fn flash_every(
         let plans = printer::plan_every(a, &at)?;
         (at, plans)
     };
-    for (d, p) in &plans {
-        if p.is_none() {
-            let why = d.skip.as_deref().unwrap_or_default();
-            let _ = writeln!(
-                kiseki_term::stdout(),
-                "{}: skipped: {why}",
-                kiseki_term::bold(format!("device {}", d.name))
-            );
-        }
-    }
+    say_skipped(&plans);
     let staged: Vec<(&str, &plan::Plan)> = plans
         .iter()
         .filter_map(|(d, p)| p.as_ref().map(|p| (d.name.as_str(), p)))
         .collect();
-    let named_failure = |name: &str, mut e: kiseki_flash::Failure| {
-        e.message = Box::new((*e.message).prefixed(&format!("device `{name}`")));
-        Stop::Flash(e)
-    };
     // The refusals that need no board, for every device, before anything
     // builds.
     let fps = staged
@@ -1027,7 +1060,7 @@ fn flash_every(
         kiseki_term::banner("Firmware Tool")
     );
     // Stage 1: every image, saved where it is flashed from.
-    let mut ready: Vec<plan::Plan> = Vec::with_capacity(n);
+    let mut ready: Vec<(&str, plan::Plan)> = Vec::with_capacity(n);
     let mut info: Option<Vec<String>> = None;
     for (k, (name, p)) in staged.iter().enumerate() {
         head(k, name, p);
@@ -1077,18 +1110,53 @@ fn flash_every(
                     .ok_or_else(|| failed("no ELF saved".into()))?
             }
         };
-        ready.push(plan::into_prebuilt((*p).clone(), elf));
+        ready.push((*name, plan::into_prebuilt((*p).clone(), elf)));
     }
-    // Stages 2 and 3: every device checked, then each written.
+    write_every(&ready, f, &plans, true)
+}
+
+/// The failure of the device `name` in a run of every device.
+fn named_failure(name: &str, mut e: kiseki_flash::Failure) -> Stop {
+    e.message = Box::new((*e.message).prefixed(&format!("device `{name}`")));
+    Stop::Flash(e)
+}
+
+/// A line for each device a run of every device leaves out.
+fn say_skipped(plans: &[(printer::EveryDevice, Option<plan::Plan>)]) {
+    for (d, p) in plans {
+        if p.is_none() {
+            let why = d.skip.as_deref().unwrap_or_default();
+            let _ = writeln!(
+                kiseki_term::stdout(),
+                "{}: skipped: {why}",
+                kiseki_term::bold(format!("device {}", d.name))
+            );
+        }
+    }
+}
+
+/// Stages 2 and 3 of `flash` without `--device`: every device of `ready`
+/// (its name and prebuilt plan) checked, then each written. `saved`: this
+/// run built or saved the images for these plans, so one with another build
+/// hash was replaced since; a deploy's may be of an earlier config.
+fn write_every(
+    ready: &[(&str, plan::Plan)],
+    f: &args::FlashArgs,
+    plans: &[(printer::EveryDevice, Option<plan::Plan>)],
+    saved: bool,
+) -> Result<(), Stop> {
     let fps = ready
         .iter()
-        .zip(&staged)
-        .map(|(p, (name, _))| {
+        .map(|(name, p)| {
             let mut fp = flash::plan_every(p, f).map_err(|e| named_failure(name, e))?;
-            fp.request.staged = true;
+            fp.request.staged = saved;
             Ok::<_, Stop>(fp)
         })
         .collect::<Result<Vec<_>, _>>()?;
+    let order: Vec<&str> = kiseki_flash::flash_order(&fps)
+        .iter()
+        .map(|&i| ready[i].0)
+        .collect();
     let mut env = kiseki_flash::SystemEnv::new(kiseki_time::Clock::real());
     let done = kiseki_flash::flash_every(&fps, &mut env).map_err(Stop::Flash)?;
     let _ = writeln!(
@@ -1096,9 +1164,9 @@ fn flash_every(
         "\nFlashed {} device{}: {}",
         done.len(),
         if done.len() == 1 { "" } else { "s" },
-        order_names.join(", ")
+        order.join(", ")
     );
-    not_flashed(&plans);
+    not_flashed(plans);
     Ok(())
 }
 
@@ -1904,43 +1972,252 @@ fn warn(m: &str) {
     let _ = writeln!(kiseki_term::stderr(), "{}", kiseki_term::notice(m));
 }
 
-/// `flash --elf FILE` (or `debug-run`): no checkout, no cargo. Boards
-/// resolve against the nearest `configs/boards` above the input, then above
-/// the caller's directory, then in the deploy tree this tool is in; the
-/// ELF's identity is checked before the flash plan is made.
+/// The image [`flash_only`] writes.
+#[derive(Clone, Copy)]
+enum Image<'a> {
+    /// `--elf FILE`.
+    Given(&'a str),
+    /// The device's image in the `fw/` of this deploy tree, once the user
+    /// agrees to it ([`deployed_image`]).
+    Deployed(&'a std::path::Path),
+}
+
+/// A refusal before anything is touched (exit 2).
+fn refused(m: String) -> Stop {
+    Stop::Flash(kiseki_flash::Failure {
+        kind: kiseki_flash::ExitKind::Refused,
+        message: Box::new(m.into()),
+        nothing: Some(kiseki_flash::NOTHING_TOUCHED),
+    })
+}
+
+/// That the deploy tree `deploy` has no image of `device`.
+fn no_image(deploy: &std::path::Path, device: &str) -> String {
+    match kiseki_config::search::deployed_name(deploy, device) {
+        Some(n) => format!("None of them is named for device {device} ({n})"),
+        None => format!(
+            "device {device}: the deploy names no printer config, so no file is known to be its image"
+        ),
+    }
+}
+
+/// `flash` without `--device` in the deploy tree `deploy`: every device's
+/// image found by name as [`deployed_image`] finds one (one missing stops
+/// the run), every image's identity checked, the pairs shown and asked about
+/// once, then the devices checked and flashed as [`flash_every`] does.
+fn flash_every_deployed(
+    a: &args::Args,
+    at: &plan::Where,
+    deploy: &std::path::Path,
+    names: &[String],
+) -> Result<(), Stop> {
+    use std::io::IsTerminal as _;
+    let Some(f) = &a.flash else {
+        return Err(Stop::Build("flash_every_deployed without flash".into()));
+    };
+    let named = plan::one_board_flags(f);
+    if !named.is_empty() {
+        return Err(needs_device(a, names, &named));
+    }
+    let plans = printer::plan_every(a, at)?;
+    say_skipped(&plans);
+    let mut ready: Vec<(&str, plan::Plan)> = Vec::new();
+    let mut problems = Vec::new();
+    for (d, p) in &plans {
+        let Some(p) = p else { continue };
+        match kiseki_config::search::deployed_image(deploy, &d.name) {
+            Some(elf) => ready.push((&d.name, plan::into_prebuilt(p.clone(), elf))),
+            None => problems.push(no_image(deploy, &d.name)),
+        }
+    }
+    if !problems.is_empty() {
+        return Err(refused(format!(
+            "{}\n{}\nFlash one device at a time: --device NAME --elf FILE",
+            only_images(deploy),
+            problems.join("\n")
+        )));
+    }
+    if !a.print {
+        let _ = writeln!(
+            kiseki_term::stdout(),
+            "{}",
+            kiseki_term::banner("Firmware Tool")
+        );
+    }
+    let _ = writeln!(
+        kiseki_term::stdout(),
+        "There are files with names matching every device to flash, in {}/:",
+        deploy.join("fw").display()
+    );
+    for (name, p) in &ready {
+        let file = p.elf.file_name().unwrap_or_default().to_string_lossy();
+        let _ = writeln!(kiseki_term::stdout(), "  {name}: {file}");
+    }
+    // Every image against its device, before the question.
+    let mut lines = Vec::new();
+    for (name, p) in &ready {
+        let line = flash::check_elf(p, f, a.print).map_err(|e| named_failure(name, e))?;
+        if !a.print {
+            let _ = write!(
+                kiseki_term::stdout(),
+                "{}: {line}",
+                kiseki_term::bold(format!("device {name}"))
+            );
+        }
+        lines.push(kiseki_term::plain(&line));
+    }
+    if !a.print {
+        if !std::io::stdin().is_terminal() {
+            return Err(refused(
+                "There is no terminal to ask whether to use them: flash one device at a time with --device NAME --elf FILE"
+                    .into(),
+            ));
+        }
+        if !kiseki_term::StdTerm::stdout().prompt("Use these?") {
+            return Err(refused(
+                "No images chosen: use --device NAME --elf FILE to flash others".into(),
+            ));
+        }
+        return write_every(&ready, f, &plans, false);
+    }
+    let fps = ready
+        .iter()
+        .map(|(name, p)| flash::plan_every(p, f).map_err(|e| named_failure(name, e)))
+        .collect::<Result<Vec<_>, _>>()?;
+    let order = kiseki_flash::flash_order(&fps);
+    for (k, &i) in order.iter().enumerate() {
+        let (name, p) = &ready[i];
+        let _ = write!(
+            kiseki_term::stdout(),
+            "device {name} ({} of {}): board {}\n{}{}{}",
+            k + 1,
+            ready.len(),
+            p.board_id,
+            p.describe_prebuilt("deployed"),
+            lines[i],
+            fps[i].describe()
+        );
+    }
+    let order: Vec<&str> = order.iter().map(|&i| ready[i].0).collect();
+    let _ = writeln!(
+        kiseki_term::stdout(),
+        "flash order: {} (CAN devices first, the board providing their CAN interface last); every device is \
+         checked before the first is written",
+        order.join(", ")
+    );
+    not_flashed(&plans);
+    Ok(())
+}
+
+/// The image of the board of `p` in the deploy tree `deploy`
+/// ([`kiseki_config::search::deployed_image`]), its identity checked. On a
+/// terminal the user is asked (whatever `--yes` says: it answers for the
+/// board, not for the choice of an image); a dry run, which touches nothing,
+/// takes it; otherwise it is only named.
+fn deployed_image(
+    a: &args::Args,
+    f: &args::FlashArgs,
+    p: &plan::Plan,
+    deploy: &std::path::Path,
+) -> Result<PathBuf, Stop> {
+    use std::io::IsTerminal as _;
+    // The images are named for the devices of a printer config.
+    let device = p.flash.device.as_deref();
+    let Some(device) = device.filter(|_| !a.board_mode && !a.test_mode) else {
+        return Err(refused(format!(
+            "{}\nThey are named for a printer config's devices, not for a board: use --elf FILE",
+            only_images(deploy)
+        )));
+    };
+    let Some(elf) = kiseki_config::search::deployed_image(deploy, device) else {
+        return Err(refused(format!(
+            "{}\n{}: use --elf FILE",
+            only_images(deploy),
+            no_image(deploy, device)
+        )));
+    };
+    let name = elf.file_name().unwrap_or_default().to_string_lossy();
+    let line = format!("There is a file with a name matching device {device}: {name}.");
+    if a.print {
+        let _ = writeln!(
+            kiseki_term::stdout(),
+            "{line} The flash asks before it uses it; without a terminal it needs --elf {}",
+            elf.display()
+        );
+        return Ok(elf);
+    }
+    if !std::io::stdin().is_terminal() {
+        return Err(refused(format!(
+            "{}\n{line} There is no terminal to ask whether to use it: give --elf {}",
+            only_images(deploy),
+            elf.display()
+        )));
+    }
+    // What it is, before the question: an image that would be refused is
+    // not offered, and a note (another config's) is read first.
+    let identity = flash::check_elf(&plan::into_prebuilt(p.clone(), elf.clone()), f, false)
+        .map_err(Stop::Flash)?;
+    let _ = write!(kiseki_term::stdout(), "{identity}");
+    if kiseki_term::StdTerm::stdout().prompt(&format!("{line} Use it?")) {
+        Ok(elf)
+    } else {
+        Err(refused(
+            "No image chosen: use --elf FILE to flash another".into(),
+        ))
+    }
+}
+
+/// The root a run that builds nothing finds a board by id in: the nearest
+/// `configs/boards` above the input, then above the caller's directory, then
+/// the deploy tree this tool is in.
+fn nearest_root(a: &args::Args, cwd: &std::path::Path) -> PathBuf {
+    let input = cwd.join(&a.input);
+    let input_dir = input.parent().map(PathBuf::from).unwrap_or_default();
+    let root = plan::find_root(&[&input_dir, cwd])
+        .or_else(kiseki_config::search::deploy_tree)
+        .unwrap_or_else(|| cwd.to_path_buf());
+    std::fs::canonicalize(&root).unwrap_or(root)
+}
+
+/// `flash` (or `debug-run`) of a prebuilt image: no checkout, no cargo. Boards
+/// resolve against [`nearest_root`]; the ELF's identity is checked before the
+/// flash plan is made.
 fn flash_only(
     a: &args::Args,
     cwd: &std::path::Path,
-    elf: &str,
+    image: Image<'_>,
 ) -> Result<Option<kiseki_flash::FlashPlan>, Stop> {
     let abs = |s: &str| {
         let p = PathBuf::from(s);
         if p.is_absolute() { p } else { cwd.join(p) }
     };
-    let input = abs(&a.input);
-    let input_dir = input.parent().map(PathBuf::from).unwrap_or_default();
-    let root = plan::find_root(&[&input_dir, cwd])
-        .or_else(kiseki_config::search::deploy_tree)
-        .unwrap_or_else(|| cwd.to_path_buf());
     let at = plan::Where {
-        repo: std::fs::canonicalize(&root).unwrap_or(root),
+        repo: nearest_root(a, cwd),
         cwd: cwd.to_path_buf(),
         target_dir: None,
     };
-    // `flash --elf` of a printer config without --device: one image, so
-    // the config's one device to write (K-735).
+    // A printer config without --device: one image, so the config's one
+    // device to write (K-735).
     let mut one = a.clone();
     if let Some((names, by_hand)) = flash_devices(a, &at)? {
         if names.len() > 1 || (by_hand && !names.is_empty()) {
-            return Err(needs_device(a, &names, &["--elf"]));
+            return match image {
+                Image::Given(_) => Err(needs_device(a, &names, &["--elf"])),
+                Image::Deployed(d) => flash_every_deployed(a, &at, d, &names).map(|()| None),
+            };
         }
         one.device = names.into_iter().next();
     }
     let a = &one;
-    let p = plan::into_prebuilt(plan::plan(a, &at)?, abs(elf));
     let Some(f) = &a.flash else {
         return Err(Stop::Build("--elf needs flash or debug-run".into()));
     };
+    let p = plan::plan(a, &at)?;
+    let elf = match image {
+        Image::Given(f) => abs(f),
+        Image::Deployed(d) => deployed_image(a, f, &p, d)?,
+    };
+    let p = plan::into_prebuilt(p, elf);
     flash_prebuilt(a, f, p, "--elf", "")
 }
 

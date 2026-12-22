@@ -604,9 +604,11 @@ pub struct DeviceArgs {
     pub dry_run: bool,
     /// This prebuilt ELF instead of building.
     ///
-    /// On a printer host without fw/ or cargo the binary, configs/ and the
-    /// ELF suffice. The options are resolved from the config as for a build;
-    /// before anything is touched the build hash the ELF carries is compared
+    /// Without it, flash in a deploy (scripts/deploy.sh) offers the deploy's
+    /// own image of the device (without --device: every device's). On a
+    /// printer host without the firmware source or cargo the binary,
+    /// configs/ and the ELF suffice. The options are resolved from the
+    /// config as for a build; before anything is touched the build hash the ELF carries is compared
     /// with the one they give (a different config hash: a notice; another
     /// link kind or CPU, flash, bootloader or board: refused without the
     /// flags below; an ELF from an older firmware: refused without

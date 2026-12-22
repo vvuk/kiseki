@@ -170,7 +170,10 @@ Cargo returns, and the other build may have replaced it by then.
 **Which tree.** The tool builds the `fw/` and reads the `configs/boards/`
 of one tree (`plan::tree_root`). When the directory above its own binary
 holds `fw/Cargo.toml` and `configs/`, as in a release package, that is the
-tree. Otherwise it is the checkout the tool was compiled in.
+tree. Otherwise it is the checkout the tool was compiled in. In a deploy
+tree (`docs/config.md`, "Board and include search") there is nothing to
+build: `flash` offers the deploy's own image, `backup` and `restore` use its
+`configs/`, and every command that needs the source is refused.
 
 ## Build options
 

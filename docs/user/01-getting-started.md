@@ -767,9 +767,11 @@ cd ~/kiseki-dev/current
   `--include-dir`. To flash a deployed image with it:
 
   ```sh
-  ~/kiseki-dev/current/bin/ks-fw flash --device tool \
-      --elf ~/kiseki-dev/current/fw/trident-manta-ebb36-tool.elf
+  ~/kiseki-dev/current/bin/ks-fw flash --device tool
   ```
+
+  `ks-fw` finds the image in the deploy's `fw/` and asks before it uses it
+  ([Flashing a prebuilt image](05-flashing.md#flashing-a-prebuilt-image)).
 * Each deploy replaces `configs/`, so edit configs in your source tree,
   not on the printer's computer. If a config was edited there since the
   last deploy, the deploy stops and lists the files. Copy the change back

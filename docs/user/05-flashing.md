@@ -1209,6 +1209,27 @@ board is refused unless you give the flag the table names. An image too
 old to have the current build hash is refused unless you give
 `--force-firmware-change`. The flash then runs as usual.
 
+In a deploy made by `scripts/deploy.sh` you can leave `--elf` out. `flash
+--device NAME` then looks in the deploy's `fw/` for the image named after
+your config and the device, `<config>-<device>.elf`, or else for the one
+image whose name ends in `-<device>.elf`, and asks whether to use it.
+`--yes` does not answer this question. Without a terminal nothing is
+flashed, and the message names the file to give with `--elf`. `--dry-run`
+takes the image without asking. A file that ends in the longer name of
+another device of the config is not offered: `x-left-tool.elf` belongs to
+`left-tool`, not to `tool`.
+
+Without `--device`, `flash` in a deploy finds the image of every device in
+the same way, lists the pairs and asks once whether to use them. A device
+with no matching image, or with more than one, stops the run before
+anything is touched. Every image is then compared with its device's config,
+and the run goes on with stages 2 and 3 of
+[Every device in one run](#every-device-in-one-run), each device's own
+question included.
+
+A deploy has no firmware source, so
+`build` is refused there, and so are `--out` and `--force-rebuild`.
+
 `--features` and the `--set` options that change the image are part of
 the build hash, so give the ones the image was built with. `--elf` does
 not go with `--out` or `--force-rebuild`.
