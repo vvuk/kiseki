@@ -977,6 +977,7 @@ pub(crate) mod tests {
                         instance: "i".into(),
                         version: "0.1.0".into(),
                         started_wall: None,
+                        ext_hosts: Vec::new(),
                     }),
                 ),
                 (

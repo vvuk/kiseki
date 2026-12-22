@@ -64,6 +64,8 @@ export const SESSIONS = ['none', 'connecting', 'up', 'closing'] as const;
 export type Session = (typeof SESSIONS)[number];
 export const LEVELS = ['info', 'warn', 'error'] as const;
 export type Level = (typeof LEVELS)[number];
+export const EXT_HOST_STATUSES = ['starting', 'ready', 'restarting', 'failed'] as const;
+export type ExtHostStatus = (typeof EXT_HOST_STATUSES)[number];
 export const RELOAD_OUTCOMES = ['unchanged', 'invalid', 'reloaded'] as const;
 export type ReloadOutcome = (typeof RELOAD_OUTCOMES)[number];
 export const ABORT_EFFECTS = ['nothing', 'signalled', 'not-abortable'] as const;
@@ -959,6 +961,15 @@ export interface DaemonObj {
   instance: string;
   version: string;
   started_wall: N;
+  ext_hosts: ExtHostState[];
+}
+/** A plugin's extension host; also in the state document's `ext.hosts`. */
+export interface ExtHostState {
+  plugin: string;
+  state: ExtHostStatus;
+  pid: N;
+  restarts: number;
+  last_error: S;
 }
 export interface AxisRange {
   min: N;
@@ -1305,6 +1316,8 @@ export interface Methods {
   'session.close': { params: { session: number }; result: OutputResult };
   /** Machine coordinates, null for an axis not homed. */
   'motion.position': { params: Empty; result: MotionPositionResult };
+  /** Start a plugin's extension host again; refused while it holds a session. */
+  'ext.restart': { params: { plugin: string }; result: Empty };
 }
 export type Method = keyof Methods;
 

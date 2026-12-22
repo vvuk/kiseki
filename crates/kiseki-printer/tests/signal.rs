@@ -298,3 +298,140 @@ fn serve_without_a_config_takes_one_from_the_setup_api() {
         p.child.try_wait().unwrap().is_some()
     });
 }
+
+/// The descriptors above 2 of the process `pid` (`self`: this one) that a
+/// program it starts would inherit, with what each is.
+fn inheritable(pid: &str) -> Vec<(String, String)> {
+    let mut v = Vec::new();
+    for f in std::fs::read_dir(format!("/proc/{pid}/fdinfo")).unwrap() {
+        let f = f.unwrap();
+        let fd = f.file_name().into_string().unwrap();
+        // Closed meanwhile.
+        let Ok(info) = std::fs::read_to_string(f.path()) else {
+            continue;
+        };
+        let flags = info.lines().find_map(|l| l.strip_prefix("flags:")).unwrap();
+        let flags = u32::from_str_radix(flags.trim(), 8).unwrap();
+        // O_CLOEXEC
+        if flags & 0o2_000_000 == 0 && fd.parse::<u32>().unwrap() > 2 {
+            let to = std::fs::read_link(format!("/proc/{pid}/fd/{fd}"));
+            v.push((fd, to.map(|t| t.display().to_string()).unwrap_or_default()));
+        }
+    }
+    v
+}
+
+/// Whether `pid` has ended (an orphan that nobody has reaped yet too).
+fn ended(pid: &str) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).map_or(true, |s| s.contains(") Z "))
+}
+
+/// A daemon that is killed leaves no extension host behind, and nothing that
+/// one started: neither one that waits for a command nor one that is stuck.
+/// No descriptor of the daemon is open to what it starts. `check` says what
+/// of a plugin will run.
+#[test]
+fn a_killed_daemon_takes_its_plugins_with_it() {
+    let dir = std::env::temp_dir().join(format!("kiseki-sigext-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut plugins = String::new();
+    for (name, program) in [("tune", env!("CARGO_BIN_EXE_test-plugin")), ("gone", "/x")] {
+        std::fs::create_dir_all(dir.join(name)).unwrap();
+        std::os::unix::fs::symlink(program, dir.join(name).join("run")).unwrap();
+        std::fs::write(
+            dir.join(name).join("plugin.kdl"),
+            format!(
+                "plugin \"{name}\" version=\"1\" api=0 license=\"MPL-2.0\"\nextension exec=\"run\"\n\
+                 command \"{}\" {{\n    param \"N\" type=\"number\" default=0\n    \
+                 param \"MODE\" type=\"string\" default=\"hang\"\n}}\n\
+                 option \"start\" type=\"string\" default=\"ok\"\n",
+                name.to_uppercase()
+            ),
+        )
+        .unwrap();
+        plugins += &format!("plugin \"{name}\" path=\"{name}\"\n");
+    }
+    let cfg = dir.join("top.kdl");
+    std::fs::write(
+        &cfg,
+        format!("format-version 1\ninclude \"ender3-skr-mini-test-fixture.kdl\"\n{plugins}"),
+    )
+    .unwrap();
+    let ks = |mode: &str| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_ks-printer"));
+        c.current_dir(root()).arg(mode).arg("--config").arg(&cfg);
+        c.args(["--board-dir", "configs/boards"]);
+        c.args(["--include-dir", "configs/printers"]);
+        c.stdin(Stdio::null());
+        c
+    };
+    let o = ks("check").output().unwrap();
+    let out = String::from_utf8_lossy(&o.stdout).into_owned();
+    assert!(o.status.success(), "{out}");
+    assert!(out.contains("runs run"), "{out}");
+    assert!(out.contains("cannot run: "), "{out}");
+    // A one-shot runs its plugins' commands too.
+    let o = ks("exec")
+        .args(["--sim", "--data"])
+        .arg(dir.join("one"))
+        .arg("TUNE MODE=print N=2")
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{o:?}");
+
+    let sock = dir.join("d.sock");
+    let child = ks("serve")
+        .args(["--sim", "--sim-pace", "4", "--no-listen", "--socket"])
+        .arg(&sock)
+        .arg("--data")
+        .arg(dir.join("data"))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut p = Proc { child, dir };
+    for hang in [false, true] {
+        wait_until("the socket", Duration::from_secs(60), || {
+            UnixStream::connect(&sock).is_ok()
+        });
+        let mut c = Conn::open(&sock);
+        let mut host = Value::Null;
+        wait_until("the host", Duration::from_secs(60), || {
+            let v = c.call("state.get", None);
+            host = v["result"]["ext"]["hosts"]["tune"].clone();
+            host["state"] == "ready" && v["result"]["summary"] == "idle"
+        });
+        // What this test left open is not the daemon's.
+        let ours = inheritable("self");
+        let mut open = inheritable(&p.child.id().to_string());
+        open.retain(|(fd, _)| !ours.iter().any(|(o, _)| o == fd));
+        assert_eq!(open, []);
+        let line = serde_json::json!({"line": "TUNE MODE=child"});
+        let v = c.call("gcode.run", Some(line));
+        let child = v["result"]["output"][0].as_str().unwrap().to_string();
+        assert!(!ended(&child), "{v}");
+        if hang {
+            let r = "{\"id\":99,\"method\":\"gcode.run\",\"params\":{\"line\":\"TUNE\"}}\n";
+            c.w.write_all(r.as_bytes()).unwrap();
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        let host = host["pid"].to_string();
+        assert!(!ended(&host));
+        p.child.kill().unwrap();
+        p.child.wait().unwrap();
+        wait_until("the end of both", Duration::from_secs(20), || {
+            ended(&host) && ended(&child)
+        });
+        if !hang {
+            p.child = ks("serve")
+                .args(["--sim", "--sim-pace", "4", "--no-listen", "--socket"])
+                .arg(&sock)
+                .arg("--data")
+                .arg(p.dir.join("data"))
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+        }
+    }
+}

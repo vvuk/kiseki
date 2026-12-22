@@ -1,0 +1,20 @@
+[package]
+name = "kiseki-ext"
+description = "Client library for a Kiseki plugin's extension written in Rust: the host protocol, sessions, typed calls, daemon time."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# A plugin is built outside this workspace with this crate alone: keep the
+# tree small (kiseki-api, serde, serde_json, nix).
+[dependencies]
+kiseki-api.workspace = true
+serde = { workspace = true, features = ["std"] }
+serde_json.workspace = true
+# To end what the program started when the daemon has gone (`wire.rs`).
+nix = { workspace = true, features = ["process", "signal"] }
+
+[lints]
+workspace = true

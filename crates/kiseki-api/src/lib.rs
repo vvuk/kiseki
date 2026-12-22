@@ -956,6 +956,10 @@ pub enum Call {
     /// ends and where the toolhead is. Waits while an operation holds the
     /// machine (a homing).
     MotionPosition,
+    /// `ext.restart` -> [`Ack`]: stop a plugin's extension host and start it
+    /// again (also one that was given up); answered at once, the state shows
+    /// when it is ready. Refused while the host holds a session.
+    ExtRestart(ext::ExtRestartParams),
     /// A `setup.*` method ([`setup::SetupCall`]): the config and board
     /// files over the API. Not in [`METHODS`]; the hello lists
     /// [`setup::METHODS`] after them.
@@ -964,7 +968,7 @@ pub enum Call {
 
 /// Every method of this API version with its class (the `hello` lists the
 /// names).
-pub const METHODS: [(&str, Class); 56] = [
+pub const METHODS: [(&str, Class); 57] = [
     ("state.get", Class::Read),
     ("subscribe", Class::Read),
     ("unsubscribe", Class::Read),
@@ -1021,6 +1025,7 @@ pub const METHODS: [(&str, Class); 56] = [
     ("session.call", Class::Queued),
     ("session.close", Class::Queued),
     ("motion.position", Class::Read),
+    ("ext.restart", Class::Immediate),
 ];
 
 impl Call {
@@ -1083,6 +1088,7 @@ impl Call {
             Self::SessionCall(_) => "session.call",
             Self::SessionClose(_) => "session.close",
             Self::MotionPosition => "motion.position",
+            Self::ExtRestart(_) => "ext.restart",
             Self::Setup(c) => c.method(),
         }
     }
@@ -1125,6 +1131,7 @@ impl Call {
             Self::AccelData(p) => serde_json::to_value(p),
             Self::SessionCall(p) => serde_json::to_value(p),
             Self::SessionClose(p) => serde_json::to_value(p),
+            Self::ExtRestart(p) => serde_json::to_value(p),
             Self::Setup(c) => Ok(c.params()),
             _ => Ok(Value::Object(serde_json::Map::new())),
         };
@@ -1201,6 +1208,7 @@ impl Call {
             "session.call" => Self::SessionCall(p(method, params)?),
             "session.close" => Self::SessionClose(p(method, params)?),
             "motion.position" => Self::MotionPosition,
+            "ext.restart" => Self::ExtRestart(p(method, params)?),
             m if m.starts_with("setup.") => {
                 let v = match params {
                     None | Some(Value::Null) => Value::Object(serde_json::Map::new()),
@@ -2737,7 +2745,9 @@ pub struct StateDoc {
     pub last_job: Option<JobReport>,
     /// The command queue.
     pub queue: QueueState,
-    /// Reserved for extension-published state, keyed by extension name.
+    /// `hosts`: the plugins' extension hosts ([`ext::HostState`]) by plugin;
+    /// absent when none is started. Every other key is reserved for the
+    /// state a plugin publishes under its name.
     pub ext: BTreeMap<String, Value>,
     /// The eddy probe's calibration state; absent when the config has no
     /// eddy probe or no machine is up.
@@ -3351,6 +3361,9 @@ mod tests {
             }),
             Call::SessionClose(ext::SessionCloseParams { session: 1 }),
             Call::MotionPosition,
+            Call::ExtRestart(ext::ExtRestartParams {
+                plugin: "tune".into(),
+            }),
         ];
         assert_eq!(calls.len(), METHODS.len());
         for (c, (name, class)) in calls.iter().zip(METHODS) {

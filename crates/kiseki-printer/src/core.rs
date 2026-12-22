@@ -73,7 +73,9 @@ mod ext;
 #[path = "core_flash.rs"]
 mod flash;
 
-pub use ext::{HostIo, HostLimits, HostMessage, MAX_HOST_MESSAGE};
+pub use ext::{
+    CRASH_LIMIT, CRASH_WINDOW, HostIo, HostLimits, HostMessage, MAX_HOST_MESSAGE, SocketIo,
+};
 
 /// A test hook of a flash job ([`FlashHookAt`]).
 type FlashHook = Arc<dyn Fn() + Send + Sync>;
@@ -270,6 +272,10 @@ pub struct DaemonOptions {
     /// diagnostics after every load). `None`: `setup.*` is unavailable and
     /// the config's kind is `ok` or `errors`.
     pub setup: Option<Arc<crate::setup::Setup>>,
+    /// Start the extension hosts of the config's plugins, with these limits
+    /// (`ks-printer`). `None`: a plugin has only the host that
+    /// [`DaemonHandle::attach_host`] is given.
+    pub run_plugins: Option<HostLimits>,
 }
 
 impl DaemonOptions {
@@ -298,6 +304,7 @@ impl DaemonOptions {
             journal_file: None,
             started_wall: None,
             setup: None,
+            run_plugins: None,
         }
     }
 }
@@ -672,6 +679,10 @@ struct Shared {
     sessions: Monitor<ext::Sessions>,
     /// The extension hosts.
     hosts: Mutex<ext::Hosts>,
+    /// [`DaemonOptions::run_plugins`].
+    run_plugins: Option<HostLimits>,
+    /// What the state says of the hosts the daemon runs, by plugin.
+    host_states: Mutex<BTreeMap<String, kiseki_api::ext::HostState>>,
     /// The plugins of the config in use.
     plugins: Mutex<Vec<kiseki_config::plugin::PluginConfig>>,
     /// Output actions for the `daemon-actions` thread.
@@ -1178,6 +1189,7 @@ impl Shared {
             instance: self.hello.instance.clone(),
             version: self.hello.daemon.clone(),
             started_wall: self.started_wall,
+            ext_hosts: lock(&self.host_states).values().cloned().collect(),
         };
         (o, t)
     }
@@ -1516,6 +1528,7 @@ impl Daemon {
             journal_file,
             started_wall,
             setup,
+            run_plugins,
         } = opts;
         // The last job of an earlier run: an unfinished one is reported
         // `interrupted` (never resumed). An unreadable journal is an
@@ -1662,6 +1675,8 @@ impl Daemon {
             queue: Monitor::new(clock, CmdQueue::default()),
             sessions: Monitor::new(clock, ext::Sessions::default()),
             hosts: Mutex::default(),
+            run_plugins,
+            host_states: Mutex::default(),
             plugins: Mutex::new(cfg.as_ref().map(|c| c.plugins.clone()).unwrap_or_default()),
             actions: Monitor::new(clock, ActionInbox::default()),
             estop_gen: AtomicU64::new(0),
@@ -1869,6 +1884,8 @@ impl Daemon {
                 publisher_loop(&s);
             })?
         };
+        let plugins = lock(&shared.plugins).clone();
+        ext::supervise_all(&shared, &plugins);
         Ok(Daemon {
             shared,
             command: Some(command),
@@ -2007,6 +2024,7 @@ impl Daemon {
         if let Some(j) = self.flash.take() {
             let _ = join_within(&s.clock, j, SHUTDOWN_JOIN_MAX);
         }
+        ext::join_supervised(&s);
     }
 }
 
@@ -2809,6 +2827,7 @@ fn publisher_loop(s: &Shared) {
         // Never waits for the machine lock.
         s.refresh(false, None);
         s.thermal_warnings();
+        ext::look_for_the_dead(s);
     }
 }
 
@@ -3190,7 +3209,7 @@ fn estop(s: &Arc<Shared>, by: &str, reason: &str, answer: Option<ClientId>) -> E
 /// it, so nothing slips in behind the drain.
 fn drop_queued(s: &Shared, why: &str) -> u32 {
     let dropped: Vec<Queued> = s.queue.lock().items.drain(..).collect();
-    answer_dropped(s, &dropped, why)
+    answer_dropped(s, &dropped, ErrorCode::Cancelled, why)
 }
 
 /// `machine.abort` while the state is printing only because a `job.start`
@@ -3215,7 +3234,7 @@ fn drop_waiting_job(s: &Shared, why: &str) -> bool {
     if dropped.is_empty() {
         return false;
     }
-    answer_dropped(s, &dropped, why);
+    answer_dropped(s, &dropped, ErrorCode::Cancelled, why);
     s.event(
         Level::Warn,
         format!("the job waiting to start was dropped: {why}"),
@@ -3225,7 +3244,7 @@ fn drop_waiting_job(s: &Shared, why: &str) -> bool {
 }
 
 /// The answers of [`drop_queued`]; returns how many.
-fn answer_dropped(s: &Shared, dropped: &[Queued], why: &str) -> u32 {
+fn answer_dropped(s: &Shared, dropped: &[Queued], code: ErrorCode, why: &str) -> u32 {
     if dropped.iter().any(|q| matches!(q.call, Call::JobStart(_))) {
         let mut l = lock(&s.live);
         l.starting = false;
@@ -3233,7 +3252,7 @@ fn answer_dropped(s: &Shared, dropped: &[Queued], why: &str) -> u32 {
     }
     flash::dropped(s, dropped, why);
     for q in dropped {
-        let e = ApiError::new(ErrorCode::Cancelled, format!("{}: {why}", q.call.method()));
+        let e = ApiError::new(code, format!("{}: {why}", q.call.method()));
         s.respond(q.client, Some(q.id), Err(e));
     }
     dropped.len() as u32
@@ -3491,6 +3510,13 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
         }
         call => call,
     };
+    // A plugin's own session is open: it would wait for itself.
+    if call.class() == Class::Queued
+        && !matches!(call, Call::SessionCall(_) | Call::SessionClose(_))
+        && let Some(e) = ext::waits_for_itself(s, c, &call)
+    {
+        return s.respond(c, Some(id), Err(e));
+    }
     // A console line: to the running job's runner, refused, or queued,
     // decided under one look at the live state (section 16).
     let call = match call {
@@ -3536,6 +3562,9 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
         }
         // Takes the machine lock, which this thread must not (K-705).
         Call::MotionPosition => return position_intake(s, c, id),
+        Call::ExtRestart(p) => {
+            return s.respond(c, Some(id), ext::restart(s, &p));
+        }
         // Queued in order behind what is already queued, refused unless the
         // printer is idle (user decision 2026-12-07).
         Call::HeaterOffAll => {
@@ -4142,6 +4171,11 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
             let mut coalesced = false;
             let full = {
                 let mut q = s.queue.lock();
+                // Once more: its session may have begun since the first look.
+                if let Some(e) = ext::waits_for_itself(s, c, &call) {
+                    drop(q);
+                    return refuse(e);
+                }
                 if eddy_refusal.is_some() {
                     false
                 } else if signal_reload
@@ -6039,6 +6073,7 @@ impl CommandThread {
             gcode_offset: self.s.gcode_offset.clone(),
             factors: self.s.factors.clone(),
             object_source: Some(object_source(&self.s)),
+            plugins: Some(ext::plugin_host(&self.s)),
             ..Interpreter::default()
         };
         // A shutdown that arrived while the session ended: no new bring-up
@@ -6128,6 +6163,8 @@ impl CommandThread {
             .collect();
         if self.cfg.as_ref().is_some_and(|old| same_config(old, &new)) {
             s.event(Level::Info, "config reload: unchanged");
+            // A host that was given up is tried again.
+            ext::supervise_all(&s, &new.plugins);
             return to_value(&ReloadResult {
                 outcome: ReloadOutcome::Unchanged,
                 errors: Vec::new(),
@@ -6945,7 +6982,9 @@ impl CommandThread {
                         // text as the console's) and take the parameters.
                         None if let Ok(Some(Command::Plugin { name, args })) = &command => {
                             if let Some((p, _)) = m.config().plugin_command(name) {
-                                ext::running(&s, &p.name).map_err(|e| {
+                                let up = ext::await_start(&s, &p.name)
+                                    .and_then(|()| ext::running(&s, &p.name));
+                                up.map_err(|e| {
                                     ApiError::new(ErrorCode::Refused, format!("{name}: {e}"))
                                 })?;
                             }

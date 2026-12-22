@@ -27,6 +27,12 @@
       "conflict",
       "forbidden"
     ],
+    "ext_host_status": [
+      "starting",
+      "ready",
+      "restarting",
+      "failed"
+    ],
     "field_class": [
       "live",
       "static",
@@ -152,7 +158,8 @@
       "session.open",
       "session.call",
       "session.close",
-      "motion.position"
+      "motion.position",
+      "ext.restart"
     ],
     "printer": "trident",
     "type": "hello"
@@ -235,6 +242,15 @@
     },
     "daemon": {
       "estop_latched": false,
+      "ext_hosts": [
+        {
+          "last_error": "it exited (exit status: 1)",
+          "pid": 1234,
+          "plugin": "tune",
+          "restarts": 1,
+          "state": "restarting"
+        }
+      ],
       "instance": "5f1c0a9e3b7d2468",
       "last_error": "no device",
       "queue_pending": 1,
@@ -718,6 +734,13 @@
       "id": 17,
       "method": "estop",
       "params": {}
+    },
+    "ext.restart": {
+      "id": 57,
+      "method": "ext.restart",
+      "params": {
+        "plugin": "tune"
+      }
     },
     "factors.set": {
       "id": 41,
@@ -1357,6 +1380,7 @@
       "halted": true,
       "pending": false
     },
+    "ext.restart": {},
     "factors.set": {
       "flow": 105.0,
       "speed": 90.0
@@ -1863,6 +1887,15 @@
         },
         "daemon": {
           "estop_latched": false,
+          "ext_hosts": [
+            {
+              "last_error": "it exited (exit status: 1)",
+              "pid": 1234,
+              "plugin": "tune",
+              "restarts": 1,
+              "state": "restarting"
+            }
+          ],
           "instance": "5f1c0a9e3b7d2468",
           "last_error": "no device",
           "queue_pending": 1,
@@ -2783,6 +2816,16 @@
               "nullable": false,
               "path": "estop_latched",
               "type": "boolean",
+              "unit": "none"
+            },
+            {
+              "class": "live",
+              "doc": "The plugins' extension hosts, by plugin name.",
+              "enum": null,
+              "items": "object",
+              "nullable": false,
+              "path": "ext_hosts",
+              "type": "array",
               "unit": "none"
             },
             {
@@ -5379,6 +5422,15 @@
         },
         "daemon": {
           "estop_latched": false,
+          "ext_hosts": [
+            {
+              "last_error": "it exited (exit status: 1)",
+              "pid": 1234,
+              "plugin": "tune",
+              "restarts": 1,
+              "state": "restarting"
+            }
+          ],
           "instance": "5f1c0a9e3b7d2468",
           "last_error": "no device",
           "queue_pending": 1,
@@ -6206,7 +6258,16 @@
         },
         "uncalibrated": "not calibrated"
       },
-      "ext": {},
+      "ext": {
+        "hosts": {
+          "tune": {
+            "last_error": "it exited (exit status: 1)",
+            "pid": 1234,
+            "restarts": 1,
+            "state": "restarting"
+          }
+        }
+      },
       "fans": [
         {
           "duty": 0.5,

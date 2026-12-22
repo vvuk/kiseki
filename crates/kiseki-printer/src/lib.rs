@@ -53,9 +53,10 @@ pub mod setup_schema;
 
 pub use crate::convert::SimDiag;
 pub use crate::core::{
-    ClientId, ConfigLoader, Daemon, DaemonHandle, DaemonOptions, FatalGuard, FatalHook,
-    FlashHookAt, HostIo, HostLimits, HostMessage, LinkSource, Links, LocalClient, MAX_HOST_MESSAGE,
-    SIGNAL_CLIENT, SimDiagFn, Sink, bring_up_fault_is_benign,
+    CRASH_LIMIT, CRASH_WINDOW, ClientId, ConfigLoader, Daemon, DaemonHandle, DaemonOptions,
+    FatalGuard, FatalHook, FlashHookAt, HostIo, HostLimits, HostMessage, LinkSource, Links,
+    LocalClient, MAX_HOST_MESSAGE, SIGNAL_CLIENT, SimDiagFn, Sink, SocketIo,
+    bring_up_fault_is_benign,
 };
 
 use kiseki_machine::sim::{SimOptions, SimPrinter};

@@ -1069,6 +1069,7 @@ fn run(o: Opts) -> Result<i32, String> {
         dopts.journal_file = Some(journal_file(&data, o.sim));
     }
     dopts.setup = setup.clone();
+    dopts.run_plugins = Some(kiseki_printer::HostLimits::default());
     // `daemon.started_wall` of the object model: the one wall-clock read.
     #[allow(clippy::disallowed_methods)]
     {

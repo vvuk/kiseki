@@ -14,8 +14,9 @@
 //! call in it is answered `cancelled`, later ones are refused, and the
 //! command thread, which looks at least every 100 ms, stops the motion.
 //!
-//! **A host** ([`DaemonHandle::attach_host`]) is the process that serves
-//! one plugin, behind a [`HostIo`]. Its **bridge** is a thread of the
+//! **A host** is the process that serves one plugin, behind a [`HostIo`]:
+//! one the daemon runs (`core_host.rs`) or a connection it is given
+//! ([`DaemonHandle::attach_host`]). Its **bridge** is a thread of the
 //! daemon's clock: it speaks the host protocol (`kiseki_api::ext`), is the
 //! host's client of the daemon API, and refuses what the plugin's `needs`
 //! do not declare ([`ACCESS`], [`line_access`]).
@@ -28,8 +29,8 @@
 //! one. That thread keeps the watch, because the bridge may be stuck in
 //! [`HostIo::send`] behind a host that does not read.
 //!
-//! Lock order: `hosts`, then `sessions` and `plugins`; the queue and inbox
-//! locks are never taken with any of them held.
+//! Lock order: `hosts`, then `sessions`, `plugins` and `host_states`; the
+//! queue and inbox locks are never taken with any of them held.
 
 use super::*;
 use kiseki_api::ext::{
@@ -42,6 +43,12 @@ use kiseki_config::plugin::{Need, PluginConfig};
 use kiseki_gcode::outputs::Beside;
 use kiseki_gcode::plugin::{PluginCall, PluginHost, PluginHostRef, PluginSession, SessionNext};
 
+#[path = "core_host.rs"]
+mod host;
+
+pub use host::{CRASH_LIMIT, CRASH_WINDOW, SocketIo};
+pub(super) use host::{join_supervised, restart, supervise_all};
+
 /// Calls that may wait in a session; one more is refused `busy`.
 const CALLS_BOUND: usize = 64;
 /// Messages that may wait for a host; one more and it has failed.
@@ -51,11 +58,15 @@ const LOG_BOUND: usize = 1024;
 /// A tick comes at least this long after the yield that asked for it: a
 /// host asking for a time already past cannot hold virtual time still.
 const TICK_MIN: Duration = Duration::from_millis(1);
+/// How long a command waits for a host that is starting.
+const START_WAIT: Duration = Duration::from_secs(5);
+/// How often it looks.
+const START_LOOK: Duration = Duration::from_millis(20);
 /// How often the reader of a real host looks whether the bridge has ended.
 const READ_POLL: Duration = Duration::from_millis(500);
 
 /// The largest message a host may send, bytes (a client's limit).
-pub const MAX_HOST_MESSAGE: usize = crate::server::MAX_REQUEST;
+pub const MAX_HOST_MESSAGE: usize = kiseki_api::ext::MAX_MESSAGE;
 
 /// One message to or from an extension host.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,10 +97,27 @@ pub trait HostIo: Send + Sync {
     /// has gone. A message larger than [`MAX_HOST_MESSAGE`] is an error
     /// too, given before more than that is read into memory.
     fn recv(&self, wait: Duration) -> std::io::Result<Option<HostMessage>>;
-    /// End it: both calls fail from now on, one that blocks included, and
-    /// a process behind it is killed. Called from another thread than the
-    /// one that sends.
+    /// End it: both calls fail from now on, one that blocks included.
+    /// Called from another thread than the one that sends.
     fn close(&self);
+    /// The lines that the process has printed since the last call.
+    fn output(&self) -> Vec<String> {
+        Vec::new()
+    }
+    /// Whether the process behind it has exited. Asked only while the
+    /// daemon still holds the host.
+    fn exited(&self) -> bool {
+        false
+    }
+}
+
+/// Why a connection failed.
+fn lost(e: &std::io::Error) -> String {
+    match e.kind() {
+        std::io::ErrorKind::InvalidData => format!("it sent {e}"),
+        std::io::ErrorKind::TimedOut => e.to_string(),
+        _ => format!("it exited ({e})"),
+    }
 }
 
 /// How long a host may work without yielding, in real time, before it
@@ -99,8 +127,22 @@ pub struct HostLimits {
     /// While one of its sessions is open; in a virtual world always (below
     /// the world's own watchdog).
     pub in_session: Duration,
-    /// Otherwise.
+    /// Otherwise. A host that was at work before its session began keeps
+    /// this time: it cannot know that a command waits for it.
     pub idle: Duration,
+}
+
+impl HostLimits {
+    /// When a host counts as hung, and by which limit: it has not yielded
+    /// since `unread`; its session, if one is open, began at `begun`.
+    fn deadline(&self, unread: Instant, begun: Option<Instant>) -> (Instant, Duration) {
+        let idle = (unread + self.idle, self.idle);
+        match begun {
+            None => idle,
+            Some(b) if unread < b => idle.max((b + self.in_session, self.in_session)),
+            Some(_) => (unread + self.in_session, self.in_session),
+        }
+    }
 }
 
 impl Default for HostLimits {
@@ -124,7 +166,13 @@ pub(super) struct Sessions {
 }
 
 impl Sessions {
-    fn begin(&mut self, owner: ClientId, command: bool) -> Result<u64, String> {
+    fn begin(
+        &mut self,
+        now: Instant,
+        owner: ClientId,
+        host: bool,
+        command: bool,
+    ) -> Result<u64, String> {
         if let Some(o) = &self.open {
             // Only a line of a session gets here: one command thread.
             return Err(format!(
@@ -136,6 +184,8 @@ impl Sessions {
         self.open = Some(Open {
             id: self.last,
             owner,
+            begun: now,
+            host,
             command,
             inbox: VecDeque::new(),
             current: None,
@@ -157,6 +207,9 @@ impl Sessions {
 struct Open {
     id: u64,
     owner: ClientId,
+    begun: Instant,
+    /// Its owner is an extension host.
+    host: bool,
     /// Opened for a plugin's command: it ends with the command.
     command: bool,
     inbox: VecDeque<Req>,
@@ -459,6 +512,57 @@ pub(super) fn owns(s: &Shared, c: ClientId) -> bool {
         .is_some_and(|o| o.owner == c)
 }
 
+/// When the open session began, if it is `c`'s.
+fn begun(s: &Shared, c: ClientId) -> Option<Instant> {
+    let g = s.sessions.lock();
+    g.open.as_ref().filter(|o| o.owner == c).map(|o| o.begun)
+}
+
+/// The refusal of a queued `call` of a host whose own session is open: it
+/// would wait for the end of that session, and the session for the host,
+/// which waits for the answer. Asked by the intake, once more under the
+/// queue lock: [`give_back`] takes what was queued before the session.
+pub(super) fn waits_for_itself(s: &Shared, c: ClientId, call: &Call) -> Option<ApiError> {
+    let g = s.sessions.lock();
+    // One that is ending no longer needs its host.
+    let o = g
+        .open
+        .as_ref()
+        .filter(|o| o.host && o.owner == c && o.broken.is_none() && !o.closing)?;
+    let what = if o.command {
+        "runs a command"
+    } else {
+        "has a session open"
+    };
+    Some(ApiError::new(
+        ErrorCode::Busy,
+        format!(
+            "{}: this plugin {what}, and the call would wait for its end: use session.call, or call it afterwards",
+            call.method()
+        ),
+    ))
+}
+
+/// The session of the host `c` has begun: what it had queued before would
+/// wait for the session's end ([`waits_for_itself`]) and is answered `busy`.
+/// On the command thread, without a lock.
+fn give_back(s: &Shared, c: ClientId) {
+    let mine: Vec<Queued> = {
+        let mut q = s.queue.lock();
+        let (mine, rest) = std::mem::take(&mut q.items)
+            .into_iter()
+            .partition::<Vec<_>, _>(|i| i.client == c);
+        q.items = rest.into();
+        mine
+    };
+    if mine.is_empty() {
+        return;
+    }
+    let why = "not run: this plugin's session began first, and the call would wait for its end; try again afterwards";
+    answer_dropped(s, &mine, ErrorCode::Busy, why);
+    s.kick();
+}
+
 /// The open session, held by the command thread that runs it; dropped, it
 /// is over.
 struct Held {
@@ -650,12 +754,14 @@ impl CommandThread {
             let e = ApiError::new(ErrorCode::Refused, format!("session.open: {e}"));
             return s.respond(client, Some(id), Err(e));
         }
-        let begun = s.sessions.lock().begin(client, false);
         let host = lock(&s.hosts)
             .attached
             .values()
             .find(|a| a.client == client)
             .map(|a| a.out.clone());
+        let is_host = host.is_some();
+        let now = s.clock.now();
+        let begun = s.sessions.lock().begin(now, client, is_host, false);
         let mut h = match begun {
             Ok(n) => Held::new(s.clone(), n, host),
             Err(e) => {
@@ -668,6 +774,9 @@ impl CommandThread {
             format!("session {} opened by client {}", h.id, client.0),
         );
         s.respond_ok(client, id, &SessionOpenResult { session: h.id });
+        if is_host {
+            give_back(&s, client);
+        }
         // Answered, but it runs on (`heater.off_all`'s idle rule, the
         // extrusion-minimum rule of `heater.set_target`).
         *lock(&s.running_req) = Some((std::thread::current().id(), client, id));
@@ -699,6 +808,7 @@ impl CommandThread {
     /// After a `config.reload`: hosts whose plugin changed or is gone end.
     pub(super) fn reload_plugins(&self, new: &PrinterConfig) {
         *lock(&self.s.plugins) = new.plugins.clone();
+        supervise_all(&self.s, &new.plugins);
         for a in lock(&self.s.hosts).attached.values() {
             if !new.plugins.iter().any(|p| p.same(&a.config)) {
                 close(&a.out, "its config changed");
@@ -742,14 +852,19 @@ pub(super) fn position(s: &Shared) -> Result<Value, ApiError> {
 pub(super) struct Hosts {
     /// By plugin, after its `ext.hello`.
     attached: BTreeMap<String, Attached>,
-    /// Every bridge started.
+    /// Every bridge of [`DaemonHandle::attach_host`].
     bridges: Vec<(Arc<Monitor<Out>>, Joiner<()>)>,
+    /// The hosts the daemon runs, by plugin.
+    supervised: BTreeMap<String, host::Supervised>,
+    /// Supervisors that were told to stop, until they have, by plugin.
+    leaving: Vec<(String, Joiner<()>)>,
 }
 
 struct Attached {
     client: ClientId,
     config: PluginConfig,
     out: Arc<Monitor<Out>>,
+    io: Arc<dyn HostIo>,
 }
 
 /// What a bridge is to do, and what it knows of its host.
@@ -767,6 +882,15 @@ struct Out {
     changed: bool,
     /// The bridge is to end.
     closed: Option<String>,
+    /// It is to end because its host hangs.
+    hung: bool,
+}
+
+/// How a bridge ended.
+struct End {
+    why: String,
+    /// The host hangs: it is not asked to go.
+    hung: bool,
 }
 
 fn push(out: &Monitor<Out>, message: HostMessage) {
@@ -795,6 +919,21 @@ pub(super) fn close_hosts(s: &Shared) {
     }
     for (_, j) in bridges {
         let _ = join_within(&s.clock, j, SHUTDOWN_JOIN_MAX);
+    }
+    host::stop_supervised(s);
+}
+
+/// In a virtual world nothing reads a host that has yielded, so the
+/// publisher looks whether its process still lives. A host whose work is in
+/// step with the daemon exits only before it yields, so what this finds (a
+/// process that was killed) is in no run that is to repeat.
+pub(super) fn look_for_the_dead(s: &Shared) {
+    if s.clock.is_virtual() {
+        for a in lock(&s.hosts).attached.values() {
+            if a.io.exited() {
+                close(&a.out, "it exited");
+            }
+        }
     }
 }
 
@@ -882,6 +1021,7 @@ const ACCESS: [(&str, &str); METHODS.len()] = [
     ("session.call", "motion"),
     ("session.close", "motion"),
     ("motion.position", FREE),
+    ("ext.restart", NEVER),
 ];
 
 fn access(call: &Call) -> Access {
@@ -932,28 +1072,90 @@ pub(super) fn plugin_host(s: &Arc<Shared>) -> PluginHostRef {
     PluginHostRef(Arc::new(ExtHosts(Arc::downgrade(s))))
 }
 
-fn not_running(plugin: &str) -> String {
-    format!("plugin {plugin} is not running")
+fn not_running(s: &Shared, plugin: &str) -> String {
+    use kiseki_api::ext::HostStatus;
+    let states = lock(&s.host_states);
+    let why = match states.get(plugin).map(|h| (h.state, &h.last_error)) {
+        Some((HostStatus::Starting, _)) => " yet: it is starting".into(),
+        Some((HostStatus::Restarting, Some(e))) => format!(" now, it is started again soon: {e}"),
+        Some((HostStatus::Failed, Some(e))) => format!(": {e}"),
+        _ => String::new(),
+    };
+    format!("plugin {plugin} is not running{why}")
 }
 
 /// Whether `plugin` has a host, as the refusal it would get.
 pub(super) fn running(s: &Shared, plugin: &str) -> Result<(), String> {
-    match lock(&s.hosts).attached.contains_key(plugin) {
-        true => Ok(()),
-        false => Err(not_running(plugin)),
+    match lock(&s.hosts).attached.get(plugin) {
+        Some(a) if a.out.lock().closed.is_none() => Ok(()),
+        _ => Err(not_running(s, plugin)),
     }
+}
+
+/// Whether `plugin` has no host yet but is about to: its supervisor starts
+/// one, for the first time, on request or for a changed config.
+fn starting(s: &Shared, plugin: &str) -> bool {
+    use kiseki_api::ext::HostStatus;
+    let hosts = lock(&s.hosts);
+    let live = hosts.attached.get(plugin);
+    if live.is_some_and(|a| a.out.lock().closed.is_none()) {
+        return false;
+    }
+    let Some(sup) = hosts.supervised.get(plugin) else {
+        return false;
+    };
+    let state = lock(&s.host_states).get(plugin).map(|h| h.state);
+    sup.restarting()
+        || hosts.leaving.iter().any(|(n, _)| n == plugin)
+        || !matches!(state, Some(HostStatus::Restarting | HostStatus::Failed))
+}
+
+/// Wait for the host of `plugin` if it is starting, [`START_WAIT`] at most:
+/// a command right after the daemon's start or a reload finds it. An error:
+/// the caller's command was stopped meanwhile. On the command thread,
+/// without a lock.
+pub(super) fn await_start(s: &Shared, plugin: &str) -> Result<(), String> {
+    let until = s.clock.now() + START_WAIT;
+    while starting(s, plugin) && s.clock.now() < until {
+        if s.queue.lock().aborted {
+            return Err(ABORTED.into());
+        }
+        let stopped = {
+            let l = lock(&s.live);
+            l.latched || l.job.as_ref().is_some_and(JobHandle::is_cancelled)
+        };
+        if stopped || s.stopping.load(Ordering::SeqCst) {
+            return Err("stopped while its plugin was starting".into());
+        }
+        s.clock.sleep(START_LOOK);
+    }
+    Ok(())
 }
 
 impl PluginHost for ExtHosts {
     fn invoke(&self, call: PluginCall) -> Result<Box<dyn PluginSession>, String> {
         let s = self.0.upgrade().ok_or("the daemon has ended")?;
+        await_start(&s, &call.plugin)?;
         // Held over both steps: a host that goes meanwhile ends the session.
         let hosts = lock(&s.hosts);
         let a = hosts
             .attached
             .get(&call.plugin)
-            .ok_or_else(|| not_running(&call.plugin))?;
-        let h = s.sessions.lock().begin(a.client, true)?;
+            // One that is on its way out takes nothing new.
+            .filter(|a| a.out.lock().closed.is_none())
+            .ok_or_else(|| not_running(&s, &call.plugin))?;
+        // The line came from the host itself, which waits for its answer.
+        if s.sessions.lock().open.is_none()
+            && lock(&s.running_req).is_some_and(|(_, c, _)| c == a.client)
+        {
+            return Err(format!(
+                "plugin {} waits for this very call and cannot serve it",
+                call.plugin
+            ));
+        }
+        let client = a.client;
+        let now = s.clock.now();
+        let h = s.sessions.lock().begin(now, client, true, true)?;
         let p = ExtInvokeParams {
             command: call.command,
             params: call
@@ -967,7 +1169,9 @@ impl PluginHost for ExtHosts {
         push(&a.out, HostMessage::Text(ToHost::Invoke(h, p).to_line()));
         let out = a.out.clone();
         drop(hosts);
-        Ok(Box::new(Held::new(s, h, Some(out))))
+        let held = Held::new(s.clone(), h, Some(out));
+        give_back(&s, client);
+        Ok(Box::new(held))
     }
 }
 
@@ -985,6 +1189,34 @@ struct Bridge {
     out: Arc<Monitor<Out>>,
     /// The plugin and its client, after `ext.hello`.
     me: Mutex<Option<(PluginConfig, ClientId)>>,
+    /// The plugin whose process this is, if the daemon runs it.
+    process_of: Option<String>,
+    budget: Mutex<host::LogBudget>,
+}
+
+/// Serve a host's connection on this thread until either side ends; closed
+/// when it returns. `process_of`: the plugin whose process it is.
+fn run_bridge(
+    s: &Arc<Shared>,
+    io: Arc<dyn HostIo>,
+    limits: HostLimits,
+    out: Arc<Monitor<Out>>,
+    process_of: Option<String>,
+) -> End {
+    let now = s.clock.now();
+    out.lock().unread.push_back((0, now));
+    let b = Bridge {
+        s: s.clone(),
+        io,
+        limits,
+        out: out.clone(),
+        me: Mutex::new(None),
+        process_of,
+        budget: Mutex::new(host::LogBudget::new(now)),
+    };
+    let why = Arc::new(b).run();
+    let hung = out.lock().hung;
+    End { why, hung }
 }
 
 impl DaemonHandle {
@@ -994,28 +1226,24 @@ impl DaemonHandle {
     pub fn attach_host(&self, io: Arc<dyn HostIo>, limits: HostLimits) -> std::io::Result<()> {
         let s = &self.shared;
         let out = Arc::new(Monitor::new(&s.clock, Out::default()));
-        out.lock().unread.push_back((0, s.clock.now()));
-        let b = Bridge {
-            s: s.clone(),
-            io,
-            limits,
-            out: out.clone(),
-            me: Mutex::new(None),
-        };
         let mut hosts = lock(&s.hosts);
         hosts.bridges.retain(|(_, j)| !j.is_finished());
         if s.stopping.load(Ordering::SeqCst) {
-            b.io.close();
+            io.close();
             return Err(std::io::Error::other("the daemon is shutting down"));
         }
-        let j = s.clock.spawn("daemon-ext", move || Arc::new(b).run())?;
+        let (sh, o) = (s.clone(), out.clone());
+        let j = s.clock.spawn("daemon-ext", move || {
+            run_bridge(&sh, io, limits, o, None);
+        })?;
         hosts.bridges.push((out, j));
         Ok(())
     }
 }
 
 impl Bridge {
-    fn run(self: Arc<Self>) {
+    /// Returns why it ended.
+    fn run(self: Arc<Self>) -> String {
         // Also when a panic ends the thread: no session outlives its host.
         struct Gone<'a>(&'a Bridge, String);
         impl Drop for Gone<'_> {
@@ -1033,11 +1261,14 @@ impl Bridge {
                 Ok(_) => self.write(),
                 Err(e) => format!("no thread to read it: {e}"),
             };
+            let why = end.1.clone();
             drop(end);
             if let Ok(j) = reader {
                 let _ = join_within(&self.s.clock, j, SHUTDOWN_JOIN_MAX);
             }
+            return why;
         }
+        end.1.clone()
     }
 
     /// The host has gone: nothing finds it any more, its session ends.
@@ -1056,7 +1287,8 @@ impl Bridge {
             }
             None => "an extension host".into(),
         };
-        if !stopping {
+        // The supervisor says it, with what comes next.
+        if !stopping && self.process_of.is_none() {
             self.s.event(Level::Error, format!("{name} ended: {why}"));
         }
     }
@@ -1070,7 +1302,7 @@ impl Bridge {
             let y = loop {
                 let left = self.limits.in_session.saturating_sub(t0.elapsed());
                 match self.io.recv(left) {
-                    Err(e) => return format!("it exited ({e})"),
+                    Err(e) => return lost(&e),
                     Ok(None) => return self.hung(self.limits.in_session),
                     Ok(Some(t)) => match self.message(t) {
                         Got::End(why) => return why,
@@ -1086,6 +1318,8 @@ impl Bridge {
                 o.unread.clear();
                 o.until = until;
             }
+            // What it printed while it worked: whole, at this instant.
+            self.log_output();
             if let Err(why) = self.next().and_then(|v| self.send(v)) {
                 return why;
             }
@@ -1105,33 +1339,39 @@ impl Bridge {
     /// ends with the connection closed, which frees a bridge stuck in a
     /// send.
     fn read(&self) {
+        // The session whose wait has been logged.
+        let mut told = None;
         loop {
-            let in_session = lock(&self.me)
-                .as_ref()
-                .is_some_and(|(_, c)| owns(&self.s, *c));
-            let limit = match in_session {
-                true => self.limits.in_session,
-                false => self.limits.idle,
-            };
-            let left = {
+            let client = lock(&self.me).as_ref().map(|(_, c)| *c);
+            let begun = client.and_then(|c| begun(&self.s, c));
+            let mut waits = false;
+            let (left, limit) = {
                 let o = self.out.lock();
                 if o.closed.is_some() {
                     break;
                 }
                 let now = self.s.clock.now();
-                o.unread.front().map_or(READ_POLL, |(_, t)| {
-                    (*t + limit).saturating_duration_since(now)
+                o.unread.front().map_or((READ_POLL, READ_POLL), |(_, t)| {
+                    waits = begun.is_some_and(|b| *t < b && now >= b + self.limits.in_session);
+                    let (at, limit) = self.limits.deadline(*t, begun);
+                    (at.saturating_duration_since(now), limit)
                 })
             };
             if left.is_zero() {
-                close(&self.out, &self.hung(limit));
+                let why = self.hung(limit);
+                close(&self.out, &why);
                 break;
             }
+            if waits && told != begun {
+                told = begun;
+                self.still_busy();
+            }
             let got = match self.io.recv(left.min(READ_POLL)) {
-                Err(e) => Got::End(format!("it exited ({e})")),
-                Ok(None) => continue,
+                Err(e) => Got::End(lost(&e)),
+                Ok(None) => Got::Nothing,
                 Ok(Some(t)) => self.message(t),
             };
+            self.log_output();
             match got {
                 Got::Nothing => {}
                 Got::End(why) => close(&self.out, &why),
@@ -1152,7 +1392,28 @@ impl Bridge {
         self.io.close();
     }
 
+    fn log_output(&self) {
+        if let Some(name) = &self.process_of {
+            let lines = lock(&self.budget).pass(self.s.clock.now(), self.io.output());
+            host::log_output(&self.s, name, lines);
+        }
+    }
+
+    /// Say why nothing moves: the session waits for a host that is at work
+    /// on something from before it.
+    fn still_busy(&self) {
+        let Some(name) = lock(&self.me).as_ref().map(|(p, _)| p.name.clone()) else {
+            return;
+        };
+        let s = self.limits.in_session.as_secs_f64();
+        let text = format!(
+            "plugin {name} is still busy with something else: its command has waited {s} s (an abort ends the wait)"
+        );
+        self.s.event(Level::Warn, text);
+    }
+
     fn hung(&self, limit: Duration) -> String {
+        self.out.lock().hung = true;
         format!("it did not yield within {} s", limit.as_secs_f64())
     }
 
@@ -1199,7 +1460,7 @@ impl Bridge {
             self.io.send(&m).map_err(|e| {
                 // Closed by the reader: it knows why.
                 let closed = self.out.lock().closed.clone();
-                closed.unwrap_or_else(|| format!("it exited ({e})"))
+                closed.unwrap_or_else(|| lost(&e))
             })?;
         }
         Ok(())
@@ -1263,8 +1524,12 @@ impl Bridge {
             FromHost::Bad(id, e) => refuse(id, e),
             FromHost::Log(p) => {
                 let name = lock(&self.me).as_ref().map(|m| m.0.name.clone());
-                let text = format!("plugin {}: {}", name.unwrap_or_default(), p.message);
-                self.hand(Incoming::Note(p.level, text), LOG_BOUND);
+                let name = name.unwrap_or_default();
+                let now = self.s.clock.now();
+                for l in lock(&self.budget).pass(now, vec![p.message]) {
+                    let text = format!("plugin {name}: {l}");
+                    self.hand(Incoming::Note(p.level, text), LOG_BOUND);
+                }
             }
             // At most one per command: nothing else bounds it.
             FromHost::Answer(r) if answers(&self.s, client, &r) => {
@@ -1335,6 +1600,9 @@ impl Bridge {
 
     fn hello(&self, p: ExtHelloParams) -> Result<ExtHelloResult, String> {
         let s = &self.s;
+        if let Some(own) = self.process_of.as_ref().filter(|o| **o != p.plugin) {
+            return Err(format!("it is the host of `{own}`, not `{}`", p.plugin));
+        }
         // Held from here to where the host is known: a reload in between
         // would not find it.
         let mut hosts = lock(&s.hosts);
@@ -1361,10 +1629,14 @@ impl Bridge {
                 client,
                 config: config.clone(),
                 out: self.out.clone(),
+                io: self.io.clone(),
             },
         );
         *lock(&self.me) = Some((config, client));
         drop(hosts);
+        host::set_state(s, &p.plugin, |h| {
+            h.state = kiseki_api::ext::HostStatus::Ready;
+        });
         let version = match p.version.is_empty() {
             true => String::new(),
             false => format!(" (host version {})", p.version),
@@ -1382,9 +1654,23 @@ impl Bridge {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[allow(clippy::unwrap_used, clippy::disallowed_methods)]
 mod tests {
     use super::*;
+
+    /// A session gives the shorter limit to work that began in it only.
+    #[test]
+    fn a_host_at_work_when_its_session_begins_keeps_its_time() {
+        let l = HostLimits::default();
+        let t = Instant::now();
+        let s = Duration::from_secs;
+        assert_eq!(l.deadline(t, None), (t + s(60), s(60)));
+        assert_eq!(l.deadline(t, Some(t + s(30))), (t + s(60), s(60)));
+        // At its very end it still has the time a command gives.
+        assert_eq!(l.deadline(t, Some(t + s(59))), (t + s(69), s(10)));
+        assert_eq!(l.deadline(t + s(1), Some(t)), (t + s(11), s(10)));
+        assert_eq!(l.deadline(t, Some(t)), (t + s(10), s(10)));
+    }
 
     /// A new method must be given its access here, and one that changes
     /// anything is not free by an oversight.

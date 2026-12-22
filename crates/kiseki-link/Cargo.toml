@@ -13,7 +13,7 @@ default = []
 defmt = ["dep:defmt"]
 # `std` also brings SocketCAN frame I/O on Linux (`socketcan_io`; the
 # dependency is Linux-only, so elsewhere this names nothing).
-std = ["dep:thiserror", "dep:kiseki-time", "dep:nix", "dep:socketcan"]
+std = ["dep:thiserror", "dep:kiseki-time", "dep:nix", "dep:socketcan", "dep:socket2"]
 serial = ["std", "dep:serialport", "dep:nix"]
 
 [dependencies]
@@ -27,6 +27,9 @@ nix = { workspace = true, optional = true, features = ["user", "poll"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 socketcan = { workspace = true, optional = true }
+# MIT/Apache-2.0. The version `socketcan` uses: to create its socket
+# close-on-exec, which `socketcan` cannot.
+socket2 = { version = "0.6.5", optional = true }
 
 [dev-dependencies]
 proptest.workspace = true

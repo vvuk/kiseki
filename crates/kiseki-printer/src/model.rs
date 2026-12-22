@@ -838,6 +838,7 @@ mod tests {
                 instance: "i".into(),
                 version: "v".into(),
                 started_wall: None,
+                ext_hosts: vec![],
             },
             config: ConfigState {
                 ok: true,

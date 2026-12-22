@@ -1,0 +1,16 @@
+// A plugin whose extension is the Rust program in `main.rs`. The program is
+// built apart from Kiseki and copied to `bin/tune` in this directory.
+plugin "tune" version="0.1.0" api=0 license="MPL-2.0"
+
+extension exec="bin/tune"
+needs "motion"
+
+command "TUNE_SQUARES" group="calibration" {
+    description "Draw squares in the air at rising speeds"
+    param "SIZE" type="number" default=40 min=1 max=200
+    param "COUNT" type="number" default=3 min=1 max=20
+}
+
+option "feed" type="number" default=50 min=1 max=500
+// Pressure advance (s) to set after every homing; 0 sets none.
+option "advance" type="number" default=0 min=0 max=1

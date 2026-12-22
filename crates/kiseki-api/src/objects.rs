@@ -313,6 +313,10 @@ pub struct DaemonObj {
     /// When the daemon started, UNIX seconds (`null` under a virtual clock).
     #[schemars(extend("x-unit" = "s", "x-class" = "static"))]
     pub started_wall: Option<f64>,
+    /// The plugins' extension hosts, by plugin name.
+    #[serde(default)]
+    #[schemars(extend("x-unit" = "none", "x-class" = "live"))]
+    pub ext_hosts: Vec<crate::ext::HostState>,
 }
 
 /// The `min` and `max` of one axis, and what it homes against.
@@ -1329,7 +1333,7 @@ impl Model {
                 running: daemon.and_then(|d| d.queue_running.clone()),
                 pending: daemon.map_or(0, |d| d.queue_pending),
             },
-            ext: BTreeMap::new(),
+            ext: ext_doc(daemon.map_or(&[], |d| &d.ext_hosts)),
             eddy,
             gcode_offset: self
                 .gcode_offset()
@@ -1341,6 +1345,21 @@ impl Model {
             diagnostics,
         }
     }
+}
+
+/// The document's `ext`: `{"hosts": {plugin: state}}`.
+fn ext_doc(hosts: &[crate::ext::HostState]) -> BTreeMap<String, Value> {
+    if hosts.is_empty() {
+        return BTreeMap::new();
+    }
+    let by_name = hosts.iter().map(|h| {
+        let mut v = serde_json::to_value(h).unwrap_or_default();
+        if let Some(o) = v.as_object_mut() {
+            o.remove("plugin");
+        }
+        (h.plugin.clone(), v)
+    });
+    [("hosts".to_string(), Value::Object(by_name.collect()))].into()
 }
 
 /// `v` while the machine is up, else nothing.

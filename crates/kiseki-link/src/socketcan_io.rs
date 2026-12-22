@@ -6,7 +6,7 @@
 use crate::can::{CanFrame, CanFrameIo, TrySendError};
 use crate::canlink::SplitCanIo;
 use crate::mem::BlockingCanIo;
-use socketcan::{CanSocket, EmbeddedFrame, ExtendedId, Id, Socket, StandardId};
+use socketcan::{CanAddr, CanSocket, EmbeddedFrame, ExtendedId, Id, Socket, StandardId};
 use std::io::ErrorKind;
 use std::sync::Arc;
 use std::time::Duration;
@@ -85,13 +85,7 @@ impl SocketCanIo {
         ifname: &str,
         owner: Option<crate::owner::Ownership>,
     ) -> Result<Self, SocketCanError> {
-        let sock = CanSocket::open(ifname)?;
-        // `socketcan` creates the socket without `SOCK_CLOEXEC` (and offers
-        // no way to ask for it), so a child the daemon starts (`ks-fw`,
-        // K-788) would inherit it. Set it at once: the only gap is between
-        // the `socket(2)` call and this one, during which no other thread
-        // of the daemon starts a child (CAN is opened at bring-up).
-        set_cloexec(&sock)?;
+        let sock = can_socket(CanAddr::from_iface(ifname)?)?;
         // Every read and write is non-blocking: `try_*` never waits, and a
         // timed receive waits only in `poll` (see `recv_frame_timeout`).
         sock.set_nonblocking(true)?;
@@ -110,15 +104,20 @@ impl SplitCanIo for SocketCanIo {
     }
 }
 
-/// Set close-on-exec on `fd`: a child process started later does not
-/// inherit it.
-fn set_cloexec(fd: &impl std::os::fd::AsRawFd) -> std::io::Result<()> {
-    use nix::fcntl::{FcntlArg, FdFlag, fcntl};
-    let fd = fd.as_raw_fd();
-    let cur = fcntl(fd, FcntlArg::F_GETFD).map_err(std::io::Error::from)?;
-    let flags = FdFlag::from_bits_truncate(cur) | FdFlag::FD_CLOEXEC;
-    fcntl(fd, FcntlArg::F_SETFD(flags)).map_err(std::io::Error::from)?;
-    Ok(())
+/// A raw CAN socket bound to `addr`, as `CanSocket::open_addr` makes it but
+/// close-on-exec from its creation: the daemon starts plugins and `ks-fw` at
+/// any time, and one that inherited the socket could write to the bus.
+fn can_socket(addr: CanAddr) -> std::io::Result<CanSocket> {
+    use nix::libc;
+    use socket2::{Domain, Protocol, SockAddr, Type};
+    // `new` sets `SOCK_CLOEXEC`; the `new_raw` that `socketcan` uses does not.
+    let sock = socket2::Socket::new(
+        Domain::from(libc::AF_CAN),
+        Type::RAW,
+        Some(Protocol::from(libc::CAN_RAW)),
+    )?;
+    sock.bind(&SockAddr::from(addr))?;
+    Ok(std::os::fd::OwnedFd::from(sock).into())
 }
 
 /// Linux `ENOBUFS`: the interface transmit queue is full (raw CAN sockets
@@ -211,20 +210,20 @@ mod tests {
             .success()
     }
 
-    /// K-788 review finding 4: a descriptor made close-on-exec is not
-    /// inherited by a child process (the CAN socket itself needs a `vcan`
-    /// interface and is not opened here).
+    /// A child process does not inherit the socket. Interface 0 is every
+    /// interface, so none is needed.
     #[test]
-    fn set_cloexec_hides_the_descriptor_from_children() {
-        let sock = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-        let fd = sock.as_raw_fd();
-        // std opens with close-on-exec; clear it as `socketcan` leaves it.
-        {
-            use nix::fcntl::{FcntlArg, FdFlag, fcntl};
-            fcntl(fd, FcntlArg::F_SETFD(FdFlag::empty())).unwrap();
-        }
-        assert!(child_sees(fd), "without the flag the child inherits it");
-        set_cloexec(&sock).unwrap();
-        assert!(!child_sees(fd), "with the flag it does not");
+    fn a_can_socket_is_not_inherited() {
+        let open = || match can_socket(CanAddr::new(0)) {
+            Ok(s) => Some(s),
+            // A kernel without CAN has no such socket.
+            Err(e) if e.raw_os_error() == Some(nix::libc::EAFNOSUPPORT) => None,
+            Err(e) => panic!("{e}"),
+        };
+        let Some(sock) = open() else { return };
+        assert!(!child_sees(sock.as_raw_fd()));
+        // The test can tell: `socketcan`'s own is inherited.
+        let other = CanSocket::open_addr(&CanAddr::new(0)).unwrap();
+        assert!(child_sees(other.as_raw_fd()));
     }
 }

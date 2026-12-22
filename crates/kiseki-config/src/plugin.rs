@@ -307,10 +307,15 @@ impl PluginConfig {
             m.license,
             m.api,
             self.dir.display(),
-            if m.extension.is_some() {
-                "not running (no extension host yet)"
-            } else {
-                "no extension"
+            match &m.extension {
+                None => "no extension".to_string(),
+                Some(Extension::Python(_)) => {
+                    "cannot run: `extension python=` is not supported yet".into()
+                }
+                Some(Extension::Exec(x)) => match self.exec_problem() {
+                    Some(why) => format!("cannot run: {why}"),
+                    None => format!("runs {x}"),
+                },
             }
         );
         s.push_str(&format!(
@@ -339,6 +344,31 @@ impl PluginConfig {
         s
     }
 
+    /// The extension's program (`exec=`), as an absolute path.
+    pub fn exec_path(&self) -> Option<PathBuf> {
+        let Some(Extension::Exec(x)) = &self.manifest.extension else {
+            return None;
+        };
+        let p = self.dir.join(x);
+        Some(std::path::absolute(&p).unwrap_or(p))
+    }
+
+    /// Why the extension's program cannot be started, as far as its file
+    /// tells. Looked at now; the config loads all the same, because it may
+    /// be checked on another computer.
+    pub fn exec_problem(&self) -> Option<String> {
+        use std::os::unix::fs::PermissionsExt as _;
+        let p = self.exec_path()?;
+        match std::fs::metadata(&p) {
+            Err(e) => Some(format!("{}: {e}", p.display())),
+            Ok(m) if !m.is_file() => Some(format!("{} is not a file", p.display())),
+            Ok(m) if m.permissions().mode() & 0o111 == 0 => {
+                Some(format!("{} is not executable (chmod +x)", p.display()))
+            }
+            Ok(_) => None,
+        }
+    }
+
     /// The value of option `name`.
     pub fn option(&self, name: &str) -> Option<&Value> {
         self.options.iter().find(|(n, _)| n == name).map(|(_, v)| v)
@@ -363,10 +393,12 @@ fn kebab(s: &str) -> bool {
 }
 
 /// The first segments of the daemon's API methods (`machine`, `job`, ...,
-/// from the method table of `kiseki-api`) and `ext`: a plugin's methods
-/// are `<plugin>.<verb>`, its object is `printer.ext.<plugin>`.
+/// from the method table of `kiseki-api`), `ext` and `hosts` (the state
+/// document's `ext.hosts`): a plugin's methods are `<plugin>.<verb>`, its
+/// object is `printer.ext.<plugin>`.
 fn reserved(name: &str) -> bool {
     name == "ext"
+        || name == "hosts"
         || kiseki_api::METHODS
             .iter()
             .any(|(m, _)| m.split('.').next() == Some(name))

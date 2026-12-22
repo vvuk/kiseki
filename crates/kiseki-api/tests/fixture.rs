@@ -341,8 +341,23 @@ fn enums() -> Value {
             | FieldClass::Reserved => {}
         }
     }
+    let ext_host = [
+        ext::HostStatus::Starting,
+        ext::HostStatus::Ready,
+        ext::HostStatus::Restarting,
+        ext::HostStatus::Failed,
+    ];
+    for v in &ext_host {
+        match v {
+            ext::HostStatus::Starting
+            | ext::HostStatus::Ready
+            | ext::HostStatus::Restarting
+            | ext::HostStatus::Failed => {}
+        }
+    }
     json!({
         "kind": KINDS,
+        "ext_host_status": ext_host,
         "field_class": class,
         "summary": summary,
         "reload_outcome": reload,
@@ -425,6 +440,13 @@ fn kinds() -> Vec<(&'static str, Object)> {
                 instance: "5f1c0a9e3b7d2468".into(),
                 version: "0.1.0".into(),
                 started_wall: Some(1_765_000_000.5),
+                ext_hosts: vec![ext::HostState {
+                    plugin: "tune".into(),
+                    state: ext::HostStatus::Restarting,
+                    pid: Some(1234),
+                    restarts: 1,
+                    last_error: Some("it exited (exit status: 1)".into()),
+                }],
             }),
         ),
         (
@@ -870,6 +892,9 @@ fn fixture() -> Value {
         }),
         Call::SessionClose(ext::SessionCloseParams { session: 1 }),
         Call::MotionPosition,
+        Call::ExtRestart(ext::ExtRestartParams {
+            plugin: "tune".into(),
+        }),
     ];
     let model = model();
     let output = OutputResult {
@@ -1119,6 +1144,7 @@ fn fixture() -> Value {
                 machine: output.machine.clone(),
             }),
             Call::SessionClose(_) => serde_json::to_value(&output),
+            Call::ExtRestart(_) => serde_json::to_value(Ack {}),
             Call::MotionPosition => serde_json::to_value(ext::MotionPositionResult {
                 queued: ext::QueuedPosition {
                     x: Some(10.5),

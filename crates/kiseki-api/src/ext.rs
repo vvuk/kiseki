@@ -23,6 +23,11 @@
 //! reading what the daemon sent, a host works until nothing is ready and
 //! then sends `ext.yield`; it works again only when it is sent something.
 //! In a virtual world the daemon holds time still until the yield.
+//!
+//! **A host process** that the daemon starts (`extension exec=`) has the
+//! connection as its standard input: one end of a Unix stream socket, read
+//! and written. Each message is a frame: [`frame_header`], then the
+//! message. The end of the stream is the daemon's request to exit.
 
 use crate::{Ack, ApiError, Call, ErrorCode, HomeParams, Level, Response, parse_request};
 use serde::{Deserialize, Serialize};
@@ -166,7 +171,91 @@ pub struct QueuedPosition {
     pub e: f64,
 }
 
+// ------------------------------------------------------------------ hosts
+
+/// `ext.restart` parameters.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtRestartParams {
+    /// The plugin.
+    pub plugin: String,
+}
+
+/// Where a plugin's extension host is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum HostStatus {
+    /// Its process runs and has not said `ext.hello` yet.
+    Starting,
+    /// It serves the plugin's commands.
+    Ready,
+    /// It ended by itself; it is started again after a pause.
+    Restarting,
+    /// It ended too often, or cannot be started: `ext.restart` or a
+    /// `config.reload` tries again.
+    Failed,
+}
+
+/// A plugin's extension host as the daemon keeps it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct HostState {
+    /// The plugin.
+    #[schemars(extend("x-unit" = "none"))]
+    pub plugin: String,
+    /// Where it is.
+    #[schemars(extend("x-unit" = "none"))]
+    pub state: HostStatus,
+    /// Its process, while one runs.
+    #[schemars(extend("x-unit" = "none"))]
+    pub pid: Option<u32>,
+    /// Times it was started again since the daemon or its config started.
+    #[schemars(extend("x-unit" = "count"))]
+    pub restarts: u32,
+    /// Why it last ended by itself or could not be started.
+    #[schemars(extend("x-unit" = "none"))]
+    pub last_error: Option<String>,
+}
+
 // ------------------------------------------------------------ host protocol
+
+/// The largest message a host may send, bytes.
+pub const MAX_MESSAGE: usize = 1 << 20;
+
+/// Bytes of a frame's header.
+pub const FRAME_HEADER: usize = 5;
+
+/// What a frame carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FrameKind {
+    /// JSON (UTF-8, no newline needed).
+    Text,
+    /// Bytes. Not used by any message yet.
+    Binary,
+}
+
+/// The header of a frame of `len` bytes: the kind (0 text, 1 binary), then
+/// the length as a little-endian `u32`. `None`: longer than that holds.
+pub fn frame_header(kind: FrameKind, len: usize) -> Option<[u8; FRAME_HEADER]> {
+    let [a, b, c, d] = u32::try_from(len).ok()?.to_le_bytes();
+    let kind = match kind {
+        FrameKind::Text => 0,
+        FrameKind::Binary => 1,
+    };
+    Some([kind, a, b, c, d])
+}
+
+/// The kind and length a header names; `None`: no such kind.
+pub fn parse_frame_header(h: [u8; FRAME_HEADER]) -> Option<(FrameKind, usize)> {
+    let [kind, a, b, c, d] = h;
+    let kind = match kind {
+        0 => FrameKind::Text,
+        1 => FrameKind::Binary,
+        _ => return None,
+    };
+    Some((
+        kind,
+        usize::try_from(u32::from_le_bytes([a, b, c, d])).ok()?,
+    ))
+}
 
 /// `ext.hello`: the host's first message.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -367,6 +456,17 @@ impl FromHost {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_frame_header_names_its_kind_and_length() {
+        for (kind, len) in [(FrameKind::Text, 0), (FrameKind::Binary, 70_000)] {
+            let h = frame_header(kind, len).unwrap();
+            assert_eq!(parse_frame_header(h), Some((kind, len)));
+        }
+        assert_eq!(frame_header(FrameKind::Text, 258), Some([0, 2, 1, 0, 0]));
+        assert_eq!(frame_header(FrameKind::Text, 1 << 32), None);
+        assert_eq!(parse_frame_header(*b"{\"id\""), None);
+    }
 
     #[test]
     fn a_call_has_exactly_one_operation() {

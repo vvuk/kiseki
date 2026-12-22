@@ -35,18 +35,23 @@ serde_json.workspace = true
 signal-hook = "0.3.18"
 # SIGTERM to a `ks-fw flash` child past its time limit, and whether a
 # flash an earlier run started still runs (`src/setup_flash.rs`).
-nix = { workspace = true, features = ["signal", "feature"] }
+# Extension hosts (`src/core_host.rs`): SIGTERM and SIGKILL to their process
+# group, whether one has exited, and waits on two descriptors at once.
+nix = { workspace = true, features = ["signal", "feature", "process", "poll", "fs"] }
+# The test plugin's binary (`test-plugin/main.rs`) only.
+kiseki-ext = { workspace = true, optional = true }
 
 [features]
 # Test-only hooks (injected panics, the abort-window injection); enabled
 # by this crate's own tests through the dev-dependency below, never in a
 # release build.
-test-hooks = []
+test-hooks = ["dep:kiseki-ext"]
 
 [dev-dependencies]
 # The test-only kinematics (`kiseki_config::kinematics::testing`): tests only.
 kiseki-config = { workspace = true, features = ["test-kinematics"] }
 kiseki-printer = { path = ".", features = ["test-hooks"] }
+kiseki-ext.workspace = true
 kiseki-sim.workspace = true
 kiseki-link = { workspace = true, features = ["std"] }
 serialport.workspace = true
@@ -56,6 +61,15 @@ kiseki-flash = { path = "../kiseki-flash" }
 [[bin]]
 name = "ks-printer"
 path = "src/main.rs"
+
+# A plugin's extension for the tests of `src/core_host.rs`; never in a
+# release build.
+[[bin]]
+name = "test-plugin"
+path = "test-plugin/main.rs"
+required-features = ["test-hooks"]
+test = false
+doc = false
 
 [lints]
 workspace = true

@@ -2902,6 +2902,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "kiseki-ext"
+version = "0.1.0"
+dependencies = [
+ "kiseki-api",
+ "nix 0.26.4",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "kiseki-flash"
 version = "0.1.0"
 dependencies = [
@@ -3052,6 +3062,7 @@ dependencies = [
  "nix 0.26.4",
  "proptest",
  "serialport",
+ "socket2",
  "socketcan",
  "thiserror 2.0.21",
 ]
@@ -3121,6 +3132,7 @@ dependencies = [
  "kiseki-api",
  "kiseki-board",
  "kiseki-config",
+ "kiseki-ext",
  "kiseki-flash",
  "kiseki-gcode",
  "kiseki-host",

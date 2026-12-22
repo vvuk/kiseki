@@ -31,6 +31,7 @@ mod fatal;
 mod files;
 mod firmware;
 mod gaps;
+mod host_process;
 mod idle_liveness;
 mod idle_timeout;
 mod kin_nonlinear;

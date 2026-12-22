@@ -340,6 +340,10 @@ impl JobHandle {
     pub fn cancel(&self) {
         self.flags.cancel.store(true, Ordering::SeqCst);
     }
+    /// Whether a cancel was requested.
+    pub fn is_cancelled(&self) -> bool {
+        self.flags.cancel.load(Ordering::SeqCst)
+    }
     /// Give the job a console line:
     /// the runner runs it at its next look at the flags (between file
     /// lines, macro steps and arc chords, while pausing, paused or waiting
@@ -1141,7 +1145,14 @@ impl Runner<'_> {
             }
             Command::Plugin { name, args } => {
                 let word = self.state_word();
-                let mut s = self.it.open_plugin(self.m, &name, &args, word)?;
+                let mut s = match self.it.open_plugin(self.m, &name, &args, word) {
+                    Ok(s) => s,
+                    // Cancelled while it waited for its program to start.
+                    Err(_) if self.flags().cancel.load(Ordering::SeqCst) => {
+                        return Ok(self.cancel(cb));
+                    }
+                    Err(e) => return Err(e),
+                };
                 self.session(&mut *s, cb)
                     .map_err(|e| MachineError::Refused(format!("{name}: {e}")))
             }

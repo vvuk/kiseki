@@ -433,6 +433,28 @@ mod tests {
         assert!(a.send(&vec![1; SERIAL_MTU + 1]).is_err());
     }
 
+    /// A child process inherits none of an open link's descriptors: the
+    /// daemon starts plugins and `ks-fw` while it holds the port.
+    #[test]
+    fn an_open_port_is_not_inherited() {
+        let inheritable = || {
+            let all = std::fs::read_dir("/proc/self/fdinfo").unwrap();
+            all.filter_map(|f| std::fs::read_to_string(f.unwrap().path()).ok())
+                .filter(|t| {
+                    let flags = t.lines().find_map(|l| l.strip_prefix("flags:")).unwrap();
+                    u32::from_str_radix(flags.trim(), 8).unwrap() & 0o2_000_000 == 0
+                })
+                .count()
+        };
+        let (_m, s) = serialport::TTYPort::pair().unwrap();
+        let name = serialport::SerialPort::name(&s).unwrap();
+        drop(s);
+        let before = inheritable();
+        let link = SerialLink::open(&name).unwrap();
+        assert_eq!(inheritable(), before);
+        drop(link);
+    }
+
     /// A UART device's port opens at the link's baud rate (a pty takes
     /// any rate; the line settings are read back from the open port).
     #[test]

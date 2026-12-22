@@ -427,9 +427,7 @@ fn abort_in_a_session_is_a_planned_stop() {
         s.lock()
             .unwrap()
             .extend([e.code, late.code].map(|c| format!("{c:?}")));
-        s.lock()
-            .unwrap()
-            .extend(h.cancelled.iter().map(|c| c.1.clone()));
+        s.lock().unwrap().extend(h.cancelled());
         Err("cleaned up".into())
     });
     let id = c.send(line("TUNE"));
@@ -750,8 +748,12 @@ fn needs_limit_what_a_plugin_calls() {
         h.call(Call::StateGet).unwrap();
         h.call(Call::MotionPosition).unwrap();
         // Not understood: answered, the host goes on.
-        h.raw(r#"{"id":900,"method":"ext.warp"}"#);
-        assert_eq!(h.answer(900).unwrap_err().code, ErrorCode::UnknownMethod);
+        // (Under the id of the next request, whose answer comes behind it.)
+        let id = h.ask(&Call::StateGet);
+        h.answer(id).unwrap();
+        h.raw(&format!(r#"{{"id":{},"method":"ext.warp"}}"#, id + 1));
+        let id = h.ask(&Call::StateGet);
+        assert_eq!(h.answer(id).unwrap_err().code, ErrorCode::UnknownMethod);
         Ok(vec!["ok".into()])
     });
     assert_eq!(run(&c, "PEEK").unwrap(), ["ok"]);
@@ -784,12 +786,7 @@ fn hosts_are_checked_at_hello_and_end_with_their_config() {
     r.host("nobody", echo);
     let h = r.daemon.as_ref().unwrap().handle();
     let limits = HostLimits::default();
-    let odd = standin::start_with(
-        &h,
-        r#"{"id":0,"method":"state.get"}"#.into(),
-        limits,
-        Box::new(echo),
-    );
+    let odd = standin::start_with(&h, r#"{"id":0,"method":"state.get"}"#, limits);
     r.hosts.lock().unwrap().push(odd);
     r.clock.sleep(Duration::from_millis(20));
     let l = log(&c).join("\n");
@@ -808,27 +805,19 @@ fn hosts_are_checked_at_hello_and_end_with_their_config() {
     assert!(run(&c, "TUNE").unwrap_err().message.contains("not running"));
 }
 
-/// A session belongs to a plugin's own client too: a host that opens one
-/// outside a command.
+/// A host cannot open a session behind its own command: the two would wait
+/// for each other.
 #[test]
-fn a_host_opens_a_session_of_its_own() {
+fn a_host_opens_no_session_in_its_command() {
     let (r, c) = Rig::up(20, "own", &[]);
-    r.host("tune", |h, p| {
-        if p.command == "TUNE" {
-            // Queued behind this very command: answered after it.
-            let id = h.ask(&Call::SessionOpen);
-            h.log(&format!("asked {id}"));
-            return Ok(vec![id.to_string()]);
-        }
-        Ok(Vec::new())
+    r.host("tune", |h, _| {
+        let e = h.call(Call::SessionOpen).unwrap_err();
+        assert_eq!(e.code, ErrorCode::Busy);
+        Ok(vec![e.message])
     });
-    run(&c, "TUNE").unwrap();
-    // It is open now; the host's death frees the queue.
-    let id = c.send(line("M114"));
-    r.clock.sleep(Duration::from_secs(1));
-    assert!(!c.answered(id));
-    assert_eq!(abort(&c).effect, AbortEffect::Signalled);
-    assert!(c.wait(Some(id), Duration::from_secs(1)).is_some());
+    let out = run(&c, "TUNE").unwrap();
+    assert!(out[0].contains("use session.call"), "{out:?}");
+    run(&c, "M114").unwrap();
 }
 
 /// What a run leaves behind: every event with its time, the output and the
