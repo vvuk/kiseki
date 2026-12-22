@@ -333,8 +333,8 @@ By the user, 2026-12-21:
 
 1. **The crate lives in this repository**, as `fw/rp-pio-can`, under its
    own MIT OR Apache-2.0 licence, and moves out when it is published.
-2. **Before it is published, a separate agent compares it with can2040**
-   (`AGENTS.md`, clean-room exception 5). It reports which parts of ours are
+2. **Before it is published, a separate agent compares it with can2040.**
+   It reports which parts of ours are
    too close, and nothing about how can2040 works. Nobody who builds or
    reviews the crate reads can2040.
 3. **An RP2040 image with CAN has no neopixel driver.** `precise-pio`

@@ -30,8 +30,7 @@ representative and machine configs, `PROTOCOL_VERSION`).
 - The RP2040's CAN controller is a standalone crate, `fw/rp-pio-can`,
   MIT OR Apache-2.0 so that it can be offered to Embassy, with no
   dependency on Kiseki. It lives here until it is published, and before
-  that a separate agent compares it with can2040 (`AGENTS.md` clean-room
-  exception 5) (user, 2026-12-21).
+  that a separate agent compares it with can2040 (user, 2026-12-21).
 - A third-party licence notice that carries its authors' names (as
   `web/src/lib/ui/LICENSE.md` does) is an accepted exception to "no
   personal names in files" (user, 2026-12-15).
