@@ -785,7 +785,7 @@ fn run(o: Opts) -> Result<i32, String> {
     // The daemon's loader is the setup side's (`setup.*`, the config's
     // kind and structured diagnostics); a one-shot loads directly.
     // The `ks-fw` the daemon runs: `--fw-tool`, else the release
-    // package's own.
+    // package's or deploy tree's own.
     let fw_tool: Option<(PathBuf, &'static str)> = match &o.fw_tool {
         Some(p) => {
             if !p.is_file() {
@@ -796,8 +796,7 @@ fn run(o: Opts) -> Result<i32, String> {
                 "option",
             ))
         }
-        None => kiseki_printer::firmware::locate_tool(std::env::current_exe().ok().as_deref())
-            .map(|p| (p, "package")),
+        None => kiseki_printer::firmware::locate_tool(std::env::current_exe().ok().as_deref()),
     };
     let setup = (!oneshot).then(|| {
         let sim = o.sim;
@@ -1306,7 +1305,8 @@ fn run(o: Opts) -> Result<i32, String> {
         return Ok(oneshot::exit_code_after_shutdown(code, &sigs));
     }
     // The firmware paths: the release package's own ks-fw or `--fw-tool`,
-    // run as a child; none in a checkout without `--fw-tool`.
+    // run as a child; none in a checkout without `--fw-tool`, nor with a
+    // deploy tree's ks-fw, which has no firmware source.
     if let Some(s) = &setup {
         s.set_fw_host(kiseki_printer::setup_firmware::FwHost {
             tool: fw_tool.as_ref().map(|(p, _)| p.clone()),
@@ -1329,7 +1329,10 @@ fn run(o: Opts) -> Result<i32, String> {
             },
         });
     }
-    let firmware = match fw_tool.map(|(p, _)| p) {
+    let firmware = match fw_tool
+        .filter(|(_, from)| *from != kiseki_printer::firmware::FROM_DEPLOY)
+        .map(|(p, _)| p)
+    {
         None => None,
         Some(tool) => {
             let mut fo = kiseki_printer::firmware::FirmwareOptions::new(

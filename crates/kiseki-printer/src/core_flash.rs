@@ -697,7 +697,7 @@ impl CommandThread {
                     "the daemon is shutting down: ks-fw was not started",
                 ));
             }
-            let args = setup_flash::args(&setup, &d.name, false);
+            let args = setup_flash::args(&setup, &d, false);
             let log = setup_flash::log_path(&dir);
             let child =
                 setup_flash::spawn_job(&tool, &args, host.data.as_deref(), &log, Some(&job_id))

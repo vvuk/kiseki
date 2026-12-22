@@ -357,6 +357,15 @@ fn a_deploys_ks_fw_flashes_a_config_kept_elsewhere() {
     std::fs::write(d.join("DEPLOY"), "id x\n").unwrap();
     let (ok, text) = run(&config);
     assert!(ok && text.contains("it may be flashed"), "{text}");
+    // The same dry run again gives the same text; another file with the
+    // same build hash does not.
+    assert_eq!(run(&config), (true, text.clone()));
+    let elf = d.join("fw/tool.elf");
+    let mut bytes = std::fs::read(&elf).unwrap();
+    bytes.push(0);
+    std::fs::write(&elf, bytes).unwrap();
+    let (ok, changed) = run(&config);
+    assert!(ok && changed != text, "{changed}");
     // Board mode finds the deploy's board (the image is another build's).
     let (_, text) = run(&["flash", "--board", "btt-ebb36-v1.2"]);
     let board = d.join("configs/boards/btt-ebb36-v1.2.board.kdl");

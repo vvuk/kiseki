@@ -1423,14 +1423,19 @@ pub(crate) fn describe_auto(p: &FlashPlan) -> Option<String> {
                 .into(),
         );
     }
-    let (f, _) = auto_files(p)?;
+    // Not the time: the daemon compares two dry runs to see whether the plan
+    // changed (`setup.flash.start`).
+    let (_, a) = auto_files(p)?;
+    let who = p.target.device.as_deref().unwrap_or(&p.target.board);
+    let bin = a.dir.join(format!("{who}-<UTC time>.bin"));
+    let record = a.dir.join(format!("{who}-<UTC time>{RECORD_SUFFIX}"));
     Some(format!(
         "  backup        a board that does not answer as Kiseki (other firmware, or waiting in Katapult) is first read \
          from the application start to {:#010x} into {} and {}, in the same Katapult session before the first block is \
          written (skipped when its first block is erased); a backup that fails refuses the flash, nothing written",
         p.target.flash_end,
-        f.bin.display(),
-        f.record.display()
+        bin.display(),
+        record.display()
     ))
 }
 

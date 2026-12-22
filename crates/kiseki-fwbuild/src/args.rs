@@ -608,8 +608,8 @@ pub struct DeviceArgs {
     /// own image of the device (without --device: every device's). On a
     /// printer host without the firmware source or cargo the binary,
     /// configs/ and the ELF suffice. The options are resolved from the
-    /// config as for a build; before anything is touched the build hash the ELF carries is compared
-    /// with the one they give (a different config hash: a notice; another
+    /// config as for a build; before anything is touched the build hash
+    /// the ELF carries is compared with the one they give (a different config hash: a notice; another
     /// link kind or CPU, flash, bootloader or board: refused without the
     /// flags below; an ELF from an older firmware: refused without
     /// --force-firmware-change), then the flash runs as usual, refusals and

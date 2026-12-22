@@ -4,7 +4,7 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DaemonFirmwareApi, IMAGES_PATH, REQUEST_PATH } from './api';
-import { bitRate, commonSteps, flashBase, heaterStep, httpProblem, imageTag, importLine, methodGuide, optionLine, Poller, runsTag, shellWord, shortHash, toolLine } from './logic';
+import { bitRate, commonSteps, flashBase, heaterStep, httpProblem, imageTag, importLine, methodGuide, optionLine, Poller, runsTag, shellWord, shortHash, toolLine, zips } from './logic';
 import { mockStatus } from './mock';
 import type { FwDevice } from './types';
 
@@ -38,7 +38,7 @@ describe('device tags', () => {
     expect(imageTag(main, st)).toMatchObject({ text: 'saved', tone: 'ok' });
     const none: FwDevice = { ...main, saved_image: false, saved_path: null };
     expect(imageTag(none, st)?.text).toBe('not saved');
-    expect(imageTag(none, { package: false })).toBeNull();
+    expect(imageTag(none, { package: false, deploy: null })).toBeNull();
     expect(imageTag({ ...main, simulated: true }, st)).toBeNull();
   });
 
@@ -66,6 +66,19 @@ describe('flashing by hand', () => {
     const co = { ...st, package: false, config_path: '/tmp/my printer/printer.kdl', board_dirs: ['configs/boards'], include_dirs: ['configs'] };
     expect(flashBase(co, main)).toBe("cargo fw flash --config '/tmp/my printer/printer.kdl' --board-dir configs/boards --include-dir configs --device main");
     expect(shellWord("it's")).toBe(`'it'\\''s'`);
+  });
+
+  it("names a deploy's own ks-fw and image", () => {
+    const deploy = '/home/p/kiseki-dev/x';
+    const s = { ...st, package: false, deploy, fw_tool: `${deploy}/bin/ks-fw`, fw_tool_from: 'deploy' };
+    const d = { ...main, saved_image: false, deployed_image: `${deploy}/fw/p-main.elf` };
+    expect(flashBase(s, d)).toBe(`${deploy}/bin/ks-fw flash --config /home/you/.config/kiseki/printer.kdl --device main --elf ${deploy}/fw/p-main.elf`);
+    expect(flashBase(s, { ...d, deployed_image: null })).toContain('--elf <image.elf>');
+    expect(imageTag(d, s)).toMatchObject({ text: 'deployed', tone: 'ok' });
+    expect(imageTag({ ...d, deployed_image: null }, s)?.text).toBe('not found');
+    expect(toolLine(s)).toContain('prebuilt images only');
+    // No firmware source: no build request, no import.
+    expect([zips(s), zips(st), zips({ ...st, fw_tool: null }), zips(null)]).toEqual([false, true, false, false]);
   });
 
   it('gives each method the chapter commands', () => {

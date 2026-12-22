@@ -1210,25 +1210,22 @@ old to have the current build hash is refused unless you give
 `--force-firmware-change`. The flash then runs as usual.
 
 In a deploy made by `scripts/deploy.sh` you can leave `--elf` out. `flash
---device NAME` then looks in the deploy's `fw/` for the image named after
-your config and the device, `<config>-<device>.elf`, or else for the one
-image whose name ends in `-<device>.elf`, and asks whether to use it.
-`--yes` does not answer this question. Without a terminal nothing is
-flashed, and the message names the file to give with `--elf`. `--dry-run`
-takes the image without asking. A file that ends in the longer name of
-another device of the config is not offered: `x-left-tool.elf` belongs to
-`left-tool`, not to `tool`.
+--device NAME` then takes the deploy's own image of that device,
+`fw/<config>-<device>.elf`, where `<config>` is the printer config the
+deploy was made with. It says how the image compares with your config and
+asks whether to use it. `--yes` does not answer this question. Without a
+terminal nothing is flashed, and the message names the file to give with
+`--elf`. `--dry-run` takes the image without asking.
 
-Without `--device`, `flash` in a deploy finds the image of every device in
-the same way, lists the pairs and asks once whether to use them. A device
-with no matching image, or with more than one, stops the run before
-anything is touched. Every image is then compared with its device's config,
-and the run goes on with stages 2 and 3 of
+Without `--device`, `flash` in a deploy does this for every device: it
+compares every image, lists the files and asks once whether to use them. A
+device with no image, or an image that would be refused, stops the run
+before anything is touched. The run goes on with stages 2 and 3 of
 [Every device in one run](#every-device-in-one-run), each device's own
 question included.
 
-A deploy has no firmware source, so
-`build` is refused there, and so are `--out` and `--force-rebuild`.
+A deploy has no firmware source, so `build` is refused there, and so are
+`--out` and `--force-rebuild`.
 
 `--features` and the `--set` options that change the image are part of
 the build hash, so give the ones the image was built with. `--elf` does
@@ -1502,6 +1499,13 @@ printer's computer. A device is also flashed by hand when the daemon has
 no `ks-fw` to run, when its image cannot be built, or when no image of
 its build is saved and the computer has no toolchain to build one.
 
+A daemon run from a `scripts/deploy.sh` deploy uses the deploy's own
+`ks-fw` and images. It finds a device's image by name, as
+[`flash` in a deploy](#flashing-a-prebuilt-image) does, and gives it to
+the tool with `--elf`. The plan names the file and says whether it is the
+build your config needs, so read it before you confirm. When no file is
+named for the device, the button is disabled with the reason.
+
 **Flash…** opens a dialog that lists what the flash does for the
 board's method. **Check what would be flashed** has the daemon run
 `ks-fw flash --dry-run` for the device, which touches nothing, and
@@ -1541,8 +1545,8 @@ The daemon then refuses the flash, and nothing is touched, when:
 Otherwise it ends the printer session as a reload does: every board is
 halted, heaters off, motors released, and the devices are closed, so
 that `ks-fw` can lock them. It runs `ks-fw flash --config <config file>
---device <name> --yes` with the daemon's search directories, and no
-other arguments. `--yes` is enough only when `ks-fw` can identify the
+--device <name> --yes` with the daemon's search directories, in a deploy
+also `--elf <image>`, and no other arguments. `--yes` is enough only when `ks-fw` can identify the
 board. When it cannot, for example because the board already waits in
 its bootloader, the tool's question gets no answer and it refuses: the
 page shows the refusal, and the board is flashed by hand with its port

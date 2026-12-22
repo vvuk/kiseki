@@ -749,7 +749,9 @@ comes from). Two columns say how the device stands:
 * **image**: **saved** when an image for this build is in the release's
   saved images (`firmware-builds/`), with when it was imported. `ks-fw
   flash` still compares the image's full key before it uses it. A
-  checkout keeps no saved images, and the column stays empty.
+  checkout keeps no saved images, and the column stays empty. In a
+  deploy it is **deployed** when the deploy's `fw/` has an image named
+  for the device, else **not found**.
 
 The header says whether the daemon has a `ks-fw` to run and whether this
 computer looks able to build firmware: `cargo` on the daemon's `PATH`
@@ -761,7 +763,9 @@ checked and stored by `ks-fw import`, which says per image whether it
 was stored or refused, and why. Both need a `ks-fw` the daemon can run:
 the one beside it in a release package, or one named with `ks-printer
 serve --fw-tool PATH`. A `ks-fw` from a checkout makes the request but
-refuses to store images, since a checkout keeps none.
+refuses to store images, since a checkout keeps none. In a deploy both
+buttons are off: it has no firmware source, so build in the checkout and
+deploy again.
 
 **Flash…** flashes the device from the page, where the daemon can run
 `ks-fw flash` for it unattended: Katapult over USB or CAN and the RP2040
@@ -786,7 +790,8 @@ board.
 and the command for flashing that device by hand at the printer's
 computer, as in [Flashing](05-flashing.md): the config file and the
 daemon's search directories are filled in, and in a checkout the
-command is `cargo fw flash`. In a release package the command starts
+command is `cargo fw flash`. In a deploy it is the deploy's own
+`bin/ks-fw` with the image as `--elf`. In a release package the command starts
 with `KISEKI_DATA=<the daemon's data directory>`, so that `ks-fw` finds
 the saved images the page shows even when the daemon runs with `--data`
 or as another user; run it as a user who can read that directory. For a

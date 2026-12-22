@@ -98,12 +98,16 @@ pub fn check_elf(p: &Plan, a: &FlashArgs, full: bool) -> Result<String, Failure>
     let (h, note) = kiseki_flash::check_prebuilt(&target(p), &bytes, &request(a))?;
     let hash = kiseki_term::bold(format!("{h:#018x}")).to_string();
     Ok(if full {
-        match note {
+        // The contents too: the build hash is the config's, and the daemon
+        // compares two dry runs to see whether the image changed.
+        let sha = kiseki_flash::backup::sha256_hex(&bytes);
+        let line = match note {
             None => format!(
                 "elf hash: {hash}, the build hash this config resolves to: it may be flashed\n"
             ),
             Some(n) => format!("elf hash: {hash}: it may be flashed; {n}\n"),
-        }
+        };
+        format!("{line}elf file: sha256 {sha}\n")
     } else {
         match note {
             None => format!("elf hash: {hash}\n"),

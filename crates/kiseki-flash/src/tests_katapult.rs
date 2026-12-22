@@ -2692,13 +2692,16 @@ fn no_backup_writes_without_reading() {
     assert_eq!(&dev.commands[..first_send], &[0x11, 0x14, 0x14]);
 }
 
-/// `--dry-run` names the backup files, or says there is none.
+/// `--dry-run` names the backup files, or says there is none. The time is
+/// not in it: the same flash planned later gives the same text.
 #[test]
 fn dry_run_names_the_backup() {
     let dir = PathBuf::from("/b");
-    let p = plan(target(), auto_req(&dir)).unwrap();
-    let d = p.describe();
-    assert!(d.contains("/b/mcu-20261219T102231Z.bin"), "{d}");
+    let mut r = auto_req(&dir);
+    let d = plan(target(), r.clone()).unwrap().describe();
+    assert!(d.contains("/b/mcu-<UTC time>.bin"), "{d}");
+    r.auto_backup.as_mut().unwrap().taken = "2026-12-19T10:22:34Z".into();
+    assert_eq!(plan(target(), r).unwrap().describe(), d);
     let p = plan(
         target(),
         Request {

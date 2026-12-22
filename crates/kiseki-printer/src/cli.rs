@@ -346,9 +346,10 @@ pub struct DaemonApi {
     /// The web app's files (default: the built web app, if found).
     #[arg(long = "static", value_name = "DIR")]
     pub static_dir: Option<PathBuf>,
-    /// The `ks-fw` the daemon runs for the firmware build request and the
-    /// images upload (default: the one beside ks-printer in a release
-    /// package; a checkout has none: give target/debug/ks-fw here).
+    /// The `ks-fw` the daemon runs for the firmware build request, the
+    /// images upload and flashing from the Setup page (default: the one
+    /// beside ks-printer in a release package or a deploy; a checkout has
+    /// none: give target/debug/ks-fw here).
     #[arg(long = "fw-tool", value_name = "PATH", help_heading = "Firmware")]
     pub fw_tool: Option<PathBuf>,
     /// Let a `--sim` daemon run its `--fw-tool`'s flash from the Setup

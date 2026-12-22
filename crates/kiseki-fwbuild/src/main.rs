@@ -2046,7 +2046,7 @@ fn flash_every_deployed(
     }
     let _ = writeln!(
         kiseki_term::stdout(),
-        "There are files with names matching every device to flash, in {}/:",
+        "The images of the devices to flash, in {}/:",
         deploy.join("fw").display()
     );
     for (name, p) in &ready {

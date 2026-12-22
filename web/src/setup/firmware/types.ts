@@ -48,6 +48,8 @@ export interface FwDevice {
   saved_image: boolean;
   saved_path: string | null;
   imported: string | null;
+  /** The device's image in the deploy tree's `fw/`, found by name. */
+  deployed_image?: string | null;
   /** Why the daemon cannot flash this device itself; `null`: it can (the
    *  printer's state is checked at the start). */
   flash_refusal?: string | null;
@@ -60,8 +62,10 @@ export interface FirmwareStatus {
   board_dirs: string[];
   include_dirs: string[];
   fw_tool: string | null;
-  fw_tool_from: 'package' | 'option' | string | null;
+  fw_tool_from: 'package' | 'deploy' | 'option' | string | null;
   package: boolean;
+  /** The deploy tree (`scripts/deploy.sh`) the daemon runs from. */
+  deploy?: string | null;
   release: string | null;
   saved_dir: string | null;
   /** The daemon's data directory: `KISEKI_DATA` for a hand-run `ks-fw`. */

@@ -1180,8 +1180,8 @@ listed.
 **Firmware.** A daemon that runs from a release package also serves
 `GET /api/firmware/request` and `PUT /api/firmware/images`, for images
 built on another machine. It runs the package's own `ks-fw` as a child
-process for both, and links no zip reader of its own. In a checkout
-these paths answer `404`.
+process for both, and links no zip reader of its own. In a checkout and
+in a deploy tree these paths answer `404`.
 
 **The job journal.** The command thread records the job at its start, on
 every state and layer change and at its end. It hands the record to the

@@ -14,10 +14,12 @@
 //!   UF2 copy (a mounted drive), an SD card and a board without a method
 //!   are refused with the by-hand route ([`refusal`]).
 //! * The child: `ks-fw flash --config=<file> --device=<name>
-//!   [--board-dir=<d>].. [--include-dir=<d>].. --yes` (`--dry-run` for
-//!   the plan, [`args`]). Every argument comes from the daemon's own
-//!   options and the config; the device name is the config's, after the
-//!   client's text was matched against it. No shell; standard input
+//!   [--board-dir=<d>].. [--include-dir=<d>].. [--elf=<image>] --yes`
+//!   (`--dry-run` for the plan, [`args`]). `--elf` only in a deploy tree:
+//!   the device's image there, which the plan shown to the user names.
+//!   Every argument comes from the daemon's own options and the config;
+//!   the device name is the config's, after the client's text was matched
+//!   against it. No shell; standard input
 //!   closed (a question the tool would ask is a refusal); `NO_COLOR=1` and
 //!   `KISEKI_DATA` (the daemon's data directory) added to the daemon's
 //!   environment; its own process group (a terminal's Ctrl-C on the daemon
@@ -173,8 +175,8 @@ pub fn by_hand(method: &str) -> &'static str {
 pub fn refusal(st: &FirmwareStatus, d: &FwDevice, host: &FwHost) -> Option<String> {
     if host.tool.is_none() {
         return Some(
-            "the daemon has no ks-fw to run (a release package has one; in a checkout give \
-             --fw-tool): flash by hand"
+            "the daemon has no ks-fw to run (a release package and a deploy have one beside \
+             ks-printer; in a checkout give --fw-tool): flash by hand"
                 .into(),
         );
     }
@@ -206,6 +208,15 @@ pub fn refusal(st: &FirmwareStatus, d: &FwDevice, host: &FwHost) -> Option<Strin
     }
     if let Some(u) = &d.unbuildable {
         return Some(format!("no firmware can be built for it: {u}"));
+    }
+    if let Some(deploy) = &st.deploy {
+        return d.deployed_image.is_none().then(|| {
+            format!(
+                "no ELF file in {deploy}/fw/ is named for this device (<deployed config>-{}.elf): \
+                 deploy again with this printer's config, or flash by hand with --elf",
+                d.name
+            )
+        });
     }
     if !d.saved_image && !st.toolchain {
         return Some(format!(
@@ -272,8 +283,9 @@ pub fn resolve(
     Ok((st, d, method))
 }
 
-/// `ks-fw flash`'s arguments for `device` (a name taken from the config).
-pub fn args(setup: &Setup, device: &str, dry_run: bool) -> Vec<OsString> {
+/// `ks-fw flash`'s arguments for `d` (a device of the config).
+pub fn args(setup: &Setup, d: &FwDevice, dry_run: bool) -> Vec<OsString> {
+    let device = &d.name;
     let abs = |p: &Path| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
     let eq = |flag: &str, p: &Path| {
         let mut s = OsString::from(flag);
@@ -292,6 +304,9 @@ pub fn args(setup: &Setup, device: &str, dry_run: bool) -> Vec<OsString> {
     }
     for d in &o.include_dirs {
         a.push(eq("--include-dir", d));
+    }
+    if let Some(image) = &d.deployed_image {
+        a.push(eq("--elf", Path::new(image)));
     }
     a.push(if dry_run { "--dry-run" } else { "--yes" }.into());
     a
@@ -1012,13 +1027,8 @@ pub fn plan(
         std::process::id(),
         PLAN_SEQ.fetch_add(1, Ordering::SeqCst)
     ));
-    let child = spawn(
-        &tool,
-        &args(setup, &d.name, true),
-        host.data.as_deref(),
-        &log,
-    )
-    .map_err(|e| err(ErrorCode::Io, format!("{}: {e}", tool.display())))?;
+    let child = spawn(&tool, &args(setup, &d, true), host.data.as_deref(), &log)
+        .map_err(|e| err(ErrorCode::Io, format!("{}: {e}", tool.display())))?;
     let jobs = std::sync::Mutex::new(Jobs::default());
     let mut proc = Proc::Own(child);
     let mut tail = LogTail::new(log.clone());
@@ -1267,6 +1277,7 @@ mod tests {
             fw_tool: Some("/bin/ks-fw".into()),
             fw_tool_from: Some("option".into()),
             package: true,
+            deploy: None,
             release: Some("r".into()),
             saved_dir: None,
             data_dir: None,
@@ -1307,6 +1318,7 @@ mod tests {
             saved_image: true,
             saved_path: None,
             imported: None,
+            deployed_image: None,
             flash_refusal: None,
         }
     }
@@ -1367,6 +1379,24 @@ mod tests {
                 .unwrap()
                 .contains("no such pin")
         );
+    }
+
+    /// In a deploy tree the image is the one found by name; no toolchain
+    /// or saved image stands in for it.
+    #[test]
+    fn a_deploy_needs_the_devices_image() {
+        let mut s = st(false);
+        s.package = false;
+        s.deploy = Some("/home/p/kiseki-dev/x".into());
+        let mut d = dev("katapult-usb");
+        let r = refusal(&s, &d, &host()).unwrap();
+        assert!(
+            r.contains("/home/p/kiseki-dev/x/fw/") && r.contains("-main.elf"),
+            "{r}"
+        );
+        d.saved_image = false;
+        d.deployed_image = Some("/home/p/kiseki-dev/x/fw/p-main.elf".into());
+        assert_eq!(refusal(&s, &d, &host()), None);
     }
 
     fn ends(last: &str) -> Vec<String> {

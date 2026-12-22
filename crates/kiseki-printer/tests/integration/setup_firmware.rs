@@ -261,6 +261,65 @@ fn a_device_with_another_build_is_refused_and_reported() {
     assert!(d.why.is_some());
 }
 
+/// In a deploy tree each device's image is found by name in its `fw/`, and
+/// the tool is given it.
+#[test]
+fn a_deploys_image_is_found_and_given_to_the_tool() {
+    let dir = temp_dir("deploy");
+    let tree = dir.join("tree");
+    std::fs::create_dir_all(tree.join("fw")).unwrap();
+    std::fs::write(dir.join("printer.kdl"), fixture()).unwrap();
+    let with_tool = |from| {
+        let setup = Setup::new(
+            SetupOptions {
+                deploy: Some(tree.clone()),
+                config: dir.join("printer.kdl"),
+                board_dirs: vec![root().join("configs/boards")],
+                include_dirs: vec![root().join("configs")],
+                data: dir.join("data"),
+                ..SetupOptions::default()
+            },
+            Box::new(|c| c),
+        );
+        setup.set_fw_host(FwHost {
+            tool: Some(tree.join("bin/ks-fw")),
+            tool_from: Some(from),
+            ..FwHost::default()
+        });
+        setup
+    };
+    let setup = with_tool("deploy");
+    let status = || kiseki_printer::setup_firmware::status(&setup, &Default::default());
+    let s = status();
+    assert_eq!(s.deploy.as_deref(), Some(tree.to_str().unwrap()));
+    assert!(!s.package && !s.toolchain);
+    assert_eq!(s.devices[0].deployed_image, None);
+    std::fs::write(
+        tree.join("DEPLOY"),
+        "id  x\nconfig   configs/machines/deadender.kdl\n",
+    )
+    .unwrap();
+    let image = tree.join("fw/deadender-main.elf");
+    std::fs::write(&image, "").unwrap();
+    let d = status().devices.remove(0);
+    assert_eq!(d.deployed_image.as_deref(), image.to_str());
+    let args = kiseki_printer::setup_flash::args(&setup, &d, false);
+    assert!(
+        args.contains(&format!("--elf={}", image.display()).into()),
+        "{args:?}"
+    );
+    // A tool given with --fw-tool finds its images itself.
+    let s = kiseki_printer::setup_firmware::status(&with_tool("option"), &Default::default());
+    assert_eq!(
+        (s.deploy, s.devices[0].deployed_image.clone()),
+        (None, None)
+    );
+    // Another config's image is not this deploy's.
+    std::fs::rename(&image, tree.join("fw/printer-main.elf")).unwrap();
+    assert_eq!(status().devices[0].deployed_image, None);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// In a release package an image saved for this build is found by name,
 /// with its import time.
 #[test]

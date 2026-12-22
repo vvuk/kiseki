@@ -45,8 +45,13 @@ export function runsTag(d: FwDevice, s: Pick<FirmwareStatus, 'session' | 'sim'>)
 }
 
 /** Whether a saved image for the needed build is there. */
-export function imageTag(d: FwDevice, s: Pick<FirmwareStatus, 'package'>): Tag | null {
+export function imageTag(d: FwDevice, s: Pick<FirmwareStatus, 'package' | 'deploy'>): Tag | null {
   if (d.simulated) return null;
+  if (s.deploy) {
+    return d.deployed_image
+      ? { text: 'deployed', tone: 'ok', title: `${d.deployed_image}: found by name; ks-fw compares its build with the config before it flashes it` }
+      : { text: 'not found', tone: '', title: `No ELF file in ${s.deploy}/fw/ is named for this device` };
+  }
   if (d.saved_image) {
     return { text: 'saved', tone: 'ok', title: `${d.saved_path ?? ''}: ks-fw flash uses it when its key matches this build` };
   }
@@ -65,6 +70,7 @@ export function optionLine(d: FwDevice): string {
 
 /** The header line: what this computer has for firmware. */
 export function toolLine(s: FirmwareStatus): string {
+  if (s.deploy && s.fw_tool_from === 'deploy') return 'ks-fw beside the daemon · a deploy: prebuilt images only';
   const tool =
     s.fw_tool === null
       ? 'no ks-fw for the daemon (not a release package; serve --fw-tool names one)'
@@ -80,16 +86,24 @@ export function shellWord(w: string): string {
   return /^[A-Za-z0-9_./:=@%+,-]+$/.test(w) ? w : `'${w.replace(/'/g, `'\\''`)}'`;
 }
 
+/** Whether the daemon's `ks-fw` makes build requests and imports images: a
+ *  deploy's does not (no firmware source). */
+export function zips(s: Pick<FirmwareStatus, 'fw_tool' | 'fw_tool_from'> | null): boolean {
+  return !!s?.fw_tool && s.fw_tool_from !== 'deploy';
+}
+
 /** `ks-fw flash` for this device as the daemon reads its config (`cargo fw
  *  flash` with the same arguments in a checkout). In a release package it
  *  names the daemon's data directory (`KISEKI_DATA`), so that it finds the
- *  saved images the page shows, whoever runs it. */
-export function flashBase(s: FirmwareStatus, d: Pick<FwDevice, 'name'>): string {
+ *  saved images the page shows, whoever runs it. In a deploy it is the
+ *  deploy's own `ks-fw` with the device's image. */
+export function flashBase(s: FirmwareStatus, d: Pick<FwDevice, 'name' | 'deployed_image'>): string {
   const env = s.package && s.data_dir ? [`KISEKI_DATA=${shellWord(s.data_dir)}`] : [];
-  const parts = [...env, s.package ? 'ks-fw' : 'cargo fw', 'flash', '--config', shellWord(s.config_path)];
+  const parts = [...env, s.deploy ? shellWord(`${s.deploy}/bin/ks-fw`) : s.package ? 'ks-fw' : 'cargo fw', 'flash', '--config', shellWord(s.config_path)];
   for (const b of s.board_dirs) parts.push('--board-dir', shellWord(b));
   for (const i of s.include_dirs) parts.push('--include-dir', shellWord(i));
   parts.push('--device', shellWord(d.name));
+  if (s.deploy) parts.push('--elf', d.deployed_image ? shellWord(d.deployed_image) : '<image.elf>');
   return parts.join(' ');
 }
 

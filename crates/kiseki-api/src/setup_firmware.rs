@@ -29,12 +29,19 @@ pub struct FirmwareStatus {
     pub include_dirs: Vec<String>,
     /// The `ks-fw` the daemon runs for the request and import zips, if any.
     pub fw_tool: Option<String>,
-    /// Where that `ks-fw` came from: `package` (beside the daemon in a
-    /// release package) or `option` (`--fw-tool`).
+    /// Where that `ks-fw` came from: `package` or `deploy` (beside the
+    /// daemon in a release package or a deploy tree) or `option`
+    /// (`--fw-tool`). A deploy's makes no build request and imports no
+    /// images: it has no firmware source.
     pub fw_tool_from: Option<String>,
     /// The daemon runs from a release package (the commands are
     /// `ks-fw ...`; in a checkout `cargo fw ...` with the same arguments).
     pub package: bool,
+    /// The deploy tree (`scripts/deploy.sh`) the daemon runs from
+    /// (absolute), else `null` (also with `--fw-tool`): the commands are its `bin/ks-fw` with
+    /// `--elf` and the device's `deployed_image`.
+    #[serde(default)]
+    pub deploy: Option<String>,
     /// The release whose saved images `ks-fw flash` uses
     /// (`firmware-builds/<release>/`); `null` in a checkout.
     pub release: Option<String>,
@@ -123,6 +130,11 @@ pub struct FwDevice {
     pub saved_path: Option<String>,
     /// When it was imported (its key's `info imported`), if it was.
     pub imported: Option<String>,
+    /// The device's image in the deploy tree's `fw/` (absolute), when
+    /// there is one by name (`<deployed config>-<device>.elf`). Whether it
+    /// is this build is compared by `ks-fw` when it is flashed.
+    #[serde(default)]
+    pub deployed_image: Option<String>,
     /// Why the daemon cannot flash this device itself
     /// (`setup.flash.start`); `null`: it can, as far as the config, the
     /// method and the image tell (the printer's state is checked at the
@@ -157,6 +169,7 @@ mod tests {
             fw_tool: Some("/bin/ks-fw".into()),
             fw_tool_from: Some("option".into()),
             package: false,
+            deploy: None,
             release: None,
             saved_dir: None,
             data_dir: None,
@@ -192,6 +205,7 @@ mod tests {
                 saved_image: false,
                 saved_path: None,
                 imported: None,
+                deployed_image: None,
                 flash_refusal: None,
             }],
         };

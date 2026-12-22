@@ -14,7 +14,7 @@
   import type { Session } from '../session.svelte';
   import { DaemonFirmwareApi, saveBlob, type FirmwareApi } from './api';
   import { MockFirmwareApi } from './mock';
-  import { commonSteps, imageTag, importLine, methodGuide, optionLine, Poller, runsTag, shortHash, toolLine } from './logic';
+  import { commonSteps, imageTag, importLine, methodGuide, optionLine, Poller, runsTag, shortHash, toolLine, zips } from './logic';
   import { flashOffer, JOB_POLL_MS, JobLog } from './flash';
   import FlashDialog from './FlashDialog.svelte';
   import FlashJobPanel from './FlashJobPanel.svelte';
@@ -175,6 +175,8 @@
     }
   }
 
+  const noZips = $derived(st?.fw_tool ? 'A deploy has no firmware source: build in the checkout and deploy again' : 'The daemon has no ks-fw to run');
+
   const methodTitle = (s: FirmwareStatus, d: FwDevice): string => {
     const m = d.methods[0];
     if (!m) return d.simulated ? 'none (simulated)' : 'none';
@@ -187,10 +189,10 @@
     <h2>Firmware</h2>
     {#if st}<span class="small dim" data-testid="fw-tools" title={st.toolchain_note}>{toolLine(st)}</span>{/if}
     <span class="sp"></span>
-    <button class="btn sm" disabled={!st?.fw_tool || busy !== null || st.devices.length === 0} onclick={() => void request()} data-testid="fw-request" title={st?.fw_tool ? 'What every device image needs, in one zip, for a machine with Rust' : 'The daemon has no ks-fw to run'}>
+    <button class="btn sm" disabled={!st || !zips(st) || busy !== null || st.devices.length === 0} onclick={() => void request()} data-testid="fw-request" title={zips(st) ? 'What every device image needs, in one zip, for a machine with Rust' : noZips}>
       {busy === 'request' ? 'Making the request…' : 'Download build request (zip)'}
     </button>
-    <button class="btn sm" disabled={!st?.fw_tool || busy !== null} onclick={() => fileInput?.click()} title={st?.fw_tool ? 'The images zip a build made: ks-fw import checks and stores each image' : 'The daemon has no ks-fw to run'}>
+    <button class="btn sm" disabled={!zips(st) || busy !== null} onclick={() => fileInput?.click()} title={zips(st) ? 'The images zip a build made: ks-fw import checks and stores each image' : noZips}>
       {busy === 'upload' ? 'Importing…' : 'Upload images (zip)'}
     </button>
     <input bind:this={fileInput} type="file" accept=".zip,application/zip" hidden data-testid="fw-upload" onchange={(e) => void upload((e.currentTarget as HTMLInputElement).files?.[0])} />
@@ -205,6 +207,12 @@
     <p class="small muted">
       The build request and the images upload need a <span class="mono">ks-fw</span> the daemon can run: the one beside it in a release package, or one named with
       <span class="mono">ks-printer serve --fw-tool PATH</span>.
+    </p>
+  {/if}
+  {#if st?.fw_tool && !zips(st)}
+    <p class="small muted" data-testid="fw-deploy">
+      The daemon runs from a deploy, which has prebuilt images and no firmware source. To change an image, build in the checkout and run
+      <span class="mono">scripts/deploy.sh</span> again.
     </p>
   {/if}
   {#if transfer}
@@ -271,7 +279,7 @@
           {/each}
         </tbody>
       </table>
-      {#if !st.package}
+      {#if !st.package && !st.deploy}
         <p class="small dim">A checkout keeps no saved images: <span class="mono">cargo fw flash</span> builds the image as it flashes.</p>
       {/if}
     </div>
@@ -304,7 +312,7 @@
             <p class="small">{m.text}</p>
             {#if m.command}<div class="cmd"><pre class="mono">{m.command}</pre><button class="btn sm" onclick={() => void copy(m.command ?? '')}>Copy</button></div>{/if}
           {/each}
-          {#if !st.package}<p class="small dim">In a checkout the command is <span class="mono">cargo fw flash</span>, run in the checkout, as shown.</p>{/if}
+          {#if !st.package && !st.deploy}<p class="small dim">In a checkout the command is <span class="mono">cargo fw flash</span>, run in the checkout, as shown.</p>{/if}
         </div>
         <div class="card">
           <h3>Before you flash</h3>

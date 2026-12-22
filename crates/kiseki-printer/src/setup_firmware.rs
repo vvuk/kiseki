@@ -23,6 +23,9 @@
 //!   flash` compares the image's full key (firmware source, cargo
 //!   arguments) before using it, so a saved image can still be rebuilt.
 //!   A checkout keeps no saved images.
+//! * In a deploy tree a device's image is the one in its `fw/` that matches
+//!   by name, as `ks-fw flash` finds it there
+//!   (`kiseki_config::search::deployed_image`).
 //! * The flash methods follow `ks-fw`'s own choice (the bootloader and
 //!   link, `kiseki_flash::choose_method`) and the alternatives
 //!   `docs/user/05-flashing.md` "Choosing a method" names. The daemon
@@ -51,7 +54,7 @@ pub const SAVED_DIR: &str = "firmware-builds";
 pub struct FwHost {
     /// The `ks-fw` the daemon runs, if any.
     pub tool: Option<PathBuf>,
-    /// Where it came from: `package` or `option` (`--fw-tool`).
+    /// Where it came from: `package`, `deploy` or `option` (`--fw-tool`).
     pub tool_from: Option<&'static str>,
     /// The data directory `ks-fw` stores saved images under (the
     /// daemon's, given to its children as `KISEKI_DATA`).
@@ -130,7 +133,18 @@ pub fn status(setup: &Setup, seen: &Observed) -> FirmwareStatus {
         (Some(d), Some(r)) => Some(d.join(SAVED_DIR).join(r)),
         _ => None,
     };
-    let (toolchain, toolchain_note) = toolchain(package.as_deref());
+    // A tool given with --fw-tool finds its images its own way.
+    let deploy = o
+        .deploy
+        .as_deref()
+        .filter(|_| package.is_none() && host.tool_from != Some("option"));
+    let (toolchain, toolchain_note) = match deploy {
+        Some(_) => (
+            false,
+            "a deploy has prebuilt images and no firmware source: build in the checkout and deploy again".into(),
+        ),
+        None => toolchain(package.as_deref()),
+    };
     let mut st = FirmwareStatus {
         config: ConfigKind::Ok,
         config_path: setup.config_path().display().to_string(),
@@ -140,6 +154,7 @@ pub fn status(setup: &Setup, seen: &Observed) -> FirmwareStatus {
         fw_tool: host.tool.as_ref().map(|p| p.display().to_string()),
         fw_tool_from: host.tool_from.map(String::from),
         package: package.is_some(),
+        deploy: deploy.map(absolute),
         release,
         saved_dir: saved_dir.as_ref().map(|p| p.display().to_string()),
         data_dir: host.data.as_deref().map(absolute),
@@ -155,6 +170,12 @@ pub fn status(setup: &Setup, seen: &Observed) -> FirmwareStatus {
     match r {
         Ok(cfg) => {
             st.devices = devices(&cfg, seen, saved_dir.as_deref());
+            if let Some(deploy) = deploy {
+                for d in st.devices.iter_mut().filter(|d| !d.simulated) {
+                    d.deployed_image = kiseki_config::search::deployed_image(deploy, &d.name)
+                        .map(|p| absolute(&p));
+                }
+            }
             let refusals: Vec<Option<String>> = st
                 .devices
                 .iter()
@@ -260,6 +281,7 @@ pub fn devices(cfg: &PrinterConfig, seen: &Observed, saved_dir: Option<&Path>) -
                 saved_image,
                 saved_path,
                 imported,
+                deployed_image: None,
                 flash_refusal: None,
             }
         })

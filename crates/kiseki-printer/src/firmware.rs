@@ -11,8 +11,9 @@
 //!
 //! * [`locate_tool`]: `ks-fw` beside `ks-printer` in a release package
 //!   (`<package>/bin/`, the package root holding `fw/Cargo.toml` and
-//!   `configs/`, `kiseki_config::search::package_root`). In a checkout
-//!   there is none and the firmware paths answer `404 unavailable`.
+//!   `configs/`, `kiseki_config::search::package_root`) or in a deploy
+//!   tree. In a checkout there is none. There and in a deploy tree, which
+//!   has no firmware source, the firmware paths answer `404 unavailable`.
 //! * [`Firmware::request`]: `ks-fw build-request --config FILE
 //!   [--board-dir D].. [--include-dir D].. --out TMP`, the zip read back
 //!   (at most [`MAX_REQUEST_ZIP`]) and the temporary removed. The child
@@ -61,13 +62,21 @@ const POLL: Duration = Duration::from_millis(20);
 /// grandchild holding them): what arrived by then is what is reported.
 const DRAIN_GRACE: Duration = Duration::from_secs(2);
 
+/// [`locate_tool`]'s second value for a deploy tree's `ks-fw`.
+pub const FROM_DEPLOY: &str = "deploy";
+
 /// `ks-fw` beside the binary `exe` when that runs from a release package
-/// (the directory above it holds `fw/Cargo.toml` and `configs/`); `None`
-/// in a checkout or when the package has no `ks-fw`.
-pub fn locate_tool(exe: Option<&Path>) -> Option<PathBuf> {
-    kiseki_config::search::package_root(exe)?;
+/// or a deploy tree, and which: `package` or [`FROM_DEPLOY`]; `None` in a
+/// checkout or when there is no `ks-fw`.
+pub fn locate_tool(exe: Option<&Path>) -> Option<(PathBuf, &'static str)> {
+    let from = if kiseki_config::search::package_root(exe).is_some() {
+        "package"
+    } else {
+        kiseki_config::search::deploy_root(exe)?;
+        FROM_DEPLOY
+    };
     let tool = exe?.parent()?.join("ks-fw");
-    tool.is_file().then_some(tool)
+    tool.is_file().then_some((tool, from))
 }
 
 /// What the daemon needs to run `ks-fw` for its printer.
@@ -168,8 +177,8 @@ impl Failure {
             "404 Not Found",
             &ApiError::new(
                 ErrorCode::Unavailable,
-                "the daemon does not run from a release package: no ks-fw beside it to build or \
-                 import firmware",
+                "the daemon does not run from a release package: it has no ks-fw that can make a \
+                 build request or import firmware",
             ),
         )
     }
@@ -902,7 +911,17 @@ mod tests {
         std::fs::write(d.join("fw/Cargo.toml"), "").unwrap();
         assert_eq!(locate_tool(Some(&exe)), None, "no ks-fw");
         std::fs::write(d.join("bin/ks-fw"), "").unwrap();
-        assert_eq!(locate_tool(Some(&exe)), Some(d.join("bin/ks-fw")));
+        assert_eq!(
+            locate_tool(Some(&exe)),
+            Some((d.join("bin/ks-fw"), "package"))
+        );
+        std::fs::remove_file(d.join("fw/Cargo.toml")).unwrap();
+        assert_eq!(locate_tool(Some(&exe)), None, "neither");
+        std::fs::write(d.join("DEPLOY"), "").unwrap();
+        assert_eq!(
+            locate_tool(Some(&exe)),
+            Some((d.join("bin/ks-fw"), FROM_DEPLOY))
+        );
         assert_eq!(locate_tool(None), None);
         let _ = std::fs::remove_dir_all(&d);
     }
