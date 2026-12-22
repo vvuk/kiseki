@@ -34,6 +34,13 @@ crate-type = ["cdylib"]
 name = "test_stage_no_symbol"
 crate-type = ["cdylib"]
 
+# The library of the example plugin, for the daemon's test of it: cargo gives
+# a package's own `cdylib` no path that another package's test can know.
+[[example]]
+name = "lag_compensation"
+path = "../../examples/plugins/lag-compensation/src/lib.rs"
+crate-type = ["cdylib"]
+
 # The workspace's lints, but `unsafe_code` is `deny` instead of `forbid`:
 # `export` and `load` are the two sides of a C ABI (docs/decisions.md,
 # "`unsafe` register").

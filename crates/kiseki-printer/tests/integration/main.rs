@@ -36,6 +36,7 @@ mod host_process;
 mod idle_liveness;
 mod idle_timeout;
 mod kin_nonlinear;
+mod lag_plugin;
 mod macro_objects;
 mod macros;
 mod monitor_feed;

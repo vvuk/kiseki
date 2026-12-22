@@ -1,0 +1,6 @@
+# What you build and copy here (README.md).
+/bin/
+/lib/
+/target/
+# What Kiseki saves beside sim-printer.kdl.
+*.saved-data.kdl

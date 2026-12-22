@@ -15,7 +15,7 @@ use kiseki_api::{
 };
 use kiseki_config::{LoadOptions, PrinterConfig};
 use kiseki_machine::sim::SimOptions;
-use kiseki_printer::{CRASH_LIMIT, Daemon, DaemonOptions, HostLimits, LocalClient};
+use kiseki_printer::{CRASH_LIMIT, Daemon, DaemonOptions, HostLimits, LocalClient, SimSlot};
 use kiseki_time::Clock;
 use serde_json::{Value, json};
 use std::os::unix::fs::PermissionsExt as _;
@@ -48,17 +48,22 @@ option "start" type="string" default="ok"
 }
 
 pub(crate) fn load(dir: &Path, plugins: &str) -> PrinterConfig {
+    load_on(dir, "ender3-skr-mini-test-fixture.kdl", plugins)
+}
+
+/// The printer config `base` with `plugins`.
+pub(crate) fn load_on(dir: &Path, base: &str, plugins: &str) -> PrinterConfig {
     std::fs::write(
         dir.join("top.kdl"),
-        format!("format-version 1\ninclude \"ender3-skr-mini-test-fixture.kdl\"\n{plugins}"),
+        format!("format-version 1\ninclude \"{base}\"\n{plugins}"),
     )
     .unwrap();
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let cfg = PrinterConfig::load(
         dir.join("top.kdl"),
         &LoadOptions {
-            board_dirs: vec![root.join("configs/boards")],
-            include_dirs: vec![root.join("configs/printers")],
+            board_dirs: vec![root.join("configs/boards"), root.join("configs/sim")],
+            include_dirs: vec![root.join("configs/printers"), root.join("configs/sim")],
             ..Default::default()
         },
     )
@@ -84,6 +89,10 @@ pub(crate) struct Rig {
     pub(crate) dir: PathBuf,
     /// What a `config.reload` loads.
     pub(crate) next: Arc<Mutex<PrinterConfig>>,
+    /// The simulated printer.
+    pub(crate) sim: SimSlot,
+    /// The plugin that [`Self::host`] looks for.
+    pub(crate) plugin: &'static str,
     /// Every process seen.
     pub(crate) pids: Mutex<Vec<u32>>,
 }
@@ -114,7 +123,7 @@ impl Rig {
         cfg: PrinterConfig,
         limits: HostLimits,
     ) -> (Rig, LocalClient) {
-        let (source, _) = kiseki_printer::sim_source(SimOptions {
+        let (source, sim) = kiseki_printer::sim_source(SimOptions {
             clock: Some(clock.clone()),
             start: Some([100.0, 100.0, 10.0]),
             ..SimOptions::default()
@@ -130,6 +139,8 @@ impl Rig {
             daemon: Some(daemon),
             dir,
             next,
+            sim,
+            plugin: "tune",
             pids: Mutex::default(),
         };
         let c = r.client();
@@ -150,7 +161,7 @@ impl Rig {
     pub(crate) fn host(&self, c: &LocalClient) -> Value {
         self.clock.sleep(Duration::from_millis(300));
         let v = c.state().unwrap().ext.get("hosts").cloned();
-        let h = v.map(|v| v["tune"].clone()).unwrap_or_default();
+        let h = v.map(|v| v[self.plugin].clone()).unwrap_or_default();
         if let Some(p) = h["pid"].as_u64() {
             self.pids.lock().unwrap().push(u32::try_from(p).unwrap());
         }

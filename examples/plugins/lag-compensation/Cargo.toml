@@ -1,0 +1,27 @@
+[package]
+# The plugin's name, as in plugin.kdl: the program and the library get it too.
+name = "lag_compensation"
+description = "Example plugin of Kiseki: each motor runs ahead of its commanded position by a fixed time."
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MPL-2.0"
+
+# One package, two results: the plugin's program (src/main.rs) and the
+# library with its motion stage (src/lib.rs).
+# `cdylib` is what Kiseki loads. `rlib` lets the program use the library's
+# types too: here the parameters, which one packs and the other unpacks.
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+# In the version of your daemon: add `tag = "<its release>"` to each, or
+# `path = ` to a checkout in place of `git`. (Inside Kiseki's own
+# repository these two are the crates beside, see `[patch]` in its
+# Cargo.toml.)
+[dependencies]
+kiseki-ext = { git = "https://github.com/vvuk/kiseki" }
+kiseki-stage = { git = "https://github.com/vvuk/kiseki" }
+
+# `deny`, not `forbid`: the macro that exports the stage contains some.
+[lints.rust]
+unsafe_code = "deny"

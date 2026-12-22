@@ -10,6 +10,8 @@
 //! * `wait PATH S`: `lead S`, which is made only once the file `PATH.go` is
 //!   there (20 s at most); `PATH.in` says that it waits, `PATH.gone` that it
 //!   was dropped;
+//! * `S A B`, numbers alone: `speed S`, for a plugin that sends its own
+//!   stage these (`examples/plugins/lag-compensation`);
 //! * `panic`: panics in every `eval`;
 //! * anything else is refused.
 //!
@@ -41,6 +43,9 @@ impl FromParams for Stage {
             let path = words.next().ok_or("no path")?;
             let s = words.next().and_then(|s| s.parse().ok()).ok_or("no S")?;
             return wait(path).map(|()| Self::Waited(s, path.into()));
+        }
+        if let Ok(s) = kind.parse() {
+            return Ok(Self::Speed(s));
         }
         let v = words
             .map(|w| w.parse::<f64>().map_err(|e| format!("`{w}`: {e}")))

@@ -1,0 +1,9 @@
+// A simulated printer with this plugin (README.md, "Try it"): the test
+// fixture of an Ender 3, whose X and Y motors get a lead of 2 ms. Kiseki
+// finds the included file with `--include-dir <checkout>/configs/printers`.
+format-version 1
+include "ender3-skr-mini-test-fixture.kdl"
+
+plugin "lag_compensation" path="." {
+    lag "stepper-x=0.002 stepper-y=0.002"
+}
