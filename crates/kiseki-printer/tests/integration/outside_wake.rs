@@ -47,6 +47,9 @@ fn a_notify_from_outside_the_world_is_delivered_at_an_arbitrary_instant() {
             .spawn("ticker", move || {
                 while !stop.load(Ordering::SeqCst) {
                     c.sleep(Duration::from_millis(1));
+                    // Real time on purpose: gives the outside thread the
+                    // processor before the virtual deadline is used up.
+                    std::thread::sleep(Duration::from_micros(50));
                 }
             })
             .unwrap()
@@ -58,13 +61,15 @@ fn a_notify_from_outside_the_world_is_delivered_at_an_arbitrary_instant() {
             m.notify_all();
         })
     };
-    // An hour of virtual time is millions of scheduling steps: the outside
-    // thread runs long before the deadline.
+    // Ten virtual minutes are 600,000 steps of the ticker, each with a real
+    // pause: over a minute, so the outside thread runs long before the
+    // deadline, also on a loaded machine. A lost wake-up still fails here
+    // before the test runner's own time limit.
     let t0 = clock.now();
-    let woke = m.wait_timeout(Duration::from_secs(3600), |v| v.then_some(()));
+    let woke = m.wait_timeout(Duration::from_secs(600), |v| v.then_some(()));
     let at = clock.elapsed(t0);
     assert_eq!(woke, Some(()), "the wake-up was lost");
-    assert!(at < Duration::from_secs(3600));
+    assert!(at < Duration::from_secs(600));
     println!("woken from outside the world after {at:?} of virtual time (varies from run to run)");
     outside.join().unwrap();
     stop.store(true, Ordering::SeqCst);
