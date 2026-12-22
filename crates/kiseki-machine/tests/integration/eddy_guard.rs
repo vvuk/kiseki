@@ -497,10 +497,10 @@ fn probe_and_act(
 /// homing), within the stale bound plus the relay at 200 mm/s.
 #[test]
 fn stream_error_or_stale_mid_travel_faults() {
-    for fault in [
-        SimEddyProbeFault::Bus,
-        SimEddyProbeFault::Amplitude,
-        SimEddyProbeFault::Silent,
+    for (fault, why) in [
+        (SimEddyProbeFault::Bus, "I2C transfer to the chip failed"),
+        (SimEddyProbeFault::Amplitude, "amplitude too low"),
+        (SimEddyProbeFault::Silent, "EddyProbeStale"),
     ] {
         let cfg = trident("stream");
         let (m, sim) = up(&cfg, &so(BedSurface::default()));
@@ -511,7 +511,10 @@ fn stream_error_or_stale_mid_travel_faults() {
         let y_stop = sim.toolhead()[1];
         let e = r.unwrap_err();
         println!("{fault:?}: injected at Y{y_at:.2}, stopped at Y{y_stop:.2}: {e}");
-        assert!(matches!(e, MachineError::Faulted(_)), "{e:?}");
+        assert!(
+            matches!(&e, MachineError::Faulted(m) if m.contains(why)),
+            "{e:?}"
+        );
         assert!(matches!(m.state(), State::Faulted(_)));
         // Stale bound 26 ms + a conversion + the relay at 200 mm/s: about
         // 7 mm; nowhere near the end of the travel.

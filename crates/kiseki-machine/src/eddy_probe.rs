@@ -33,7 +33,9 @@ use kiseki_config::Axis;
 use kiseki_config::eddy_probe::{EddyProbeConfig as Cfg, FreqMap, MapHeight};
 use kiseki_host::HostError;
 use kiseki_host::trigger::Outcome;
-use kiseki_proto::{EddyProbeChipId, EddyProbeReading, GroupError, TriggerCondition};
+use kiseki_proto::{
+    EddyProbeChipId, EddyProbeReading, Fault, FaultCode, GroupError, TriggerCondition,
+};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -1575,8 +1577,8 @@ impl Inner {
                 }
                 Outcome::Fault(f) => {
                     let msg = format!(
-                        "homing z: device fault {:?} on {:?} during the eddy probe approach (motion stopped)",
-                        f.code, f.source
+                        "homing z: {} during the eddy probe approach (motion stopped)",
+                        device_fault(f)
                     );
                     self.fault(msg.clone());
                     return Err(MachineError::Faulted(msg));
@@ -1789,10 +1791,111 @@ impl Inner {
 /// the full travel.
 const HOMED_BOUND_ADVICE: &str = "either the eddy probe does not see the bed (every reading far: too much `drive-current`, another sheet, a hot bed, a moved coil, no metal under the coil) or the known Z is wrong (lost steps, the bed or the coil moved). To home over the full travel: release the motors (Z becomes unhomed), check the eddy probe near the bed with `eddy probe` (a numeric height, not far), then home Z";
 
+/// `device fault CODE on SOURCE` for a fault that ended a move with an
+/// eddy trigger armed, with the reading's error in words when the eddy
+/// probe reported one.
+pub(crate) fn device_fault(f: &Fault) -> String {
+    let what = format!("device fault {:?} on {:?}", f.code, f.source);
+    match f.code {
+        FaultCode::EddyProbeError => format!("{what} ({})", error_cause(f.detail)),
+        _ => what,
+    }
+}
+
+/// The detail of an `EddyProbeError` fault ([`EddyProbeReading::code`]) in
+/// words. The flags: `docs/eddy-probe.md`, "Chip error flags".
+fn error_cause(detail: u32) -> String {
+    const UNDER: &str = "conversion under range";
+    const OVER: &str = "conversion over range";
+    const WATCHDOG: &str = "the coil stopped oscillating";
+    if detail == EddyProbeReading::Bus.code() {
+        return "I2C transfer to the chip failed: no acknowledge, a bus error or a timeout".into();
+    }
+    // A STATUS word is 16 bits; a DATA word in error has a flag in 31:28.
+    let (word, flags): (_, &[(u32, &str)]) = if detail <= u32::from(u16::MAX) {
+        (
+            "STATUS",
+            &[
+                (1 << 13, UNDER),
+                (1 << 12, OVER),
+                (1 << 11, WATCHDOG),
+                (1 << 10, "amplitude too high"),
+                (1 << 9, "amplitude too low"),
+                (1 << 8, "no zero crossings"),
+            ],
+        )
+    } else {
+        (
+            "DATA",
+            &[
+                (1 << 31, UNDER),
+                (1 << 30, OVER),
+                (1 << 29, WATCHDOG),
+                (1 << 28, "amplitude out of range"),
+            ],
+        )
+    };
+    let set: Vec<&str> = flags
+        .iter()
+        .filter(|(bit, _)| detail & bit != 0)
+        .map(|&(_, name)| name)
+        .collect();
+    let set = if set.is_empty() {
+        "unknown error".to_string()
+    } else {
+        set.join(", ")
+    };
+    format!("chip error: {set}; {word} {detail:#x}")
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_device_fault_names_the_eddy_probe_error() {
+        let f = |code, detail| {
+            device_fault(&Fault {
+                code,
+                source: kiseki_proto::FaultSource::EddyProbe(0),
+                severity: kiseki_proto::Severity::StopMotion,
+                tick: Default::default(),
+                detail,
+            })
+        };
+        let e = |r: EddyProbeReading| f(FaultCode::EddyProbeError, r.code());
+        let p = "device fault EddyProbeError on EddyProbe(0)";
+        for (r, why) in [
+            (
+                EddyProbeReading::Bus,
+                "I2C transfer to the chip failed: no acknowledge, a bus error or a timeout",
+            ),
+            (
+                EddyProbeReading::Status(0x0208),
+                "chip error: amplitude too low; STATUS 0x208",
+            ),
+            (
+                EddyProbeReading::Status(0x0900),
+                "chip error: the coil stopped oscillating, no zero crossings; STATUS 0x900",
+            ),
+            (
+                EddyProbeReading::Data(0x4000_0001),
+                "chip error: conversion over range; DATA 0x40000001",
+            ),
+            (
+                EddyProbeReading::Status(0),
+                "chip error: unknown error; STATUS 0x0",
+            ),
+        ] {
+            assert_eq!(e(r), format!("{p} ({why})"));
+        }
+        // Its detail is an age, not a reading.
+        assert_eq!(
+            f(FaultCode::EddyProbeStale, 0x0208),
+            "device fault EddyProbeStale on EddyProbe(0)"
+        );
+    }
 
     /// K-553 review 3: the hold's settle wait covers the accelerometer
     /// task's release lag on top of the eddy probe's own start (the device

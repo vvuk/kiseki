@@ -170,7 +170,10 @@ Keys and the general rules: [protocol.md](protocol.md) "Eddy probe".
   sample with any error, or no new sample for more than `stale_ticks`,
   stops the group (`EddyProbeFault`) and latches a `StopMotion` fault
   (`EddyProbeError` with the reading's code, `EddyProbeStale` with the
-  age): never continue blind towards the bed.
+  age): never continue blind towards the bed. When this ends a move of
+  the Z homing approach or a guarded travel, the host's fault message gives
+  the reading's error in words (a failed I2C transfer, or the chip's error
+  flags).
 - Batches are flushed by the housekeeping rotation (every 8th motion
   tick); a sample arriving while a full batch waits is dropped and
   counted. At the 15 ms batch bound this costs nothing.

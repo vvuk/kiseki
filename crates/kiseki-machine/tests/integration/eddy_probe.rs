@@ -264,8 +264,8 @@ fn force_move_any_distance_unhomes_the_moved_axes() {
 }
 
 /// Home Z with the model calibration while a fault hits the eddy probe after
-/// `after` of the approach.
-fn fault_mid_approach(fault: SimEddyProbeFault) {
+/// `after` of the approach; the machine's fault must say `why`.
+fn fault_mid_approach(fault: SimEddyProbeFault, why: &str) {
     let cfg = ender();
     let (m, sim) = bring_up(&cfg, &opts(60.0));
     m.home(&[Axis::X, Axis::Y]).unwrap();
@@ -299,8 +299,8 @@ fn fault_mid_approach(fault: SimEddyProbeFault) {
     println!("{fault:?}: fault at {z_at:.3} mm, stopped at {stop:.3} mm: {r:?}");
     assert!(z_at > 30.0, "{z_at}");
     assert!(
-        matches!(r, Err(MachineError::Faulted(_))),
-        "an eddy probe fault during the approach faults: {r:?}"
+        matches!(&r, Err(MachineError::Faulted(m)) if m.contains(why)),
+        "an eddy probe fault during the approach faults and says why: {r:?}"
     );
     assert!(matches!(m.state(), State::Faulted(_)));
     assert!(!m.homed()[2]);
@@ -353,17 +353,17 @@ fn a_device_halted_from_outside_mid_approach_faults_and_says_so() {
 
 #[test]
 fn bus_error_mid_approach_stops_and_faults() {
-    fault_mid_approach(SimEddyProbeFault::Bus);
+    fault_mid_approach(SimEddyProbeFault::Bus, "I2C transfer to the chip failed");
 }
 
 #[test]
 fn silent_eddy_probe_mid_approach_stops_and_faults() {
-    fault_mid_approach(SimEddyProbeFault::Silent);
+    fault_mid_approach(SimEddyProbeFault::Silent, "EddyProbeStale");
 }
 
 #[test]
 fn amplitude_error_mid_approach_stops_and_faults() {
-    fault_mid_approach(SimEddyProbeFault::Amplitude);
+    fault_mid_approach(SimEddyProbeFault::Amplitude, "amplitude too low");
 }
 
 #[test]

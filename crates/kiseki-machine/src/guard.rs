@@ -460,8 +460,8 @@ impl Inner {
             }
             Outcome::Fault(f) => {
                 let msg = format!(
-                    "{op}: device fault {:?} on {:?} during the guarded travel (motion stopped)",
-                    f.code, f.source
+                    "{op}: {} during the guarded travel (motion stopped)",
+                    crate::eddy_probe::device_fault(f)
                 );
                 self.fault(msg.clone());
                 return Err(MachineError::Faulted(msg));
