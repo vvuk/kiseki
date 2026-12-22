@@ -96,6 +96,9 @@ pub struct SetupOptions {
     pub include_dirs: Vec<PathBuf>,
     /// The release package the daemon runs from, if any.
     pub package: Option<PathBuf>,
+    /// The deploy tree the daemon runs from, if any: its `configs/` is
+    /// searched last, and is not read-only as a package's files are.
+    pub deploy: Option<PathBuf>,
     /// The printer's data directory (backups go below it).
     pub data: PathBuf,
     /// Whether the daemon can run `ks-fw` (`setup.state`'s `fw_tool`).
@@ -315,6 +318,7 @@ impl Setup {
             board_dirs: self.o.board_dirs.clone(),
             include_dirs: self.o.include_dirs.clone(),
             package: self.o.package.clone(),
+            deploy: self.o.deploy.clone(),
             overrides,
         }
     }
@@ -451,7 +455,8 @@ impl Setup {
     }
 
     fn board_dirs(&self) -> Vec<PathBuf> {
-        kiseki_config::search::board_dirs(&self.dir, &self.o.board_dirs, self.o.package.as_deref())
+        let o = self.options(Default::default());
+        kiseki_config::search::board_dirs(&self.dir, &o.board_dirs, o.tree())
             .iter()
             .map(|d| kiseki_kdl::normalize_path(d))
             .collect()

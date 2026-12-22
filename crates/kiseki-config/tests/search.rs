@@ -698,13 +698,58 @@ fn not_found_lists_the_release_package_directories_last() {
     assert!(e.contains(&format!(", {inc}")), "{e}");
 }
 
+/// A program in a deploy tree (`DEPLOY` and `configs/` above its `bin/`,
+/// images in `fw/`): the tree's `configs/` is searched last with no option.
+/// It is no release package, and without `DEPLOY` it is nothing.
+#[test]
+fn a_deploy_tree_supplies_includes_and_boards_and_is_no_package() {
+    let d = dir("deploy-tree");
+    let tree = package(&d);
+    let exe = tree.join("bin/ks-printer");
+    // A release package is never a deploy, whatever else it holds.
+    std::fs::write(tree.join("DEPLOY"), "").unwrap();
+    assert_eq!(search::deploy_root(Some(&exe)), None);
+    std::fs::remove_file(tree.join("fw/Cargo.toml")).unwrap();
+    assert_eq!(search::deploy_root(Some(&exe)), Some(tree.clone()));
+    assert_eq!(search::package_root(Some(&exe)), None);
+    std::fs::remove_file(tree.join("DEPLOY")).unwrap();
+    assert_eq!(search::deploy_root(Some(&exe)), None);
+    assert_eq!(search::deploy_root(None), None);
+
+    let user = d.join("home/.config/kiseki");
+    std::fs::create_dir_all(&user).unwrap();
+    let cfg = user.join("printer.kdl");
+    std::fs::write(&cfg, config(SKR, "include \"printers/axes.kdl\"")).unwrap();
+    let o = LoadOptions {
+        deploy: Some(tree.clone()),
+        ..Default::default()
+    };
+    let c = PrinterConfig::load(&cfg, &o)
+        .map_err(|e| e.to_string())
+        .unwrap();
+    assert_eq!(
+        c.devices[0].board_file,
+        tree.join(format!("configs/boards/{SKR}.board.kdl"))
+    );
+    assert!(!c.devices[0].board_in_package);
+    // The user's own board still wins.
+    put_board(&user.join("boards"), SKR);
+    let c = PrinterConfig::load(&cfg, &o)
+        .map_err(|e| e.to_string())
+        .unwrap();
+    assert_eq!(
+        c.devices[0].board_file,
+        user.join(format!("boards/{SKR}.board.kdl"))
+    );
+}
+
 /// A checkout (the test binary in `target/`, a deploy tree with images in
 /// `fw/`) is no release package: no default is added.
 #[test]
 fn outside_a_release_package_there_is_no_package_default() {
     let d = dir("no-package");
     assert_eq!(search::release_package(), None);
-    assert_eq!(LoadOptions::for_program(vec![], vec![]).package, None);
+    assert_eq!(LoadOptions::for_program(vec![], vec![]).tree(), None);
     assert_eq!(search::package_root(None), None);
     assert_eq!(
         search::package_root(Some(&root().join("target/debug/ks-printer"))),

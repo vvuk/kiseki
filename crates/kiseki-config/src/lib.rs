@@ -1451,6 +1451,9 @@ pub struct LoadOptions {
     /// includes and its `configs/boards/` for boards after every other
     /// place. `None` (a checkout, tests): no such default.
     pub package: Option<PathBuf>,
+    /// The deploy tree the program runs from ([`search::deploy_tree`]),
+    /// searched as `package` is; not used when `package` is set.
+    pub deploy: Option<PathBuf>,
     /// Draft texts read in place of files (printer config, includes,
     /// boards): the setup page's validation of an unsaved draft. A draft
     /// counts as an existing file in every search. Empty for a normal load.
@@ -1459,21 +1462,29 @@ pub struct LoadOptions {
 
 impl LoadOptions {
     /// The options of a program: the `--board-dir` and `--include-dir`
-    /// directories given, and the release package it runs from.
+    /// directories given, and the release package or deploy tree it runs
+    /// from.
     pub fn for_program(board_dirs: Vec<PathBuf>, include_dirs: Vec<PathBuf>) -> Self {
         LoadOptions {
             board_dirs,
             include_dirs,
             package: search::release_package(),
+            deploy: search::deploy_tree(),
             overrides: kiseki_kdl::Overrides::default(),
         }
     }
 
+    /// The tree whose `configs/` is searched last: the release package,
+    /// else the deploy tree.
+    pub fn tree(&self) -> Option<&Path> {
+        self.package.as_deref().or(self.deploy.as_deref())
+    }
+
     /// Every directory an `include` is looked for in after the including
-    /// file's: `include_dirs`, then the package's `configs/`.
+    /// file's: `include_dirs`, then the `configs/` of [`Self::tree`].
     fn all_include_dirs(&self) -> Vec<PathBuf> {
         let mut v = self.include_dirs.clone();
-        v.extend(self.package.as_deref().map(search::package_include_dir));
+        v.extend(self.tree().map(search::package_include_dir));
         v
     }
 }
@@ -1654,7 +1665,8 @@ impl PrinterConfig {
     }
 
     /// The include directories after the including file's own:
-    /// `--include-dir`s, then the release package's `configs/`.
+    /// `--include-dir`s, then the `configs/` of the release package or
+    /// deploy tree.
     pub fn include_dirs(opts: &LoadOptions) -> Vec<PathBuf> {
         opts.all_include_dirs()
     }
@@ -3487,7 +3499,7 @@ fn build_devices(
     }
     for (d, origin) in raw_devices {
         let (bid, bo) = &d.board;
-        let dirs = search::board_dirs(config_dir, &opts.board_dirs, opts.package.as_deref());
+        let dirs = search::board_dirs(config_dir, &opts.board_dirs, opts.tree());
         if let Some(why) = search::bad_board_id(bid) {
             e.at(
                 bo,

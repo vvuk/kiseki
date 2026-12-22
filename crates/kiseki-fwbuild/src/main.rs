@@ -1904,9 +1904,10 @@ fn warn(m: &str) {
     let _ = writeln!(kiseki_term::stderr(), "{}", kiseki_term::notice(m));
 }
 
-/// `flash --elf FILE` (or `debug-run`): no checkout, no cargo. Boards resolve
-/// against the nearest `configs/boards` above the input (then the caller's
-/// directory), the ELF's identity is checked before the flash plan is made.
+/// `flash --elf FILE` (or `debug-run`): no checkout, no cargo. Boards
+/// resolve against the nearest `configs/boards` above the input, then above
+/// the caller's directory, then in the deploy tree this tool is in; the
+/// ELF's identity is checked before the flash plan is made.
 fn flash_only(
     a: &args::Args,
     cwd: &std::path::Path,
@@ -1918,7 +1919,9 @@ fn flash_only(
     };
     let input = abs(&a.input);
     let input_dir = input.parent().map(PathBuf::from).unwrap_or_default();
-    let root = plan::find_root(&[&input_dir, cwd]).unwrap_or_else(|| cwd.to_path_buf());
+    let root = plan::find_root(&[&input_dir, cwd])
+        .or_else(kiseki_config::search::deploy_tree)
+        .unwrap_or_else(|| cwd.to_path_buf());
     let at = plan::Where {
         repo: std::fs::canonicalize(&root).unwrap_or(root),
         cwd: cwd.to_path_buf(),

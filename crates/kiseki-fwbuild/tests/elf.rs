@@ -301,6 +301,70 @@ fn print_with_elf_in_a_deployed_tree() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// `bin/ks-fw` of a deploy tree, started from elsewhere by the `current`
+/// symlink: a config outside the tree gets its include and its board from
+/// the tree's `configs/` with no option, and `--board ID` finds the board.
+#[cfg(unix)]
+#[test]
+fn a_deploys_ks_fw_flashes_a_config_kept_elsewhere() {
+    let d = deployed("deploy-bin");
+    let tool = plan_from(&d, &["flash", TRIDENT, "--device", "tool"]);
+    std::fs::create_dir_all(d.join("bin")).unwrap();
+    std::fs::create_dir_all(d.join("fw")).unwrap();
+    let exe = d.join("bin/ks-fw");
+    std::fs::hard_link(env!("CARGO_BIN_EXE_ks-fw"), &exe)
+        .or_else(|_| std::fs::copy(env!("CARGO_BIN_EXE_ks-fw"), &exe).map(|_| ()))
+        .unwrap();
+    std::fs::write(
+        d.join("fw/tool.elf"),
+        firmware_elf(tool.flash.app_start, 256, Some(tool.build_hash)),
+    )
+    .unwrap();
+    let home = std::env::temp_dir().join(format!(
+        "kiseki-fwbuild-elf-{}-deploy-home",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    std::os::unix::fs::symlink(&d, home.join("current")).unwrap();
+    std::fs::write(
+        home.join("printer.kdl"),
+        "format-version 1\ninclude \"printers/trident-manta-ebb36.kdl\"\n",
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        let out = Command::new(home.join("current/bin/ks-fw"))
+            .current_dir(&home)
+            .env("CARGO", "/nonexistent/cargo-must-not-run")
+            .env("KISEKI_DATA", home.join("data"))
+            .args(args)
+            .args(["--elf", "current/fw/tool.elf", "--dry-run"])
+            .output()
+            .unwrap();
+        (
+            out.status.success(),
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            ),
+        )
+    };
+    let config = ["flash", "--config", "printer.kdl", "--device", "tool"];
+    // Without the deploy's mark the tree is not searched.
+    let (ok, text) = run(&config);
+    assert!(!ok && text.contains("trident-manta-ebb36.kdl"), "{text}");
+    std::fs::write(d.join("DEPLOY"), "id x\n").unwrap();
+    let (ok, text) = run(&config);
+    assert!(ok && text.contains("it may be flashed"), "{text}");
+    // Board mode finds the deploy's board (the image is another build's).
+    let (_, text) = run(&["flash", "--board", "btt-ebb36-v1.2"]);
+    let board = d.join("configs/boards/btt-ebb36-v1.2.board.kdl");
+    assert!(text.contains(&board.display().to_string()), "{text}");
+    let _ = std::fs::remove_dir_all(&home);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 /// The board's name or path is not in the build hash (review of ksk-uxyw,
 /// finding 3): a config outside any `configs/` tree, with its board in its
 /// own `boards/` directory (named there by path), resolves to the checkout's

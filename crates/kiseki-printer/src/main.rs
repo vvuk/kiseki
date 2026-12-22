@@ -807,6 +807,7 @@ fn run(o: Opts) -> Result<i32, String> {
                 board_dirs: boards.clone(),
                 include_dirs: includes.clone(),
                 package: kiseki_config::search::release_package(),
+                deploy: kiseki_config::search::deploy_tree(),
                 data: PathBuf::new(),
                 fw_tool: fw_tool.is_some(),
                 named: o.config_named,

@@ -76,6 +76,7 @@ impl Rig {
         }
         let setup = Arc::new(Setup::new(
             SetupOptions {
+                deploy: None,
                 config: dir.join("printer.kdl"),
                 board_dirs: vec![root().join("configs/boards")],
                 include_dirs: vec![root().join("configs")],
@@ -416,6 +417,7 @@ fn a_can_device_carries_its_interface_and_bit_rate() {
     std::fs::write(dir.join("printer.kdl"), &text).unwrap();
     let setup = Setup::new(
         SetupOptions {
+            deploy: None,
             config: dir.join("printer.kdl"),
             board_dirs: vec![root().join("configs/boards")],
             include_dirs: vec![root().join("configs")],

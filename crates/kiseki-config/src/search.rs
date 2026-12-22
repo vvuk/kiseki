@@ -12,8 +12,8 @@
 //! 2. the directory of the config file;
 //! 3. `boards/` beside the config file;
 //! 4. `../boards/` relative to the config file's directory;
-//! 5. `configs/boards/` of the release package the program runs from
-//!    ([`release_package`]; none in a checkout).
+//! 5. `configs/boards/` of the release package or deploy tree the program
+//!    runs from ([`release_package`], [`deploy_tree`]; none in a checkout).
 //!
 //! The defaults are relative to the config file, never to the working
 //! directory. A board's `based-on` id is looked for in the same list first,
@@ -25,8 +25,8 @@
 //!
 //! **Includes.** `include "<file>"` is a relative file name, resolved
 //! against the including file's directory, then each `--include-dir DIR`,
-//! then `configs/` of the release package the program runs from. Absolute
-//! paths are refused.
+//! then `configs/` of the release package or deploy tree the program runs
+//! from. Absolute paths are refused.
 
 use std::path::{Path, PathBuf};
 
@@ -48,21 +48,44 @@ pub fn release_package() -> Option<PathBuf> {
 /// every platform (on macOS `current_exe` is the path the program was
 /// started by, not resolved); a copy elsewhere does not.
 pub fn package_root(exe: Option<&Path>) -> Option<PathBuf> {
+    above_bin(exe).filter(|d| d.join("fw/Cargo.toml").is_file() && d.join("configs").is_dir())
+}
+
+/// The deploy tree the running program comes from ([`deploy_root`] of
+/// `std::env::current_exe`); `None` anywhere else.
+pub fn deploy_tree() -> Option<PathBuf> {
+    deploy_root(std::env::current_exe().ok().as_deref())
+}
+
+/// The root of the deploy tree (`scripts/deploy.sh`) of the program binary
+/// `exe`: the directory above the binary's own directory when it holds the
+/// file `DEPLOY` and `configs/`, and is no release package. Only its
+/// `configs/` is searched: it has no firmware source to build and saves no
+/// images. `exe` is resolved as for [`package_root`].
+pub fn deploy_root(exe: Option<&Path>) -> Option<PathBuf> {
+    above_bin(exe).filter(|d| {
+        d.join("DEPLOY").is_file()
+            && d.join("configs").is_dir()
+            && !d.join("fw/Cargo.toml").is_file()
+    })
+}
+
+/// The directory above the directory of `exe`, symlinks resolved.
+fn above_bin(exe: Option<&Path>) -> Option<PathBuf> {
     let exe = exe.map(|p| p.canonicalize().unwrap_or_else(|_| p.to_path_buf()))?;
-    exe.parent()
-        .and_then(Path::parent)
-        .filter(|d| d.join("fw/Cargo.toml").is_file() && d.join("configs").is_dir())
-        .map(Path::to_path_buf)
+    exe.parent().and_then(Path::parent).map(Path::to_path_buf)
 }
 
-/// The include directory a release package adds (searched last).
-pub fn package_include_dir(package: &Path) -> PathBuf {
-    package.join("configs")
+/// The include directory a release package or deploy tree adds (searched
+/// last).
+pub fn package_include_dir(tree: &Path) -> PathBuf {
+    tree.join("configs")
 }
 
-/// The board directory a release package adds (searched last).
-pub fn package_board_dir(package: &Path) -> PathBuf {
-    package.join("configs").join("boards")
+/// The board directory a release package or deploy tree adds (searched
+/// last).
+pub fn package_board_dir(tree: &Path) -> PathBuf {
+    tree.join("configs").join("boards")
 }
 
 /// The directory of a config file (`.` for a bare file name).
@@ -75,19 +98,16 @@ pub fn dir_of(file: &Path) -> PathBuf {
 
 /// The directories a board id is looked for in, in order: the `--board-dir`
 /// directories, then the config file's directory, `boards/` beside it and
-/// `../boards/` from it, then the release package's `configs/boards/`.
+/// `../boards/` from it, then `configs/boards/` of `tree`, the release
+/// package or deploy tree.
 /// Directories that do not exist are kept (they are shown in a not-found
 /// message and skipped when looking).
-pub fn board_dirs(
-    config_dir: &Path,
-    board_dirs: &[PathBuf],
-    package: Option<&Path>,
-) -> Vec<PathBuf> {
+pub fn board_dirs(config_dir: &Path, board_dirs: &[PathBuf], tree: Option<&Path>) -> Vec<PathBuf> {
     let mut v: Vec<PathBuf> = board_dirs.to_vec();
     v.push(config_dir.to_path_buf());
     v.push(config_dir.join("boards"));
     v.push(config_dir.join("..").join("boards"));
-    v.extend(package.map(package_board_dir));
+    v.extend(tree.map(package_board_dir));
     v
 }
 
@@ -176,8 +196,8 @@ pub enum NotFound {
 }
 
 /// The file an `include` names: beside the including file (`from_dir`), then
-/// in each of `include_dirs` (the loader appends the release package's
-/// `configs/` to them, [`package_include_dir`]).
+/// in each of `include_dirs` (the loader appends the `configs/` of the
+/// release package or deploy tree to them, [`package_include_dir`]).
 pub fn include_file(
     reference: &str,
     from_dir: &Path,

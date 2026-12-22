@@ -114,6 +114,7 @@ impl Rig {
         );
         let setup = Arc::new(Setup::new(
             SetupOptions {
+                deploy: None,
                 config: dir.join("printer.kdl"),
                 board_dirs: vec![root().join("configs/boards")],
                 include_dirs: vec![root().join("configs")],
@@ -465,6 +466,7 @@ fn a_sim_daemon_without_sim_flash_does_not_run_its_tool() {
     std::fs::create_dir_all(&data).unwrap();
     let setup = Setup::new(
         SetupOptions {
+            deploy: None,
             config: dir.join("printer.kdl"),
             board_dirs: vec![root().join("configs/boards")],
             include_dirs: vec![root().join("configs")],

@@ -225,9 +225,10 @@ empty or does not load.
 Inside the config, an `include "<file>"` is looked for beside the
 including file, then in each `--include-dir`. A board file is looked for
 in each `--board-dir`, then in the config's directory, `boards/` beside
-it and `../boards/`. A program run from a release package then also
-searches the package's `configs/` for includes and `configs/boards/` for
-boards. So the printer config `~/.config/kiseki/printer.kdl` can say
+it and `../boards/`. A program run from a release package or a
+`deploy.sh` tree then also searches that tree's `configs/` for includes
+and `configs/boards/` for boards. So the printer config
+`~/.config/kiseki/printer.kdl` can say
 `include "printers/sovol-zero.kdl"` with no option. A config with no
 printer in it yet gives one error, "no printer is configured yet", which
 says what to put in it.

@@ -54,6 +54,7 @@ impl Rig {
         opts.retry = None;
         opts.setup = Some(Arc::new(Setup::new(
             SetupOptions {
+                deploy: None,
                 config: dir.join("printer.kdl"),
                 board_dirs: vec![root().join("configs/boards"), root().join("configs/sim")],
                 include_dirs: vec![root().join("configs")],

@@ -62,6 +62,7 @@ fn fixture() -> String {
 fn setup_in(dir: &Path) -> Arc<Setup> {
     Arc::new(Setup::new(
         SetupOptions {
+            deploy: None,
             config: dir.join("printer.kdl"),
             board_dirs: vec![root().join("configs/boards")],
             include_dirs: vec![root().join("configs")],
@@ -610,6 +611,7 @@ fn drafts_validate_as_the_files_would() {
             }
             let s = Setup::new(
                 SetupOptions {
+                    deploy: None,
                     config: p.clone(),
                     board_dirs: vec![root().join("configs/boards"), root().join("configs/sim")],
                     include_dirs: vec![root().join("configs")],
@@ -849,6 +851,7 @@ fn include_ids_do_not_alias_the_config_boards_or_data() {
 fn files_in_shipped_directories_are_read_only() {
     let s = Setup::new(
         SetupOptions {
+            deploy: None,
             config: root().join("configs/printers/ender3-skr-mini-test-fixture.kdl"),
             board_dirs: vec![root().join("configs/boards")],
             include_dirs: vec![root().join("configs")],
@@ -873,6 +876,62 @@ fn files_in_shipped_directories_are_read_only() {
     assert!(e.message.contains("--include-dir"), "{e}");
 }
 
+/// A daemon in a deploy tree: a config elsewhere gets its include and board
+/// from the tree with no option, and that include is not written; a config
+/// kept in the tree's own `configs/printers/` is.
+#[test]
+fn a_deploy_tree_is_searched_and_its_printer_config_is_writable() {
+    let home = temp_dir("deploy");
+    let printers = home.join("tree/configs/printers");
+    let boards = home.join("tree/configs/boards");
+    std::fs::create_dir_all(&printers).unwrap();
+    std::fs::create_dir_all(&boards).unwrap();
+    std::fs::write(printers.join("p.kdl"), fixture()).unwrap();
+    for e in std::fs::read_dir(root().join("configs/boards")).unwrap() {
+        let e = e.unwrap();
+        std::fs::copy(e.path(), boards.join(e.file_name())).unwrap();
+    }
+    let user = "format-version 1\ninclude \"printers/p.kdl\"\n";
+    std::fs::create_dir_all(home.join("user")).unwrap();
+    std::fs::write(home.join("user/printer.kdl"), user).unwrap();
+    let setup = |config: PathBuf| {
+        Setup::new(
+            SetupOptions {
+                config,
+                deploy: Some(home.join("tree")),
+                data: home.join("data"),
+                named: true,
+                ..SetupOptions::default()
+            },
+            Box::new(|c| c),
+        )
+    };
+    let s = setup(home.join("user/printer.kdl"));
+    let c = s.load().map_err(|e| e.to_string()).unwrap();
+    assert!(c.devices[0].board_file.starts_with(&boards));
+    let e = s
+        .write(
+            &wp(
+                "include:printers/p.kdl",
+                "// y\n",
+                Some(hash(fixture().as_bytes())),
+            ),
+            Summary::Idle,
+            &NoGate,
+        )
+        .unwrap_err();
+    assert_eq!(e.code, ErrorCode::Refused, "{e}");
+    let w = setup(printers.join("p.kdl"))
+        .write(
+            &wp("printer", "// mine\n", Some(hash(fixture().as_bytes()))),
+            Summary::Idle,
+            &NoGate,
+        )
+        .unwrap();
+    assert!(w.info.writable);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 /// A search directory that contains the config's directory (`--include-dir
 /// ~`), or lies inside it (`--include-dir ~/printer/common`), leaves the
 /// user's config and includes writable; only `printers/` below a containing
@@ -889,6 +948,7 @@ fn search_directories_around_the_config_leave_its_files_writable() {
     let setup = |config: PathBuf| {
         Setup::new(
             SetupOptions {
+                deploy: None,
                 config,
                 board_dirs: vec![home.clone()],
                 include_dirs: vec![home.clone(), common.clone()],

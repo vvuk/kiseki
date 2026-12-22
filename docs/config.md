@@ -194,8 +194,8 @@ machine".
 **Boards.** `board="<id>"` is a bare id (a `/`, `..` or `.board.kdl` is an
 error), the stem of `<id>.board.kdl`. First match wins: each `--board-dir
 DIR` in order; the config file's directory; `boards/` beside it;
-`../boards/` from it; last, when the program runs from a release package,
-the package's `configs/boards/`.
+`../boards/` from it; last, when the program runs from a release package
+or a deploy tree, that tree's `configs/boards/`.
 
 * Relative to the top config file as given (a symlinked config is
   searched beside the link), never the working directory, also for a
@@ -212,7 +212,14 @@ the package's `configs/boards/`.
   `include "printers/sovol-zero.kdl"` and name the shipped boards with no
   option. The configs in `configs/sim/` name simulator boards that are
   in `configs/sim/`, not `configs/boards/`: including one needs
-  `--board-dir <package>/configs/sim`. A checkout (`cargo run`, `target/release/`) has no such
+  `--board-dir <package>/configs/sim`.
+* **Deploy tree.** A program in the `bin/` of a `scripts/deploy.sh` tree
+  searches that tree's `configs/` the same way. The tree is told by the
+  file `DEPLOY` and `configs/` above `bin/`
+  (`kiseki_config::search::deploy_root`). It is a release package in no
+  other respect: `ks-fw` builds and saves no images there, and the setup
+  page may write a printer config kept in its `configs/`.
+* A checkout (`cargo run`, `target/release/`) has no such
   default: a config outside the repository there needs `--board-dir
   <repo>/configs/boards` (and `--include-dir <repo>/configs`).
 * A board's `based-on` id is looked for in the same list first, then
@@ -225,8 +232,8 @@ the package's `configs/boards/`.
   when its base comes from the search), so another base gives another
   key; the key's `board` option is the id for a board of the tree `ks-fw`
   builds from, the file's path only for another one.
-* Not found: the directories searched are listed with suggestions, the
-  release package's included. `ks-printer check` prints where each board
+* Not found: the directories searched are listed with suggestions, those of
+  the release package or deploy tree included. `ks-printer check` prints where each board
   came from (`(the release package's)` after a package board) and each
   of its bases (`based on <id>: <file>`), and notes a board or base
   shadowed further down the list.
@@ -234,8 +241,8 @@ the package's `configs/boards/`.
   by the firmware tool.
 
 **Includes.** `include "<file>"` is a file name relative to the including
-file, then each `--include-dir DIR`, then a release package's `configs/`
-(above); absolute paths are refused. Cycles and a depth above 16 are refused.
+file, then each `--include-dir DIR`, then the `configs/` of the release
+package or deploy tree (above); absolute paths are refused. Cycles and a depth above 16 are refused.
 A file may be included once per config: a second `include` of the same
 file, through another file too (`a.kdl` and `b.kdl` both including
 `common.kdl`), is an error ("included a second time"; include each file

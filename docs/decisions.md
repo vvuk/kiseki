@@ -476,9 +476,9 @@ How-to and flags: `docs/user/04-building-firmware.md`,
   K-863); type annotations stay refused. The rules: `docs/config.md` "Includes".
 - Board search (user, 2026-12-01; bases 2026-12-17, K-1012): `board=` is a
   bare id looked up in each `--board-dir`, the config's directory,
-  `boards/` beside it, `../boards/`, then a release package's
-  `configs/boards/`, first match wins. A board's `based-on` id is looked
-  up in the caller's board search path first, then beside the board file,
+  `boards/` beside it, `../boards/`, then a release package's or (user,
+  2026-12-22) a deploy tree's `configs/boards/`, first match wins. A
+  board's `based-on` id is looked up in the caller's board search path first, then beside the board file,
   so a board earlier in the path overrides a base of the same id (there
   must be a way to override a base). Every host loader and `ks-fw` resolve
   a board alike; the firmware build script, which looks beside only, gets

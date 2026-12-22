@@ -761,6 +761,15 @@ cd ~/kiseki-dev/current
   changes that).
 * The programs are in `~/kiseki-dev/current/bin/` and the firmware images in
   `~/kiseki-dev/current/fw/`.
+* The programs look in the deploy's own `configs/` for boards and included
+  files, after every other place. A printer config kept elsewhere, such as
+  `~/.config/kiseki/printer.kdl`, needs no `--board-dir` or
+  `--include-dir`. To flash a deployed image with it:
+
+  ```sh
+  ~/kiseki-dev/current/bin/ks-fw flash --device tool \
+      --elf ~/kiseki-dev/current/fw/trident-manta-ebb36-tool.elf
+  ```
 * Each deploy replaces `configs/`, so edit configs in your source tree,
   not on the printer's computer. If a config was edited there since the
   last deploy, the deploy stops and lists the files. Copy the change back

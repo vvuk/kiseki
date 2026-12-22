@@ -277,7 +277,7 @@ pub fn target_directory(metadata: &str) -> Option<String> {
 /// directory. It matters for board mode (a board given by id is looked up in
 /// its `configs/boards`) and for the `board` option's text; a printer
 /// config's boards are found as for a build (beside the config, `boards/`,
-/// `../boards`, `--board-dir`). The build hash holds the board's content and
+/// `../boards`, `--board-dir`, the release package or deploy tree). The build hash holds the board's content and
 /// link, never its name or path, so where the board file was found does not
 /// change it.
 pub fn find_root(starts: &[&Path]) -> Option<PathBuf> {

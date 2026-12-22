@@ -257,8 +257,8 @@ board's resources as `<device>:<resource>`, or to a sub-part as
 Where the board file is: `board=` is a bare id (never a
 path); it is looked for in each `--board-dir`, the config's directory, `boards/`
 beside the config, `../boards/` from it and, for a program run from a
-release package, the package's `configs/boards/`, first match wins. The id is the file
-stem, so the board hash is the same wherever the file was found. A board's `based-on`
+release package or a deploy tree, that tree's `configs/boards/`, first
+match wins. The id is the file stem, so the board hash is the same wherever the file was found. A board's `based-on`
 id is looked for in that same list first, then beside the board file
 ("Basing one board on another"). Details: `docs/config.md`.
 
@@ -729,8 +729,8 @@ The rule is the printer config's (user decisions 2026-12-14; `docs/config.md`
   that names it; the first such file that is not already in the chain
   wins (`Board::load_with_search_path`). The search path is the one a
   printer config's `board=` is looked up in (`--board-dir`s, the config's
-  directory, `boards/` beside it, `../boards/`, a release package's
-  `configs/boards/`; `docs/config.md`). So a board of yours in
+  directory, `boards/` beside it, `../boards/`, a release package's or
+  deploy tree's `configs/boards/`; `docs/config.md`). So a board of yours in
   `boards/` beside the printer config can be based on a shipped board,
   and a board of a shipped id earlier in the search overrides that
   shipped board as a base too, also for a board beside it that names it.

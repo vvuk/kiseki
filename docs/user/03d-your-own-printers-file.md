@@ -111,7 +111,7 @@ The rules, in short:
   into the earlier in the same way.
 * An included file is looked for beside the including file, then in each
   `--include-dir DIR`, and last, for a program run from a release
-  package, in the package's `configs/`.
+  package or a `deploy.sh` tree, in that tree's `configs/`.
 * Each file may be included once in a config. When two of your files
   both include `common.kdl`, the second include is an error: include it
   from one place only.
@@ -209,12 +209,12 @@ board file is `<id>.board.kdl`. It is looked for in this order:
 1. each `--board-dir DIR`, in the order given;
 2. the config's own directory;
 3. `boards/` beside the config, then `../boards/`;
-4. for a program run from a release package, the package's
-   `configs/boards/`.
+4. for a program run from a release package or a `deploy.sh` tree, that
+   tree's `configs/boards/`.
 
 The configs in `configs/printers/` therefore find `configs/boards/` by
-themselves, and so does any config used with a release package. A config
-kept outside a checkout, used with programs built in that checkout, needs
+themselves, and so does any config used with a release package or a
+deploy. A config kept outside a checkout, used with programs built in that checkout, needs
 `--board-dir <repo>/configs/boards`. `ks-printer check` prints where it
 found each board file.
 
