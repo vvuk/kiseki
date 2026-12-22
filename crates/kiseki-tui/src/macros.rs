@@ -99,6 +99,7 @@ mod tests {
                 param("LOUD", "bool", false),
             ],
             plugin: None,
+            during_job: false,
         }
     }
 

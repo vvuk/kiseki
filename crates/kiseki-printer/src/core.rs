@@ -7059,9 +7059,9 @@ impl CommandThread {
                     match kiseki_gcode::macros::called(&m.config().macros, line) {
                         // A plugin's command: its host must run (the same
                         // text as the console's) and take the parameters.
-                        None if let Ok(Some(Command::Plugin { name, args })) = &command => {
+                        None if let Ok(Some(Command::Plugin { name, args, .. })) = &command => {
                             if let Some((p, _)) = m.config().plugin_command(name) {
-                                let up = ext::await_start(&s, &p.name)
+                                let up = ext::await_start(&s, &p.name, None)
                                     .and_then(|()| ext::running(&s, &p.name));
                                 up.map_err(|e| {
                                     ApiError::new(ErrorCode::Refused, format!("{name}: {e}"))

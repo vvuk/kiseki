@@ -103,6 +103,7 @@ fn rig(w: u32, h: u32) -> Rig {
         group: None,
         params: vec![],
         plugin: None,
+        during_job: false,
     }])));
     g.render().unwrap();
     Rig { g, clock, seen }

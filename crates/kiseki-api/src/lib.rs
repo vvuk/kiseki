@@ -2283,6 +2283,10 @@ pub struct MacroInfo {
     /// call fails.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugin: Option<String>,
+    /// A plugin's command that moves nothing: it also runs while a job
+    /// prints or is paused (absent: it does not).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub during_job: bool,
 }
 
 /// Result of `macros.list`.

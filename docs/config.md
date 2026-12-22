@@ -1790,7 +1790,7 @@ The manifest, `<path>/plugin.kdl` (its errors name that file):
 | `plugin "name" version="..." api=N license="..."` | once, required: all four; `api` inside the daemon's range (0 to 0 today) |
 | `extension python="module"` or `extension exec="path"` | once, optional, exactly one of the two (`exec` a program, relative to the plugin's directory; `python` is read but not supported yet: its commands fail); required when the manifest has a `command`, `method` or `object` |
 | `needs "word" ...` | once, optional: `motion`, `excite`, `stream:accel`, `files`, `driver-registers`, `stage`, `overlay`; any other word or a repeated one is an error. What the plugin may call: `motion` every method that changes the machine (sessions, G-code, heaters, fans, jobs), `excite` `resonance.measure`, `stream:accel` `accel.record` and `accel.data`; `driver-registers` `driver.reg.read` and `driver.reg.write` (a microstep table written with it can heat a motor beyond its `run-current` and stays after the plugin is gone: [host-architecture.md](host-architecture.md#driver-registers)), reads and `estop` need no word; `setup.*`, `machine.recover`, `session.reconnect`, `config.reload` and `files.delete` are refused to every plugin. A line of G-code that does what another word is for needs that word beside `motion`: `SET_TMC_FIELD` and `STALLGUARD_TUNE` need `driver-registers`, `LOAD_CELL_CALIBRATE_DELAY` needs `overlay`, and `M999` is refused to every plugin. The lines inside a macro of the printer config are not looked at: the macro is the owner's, and a plugin with `motion` may call it |
-| `command "NAME" [group=] [visible=] { description "..."; param ... }` | a G-code command: named as a macro (upper case, not a built-in, a control word or a command the G-code layer skips such as `SET_PRINT_STATS_INFO`), its `param` children exactly as a `gcode-macro`'s; no body |
+| `command "NAME" [group=] [visible=] [during-job=] { description "..."; param ... }` | a G-code command: named as a macro (upper case, not a built-in, a control word or a command the G-code layer skips such as `SET_PRINT_STATS_INFO`), its `param` children exactly as a `gcode-macro`'s; no body; `during-job=#true` (default `#false`): it moves nothing and may run while a job prints ([Commands during a print](#commands-during-a-print)) |
 | `method "verb" class="read\|queued"` | an API method `<plugin>.<verb>` (verb: lower-case words joined by `.`); declared only, not served |
 | `object { field "name" type="number\|bool\|string" }` | once: the fields of `ext.<plugin>`; a macro reads them as `printer.ext.<plugin>.<field>`, typed; `stages` is taken (the daemon's own, for a plugin with stages) |
 | `option "name" type="number\|bool\|string" [default=] [min=] [max=]` | what the config node may set (kebab-case name; `min`/`max` for numbers; the default inside them) |
@@ -1806,7 +1806,8 @@ an error (a plugin without an `object`, and an extension the config does
 not name, keep the old rule: any key, read as a string). `ks-printer
 check` prints each plugin, whether its program can be started, what it
 needs in words, its commands, methods, stages and options; `macros.list` lists its commands beside the
-macros, with `plugin` set.
+macros, with `plugin` set, and with `during_job` for those that run during a
+print.
 
 A program that is missing or not executable is no config error, because
 the config may be checked on another computer. The daemon reports it in the
@@ -1842,6 +1843,76 @@ the daemon itself is killed, a plugin written with `kiseki-ext` does that.
 A program that has left the plugin's process group stays in either case. So
 do the programs that a plugin in another language started, unless it ends
 them itself.
+
+### Commands during a print
+
+In a print file, a plugin's command waits for the motion before it to end,
+and the toolhead stands still until it is done. The console refuses it
+while a job prints or is paused.
+
+A command declared with `during-job=#true` promises to move nothing. It
+runs while the job prints or is paused, from the file, from a macro and from
+the console, and the motion goes on. Kiseki keeps it to the promise. While
+such a command runs, its plugin
+
+* may read everything that it may read otherwise, write to the log, set
+  controls of its motion stages (`stage.set`) and call `estop`;
+* may not move, home, wait for the motion or run a line of G-code. These
+  fail with the code `forbidden`;
+* may not change a heater or fan, control the job, open a session or put a
+  stage on a motor or take it off. These fail with the code `busy`, and work
+  again after the command.
+
+**When it acts.** A control that is set from a print file changes with the
+first move after the line, exactly. From the console it changes with the
+next move that is handed to the motors, about 0.3 s later. When a long move
+is under way, it runs to its end first. Everything else that such a command
+does in a file happens when the line is read, up to about 2 s before the
+nozzle is there, and more when the moves are long.
+
+With input shaping the change comes at the end of the move before it, where
+that move's shaped motion has not quite run out. When two controls are set
+separately, each keeps its own place: a change of one from the console does
+not bring forward a change of the other that is still queued. A cancelled job
+leaves the values set last, also those whose place it had not reached.
+
+**A slow command.** The print does not stop for such commands, however many
+there are. While the toolhead moves, a command may take the *spare* time less
+0.1 s, 1 s at most. Spare is the motion that is queued beyond the next 0.25 s,
+without the slowing down at its end. Before the toolhead starts to move, at
+the start of the print and after every standstill, all commands together may
+hold it back for 0.1 s.
+
+In a print file, a command that has not answered by then, or whose plugin does
+not run or is still starting, is skipped and the print goes on. After one that
+ran out of time, the next ones are skipped without being called until 0.5 s
+are spare or the toolhead starts anew from rest. With less than 0.12 s
+spare, a command is skipped as well. So a line behind each of many short moves
+must be answered faster than a move takes, or some of them are skipped. If a
+plugin of the config has such a command, a job begins to move with 0.2 s more
+motion queued.
+
+Skipped means skipped: whatever the command asks for afterwards is refused
+with the code `cancelled`, in this print and in a later one. A control that it
+had set before then holds, and the warning says so. Until its program has
+answered, its other `during-job` commands are skipped too. A program made with
+`kiseki-ext` always answers. When another one does not, the event log says so
+when a later line is skipped for it, 10 s or more afterwards: call one of the
+plugin's commands while nothing prints, which may fail once, or restart the
+plugin with `ext.restart`. The event log also has
+the first skipped line and after that a number now and then. At the end of
+the job, the log and the job's output say how many lines were skipped of
+which command.
+
+With nothing in motion the limit is 5 s for each command. In a macro that the
+console runs during a print, a slow command is skipped in the same way. One
+that is typed in the console fails instead, and can be tried again.
+
+**An error.** An error that the plugin returns, or a wrong parameter, fails
+the print as any line does. So does a call that breaks the promise, unless the
+program handles the refusal. A command in a file also fails or is skipped
+while a client's session or another plugin's command is open ("session N is
+open").
 
 ### Writing a plugin in Rust
 
@@ -2011,7 +2082,10 @@ start macro, and the command configures the stage.
 
 **During a print.** `Printer::set_stage` changes controls at any time. The
 change takes effect from the next move that the daemon hands to the
-motors, up to about 2 s later. A stage keeps working when the program
+motors, about 0.3 s later, or from the line of the print file when a command
+with `during-job` makes it ([Commands during a
+print](#commands-during-a-print)). The state has the values set last, also
+before they take effect. A stage keeps working when the program
 ends, and the program finds it in `Printer::stages` when it starts again.
 
 `ext.<plugin>.stages` lists each stage with `error` (why it is not loaded)
@@ -2023,7 +2097,9 @@ stage was on and is not any more, with who took it off (`by`): `plugin` for
 the plugin itself, `client` for the owner of the printer (below), `machine`
 when the machine ended with it. The owner's `stage.clear` is noted as `client`
 also when the stage is not on the motor at that moment, because the plugin may
-be about to put it back. `client` stays over a new start of the
+be about to put it back. (When the plugin's `stage.configure` is already on
+its way at that moment, it comes last and the stage is on: look at
+`motors` afterwards.) `client` stays over a new start of the
 machine or the plugin, until the plugin configures the stage again. The
 daemon forgets it when it ends. A plugin that keeps its stages in place by
 itself should leave a motor with `client` alone until it is asked. After a

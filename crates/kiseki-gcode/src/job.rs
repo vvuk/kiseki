@@ -52,7 +52,10 @@
 
 use crate::extents::{ExtentsScan, PrintArea};
 use crate::objects::{Gate, ObjectBounds, ObjectCell, ObjectCommand, ObjectView};
-use crate::plugin::{PluginSession, SessionNext, next_op, one_line, parse_line_with};
+use crate::plugin::{
+    NotRun, Patience, PluginSession, SessionNext, Skipped, Unanswered, next_op, one_line,
+    parse_line_with,
+};
 use crate::{Command, GcodeError, Interpreter, UnknownPolicy, fan_name, temp_heater};
 use kiseki_api::ext::SessionOp;
 use kiseki_machine::{
@@ -684,6 +687,8 @@ impl Job {
             since_mark: 0,
             waiting: None,
             output: Vec::new(),
+            patience: Patience::default(),
+            skipped: Skipped::default(),
         };
         if r.opts.macro_job {
             // A macro job's progress is its own from the start.
@@ -691,6 +696,7 @@ impl Job {
             r.done_set(r.read);
         }
         let input = &mut self.input;
+        crate::plugin::job_starts_with(m, true);
         let end = match catch(|| r.main(input, &mut on_status)) {
             Ok(f) => f,
             // The runner or the callback panicked: stop like a failure
@@ -705,6 +711,7 @@ impl Job {
             Flow::Cancel => JobState::Cancelled,
             Flow::Fail(e) => JobState::Failed(e),
         };
+        crate::plugin::job_starts_with(m, false);
         m.reset_toolhead_limits();
         if !matches!(m.state(), State::Faulted(_)) {
             r.all_off();
@@ -735,6 +742,11 @@ impl Job {
         let u = r.it.gcode_offset.get();
         if u != [0.0; 3] {
             r.output.push(crate::format_offset(u));
+        }
+        // The print ran on with the values from before.
+        if let Some(text) = r.skipped.summary() {
+            r.it.warn_beside(&text);
+            r.output.push(format!("warning: {text}"));
         }
         let excluded = self.handle.objects.excluded_names();
         if !excluded.is_empty() {
@@ -788,6 +800,9 @@ struct Runner<'a> {
     since_mark: usize,
     waiting: Option<String>,
     output: Vec<String>,
+    /// For the plugin commands beside the motion.
+    patience: Patience,
+    skipped: Skipped,
 }
 
 impl Runner<'_> {
@@ -1153,7 +1168,27 @@ impl Runner<'_> {
                 }
                 Ok(Flow::Go)
             }
-            Command::Plugin { name, args } => {
+            Command::Plugin {
+                name,
+                args,
+                still: true,
+            } => match self.still(&name, &args, true) {
+                Ok(r) => {
+                    let out = r.map_err(|e| MachineError::Refused(format!("{name}: {e}")))?;
+                    self.output.extend(out);
+                    Ok(Flow::Go)
+                }
+                Err(NotRun::Bad(e)) => Err(MachineError::Refused(e)),
+                Err(_) if self.flags().cancel.load(Ordering::SeqCst) => Ok(self.cancel(cb)),
+                Err(NotRun::NoAnswer(why)) => {
+                    if let Some(why) = crate::macros::machine_stop(self.m, false) {
+                        return Ok(Flow::Fail(why));
+                    }
+                    self.skip(&name, &why);
+                    Ok(Flow::Go)
+                }
+            },
+            Command::Plugin { name, args, .. } => {
                 let word = self.state_word();
                 let mut s = match self.it.open_plugin(self.m, &name, &args, word) {
                     Ok(s) => s,
@@ -1173,6 +1208,41 @@ impl Runner<'_> {
                 Ok(Flow::Go)
             }
         }
+    }
+
+    /// A plugin command that runs beside the job's motion
+    /// ([`Interpreter::run_still`]).
+    fn still(
+        &mut self,
+        name: &str,
+        args: &[kiseki_config::macros::Arg],
+        in_order: bool,
+    ) -> Result<Result<Vec<String>, String>, NotRun> {
+        let (flags, m) = (&self.handle.flags, self.m);
+        let stop = || match flags.cancel.load(Ordering::SeqCst) {
+            true => Some("job cancelled".into()),
+            false => crate::macros::machine_stop(m, false),
+        };
+        let word = self.state_word();
+        let patience = &mut self.patience;
+        self.it
+            .run_still(m, (name, args), word, in_order, patience, &stop)
+    }
+
+    /// The job goes on without a plugin command that was not answered.
+    fn skip(&mut self, name: &str, why: &Unanswered) {
+        let now = self.m.clock().now();
+        if let Some(text) = self.skipped.note(now, name, why) {
+            let text = format!("line {}: {text}", self.read.lines);
+            self.it.warn_beside(&text);
+            self.output.push(format!("warning: {text}"));
+        }
+    }
+
+    /// Neither cancelled nor stopped by the machine.
+    fn goes_on(&self) -> bool {
+        !self.flags().cancel.load(Ordering::SeqCst)
+            && crate::macros::machine_stop(self.m, false).is_none()
     }
 
     /// Run a plugin command's session inside the job: between its
@@ -1499,8 +1569,14 @@ impl Runner<'_> {
             let Some((line, reply)) = lock_inbox(&self.handle.inbox).items.pop_front() else {
                 return;
             };
+            let t = self.m.clock().now();
             let r = self.console_line(&line);
             reply(r);
+            // It waited for a plugin: the job feeds the queue before the next
+            // line may do the same.
+            if self.m.clock().elapsed(t) >= POLL / 4 && !self.m.queue_health().idle {
+                return;
+            }
         }
     }
 
@@ -1511,7 +1587,7 @@ impl Runner<'_> {
             let args = args.map_err(InjectError::Refused)?;
             return self.console_macro(def, &args);
         }
-        self.console_command(parse_line_with(self.m.config(), line))
+        self.console_command(parse_line_with(self.m.config(), line), false)
     }
 
     /// A parsed console line, or a line a console macro yields (never a
@@ -1519,6 +1595,7 @@ impl Runner<'_> {
     fn console_command(
         &mut self,
         parsed: Result<Option<Command>, String>,
+        in_macro: bool,
     ) -> Result<Vec<String>, InjectError> {
         let c = match parsed {
             Err(msg) => return Err(InjectError::Refused(msg)),
@@ -1570,6 +1647,22 @@ impl Runner<'_> {
             | Command::Pixels { .. }
             | Command::GetGcodeOffset
             | Command::Nothing) => Ok(self.it.execute(self.m, c).map_err(failed)?.into_iter().collect()),
+            // It moves nothing and waits for nothing.
+            Command::Plugin {
+                name,
+                args,
+                still: true,
+            } => match self.still(&name, &args, false) {
+                Ok(Ok(out)) => Ok(out),
+                Ok(Err(e)) => Err(InjectError::Failed(format!("{name}: {e}"))),
+                // As from a file; a typed line has its own answer.
+                Err(NotRun::NoAnswer(why)) if in_macro && self.goes_on() => {
+                    self.skip(&name, &why);
+                    Ok(vec![format!("warning: {name}: {why}; skipped")])
+                }
+                Err(NotRun::NoAnswer(e)) => Err(InjectError::Failed(format!("{name}: {e}"))),
+                Err(NotRun::Bad(e)) => Err(InjectError::Refused(e)),
+            },
             // The live offset (user decision 2026-12-03): applies at the
             // next move the job plans; MOVE=1 is refused by the interpreter.
             c @ Command::SetGcodeOffset { .. } => {
@@ -1619,7 +1712,7 @@ impl Runner<'_> {
                 "TEMPERATURE_WAIT waits: not from the console while a job prints or is paused".into(),
             )),
             c => Err(InjectError::Refused(format!(
-                "{} is not allowed from the console while a job prints or is paused (only M104, M140, M105, M106, M107, M114, M220, M221, SET_FAN, SET_HEATER_TEMPERATURE, TURN_OFF_HEATERS, SET_LED, SET_GCODE_OFFSET, GET_GCODE_OFFSET, EXCLUDE_OBJECT); cancel the job first",
+                "{} is not allowed from the console while a job prints or is paused (only M104, M140, M105, M106, M107, M114, M220, M221, SET_FAN, SET_HEATER_TEMPERATURE, TURN_OFF_HEATERS, SET_LED, SET_GCODE_OFFSET, GET_GCODE_OFFSET, EXCLUDE_OBJECT, and plugin commands with during-job in their manifest); cancel the job first",
                 command_name(&c)
             ))),
         }
@@ -1667,7 +1760,7 @@ impl Runner<'_> {
                     let Some((t, parsed)) = y.parsed() else {
                         continue;
                     };
-                    match self.console_command(parsed) {
+                    match self.console_command(parsed, true) {
                         Ok(o) => {
                             out.extend(o);
                             Ok(())
@@ -1883,7 +1976,7 @@ pub(crate) fn flushes(c: &Command) -> bool {
             | Command::Enable
             | Command::Disable
             | Command::ForceMove(..)
-            | Command::Plugin { .. }
+            | Command::Plugin { still: false, .. }
             | Command::SetTmcField { .. }
             | Command::ZTiltAdjust
             | Command::StallGuardTune { .. }

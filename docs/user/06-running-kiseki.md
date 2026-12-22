@@ -439,6 +439,7 @@ these lines:
 | `EXCLUDE_OBJECT NAME=..`, `EXCLUDE_OBJECT` | Cancel one labelled object, or list the objects. |
 | `TURN_OFF_HEATERS` | Only while paused. |
 | `SET_LED ...` | As from a file. |
+| a plugin's command that says it does not move the printer | As the plugin's description says. |
 | `M105`, `M114` | Report the temperatures and the position. |
 
 Everything else is refused, including moves, homing, `G92`, `M84` and the

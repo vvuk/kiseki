@@ -168,7 +168,8 @@ pub struct OffsetStatus {
     /// change: "enable", "disable", "home", "fault", "driver setup"; or
     /// "violation"); `None`: applied.
     pub muted: Option<String>,
-    /// The control values in force.
+    /// The control values asked for last. They are in force from the move
+    /// that the call said.
     pub controls: Vec<f64>,
     /// Segments/s a stage on this motor may need at most, now (what an
     /// install compares with).
@@ -225,6 +226,10 @@ pub struct OffsetCaller<'a> {
     pub on_behalf: Option<&'a str>,
     /// What an install puts there, in the owner's words, for the status.
     pub tag: &'a str,
+    /// For a change of controls: it holds from the first move queued after
+    /// the call. Else from the next move committed, before those that are
+    /// queued already.
+    pub in_order: bool,
     /// Asked under the machine lock right before the change; an error
     /// refuses it. The checks of an install, and the wait for the lock, take
     /// long enough for a caller to be replaced by its successor.
@@ -238,6 +243,7 @@ impl<'a> OffsetCaller<'a> {
             owner,
             on_behalf: None,
             tag: "",
+            in_order: false,
             allowed: &|| Ok(()),
         }
     }
@@ -294,7 +300,13 @@ pub(crate) struct Trace {
 pub(crate) struct OffsetSlot {
     inst: Option<Installed>,
     muted: Option<String>,
+    /// In force for the next move committed.
     pub controls: Vec<f64>,
+    /// Asked for last, and how many times one asked.
+    asked: Vec<f64>,
+    asks: u64,
+    /// For each control the number of the ask whose value is in force.
+    in_force: Vec<u64>,
     evaluations: u64,
     rate_limited: u64,
     held_back: u64,
@@ -317,7 +329,8 @@ impl OffsetSlot {
     /// own code and may take long, so not under the machine lock.
     #[must_use]
     pub fn install(&mut self, inst: Installed) -> Option<Installed> {
-        self.controls = inst.ranges.iter().map(|c| c.value).collect();
+        let values: Vec<f64> = inst.ranges.iter().map(|c| c.value).collect();
+        self.set_controls(values);
         if self.counted != inst.owner {
             self.counted.clone_from(&inst.owner);
             self.violations = 0;
@@ -341,8 +354,42 @@ impl OffsetSlot {
     pub fn clear(&mut self, by: OffsetGone) -> Option<Installed> {
         self.note_gone(by);
         self.muted = None;
-        self.controls.clear();
+        self.set_controls(Vec::new());
         self.inst.take()
+    }
+
+    /// Other controls altogether, in force from here on.
+    fn set_controls(&mut self, values: Vec<f64>) {
+        self.in_force = vec![self.asks; values.len()];
+        self.controls.clone_from(&values);
+        self.asked = values;
+    }
+
+    /// Somebody wants the values given for some of the controls; the number
+    /// says which ask it was.
+    pub fn ask(&mut self, values: &[Option<f64>]) -> u64 {
+        for (a, v) in self.asked.iter_mut().zip(values) {
+            *a = v.unwrap_or(*a);
+        }
+        self.asks += 1;
+        self.asks
+    }
+
+    /// The values of ask `number` are due: one is ignored when a later ask for
+    /// the same control was in force before.
+    pub fn controls_due(&mut self, number: u64, values: &[Option<f64>]) {
+        let slots = self.controls.iter_mut().zip(&mut self.in_force);
+        for ((now, last), v) in slots.zip(values) {
+            if let Some(v) = v.filter(|_| number > *last) {
+                (*now, *last) = (v, number);
+            }
+        }
+    }
+
+    /// Every ask is in force from here on.
+    pub fn settle_controls(&mut self) {
+        self.in_force.fill(self.asks);
+        self.controls.clone_from(&self.asked);
     }
 
     /// The instance, if any, is about to go.
@@ -468,7 +515,7 @@ impl OffsetSlot {
             tag: self.inst.as_ref().map_or("", |i| &i.tag).to_string(),
             uses_position: self.inst.as_ref().is_some_and(|i| i.bounds.uses_position()),
             muted: self.muted.clone(),
-            controls: self.controls.clone(),
+            controls: self.asked.clone(),
             available,
             max_rate,
             evaluations: self.evaluations,

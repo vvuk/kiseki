@@ -15,6 +15,7 @@ use crate::offset::{
     OffsetGone, OffsetSlot, OffsetStatus, OffsetsGone, SEGMENT_SHARE, Site, TRACE_MAX, Trace,
     TraceSample, WINDOW, check_stage, declared,
 };
+use crate::queue::{ControlsAt, Item};
 use crate::seg_budget::BucketParams;
 use crate::{Machine, MachineError, State};
 use std::sync::Arc;
@@ -43,6 +44,23 @@ impl Inner {
     pub(crate) fn offset_violated(&mut self, i: usize) {
         let why = self.offsets[i].last_violation().to_string();
         self.offset_event(&[i], OffsetChange::Violation(why));
+    }
+
+    /// Controls whose place in the queue has come.
+    pub(crate) fn offset_controls_due(&mut self, controls: &[ControlsAt]) {
+        for c in controls {
+            if let Some(o) = self.offsets.get_mut(c.motor) {
+                o.controls_due(c.number, &c.values);
+            }
+        }
+    }
+
+    /// Nothing queued is left, or it is dropped: every stage has the controls
+    /// asked for last.
+    pub(crate) fn settle_offset_controls(&mut self) {
+        for o in &mut self.offsets {
+            o.settle_controls();
+        }
     }
 
     /// Keep an event for the stages installed on `motors`: one per owner.
@@ -412,22 +430,26 @@ impl Machine {
 
     /// Set the live controls of motor `motor`'s stage (all of them, in
     /// declaration order, each within its declared range), at any time:
-    /// applied from the next move committed (one move sees one set).
+    /// applied from the next move committed (one move sees one set), or from
+    /// the next one queued ([`OffsetCaller::in_order`]).
     pub fn motor_offset_set_controls(
         &self,
         motor: usize,
         values: &[f64],
     ) -> Result<(), MachineError> {
-        self.set_offset_controls(None, motor, values)
+        let values: Vec<_> = values.iter().copied().map(Some).collect();
+        self.set_offset_controls(None, motor, &values)
     }
 
     /// [`Self::motor_offset_set_controls`] of a stage of `by`'s owner,
-    /// refused for another's and when `by` is not allowed any more.
+    /// refused for another's and when `by` is not allowed any more. A control
+    /// without a value stays as it is, also when a change of it is still to
+    /// come.
     pub fn motor_offset_set_controls_for(
         &self,
         by: OffsetCaller<'_>,
         motor: usize,
-        values: &[f64],
+        values: &[Option<f64>],
     ) -> Result<(), MachineError> {
         self.set_offset_controls(Some(by), motor, values)
     }
@@ -436,7 +458,7 @@ impl Machine {
         &self,
         by: Option<OffsetCaller<'_>>,
         motor: usize,
-        values: &[f64],
+        values: &[Option<f64>],
     ) -> Result<(), MachineError> {
         let mut g = lock(&self.inner);
         let name = g.offset_name(motor)?.to_string();
@@ -457,14 +479,37 @@ impl Machine {
             )));
         }
         for (j, (v, r)) in values.iter().zip(ranges).enumerate() {
-            if !(*v >= r.min && *v <= r.max) {
+            if let Some(v) = v
+                && !(*v >= r.min && *v <= r.max)
+            {
                 return Err(refuse(format!(
                     "control {j} value {v} outside {}..{}",
                     r.min, r.max
                 )));
             }
         }
-        slot.controls = values.to_vec();
+        let number = slot.ask(values);
+        if by.is_some_and(|b| b.in_order) {
+            let mut s = self.queue.lock();
+            if !(s.idle && s.pending.is_empty()) {
+                let c = ControlsAt {
+                    motor,
+                    number,
+                    values: values.to_vec(),
+                };
+                match s.pending.back_mut() {
+                    Some(Item::Controls(all)) => all.push(c),
+                    // Never waits for room: it is no motion.
+                    _ => s.pending.push_back(Item::Controls(vec![c])),
+                }
+                s.kicked = true;
+                drop(s);
+                drop(g);
+                self.queue.notify_all();
+                return Ok(());
+            }
+        }
+        slot.controls_due(number, values);
         Ok(())
     }
 
@@ -557,7 +602,6 @@ impl Machine {
 mod tests {
     use super::*;
     use crate::offset::OffsetBounds;
-    use crate::queue::Item;
     use kiseki_config::{Axis, LoadOptions, PrinterConfig};
 
     struct Zero;

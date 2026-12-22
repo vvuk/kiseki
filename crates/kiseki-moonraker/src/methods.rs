@@ -1359,6 +1359,7 @@ mod tests {
                 group: None,
                 params: Vec::new(),
                 plugin: None,
+                during_job: false,
             }],
             ..Default::default()
         });

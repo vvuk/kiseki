@@ -23,11 +23,11 @@ use std::time::Duration;
 
 /// Machine motor 0.
 const X: usize = 0;
-const NEEDS: &str = "needs \"motion\" \"stage\"";
+pub(crate) const NEEDS: &str = "needs \"motion\" \"stage\"";
 
 /// The plugin `tune` with the stages `lead` and `other`, both from
 /// `stage.so` in its directory.
-fn config(dir: &Path, start: &str, needs: &str) -> PrinterConfig {
+pub(crate) fn config(dir: &Path, start: &str, needs: &str) -> PrinterConfig {
     let d = dir.join("tune");
     std::fs::create_dir_all(d.join("bin")).unwrap();
     let _ = std::fs::remove_file(d.join("bin/tune"));
@@ -59,6 +59,10 @@ command "STAGE" {{
     param "CONTROL" type="string" default="gain"
     param "GAIN" type="number" default=-1
 }}
+command "STILL" during-job=#true {{
+    param "DO" type="string" default="gain"
+    param "N" type="number" default=1
+}}
 option "start" type="string" default="ok"
 {stages}
 "#
@@ -67,11 +71,23 @@ option "start" type="string" default="ok"
     .unwrap();
     load(
         dir,
-        &format!("plugin \"tune\" path=\"tune\" {{\n    start \"{start}\"\n}}\n"),
+        &format!("plugin \"tune\" path=\"tune\" {{\n    start \"{start}\"\n}}\n{MACRO}"),
     )
 }
 
-fn install(dir: &Path, name: &str) {
+/// Forty still commands of 0.09 s in one line.
+const MACRO: &str = r#"gcode-macro "MANY" {
+    gcode """
+        LET i=0
+        WHILE {i < 40}
+          STILL DO=sleep N=0.09
+          LET i={i + 1}
+        END
+        """
+}
+"#;
+
+pub(crate) fn install(dir: &Path, name: &str) {
     std::fs::create_dir_all(dir.join("tune")).unwrap();
     // In place, as `cp` does.
     std::fs::write(
@@ -81,7 +97,12 @@ fn install(dir: &Path, name: &str) {
     .unwrap();
 }
 
-fn up_with(tag: &str, start: &str, needs: &str, lib: Option<&str>) -> (Rig, LocalClient) {
+pub(crate) fn up_with(
+    tag: &str,
+    start: &str,
+    needs: &str,
+    lib: Option<&str>,
+) -> (Rig, LocalClient) {
     let dir = std::env::temp_dir().join(format!("kiseki-stage-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("gcode")).unwrap();
@@ -94,7 +115,7 @@ fn up_with(tag: &str, start: &str, needs: &str, lib: Option<&str>) -> (Rig, Loca
     (r, c)
 }
 
-fn up(tag: &str) -> (Rig, LocalClient) {
+pub(crate) fn up(tag: &str) -> (Rig, LocalClient) {
     up_with(tag, "ok", NEEDS, Some("test_stage"))
 }
 
@@ -105,7 +126,7 @@ fn stages(c: &LocalClient, args: &str) -> Vec<StageState> {
 }
 
 /// The stage `lead` on X.
-fn lead(c: &LocalClient, args: &str) -> Option<StageMotorState> {
+pub(crate) fn lead(c: &LocalClient, args: &str) -> Option<StageMotorState> {
     let s = stages(c, args).remove(0);
     assert_eq!(s.error, None);
     s.motors.into_iter().find(|m| m.motor == "stepper-x")
@@ -118,7 +139,7 @@ fn refused(c: &LocalClient, args: &str) -> ApiError {
 }
 
 /// The offsets that are applied to X during `f`, with the velocities.
-fn traced(r: &Rig, f: impl FnOnce()) -> Vec<TraceSample> {
+pub(crate) fn traced(r: &Rig, f: impl FnOnce()) -> Vec<TraceSample> {
     let m = r.daemon.as_ref().unwrap().handle().machine().unwrap();
     m.motor_offset_trace(X, Some(1 << 18)).unwrap();
     f();
@@ -133,7 +154,7 @@ fn seconds(t: &[TraceSample]) -> f64 {
     t.iter().map(|s| s.applied.abs()).fold(0.0, f64::max) / v
 }
 
-fn job(r: &Rig, c: &LocalClient, text: &str) {
+pub(crate) fn job(r: &Rig, c: &LocalClient, text: &str) {
     std::fs::write(r.dir.join("gcode/job.gcode"), text).unwrap();
     c.call(Call::JobStart(JobStartParams {
         file: "job.gcode".into(),
@@ -143,7 +164,7 @@ fn job(r: &Rig, c: &LocalClient, text: &str) {
 }
 
 /// The last job as JSON text.
-fn last_job(c: &LocalClient) -> String {
+pub(crate) fn last_job(c: &LocalClient) -> String {
     serde_json::to_value(c.state().unwrap().last_job)
         .unwrap()
         .to_string()
@@ -440,6 +461,224 @@ fn parameters_of_an_old_reference_are_refused() {
     );
     assert_eq!(lead(&c, ""), None);
     assert_eq!(lead(&c, "DO=configure-measured").unwrap().muted, None);
+}
+
+/// X to 60 and on to 110 at 20 mm/s, with `line` in between.
+fn passing(line: &str) -> String {
+    format!("G90\nG1 X60 F1200\n{line}\nG1 X110\n")
+}
+
+/// Run [`passing`] from X 10: how many runs of motion it took, how long, and
+/// what the stage was given.
+pub(crate) fn pass(r: &Rig, c: &LocalClient, line: &str) -> (u64, f64, Vec<TraceSample>) {
+    run(c, "G1 X10 F6000").unwrap();
+    run(c, "M400").unwrap();
+    let m = r.daemon.as_ref().unwrap().handle().machine().unwrap();
+    let (runs, t) = (m.motion_stats().runs, r.clock.now());
+    let trace = traced(r, || {
+        job(r, c, &passing(line));
+        idle(c);
+    });
+    let last = last_job(c);
+    assert!(last.contains("\"state\":\"done\""), "{line}: {last}");
+    let took = r.clock.elapsed(t).as_secs_f64();
+    (m.motion_stats().runs - runs, took, trace)
+}
+
+/// The gains (of a lead of 0.0005 s) along the trace, each with the time and
+/// the motor's position at its first sample, in mm.
+pub(crate) fn gains(t: &[TraceSample]) -> Vec<(f64, std::time::Instant, f64)> {
+    let mut out: Vec<(f64, std::time::Instant, f64)> = Vec::new();
+    for s in t.iter().filter(|s| s.vel.abs() > 1000.0) {
+        let g = (s.offset / s.vel / 0.0005 * 1e4).round() / 1e4;
+        if out.last().is_none_or(|l| l.0 != g) {
+            out.push((g, s.at, s.pos / 80.0));
+        }
+    }
+    out
+}
+
+/// A command that promises not to move changes a control in the middle of a
+/// straight line of a print, and the motion does not stop. In the file its
+/// change holds from exactly the move behind its line, from the console from
+/// the next move that is handed to the motors.
+#[test]
+fn a_still_command_acts_during_a_print_without_a_stop() {
+    let (r, c) = up("still");
+    lead(&c, "DO=configure").unwrap();
+    let (runs, plain, t) = pass(&r, &c, "M105");
+    assert_eq!((runs, gains(&t).len()), (1, 1));
+    let start = t[0].pos / 80.0;
+    let (runs, took, t) = pass(&r, &c, "STILL N=0.5");
+    let g = gains(&t);
+    println!("in the file: {g:?}, the print {took} s, with M105 {plain} s");
+    assert_eq!(runs, 1);
+    assert!((took - plain).abs() < 0.06);
+    assert_eq!(g.iter().map(|g| g.0).collect::<Vec<_>>(), [1.0, 0.5]);
+    let along = g[1].2 - start;
+    assert!(
+        (along.abs() - 50.0).abs() < 0.02,
+        "changed after {along} mm"
+    );
+    // Two in a row, and one that stops it.
+    let (runs, _, t) = pass(&r, &c, "STILL N=0.6\nSTILL N=0.7");
+    assert_eq!((runs, gains(&t)[1].0), (1, 0.7));
+    let (runs, _, _) = pass(&r, &c, "STAGE DO=set GAIN=1");
+    assert_eq!(runs, 2);
+
+    // From the console, over short moves.
+    let m = r.daemon.as_ref().unwrap().handle().machine().unwrap();
+    run(&c, "G1 X10 F6000").unwrap();
+    run(&c, "M400").unwrap();
+    let before = m.motion_stats().runs;
+    let mut asked = None;
+    let text: String = (0..400)
+        .map(|i| format!("G1 X{}\n", 11.0 + f64::from(i) * 0.25))
+        .collect();
+    let t = traced(&r, || {
+        job(&r, &c, &format!("G90\nG1 F1200\n{text}"));
+        r.clock.sleep(Duration::from_secs(3));
+        asked = Some(r.clock.now());
+        assert_eq!(run(&c, "STILL N=0.25").unwrap(), ["done"]);
+        idle(&c);
+    });
+    let g = gains(&t);
+    let after = g[1].1 - asked.unwrap();
+    println!("from the console after {after:?}");
+    assert_eq!((g.len(), g[1].0), (2, 0.25));
+    assert!(after < Duration::from_millis(600), "{after:?}");
+    assert_eq!(m.motion_stats().runs - before, 1);
+}
+
+/// The least that is queued ahead of the motors while a print of short moves
+/// at 20 mm/s runs over `line`, which it reads after about 2 s.
+fn least_ahead(r: &Rig, c: &LocalClient, line: &str) -> f64 {
+    let m = r.daemon.as_ref().unwrap().handle().machine().unwrap();
+    let moves = |from: i32, n: i32| -> String {
+        let one = |i: i32| format!("G1 X{}\n", 10.0 + f64::from(from + i) * 0.2);
+        (0..n).map(one).collect()
+    };
+    let text = format!(
+        "G90\nG1 F1200\n{}{line}\n{}",
+        moves(1, 400),
+        moves(401, 100)
+    );
+    run(c, "G1 X10 F6000").unwrap();
+    run(c, "M400").unwrap();
+    let runs = m.motion_stats().runs;
+    job(r, c, &text);
+    r.clock.sleep(Duration::from_secs(1));
+    let mut least = f64::INFINITY;
+    for _ in 0..200 {
+        r.clock.sleep(Duration::from_millis(10));
+        least = least.min(m.queue_health().ahead.as_secs_f64());
+    }
+    idle(c);
+    let last = last_job(c);
+    assert!(last.contains("\"state\":\"done\""), "{line}: {last}");
+    assert_eq!(
+        m.motion_stats().runs - runs,
+        1,
+        "{line}: the motion stopped"
+    );
+    least
+}
+
+/// How many plugin commands a job was reported to have gone on without.
+pub(crate) fn skipped_in(last_job: &str) -> usize {
+    let Some((_, n)) = last_job.split_once("the print went on without them: STILL ") else {
+        return 0;
+    };
+    let n: String = n.chars().take_while(char::is_ascii_digit).collect();
+    n.parse().unwrap()
+}
+
+/// A still command that takes long, or never answers, does not stop the
+/// print: its line is given up, and so is every other one until the program
+/// is done with it.
+#[test]
+fn a_slow_still_command_does_not_stop_a_print() {
+    let (r, c) = up("slow");
+    lead(&c, "DO=configure").unwrap();
+    for (line, skipped) in [
+        ("M105", 0),
+        ("STILL DO=gain N=0.5", 0),
+        ("STILL DO=sleep N=0.5", 0),
+        ("STILL DO=sleep N=30", 1),
+        ("STILL DO=deaf N=5\nSTILL N=0.7\nSTILL N=0.8", 3),
+    ] {
+        let least = least_ahead(&r, &c, line);
+        println!("{line:?}: at least {least:.3} s ahead");
+        assert!(least > 0.5, "{line}: {least}");
+        assert_eq!(skipped_in(&last_job(&c)), skipped, "{line}: {:#?}", log(&c));
+    }
+    // One long move alone is known, and it waits for a moment to begin: begun
+    // at once it would be planned to its stop.
+    let (_, plain, _) = pass(&r, &c, "M105");
+    let (runs, took, _) = pass(&r, &c, "STILL DO=sleep N=30");
+    println!("behind one long move: {took} s, with M105 {plain} s");
+    assert_eq!(runs, 1);
+    assert!(took - plain < 0.16, "{took} {plain}");
+    assert!(last_job(&c).contains("STILL: no answer within 0.10 s"));
+    assert_eq!(logged(&c, "STILL: no answer within 1.00 s"), 2);
+    // Held to its promise to the end.
+    r.clock.sleep(Duration::from_secs(5));
+    assert_eq!(logged(&c, "late Err(Cancelled("), 1, "{:#?}", log(&c));
+    assert_eq!(lead(&c, "").unwrap().controls["gain"], 0.5);
+    let out = run(&c, "STILL DO=sleep N=5").unwrap();
+    assert_eq!(out, ["done"], "with no job it has its time");
+    run(&c, "STILL N=0.9").unwrap();
+    assert_eq!(lead(&c, "").unwrap().controls["gain"], 0.9);
+}
+
+/// What it promised is enforced: in a print, paused, and with no job.
+#[test]
+fn a_still_command_can_do_nothing_else() {
+    let (r, c) = up("promise");
+    lead(&c, "DO=configure").unwrap();
+    let want = |out: Vec<String>| {
+        let (last, rest) = out.split_last().unwrap();
+        assert_eq!(last, "motion.position: Ok(())");
+        for l in rest {
+            let forbidden = ["move:", "home:", "idle:", "G", "M"];
+            let code = match forbidden.iter().any(|f| l.starts_with(f)) {
+                true => "Forbidden",
+                false => "Busy",
+            };
+            assert!(l.ends_with(&format!(": {code}")), "{l}");
+        }
+        assert_eq!(rest.len(), 18);
+    };
+    let tried = || {
+        let out = run(&c, "STILL DO=try").unwrap();
+        want(out.iter().flat_map(|o| o.lines()).map(Into::into).collect());
+    };
+    tried();
+    job(&r, &c, &"G1 X60 F6000\nG1 X10\n".repeat(20));
+    r.clock.sleep(Duration::from_secs(3));
+    tried();
+    assert_eq!(c.state().unwrap().summary, Summary::Printing);
+    c.call(Call::JobPause).unwrap();
+    r.clock.sleep(Duration::from_secs(5));
+    tried();
+    assert_eq!(c.state().unwrap().summary, Summary::Paused);
+    // Other commands of the plugin stay refused; its errors come through.
+    let e = run(&c, "STAGE").unwrap_err();
+    assert!(e.message.contains("not allowed from the console"), "{e:?}");
+    let e = run(&c, "STILL DO=gain N=9").unwrap_err();
+    assert!(e.message.contains("outside 0 to 1.5"), "{e:?}");
+    assert!(run(&c, "STILL N=x").is_err());
+    c.call(Call::JobResume).unwrap();
+    idle(&c);
+    assert!(last_job(&c).contains("\"state\":\"done\""));
+    // In a file an error of the command fails its line, as any does.
+    job(&r, &c, "G1 X20\nSTILL N=9\nG1 X60\n");
+    idle(&c);
+    assert!(
+        last_job(&c).contains("outside 0 to 1.5"),
+        "{}",
+        last_job(&c)
+    );
 }
 
 /// The word in the manifest is what allows it.

@@ -812,7 +812,6 @@ impl Machine {
         reason = "measures the real time the lock is held, in virtual runs too"
     )]
     fn telemetry_copy(&self, lc: bool) -> (Snapshot, [Option<f64>; 3], LcDrain) {
-        let pending = self.queue.lock().pending.len();
         let mut g = self.inner.lock();
         let held = Instant::now();
         let now = g.clock().now();
@@ -829,7 +828,9 @@ impl Machine {
         let pass_max = std::mem::take(&mut g.engine.stats.pass_max_interval);
         let late_max = std::mem::take(&mut g.engine.stats.wake_late_max_interval);
         let inflight_max = std::mem::take(&mut g.engine.stats.inflight_max_interval);
-        let health = g.engine.health(now, pending);
+        let health = g
+            .engine
+            .health(now, &self.queue.lock(), self.queue_options().horizon);
         let st = &g.engine.stats;
         let fill = g.engine.stream_fill(g.motors.len());
         let raws: Vec<_> = (0..g.motors.len()).map(|i| g.live_raw(i)).collect();
@@ -852,7 +853,7 @@ impl Machine {
             motion: MotionSnap {
                 idle: health.idle,
                 ahead_s: health.ahead.as_secs_f64(),
-                pending: pending as u64,
+                pending: health.pending as u64,
                 window: g.engine.window_len() as u64,
                 toolhead_mm: toolhead,
                 extruder_mm: g

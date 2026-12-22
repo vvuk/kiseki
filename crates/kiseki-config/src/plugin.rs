@@ -207,6 +207,9 @@ pub struct PluginCommand {
     pub visible: bool,
     /// Front-end hint: a label to group by.
     pub group: Option<String>,
+    /// It promises not to move anything, so it may run beside the motion of
+    /// a job: the daemon refuses it everything else.
+    pub during_job: bool,
     /// Parameters (compiled with the macros; empty until then).
     pub params: Vec<ParamDef>,
     /// The parameters as written.
@@ -774,9 +777,9 @@ fn nonempty(ctx: &mut Ctx<'_>, e: &KdlEntry, what: &str) -> Option<String> {
     Some(s)
 }
 
-/// `command "NAME" [group=] [visible=] { description; param ... }`.
+/// `command "NAME" [group=] [visible=] [during-job=] { description; param ... }`.
 fn command(ctx: &mut Ctx<'_>, node: &KdlNode, earlier: &[PluginCommand]) -> Option<PluginCommand> {
-    shape(ctx, node, 1, &["group", "visible"], true);
+    shape(ctx, node, 1, &["group", "visible", "during-job"], true);
     let off = node.span().offset();
     let name = str_arg(ctx, node, 0, "the command's name")?;
     if !macros::command_name_ok(ctx, off, &name, "command") {
@@ -798,11 +801,16 @@ fn command(ctx: &mut Ctx<'_>, node: &KdlNode, earlier: &[PluginCommand]) -> Opti
         return None;
     }
     let (visible, group) = macros::hints(ctx, node)?;
+    let during_job = match prop(node, "during-job") {
+        None => false,
+        Some(e) => v_bool(ctx, e)?,
+    };
     let mut c = PluginCommand {
         name,
         description: String::new(),
         visible,
         group,
+        during_job,
         params: Vec::new(),
         raw: Vec::new(),
         origin: ctx.origin(off),
@@ -1184,7 +1192,7 @@ command "AXES_SHAPER_CALIBRATION" group="calibration" {{
     param "FREQ_START" type="number" default=5 min=1 max=200
     param "AXIS" type="string" default="all"
 }}
-command "HIDDEN" visible=#false
+command "HIDDEN" visible=#false during-job=#true
 method "profile.save" class="queued"
 method "status" class="read"
 object {{
@@ -1208,6 +1216,7 @@ stage "phase" kind="motor-offset" lib="lib/libphase.so" {{
         assert_eq!(m.commands[0].raw.len(), 2);
         assert_eq!(m.commands[0].group.as_deref(), Some("calibration"));
         assert!(!m.commands[1].visible);
+        assert_eq!([0, 1].map(|i| m.commands[i].during_job), [false, true]);
         assert_eq!(m.methods[0].class, MethodClass::Queued);
         assert_eq!(m.object.as_ref().unwrap()[1].ty, Type::Bool);
         assert_eq!(m.options[1].default, Some(Value::Bool(false)));

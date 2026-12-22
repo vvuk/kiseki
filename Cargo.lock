@@ -3274,6 +3274,7 @@ version = "0.1.0"
 dependencies = [
  "kiseki-ext",
  "kiseki-stage",
+ "serde_json",
 ]
 
 [[package]]

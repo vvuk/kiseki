@@ -309,6 +309,7 @@ mod tests {
                     group: None,
                     params: Vec::new(),
                     plugin: None,
+                    during_job: false,
                 },
                 kiseki_api::MacroInfo {
                     name: "TUNE_SWEEP".into(),
@@ -317,6 +318,7 @@ mod tests {
                     group: None,
                     params: Vec::new(),
                     plugin: Some("tune".into()),
+                    during_job: false,
                 },
             ],
             ..ViewCtx::default()

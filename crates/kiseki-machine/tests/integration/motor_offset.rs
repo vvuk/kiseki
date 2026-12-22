@@ -920,6 +920,132 @@ fn control_change_mid_job() {
     at_rest_on_target(&m, &sim);
 }
 
+/// Ahead by a time that two controls make up.
+struct TwoControls;
+
+impl MotorOffset for TwoControls {
+    fn bounds(&self) -> OffsetBounds {
+        OffsetBounds::new(800.0, 8000.0, &[])
+    }
+    fn eval(&self, _: u32, c: &[f64], _: &[f64], vel: &[f64], out: &mut [f64]) {
+        for (o, v) in out.iter_mut().zip(vel) {
+            *o = 1e-3 * (c[0] + 2.0 * c[1]) * v;
+        }
+    }
+}
+
+/// A change of one control at once leaves the change of another where it is
+/// in the queue.
+#[test]
+fn each_control_has_its_own_order() {
+    let (m, sim) = up(&ender());
+    let go = |x: f64| m.queue_move([Some(x), None, None], None, 60.0).unwrap();
+    let set = |in_order: bool, v: [Option<f64>; 2]| {
+        let by = OffsetCaller {
+            in_order,
+            ..OffsetCaller::new("")
+        };
+        m.motor_offset_set_controls_for(by, X, &v).unwrap();
+    };
+    go(20.0);
+    m.wait_idle().unwrap();
+    let controls = [gain(1.0), gain(0.0)].concat();
+    m.motor_offset_install(X, Arc::new(TwoControls), &controls)
+        .unwrap();
+    m.motor_offset_trace(X, Some(1 << 21)).unwrap();
+    let from = m.position().motors[X].usteps as f64;
+    go(80.0);
+    set(true, [Some(0.5), None]);
+    go(140.0);
+    set(false, [None, Some(1.0)]);
+    assert_eq!(m.motor_offset_status(X).unwrap().controls, [0.5, 1.0]);
+    m.wait_idle().unwrap();
+    let t = m.motor_offset_take_trace(X).unwrap();
+    let ms = |lo: f64, hi: f64| {
+        let inside = |s: &&TraceSample| (lo..hi).contains(&((s.pos - from).abs() / 80.0));
+        let all = t.iter().filter(inside).map(|s| 1e3 * s.offset / s.vel);
+        all.fold((f64::MAX, f64::MIN), |(a, b), x| (a.min(x), b.max(x)))
+    };
+    let (a, b) = (ms(20.0, 59.0), ms(63.0, 110.0));
+    println!("before the queued change {a:?} ms, after it {b:?} ms");
+    assert!(
+        (a.0 - 3.0).abs() < 0.01 && (a.1 - 3.0).abs() < 0.01,
+        "{a:?}"
+    );
+    assert!(
+        (b.0 - 2.5).abs() < 0.01 && (b.1 - 2.5).abs() < 0.01,
+        "{b:?}"
+    );
+    at_rest_on_target(&m, &sim);
+}
+
+/// Controls asked for in order hold from the move queued after them, however
+/// far ahead that is; one asked for at once goes before them and is not undone
+/// by them; and a stop of the queue leaves the ones asked for last.
+#[test]
+fn controls_in_order_of_the_queue() {
+    let (m, sim) = up(&ender());
+    let in_order = |v: f64| {
+        let by = OffsetCaller {
+            in_order: true,
+            ..OffsetCaller::new("")
+        };
+        m.motor_offset_set_controls_for(by, X, &[Some(v)]).unwrap();
+        assert_eq!(m.motor_offset_status(X).unwrap().controls, [v]);
+    };
+    let w = Ripple::slow();
+    let go = |x: f64| m.queue_move([Some(x), None, None], None, 60.0).unwrap();
+    // The gains used, each with where the motor was at first, in mm of X.
+    let seen = || {
+        let mut out: Vec<(f64, f64)> = Vec::new();
+        for s in m.motor_offset_take_trace(X).unwrap() {
+            let full = w.at(1.0, s.pos, s.vel);
+            let g = (s.offset / full * 1e6).round() / 1e6;
+            if full.abs() > 0.5 && out.last().is_none_or(|l| l.0 != g) {
+                out.push((g, s.pos));
+            }
+        }
+        out
+    };
+    go(20.0);
+    m.wait_idle().unwrap();
+    m.motor_offset_install(X, w.clone(), &gain(1.0)).unwrap();
+    m.motor_offset_trace(X, Some(1 << 21)).unwrap();
+    // At rest: at once.
+    in_order(0.9);
+    let from = m.position().motors[X].usteps as f64;
+    go(80.0);
+    in_order(0.2);
+    in_order(0.5);
+    go(140.0);
+    m.wait_idle().unwrap();
+    let s = seen();
+    assert_eq!(s.iter().map(|s| s.0).collect::<Vec<_>>(), [0.9, 0.5]);
+    let mm = (s[1].1 - from).abs() / 80.0;
+    // The ripple says it once it is large enough to.
+    assert!((mm - 60.0).abs() < 0.5, "after {mm} mm");
+    // The one asked for at once is the last word.
+    go(80.0);
+    go(50.0);
+    in_order(0.2);
+    m.motor_offset_set_controls(X, &[0.7]).unwrap();
+    go(20.0);
+    m.wait_idle().unwrap();
+    assert!(seen().iter().all(|s| s.0 != 0.2));
+    assert_eq!(m.motor_offset_status(X).unwrap().controls, [0.7]);
+    // Dropped with the motion behind which it waited.
+    go(80.0);
+    go(140.0);
+    in_order(0.3);
+    m.clock().sleep(Duration::from_millis(300));
+    m.stop_motion("the test").unwrap();
+    let _ = seen();
+    go(20.0);
+    m.wait_idle().unwrap();
+    assert_eq!(seen().iter().map(|s| s.0).collect::<Vec<_>>(), [0.3]);
+    at_rest_on_target(&m, &sim);
+}
+
 /// The trace recorder keeps what it can hold and counts the rest.
 #[test]
 fn a_full_trace_drops_and_counts() {
@@ -2425,6 +2551,7 @@ fn a_caller_that_was_replaced_changes_nothing() {
         owner: "p/s",
         on_behalf: None,
         tag: "",
+        in_order: false,
         allowed,
     };
     refused(
@@ -2445,7 +2572,7 @@ fn a_caller_that_was_replaced_changes_nothing() {
         "replaced",
     );
     refused(
-        m.motor_offset_set_controls_for(by(&gone), X, &[0.5]),
+        m.motor_offset_set_controls_for(by(&gone), X, &[Some(0.5)]),
         "replaced",
     );
     refused(m.motor_offset_clear_for(by(&gone), X), "replaced");
@@ -2455,7 +2582,10 @@ fn a_caller_that_was_replaced_changes_nothing() {
     // Nor does another owner.
     let other = OffsetCaller::new("p/t");
     let taken = "the stage p/s is installed there";
-    refused(m.motor_offset_set_controls_for(other, X, &[0.5]), taken);
+    refused(
+        m.motor_offset_set_controls_for(other, X, &[Some(0.5)]),
+        taken,
+    );
     refused(m.motor_offset_clear_for(other, X), taken);
     m.motor_offset_clear_for(by(&|| Ok(())), X).unwrap();
 }

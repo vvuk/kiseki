@@ -115,6 +115,7 @@ fn mac(name: &str, needs: bool) -> MacroInfo {
             vec![]
         },
         plugin: None,
+        during_job: false,
     }
 }
 

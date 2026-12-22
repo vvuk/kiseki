@@ -1410,7 +1410,13 @@ leads its offset to zero too, whatever the stage returns.
 
 **Controls** may be set at any time, inside their declared ranges; a move
 is evaluated with one set of values, from the next move committed (what
-is already committed keeps the old ones).
+is already committed keeps the old ones). With `OffsetCaller::in_order`
+they travel through the queue instead (`Item::Controls`) and hold from the
+first move queued after the call. A call names the controls that it changes.
+Every call has a number, and a control whose turn comes after that of a later
+call for the same control is ignored, so the last call for a control wins. A stop, a
+fault or an empty queue puts the last values in force. The status has the
+values asked for last, not those of the move that runs.
 
 **Muted.** When a motor's position reference changes ("Motor references"
 above), a stage that uses the position is not applied until it is installed

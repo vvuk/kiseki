@@ -515,6 +515,10 @@ the plugin declares `FREQ_END` with `max=200`. A macro reads the plugin's
 published values as `printer.ext.<plugin>.<field>`, with the types its
 manifest gives. Front ends list plugin commands beside the macros.
 
+In a print, a plugin command waits for the motion before it to end. One that
+says that it moves nothing (`during-job` in the manifest) does not, and a
+macro may call it from the console during a print too.
+
 When the plugin's program is not running, a call fails with "plugin NAME
 is not running" and the reason, and so does the macro or print that made
 it. The same happens when the program stops in the middle of a command: the

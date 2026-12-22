@@ -28,6 +28,15 @@
 //! the motion queue, not when it has been made, so a loop of moves runs on
 //! as one; [`Printer::idle`] waits until everything queued has run.
 //!
+//! **During a print** the machine stands still for a command, unless the
+//! manifest declares it with `during-job=#true`. Such a command may only read,
+//! write to the log and set controls ([`Printer::set_stage`]); any other call
+//! fails with [`ErrorCode::Forbidden`] or [`ErrorCode::Busy`]. It should
+//! answer at once: the print goes on without it when it takes longer than the
+//! moves that are queued, 1 s at most. Nothing that it still asks for is done
+//! then, and the call fails with [`Error::Cancelled`]: put back what the
+//! program had noted as set.
+//!
 //! **Cancelling.** When the session is ended from outside (an abort, a
 //! cancelled job, an emergency stop), the call under way and every later
 //! one in the session fails with [`Error::Cancelled`]. Pass errors up with
@@ -371,11 +380,14 @@ impl Printer {
         loop {
             self.close_left_open();
             while let Some(c) = self.commands.pop_front() {
-                // Ended before it began: nobody waits for it.
-                if self.cancelled.remove(&c.session).is_none() {
+                let Some(why) = self.cancelled.remove(&c.session) else {
                     self.session = Some(c.session);
                     return Next::Command(c);
-                }
+                };
+                // Ended before it began: nobody waits for it, but the daemon
+                // wants to know that it is over.
+                let e = ApiError::new(ErrorCode::Cancelled, why);
+                let _ = self.write(&json!({"id": c.id, "error": e}));
             }
             if std::mem::take(&mut self.changed) {
                 return Next::Changed;
@@ -493,10 +505,8 @@ impl Printer {
         let call = Call::SessionCall(SessionCallParams { session, ..p });
         match self.call::<SessionCallResult>(&call) {
             Ok(r) => Ok(r.output),
-            // The reason follows the answers it ended, or came before them.
             Err(Error::Api(e)) => Err(match self.cancelled.get(&session) {
                 Some(why) => Error::Cancelled(why.clone()),
-                None if e.code == ErrorCode::Cancelled => Error::Cancelled(e.message),
                 None => Error::Api(e),
             }),
             Err(e) => Err(e),
@@ -607,9 +617,18 @@ impl Printer {
 
     /// Any request of the daemon API, within the manifest's `needs`, with
     /// its result as `T` (`serde_json::Value` for the JSON itself).
+    /// [`Error::Cancelled`]: not done, because the command that calls it was
+    /// broken off.
     pub fn call<T: DeserializeOwned>(&mut self, call: &Call) -> Result<T, Error> {
         let id = self.send(call)?;
-        parsed(call.method(), self.answer(id)?)
+        match self.answer(id) {
+            Ok(v) => parsed(call.method(), v),
+            // The reason follows the answers it ended, or came before them.
+            Err(Error::Api(e)) if e.code == ErrorCode::Cancelled && self.session.is_some() => Err(
+                Error::Cancelled(self.cancelled().map_or(e.message, String::from)),
+            ),
+            Err(e) => Err(e),
+        }
     }
 
     /// Send a request without waiting for its answer, which must be taken
@@ -731,7 +750,9 @@ impl Printer {
 
     /// Set live controls of an installed stage, on one motor or (`None`) on
     /// all it is on. At any time; it holds from the next move that the
-    /// daemon hands to the motors.
+    /// daemon hands to the motors, or, in a command with `during-job`, from
+    /// the first move after the line that called it. A control that is not
+    /// named stays as it is. [`Self::stages`] has the new values at once.
     pub fn set_stage(
         &mut self,
         stage: &str,
@@ -1113,6 +1134,28 @@ mod tests {
         assert_eq!(p.next_command_until(Some(0.0)), Next::Time);
         drop(d);
         assert_eq!(p.next_command_until(None), Next::Closed);
+    }
+
+    /// The daemon learns that a command it broke off before it began is over.
+    #[test]
+    fn a_command_cancelled_before_it_began_is_answered() {
+        let (mut p, mut d) = pair();
+        d.invoke(4);
+        d.send(&json!({"method": "ext.cancel", "params": {"session": 4, "reason": "late"}}));
+        d.tick(2.0);
+        assert_eq!(p.now(), Ok(2.0));
+        d.tick(3.0);
+        assert_eq!(p.next_command_until(Some(3.0)), Next::Time);
+        let m = loop {
+            let m = d.read();
+            if m["method"] != "ext.yield" {
+                break m;
+            }
+        };
+        assert_eq!(
+            (&m["id"], &m["error"]["code"]),
+            (&json!(4), &json!("cancelled"))
+        );
     }
 
     /// However many answers are outstanding, the session is closed.

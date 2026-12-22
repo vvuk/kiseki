@@ -278,6 +278,8 @@ pub enum Command {
         name: String,
         /// Its arguments, not bound yet.
         args: Vec<Arg>,
+        /// It runs beside the motion (`during-job` in the manifest).
+        still: bool,
     },
     /// SET_VELOCITY_LIMIT (absent values are kept; none: report).
     VelocityLimit {
@@ -2892,7 +2894,9 @@ impl Interpreter {
                 maximum,
             } => self.wait_range(m, source, minimum, maximum)?,
             Command::Nothing => {}
-            Command::Plugin { name, args } => return self.run_plugin(m, &name, &args),
+            Command::Plugin { name, args, still } => {
+                return self.run_plugin(m, &name, &args, still);
+            }
             Command::Unknown(name) => {
                 let harmless = HARMLESS.contains(&name.as_str());
                 let note = |me: &mut Self| {

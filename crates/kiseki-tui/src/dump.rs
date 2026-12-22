@@ -457,6 +457,7 @@ pub fn fixture_macros() -> Vec<kiseki_api::MacroInfo> {
                 p("MATERIAL", "string", Some("PLA"), None, None, false),
             ],
             plugin: None,
+            during_job: false,
         },
         MacroInfo {
             name: "PRINT_END".into(),
@@ -465,6 +466,7 @@ pub fn fixture_macros() -> Vec<kiseki_api::MacroInfo> {
             group: Some("print".into()),
             params: vec![],
             plugin: None,
+            during_job: false,
         },
         MacroInfo {
             name: "LOAD_FILAMENT".into(),
@@ -480,6 +482,7 @@ pub fn fixture_macros() -> Vec<kiseki_api::MacroInfo> {
                 false,
             )],
             plugin: None,
+            during_job: false,
         },
         MacroInfo {
             name: "PARK".into(),
@@ -488,6 +491,7 @@ pub fn fixture_macros() -> Vec<kiseki_api::MacroInfo> {
             group: None,
             params: vec![],
             plugin: None,
+            during_job: false,
         },
         MacroInfo {
             name: "_PURGE_LINE".into(),
@@ -496,6 +500,7 @@ pub fn fixture_macros() -> Vec<kiseki_api::MacroInfo> {
             group: Some("print".into()),
             params: vec![],
             plugin: None,
+            during_job: false,
         },
     ]
 }

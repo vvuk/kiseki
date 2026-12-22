@@ -10,7 +10,7 @@
 
 use kiseki_ext::kiseki_api::ext::{StageClearParams, StageConfigureParams};
 use kiseki_ext::kiseki_api::objects::{ObjectsGetParams, ObjectsGetResult};
-use kiseki_ext::kiseki_api::{Ack, GcodeRunParams};
+use kiseki_ext::kiseki_api::{Ack, GcodeRunParams, HeaterSetTargetParams};
 use kiseki_ext::{Call, Command, Error, Level, Move, Next, Printer};
 use serde_json::Value;
 use std::io::Write as _;
@@ -75,6 +75,7 @@ fn main() -> Result<(), Error> {
             p.log(Level::Info, "leaked")?;
         }
         "busy" => return busy(p),
+        "mute" => return mute(p),
         "keep-stage" => return keep_stage(p),
         // Configures at once, outside any session, with what the file `own`
         // says.
@@ -328,7 +329,97 @@ fn stage(p: &mut Printer, c: &Command) -> Result<Vec<String>, Error> {
     Ok(vec![v])
 }
 
+/// Does not answer a command that was broken off, as a program without the
+/// client crate might.
+fn mute(mut p: Printer) -> Result<(), Error> {
+    while let Some(c) = p.next_command() {
+        let r = run(&mut p, &c);
+        if p.cancelled().is_none() {
+            p.finish(&c, r)?;
+        }
+    }
+    Ok(())
+}
+
+/// `STILL`: a command that promises not to move.
+fn still(p: &mut Printer, c: &Command) -> Result<Vec<String>, Error> {
+    let (what, n): (String, f64) = (c.param("DO")?, c.param("N")?);
+    match what.as_str() {
+        "gain" => p.set_stage("lead", None, &[("gain", n)])?,
+        "sleep" => {
+            p.log(Level::Info, "sleeps")?;
+            let r = p.sleep(Duration::from_secs_f64(n));
+            p.log(Level::Info, &format!("slept {r:?}"))?;
+        }
+        // Does not look at the end of its session.
+        "deaf" => {
+            let until = p.now()? + n;
+            while p.now()? < until {}
+            let r = p.call::<Value>(&heater(200.0));
+            p.log(Level::Info, &format!("late {r:?}"))?;
+            let r = p.set_stage("lead", None, &[("gain", 0.3)]);
+            p.log(Level::Info, &format!("late set {r:?}"))?;
+            r?;
+        }
+        // Sets a control, and does not answer for a while.
+        "gain-deaf" => {
+            p.set_stage("lead", None, &[("gain", 0.4)])?;
+            let until = p.now()? + n;
+            while p.now()? < until {}
+        }
+        "estop" => {
+            p.call::<Value>(&Call::Estop)?;
+        }
+        // Everything that it must not do.
+        "try" => {
+            let mut out = Vec::new();
+            let mut said = |what: &str, r: Result<(), Error>| {
+                out.push(match r {
+                    Err(Error::Api(e)) => format!("{what}: {:?}", e.code),
+                    r => format!("{what}: {r:?}"),
+                });
+            };
+            said("move", x(p, 60.0, 50.0));
+            said("home", p.home(&["x"]));
+            said("idle", p.idle());
+            for l in ["G1 X60", "G91", "M104 S200", "M106 S255", "M400"] {
+                said(l, p.gcode(l).map(|_| ()));
+            }
+            let calls = [
+                line("G1 X60"),
+                heater(200.0),
+                Call::HeaterOffAll,
+                Call::SessionOpen,
+                Call::JobPause,
+                Call::JobCancel,
+                Call::MachineAbort,
+                Call::MachineDisable,
+            ];
+            for call in calls {
+                said(call.method(), p.call::<Value>(&call).map(|_| ()));
+            }
+            let r = p.configure_stage("lead", "stepper-x", b"lead 0.0005", &[], None, "");
+            said("stage.configure", r);
+            said("stage.clear", p.clear_stage("lead", "stepper-x"));
+            said("motion.position", p.position().map(|_| ()));
+            return Ok(out);
+        }
+        m => return Err(format!("still: no {m}").into()),
+    }
+    Ok(vec!["done".into()])
+}
+
+fn heater(target: f64) -> Call {
+    Call::HeaterSetTarget(HeaterSetTargetParams {
+        heater: "extruder".into(),
+        target,
+    })
+}
+
 fn run(p: &mut Printer, c: &Command) -> Result<Vec<String>, Error> {
+    if c.name == "STILL" {
+        return still(p, c);
+    }
     if c.name == "STAGE" {
         return stage(p, c);
     }

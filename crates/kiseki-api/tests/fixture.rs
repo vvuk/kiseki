@@ -1308,6 +1308,7 @@ fn fixture() -> Value {
                     // key is absent for a macro, which the web's shape check cannot
                     // express with both in one list).
                     plugin: Some("calibration_kit".into()),
+                    during_job: true,
                 }],
             }),
             Call::MeshGet => serde_json::to_value(MeshGetResult {

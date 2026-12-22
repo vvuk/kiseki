@@ -568,6 +568,61 @@ and serves pause, cancel and console lines between operations. A command
 that fails in a job fails the job. A session cannot start another plugin
 command.
 
+**A command with `during-job`** promises not to move anything, and runs
+beside the motion (`Still` in `kiseki_gcode::plugin`). Nothing is drained
+before it. The daemon enforces the promise (`kept_still`): while the command
+runs, the host may read, call `estop` and set controls of its stages. A
+`session.call` is refused `forbidden`. Any other call is refused `busy`,
+because it may come from the plugin's own loop, which tries again.
+
+The job's thread waits for the answer and feeds no motion meanwhile. So that
+no number of commands stops the motion, the wait has a limit (`Patience`),
+the start of the plugin included:
+
+- `QueueHealth::spare` is the time until the motion would slow down for the
+  lack of a next move: up to the move in which the stop at the end of the plan
+  begins (`final_stop`). A command may take all of it but 0.1 s, 1 s at most.
+  It is measured anew for each command, so all of them together take no more
+  than there is. With less than 20 ms to wait a command is skipped without
+  being called.
+- After a command that ran out of time the next ones are skipped in the same
+  way until `spare` is 0.5 s, or the next run of motion is being gathered.
+- Before the motion begins there is a budget of 0.1 s for each run, on which
+  the commands draw by the time that they take. A standstill fills it. The moves
+  wait for the command meanwhile
+  (`Machine::motion_follows`), because a run begun with what is there is planned to
+  its stop. In a job whose config has such a command a run begins with
+  0.2 s more in hand (`Machine::begin_motion_with`).
+- With nothing in motion the limit is 5 s for each. Outside a job there is
+  none, only the watch for a hung host.
+
+When the time is over the session is broken off. The host may still be at work
+then, so it owes an answer (`Sessions::owed`). Until that comes everything
+that it asks for except reading and `estop` is refused `cancelled`, and in a
+job another such command of the plugin is skipped at once. `stage.set`
+asks again under the machine lock (`may_set`), so a command is either given up
+or has set its control, never both unnoticed. The client crate returns
+`Error::Cancelled`.
+
+A host must answer every `ext.invoke`, also one that was cancelled. The debt
+of one that does not ends when it shows that it has gone on: it answers a
+later command, or makes a `session.call` in one. The event log then says
+that it never answered. What it asked for until then was refused. Outside a
+job such a plugin is called although it owes an answer, so it is never locked
+out. In a job it is not called: until it has answered, what it asks for cannot
+be told from what the command that was given up still asks for, and a yield
+does not show that this command is over. So its lines are skipped, in later jobs too,
+and after 10 s (`OWED_LONG`) the event log says once what to do.
+
+In a file and in a console macro a command that was not answered is skipped
+and counted (`Skipped`). The event log gets the first one, then a number at
+intervals that start at 1 min and double, and the count of each command at the
+end of the job. A typed console line fails instead. An error that the plugin
+returns fails the line. Sessions of these commands make no log entries of
+their own, because a print may have thousands. The controls that such a
+command sets in a file hold from the first move after its line
+(`Still::in_order`). From the console they hold at once.
+
 **An extension host** is the process that serves one plugin. The daemon
 sees its connection as a `HostIo`, which carries whole messages and says
 nothing about the process or its language. A bridge thread speaks the host protocol: `ext.hello`,

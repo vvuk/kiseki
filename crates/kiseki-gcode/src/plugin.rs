@@ -24,7 +24,7 @@ use crate::{ArcRun, Command, GcodeError, Interpreter, Linear, parse_line};
 use kiseki_api::ext::{SessionMove, SessionOp};
 use kiseki_config::PrinterConfig;
 use kiseki_config::macros::{Arg, Value, line};
-use kiseki_machine::{Machine, MachineError, State};
+use kiseki_machine::{Machine, MachineError, QueueHealth, State};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -51,6 +51,204 @@ pub struct PluginCall {
     pub command: String,
     /// Every parameter of the manifest, in its order.
     pub params: Vec<(String, Value)>,
+    /// The command runs beside the motion (`during-job` in the manifest);
+    /// `None`: it has the machine to itself.
+    pub still: Option<Still>,
+}
+
+/// How a command that promised not to move runs. Its session takes no
+/// operation, and its plugin nothing else that changes the machine but the
+/// controls of its stages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Still {
+    /// The controls that it sets hold from the first move queued after it.
+    /// Else from the next move handed to the motors.
+    pub in_order: bool,
+    /// The longest wait for a plugin that is starting; `None`: as for any
+    /// command.
+    pub wait: Option<Duration>,
+}
+
+/// The longest that a job waits for a command beside its motion.
+const STILL_MAX: Duration = Duration::from_secs(1);
+/// The same with nothing in motion, where the wait stops nothing.
+const STILL_IDLE_MAX: Duration = Duration::from_secs(5);
+/// Left of the time to the next move that is due.
+const STILL_SPARE: Duration = Duration::from_millis(100);
+/// What all commands together may hold up the start of a run of motion.
+const STILL_RESERVE: Duration = Duration::from_millis(100);
+/// After a command that ran out of time the queue has recovered with this much time to the next move that is due.
+const RECOVERED: Duration = Duration::from_millis(500);
+/// What a job with such commands has in hand when its motion begins, or one
+/// right after the start would find no time.
+const STILL_START: Duration = Duration::from_millis(200);
+/// No command is begun with less time than this: its plugin could hardly
+/// answer.
+const STILL_LEAST: Duration = Duration::from_millis(20);
+/// Why one is not begun.
+const NO_TIME: &str = "too little motion is queued to wait for its plugin";
+
+/// Before a job (`begins`) and after it: what its motion begins with, if the
+/// config has commands that run beside it.
+pub(crate) fn job_starts_with(m: &Machine, begins: bool) {
+    let mut all = m.config().plugins.iter().flat_map(|p| &p.manifest.commands);
+    if all.any(|c| c.during_job) {
+        m.begin_motion_with(if begins { STILL_START } else { Duration::ZERO });
+    }
+}
+
+/// How long a job may still wait for commands beside its motion, so that they
+/// never stop it, however many there are.
+#[derive(Debug)]
+pub(crate) struct Patience {
+    /// What is left of [`STILL_RESERVE`] for holding up the start of the
+    /// motion.
+    reserve: Duration,
+    /// The runs of motion before the one whose start that is.
+    run: Option<u64>,
+    /// The last command ran out of time: none is begun before the queue has
+    /// recovered.
+    late: bool,
+}
+
+impl Default for Patience {
+    fn default() -> Self {
+        Self {
+            reserve: STILL_RESERVE,
+            run: None,
+            late: false,
+        }
+    }
+}
+
+impl Patience {
+    /// How long the job may wait for a command now, and how much of that is not
+    /// taken from the reserve; `None`: not at all. `runs`: how many runs of
+    /// motion have begun.
+    fn now(&mut self, q: &QueueHealth, runs: u64) -> Option<(Duration, Duration)> {
+        if q.idle || (q.gathering && self.run != Some(runs)) {
+            // The next run, also after a command that was late in the last.
+            *self = Self {
+                run: q.gathering.then_some(runs),
+                ..Self::default()
+            };
+        }
+        if q.idle {
+            return Some((STILL_IDLE_MAX, STILL_IDLE_MAX));
+        }
+        self.late &= q.spare < RECOVERED;
+        if self.late {
+            return None;
+        }
+        // Measured anew for each command, so that all of them together take no
+        // more than there is.
+        let free = q.spare.saturating_sub(STILL_SPARE).min(STILL_MAX);
+        // What has not begun to move can wait and is not stopped.
+        let most = match q.gathering {
+            true => free.max(self.reserve),
+            false => free,
+        };
+        (most >= STILL_LEAST).then_some((most, free))
+    }
+
+    /// A command took `t` of what [`Self::now`] had said.
+    fn waited(&mut self, t: Duration, (most, free): (Duration, Duration)) {
+        self.reserve = self.reserve.saturating_sub(t.saturating_sub(free));
+        self.late |= t >= most;
+    }
+}
+
+/// Why a command beside a job's motion did not come to its end.
+pub(crate) enum NotRun {
+    /// Its parameters are wrong.
+    Bad(String),
+    /// Its plugin does not run, or did not answer in time.
+    NoAnswer(Unanswered),
+}
+
+/// Why there is no answer, and whether the command had set a control before:
+/// that holds.
+pub(crate) struct Unanswered {
+    why: String,
+    acted: bool,
+}
+
+impl From<String> for Unanswered {
+    fn from(why: String) -> Self {
+        Self { why, acted: false }
+    }
+}
+
+impl std::fmt::Display for Unanswered {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.why)?;
+        match self.acted {
+            true => f.write_str(", after it had set a control, which holds"),
+            false => Ok(()),
+        }
+    }
+}
+
+/// The commands beside its motion that a job went on without. The log gets the
+/// first one and a number now and then, in a print of any length a few lines.
+#[derive(Debug)]
+pub(crate) struct Skipped {
+    /// How many of each command, and how many of these had set a control.
+    count: BTreeMap<String, (u64, u64)>,
+    /// Those that the log does not have yet.
+    untold: u64,
+    /// The next entry comes no sooner, and the one after that when `pause` has
+    /// passed: it doubles.
+    next: Option<Instant>,
+    pause: Duration,
+}
+
+impl Default for Skipped {
+    fn default() -> Self {
+        Self {
+            count: BTreeMap::new(),
+            untold: 0,
+            next: None,
+            pause: Duration::from_secs(60),
+        }
+    }
+}
+
+impl Skipped {
+    /// The job goes on without a line of `command`, for the reason `why`: what
+    /// to log, if it is time for it.
+    pub(crate) fn note(&mut self, now: Instant, command: &str, why: &Unanswered) -> Option<String> {
+        let n = self.count.entry(command.into()).or_default();
+        *n = (n.0 + 1, n.1 + u64::from(why.acted));
+        if self.next.is_some_and(|t| now < t) {
+            self.untold += 1;
+            return None;
+        }
+        self.next = Some(now + self.pause);
+        self.pause *= 2;
+        let more = match std::mem::take(&mut self.untold) {
+            0 => String::new(),
+            n => format!(" ({n} more since the last such entry)"),
+        };
+        Some(format!(
+            "{command}: {why}; the print goes on without it{more}"
+        ))
+    }
+
+    /// For the end of the job: how many lines of which command.
+    pub(crate) fn summary(&self) -> Option<String> {
+        let one = |(command, (n, acted)): (&String, &(u64, u64))| match acted {
+            0 => format!("{command} {n}"),
+            a => format!("{command} {n} ({a} after it had set a control, which holds)"),
+        };
+        let each: Vec<_> = self.count.iter().map(one).collect();
+        (!each.is_empty()).then(|| {
+            format!(
+                "plugin commands skipped, the print went on without them: {}",
+                each.join(", ")
+            )
+        })
+    }
 }
 
 /// What a session wants next.
@@ -70,6 +268,8 @@ pub trait PluginSession {
     /// Whether its driver has a timer running or has sent anything since
     /// the last look.
     fn heard(&mut self) -> bool;
+    /// Whether a command beside the motion has set a control.
+    fn acted(&self) -> bool;
     /// The answer to the last [`SessionNext::Op`]. After an error the calls
     /// received before it went out are answered `cancelled`, not run.
     fn answer(&mut self, m: &Machine, r: Result<Vec<String>, String>);
@@ -97,6 +297,8 @@ pub trait PluginSession {
 pub trait PluginHost: Send + Sync {
     /// Start `call` in a new session, or why it cannot run.
     fn invoke(&self, call: PluginCall) -> Result<Box<dyn PluginSession>, String>;
+    /// A warning for the event log.
+    fn warn(&self, text: &str);
 }
 
 /// A shared [`PluginHost`] (an [`Interpreter`] field).
@@ -117,9 +319,15 @@ pub fn parse_line_with(cfg: &PrinterConfig, text: &str) -> Result<Option<Command
             line::text_line(text, &|n| cfg.plugin_command(n).is_some())
     {
         let args = args.map_err(|e| format!("{name}: {e}"))?;
-        return Ok(Some(Command::Plugin { name, args }));
+        return Ok(Some(plugin_call(cfg, name, args)));
     }
     parse_line(text)
+}
+
+/// A call of the plugin command `name` of `cfg`.
+pub(crate) fn plugin_call(cfg: &PrinterConfig, name: String, args: Vec<Arg>) -> Command {
+    let still = cfg.plugin_command(&name).is_some_and(|(_, c)| c.during_job);
+    Command::Plugin { name, args, still }
 }
 
 /// Bind a call of the plugin command `name` (`job`: the job's state word).
@@ -143,6 +351,7 @@ pub fn bind(
         plugin: p.name.clone(),
         command: name.to_string(),
         params,
+        still: None,
     })
 }
 
@@ -298,12 +507,55 @@ impl Interpreter {
         job: &str,
     ) -> Result<Box<dyn PluginSession>, MachineError> {
         let call = bind(m, self, name, args, job).map_err(MachineError::Refused)?;
-        let host = self
-            .plugins
-            .as_ref()
-            .ok_or_else(|| format!("plugin {} is not running", call.plugin));
-        host.and_then(|h| h.0.invoke(call))
+        self.invoke(call)
             .map_err(|e| MachineError::Refused(format!("{name}: {e}")))
+    }
+
+    /// A warning about a command beside the motion, for the event log.
+    pub(crate) fn warn_beside(&self, text: &str) {
+        if let Some(p) = &self.plugins {
+            p.0.warn(text);
+        }
+    }
+
+    fn invoke(&self, call: PluginCall) -> Result<Box<dyn PluginSession>, String> {
+        match &self.plugins {
+            Some(h) => h.0.invoke(call),
+            None => Err(format!("plugin {} is not running", call.plugin)),
+        }
+    }
+
+    /// Run the plugin command `name` beside the motion of the job in the
+    /// state `job`, which feeds the queue no more until this returns: as long
+    /// as `patience` has at most, the start of its plugin included.
+    /// `in_order`: see [`Still`]. `stop`: why the job has to go on at once. The
+    /// inner result is the command's own.
+    pub(crate) fn run_still(
+        &self,
+        m: &Machine,
+        (name, args): (&str, &[Arg]),
+        job: &str,
+        in_order: bool,
+        patience: &mut Patience,
+        stop: &dyn Fn() -> Option<String>,
+    ) -> Result<Result<Vec<String>, String>, NotRun> {
+        let mut call = bind(m, self, name, args, job).map_err(NotRun::Bad)?;
+        let q = m.queue_health();
+        let Some((most, free)) = patience.now(&q, m.motion_stats().runs) else {
+            return Err(NotRun::NoAnswer(NO_TIME.to_string().into()));
+        };
+        call.still = Some(Still {
+            in_order,
+            wait: Some(most),
+        });
+        let from = m.clock().now();
+        if q.gathering {
+            m.motion_follows(most);
+        }
+        let r = self.invoke(call).map_err(|e| NotRun::NoAnswer(e.into()));
+        let r = r.and_then(|mut s| still_end(m, &mut *s, (from, most), stop));
+        patience.waited(m.clock().elapsed(from), (most, free));
+        r
     }
 
     /// Run a plugin command to its end (outside a job).
@@ -312,15 +564,32 @@ impl Interpreter {
         m: &Machine,
         name: &str,
         args: &[Arg],
+        still: bool,
     ) -> Result<Option<String>, MachineError> {
+        let refused = |e: String| MachineError::Refused(format!("{name}: {e}"));
+        let text = |out: Vec<String>| (!out.is_empty()).then(|| out.join("\n"));
+        if still {
+            let mut call = bind(m, self, name, args, "none").map_err(MachineError::Refused)?;
+            call.still = Some(Still {
+                in_order: true,
+                wait: None,
+            });
+            let mut s = self.invoke(call).map_err(refused)?;
+            loop {
+                if let Err(why) = self.session_stop(m, &*s) {
+                    s.end(&why);
+                    return Err(refused(why));
+                }
+                if let Some(r) = still_next(m, &mut *s, POLL) {
+                    return r.map(text).map_err(refused);
+                }
+            }
+        }
         // What was queued before the command is not the session's: it runs
         // out first, so that the session's end cannot drop any of it.
         m.wait_idle()?;
         let mut s = self.open_plugin(m, name, args, "none")?;
-        let out = self
-            .run_session(m, &mut *s)
-            .map_err(|e| MachineError::Refused(format!("{name}: {e}")))?;
-        Ok((!out.is_empty()).then(|| out.join("\n")))
+        self.run_session(m, &mut *s).map(text).map_err(refused)
     }
 
     /// Run a session to its end on this (the command) thread, outside a
@@ -559,6 +828,52 @@ impl Interpreter {
             return Err("move: the job is inside an excluded object".into());
         }
         Pieces::cut(m, [p.x, p.y, p.z], p.e, p.feed).map_err(|e| e.to_string())
+    }
+}
+
+/// The end of a command beside a job's motion, `most` after `from` at the
+/// latest: then, and when `stop` says so, it is broken off.
+fn still_end(
+    m: &Machine,
+    s: &mut dyn PluginSession,
+    (from, most): (Instant, Duration),
+    stop: &dyn Fn() -> Option<String>,
+) -> Result<Result<Vec<String>, String>, NotRun> {
+    let not_run = |s: &dyn PluginSession, why: String| {
+        let acted = s.acted();
+        NotRun::NoAnswer(Unanswered { why, acted })
+    };
+    loop {
+        let left = most.saturating_sub(m.clock().elapsed(from));
+        let why = if left.is_zero() {
+            Some(format!("no answer within {:.2} s", most.as_secs_f64()))
+        } else {
+            stop()
+        };
+        if let Some(why) = why {
+            s.end(&why);
+            return Err(not_run(s, why));
+        }
+        s.alive().map_err(|why| not_run(s, why))?;
+        if let Some(r) = still_next(m, s, left.min(POLL)) {
+            return Ok(r);
+        }
+    }
+}
+
+/// The end of a command beside the motion, waiting at most `wait` for it.
+fn still_next(
+    m: &Machine,
+    s: &mut dyn PluginSession,
+    wait: Duration,
+) -> Option<Result<Vec<String>, String>> {
+    match s.next(wait)? {
+        SessionNext::Done(r) => Some(r),
+        // The host has refused it before.
+        SessionNext::Op(_) => {
+            s.answer(m, Err("the command said that it does not move".into()));
+            None
+        }
     }
 }
 

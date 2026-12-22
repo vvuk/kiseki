@@ -456,6 +456,7 @@ fn macros() -> Vec<kiseki_api::MacroInfo> {
             vec![]
         },
         plugin: None,
+        during_job: false,
     };
     vec![
         m("LOAD_FILAMENT", "Heat and load the filament", false),

@@ -13,24 +13,26 @@ stage "lag" kind="motor-offset" lib="lib/liblag_compensation.so" {
     control "enabled" default=1 min=0 max=1
 }
 
-// In a print file each of these waits for the motion to end, which leaves a
-// short stop. The console refuses them while a file prints.
+// A command with `during-job` moves nothing. It runs while a file prints,
+// from the file and from the console, and the motion goes on. Before the two
+// others a print file waits for the motion to end, because a stage can be put
+// on a motor only at rest; the console refuses them while a file prints.
 command "LAG_SET" group="calibration" {
     description "Set the lag of a motor, in seconds, until the plugin starts again"
     param "MOTOR" type="string"
     // The program checks the upper limit, to say more than the number.
     param "LAG" type="number" min=0 description="Seconds, at most 0.01; 0: none"
 }
-command "LAG_GAIN" group="calibration" {
+command "LAG_GAIN" group="calibration" during-job=#true {
     description "Scale the lead of every motor"
     param "GAIN" type="number" min=0 max=1.5
 }
 command "LAG_ENABLE" group="calibration" {
     description "Switch the lead on; also again after it was stopped"
 }
-command "LAG_DISABLE" group="calibration" {
+command "LAG_DISABLE" group="calibration" during-job=#true {
     description "Switch the lead off"
 }
-command "LAG_STATUS" group="calibration" {
+command "LAG_STATUS" group="calibration" during-job=#true {
     description "Say what each motor's lead does"
 }

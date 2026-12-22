@@ -277,6 +277,7 @@ pub(super) fn run(
             Call::StageConfigure(q) => &q.tag,
             _ => "",
         },
+        in_order: matches!(call, Call::StageSet(_)) && super::in_order(s, c),
         allowed,
     };
     if by.tag.len() > MAX_TAG {
@@ -348,11 +349,12 @@ pub(super) fn run(
                 let place = q.motor.as_deref().unwrap_or("any motor");
                 return Err(refused(format!("stage {stage} is not on {place}")));
             }
+            // The names and the ranges.
+            values(st, &q.controls, |_, c| c.default).map_err(refused)?;
             for i in on {
-                let now = &motors[i].1.controls;
-                let keep = |j: usize, c: &Control| now.get(j).copied().unwrap_or(c.default);
-                let v = values(st, &q.controls, keep).map_err(refused)?;
-                let v: Vec<f64> = v.iter().map(|c| c.value).collect();
+                // The others keep what they have or are about to get.
+                let given = |c: &Control| q.controls.get(&c.name).copied();
+                let v: Vec<_> = st.controls.iter().map(given).collect();
                 m.motor_offset_set_controls_for(by, i, &v).map_err(failed)?;
             }
             // During a print: without a wait for the look.

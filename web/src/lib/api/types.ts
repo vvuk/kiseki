@@ -562,6 +562,8 @@ export interface MacroInfo {
   params: MacroParamInfo[];
   /** The plugin declaring this command; absent for a `gcode-macro`. */
   plugin?: string;
+  /** A plugin's command that also runs while a job prints or is paused. */
+  during_job?: boolean;
 }
 export interface MacrosResult {
   macros: MacroInfo[];

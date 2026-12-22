@@ -268,7 +268,7 @@ fn the_motor_leads_by_the_lag() {
 /// With the motors released after a new start of the machine it is there
 /// before anybody asks, so a print is corrected from its first move, through
 /// a homing and a release in its middle. The gain is changed on the way, in
-/// the middle of a straight line, where the motion stops for it.
+/// the middle of a straight line, without a stop.
 #[test]
 fn a_print_is_corrected_from_its_first_move_to_its_last() {
     let (r, c) = up("print");
@@ -290,7 +290,12 @@ fn a_print_is_corrected_from_its_first_move_to_its_last() {
     );
     let t = m.motor_offset_take_trace(X).unwrap();
     let fast: Vec<_> = t.iter().filter(|s| s.vel.abs() > V - 1.0).collect();
-    let runs = fast.chunk_by(|a, b| b.at - a.at < Duration::from_millis(100));
+    let lead = |s: &kiseki_machine::TraceSample| s.applied / s.vel;
+    // Apart in time, or by the change of the gain, which takes its moment.
+    let runs = fast.chunk_by(|a, b| {
+        b.at - a.at < Duration::from_millis(100) && (lead(a) - lead(b)).abs() < 1e-6
+    });
+    let runs = runs.filter(|r| r.len() > 100);
     // In the middle of each cruise, seconds.
     let got: Vec<f64> = runs
         .map(|r| r[r.len() / 2])
@@ -303,21 +308,21 @@ fn a_print_is_corrected_from_its_first_move_to_its_last() {
     assert_eq!(on_x(&c).unwrap().violations, 0);
 }
 
-/// A line of the plugin in a print file waits for the motion to end, as
-/// `M400` does: the toolhead stands in the middle of a straight line. The
-/// plugin's documents say so.
+/// In a print file `LAG_ENABLE` waits for the motion to end, as `M400` does:
+/// the toolhead stands in the middle of a straight line. The commands that
+/// only set controls do not stop it. The plugin's documents say so.
 #[test]
-fn a_command_in_a_print_file_stops_the_motion() {
+fn only_a_command_that_places_stages_stops_a_print() {
     let (r, c) = up_with("stop", LIBRARY, "stepper-x=0.002");
     let m = r.daemon.as_ref().unwrap().handle().machine().unwrap();
     let mut took = Vec::new();
     for (line, runs) in [
         ("M105", 1),
         ("M400", 2),
-        ("LAG_GAIN GAIN=0.5", 2),
-        ("LAG_DISABLE", 2),
         ("LAG_ENABLE", 2),
-        ("LAG_STATUS", 2),
+        ("LAG_GAIN GAIN=0.5", 1),
+        ("LAG_DISABLE", 1),
+        ("LAG_STATUS", 1),
     ] {
         run(&c, "G1 X10 F6000").unwrap();
         run(&c, "M400").unwrap();
@@ -329,7 +334,63 @@ fn a_command_in_a_print_file_stops_the_motion() {
         assert!(last_job(&c).contains("\"state\":\"done\""), "{line}");
     }
     println!("the print with each line: {took:?} s");
-    assert!(took[1..].iter().all(|t| t - took[0] > 0.1), "{took:?}");
+    assert!(took[1..3].iter().all(|t| t - took[0] > 0.1), "{took:?}");
+    // The daemon's own look at a job's end is every 50 ms.
+    assert!(
+        took[3..].iter().all(|t| (t - took[0]).abs() < 0.06),
+        "{took:?}"
+    );
+}
+
+/// The gain is changed by hand while a file prints, and the status right
+/// after a new start of the program says which lag a motor has.
+#[test]
+fn the_gain_changes_by_hand_during_a_print() {
+    let (r, c) = up_with("live", LIBRARY, "stepper-x=0.002");
+    run(&c, "LAG_SET MOTOR=stepper-x LAG=0.001").unwrap();
+    let m = r.daemon.as_ref().unwrap().handle().machine().unwrap();
+    let before = m.motion_stats().runs;
+    m.motor_offset_trace(X, Some(1 << 18)).unwrap();
+    let there = (0..300).map(|i| 10.5 + f64::from(i) * 0.3);
+    let back = there.clone().rev();
+    let text: String = there.chain(back).map(|x| format!("G1 X{x}\n")).collect();
+    std::fs::write(
+        r.dir.join("gcode/job.gcode"),
+        format!("G90\nG1 F1200\n{text}"),
+    )
+    .unwrap();
+    c.call(Call::JobStart(JobStartParams {
+        file: "job.gcode".into(),
+        run: None,
+    }))
+    .unwrap();
+    r.clock.sleep(Duration::from_secs(1));
+    let e = run(&c, "LAG_ENABLE").unwrap_err();
+    assert!(e.message.contains("not allowed from the console"), "{e:?}");
+    let asked = r.clock.now();
+    run(&c, "LAG_GAIN GAIN=0.5").unwrap();
+    assert!(status(&c).contains("gain 0.5: on"), "{}", status(&c));
+    // The loop of the program leaves what the command set.
+    r.clock.sleep(Duration::from_millis(1500));
+    assert_eq!(on_x(&c).unwrap().controls["gain"], 0.5);
+    restart(&r, &c);
+    assert!(
+        status(&c)
+            .ends_with("lag 0.002 s, gain 0.5: on, with a lag of 0.001 s until nothing moves"),
+        "{}",
+        status(&c)
+    );
+    idle(&c);
+    assert!(last_job(&c).contains("\"state\":\"done\""));
+    assert_eq!(m.motion_stats().runs - before, 1, "it never stopped");
+    let t = m.motor_offset_take_trace(X).unwrap();
+    let lead = |s: &kiseki_machine::TraceSample| s.applied / s.vel;
+    let half = t
+        .iter()
+        .find(|s| s.at > asked && s.vel.abs() > 1000.0 && (lead(s) - 0.0005).abs() < 1e-6);
+    let after = half.unwrap().at - asked;
+    println!("the lead is halved after {after:?}");
+    assert!(after < Duration::from_millis(600), "{after:?}");
 }
 
 fn restart(r: &Rig, c: &LocalClient) {

@@ -293,7 +293,8 @@ pub struct StageMotorState {
     /// `disable`, `home`, `fault`, `driver setup` (the motor's position
     /// reference is another one) or `violation`; `null`: it is applied.
     pub muted: Option<String>,
-    /// The live controls.
+    /// The live controls as set last; a move that is queued already may
+    /// still have the ones before.
     pub controls: BTreeMap<String, f64>,
     /// The share of the motion since the stage was configured in which it
     /// was held back because the motor's queue had no room for it, 0 to 1;

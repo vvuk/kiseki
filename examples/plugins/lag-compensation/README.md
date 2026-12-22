@@ -83,11 +83,18 @@ cannot follow is refused with the largest one that fits.
 | `LAG_DISABLE` | Switches the lead off. |
 | `LAG_STATUS` | Says for each motor whether the lead is on, and in what share of the motion it was held back. |
 
-**In a print**, every one of these commands stops the motion for a moment:
-Kiseki waits for the moves before it to end, as `M400` does, and the nozzle
-stands still for about 0.2 s. That can leave a blob, so put the line where
-the nozzle is not on the part. The console refuses the commands while a
-file prints, so the gain cannot be changed by hand then.
+**In a print**, `LAG_GAIN`, `LAG_DISABLE` and `LAG_STATUS` work from the
+file and from the console, and the motion goes on. In the file a change holds
+from the first move after its line, from the console about 0.3 s later. So
+the gain can be changed by hand while a test piece prints. The next print
+starts with the gain set last, also when the print that set it was cancelled
+before it got to the line.
+
+`LAG_SET` and `LAG_ENABLE` put stages on motors, which needs a printer at
+rest. In a file Kiseki waits for the moves before them to end, as `M400`
+does, and the nozzle stands still for about 0.2 s. That can leave a blob, so
+put the line where the nozzle is not on the part. The console refuses these
+two while a file prints.
 
 **All motors lead, or none does.** When the stage of one motor breaks its
 limits or is taken off by hand (`stage.clear` of the API), or one motor

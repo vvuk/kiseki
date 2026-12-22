@@ -477,6 +477,7 @@ pub(crate) fn macros(c: &kiseki_config::PrinterConfig) -> Vec<kiseki_api::MacroI
             group: m.group.clone(),
             params: params(&m.params),
             plugin: None,
+            during_job: false,
         })
         .collect();
     for p in &c.plugins {
@@ -487,6 +488,7 @@ pub(crate) fn macros(c: &kiseki_config::PrinterConfig) -> Vec<kiseki_api::MacroI
             group: m.group.clone(),
             params: params(&m.params),
             plugin: Some(p.name.clone()),
+            during_job: m.during_job,
         }));
     }
     v.sort_by(|a, b| a.name.cmp(&b.name));

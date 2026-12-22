@@ -41,7 +41,9 @@ use kiseki_api::ext::{
 use kiseki_config::macros::Value as PluginValue;
 use kiseki_config::plugin::{Need, PluginConfig};
 use kiseki_gcode::outputs::Beside;
-use kiseki_gcode::plugin::{PluginCall, PluginHost, PluginHostRef, PluginSession, SessionNext};
+use kiseki_gcode::plugin::{
+    PluginCall, PluginHost, PluginHostRef, PluginSession, SessionNext, Still,
+};
 
 #[path = "core_host.rs"]
 mod host;
@@ -166,7 +168,25 @@ pub(super) struct Sessions {
     open: Option<Open>,
     /// The last one that ended, and why.
     ended: Option<(u64, String)>,
+    /// The command beside the motion that was broken off last and that its
+    /// host still works on: until it answers, or has gone on to a later one,
+    /// nothing it asks for is done.
+    owed: BTreeMap<ClientId, Owed>,
 }
+
+/// An answer that a host owes ([`Sessions::owed`]).
+#[derive(Clone, Copy)]
+struct Owed {
+    /// The session of the command.
+    id: u64,
+    since: Instant,
+    /// The log says what to do about it.
+    told: bool,
+}
+
+/// A host that owes an answer for longer than this will hardly give it: a
+/// command that is at work and says nothing for this long is taken for hung.
+const OWED_LONG: Duration = Duration::from_secs(10);
 
 impl Sessions {
     fn begin(
@@ -175,11 +195,12 @@ impl Sessions {
         owner: ClientId,
         host: bool,
         command: bool,
+        still: Option<Still>,
     ) -> Result<u64, String> {
         if let Some(o) = &self.open {
-            // Only a line of a session gets here: one command thread.
+            // A line of the session itself, or of the console in a job.
             return Err(format!(
-                "session {} is open; a session cannot start another plugin command",
+                "session {} is open; no other plugin command can start until it has ended",
                 o.id
             ));
         }
@@ -190,6 +211,8 @@ impl Sessions {
             begun: now,
             host,
             command,
+            still,
+            acted: false,
             inbox: VecDeque::new(),
             current: None,
             close: None,
@@ -215,6 +238,10 @@ struct Open {
     host: bool,
     /// Opened for a plugin's command: it ends with the command.
     command: bool,
+    /// Its command promised not to move ([`kept_still`]).
+    still: Option<Still>,
+    /// That command has set a control.
+    acted: bool,
     inbox: VecDeque<Req>,
     /// The operation that runs.
     current: Option<Current>,
@@ -407,9 +434,40 @@ pub(super) fn intake(s: &Shared, c: ClientId, id: u64, call: Call) {
     }
 }
 
+/// The host `c` has answered its command `id`, or works on it: one before it
+/// that was broken off is over.
+fn goes_on(s: &Shared, c: ClientId, id: u64) {
+    let owed = {
+        let mut g = s.sessions.lock();
+        g.owed.remove(&c).inspect(|&owed| {
+            if id < owed.id {
+                g.owed.insert(c, owed);
+            }
+        })
+    };
+    let Some(owed) = owed.map(|o| o.id).filter(|o| *o < id) else {
+        return;
+    };
+    let plugin = {
+        let hosts = lock(&s.hosts);
+        let mut all = hosts.attached.iter();
+        all.find(|(_, a)| a.client == c).map(|(n, _)| n.clone())
+    };
+    s.event(
+        Level::Warn,
+        format!(
+            "plugin {}: it never answered the command of session {owed}, which was broken off; what it asked for since then was refused. A program answers every ext.invoke",
+            plugin.unwrap_or_default()
+        ),
+    );
+}
+
 /// Whether `r` answers the command that runs on the host `c`, once: only
 /// such an answer goes on to the intake.
 fn answers(s: &Shared, c: ClientId, r: &Response) -> bool {
+    if let Some(id) = r.id {
+        goes_on(s, c, id);
+    }
     let mut g = s.sessions.lock();
     let Some(o) = g.open.as_mut().filter(|o| {
         o.owner == c && o.command && Some(o.id) == r.id && !o.returning && o.broken.is_none()
@@ -448,6 +506,7 @@ pub(super) fn returned(s: &Shared, c: ClientId, r: Response) {
 /// are answered `cancelled`, its host is told, and the command thread stops
 /// what it queued.
 pub(super) fn end(s: &Shared, which: impl Fn(u64, ClientId) -> bool, why: &str) {
+    let told;
     let (id, owner, current, waiting) = {
         let mut g = s.sessions.lock();
         let Some(o) = g
@@ -466,10 +525,24 @@ pub(super) fn end(s: &Shared, which: impl Fn(u64, ClientId) -> bool, why: &str) 
             Req::Returned(_) => None,
         }));
         waiting.extend(o.close.take().map(Some));
-        (o.id, o.owner, current, waiting)
+        let still = o.still.is_some();
+        let end = (o.id, o.owner, current, waiting);
+        if still && !o.returning {
+            let owed = Owed {
+                id: end.0,
+                since: s.clock.now(),
+                told: false,
+            };
+            g.owed.insert(end.1, owed);
+        }
+        // Whoever ran the command says so.
+        told = still;
+        end
     };
     s.sessions.notify_all();
-    s.event(Level::Warn, format!("session {id} ended: {why}"));
+    if !told {
+        s.event(Level::Warn, format!("session {id} ended: {why}"));
+    }
     let e = ApiError::new(ErrorCode::Cancelled, format!("session {id} ended: {why}"));
     if let Some(c) = current.filter(|c| c.logged) {
         console_entry(s, owner, c.text, Vec::new(), Some(e.clone()));
@@ -491,16 +564,16 @@ pub(super) fn end(s: &Shared, which: impl Fn(u64, ClientId) -> bool, why: &str) 
 /// it had ended it itself (`session.close`, or its answer to the command).
 /// On the intake thread, so behind everything it sent.
 pub(super) fn client_left(s: &Shared, c: ClientId, why: &str) {
-    let drives = s
-        .sessions
-        .lock()
-        .open
-        .as_ref()
-        .is_some_and(|o| o.owner == c && !o.closing);
+    let drives = {
+        let g = s.sessions.lock();
+        let o = g.open.as_ref();
+        o.is_some_and(|o| o.owner == c && !o.closing)
+    };
     if drives {
         s.session_gone.store(c.0, Ordering::SeqCst);
         end(s, |_, o| o == c, why);
     }
+    s.sessions.lock().owed.remove(&c);
 }
 
 /// Why the session of a client whose connection closed ends.
@@ -568,6 +641,82 @@ pub(super) fn waits_for_itself(s: &Shared, c: ClientId, call: &Call) -> Option<A
             call.method()
         ),
     ))
+}
+
+/// The refusal of a `call` of the host `c` while its command beside the
+/// motion runs: the host has one thread, so what it asks for then is the
+/// command's. It may read, stop the machine and set the controls of its stages.
+/// Once the command was broken off, only the first two ([`given_up`]).
+fn kept_still(s: &Shared, c: ClientId, call: &Call) -> Option<ApiError> {
+    if matches!(access(call), Access::Free) {
+        return None;
+    }
+    // Only a command that it has taken has a session to call in, and one that
+    // was broken off ends nothing.
+    if let Call::SessionCall(p) = call {
+        let runs = |o: &Open| o.owner == c && o.id == p.session && o.broken.is_none();
+        let taken = s.sessions.lock().open.as_ref().is_some_and(runs);
+        if taken {
+            goes_on(s, c, p.session);
+        }
+    }
+    {
+        // Both under one lock: a command is given up between two looks.
+        let g = s.sessions.lock();
+        if let Err(why) = given_up(&g, c) {
+            let e = format!("{}: {why}", call.method());
+            return Some(ApiError::new(ErrorCode::Cancelled, e));
+        }
+        let runs = |o: &Open| o.owner == c && o.still.is_some() && !o.returning;
+        if matches!(call, Call::StageSet(_)) || !g.open.as_ref().is_some_and(runs) {
+            return None;
+        }
+    }
+    let (code, what) = match call {
+        Call::SessionCall(_) => (ErrorCode::Forbidden, "it can only read and set controls"),
+        _ => (ErrorCode::Busy, "call it afterwards"),
+    };
+    Some(ApiError::new(
+        code,
+        format!(
+            "{}: this plugin runs a command that runs during a job (during-job in plugin.kdl): {what}",
+            call.method()
+        ),
+    ))
+}
+
+/// Refuses what the host `c` asks for when its command beside the motion was
+/// broken off: the print went on without it, and it is not to take effect
+/// later, in this job or another.
+fn given_up(g: &Sessions, c: ClientId) -> Result<(), String> {
+    match g.owed.get(&c) {
+        None => Ok(()),
+        Some(Owed { id, .. }) => Err(format!(
+            "not done: the command of session {id} was broken off, and the plugin has not answered it yet"
+        )),
+    }
+}
+
+/// [`given_up`], asked right before the host `c` sets a control. One that is
+/// let through counts for its command.
+fn may_set(s: &Shared, c: ClientId) -> Result<(), String> {
+    let mut g = s.sessions.lock();
+    given_up(&g, c)?;
+    if let Some(o) = g.open.as_mut().filter(|o| o.owner == c) {
+        o.acted = true;
+    }
+    Ok(())
+}
+
+/// Whether the controls that the host `c` sets now hold from the first move
+/// queued after them ([`Still::in_order`]).
+fn in_order(s: &Shared, c: ClientId) -> bool {
+    let g = s.sessions.lock();
+    let o = g
+        .open
+        .as_ref()
+        .filter(|o| o.owner == c && o.broken.is_none());
+    o.and_then(|o| o.still).is_some_and(|b| b.in_order)
 }
 
 /// The session of the host `c` has begun: what it had queued before would
@@ -680,6 +829,10 @@ impl PluginSession for Held {
         self.with(|o| std::mem::take(&mut o.heard)) == Some(true) || timer
     }
 
+    fn acted(&self) -> bool {
+        self.with(|o| o.acted) == Some(true)
+    }
+
     fn answer(&mut self, m: &Machine, r: Result<Vec<String>, String>) {
         let Some((owner, Some(c))) = self.with(|o| (o.owner, o.current.take())) else {
             return;
@@ -758,7 +911,7 @@ impl Drop for Held {
             }
             over
         };
-        if let Some(o) = over {
+        if let Some(o) = over.filter(|o| o.still.is_none()) {
             self.s.event(
                 Level::Info,
                 format!(
@@ -788,7 +941,7 @@ impl CommandThread {
             .map(|a| a.out.clone());
         let is_host = host.is_some();
         let now = s.clock.now();
-        let begun = s.sessions.lock().begin(now, client, is_host, false);
+        let begun = s.sessions.lock().begin(now, client, is_host, false, None);
         let mut h = match begun {
             Ok(n) => Held::new(s.clone(), n, host),
             Err(e) => {
@@ -1142,12 +1295,12 @@ fn starting(s: &Shared, plugin: &str) -> bool {
         || !matches!(state, Some(HostStatus::Restarting | HostStatus::Failed))
 }
 
-/// Wait for the host of `plugin` if it is starting, [`START_WAIT`] at most:
+/// Wait for the host of `plugin` if it is starting, `most` ([`START_WAIT`]):
 /// a command right after the daemon's start or a reload finds it. An error:
 /// the caller's command was stopped meanwhile. On the command thread,
 /// without a lock.
-pub(super) fn await_start(s: &Shared, plugin: &str) -> Result<(), String> {
-    let until = s.clock.now() + START_WAIT;
+pub(super) fn await_start(s: &Shared, plugin: &str, most: Option<Duration>) -> Result<(), String> {
+    let until = s.clock.now() + most.unwrap_or(START_WAIT);
     while starting(s, plugin) && s.clock.now() < until {
         if s.queue.lock().aborted {
             return Err(ABORTED.into());
@@ -1167,7 +1320,7 @@ pub(super) fn await_start(s: &Shared, plugin: &str) -> Result<(), String> {
 impl PluginHost for ExtHosts {
     fn invoke(&self, call: PluginCall) -> Result<Box<dyn PluginSession>, String> {
         let s = self.0.upgrade().ok_or("the daemon has ended")?;
-        await_start(&s, &call.plugin)?;
+        await_start(&s, &call.plugin, call.still.and_then(|b| b.wait))?;
         // Held over both steps: a host that goes meanwhile ends the session.
         let hosts = lock(&s.hosts);
         let a = hosts
@@ -1187,7 +1340,33 @@ impl PluginHost for ExtHosts {
         }
         let client = a.client;
         let now = s.clock.now();
-        let h = s.sessions.lock().begin(now, client, true, true)?;
+        let h = {
+            let mut g = s.sessions.lock();
+            // Outside a job it waits its turn, as any command does.
+            let waits = call.still.is_none_or(|b| b.wait.is_none());
+            if !waits && let Some(o) = g.owed.get_mut(&client) {
+                // It cannot show in a job that it has gone on: a job does not
+                // call it, or each call could cost the print a wait.
+                let tell = !o.told && now.saturating_duration_since(o.since) >= OWED_LONG;
+                o.told |= tell;
+                let id = o.id;
+                drop(g);
+                if tell {
+                    s.event(
+                        Level::Warn,
+                        format!(
+                            "plugin {}: it has not answered the command of session {id}, which was broken off, so its commands that run during a print are skipped in this print and the next ones. To end this, call one of its commands while nothing prints, or restart it (ext.restart)",
+                            call.plugin
+                        ),
+                    );
+                }
+                return Err(format!(
+                    "plugin {} still works on a command that was broken off",
+                    call.plugin
+                ));
+            }
+            g.begin(now, client, true, true, call.still)?
+        };
         let p = ExtInvokeParams {
             command: call.command,
             params: call
@@ -1204,6 +1383,12 @@ impl PluginHost for ExtHosts {
         let held = Held::new(s.clone(), h, Some(out));
         give_back(&s, client);
         Ok(Box::new(held))
+    }
+
+    fn warn(&self, text: &str) {
+        if let Some(s) = self.0.upgrade() {
+            s.event(Level::Warn, text);
+        }
     }
 }
 
@@ -1630,13 +1815,25 @@ impl Bridge {
             // The next process is started only after this connection counts
             // as closed: what is allowed here comes before all of its calls.
             _ => self.permit(call).and_then(|()| {
-                stage::run(&self.s, &config, client, call, bytes, None, &|| match &self
-                    .out
-                    .lock()
-                    .closed
-                {
-                    None => Ok(()),
-                    Some(why) => Err(format!("the program that asked has ended: {why}")),
+                let sets = matches!(call, Call::StageSet(_));
+                // A set of several motors is let through or refused as one.
+                let asked = std::cell::Cell::new(!sets);
+                let late = std::cell::Cell::new(false);
+                let allowed = || {
+                    if let Some(why) = &self.out.lock().closed {
+                        return Err(format!("the program that asked has ended: {why}"));
+                    }
+                    match asked.replace(true) {
+                        true => Ok(()),
+                        false => may_set(&self.s, client).inspect_err(|_| late.set(true)),
+                    }
+                };
+                let r = stage::run(&self.s, &config, client, call, bytes, None, &allowed);
+                r.map_err(|mut e| {
+                    if late.get() {
+                        e.code = ErrorCode::Cancelled;
+                    }
+                    e
                 })
             }),
         };
@@ -1668,6 +1865,10 @@ impl Bridge {
     }
 
     fn permit(&self, call: &Call) -> Result<(), ApiError> {
+        let client = lock(&self.me).as_ref().map(|m| m.1);
+        if let Some(e) = client.and_then(|c| kept_still(&self.s, c, call)) {
+            return Err(e);
+        }
         let me = lock(&self.me);
         let Some((p, _)) = me.as_ref() else {
             return Err(ApiError::new(ErrorCode::Forbidden, "no plugin"));

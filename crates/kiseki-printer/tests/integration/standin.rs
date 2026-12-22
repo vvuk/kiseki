@@ -128,6 +128,7 @@ fn frame(mut s: &UnixStream, kind: FrameKind, bytes: &[u8]) {
 fn api(e: Error) -> ApiError {
     match e {
         Error::Api(e) => e,
+        Error::Cancelled(why) => ApiError::new(ErrorCode::Cancelled, why),
         e => ApiError::new(ErrorCode::Io, e.to_string()),
     }
 }

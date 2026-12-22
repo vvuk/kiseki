@@ -3297,8 +3297,27 @@ impl Machine {
     /// Queue health now (motion queued ahead, per-device buffered time).
     pub fn queue_health(&self) -> crate::QueueHealth {
         let g = lock(&self.inner);
-        let pending = self.queue.lock().pending.len();
-        g.engine.health(g.clock().now(), pending)
+        let now = g.clock().now();
+        g.engine.health(now, &self.queue.lock(), self.qopts.horizon)
+    }
+
+    /// From now on motion begins only with `more` queued beyond what a start
+    /// needs, so that [`crate::QueueHealth::spare`] is about that from its first
+    /// moment. As without it, motion begins with less when no move has come for a
+    /// moment, or on a flush.
+    pub fn begin_motion_with(&self, more: Duration) {
+        self.queue.lock().start_with = more;
+    }
+
+    /// More motion will be queued, within `within` from now. What is queued and
+    /// has not begun ([`crate::QueueHealth::gathering`]) waits that long for it;
+    /// begun at once, it would be planned to its stop. A flush or the next move
+    /// ends the wait.
+    pub fn motion_follows(&self, within: Duration) {
+        let mut s = self.queue.lock();
+        if !s.idle {
+            s.last_push = Some(self.clock().now() + within);
+        }
     }
 
     /// The print-time queue options in force.
@@ -3365,7 +3384,7 @@ impl Machine {
             .iter()
             .map(|i| match i {
                 Item::Move(m) => crate::queue::min_duration(m),
-                Item::Action(..) => 0.0,
+                Item::Action(..) | Item::Controls(_) => 0.0,
             })
             .sum();
         waiting < crate::queue::PENDING_AHEAD.as_secs_f64()
@@ -5905,6 +5924,7 @@ impl Inner {
             // Every fault, under the machine lock: pending items are
             // dropped, queue callers and waiters get the error, the motion
             // thread drops its window at its next pass.
+            self.settle_offset_controls();
             let mut s = self.queue.lock();
             s.pending.clear();
             s.tail = None;

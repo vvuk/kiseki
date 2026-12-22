@@ -427,6 +427,16 @@ impl MotionStats {
 pub(crate) enum Item {
     Move(MoveSpec),
     Action(Duration, PrintAction),
+    /// Controls of motor-offset stages, for the moves queued after it.
+    Controls(Vec<ControlsAt>),
+}
+
+/// Controls that a motor's stage gets at a place in the queue.
+pub(crate) struct ControlsAt {
+    pub motor: usize,
+    /// [`crate::offset::OffsetSlot::ask`].
+    pub number: u64,
+    pub values: Vec<Option<f64>>,
 }
 
 /// Shared between the command thread and the motion thread.
@@ -441,6 +451,8 @@ pub(crate) struct QueueState {
     pub stop: bool,
     pub flush: bool,
     pub last_push: Option<Instant>,
+    /// [`crate::Machine::begin_motion_with`].
+    pub start_with: Duration,
     /// No run, nothing in the window or pending.
     pub idle: bool,
     /// Bumped on every fault that dropped queued motion.
@@ -507,6 +519,7 @@ impl QueueState {
             stop: false,
             flush: false,
             last_push: None,
+            start_with: Duration::ZERO,
             idle: true,
             fault_gen: 0,
             fault: None,
@@ -531,6 +544,8 @@ struct WinItem {
     exempt: bool,
     spec: MoveSpec,
     after: Vec<(Duration, PrintAction)>,
+    /// For the moves behind it.
+    controls: Vec<ControlsAt>,
     /// The rest of a dwell inside a run whose first part is committed:
     /// the print time the dwell started at (`machine.skip_dwell` may end
     /// it; [`DWELL_PIECE`]).
@@ -862,7 +877,8 @@ impl Engine {
     /// Queue health now: motion ahead of the devices (committed and
     /// planned), and per device the queued motion at the last measurement
     /// (`None` while no run streams).
-    pub(crate) fn health(&self, now: Instant, pending: usize) -> QueueHealth {
+    pub(crate) fn health(&self, now: Instant, q: &QueueState, horizon: Duration) -> QueueHealth {
+        let pending = q.pending.len();
         let planned: f64 = self.plan.iter().map(|p| p.1.duration()).sum();
         let (committed, streaming) = match &self.run {
             Some(r) if r.started && now >= r.epoch => {
@@ -871,7 +887,15 @@ impl Engine {
             Some(r) => (r.committed_end, false),
             None => (0.0, false),
         };
+        let waiting = q.pending.iter().map(|i| match i {
+            Item::Move(m) => min_duration(m),
+            Item::Action(..) | Item::Controls(_) => 0.0,
+        });
+        let end = (final_stop(self.plan.iter().map(|p| &p.1)) - waiting.sum::<f64>()).max(0.0);
+        let spare = committed + planned - end - horizon.as_secs_f64();
         QueueHealth {
+            spare: Duration::from_secs_f64(spare.clamp(0.0, 1e6)),
+            gathering: self.run.is_none() && !(self.window.is_empty() && q.pending.is_empty()),
             idle: !self.active() && pending == 0,
             ahead: Duration::from_secs_f64((committed + planned).clamp(0.0, 1e6)),
             pending,
@@ -883,6 +907,23 @@ impl Engine {
                 .collect(),
         }
     }
+}
+
+/// The time of the moves at the end of `plan` that would be faster, or not end
+/// at rest, if another move followed: back to the one in which the slowing down
+/// to the end begins. A move is handed out as a whole.
+fn final_stop<'a>(plan: impl DoubleEndedIterator<Item = &'a Trapezoid>) -> f64 {
+    let mut t = 0.0;
+    for p in plan.rev() {
+        if t > 0.0 && p.t3 <= 0.0 {
+            break;
+        }
+        t += p.duration();
+        if p.t1 + p.tc > 1e-9 {
+            break;
+        }
+    }
+    t
 }
 
 impl Engine {
@@ -940,6 +981,14 @@ pub struct QueueHealth {
     /// Motion queued ahead of the devices: committed (sent or about to
     /// be) plus planned in the lookahead window.
     pub ahead: Duration,
+    /// How long the next move may be waited for before the motion slows down
+    /// for the lack of it: until the first move that belongs to the stop at the
+    /// end of the plan is within the commit horizon (somewhat longer when
+    /// moves are pending). 0 when idle.
+    pub spare: Duration,
+    /// Motion is queued and has not begun
+    /// ([`Machine::motion_follows`](crate::Machine::motion_follows)).
+    pub gathering: bool,
     /// Items the motion thread has not pulled into its window yet.
     pub pending: usize,
     /// Per device: the queued motion it held at the last measurement, s
@@ -1045,6 +1094,7 @@ impl Inner {
         self.engine.offset_violation = None;
         self.engine.excite = None;
         self.engine.stats.last_fault = Some(reason.to_string());
+        self.settle_offset_controls();
         let mut s = q.lock();
         let had = had || !s.pending.is_empty();
         s.pending.clear();
@@ -1123,6 +1173,7 @@ impl Inner {
     /// after it dropped. The kept moves are committed without the guard
     /// (they feed at most the stopping distance's filament).
     fn stop_window(&mut self, eng: &mut Engine) -> Result<(), Lost> {
+        self.settle_offset_controls();
         let v0 = eng.run.as_ref().map_or(0.0, |r| r.committed_exit);
         let mut v2 = v0 * v0;
         let mut kept = VecDeque::new();
@@ -1178,6 +1229,7 @@ impl Inner {
                 exempt: true,
                 spec,
                 after: Vec::new(),
+                controls: Vec::new(),
                 dwell_start: None,
             });
         }
@@ -1228,6 +1280,7 @@ impl Inner {
             .back()
             .map(|w| w.spec)
             .or_else(|| eng.run.as_ref().and_then(|r| r.last_spec));
+        self.settle_offset_controls();
         let mut s = q.lock();
         s.pending.clear();
         s.tail = end.map(|m| m.end);
@@ -1325,7 +1378,7 @@ impl Inner {
             }
         }
         // Pull queued items into the window.
-        let (flush, quiet, more) = {
+        let (flush, quiet, more, start_with) = {
             let mut s = q.lock();
             let mut pulled = false;
             let mut planned: Option<f64> = None;
@@ -1381,10 +1434,17 @@ impl Inner {
                             exempt: false,
                             spec,
                             after: Vec::new(),
+                            controls: Vec::new(),
                             dwell_start: None,
                         });
                         eng.dirty = true;
                     }
+                    // Behind the window's last move; without one, all that
+                    // is left to commit comes after it.
+                    Item::Controls(c) => match eng.window.back_mut() {
+                        Some(w) => w.controls.extend(c),
+                        None => self.offset_controls_due(&c),
+                    },
                     Item::Action(lead, f) => {
                         if let Some(w) = eng.window.back_mut() {
                             w.after.push((lead, f));
@@ -1403,11 +1463,12 @@ impl Inner {
                 .is_none_or(|t| clk.elapsed(t) >= self.opts.queue.gather);
             let flush = s.flush;
             let more = !s.pending.is_empty();
+            let start_with = s.start_with;
             if pulled {
                 drop(s);
                 q.notify_all();
             }
-            (flush, quiet, more)
+            (flush, quiet, more, start_with)
         };
         // An abort raised before the dwell was taken just above (its kick
         // already consumed): the dwell ends now, not after its whole time
@@ -1448,7 +1509,7 @@ impl Inner {
             let n = eng.plan.len().saturating_sub(1);
             let planned: f64 = eng.plan.iter().take(n).map(|p| p.1.duration()).sum();
             let full = eng.window.len() >= self.opts.queue.window_moves
-                || planned >= self.opts.queue.horizon.as_secs_f64();
+                || planned >= (self.opts.queue.horizon + start_with).as_secs_f64();
             if !(full || flush || quiet) {
                 let s = q.lock();
                 let at = s.last_push.map(|t| t + self.opts.queue.gather);
@@ -1729,6 +1790,7 @@ impl Inner {
         if idle && !s.idle {
             s.idle = true;
             s.flush = false;
+            self.settle_offset_controls();
             // The queued view stays the commanded pose (the motors stand
             // within half a microstep of it).
             drop(s);
@@ -2259,6 +2321,7 @@ impl Inner {
                         exempt: false,
                         spec: head,
                         after: Vec::new(),
+                        controls: Vec::new(),
                         dwell_start: (!first).then_some(start),
                     };
                     self.commit_move(eng, w, sp, tr, false)?;
@@ -2374,6 +2437,7 @@ impl Inner {
                 }
             }
         }
+        self.offset_controls_due(&w.controls);
         if !run.shape_init {
             run.shape_init = true;
             let mut sh = self.shaping;
@@ -3022,7 +3086,27 @@ pub(crate) fn junction_for(prev: Option<&MoveSpec>, m: &MoveSpec, c: &Cornering)
 
 #[cfg(test)]
 mod tests {
-    use super::extend_ticks;
+    use super::{Trapezoid, extend_ticks, final_stop};
+
+    /// The slowing down over several moves counts as a whole, with the move
+    /// that it begins in; one before it that slows down for a corner does not.
+    #[test]
+    fn the_stop_at_the_end_of_a_plan() {
+        let t = |l, v0, v1| Trapezoid::new(l, v0, v1, 100.0, 1000.0);
+        let v = |back: f64| (2.0 * 1000.0 * back).sqrt();
+        let corner = t(10.0, 100.0, 20.0);
+        let cruise = t(10.0, 100.0, 100.0);
+        let begins = t(2.0, 100.0, v(4.0));
+        let slows = [t(2.0, v(4.0), v(2.0)), t(2.0, v(2.0), 0.0)];
+        let sum = |all: &[&Trapezoid]| all.iter().map(|t| t.duration()).sum::<f64>();
+        let plan = [&corner, &cruise, &begins, &slows[0], &slows[1]];
+        let got = final_stop(plan.into_iter());
+        let want = sum(&plan[2..]);
+        assert!((got - want).abs() < 1e-9, "{got} {want}");
+        let one = t(50.0, 0.0, 0.0);
+        assert!((final_stop([&corner, &one].into_iter()) - one.duration()).abs() < 1e-9);
+        assert_eq!(final_stop(std::iter::empty()), 0.0);
+    }
 
     #[test]
     fn stream_ticks_extend_across_the_u32_wrap() {

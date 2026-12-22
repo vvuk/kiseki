@@ -8,7 +8,8 @@
 //!
 //! [`Plugin`] holds what should be, `Printer::stages` says what is, and
 //! [`Plugin::look_after`] makes the second like the first. A command changes
-//! what should be and then has `look_after` do the rest.
+//! what should be and then has `look_after` do the rest, or sets the controls
+//! itself when it runs during a print.
 
 use kiseki_ext::kiseki_api::objects::{ObjectsGetParams, ObjectsGetResult, ObjectsListResult};
 use kiseki_ext::{
@@ -245,15 +246,19 @@ impl Plugin {
     fn set_controls(&self, p: &mut Printer) -> Result<(), Error> {
         let on = on_motors(p)?;
         let enabled = if self.leads(&on) { 1.0 } else { 0.0 };
-        let is_set = |s| control(s, "gain") == self.gain && control(s, "enabled") == enabled;
-        if on.iter().all(is_set) {
+        // Only what differs: a change of the other that a print has queued
+        // keeps its place.
+        let mut controls = vec![("gain", self.gain), ("enabled", enabled)];
+        controls.retain(|(name, value)| on.iter().any(|s| control(s, name) != *value));
+        if controls.is_empty() {
             return Ok(());
         }
-        p.set_stage(STAGE, None, &[("gain", self.gain), ("enabled", enabled)])
+        p.set_stage(STAGE, None, &controls)
     }
 
-    /// In a print file Kiseki waits for the motion to end before it calls
-    /// this.
+    /// `LAG_SET` and `LAG_ENABLE` have the printer to themselves, at rest.
+    /// The others have `during-job` in the manifest: they run while the
+    /// printer prints, so they set controls and nothing else.
     fn run(&mut self, p: &mut Printer, c: &Command) -> Result<Vec<String>, Error> {
         match c.name.as_str() {
             "LAG_SET" => {
@@ -269,7 +274,13 @@ impl Plugin {
                     self.motors.insert(name, Motor { lag, placed: true });
                 }
             }
-            "LAG_GAIN" => self.gain = c.param("GAIN")?,
+            "LAG_GAIN" => {
+                let before = std::mem::replace(&mut self.gain, c.param("GAIN")?);
+                // Refused, or too late for the print: the loop in `main` is
+                // not to set it a moment later.
+                self.set_controls(p).inspect_err(|_| self.gain = before)?;
+                return self.status_now(p);
+            }
             "LAG_ENABLE" => {
                 // One that broke its limits is off until it is placed again.
                 let on = on_motors(p)?;
@@ -288,15 +299,24 @@ impl Plugin {
                 let on = on_motors(p)?;
                 self.place_all(p, &on)?;
             }
-            "LAG_DISABLE" => self.enabled = false,
-            "LAG_STATUS" => {}
+            "LAG_DISABLE" => {
+                let before = std::mem::replace(&mut self.enabled, false);
+                self.set_controls(p)
+                    .inspect_err(|_| self.enabled = before)?;
+                return self.status_now(p);
+            }
+            "LAG_STATUS" => return self.status_now(p),
             other => return Err(format!("no command {other}").into()),
         }
         self.look_after(p)?;
         match &self.stopped {
             Some(why) if c.name == "LAG_ENABLE" => Err(why.clone().into()),
-            _ => Ok(self.status(&on_motors(p)?)),
+            _ => self.status_now(p),
         }
+    }
+
+    fn status_now(&self, p: &mut Printer) -> Result<Vec<String>, Error> {
+        Ok(self.status(&on_motors(p)?))
     }
 
     /// The answer to `LAG_STATUS`, from what is on the motors.

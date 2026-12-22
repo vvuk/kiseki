@@ -26,6 +26,7 @@ mod job_drain;
 mod job_room;
 mod job_shaper_restore;
 mod job_shaping;
+mod job_still;
 mod kin_nonlinear;
 mod load_cell;
 mod macros;

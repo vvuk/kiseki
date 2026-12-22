@@ -54,6 +54,7 @@ mod setup_schema;
 mod shutdown_host_lost;
 mod stages;
 mod standin;
+mod still_commands;
 mod token;
 mod toolhead_ids;
 mod upload;

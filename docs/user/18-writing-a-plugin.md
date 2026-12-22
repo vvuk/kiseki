@@ -64,7 +64,7 @@ stage "lag" kind="motor-offset" lib="lib/liblag_compensation.so" {
     control "enabled" default=1 min=0 max=1
 }
 
-command "LAG_GAIN" group="calibration" {
+command "LAG_GAIN" group="calibration" during-job=#true {
     description "Scale the lead of every motor"
     param "GAIN" type="number" min=0 max=1.5
 }
@@ -83,12 +83,20 @@ A `command` is declared with its parameters as a macro is. Kiseki checks
 the values before the program sees them. In a print file, a command of a
 plugin waits for the moves before it to end, as `M400` does, and the
 toolhead stands still until it is done. This leaves a short stop, about
-0.2 s, also for a command that moves nothing. The console refuses a plugin's
-commands while a file prints.
+0.2 s. The console refuses the command while a file prints.
+
+`during-job=#true` is for a command that moves nothing. It runs during a
+print, from the file and from the console, and the motion goes on. Kiseki
+refuses it everything but reading and setting controls. It should answer at
+once: a print skips a command that takes longer than the moves already
+queued, and refuses what it still asks for after that. `set_stage` then
+fails, and the program should go back to its old value, as `LAG_GAIN` does
+([Commands during a print](../config.md#commands-during-a-print)).
 
 A `control` is a number that the program can change without taking the stage
-off, also while the printer moves. A command from a print file still stops
-the motion first.
+off, also while the printer moves. A change from a print file holds from the
+first move after the line, one from the console about 0.3 s later. So
+`LAG_GAIN` is made for finding a value while a test piece prints.
 
 ## The program
 
@@ -138,7 +146,8 @@ the time is up. After each of them `look_after` compares what should be, the
 fields of `Plugin`, with what is, `Printer::stages`, and puts right what
 differs. A command only changes what should be and calls the same function.
 It does not matter what happened in between, which makes this form a good
-one to copy.
+one to copy. The commands with `during-job` set the controls themselves,
+because `look_after` may also put a stage on a motor.
 
 Five habits of the example are worth keeping:
 
@@ -284,5 +293,8 @@ Kiseki may need a new build of the plugin; the event log then says so.
 | "forbidden" | The call needs a word in `needs`. |
 | A stage is refused with a table of speeds | Its offset changes too fast to be sent to the motor at the printer's highest speed. The table has what it needs and what there is. |
 | The print failed and `ks log` names the stage | The offset went beyond what `bounds` promises. |
-| A command is refused while a file prints | The console accepts no plugin command then. Write the command in the print file, where it leaves a short stop. |
-| The motion stops for a moment at a plugin's command in a print file | Kiseki waits for the motion to end before every plugin command. Put the line where the nozzle is not on the part. |
+| A command is refused while a file prints | The console accepts only commands with `during-job` then. Write another one in the print file, where it leaves a short stop. |
+| The motion stops for a moment at a plugin's command in a print file | Kiseki waits for the motion to end before a command without `during-job`. Put the line where the nozzle is not on the part. |
+| `ks log` says that the print goes on without a command | The program did not answer in time, does not run, or the moves were too short to wait for it. The end of the job says how many lines were skipped. |
+| `forbidden` or `busy` in a command with `during-job` | It may only read and set controls. |
+| `cancelled` in a command with `during-job` | The print went on without it. Nothing it asks for is done any more. |
