@@ -94,7 +94,7 @@ not move the reference and the board keeps no step history.
 |---|---|---|
 | host process | Python, with C for step generation | Rust; commands and motion on separate threads, split at the planner |
 | API | the host's socket, with Moonraker in front for web front ends | a typed JSON API in the daemon (Unix socket, WebSocket); each method is queued, immediate or a read, and G-code is one client of the same calls. `ks-moonraker` serves a Moonraker-compatible API in front of it ([Fluidd and Mainsail](16-moonraker-shim.md)). |
-| macros, extensions | macros with templates; Python modules in the host | macros with typed parameters and expressions ([Macros](12-macros.md)); extensions are designed as separate API clients and not built yet |
+| macros, extensions | macros with templates; Python modules in the host | macros with typed parameters and expressions ([Macros](12-macros.md)); plugins are programs of their own that the daemon starts ([Plugins](03i-other-settings.md#plugins)); Python plugins do not run yet |
 | languages, licence | Python and C; GPL-3.0 | Rust on host and board; MPL-2.0 |
 
 ## Implementation

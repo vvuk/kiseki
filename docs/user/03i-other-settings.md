@@ -109,7 +109,13 @@ plugin "shaketune" path="~/kiseki-plugins/shaketune" {
 ```
 
 A `plugin` node names a plugin's directory and sets the options that the
-plugin declares. Kiseki reads the plugin's description and checks the
-config and the macros against it, but plugins do not run yet: every
-plugin command fails with "plugin NAME is not running". "Plugins" in
-[`docs/config.md`](../config.md) describes the files.
+plugin declares. Kiseki reads the plugin's description, checks the config
+and the macros against it, and starts the plugin's program. A plugin can
+move the machine and runs as the same user as Kiseki, with all of Kiseki's
+environment variables, so install only one that you trust. Plugins written in Python do not run yet.
+
+`ks-printer check` says for each plugin whether its program can be started.
+A program that stops by itself is started again, up to five times within
+10 minutes. After that, correct what the event log reports and reload the
+config. "Plugins" in [`docs/config.md`](../config.md) describes the files,
+and how to write a plugin.

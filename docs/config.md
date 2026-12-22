@@ -1768,10 +1768,9 @@ once it has executed).
 
 ## Plugins
 
-The manifest is read and checked
-([plugin-interface-proposal.md](proposals/plugin-interface-proposal.md)
-section 3); nothing starts a plugin's program yet, so every plugin
-command fails "plugin NAME is not running".
+A plugin is a directory with a manifest and a program. The daemon checks
+the manifest when the config loads, starts the program and runs the
+plugin's commands through it.
 
 ```kdl
 plugin "shaketune" path="~/kiseki-plugins/shaketune" {
@@ -1781,7 +1780,7 @@ plugin "shaketune" path="~/kiseki-plugins/shaketune" {
 
 | node | form |
 |---|---|
-| `plugin "name" path="dir"` | top-level, named (one namespace; `remove plugin "name"` as any named node); the name is the manifest's `plugin` name (lower-case letters, digits, `_`; not the first segment of an API method such as `machine` or `job`, and not `ext`); `path` the plugin's directory, relative to the file that declares the node, `~/` for the home directory, or absolute; it holds `plugin.kdl`, a regular file of at most 1 MiB; it is read once, after the layering |
+| `plugin "name" path="dir"` | top-level, named (one namespace; `remove plugin "name"` as any named node); the name is the manifest's `plugin` name (lower-case letters, digits, `_`; not the first segment of an API method such as `machine` or `job`, and not `ext` or `hosts`); `path` the plugin's directory, relative to the file that declares the node, `~/` for the home directory, or absolute; it holds `plugin.kdl`, a regular file of at most 1 MiB; it is read once, after the layering |
 | children `<option> <value>` | one per option the manifest declares (written again, the later one replaces), of its type and inside its `min`/`max`; an option without a `default` must be given; an unknown option is an error that lists the plugin's options |
 
 The manifest, `<path>/plugin.kdl` (its errors name that file):
@@ -1789,7 +1788,7 @@ The manifest, `<path>/plugin.kdl` (its errors name that file):
 | node | form |
 |---|---|
 | `plugin "name" version="..." api=N license="..."` | once, required: all four; `api` inside the daemon's range (0 to 0 today) |
-| `extension python="module"` or `extension exec="path"` | once, optional, exactly one of the two (`exec` relative to the plugin's directory; neither is started yet); required when the manifest has a `command`, `method` or `object` |
+| `extension python="module"` or `extension exec="path"` | once, optional, exactly one of the two (`exec` a program, relative to the plugin's directory; `python` is read but not supported yet: its commands fail); required when the manifest has a `command`, `method` or `object` |
 | `needs "word" ...` | once, optional: `motion`, `excite`, `stream:accel`, `files`, `driver-registers`, `stage`, `overlay`; any other word or a repeated one is an error. What the plugin may call: `motion` every method that changes the machine (sessions, G-code, heaters, fans, jobs), `excite` `resonance.measure`, `stream:accel` `accel.record` and `accel.data`; reads and `estop` need no word; `setup.*`, `machine.recover`, `session.reconnect`, `config.reload` and `files.delete` are refused to every plugin. A line of G-code that does what another word is for needs that word beside `motion`: `SET_TMC_FIELD` and `STALLGUARD_TUNE` need `driver-registers`, `LOAD_CELL_CALIBRATE_DELAY` needs `overlay`, and `M999` is refused to every plugin. The lines inside a macro of the printer config are not looked at: the macro is the owner's, and a plugin with `motion` may call it |
 | `command "NAME" [group=] [visible=] { description "..."; param ... }` | a G-code command: named as a macro (upper case, not a built-in, a control word or a command the G-code layer skips such as `SET_PRINT_STATS_INFO`), its `param` children exactly as a `gcode-macro`'s; no body |
 | `method "verb" class="read\|queued"` | an API method `<plugin>.<verb>` (verb: lower-case words joined by `.`); declared only, not served |
@@ -1805,9 +1804,87 @@ range, a required parameter missing); `printer.ext.<plugin>.<field>` is
 typed from the manifest's `object`, and a field it does not declare is
 an error (a plugin without an `object`, and an extension the config does
 not name, keep the old rule: any key, read as a string). `ks-printer
-check` prints each plugin, what it needs in words, its commands,
-methods, stages and options; `macros.list` lists its commands beside the
+check` prints each plugin, whether its program can be started, what it
+needs in words, its commands, methods, stages and options; `macros.list` lists its commands beside the
 macros, with `plugin` set.
+
+A program that is missing or not executable is no config error, because
+the config may be checked on another computer. The daemon reports it in the
+event log, and the plugin's commands fail with the reason.
+
+### Running a plugin
+
+The daemon starts the program when it starts itself, and runs it as its own
+user. Installing a plugin is trusting it as any other program: `needs`
+limits what it may ask of the printer, not what it may do on the computer.
+
+It gets the environment of the daemon, with every variable that is set
+there.
+
+What the program prints appears in the event log, together with the entries
+it makes there itself: up to 100 at once and one per second after that. The
+rest is dropped, so that it does not push out other events. If the program
+exits or hangs, its
+command fails, the motion comes to a planned stop and the machine stays
+ready. The heaters that the command turned up go off. The daemon starts the
+program again after 1 s, then after 2, 4 and 8 s, and gives up after the
+fifth failure within 10 minutes. A config reload, or the API method
+`ext.restart` with the plugin's name, starts it afresh. `ext.restart` also
+makes the daemon run a program that you have just built again. It is
+refused while the plugin runs a command. A command that is called while the
+program is starting waits for it, up to 5 s.
+
+When the program ends, the daemon also kills the programs it started. If
+the daemon itself is killed, a plugin written with `kiseki-ext` does that.
+A program that has left the plugin's process group stays in either case. So
+do the programs that a plugin in another language started, unless it ends
+them itself.
+
+### Writing a plugin in Rust
+
+The crate `kiseki-ext` (`crates/kiseki-ext`, MPL-2.0) is the program's
+side. Its documentation describes sessions, cancelling and time, and
+`crates/kiseki-ext/examples/tune` is a complete plugin.
+
+1. Make a cargo project of your own that depends on the crate, in the
+   version of your daemon:
+
+   ```toml
+   [dependencies]
+   kiseki-ext = { path = "/path/to/kiseki/crates/kiseki-ext" }
+   ```
+
+2. In `main`, call `Printer::connect("tune", ...)` with the manifest's
+   name, then `serve` with a function that runs the commands. A plugin that
+   also does something of its own, such as setting a value again after
+   every homing, calls `next_command_until` in a loop instead, as the
+   example does.
+3. Build it with `cargo build --release` on the printer's computer, or for
+   its architecture.
+4. Put `plugin.kdl` in a directory, copy the program to the path that
+   `exec=` names and make it executable. If `exec=` names a shell script
+   that starts the program, its last line must be `exec /path/to/program`:
+   otherwise what the plugin started stays when the daemon is killed.
+5. Name the directory with a `plugin` node in the printer config, and look
+   at it with `ks-printer check`.
+
+The program must take the time from `Printer::now` and wait with
+`Printer::sleep`. It may compute for 10 s between two calls while it has a
+session, which a command always has, and for 60 s otherwise. After that the
+daemon takes it for hung and kills it. A computation that was under way when
+a command arrived keeps its 60 s, and the command waits. After 10 s of
+waiting the event log says that the plugin is still busy.
+
+Outside a command the plugin moves the machine in a session of its own,
+`Printer::session`. Opening one fails with the code `busy` when a command
+of the plugin was called first. Serve the command and try again. While the
+plugin has a session, `gcode.run` and every other call that waits in the
+command queue is refused with the same code, because it would wait for the
+session to end. Use the session's own calls, such as `Printer::gcode`.
+
+A program in another language speaks the same protocol, which
+[chapter 9 of the developer guide](dev/09-host.md#sessions-and-extension-hosts)
+describes. It must exit when its standard input ends.
 
 ## Editing the config over the API
 

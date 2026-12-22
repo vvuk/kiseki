@@ -459,8 +459,8 @@ error.
 
 `printer.ext.<extension>.<key>` reads a value that an extension
 publishes. It is a string unless a plugin manifest declares its type,
-and it is checked when it runs, not when the config loads. Extensions do
-not run yet, so reading one is always the error
+and it is checked when it runs, not when the config loads. Extensions
+cannot publish values yet, so reading one is always the error
 "no extension `<name>` is running".
 
 ### Macros run without the daemon
@@ -515,9 +515,11 @@ the plugin declares `FREQ_END` with `max=200`. A macro reads the plugin's
 published values as `printer.ext.<plugin>.<field>`, with the types its
 manifest gives. Front ends list plugin commands beside the macros.
 
-Plugins do not run yet. Every call to a plugin command fails with
-"plugin NAME is not running", and so does the macro or print that made
-it. Nothing else stops, and it is not a fault.
+When the plugin's program is not running, a call fails with "plugin NAME
+is not running" and the reason, and so does the macro or print that made
+it. The same happens when the program stops in the middle of a command: the
+motion comes to a planned stop. Neither is a fault, and the machine stays
+ready.
 
 ## Errors
 

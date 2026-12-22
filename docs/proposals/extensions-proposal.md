@@ -2,7 +2,7 @@
 
 Status: **PROPOSED** (2026-12-03, bean ksk-u9b3; section 4 brought in
 line with the user's macro decisions of the same day). Slice 1 (section
-4) and slice 2 (sessions, the host protocol) are built: see "As built" at
+4), slice 2 (sessions, the host protocol) and the hosts of `exec=` are built: see "As built" at
 the end; the rest is not. The
 user decisions of 2026-12-03 (rows under "Extensions and plugins" in
 [decisions.md](../decisions.md)) are the frame; everything else is PROPOSED
@@ -1278,13 +1278,61 @@ Deviations and choices:
 
 The seams for what comes next:
 
-- A process host (Python, or `exec` from K-751) is a `HostIo` over its
-  socket: `close` kills it. Start, restart and backoff belong to it.
 - A `HostIo` carries `HostMessage::Text` and `HostMessage::Binary`; both
   count in `seen`. A binary message from a host is refused until K-752 and
   K-757 use it. Streams need a bounded lane of their own there: the present
   one ends a host at 4096 waiting messages.
-- `HostIo::recv` must refuse a message above `MAX_HOST_MESSAGE` before it
-  has read it into memory.
 - A handle for a move (K-1279) is a further field of `SessionCallResult`,
   the result type of `session.call` alone.
+
+## As built: `exec` hosts (K-751)
+
+Sections 5.2, 5.4 and 5.7 for a program that a manifest names with
+`extension exec=`, and the client crate `kiseki-ext`. How it works:
+`docs/dev/09-host.md` "Sessions and extension hosts"; for a plugin's
+author: `docs/config.md` "Writing a plugin in Rust". Simulator only.
+
+Where things are:
+
+- `crates/kiseki-ext`: the client crate; `examples/tune` a plugin.
+- `crates/kiseki-printer/src/core_host.rs`: `SocketIo` (the `HostIo` over a
+  socket), the process and the supervisor.
+- `crates/kiseki-api/src/ext.rs`: the frames, `ext.restart`, `HostState`.
+- Tests: `tests/integration/host_process.rs` with the program
+  `test-plugin/main.rs`, and `tests/signal.rs` for a daemon that is killed.
+  The stand-in host of `standin.rs` uses the client crate too.
+
+Deviations and choices:
+
+- The connection is the program's standard input, not `--fd N`: it needs no
+  argument, and passing another descriptor would take `unsafe`.
+- The first step to end a host is to close its connection, before SIGTERM.
+  The daemon waits 1 s for each step, not 2 s.
+- Every end that was not asked for is a crash, an exit with status 0 and a
+  program that is missing included. The pauses are 1, 2, 4 and 8 s; the
+  fifth crash within 10 minutes is the last, so 30 s is never reached.
+- A `config.reload` tries a host again that was given up, also when the
+  config is unchanged. A valid config is needed.
+- `ext.restart` is refused while the host has a session, and to plugins.
+- The state document has `ext.hosts.<plugin>`; the object model has the
+  same as `daemon.ext_hosts`. The plugin name `hosts` is therefore
+  reserved.
+- A plugin with `extension python=` is `failed` with "not supported yet".
+- No host run by hand (`external #true`) is accepted.
+- A host in another language that hangs when the daemon is killed by
+  SIGKILL stays until somebody ends it. The client crate ends its own
+  process and its process group.
+- A host that was at work before its session began keeps the 60 s of a host
+  without a session: the shorter limit would kill a host that does nothing
+  wrong when a command arrives.
+- A host stopped by a signal (SIGSTOP) counts as hung only once it has a
+  message it has not read. One that waits for a long `idle` is ended about
+  10 s after the motion has finished.
+- A supervisor that panics leaves its process unreaped. `ks-printer` ends on
+  any panic, so this concerns only a program that embeds the daemon.
+- The state a host can follow does not show that an axis was homed again
+  while it was homed, nor can a host open a session during a print.
+
+For the Python host: a manifest's `python=` needs only a command line in
+`start` of `core_host.rs`; the process, its frames and its supervision are
+the same.

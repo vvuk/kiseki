@@ -426,7 +426,7 @@ so the tests run it in virtual time. Its threads are:
 | `daemon-publisher` | Every 250 ms and after every command: one look at the machine if its lock is free, the object model and the state document rebuilt, events derived, each subscriber's delta sent. |
 | `daemon-files` | Lists and deletes files, so that directory I/O never sits in front of an emergency stop. |
 | `daemon-journal` | Writes the job journal to disk. |
-| `daemon-ext` | One per extension host: the bridge ("Sessions and extension hosts" below). On a real clock `daemon-ext-read` reads the host beside it. |
+| `daemon-ext` | One per plugin whose program the daemon runs: the supervisor, which is also the bridge to the process ("Sessions and extension hosts" below). On a real clock `daemon-ext-read` reads the host beside it. |
 
 The rest of the process runs in real time, outside any virtual world:
 
@@ -463,7 +463,7 @@ waited out and touches nothing else.
 
 ### Sessions and extension hosts
 
-Code: `core_ext.rs` in `kiseki-printer`, `plugin.rs` in `kiseki-gcode`,
+Code: `core_ext.rs` and `core_host.rs` in `kiseki-printer`, `plugin.rs` in `kiseki-gcode`,
 the wire types in `kiseki_api::ext`. The design is in
 [`docs/proposals/extensions-proposal.md`](../proposals/extensions-proposal.md)
 and
@@ -542,17 +542,86 @@ and serves pause, cancel and console lines between operations. A command
 that fails in a job fails the job. A session cannot start another plugin
 command.
 
-**An extension host** is the process that serves one plugin.
-`DaemonHandle::attach_host` takes the connection to one as a `HostIo`,
-which carries whole messages and says nothing about the process or its
-language. A bridge thread then speaks the host protocol: `ext.hello`,
+**An extension host** is the process that serves one plugin. The daemon
+sees its connection as a `HostIo`, which carries whole messages and says
+nothing about the process or its language. A bridge thread speaks the host protocol: `ext.hello`,
 `ext.yield` and `ext.log` from the host, `ext.invoke`, `ext.cancel` and
 `ext.tick` to it. The host is an ordinary client of the API besides, held
 to the `needs` of its manifest: another call is refused `forbidden`. The
 table `ACCESS` in `core_ext.rs` lists every method, and does not compile
 when a method is missing. `line_access` does the same for a line of G-code
 that has the effect of another word.
-Nothing in `ks-printer` starts such a process.
+
+**The process** (`core_host.rs`). `DaemonOptions::run_plugins`, which
+`ks-printer` sets, gives every plugin with an `extension exec=` a
+*supervisor*: a thread that starts the program, runs the bridge, sees the
+process off and starts it again. A test that leaves the option out passes
+a connection to `DaemonHandle::attach_host` instead.
+
+- The program runs in the plugin's directory, with the daemon's
+  environment and in a process group of its own. Its standard input is one
+  end of a socket pair. No address leads to that socket, so no other
+  process can take the plugin's place, and a host that says hello under
+  another plugin's name is refused. Every other descriptor of the daemon is
+  closed in it. The daemon must therefore open every file and socket
+  close-on-exec in the same system call, because a supervisor can start a
+  program at any moment. The standard library does so. A test looks at all
+  descriptors of a running daemon.
+- A message is a *frame*: one byte for its kind (0 text, 1 binary), its
+  length in four bytes, low byte first, then the message. The daemon reads
+  the length first and ends a host whose message would be larger than
+  1 MiB.
+- What the program prints on standard output and standard error becomes
+  events of the log, "plugin NAME prints: ...". These and its `ext.log`
+  entries share one budget, 100 at once and one per second after that,
+  because the log keeps only 500 events.
+- To end a host the daemon closes the connection. The program has 1 s to
+  exit, then its process group gets SIGTERM, and SIGKILL 1 s later. A hung
+  one gets SIGKILL at once. The group is killed in every case, and with it
+  every program the host started that has not left the group.
+- A host that ends unasked has crashed, whatever its exit status, and so
+  has one that could not be started. The supervisor waits 1 s, 2 s, 4 s and
+  8 s and starts it again. After the fifth crash within 10 minutes it gives
+  up, until `ext.restart` or a `config.reload`.
+- `ext.restart {plugin}` runs on the intake. It is refused while the host
+  has a session, because it would break off the motion.
+- A `config.reload` stops the hosts whose plugin changed or is gone and
+  starts the new ones. The new host of a changed plugin waits until the old
+  process is gone.
+- At a shutdown the bridges end before the machine closes, and the
+  processes are waited for after it. A daemon that is killed closes its
+  connections with it, and a host exits on that. Nobody kills its group
+  then: what it started is its own to end.
+- A plugin command that finds its host starting waits for it, up to 5 s
+  (`await_start`). An abort, a cancelled job and an emergency stop end the
+  wait.
+- On a real clock the bridge notices at once that a process has died. In a
+  virtual world nothing reads a host that has yielded, so the publisher
+  looks at the processes every time it runs.
+
+`ext.hosts` in the state document and `daemon.ext_hosts` in the object
+model give each host's `state` (`starting`, `ready`, `restarting` or
+`failed`), `pid`, `restarts` and `last_error`.
+
+**The client crate** `kiseki-ext` is the host's side for a program in Rust:
+the frames, the yields, sessions, cancelling, daemon time and typed calls,
+on one thread. A second thread only reads the socket. When the daemon has
+gone, it ends a program that has not exited within 2 s, with its process
+group. A program that exits in time kills the rest of its group when it
+drops its `Printer`. A program in another language must see to both itself.
+
+**Waiting for oneself.** A host is one thread that waits for its answers,
+so it must never wait for something that waits for it. Three rules in the
+daemon see to that, in any language:
+
+- While a host has a session, its own calls to the command queue are
+  refused `busy`, `session.open` included (`waits_for_itself`).
+- When a session of a host begins, what the host had in the queue before is
+  taken out and answered `busy` (`give_back`).
+- A host's own `gcode.run` that calls a command of the same plugin fails.
+  A host that sends it without waiting for the answer is refused as well.
+
+How a host shares time with the daemon:
 
 A host works until nothing is ready and then *yields*. In a virtual world
 the bridge reads the host while it holds the world's run token, so time
@@ -560,10 +629,14 @@ stands still until the yield. The host's work takes no virtual time, and a
 test with a host is as repeatable as one without. On a real clock the
 yields tell a host that waits from one that hangs. A host that works for
 10 s in a session, or for 60 s outside one, counts as hung. The time runs
-from the first message it has not yielded after. The thread that reads the
+from the first message it has not yielded after. A host that was already at
+work when its session began keeps the 60 s, or has 10 s from the beginning
+of the session if that is later (`HostLimits::deadline`). When the session
+has waited 10 s for it, the event log says so once. In a virtual world
+the limit is always 10 s of real time. The thread that reads the
 host keeps this watch and closes the connection, because the bridge itself
-can be stuck sending to a host that does not read. In a virtual world
-nothing watches a send. A hung host and one that exits end the same way:
+can be stuck sending to a host that does not read. In a virtual world the
+send has a limit of its own, the same 10 s of real time. A hung host and one that exits end the same way:
 its session is broken off as above, and the plugin's commands fail until
 another host takes its place.
 

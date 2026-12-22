@@ -53,6 +53,7 @@ H723 stays a supported board without a printer.
 | `crates/kiseki-gcode` | G-code layer over the machine; print job runner |
 | `crates/kiseki-api` | wire types of the daemon API (no I/O) |
 | `crates/kiseki-printer` | `ks-printer`: the daemon (`serve`) and its one-shot modes (`check`, `run`, `exec`, `token`, `replay`) |
+| `crates/kiseki-ext` | client library for a plugin's extension in Rust (built outside this repo; small dependency tree) |
 | `crates/kiseki-cli` | `ks`: client of a running daemon (`console`, `tui`, `monitor`, `model`); its lib `kiseki_cli` (client, console runner, editor) is shared with `ks-tui` |
 | `crates/kiseki-tui` | `ks-tui`: the full-screen terminal front end (`ks tui` starts it), with the emergency stop on Ctrl-\ pressed twice |
 | `crates/kiseki-gui` | `ks-gui`: the touchscreen front end (Slint, software renderer, framebuffer); its binary is GPL-3.0, so nothing may depend on it |

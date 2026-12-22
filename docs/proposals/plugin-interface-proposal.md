@@ -4,8 +4,9 @@ Status: **ACCEPTED** (user, 2026-12-14); slices P1a (the manifest at
 config load) and P4a (the `motor-offset` seam in the machine) built, see
 "As built" at the end; the sessions, the host protocol and `needs` are
 built too, see "As built: slice 2" in
-[extensions-proposal.md](extensions-proposal.md). A general plugin
-interface for the host, replacing sections 5.4 and 6 of
+[extensions-proposal.md](extensions-proposal.md), and so are the programs
+that a manifest names with `exec=`, see "As built: `exec` hosts" there. A
+general plugin interface for the host, replacing sections 5.4 and 6 of
 [plugin-proposal-phase-correction.md](plugin-proposal-phase-correction.md)
 (the `kiseki-plugin-abi` vtables). Section 11 lists the decisions.
 
@@ -579,7 +580,7 @@ Decided (user, 2026-12-21):
 
 Section 3 without any plugin code: the manifest is read and checked at
 config load, its commands are in the dispatch, and every call to one
-fails because nothing starts an extension host yet (K-388, K-751). Simulator
+fails unless its extension host runs. Simulator
 only; nothing of it depends on hardware.
 
 Where things are:
@@ -649,8 +650,8 @@ Deviations and choices:
   lower-case words joined by `.`.
 - `extension` is required as soon as the manifest declares a command,
   method or object (nothing else could serve them); a `stage` requires
-  `stage` in `needs`. `exec`, `python` and `lib` are not looked for on
-  disk yet.
+  `stage` in `needs`. `exec` is looked for when `ks-printer check` prints the
+  plugin and when it is started; `python` and `lib` are not.
 - `stream:` takes only `accel`, the one source designed; others join the
   list with their sources.
 - A parameter default may be a `"{expr}"` as in a macro; it is compiled
@@ -660,9 +661,9 @@ Deviations and choices:
   macros: such a call failed every time that line ran before; now the
   config does not load, also when the line never runs (inside an `IF`
   that is never true).
-- Not built: starting a plugin's program, `ext.<plugin>` objects in the model, methods, stages, the web
+- Not built: `ext.<plugin>` objects in the model, methods, stages, the web
   page's treatment beyond the list (the control page shows plugin
-  commands as macro buttons; a click fails "not running").
+  commands as macro buttons).
 
 ## As built: P4a (K-755)
 

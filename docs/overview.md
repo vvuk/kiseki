@@ -48,7 +48,8 @@ motivate a new stack:
 
 What is built and what runs where: [`docs/dev/12-status.md`](dev/12-status.md);
 the host side in detail: [host-architecture.md](host-architecture.md);
-Python extensions are designed, not built.
+A plugin is a program of its own that the daemon starts, written in Rust or
+in any other language that speaks the daemon's protocol. Python extensions are designed, not built.
 
 ### Motion split
 
