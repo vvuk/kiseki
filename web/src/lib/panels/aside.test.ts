@@ -6,7 +6,7 @@
 // A header aside shows whole items or none (stage 3 fix round, finding 5:
 // "below 150 ms for (" was cut mid-figure).
 import { describe, expect, it } from 'vitest';
-import { fitAside } from './aside.svelte';
+import { fitAside } from './aside-slot.svelte';
 
 /** An aside whose items are `w` px wide each (jsdom lays nothing out). */
 function aside(html: string, w = 50) {

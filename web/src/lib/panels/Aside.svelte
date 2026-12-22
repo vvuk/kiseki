@@ -8,7 +8,7 @@
   // Puts its content in the panel frame's header (outside a frame, in
   // place).
   import { onDestroy, type Snippet } from 'svelte';
-  import { useAside } from './aside.svelte';
+  import { useAside } from './aside-slot.svelte';
 
   let { children }: { children: Snippet } = $props();
   const slot = useAside();

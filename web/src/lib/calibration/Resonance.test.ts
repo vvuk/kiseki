@@ -22,9 +22,9 @@ vi.mock('uplot', () => ({
 }));
 
 import Resonance from './Resonance.svelte';
-import type { ResonanceView } from './resonance.svelte';
+import type { ResonanceView } from './resonance-view.svelte';
 import type { ResonanceLastResult, ResonanceResult } from '../api/types';
-import { pctText } from './resonance.svelte';
+import { pctText } from './resonance-view.svelte';
 import { LIST } from '../api/objects-testkit';
 import { checked, configured, delta, events, flagged, lastWith, measuring, refusal, replay, result, reconnect, rig, serve, state, tick, unresolved } from './resonance-kit';
 

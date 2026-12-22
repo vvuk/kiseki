@@ -12,7 +12,7 @@
 <script lang="ts">
   import { onDestroy, untrack, type Snippet } from 'svelte';
   import { provideFault, type App } from '../shell/app.svelte';
-  import { AsideSlot, provideAside } from './aside.svelte';
+  import { AsideSlot, provideAside } from './aside-slot.svelte';
   import { panelDef } from './registry';
   import { loadPanel, loadedPanel } from './types';
 

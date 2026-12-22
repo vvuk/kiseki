@@ -18,7 +18,7 @@
   import { untrack } from 'svelte';
   import ResonancePlot from '../../calibration/ResonancePlot.svelte';
   import { plotModel } from '../../calibration/resonance-plot';
-  import { lastView, pctText, type Axis, type LastView } from '../../calibration/resonance.svelte';
+  import { lastView, pctText, type Axis, type LastView } from '../../calibration/resonance-view.svelte';
   import { capabilityWhy } from '../../control/capabilities';
   import { clock, dash, fmt } from '../../monitor/format';
   import type { PanelProps } from '../types';

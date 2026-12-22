@@ -25,7 +25,7 @@
   import * as Menu from '$lib/ui/dropdown-menu';
   import { NO_OBJECTS } from '../api/objects';
   import { provideFault, type App } from '../shell/app.svelte';
-  import { AsideSlot, fitAside, provideAside } from './aside.svelte';
+  import { AsideSlot, fitAside, provideAside } from './aside-slot.svelte';
   import type { PanelPlace } from './layout';
   import { loadPanel, loadedPanel, type PanelDef } from './types';
 

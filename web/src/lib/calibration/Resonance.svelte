@@ -15,7 +15,7 @@
   import type { ResonanceResult } from '../api/types';
   import ResonancePlot from './ResonancePlot.svelte';
   import { hasMissing, plotModel } from './resonance-plot';
-  import { AXES, CHECK_TTL_MS, ResonanceView, lastView, pctText, type Axis } from './resonance.svelte';
+  import { AXES, CHECK_TTL_MS, ResonanceView, lastView, pctText, type Axis } from './resonance-view.svelte';
 
   let { view = new ResonanceView(useApp()), autostart = true }: { view?: ResonanceView; autostart?: boolean } = $props();
   onMount(() => {

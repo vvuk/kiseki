@@ -8,7 +8,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { ResonanceCheckResult, ResonanceLastResult, ResonanceResult } from '../api/types';
 import { LIST } from '../api/objects-testkit';
 import { hasMissing, plotModel } from './resonance-plot';
-import { BUSY_NOTE, CHECK_TTL_MS, LOST_NOTE, RESONANCE_WANT, differences, lastView, lineFigures, pctText, sweepParams } from './resonance.svelte';
+import { BUSY_NOTE, CHECK_TTL_MS, LOST_NOTE, RESONANCE_WANT, differences, lastView, lineFigures, pctText, sweepParams } from './resonance-view.svelte';
 import { appliedAbove, checked, configured, daemonText, delta, events, fixture, flagged, lastWith, measuring, params, reconnect, refusal, replay, result, rig, serve, state, tick, unresolved } from './resonance-kit';
 
 const empty = { from: '', to: '', maxAccel: '' };

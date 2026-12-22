@@ -11,7 +11,7 @@ import { testApp } from '../shell/app-testkit';
 import { delta, serve } from '../api/objects-testkit';
 import type { ObjectValue, ResonanceApplyResult, ResonanceLastResult, ResonanceResult, Session, Summary } from '../api/types';
 import { FakeSocket, doc, fixture, tick } from './testkit';
-import { ResonanceView } from './resonance.svelte';
+import { ResonanceView } from './resonance-view.svelte';
 
 export { FakeSocket, delta, fixture, serve, tick };
 
