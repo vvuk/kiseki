@@ -1310,9 +1310,12 @@ when:
   below hold for every sample;
 * it takes more than 1 microsecond per sample on this host, as
   `MotorOffset` states, at any of the speeds timed: 2 to 100 % of the
-  motor's, and the middle of each band. The quickest round of each speed
-  counts, and rounds go on for 50 ms while one is over the limit, for a
-  processor that was interrupted or clocked down;
+  motor's, and the middle of each band. One round of eight calls (512
+  samples) within the limit is enough for a speed. A round over it ends
+  there and the speed is tried again, at least five times and until the
+  check has run for 200 ms, for a processor that was interrupted or clocked
+  down. After 2 s a second try is enough to refuse, so a single stall
+  refuses nothing, however long, nor do two at different speeds;
 * the ripple needs more segments than it may take.
 
 **Ripple.** A stage declares, by motor speed, the shortest travel over

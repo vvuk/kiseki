@@ -87,8 +87,12 @@ pub const EVAL_MAX: Duration = Duration::from_micros(1);
 /// kept to the microsecond ([`EvalTime`]).
 pub(crate) const EVAL_MAX_RUN: Duration = Duration::from_micros(10);
 
-/// Longest time an install times the stage for ([`check_time`]).
-const TIMING_MAX: Duration = Duration::from_millis(50);
+/// A speed at which a stage is too slow is timed again at least so many
+/// times and for at least so long. Beyond the last, a second try at that speed
+/// is enough ([`check_time`]).
+const TIMING_TRIES: u32 = 5;
+const TIMING_SPAN: Duration = Duration::from_millis(200);
+const TIMING_MAX: Duration = Duration::from_secs(2);
 
 /// Most samples [`check_output`] gives the stage at speed, over all control
 /// sets, and most the trial fits of [`check_stage`] do: at [`EVAL_MAX`] an
@@ -546,9 +550,14 @@ fn check_bounds(b: &OffsetBounds, controls: &[OffsetControl], site: &Site) -> Re
 
 /// The stage is fast enough ([`EVAL_MAX`]) at every speed tried, called as
 /// while printing: from 2 % of the motor's speed to all of it, and in the
-/// middle of each band. The quickest round of each speed counts: others may
-/// have been interrupted, or have found the processor clocked down. Rounds
-/// go on for [`TIMING_MAX`] while a speed is over the limit.
+/// middle of each band. One round of eight calls within the limit is enough
+/// for a speed: others may have been interrupted, or have found the
+/// processor clocked down. A round over the limit ends there, and the speed
+/// is tried again, [`TIMING_TRIES`] times at least and for
+/// [`TIMING_SPAN`]: one long stall uses up the time, not the tries. After
+/// [`TIMING_MAX`] two tries are enough to refuse, so stalls at other speeds
+/// before do not count against this one; the check of a stage that is too
+/// slow ends then, with two calls at the most beyond.
 fn check_time(
     stage: &dyn MotorOffset,
     motor: u32,
@@ -568,42 +577,49 @@ fn check_time(
         speeds.push(((below + band.max_speed) / 2.0).min(site.v_max));
         below = band.max_speed;
     }
-    let mut best = vec![Duration::MAX; speeds.len()];
     let mut out = vec![0.0; n];
-    let began = clock.now();
     let may = EVAL_MAX * (CALLS * n) as u32;
-    loop {
-        for (i, (&speed, best)) in speeds.iter().zip(&mut best).enumerate() {
-            let mut round = Duration::ZERO;
-            for j in 0..CALLS {
-                let v = if j % 2 == 0 { speed } else { -speed };
-                let at = site.pos + v * site.period * (j * n) as f64;
-                let pos: Vec<f64> = (0..n).map(|k| at + v * site.period * k as f64).collect();
-                let vel = vec![v; n];
-                let set = &sets[(i * CALLS + j) % sets.len()];
-                let t = clock.now();
-                call(stage, motor, set, &pos, &vel, &mut out)?;
-                round += clock.elapsed(t);
+    let began = clock.now();
+    // The time of one round, and the calls made in it.
+    let mut round = |i: usize, speed: f64| -> Result<(Duration, usize), String> {
+        let mut took = Duration::ZERO;
+        for j in 0..CALLS {
+            let v = if j % 2 == 0 { speed } else { -speed };
+            let at = site.pos + v * site.period * (j * n) as f64;
+            let pos: Vec<f64> = (0..n).map(|k| at + v * site.period * k as f64).collect();
+            let vel = vec![v; n];
+            let set = &sets[(i * CALLS + j) % sets.len()];
+            let t = clock.now();
+            call(stage, motor, set, &pos, &vel, &mut out)?;
+            took += clock.elapsed(t);
+            if took > may {
+                return Ok((took, j + 1));
             }
-            *best = round.min(*best);
         }
-        let (worst, v) = best
-            .iter()
-            .zip(&speeds)
-            .max_by_key(|x| x.0)
-            .map_or((Duration::ZERO, 0.0), |(t, v)| (*t, *v));
-        if worst <= may {
-            return Ok(());
-        }
-        if clock.elapsed(began) >= TIMING_MAX {
-            return Err(format!(
-                "it takes {:.2} us per sample at {v:.0} microsteps/s on this host, more than the \
-                 {:.0} us it may take",
-                worst.as_secs_f64() / (CALLS * n) as f64 * 1e6,
-                EVAL_MAX.as_secs_f64() * 1e6
-            ));
+        Ok((took, CALLS))
+    };
+    for (i, &speed) in speeds.iter().enumerate() {
+        // Microseconds per sample, the quickest round's.
+        let mut best = f64::INFINITY;
+        for tries in 1.. {
+            let (took, calls) = round(i, speed)?;
+            if took <= may {
+                break;
+            }
+            best = best.min(took.as_secs_f64() / (calls * n) as f64 * 1e6);
+            let spent = clock.elapsed(began);
+            if (tries >= 2 && spent >= TIMING_MAX)
+                || (tries >= TIMING_TRIES && spent >= TIMING_SPAN)
+            {
+                return Err(format!(
+                    "it takes {best:.2} us per sample at {speed:.0} microsteps/s on this host, \
+                     more than the {:.0} us it may take",
+                    EVAL_MAX.as_secs_f64() * 1e6
+                ));
+            }
         }
     }
+    Ok(())
 }
 
 /// The output is exactly zero at rest at every position of a grid, and

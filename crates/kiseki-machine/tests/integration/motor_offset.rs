@@ -1737,7 +1737,80 @@ fn the_install_times_every_speed_and_waits_for_the_processor() {
     let t = m.clock().now();
     let s = Costs::new(&m, |_, _| 1100);
     refused(m.motor_offset_install(X, s, &[]), "more than the 1 us");
-    assert!(m.clock().elapsed(t) < Duration::from_millis(80));
+    assert!(m.clock().elapsed(t) < Duration::from_millis(220));
+    // Slower than any stage should be: the check still ends.
+    let t = m.clock().now();
+    let s = Costs::new(&m, |_, _| 5_000_000);
+    refused(m.motor_offset_install(X, s, &[]), "5000.00 us per sample");
+    assert!(m.clock().elapsed(t) < Duration::from_millis(2400));
+}
+
+/// A stage of `ns` per sample, whose calls `stalls` take `stall` longer:
+/// the host did something else.
+struct Stalled {
+    clock: kiseki_time::Clock,
+    ns: u64,
+    stalls: Vec<u64>,
+    stall: Duration,
+    calls: std::sync::atomic::AtomicU64,
+}
+
+impl MotorOffset for Stalled {
+    fn bounds(&self) -> OffsetBounds {
+        OffsetBounds::new(1.0, 1000.0, &[])
+    }
+    fn eval(&self, _: u32, _: &[f64], _: &[f64], vel: &[f64], out: &mut [f64]) {
+        let n = self.calls.fetch_add(1, Relaxed);
+        if vel.len() <= 64 {
+            let own = Duration::from_nanos(self.ns * vel.len() as u64);
+            let more = self.stalls.contains(&n).then_some(self.stall);
+            self.clock.sleep(own + more.unwrap_or_default());
+        }
+        out.fill(0.0);
+    }
+}
+
+/// Stalls of the host during the check, in any call, do not make a fast
+/// stage slow, nor a slow one fast.
+#[test]
+fn a_stall_during_the_install_does_not_refuse_a_fast_stage() {
+    let (m, _sim) = up(&ender());
+    // Seven speeds of eight calls: a stall anywhere, and one in each of the
+    // first tries of a speed.
+    let mut cases: Vec<Vec<u64>> = [0, 1, 7, 8, 30, 55].map(|n| vec![n]).to_vec();
+    cases.push(vec![0, 1, 2, 3]);
+    cases.push(vec![0, 8, 9, 20, 40]);
+    for stalls in cases {
+        for ms in [1, 50, 300] {
+            let s = |ns| {
+                Arc::new(Stalled {
+                    clock: m.clock().clone(),
+                    ns,
+                    stalls: stalls.clone(),
+                    stall: Duration::from_millis(ms),
+                    calls: 0.into(),
+                })
+            };
+            let what = format!("{stalls:?}, {ms} ms");
+            let r = m.motor_offset_install(X, s(500), &[]);
+            assert!(r.is_ok(), "{what}: {r:?}");
+            let e = m.motor_offset_install(X, s(1100), &[]).unwrap_err();
+            assert!(e.to_string().contains("1.10 us per sample"), "{what}: {e}");
+        }
+    }
+    // Together more than the 2 s, at different speeds or in one call: each
+    // speed has its second try.
+    for (stalls, ms) in [(vec![0, 9], 1100), (vec![0, 20], 1100), (vec![0], 2100)] {
+        let s = Arc::new(Stalled {
+            clock: m.clock().clone(),
+            ns: 500,
+            stalls: stalls.clone(),
+            stall: Duration::from_millis(ms),
+            calls: 0.into(),
+        });
+        let r = m.motor_offset_install(X, s, &[]);
+        assert!(r.is_ok(), "{stalls:?}, {ms} ms: {r:?}");
+    }
 }
 
 /// The install checks give a stage no more than about 1.6 million samples,
