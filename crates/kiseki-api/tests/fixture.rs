@@ -1203,6 +1203,7 @@ fn fixture() -> Value {
                         start_us: 20.0,
                         end_us: 25.0,
                         max_us: 30.0,
+                        max_at_s: Some(12.5),
                     }],
                     align: Some(AccelAlignInfo {
                         bound_ms: 0.9,

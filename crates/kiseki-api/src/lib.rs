@@ -2027,6 +2027,9 @@ pub struct AccelClockInfo {
     pub end_us: f64,
     /// The largest seen.
     pub max_us: f64,
+    /// When that was, s after the start; absent from an older daemon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_at_s: Option<f64>,
 }
 
 /// The alignment bound of a recording: what `resonance.measure` compares

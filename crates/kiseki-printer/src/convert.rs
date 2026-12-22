@@ -718,6 +718,7 @@ pub(crate) fn accel_record(
                 start_us: us(c.start),
                 end_us: us(c.end),
                 max_us: us(c.max),
+                max_at_s: Some(c.max_at_s),
             })
             .collect(),
         align: Some(kiseki_api::AccelAlignInfo {

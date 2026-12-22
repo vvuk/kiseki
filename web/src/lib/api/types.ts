@@ -800,6 +800,7 @@ export interface AccelClockInfo {
   start_us: number;
   end_us: number;
   max_us: number;
+  max_at_s?: number;
 }
 export interface AccelStatusCount {
   status: string;

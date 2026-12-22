@@ -660,18 +660,21 @@ The summary has these parts:
   one within 0.2 % of its nominal rate. With overflows, the fit over
   the whole stream is one line through all of it and says little.
 * **Clocks**: each device's clock model uncertainty at the start, at the
-  end and at most, the accelerometer's device first. These are read every
-  50 ms during the recording.
+  end and at most, with the time of the most, the accelerometer's device
+  first. These are read every 50 ms during the recording.
 * **Alignment bound**: computed as a measurement computes it, so that it
-  can be compared with a refusal such as "bound 15.5 ms". It is the sum of
-  three terms, which the line prints in ms: the worst sample's fit error,
-  the accelerometer device's clock uncertainty at that sample, and the
-  largest clock uncertainty among the motion devices. A measurement
-  refuses above 3 ms and names the larger term: "the timing fit" (the
-  chip's rate changes too fast, or its reads came too irregularly) or "the
-  clock model of device X". The clock terms are those of the time when the
-  samples came and motion was sent. The bound also has 0.14 ms for the time between the device's
-  count of the samples and its first read, which nothing shows.
+  can be compared with a refusal such as "bound 15.5 ms". It is the sum
+  of three terms, which the line prints in ms: the worst sample's fit
+  error, the accelerometer device's clock uncertainty at that sample,
+  and the largest clock uncertainty among the devices whose motors move
+  X or Y. A measurement refuses above 3 ms and names the larger term:
+  "the timing fit" (the chip's rate changes too fast, or its reads came
+  too irregularly) or "the clock model of device X". The motion devices'
+  term is that of the time when motion was sent. The accelerometer
+  device's can be lower than the most under "Clocks", because the clock
+  answers of the next seconds tell more about a moment than those before
+  it. The bound also has 0.14 ms for the time between the device's count
+  of the samples and its first read, which nothing shows.
 
 With a FILE, it also writes every sample, and every read that the fit
 uses, as CSV with the columns `kind,index,tick,x,y,z,residual,late`:

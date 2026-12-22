@@ -1322,6 +1322,7 @@
           "accel": true,
           "device": "tool",
           "end_us": 25.0,
+          "max_at_s": 12.5,
           "max_us": 30.0,
           "start_us": 20.0
         }

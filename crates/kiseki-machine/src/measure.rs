@@ -22,6 +22,7 @@ use crate::resonance::{self, AxisResult, Options, Recording};
 use crate::{Machine, MachineError, State};
 use kiseki_config::{Axis, Transport};
 use kiseki_host::accel::{AccelEnd, AccelStream, Nominal, raw_to_g};
+use kiseki_host::clock::ClockModel;
 use kiseki_proto::{AccelConfig, AccelKind, AccelRange, AccelRate, AccelStatus};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -734,6 +735,7 @@ impl Machine {
         {
             let mut g = self.inner.lock();
             let _ = take(&mut g, &mut stream, false);
+            clocks.look_back(&g.devs[dev].clock);
         }
         drop(hold);
         if let Some(why) = end.stop.as_ref().or(stopped.as_ref()) {
@@ -910,8 +912,9 @@ fn recording(
 /// stated error plus the accelerometer device's clock uncertainty at the
 /// sample (`fit_ms` and `clock_ms` are those two at that worst sample),
 /// plus the largest clock uncertainty among the motion devices while the
-/// run was committed (`motion_ms`). Both clock terms are of the clock model
-/// as it was then ([`ClockTrack`]).
+/// run was committed (`motion_ms`). The motion term is of the clock model
+/// as it was then, the sample term of that one or a later
+/// ([`ClockTrack::look_back`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct AlignBound {
     /// The bound, ms (what `resonance.measure` compares with
@@ -963,17 +966,29 @@ fn one_way_s(can_bitrate: Option<u32>) -> f64 {
 /// first read, so all its times are late by it.
 const COUNT_TO_READ_S: f64 = 140e-6;
 
+/// Marks between two looks back, about 1 s.
+const LOOK_BACK_EVERY: usize = 20;
+
+/// Fewest exchanges in a model's window for it to look back, about 5 s of
+/// them: just after a cut of the window a model can rest on a few slow
+/// answers and state too small an error for them.
+const LOOK_BACK_MIN: usize = 48;
+
 /// The device clocks as their models had them while a stream ran.
 ///
 /// A model knows only the last seconds: run back over a whole sweep it is
-/// off by far more than it was when the samples came. The motion was timed
-/// by the model of its moment too (the queue takes the current one at every
-/// commit).
+/// off by far more than it was when the samples came. But within its window
+/// a later model knows an instant better than the one of that instant did,
+/// so a time when few good clock answers came is made good by those after it
+/// ([`ClockTrack::look_back`]). The motion has no such hindsight: it was
+/// timed by the model of its moment (the queue takes the current one at
+/// every commit).
 pub(crate) struct ClockTrack {
     dev: usize,
     /// Tick of `dev`, its host instant, and how far that can be off, s.
     marks: Vec<(f64, Instant, f64)>,
-    /// The largest clock uncertainty of a motion device so far, s.
+    /// The largest clock uncertainty so far of a device that moves X or Y, s
+    /// (a sweep moves nothing else, whatever the extruder's device is).
     pub motion: (f64, Option<String>),
 }
 
@@ -989,16 +1004,47 @@ impl ClockTrack {
     /// Note the models at `now`. Before the first sample, and then every few
     /// ten ms to after the last.
     pub fn mark(&mut self, g: &Inner, now: Instant) {
-        let c = &g.devs[self.dev].clock;
+        self.note(&g.devs[self.dev].clock, now);
+        // What is committed now moves up to a horizon later.
+        let m = motion_clock(g, self.dev, now + g.opts.queue.horizon, |c| {
+            c[0] != 0.0 || c[1] != 0.0
+        });
+        if m.0 > self.motion.0 {
+            self.motion = m;
+        }
+    }
+
+    /// Note the accelerometer device's model `c` at `now`.
+    fn note(&mut self, c: &ClockModel, now: Instant) {
         let tick = c.tick_at_f64(now);
         if self.marks.last().is_none_or(|m| m.0 < tick) {
             let u = c.uncertainty(now).as_secs_f64();
             self.marks.push((tick, now, u));
         }
-        // What is committed now moves up to a horizon later.
-        let m = motion_clock(g, self.dev, now + g.opts.queue.horizon);
-        if m.0 > self.motion.0 {
-            self.motion = m;
+        if self.marks.len().is_multiple_of(LOOK_BACK_EVERY) {
+            self.look_back(c);
+        }
+    }
+
+    /// Take the marks inside the window of the accelerometer device's
+    /// present model `c` by it where it knows them better. Not those before
+    /// the window: the clock may have changed its rate there, which is why
+    /// the window begins where it does. Nor by a model that has only begun
+    /// ([`LOOK_BACK_MIN`]).
+    pub fn look_back(&mut self, c: &ClockModel) {
+        if c.len() < LOOK_BACK_MIN {
+            return;
+        }
+        let Some(since) = c.since() else { return };
+        let from = self.marks.partition_point(|m| m.1 < since);
+        for i in from..self.marks.len() {
+            let at = self.marks[i].1;
+            let (tick, u) = (c.tick_at_f64(at), c.uncertainty(at).as_secs_f64());
+            let after = i == 0 || self.marks[i - 1].0 < tick;
+            let before = self.marks.get(i + 1).is_none_or(|m| tick < m.0);
+            if u < self.marks[i].2 && after && before {
+                self.marks[i] = (tick, at, u);
+            }
         }
     }
 
@@ -1018,11 +1064,20 @@ impl ClockTrack {
     }
 }
 
-/// The largest clock uncertainty among the motion devices at `at`, s, and
-/// the device that has it, for samples of an accelerometer on device `dev`.
-pub(crate) fn motion_clock(g: &Inner, dev: usize, at: Instant) -> (f64, Option<String>) {
+/// The largest clock uncertainty at `at`, s, among the devices of the motors
+/// that `moves` picks by their microsteps per mm of X, Y, Z and E, and the
+/// device that has it, for samples of an accelerometer on device `dev`.
+pub(crate) fn motion_clock(
+    g: &Inner,
+    dev: usize,
+    at: Instant,
+    moves: impl Fn([f64; 4]) -> bool,
+) -> (f64, Option<String>) {
     let mut worst = (0.0f64, None);
-    for m in &g.motors {
+    for (i, m) in g.motors.iter().enumerate() {
+        if !moves(g.motor_map(i).c) {
+            continue;
+        }
         let mut u = g.devs[m.device].clock.uncertainty(at).as_secs_f64();
         // What is wrong with one clock both ways cancels.
         if m.device != dev {
@@ -1120,6 +1175,64 @@ mod align_tests {
         // Outside the marks by the pair at that end.
         near(990.0, t0 - Duration::from_millis(10));
         near(1230.0, ms(110));
+    }
+
+    /// Clock answers that wait for a USB frame of 1 ms, for some seconds all
+    /// of them long: the marks of that time are made good by the answers
+    /// after it, and on these seeds no mark is off by more than it says, also
+    /// where the device's clock changes its rate on the way (the model's own
+    /// bound is one of high confidence, not certain: a few seeds in a
+    /// hundred have a mark beyond it, with or without the look back).
+    #[test]
+    fn a_poor_stretch_of_clock_answers_is_made_good_by_the_next() {
+        for (seed, step) in (1..=8u64).flat_map(|s| [(s, 0.0), (s, 20e-6), (s, 100e-6)]) {
+            let w = kiseki_time::World::new(seed);
+            let mut m = ClockModel::new(8_000_000, &w).on_can(Some(1_000_000));
+            let base = w.now() + Duration::from_millis(1);
+            let at = |t: f64| base + Duration::from_secs_f64(t);
+            let truth = |t: f64| 1e9 + 8e6 * (t * (1.0 + 40e-6) + step * (t - 30.0).max(0.0));
+            let dice = || w.random_u64() as f64 / u64::MAX as f64;
+            let mut c = ClockTrack::new(0);
+            let mut live = 0.0f64;
+            for i in 0..1200 {
+                let t = f64::from(i) * 0.05;
+                if i % 2 == 0 {
+                    let sent = t + dice() * 1e-3;
+                    // Behind the batches, on the way back only.
+                    let behind = if (20.0..25.0).contains(&t) {
+                        1.5e-3 + 2e-3 * dice()
+                    } else {
+                        0.0
+                    };
+                    let back = ((sent + 0.8e-3 + behind) / 1e-3).ceil() * 1e-3;
+                    m.add(at(sent), truth(sent + 0.4e-3) as u32, at(back));
+                }
+                let now = t + 0.004;
+                if i > 40 {
+                    c.note(&m, at(now));
+                    if (20.0..30.0).contains(&t) {
+                        live = live.max(m.uncertainty(at(now)).as_secs_f64());
+                    }
+                }
+            }
+            c.look_back(&m);
+            let mut after = 0.0f64;
+            for (tick, when, u) in &c.marks {
+                let t = (*when - base).as_secs_f64();
+                let e = (tick - truth(t)).abs() / 8e6;
+                assert!(e <= *u, "{seed} {step} at {t:.2} s: {e:.6} > {u:.6}");
+                if (20.0..29.0).contains(&t) {
+                    after = after.max(*u);
+                }
+            }
+            println!(
+                "{seed} {step}: {:.0} us at the time, {:.0} after",
+                live * 1e6,
+                after * 1e6
+            );
+            assert!(after < live, "{seed} {step}: {after} {live}");
+            assert!(after < 3.5e-4, "{seed} {step}: {after}");
+        }
     }
 
     /// K-642: the refusal names the larger term.

@@ -116,6 +116,8 @@ pub struct ClockSpan {
     pub end: Duration,
     /// The largest seen (every 50 ms).
     pub max: Duration,
+    /// When that was, s after the start.
+    pub max_at_s: f64,
 }
 
 /// A finished recording.
@@ -615,7 +617,10 @@ impl Machine {
                 match clocks.get_mut(i) {
                     Some(c) => {
                         c.end = u;
-                        c.max = c.max.max(u);
+                        if u > c.max {
+                            c.max = u;
+                            c.max_at_s = now.saturating_duration_since(start).as_secs_f64();
+                        }
                     }
                     None => clocks.push(ClockSpan {
                         device: g.cfg.devices[d].name.clone(),
@@ -623,6 +628,7 @@ impl Machine {
                         start: u,
                         end: u,
                         max: u,
+                        max_at_s: 0.0,
                     }),
                 }
             }
@@ -677,6 +683,7 @@ impl Machine {
             take(&mut g, &mut stream, &mut tally);
             sample_clocks(&g, &mut clocks);
         }
+        track.look_back(&self.inner.lock().devs[dev].clock);
         let end = end.unwrap_or_else(|| {
             match stream.ended() {
                 // The device's limit reached while draining.

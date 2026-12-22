@@ -657,10 +657,11 @@ const REMEDY: &str =
 /// * the sensor at its nominal rate: samples are lost, the excitation stops
 ///   at rest once they pass 1 % of the sweep;
 /// * the sensor 8 % slow: nothing is lost, but the toolhead's clock model
-///   degrades while the excitation runs (6.6 ms against the 350 µs the
+///   degrades while the excitation runs (4.6 ms against the 350 µs the
 ///   queue asks of a run's start), so the samples cannot be lined up with
 ///   the motion: refused by the alignment bound (`ALIGN_MAX_MS`), never
-///   judged;
+///   judged. The sweep is long: a short one ends before the model is so
+///   poor that the answers after it do not make it good;
 /// * a machine fault during such a stream (here the emergency stop) carries
 ///   the remedy too.
 ///
@@ -669,13 +670,13 @@ const REMEDY: &str =
 /// degrades, and the queue checks the model when a run starts.
 #[test]
 fn a_rate_that_fills_the_can_path_ends_with_the_remedy() {
-    for (re, want) in [
-        (0.0, "too many lost samples"),
-        (-0.08, "cannot be lined up"),
+    for (re, to, want) in [
+        (0.0, 60.0, "too many lost samples"),
+        (-0.08, 130.0, "cannot be lined up"),
     ] {
         let r = can_rig(3200, re);
         let e =
-            r.m.resonance_measure(&req(Axis::X, (20.0, 60.0)), &mut |_| {})
+            r.m.resonance_measure(&req(Axis::X, (20.0, to)), &mut |_| {})
                 .unwrap_err()
                 .to_string();
         assert!(
@@ -706,7 +707,7 @@ fn a_rate_that_fills_the_can_path_ends_with_the_remedy() {
 fn the_alignment_refusal_names_the_larger_term() {
     let r = can_rig(3200, -0.08);
     let e =
-        r.m.resonance_measure(&req(Axis::X, (20.0, 60.0)), &mut |_| {})
+        r.m.resonance_measure(&req(Axis::X, (20.0, 130.0)), &mut |_| {})
             .unwrap_err()
             .to_string();
     eprintln!("{e}");
@@ -1281,18 +1282,17 @@ fn time_errors(r: &Rig) -> Vec<(f64, f64)> {
 /// after removing its mean) is the drift.
 ///
 /// * The rates that fit (1600 Hz on 1 Mbit/s, 800 Hz on 500 kbit/s, the
-///   sensor 0.7 % fast): a constant delay (seen 0.42 and 0.68 ms) that
-///   varies by under 0.02 ms across the sweep (asserted below 0.2 ms); the
-///   result stands. The computed bound (1.51, 2.65 ms) is about 3.5 times
-///   the true error.
+///   sensor 0.7 % fast): a constant delay (seen 0.26 and 0.50 ms) that
+///   varies by under 0.07 ms across the sweep (asserted below 0.2 ms); the
+///   result stands. The computed bound (0.62, 1.01 ms) is about twice the
+///   true error, and never below it (asserted).
 /// * A rate that fills the path (3200 Hz on 1 Mbit/s, the sensor 8 % slow,
-///   the case that completes its sweep): the error grows from 2.3 to
-///   2.8 ms across the sweep (a 0.5 ms drift on a 2.5 ms delay) as the
-///   toolhead's clock model degrades, while the bound, from the clock
-///   model's own uncertainty, reaches 5.6 ms: `ALIGN_MAX_MS` (3 ms) refuses
-///   it. So the 3 ms limit applies to the bound the host can vouch for,
+///   the case that completes its sweep): the error grows from 0.2 to
+///   2.3 ms across the sweep as the toolhead's clock model degrades, while
+///   the bound, from the clock model's own uncertainty, reaches 4.0 ms:
+///   `ALIGN_MAX_MS` (3 ms) refuses it. So the 3 ms limit applies to the bound the host can vouch for,
 ///   not to a measured error: it refuses a run whose clock model cannot
-///   vouch for its timing, before the drift itself (here 0.5 ms, 13° at
+///   vouch for its timing, before the drift itself (here 2 ms, 53° at
 ///   70 Hz) would bias the fit.
 #[test]
 fn the_alignment_error_is_a_delay_at_the_rates_that_fit() {
@@ -1326,7 +1326,8 @@ fn the_alignment_error_is_a_delay_at_the_rates_that_fit() {
             }
         );
         if fits {
-            assert!(res.is_ok(), "{res:?}");
+            let bound = res.unwrap().alignment_ms;
+            assert!(hi.max(-lo) < bound, "{rate}: {lo} to {hi}, bound {bound}");
             assert!(hi - lo < FIT_DRIFT_MS, "{rate}: spread {} ms", hi - lo);
         } else {
             assert!(

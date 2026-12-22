@@ -524,6 +524,13 @@ impl ClockModel {
         Some(self.min_rtt().map_or(med, |m| med.max(m)))
     }
 
+    /// Host instant of the oldest exchange in the window: from here on the
+    /// model rests on exchanges on both sides, before it only on its rate.
+    pub fn since(&self) -> Option<Instant> {
+        let s = self.obs.first()?.host_s;
+        Some(self.epoch + Duration::from_secs_f64(s))
+    }
+
     /// Number of observations.
     pub fn len(&self) -> usize {
         self.obs.len()

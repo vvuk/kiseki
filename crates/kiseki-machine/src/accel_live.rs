@@ -123,7 +123,7 @@ impl Machine {
         let half = nominal.period / 2.0;
         let g = self.inner.lock();
         let u = g.devs[b.dev].clock.uncertainty(now).as_secs_f64();
-        let motion = motion_clock(&g, b.dev, now);
+        let motion = motion_clock(&g, b.dev, now, |_| true);
         live.at_open = align_bound(&g, b.dev, [(0, half, u)], motion).bound_ms;
         drop(g);
         Ok(live)
@@ -177,7 +177,12 @@ impl AccelLive {
                 .into_iter()
                 .map(|(from, e, at)| (from, e, clock.uncertainty(at).as_secs_f64()));
             let g = m.inner.lock();
-            let a = align_bound(&g, self.dev, timed, motion_clock(&g, self.dev, now));
+            let a = align_bound(
+                &g,
+                self.dev,
+                timed,
+                motion_clock(&g, self.dev, now, |_| true),
+            );
             drop(g);
             let worst = &mut self.figures.align;
             if worst.as_ref().is_none_or(|b| a.bound_ms > b.bound_ms) {

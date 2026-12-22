@@ -622,12 +622,14 @@ pub fn accel_record_lines(r: &crate::AccelRecordResult) -> Vec<String> {
     }
     for c in &r.clocks {
         out.push(format!(
-            "clock model `{}`{}: uncertainty {:.0} us at the start, {:.0} us at the end, {:.0} us at most",
+            "clock model `{}`{}: uncertainty {:.0} us at the start, {:.0} us at the end, {:.0} us at most{}",
             c.device,
             if c.accel { " (the accelerometer's)" } else { "" },
             c.start_us,
             c.end_us,
-            c.max_us
+            c.max_us,
+            c.max_at_s
+                .map_or(String::new(), |s| format!(" (after {s:.1} s)"))
         ));
     }
     if let Some(a) = &r.align {

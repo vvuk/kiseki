@@ -821,8 +821,10 @@ go straight from knot to knot, because a chip's rate can wander, by 400 ppm
 within 2 s on a LIS2DW12. One line over the whole stream is not used even
 where it seems to fit: close to the nominal rate the reads leave so much open
 that they do not show a drift. The fit runs without the machine's lock. Device ticks become host time by the clock model as it was
-when the samples came (`ClockTrack`): a model knows the last seconds only, and
-the queue timed the motion by the model of its moment too.
+when the samples came (`ClockTrack`), or a later one whose window still holds
+that moment and knows it better. A model run back beyond its window would be
+far off. The motion is judged by the model of its moment, as the queue timed
+it, and only on the devices that move X or Y.
 
 The stream's stop is sent without waiting for the answer, since the machine
 is locked meanwhile and the moves need it.
