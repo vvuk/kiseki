@@ -1431,3 +1431,35 @@ fn a_lis2dw12_config_against_another_chip_is_refused() {
     assert_eq!(r.m.state(), State::Ready);
     assert_eq!(before.motors, r.m.position().motors);
 }
+
+/// A motion stage that adds nothing.
+struct Still;
+
+impl kiseki_machine::MotorOffset for Still {
+    fn bounds(&self) -> kiseki_machine::OffsetBounds {
+        kiseki_machine::OffsetBounds::new(1.0, 1000.0, &[])
+    }
+    fn eval(&self, _: u32, _: &[f64], _: &[f64], _: &[f64], out: &mut [f64]) {
+        out.fill(0.0);
+    }
+}
+
+/// A motion stage waits for a measurement to end, and is told so: not a
+/// refusal that would come again.
+#[test]
+fn a_stage_waits_for_a_measurement_to_end() {
+    let r = rig();
+    let install = |r: &Rig| r.m.motor_offset_install(0, std::sync::Arc::new(Still), &[]);
+    let (res, _) = measure_with(
+        &r,
+        &req(Axis::X, (20.0, 70.0)),
+        Duration::from_secs(5),
+        |r| {
+            let e = install(r).unwrap_err();
+            assert!(matches!(e, MachineError::NotAtRest(_)), "{e:?}");
+            0.0
+        },
+    );
+    res.unwrap();
+    install(&r).unwrap();
+}

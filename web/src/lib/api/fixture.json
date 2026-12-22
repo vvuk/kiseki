@@ -594,6 +594,7 @@
       "reference_epoch": 7,
       "run_current": 0.58,
       "sense_ohm": 0.11,
+      "stage_max_rate": 160000.0,
       "stage_segment_rate": 840.0,
       "steps_per_mm": 80.0,
       "usteps": 12800
@@ -2296,6 +2297,7 @@
           "reference_epoch": 7,
           "run_current": 0.58,
           "sense_ohm": 0.11,
+          "stage_max_rate": 160000.0,
           "stage_segment_rate": 840.0,
           "steps_per_mm": 80.0,
           "usteps": 12800
@@ -5250,6 +5252,16 @@
               "unit": "ohm"
             },
             {
+              "class": "diagnostic",
+              "doc": "A `max_rate` that a motion stage on this motor may declare, 0.1 % below the most: that follows the measured clock of the device. `null`: the motor takes no stage (it turns with the extruder, or belongs to a motor group), or there is no machine.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "stage_max_rate",
+              "type": "number",
+              "unit": "usteps/s"
+            },
+            {
               "class": "live",
               "doc": "Segments per second that the ripple of a motion stage on this motor may need: what is left of the motor's queue and its device's link.",
               "enum": null,
@@ -5985,6 +5997,7 @@
           "reference_epoch": 7,
           "run_current": 0.58,
           "sense_ohm": 0.11,
+          "stage_max_rate": 160000.0,
           "stage_segment_rate": 840.0,
           "steps_per_mm": 80.0,
           "usteps": 12800

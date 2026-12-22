@@ -658,6 +658,7 @@ fn kinds() -> Vec<(&'static str, Object)> {
                 usteps: Some(12800),
                 mm: Some(40.0),
                 stage_segment_rate: Some(840.0),
+                stage_max_rate: Some(160_000.0),
             }),
         ),
         (

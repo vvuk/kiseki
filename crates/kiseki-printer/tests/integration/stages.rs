@@ -244,7 +244,7 @@ fn the_owner_takes_off_the_stage_of_a_plugin_that_is_gone() {
         job(&r, &c, &"G1 X60 F6000\nG1 X10\n".repeat(30));
         r.clock.sleep(Duration::from_secs(5));
         let e = clear(Some("tune"), "lead", "stepper-x").unwrap_err();
-        assert_eq!(e.code, ErrorCode::Refused);
+        assert_eq!(e.code, ErrorCode::Busy);
         assert!(e.message.contains("wait for the queue first"), "{e:?}");
         c.call(Call::JobPause).unwrap();
         r.clock.sleep(Duration::from_secs(10));
@@ -339,6 +339,38 @@ fn refusals_say_why() {
     // The motor's segment rate is there before anything is installed.
     let d = r.daemon.as_ref().unwrap().handle().machine().unwrap();
     assert!(d.motor_offset_status(X).unwrap().available > 0.0);
+}
+
+/// While anything moves the daemon does not even make the instance: a
+/// program may ask again and again during a long print.
+#[test]
+fn nothing_is_made_while_anything_moves() {
+    let (r, c) = up("made");
+    let slow = r.dir.join("slow");
+    // Nobody waits for it, should it be made.
+    std::fs::write(slow.with_extension("go"), "").unwrap();
+    let text = format!("wait {} 0.0005", slow.display());
+    let e = run(&c, &format!("STAGE DO=configure-moving TEXT=\"{text}\"")).unwrap_err();
+    assert!(e.message.contains("wait for the queue first"), "{e:?}");
+    assert!(!slow.with_extension("in").exists(), "it was made");
+    run(&c, &format!("STAGE TEXT=\"{text}\" DO=configure")).unwrap();
+    assert!(slow.with_extension("in").exists());
+}
+
+/// What the state of the machine refuses has the code for that: it is worth
+/// another try once the state is another one.
+#[test]
+fn a_stage_that_the_state_refuses_says_so() {
+    let (r, c) = up("state");
+    c.call(Call::MachineDisable).unwrap();
+    own(&r, &c, "lead 0.0005");
+    r.wait(&c, HostStatus::Ready);
+    r.clock.sleep(Duration::from_secs(3));
+    let own: Vec<_> = log(&c)
+        .into_iter()
+        .filter(|l| l.contains("own `"))
+        .collect();
+    assert!(own.len() == 1 && own[0].contains("code: State"), "{own:#?}");
 }
 
 /// Parameters that were measured before a homing are refused, although

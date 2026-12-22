@@ -453,3 +453,41 @@ fn a_device_lost_mid_recording_ends_it_with_what_it_has() {
     );
     assert!(matches!(r.m.state(), State::Faulted(_)));
 }
+
+/// A motion stage that adds nothing.
+struct Still;
+
+impl kiseki_machine::MotorOffset for Still {
+    fn bounds(&self) -> kiseki_machine::OffsetBounds {
+        kiseki_machine::OffsetBounds::new(1.0, 1000.0, &[])
+    }
+    fn eval(&self, _: u32, _: &[f64], _: &[f64], _: &[f64], out: &mut [f64]) {
+        out.fill(0.0);
+    }
+}
+
+/// A motion stage waits for a recording to end, and is told so: not a
+/// refusal that would come again.
+#[test]
+fn a_stage_waits_for_a_recording_to_end() {
+    let r = rig();
+    r.m.enable().unwrap();
+    let clk = r.sim.clock().clone();
+    let install = || r.m.motor_offset_install(0, std::sync::Arc::new(Still), &[]);
+    let during = std::thread::scope(|s| {
+        let h = clk
+            .spawn_scoped(s, "record", || {
+                r.m.accel_record(&req(1600, 16, 3.0), &mut |_| {})
+            })
+            .unwrap();
+        clk.sleep(Duration::from_secs(1));
+        let e = install();
+        h.join().unwrap().unwrap();
+        e
+    });
+    assert!(
+        matches!(&during, Err(kiseki_machine::MachineError::NotAtRest(t)) if t.contains("recording")),
+        "{during:?}"
+    );
+    install().unwrap();
+}

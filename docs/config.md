@@ -1950,11 +1950,14 @@ them. The daemon loads one library at a time: one whose static constructor
 does not return keeps every other plugin with a stage from starting.
 
 **When to configure.** The daemon installs a stage only when nothing
-moves and nothing is queued, so call `Printer::idle` first. It checks the
-stage before it installs it, which takes up to about 4 s per motor, and
-refuses one that breaks its promise, takes too much time, or needs more
-segments than the motor has to spare. The refusal lists what the stage
-needs and what is available for each band of speeds.
+moves and nothing is queued, so call `Printer::idle` first. Otherwise the
+call fails with the code `busy`, and may be tried again later; any other
+refusal stays the same until something is changed. The motors must be
+enabled, except for a stage that does not use the position. The daemon
+checks the stage before it installs it, which takes up to about 4 s per
+motor, and refuses one that breaks its promise, takes too much time, or
+needs more segments than the motor has to spare. The refusal lists what
+the stage needs and what is available for each band of speeds.
 `steppers.<name>.stage_segment_rate` in the object model has the
 available number beforehand.
 
@@ -1972,13 +1975,14 @@ program configures it again.
 
 A stage whose offset depends on the speed alone should say so: return
 `false` from `MotorOffset::uses_position`. The daemon then passes 0 for
-every position, and the stage goes on after a homing, a release or a
-fault, also in the middle of a print. Only a violation takes it off. The
-stage must not work the position out for itself, for example by adding up
-the velocity: the daemon cannot see that, and the sum is wrong after a
-homing. Homing itself runs without an offset, as for every stage. Such a
-stage needs no `reference_epoch`. If the program gives one all the same,
-it is compared when the call comes, and not again.
+every position, and installs the stage also while the motors are released.
+The stage goes on after a homing, a release or a fault, also in the middle
+of a print. Only a violation takes it off. The stage must not work the
+position out for itself, for example by adding up the velocity: the daemon
+cannot see that, and the sum is wrong after a homing. Homing itself runs
+without an offset, as for every stage. Such a stage needs no
+`reference_epoch`. If the program gives one all the same, it is compared
+when the call comes, and not again.
 
 The daemon does not remember a stage: after it starts, and after a config
 reload with changes, no stage is installed. The event log says when a stage

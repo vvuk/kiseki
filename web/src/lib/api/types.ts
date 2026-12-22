@@ -1138,6 +1138,8 @@ export interface StepperObj {
   mm: N;
   /** Segments/s that the ripple of a motion stage may need here. */
   stage_segment_rate: N;
+  /** The largest `max_rate` that a motion stage may declare here; null: it takes none. */
+  stage_max_rate: N;
 }
 /** `ext.<plugin>`: a plugin with motion stages; also in the state document's `ext`. */
 export interface PluginObj {

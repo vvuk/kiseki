@@ -7318,6 +7318,8 @@ fn resonance_request(
 fn machine_error(m: &Machine, e: &MachineError) -> ApiError {
     let code = if matches!(m.state(), State::Faulted(_)) {
         ErrorCode::Fault
+    } else if matches!(e, MachineError::NotAtRest(_)) {
+        ErrorCode::Busy
     } else {
         ErrorCode::Refused
     };

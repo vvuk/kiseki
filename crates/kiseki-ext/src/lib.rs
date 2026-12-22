@@ -664,7 +664,12 @@ impl Printer {
     /// `params`, at most 1 MiB. A control that is not in `controls` keeps
     /// its value, or starts at the manifest's default. Needs `stage`.
     ///
-    /// Refused while anything moves or is queued: call [`Self::idle`] first.
+    /// Refused while anything moves, is queued, measured or recorded, with
+    /// [`ErrorCode::Busy`]: call [`Self::idle`] first, or try again later.
+    /// [`ErrorCode::State`] and [`ErrorCode::Fault`] mean that the machine
+    /// is not up, or its motors are released: try again when its state is
+    /// another one. Any other refusal comes again. The motors must be
+    /// enabled, but for a stage that does not use the position.
     /// It works in a command, also one that a print's start calls, and
     /// outside any session. The refusal of a stage that asks too much says
     /// what it needs and what there is.
@@ -707,7 +712,7 @@ impl Printer {
     }
 
     /// Take the stage off the motor, if it is on it. Refused while anything
-    /// moves or is queued.
+    /// moves or is queued ([`ErrorCode::Busy`]).
     pub fn clear_stage(&mut self, stage: &str, motor: &str) -> Result<(), Error> {
         self.call::<Ack>(&Call::StageClear(StageClearParams {
             stage: stage.into(),

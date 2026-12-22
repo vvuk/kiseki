@@ -575,6 +575,7 @@ pub(crate) fn stepper(s: &Statics, name: &str, look: Option<&Look<'_>>) -> Stepp
     let cfg = s.stepper_facts.iter().find(|(n, _)| n == name);
     let facts = cfg.map(|(_, f)| f.clone()).unwrap_or_default();
     let stopped = look.is_some_and(|l| matches!(l.status.state, State::Faulted(_)));
+    let offset = look.and_then(|l| l.status.offsets.iter().find(|(n, _)| n == name));
     StepperObj {
         device: m.map(|m| format!("devices.{}", m.device)).or(facts.device),
         index: m.map(|m| m.index).or(facts.index),
@@ -582,9 +583,10 @@ pub(crate) fn stepper(s: &Statics, name: &str, look: Option<&Look<'_>>) -> Stepp
         // Until a recover has read where the device stopped it.
         usteps: m.filter(|_| !stopped).map(|m| m.usteps),
         mm: m.map(|m| m.mm),
-        stage_segment_rate: look
-            .and_then(|l| l.status.offsets.iter().find(|(n, _)| n == name))
-            .map(|(_, o)| o.available),
+        stage_segment_rate: offset.map(|(_, o)| o.available),
+        stage_max_rate: offset
+            .and_then(|(_, o)| o.max_rate)
+            .map(|r| (0.999 * r).floor()),
         ..facts
     }
 }

@@ -166,6 +166,9 @@ pub struct OffsetStatus {
     /// Segments/s a stage on this motor may need at most, now (what an
     /// install compares with).
     pub available: f64,
+    /// The largest [`OffsetBounds::max_rate`] an install accepts on this
+    /// motor, microsteps/s; `None`: the motor takes no stage.
+    pub max_rate: Option<f64>,
     /// Samples evaluated since install.
     pub evaluations: u64,
     /// Samples since install at which the applied offset was behind the
@@ -411,8 +414,8 @@ impl OffsetSlot {
         self.base_segments += n;
     }
 
-    /// The status, `available` as the machine computed it.
-    pub fn status(&self, available: f64) -> OffsetStatus {
+    /// The status, `available` and `max_rate` as the machine computed them.
+    pub fn status(&self, available: f64, max_rate: Option<f64>) -> OffsetStatus {
         OffsetStatus {
             installed: self.inst.is_some(),
             owner: self.owner().to_string(),
@@ -420,6 +423,7 @@ impl OffsetSlot {
             muted: self.muted.clone(),
             controls: self.controls.clone(),
             available,
+            max_rate,
             evaluations: self.evaluations,
             rate_limited: self.rate_limited,
             held_back: self.held_back,
@@ -450,6 +454,13 @@ pub(crate) struct Site {
     pub v_max: f64,
     /// Where the motor stands, microsteps.
     pub pos: f64,
+}
+
+impl Site {
+    /// The largest `max_rate` a stage may declare here, microsteps/s.
+    pub fn max_rate(&self) -> f64 {
+        RATE_SHARE * self.capacity
+    }
 }
 
 /// Every control set the checks run: the given values, and the corners of
@@ -500,7 +511,7 @@ fn check_bounds(b: &OffsetBounds, controls: &[OffsetControl], site: &Site) -> Re
     if !(b.max_rate.is_finite() && b.max_rate > 0.0) {
         return Err(format!("max_rate {} is not a finite value > 0", b.max_rate));
     }
-    if b.max_rate > RATE_SHARE * site.capacity {
+    if b.max_rate > site.max_rate() {
         return Err(format!(
             "max_rate {:.0} microsteps/s is more than {:.0} % of the motor's step rate {:.0}",
             b.max_rate,

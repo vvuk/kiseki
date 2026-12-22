@@ -837,6 +837,13 @@ pub struct StepperObj {
     #[serde(default)]
     #[schemars(extend("x-unit" = "1/s", "x-class" = "live"))]
     pub stage_segment_rate: Option<f64>,
+    /// A `max_rate` that a motion stage on this motor may declare, 0.1 %
+    /// below the most: that follows the measured clock of the device.
+    /// `null`: the motor takes no stage (it turns with the extruder, or
+    /// belongs to a motor group), or there is no machine.
+    #[serde(default)]
+    #[schemars(extend("x-unit" = "usteps/s", "x-class" = "diagnostic"))]
+    pub stage_max_rate: Option<f64>,
 }
 
 /// `ext.<plugin>`: a plugin with motion stages.

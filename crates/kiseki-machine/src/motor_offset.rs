@@ -16,7 +16,7 @@ use crate::offset::{
     declared,
 };
 use crate::seg_budget::BucketParams;
-use crate::{Machine, MachineError};
+use crate::{Machine, MachineError, State};
 use kiseki_config::Axis;
 use std::sync::Arc;
 use std::time::Duration;
@@ -110,11 +110,14 @@ impl Inner {
 
     /// Every motor's stepper name and stage state.
     pub(crate) fn offset_statuses(&self) -> Vec<(String, OffsetStatus)> {
-        let of = |(i, m): (usize, &crate::machine::Motor)| {
-            let s = self.offsets[i].status(self.offset_available(i));
-            (m.stepper.clone(), s)
-        };
+        let of =
+            |(i, m): (usize, &crate::machine::Motor)| (m.stepper.clone(), self.offset_status(i));
         self.motors.iter().enumerate().map(of).collect()
+    }
+
+    fn offset_status(&self, i: usize) -> OffsetStatus {
+        let max_rate = self.offset_site(i).ok().map(|s| s.max_rate());
+        self.offsets[i].status(self.offset_available(i), max_rate)
     }
 
     /// Segments/s the ripple of a stage on motor `i` may need: the share of
@@ -146,6 +149,24 @@ impl Inner {
             EVAL_MAX_RUN.mul_f64(samples).max(START_ROOM)
         } else {
             Duration::ZERO
+        }
+    }
+
+    /// The state lets a stage be installed: Ready, or with the motors
+    /// released for one that does not use the position, which goes on over
+    /// an enable anyway. A measurement or a recording ends by itself, so it
+    /// is no reason to give up.
+    fn require_offset_state(
+        &self,
+        op: &'static str,
+        uses_position: bool,
+    ) -> Result<(), MachineError> {
+        match self.state {
+            State::Configured if !uses_position => Ok(()),
+            State::Ready if self.measuring || self.recording => self
+                .require_ready(op)
+                .map_err(|e| MachineError::NotAtRest(e.to_string())),
+            _ => self.require_ready(op),
         }
     }
 
@@ -204,6 +225,9 @@ impl Inner {
     }
 }
 
+/// What an install is called in a refusal.
+const INSTALL: &str = "install a motor-offset stage";
+
 impl Machine {
     /// Install `stage` as the `motor-offset` stage of machine motor `motor`
     /// (`crate::offset`) with its live controls (ranges and values); it
@@ -212,8 +236,9 @@ impl Machine {
     ///
     /// Refused, with nothing changed: while anything moves or is queued
     /// (wait for the queue first; a job may be running), when the machine
-    /// is not Ready, for a motor of a motor group (also where its device
-    /// does not use the group) or one that turns with the extruder, and
+    /// is not Ready (a stage that does not use the position is taken with
+    /// the motors released too), for a motor of a motor group (also where
+    /// its device does not use the group) or one that turns with the extruder, and
     /// when a check fails ([`crate::offset`]: usable bounds, exactly zero
     /// at rest, within `max_offset` and `max_rate` over the control ranges,
     /// a ripple the motor's queue and its device's link sustain).
@@ -245,11 +270,9 @@ impl Machine {
         stage: Arc<dyn MotorOffset>,
         controls: &[OffsetControl],
     ) -> Result<(), MachineError> {
-        const OP: &str = "install a motor-offset stage";
-        self.refuse_if_moving(OP)?;
+        self.motor_offset_may_install()?;
         let (name, site, available, now) = {
             let mut g = lock(&self.inner);
-            g.require_ready(OP)?;
             let name = g.offset_name(motor)?.to_string();
             let site = g.offset_site(motor);
             let available = g.offset_available(motor);
@@ -262,6 +285,7 @@ impl Machine {
         let epoch = epoch.unwrap_or(now);
         // Without the machine lock, as the checks: it is the stage's code.
         let bounds = declared(stage.as_ref()).map_err(refuse)?;
+        lock(&self.inner).require_offset_state(INSTALL, bounds.uses_position())?;
         let same = |now: u64| match now == epoch || !bounds.uses_position() {
             true => Ok(()),
             false => Err(refuse(
@@ -284,7 +308,7 @@ impl Machine {
         )
         .map_err(refuse)?;
         let mut g = lock(&self.inner);
-        g.require_ready(OP)?;
+        g.require_offset_state(INSTALL, bounds.uses_position())?;
         same(g.epoch_now(motor))?;
         // Another stage may have taken link rate meanwhile.
         let available = g.offset_available(motor);
@@ -294,7 +318,7 @@ impl Machine {
             )));
         }
         g.offset_allowed(motor, &by).map_err(refuse)?;
-        self.at_rest(&g, OP)?;
+        self.at_rest(&g, INSTALL)?;
         let old = g.offsets[motor].install(Installed {
             owner: by.owner.to_string(),
             stage,
@@ -307,6 +331,16 @@ impl Machine {
         drop(g);
         drop(old);
         Ok(())
+    }
+
+    /// Whether an install has a chance now: the machine is up and nothing
+    /// moves, is measured or recorded. For a caller to ask before it makes
+    /// the stage; the install looks again.
+    pub fn motor_offset_may_install(&self) -> Result<(), MachineError> {
+        self.refuse_if_moving(INSTALL)
+            .map_err(|e| MachineError::NotAtRest(e.to_string()))?;
+        // What the stage uses is not known yet.
+        lock(&self.inner).require_offset_state(INSTALL, false)
     }
 
     /// Motor `motor`'s [`crate::MotorPosition::reference_epoch`].
@@ -363,7 +397,7 @@ impl Machine {
     fn at_rest(&self, g: &Inner, op: &str) -> Result<(), MachineError> {
         let mut s = self.queue.lock();
         if g.engine.active() || !(s.idle && s.pending.is_empty()) {
-            return Err(MachineError::Refused(format!(
+            return Err(MachineError::NotAtRest(format!(
                 "{op}: motion is queued or running; this runs only at rest: wait for the queue \
                  first (M400)"
             )));
@@ -458,7 +492,7 @@ impl Machine {
     pub fn motor_offset_status(&self, motor: usize) -> Result<OffsetStatus, MachineError> {
         let g = lock(&self.inner);
         g.offset_name(motor)?;
-        Ok(g.offsets[motor].status(g.offset_available(motor)))
+        Ok(g.offset_status(motor))
     }
 
     /// Record what motor `motor`'s stage is given and returns, keeping at

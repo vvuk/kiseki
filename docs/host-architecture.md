@@ -1283,18 +1283,20 @@ excitation run without. The offset is zero at rest, so rest positions
 and the mirror do not depend on it.
 
 **Install.** `Machine::motor_offset_install_for` (also to replace, by the
-same owner only) and `motor_offset_clear` are refused while anything moves or is queued, with
-nothing changed; a job may be running. Right after a halt a clear waits
-for the queue to be dropped. The checks run without the machine
-lock; the state is then checked again under it, together with the queue's.
-An install is refused when the motor's reference epoch is not the one from
-before the stage was made: a homing during the checks would otherwise go
-unnoticed. A stage that does not use the position is not asked for it.
-An instance that is replaced, cleared or refused is dropped after the lock
-is released, because its drop is the stage's own code.
-A move that another thread planned before the change and queues after it is
-planned again (`shaping_gen`). The install is refused, with the reason,
-when:
+same owner only) and `motor_offset_clear` are refused while anything moves
+or is queued, with nothing changed (`MachineError::NotAtRest`, the API's
+`busy`); a job may be running. An install needs a Ready machine, or a
+Configured one for a stage that does not use the position: an enable does
+not take it off. Right after a halt a clear waits for the queue to be
+dropped. The checks run without the machine lock; the state is then checked
+again under it, together with the queue's. An install is refused when the
+motor's reference epoch is not the one from before the stage was made: a
+homing during the checks would otherwise go unnoticed. A stage that does not
+use the position is not asked for it. An instance that is replaced, cleared
+or refused is dropped after the lock is released, because its drop is the
+stage's own code. A move that another thread planned before the change and
+queues after it is planned again (`shaping_gen`). The install is refused,
+with the reason, when:
 
 * the motor belongs to a motor group (leader or follower: one step
   stream) or turns with the extruder;

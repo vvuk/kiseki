@@ -581,6 +581,13 @@ fn install_refusals() {
 
     let st = m.motor_offset_status(X).unwrap();
     assert!(!st.installed && st.controls.is_empty(), "{st:?}");
+    // The status says how large max_rate may be, and where there is none.
+    let most = st.max_rate.unwrap();
+    let up_to = |rate| install(Arc::new(Of(OffsetBounds::new(1.0, rate, &[]), none)), &[]);
+    refused(up_to(most * 1.0001), "step rate");
+    up_to(most * 0.9999).unwrap();
+    m.motor_offset_clear(X).unwrap();
+    assert_eq!(m.motor_offset_status(e_motor).unwrap().max_rate, None);
     // Three quarters of the sustained rate at depth 127.
     assert!((st.available - 0.75 * 571.5).abs() < 1.0, "{st:?}");
     // The 0.2 mm ripple up to 100 mm/s: refused, every band with what it
@@ -722,6 +729,12 @@ fn peak(x: &[f64]) -> f64 {
 /// nothing changed, and work at rest between the moves of a job.
 #[test]
 fn changes_only_at_rest() {
+    let moving = |r: Result<(), MachineError>| {
+        let Err(MachineError::NotAtRest(e)) = &r else {
+            panic!("{r:?}");
+        };
+        assert!(e.contains("motion is queued"), "{e}");
+    };
     let (m, sim) = up(&ender());
     let a = Ripple::slow();
     let b = Ripple::new(&[(2.0, 960.0, 12_800.0)]);
@@ -732,18 +745,15 @@ fn changes_only_at_rest() {
     for wait in [0, 1500] {
         m.clock().sleep(Duration::from_millis(wait));
         assert!(!m.queue_health().idle);
-        refused(
-            m.motor_offset_install(X, b.clone(), &gain(0.5)),
-            "motion is queued",
-        );
-        refused(m.motor_offset_clear(X), "motion is queued");
+        moving(m.motor_offset_install(X, b.clone(), &gain(0.5)));
+        moving(m.motor_offset_clear(X));
         assert_eq!(m.motor_offset_status(X).unwrap().controls, vec![1.0]);
     }
     m.wait_idle().unwrap();
     let first = m.motor_offset_take_trace(X).unwrap();
     // A dwell is queued work too.
     m.queue_dwell(Duration::from_secs(1)).unwrap();
-    refused(m.motor_offset_clear(X), "motion is queued");
+    moving(m.motor_offset_clear(X));
     m.wait_idle().unwrap();
     m.motor_offset_install(X, b.clone(), &gain(1.0)).unwrap();
     m.queue_move([Some(40.0), None, None], None, 40.0).unwrap();
@@ -796,10 +806,7 @@ fn a_move_racing_an_install_gets_the_reserve() {
                 };
                 match r {
                     Ok(()) => done += 1,
-                    Err(MachineError::Refused(e)) => {
-                        assert!(e.contains("motion is queued"), "{e}");
-                        busy += 1;
-                    }
+                    Err(MachineError::NotAtRest(_)) => busy += 1,
                     Err(e) => panic!("{e}"),
                 }
                 m2.clock().sleep(Duration::from_micros(1700));
@@ -2089,14 +2096,17 @@ fn a_reference_that_changes_during_the_check_refuses_the_install() {
     try_with(|_| {}, Some(before)).unwrap();
     m.home(&[Axis::X]).unwrap();
     refused(try_with(|_| {}, Some(before)), changed);
-    // Without the position it is made for no reference. A motor that is
-    // released when the check ends is refused all the same.
+    // Without the position it is made for no reference, and a motor that is
+    // released when the check ends does not matter either.
     uses.set(false);
     for during in [release, home_x] {
         try_with(during, None).unwrap();
         try_with(during, Some(before)).unwrap();
         assert_eq!(m.motor_offset_status(X).unwrap().muted, None);
     }
+    try_with(|m| m.disable().unwrap(), None).unwrap();
+    m.enable().unwrap();
+    uses.set(true);
     let r = try_with(|m| m.disable().unwrap(), None);
     assert!(matches!(r, Err(MachineError::State { .. })), "{r:?}");
 }
@@ -2221,6 +2231,37 @@ fn a_stage_without_the_position_stays_over_every_change() {
             "driver setup",
         ),
     ]);
+}
+
+/// Such a stage is taken with the motors released as well, and is there for
+/// the first move after the enable. One that uses the position is not. What
+/// has to wait for the motion to end is told apart from other refusals.
+#[test]
+fn a_stage_without_the_position_is_installed_on_released_motors() {
+    let (m, _sim) = up(&ender());
+    let free = || {
+        Arc::new(Free {
+            by_flag: true,
+            seen: Arc::default(),
+        })
+    };
+    m.disable().unwrap();
+    let e = m.motor_offset_install(X, Ripple::slow(), &gain(1.0));
+    assert!(matches!(e, Err(MachineError::State { .. })), "{e:?}");
+    m.motor_offset_install(X, free(), &[]).unwrap();
+    m.enable().unwrap();
+    m.home(&[]).unwrap();
+    assert_eq!(m.motor_offset_status(X).unwrap().muted, None);
+    m.queue_move([Some(60.0), None, None], None, 60.0).unwrap();
+    let e = m.motor_offset_install(X, free(), &[]);
+    assert!(matches!(e, Err(MachineError::NotAtRest(_))), "{e:?}");
+    let e = m.motor_offset_clear(X);
+    assert!(matches!(e, Err(MachineError::NotAtRest(_))), "{e:?}");
+    m.wait_idle().unwrap();
+    assert!(m.motor_offset_status(X).unwrap().evaluations > 0);
+    m.halt("test");
+    let e = m.motor_offset_install(X, free(), &[]);
+    assert!(matches!(e, Err(MachineError::Faulted(_))), "{e:?}");
 }
 
 /// As above: a halt before the motion begins, while the offset grows, at

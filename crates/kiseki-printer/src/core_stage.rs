@@ -234,7 +234,13 @@ pub(super) fn run(
         .machine()
         .ok_or_else(|| ApiError::state(s.quick_summary(), format!("{method}: no machine")))?;
     let failed = |e: kiseki_machine::MachineError| {
+        // Another state may take the stage: not the code of a refusal that
+        // comes again.
+        let state = matches!(e, kiseki_machine::MachineError::State { .. });
         let mut e = machine_error(&m, &e);
+        if state && e.code == ErrorCode::Refused {
+            e.code = ErrorCode::State;
+        }
         e.message = format!("{method}: {}", e.message);
         e
     };
@@ -279,6 +285,9 @@ pub(super) fn run(
                 v.unwrap_or(c.default)
             };
             let controls = values(st, &q.controls, keep).map_err(refused)?;
+            // A plugin may ask again and again during a print, and the
+            // instance can be large.
+            m.motor_offset_may_install().map_err(failed)?;
             let instance = lib
                 .create(params)
                 .map_err(|e| refused(format!("stage {stage} does not take its parameters: {e}")))?;

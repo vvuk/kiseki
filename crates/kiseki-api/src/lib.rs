@@ -323,7 +323,9 @@ pub enum ErrorCode {
     Refused,
     /// The machine faulted during the command.
     Fault,
-    /// The command queue is full.
+    /// Not now: the command queue is full, somebody else's work goes first,
+    /// or something moves, is measured or recorded, and this is done at rest
+    /// only.
     Busy,
     /// Dropped before it started.
     Cancelled,

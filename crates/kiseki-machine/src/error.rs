@@ -214,6 +214,11 @@ pub enum MachineError {
     /// A probe operation (calibration, reading) failed.
     #[error("eddy probe: {0}")]
     EddyProbe(String),
+    /// Refused because motion is queued or running, or a measurement or a
+    /// recording is, for what a caller may simply try again; nothing was
+    /// changed. The text is the reason alone.
+    #[error("{0}")]
+    NotAtRest(String),
     /// Refused before anything was sent; the machine is unchanged. The
     /// text is the reason alone.
     #[error("{0}")]
