@@ -463,7 +463,7 @@ waited out and touches nothing else.
 
 ### Sessions and extension hosts
 
-Code: `core_ext.rs` and `core_host.rs` in `kiseki-printer`, `plugin.rs` in `kiseki-gcode`,
+Code: `core_ext.rs`, `core_host.rs` and `core_stage.rs` in `kiseki-printer`, `plugin.rs` in `kiseki-gcode`,
 the wire types in `kiseki_api::ext`. The design is in
 [`docs/proposals/extensions-proposal.md`](../proposals/extensions-proposal.md)
 and
@@ -628,6 +628,54 @@ a connection to `DaemonHandle::attach_host` instead.
 `ext.hosts` in the state document and `daemon.ext_hosts` in the object
 model give each host's `state` (`starting`, `ready`, `restarting` or
 `failed`), `pid`, `restarts` and `last_error`.
+
+**Motion stages** (`core_stage.rs`). What a stage is and how the machine
+runs it: [`docs/host-architecture.md`](../host-architecture.md)
+"Motor-offset stages". The crate `kiseki-stage` has the library's side, the
+C ABI, and behind its feature `load` the loader.
+
+- The supervisor loads a plugin's libraries each time before it starts the
+  process, so a restart takes a new build of both. An unchanged
+  `config.reload` loads nothing. A failure is an event and the stage's
+  `error`, never a failed config.
+- A library is loaded from a private copy of its file in memory. Writing
+  over the file therefore cannot change code that runs, and a new build at
+  the same path is a new library, loaded beside the old one. A library is
+  never unloaded, so an instance can use it for as long as it lives. A
+  file that has not changed is not loaded again, also when it was refused.
+  The loader's lock is held while a library's constructors run; the
+  dynamic linker's own lock would hold up the others in any case.
+- `stage.configure`, `stage.clear` and `stage.set` are answered on the
+  thread that reads the host, because during a job the command thread waits
+  for the very command that calls them. They may wait for the machine lock,
+  so the intake never runs them, and it answers any other client
+  `forbidden`. The time they take does not count towards the watch for a
+  hung host.
+- `stage.configure` announces the length of its parameters in
+  `params_len`. With more than 0, the next message of the host must be one
+  binary frame of that length. Any other message fails the call. It is the
+  only binary message there is.
+- The machine keeps one stage per motor and the name of its owner,
+  `plugin/stage`. A stage outlives the process that configured it. It goes
+  with the machine: at `session.reconnect` and at a `config.reload` that
+  changes something.
+- A call can still be at work when its process has been replaced: the
+  bridge waits 2 s for its reader, and a stage's `create` has no limit. Each
+  of the three calls therefore asks, under the machine lock and right
+  before the change, whether its connection is still open, and is refused if
+  not. The supervisor closes the connection before it starts the next
+  process, so an old call never replaces what the new process configured.
+- A stage is made for one position reference of its motor. The daemon takes
+  the motor's `reference_epoch` before `create`, compares it with the one
+  the plugin gave, if any, and the machine compares it again under its lock
+  right before the install.
+- The machine queues an event when a stage goes on a motor, is taken off,
+  or stops being applied. The daemon logs them in that order
+  (`publish_events`). A change that takes off no applied stage makes none.
+- The object `ext.<plugin>` exists for a plugin that declares stages, and
+  is built from the manifest, the loaded libraries and the machine's status.
+  Configure and clear refresh it before they answer. The segment rate that
+  a motor has to spare for stages is `steppers.<name>.stage_segment_rate`.
 
 **The client crate** `kiseki-ext` is the host's side for a program in Rust:
 the frames, the yields, sessions, cancelling, daemon time and typed calls,

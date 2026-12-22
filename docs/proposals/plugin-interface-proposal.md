@@ -1,8 +1,9 @@
 # Plugin interface: proposal
 
 Status: **ACCEPTED** (user, 2026-12-14); slices P1a (the manifest at
-config load) and P4a (the `motor-offset` seam in the machine) built, see
-"As built" at the end; the sessions, the host protocol and `needs` are
+config load), P4a (the `motor-offset` seam in the machine) and P5 with the
+rest of P4 except the trace stream and the driver registers built, see "As
+built" at the end; the sessions, the host protocol and `needs` are
 built too, see "As built: slice 2" in
 [extensions-proposal.md](extensions-proposal.md), and so are the programs
 that a manifest names with `exec=`, see "As built: `exec` hosts" there. A
@@ -363,7 +364,7 @@ API and all usable only by the plugin that owns the stage:
 | **controls** | extension -> stage | a few named numbers changed while printing: a gain, a trim, on/off | from the next piece the motion thread evaluates |
 | **trace** | stage -> extension | what the stage was given and what it returned | a stream |
 
-**Parameters.** `stage.configure {stage, motor, params}`: `params` is
+**Parameters.** `stage.configure {stage, motor, params, reference_epoch?}`: `params` is
 bytes (a binary frame, at most 1 MiB) in a format only the plugin knows;
 both ends are the same plugin at the same version, so the host does not
 interpret it. The host hands the bytes to the library's `create`, which
@@ -722,5 +723,35 @@ Deviations from 5.1 to 5.3:
   least 4 motion ticks.
 - Controls apply from the next move committed, not from the next piece.
 
-Not built: the loader and the `kiseki-stage` crate (5.4), the daemon API
-and the state object (5.3).
+Not built: the trace as a stream (5.3).
+
+## As built: loading and control of stages (K-757)
+
+Sections 5.3 and 5.4 without the trace stream. How it works:
+`docs/dev/09-host.md` "Motion stages", `docs/config.md` "Writing a motion
+stage". Tests: `crates/kiseki-stage`, and
+`crates/kiseki-printer/tests/integration/stages.rs` with a real process and
+real shared libraries.
+
+Deviations from 5.3 and 5.4:
+
+- Libraries are loaded when the plugin's program is started, not when the
+  config loads: `ext.restart` then takes a new build of the library too,
+  and a library that does not load leaves the config and the plugin's
+  commands working.
+- `MotorOffsetV1` begins with its ABI number and its size, `create` and
+  `eval` return whether they succeeded, and a panic comes back as text.
+  `OffsetBounds` has bands of speed in place of one period, and `flags`,
+  which must be 0: a later version can give a bit a meaning without
+  breaking the libraries built until then.
+- `stage.configure` has no `flush`, and takes values of controls, so that
+  the first move already has them. The parameters are the binary message
+  right after it.
+- Controls are named in an object, `controls: {gain: 0.8}`, and hold from
+  the next move committed.
+- `ext.<plugin>.stages` is a list, and a motor is in it only while the
+  stage is on it. It has the share held back, not the raw counts.
+- A motor is named by its `stepper` node (`stepper-x`), and its facts are
+  the fields of `steppers.<name>`; there is no `motors.<name>`.
+- A motor has one stage. A second one, also of the same plugin, is refused
+  until the first is cleared.

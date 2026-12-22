@@ -1269,7 +1269,9 @@ Both limits are quantised down in 5 % steps so neighbouring moves cruise.
 ### Motor-offset stages
 
 `crate::offset` (the stage, its checks, its run-time side),
-`crate::motor_offset` (the calls on `Machine`), `trajectory::Fitter`.
+`crate::motor_offset` (the calls on `Machine`), `trajectory::Fitter`. The
+trait and its types are `kiseki-stage`'s; how a plugin's library gets here:
+[chapter 9 of the developer guide](dev/09-host.md#sessions-and-extension-hosts).
 Status of the plugin interface this is part of: `docs/dev/12-status.md`.
 
 A stage adds a position offset to one motor's trajectory, after shaping
@@ -1281,11 +1283,16 @@ print path has it: homing, probing, single moves and the resonance
 excitation run without. The offset is zero at rest, so rest positions
 and the mirror do not depend on it.
 
-**Install.** `Machine::motor_offset_install` (also to replace) and
-`motor_offset_clear` are refused while anything moves or is queued, with
+**Install.** `Machine::motor_offset_install_for` (also to replace, by the
+same owner only) and `motor_offset_clear` are refused while anything moves or is queued, with
 nothing changed; a job may be running. Right after a halt a clear waits
 for the queue to be dropped. The checks run without the machine
 lock; the state is then checked again under it, together with the queue's.
+An install is refused when the motor's reference epoch is not the one from
+before the stage was made: a homing during the checks would otherwise go
+unnoticed.
+An instance that is replaced, cleared or refused is dropped after the lock
+is released, because its drop is the stage's own code.
 A move that another thread planned before the change and queues after it is
 planned again (`shaping_gen`). The install is refused, with the reason,
 when:
@@ -1399,8 +1406,10 @@ is evaluated with one set of values, from the next move committed (what
 is already committed keeps the old ones).
 
 **Muted.** When a motor's position reference changes ("Motor references"
-above) its stage is not applied until it is installed again. The first reason is kept in
-`OffsetStatus::muted`.
+above) its stage is not applied until it is installed again. The first
+reason is kept in `OffsetStatus::muted`. The stages that one change takes
+off make one `OffsetEvent` per owner (`try_take_offset_events`), as does a
+violation.
 
 **Violations.** An output that is not finite or outside `max_offset`, a
 panic, an offset for which there is no room below the step limit (the

@@ -1792,9 +1792,9 @@ The manifest, `<path>/plugin.kdl` (its errors name that file):
 | `needs "word" ...` | once, optional: `motion`, `excite`, `stream:accel`, `files`, `driver-registers`, `stage`, `overlay`; any other word or a repeated one is an error. What the plugin may call: `motion` every method that changes the machine (sessions, G-code, heaters, fans, jobs), `excite` `resonance.measure`, `stream:accel` `accel.record` and `accel.data`; `driver-registers` `driver.reg.read` and `driver.reg.write` (a microstep table written with it can heat a motor beyond its `run-current` and stays after the plugin is gone: [host-architecture.md](host-architecture.md#driver-registers)), reads and `estop` need no word; `setup.*`, `machine.recover`, `session.reconnect`, `config.reload` and `files.delete` are refused to every plugin. A line of G-code that does what another word is for needs that word beside `motion`: `SET_TMC_FIELD` and `STALLGUARD_TUNE` need `driver-registers`, `LOAD_CELL_CALIBRATE_DELAY` needs `overlay`, and `M999` is refused to every plugin. The lines inside a macro of the printer config are not looked at: the macro is the owner's, and a plugin with `motion` may call it |
 | `command "NAME" [group=] [visible=] { description "..."; param ... }` | a G-code command: named as a macro (upper case, not a built-in, a control word or a command the G-code layer skips such as `SET_PRINT_STATS_INFO`), its `param` children exactly as a `gcode-macro`'s; no body |
 | `method "verb" class="read\|queued"` | an API method `<plugin>.<verb>` (verb: lower-case words joined by `.`); declared only, not served |
-| `object { field "name" type="number\|bool\|string" }` | once: the fields of `ext.<plugin>`; a macro reads them as `printer.ext.<plugin>.<field>`, typed |
+| `object { field "name" type="number\|bool\|string" }` | once: the fields of `ext.<plugin>`; a macro reads them as `printer.ext.<plugin>.<field>`, typed; `stages` is taken (the daemon's own, for a plugin with stages) |
 | `option "name" type="number\|bool\|string" [default=] [min=] [max=]` | what the config node may set (kebab-case name; `min`/`max` for numbers; the default inside them) |
-| `stage "name" kind="motor-offset" lib="path" { control "name" default= min= max= }` | a motion stage, checked only (needs `stage` in `needs`); nothing loads it |
+| `stage "name" kind="motor-offset" lib="path" { control "name" default= min= max= }` | a motion stage (needs `stage` in `needs`): `lib` is a shared library, relative to the plugin's directory; at most 8 controls, numbers the plugin can change while the printer prints; the daemon loads it when it starts the extension, so a stage of a plugin without one is never loaded. See [Writing a motion stage](#writing-a-motion-stage) |
 
 At load, with no plugin code run: a plugin command named like a macro,
 or like another plugin's command, is an error naming both; a macro call
@@ -1810,7 +1810,10 @@ macros, with `plugin` set.
 
 A program that is missing or not executable is no config error, because
 the config may be checked on another computer. The daemon reports it in the
-event log, and the plugin's commands fail with the reason.
+event log, and the plugin's commands fail with the reason. It is the same
+with the library of a stage: `ks-printer check` says when the file is
+missing, and never loads it. When the daemon cannot load it, the event log
+says why, the plugin's commands work, and the stage cannot be configured.
 
 ### Running a plugin
 
@@ -1892,6 +1895,110 @@ together with a register of the driver
 A program in another language speaks the same protocol, which
 [chapter 9 of the developer guide](dev/09-host.md#sessions-and-extension-hosts)
 describes. It must exit when its standard input ends.
+
+### Writing a motion stage
+
+A *motion stage* adds a small position offset to a motor while the printer
+prints. It is a function from the motor's commanded position and speed to
+an offset in microsteps. A plugin that has one consists of two pieces that
+share no memory: the stage in a shared library, which the daemon loads,
+and the plugin's program, which decides when the stage is on which motor
+and with what data.
+
+The library runs inside the daemon, on the thread that feeds the motors. A
+panic in it is caught and stops the print. A crash in it, such as an
+invalid memory access, ends the daemon.
+
+1. Make a second cargo project, a library that depends on `kiseki-stage`
+   (`crates/kiseki-stage`, MPL-2.0) alone:
+
+   ```toml
+   [lib]
+   crate-type = ["cdylib"]
+
+   [dependencies]
+   kiseki-stage = { path = "/path/to/kiseki/crates/kiseki-stage" }
+   ```
+
+   Do not set `panic = "abort"` in its profile: the build stops there,
+   because a panic could not be caught. A crate that forbids `unsafe_code`
+   must lower that to `deny`, because the export macro contains some.
+2. Implement `MotorOffset` (the offset, and the limits it promises to keep)
+   and `FromParams` (an instance from the bytes your program sends), and
+   write `export_motor_offset!(YourType);`. The crate's documentation has a
+   complete example, the units and the signs. The offset must be exactly 0
+   where the speed is 0.
+3. Build it with `cargo build --release` for the printer's computer and
+   copy the `.so` file to the path that `lib=` names. Declare it in
+   `plugin.kdl`:
+
+   ```kdl
+   needs "motion" "stage"
+   stage "lead" kind="motor-offset" lib="lib/liblead.so" {
+       control "gain" default=1.0 min=0.0 max=1.5
+   }
+   ```
+
+4. In the program, call `Printer::configure_stage` with the stage's name,
+   the stepper's name, the bytes and the values of controls. After a new
+   build of the library, `ext.restart` loads it.
+
+Link everything that the library needs into it, or install it where the
+system's linker looks. The daemon loads a copy of the file from memory, so
+a library that looks for others beside itself (`$ORIGIN`) does not find
+them. The daemon loads one library at a time: one whose static constructor
+does not return keeps every other plugin with a stage from starting.
+
+**When to configure.** The daemon installs a stage only when nothing moves
+and nothing is queued, so call `Printer::idle` first. It checks the stage
+before it installs it, which takes up to 2 s per motor, and refuses one
+that breaks its promise, takes too much time, or needs more segments than
+the motor has to spare. The refusal lists what the stage needs and what is
+available for each band of speeds. `steppers.<name>.stage_segment_rate` in
+the object model has the available number beforehand.
+
+Parameters may depend on where the motor stands, for example on its
+driver's microstep counter. Give `configure_stage` the stepper's
+`reference_epoch` from the moment of the measurement then. The stage is
+refused if the motor was enabled, released or homed since; measure again
+and repeat the call. The daemon itself refuses a stage when that happens
+while the stage is made and checked.
+
+A stage stops being applied when the motor's position reference changes:
+when the motor is enabled, released or homed, or after a fault. The state
+then says why (`muted`), and the stage stays off until the program
+configures it again. The daemon does not remember a stage either: after it
+starts, and after a config reload with changes, no stage is installed.
+The event log says when a stage goes on a motor, when it is taken off, and
+when and why an applied one is off.
+
+The program can do both by watching the objects `toolhead` and
+`ext.<plugin>` and configuring the stage when it finds it missing or
+muted. That works between prints. During a print it does not, because the
+queue is seldom empty. A print whose start homes the printer must
+therefore call a command of the plugin after the homing, best in the start
+macro, and the command configures the stage.
+
+**During a print.** `Printer::set_stage` changes controls at any time. The
+change takes effect from the next move that the daemon hands to the
+motors, up to about 2 s later. A stage keeps working when the program
+ends, and the program finds it in `Printer::stages` when it starts again.
+
+`ext.<plugin>.stages` lists each stage with `error` (why it is not loaded)
+and, for each motor it is on, `muted`, the `controls`, `held_back` (the
+share of the motion in which the motor's queue had no room for the
+offset), `violations` and `last_violation`. The last two start again when
+another stage is put on the motor. After a violation, which is an
+offset beyond the promised limits or a panic, the print stops as failed
+and the stage is muted.
+
+**Without the program.** Only the plugin can take its stage off. When its
+program has ended for good (the daemon gives up after five crashes), the
+stage still works. To stop it, release the motors with `M84`, or home the
+printer: that mutes the stage, and nothing configures it again.
+
+A stage cannot be put on a motor of a motor group, on one that turns with
+the extruder, or on a motor that has another stage.
 
 ## Editing the config over the API
 

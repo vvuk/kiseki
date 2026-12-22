@@ -177,7 +177,9 @@ daemon, so they link the layers they need directly.
 
 A plugin's program is built outside this repository and links
 `kiseki-ext`, which needs only `kiseki-api`. The daemon uses `kiseki-ext`
-in its tests alone.
+in its tests alone. A plugin's motion stage links `kiseki-stage`, which
+needs nothing; `kiseki-machine` and `kiseki-config` take the types of a
+stage from it, and `kiseki-printer` the loader.
 
 The user programs print through `kiseki-term`, and so do `kiseki-kdl`
 for its diagnostics and `kiseki-flash` for its progress. Those edges are
@@ -247,6 +249,7 @@ files.
 | [`kiseki-api`](../../crates/kiseki-api/src/lib.rs) | The types of the daemon's API: envelope, methods, results, errors, topics and the object model. No I/O. | `lib.rs` |
 | [`kiseki-printer`](../../crates/kiseki-printer/src/lib.rs) | The daemon and its one-shot modes: the command queue, the Unix socket and WebSocket server, API tokens and password, uploads, the job journal, the monitor feed, eddy calibration sessions, firmware requests. | `core.rs`, `oneshot.rs`, `server.rs` |
 | [`kiseki-ext`](../../crates/kiseki-ext/src/lib.rs) | The client library for a plugin's program in Rust: the connection to the daemon, commands and sessions, typed calls, daemon time. `examples/tune` is a whole plugin. | `lib.rs`, then the example |
+| [`kiseki-stage`](../../crates/kiseki-stage/src/lib.rs) | A plugin's motion stage: the trait it implements, the C ABI and the macro that exports it from a shared library, and, with the feature `load`, the loader. | `lib.rs`, then `abi.rs` |
 | [`kiseki-cli`](../../crates/kiseki-cli/src/main.rs) | The `ks` client. Nearly all of it is the library `kiseki_cli`: the command line (`cli.rs`), the connection and command words (`client.rs`), the console runner (`console.rs`), the line editor (`editor.rs`), `ks monitor`'s reader and recorder (`monitor_cmd.rs`), and `ks tui`, which starts `ks-tui` (`tui.rs`; `ks monitor` on a terminal starts it too). | `cli.rs`, then `client.rs` |
 | [`kiseki-tui`](../../crates/kiseki-tui/src/lib.rs) | `ks-tui`: the shell with its tabs, the dashboard, the console tab, the Monitor tab with its own feed connection (`feed.rs`, `monitor.rs`), and the emergency stop on its own thread and connection. | the module documentation in `lib.rs` |
 | [`kiseki-gui`](../../crates/kiseki-gui/src/lib.rs) | `ks-gui`: the screens in Slint's language (`ui/`), our Slint platform over the software renderer (`platform.rs`), the frame and its back ends (framebuffer, preview, memory), the model from a state document, the web's palettes. Its binary links Slint under GPL-3.0; no other crate may depend on it. | `README.md`, then `platform.rs` |

@@ -114,7 +114,12 @@ and the macros against it, and starts the plugin's program. A plugin can
 move the machine and runs as the same user as Kiseki, with all of Kiseki's
 environment variables, so install only one that you trust. Plugins written in Python do not run yet.
 
-`ks-printer check` says for each plugin whether its program can be started.
+Some plugins also contain a motion stage, a library that corrects the
+position of a motor while the printer prints. It runs inside Kiseki itself,
+so a crash in it ends Kiseki and stops the print.
+
+`ks-printer check` says for each plugin whether its program can be started
+and whether the libraries of its motion stages are there.
 A program that stops by itself is started again, up to five times within
 10 minutes. After that, correct what the event log reports and reload the
 config. "Plugins" in [`docs/config.md`](../config.md) describes the files,
