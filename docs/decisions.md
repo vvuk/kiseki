@@ -31,6 +31,10 @@ representative and machine configs, `PROTOCOL_VERSION`).
   MIT OR Apache-2.0 so that it can be offered to Embassy, with no
   dependency on Kiseki. It lives here until it is published, and before
   that a separate agent compares it with can2040 (user, 2026-12-21).
+- An RP2040 on CAN is flashed through Katapult, the board's own or one the
+  user builds; Kiseki ships none. The printer config says that it is there
+  (`bootloader "katapult" offset=0x4000`), it is never assumed (user,
+  2026-12-22; `docs/proposals/rp2040-can-flash-proposal.md`).
 - A third-party licence notice that carries its authors' names (as
   `web/src/lib/ui/LICENSE.md` does) is an accepted exception to "no
   personal names in files" (user, 2026-12-15).

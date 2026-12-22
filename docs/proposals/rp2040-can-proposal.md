@@ -363,7 +363,7 @@ So:
 | C1 | built: the crate without hardware: programs, interpreter, reference node, protocol machine with error handling, host tests | 3 800 lines, over half tests | |
 | C2 | built: the embassy-rp driver, an example, a bench image; handler time emulated, not measured | 800 lines | C1 |
 | C3 | built: Kiseki's link: board file, build options, backend, safe level, PIO0 shared by the step output and the driver line, `cargo fw plan` lines, test configs for `burst` and `precise-pio`, docs | about 900 lines | C2 |
-| C4 | flashing over CAN (K-828), directly after C3 | own design first | C3 |
+| C4 | flashing over CAN (K-828), directly after C3 | own design: [rp2040-can-flash-proposal.md](rp2040-can-flash-proposal.md) | C3 |
 | C5 | RP2350 | about 200 lines | a board to test on |
 | C6 | the similarity check (decision 2), API review, then publish or offer to Embassy | | C2, the user's word |
 

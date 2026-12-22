@@ -219,6 +219,26 @@ An F1 image with the USB link is flashed by Katapult's USB build the same
 way as the G0's: the client's MCU check accepts `stm32f103xe` for an
 STM32F103CB, and the request slot is the same 0x2000_4FF8 (hwtest 343).
 
+## RP2040
+
+Read 2026-12-22 from `github.com/Arksine/katapult` (`master`, commit
+`3b973a48`), for the design in
+[proposals/rp2040-can-flash-proposal.md](proposals/rp2040-can-flash-proposal.md).
+Interface facts only, in our own words; the CAN source was not read. No
+Katapult has been used on an RP2040 with Kiseki.
+
+| fact | source | basis |
+|---|---|---|
+| The application starts at `0x1000_4000`, 16 KiB into flash; the build offers no other address. Block size 64 bytes | `src/rp2040/Kconfig` | src |
+| Katapult starts at `0x1000_0100`, behind its own second-stage boot code at `0x1000_0000` | `src/rp2040/Kconfig` | src |
+| The request is read at RAM end less 1 KiB: `0x2004_1C00`. The rule "last 8 bytes of RAM" above is not true here | `src/rp2040/rpxxxx_link.lds.S` (where `_stack_end` is; RAM is `0x2000_0000`, `0x4_2000` bytes), `src/generic/armcm_canboot.c` | src |
+| An application counts as present when its first word is neither 0 nor `0xFFFF_FFFF`; nothing else is checked, so a partly written one is started | `src/generic/armcm_canboot.c` | src |
+| The application is started after a processor reset, by loading VTOR, SP and the reset vector | `src/generic/armcm_canboot.c` | src |
+| With the double-reset option on, every boot that is not a request waits 0.5 s before the application starts. Whether Mellow's build has it on is not known | `src/bootentry.c` | src |
+| Blocks are collected into a 256-byte page, written when a block for another page arrives or at EOF; a 4 KiB sector is erased as its first page is written. An erase or write error is not reported | `src/rp2040/flash.c` | src |
+| A write below the application start, past the flash or not aligned to a block gets the error reply | `src/flashcmd.c`, `src/rp2040/flash.c` | src |
+| At start it resets every peripheral but the QSPI pins, runs the system clock at 125 MHz and starts the watchdog's tick; this start-up code does not stop the watchdog | `src/rp2040/main.c` | src |
+
 ## USB enumeration
 
 | fact | source | basis |
