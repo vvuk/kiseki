@@ -14,8 +14,9 @@ use kiseki_config::{LoadOptions, PrinterConfig};
 use kiseki_gcode::Interpreter;
 use kiseki_gcode::job::{InjectError, Job, JobOptions, JobState, JobStatus};
 use kiseki_machine::sim::{SimOptions, SimPrinter};
-use kiseki_machine::{Machine, MachineOptions, State};
+use kiseki_machine::{Machine, MachineOptions, MotorOffset, OffsetBounds, State};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -370,4 +371,50 @@ fn run_pause(text: &str, console: &'static str, end: [f64; 2]) -> Vec<f64> {
     );
     down(m, sim);
     targets
+}
+
+/// No offset until it is armed, then more than it promised.
+struct Armed(Arc<AtomicBool>);
+
+impl MotorOffset for Armed {
+    fn bounds(&self) -> OffsetBounds {
+        OffsetBounds::new(1.0, 1000.0, &[])
+    }
+    fn eval(&self, _: u32, _: &[f64], _: &[f64], _: &[f64], out: &mut [f64]) {
+        out.fill(if self.0.load(Relaxed) { 9.0 } else { 0.0 });
+    }
+}
+
+/// The queue stops by itself (here for a motion stage that breaks its
+/// promise) while the job waits for room in it, and what the job does next is
+/// to queue a marker of its progress. The queue tells of a stop once, so the
+/// job learns of it there: it fails, with the line.
+#[test]
+fn a_stop_that_meets_a_marker_fails_the_job() {
+    let moves = |layers: &str| -> String {
+        let one = |i: usize| format!("G1 X{} F600\n{layers}", 50 + 20 * (i % 2));
+        (0..10).map(one).collect()
+    };
+    // At the fifth move, with a marker per layer; and at the last line,
+    // where the marker is that of the file's end.
+    for (text, at, starts) in [
+        (moves(";LAYER:1\n;LAYER:2\n"), 13, "line 14: "),
+        (moves(""), 10, "motor-offset stage "),
+    ] {
+        let (sim, m) = bring_up(83);
+        let armed = Arc::new(AtomicBool::new(false));
+        m.motor_offset_install(0, Arc::new(Armed(armed.clone())), &[])
+            .unwrap();
+        let r = job(&text).run(&m, |s: &JobStatus| {
+            if s.read.lines == at {
+                armed.store(true, Relaxed);
+            }
+        });
+        let e = match &r.status.state {
+            JobState::Failed(e) => e,
+            s => panic!("{s}: {:?}", r.output),
+        };
+        assert!(e.starts_with(starts) && e.contains("max_offset"), "{e}");
+        down(m, sim);
+    }
 }

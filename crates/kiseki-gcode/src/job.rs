@@ -870,7 +870,10 @@ impl Runner<'_> {
                     Flow::Go => {}
                     f => return f,
                 }
-                self.mark();
+                if let Err(source) = self.mark() {
+                    let line = line_no;
+                    return self.fail(GcodeError::Machine { line, source }.to_string());
+                }
             }
             self.refresh(cb, false);
         }
@@ -885,7 +888,9 @@ impl Runner<'_> {
             Flow::Go => {}
             f => return f,
         }
-        self.mark();
+        if let Err(e) = self.mark() {
+            return self.fail(e.to_string());
+        }
         // The motion still queued runs out with cancel, pause and console
         // lines served, as between lines (K-819).
         match self.drain(cb) {
@@ -1017,9 +1022,10 @@ impl Runner<'_> {
                 Ok(Some(Yield::Progress(f, _))) => {
                     if self.opts.macro_job {
                         self.read.progress = Some(f);
-                        self.mark();
+                        self.mark().map_err(|e| e.to_string())
+                    } else {
+                        Ok(())
                     }
-                    Ok(())
                 }
                 Ok(Some(Yield::Step)) => Ok(()),
                 Err(e) => Err(e),
@@ -1037,7 +1043,11 @@ impl Runner<'_> {
                         return Ok(f);
                     }
                 }
-                self.mark();
+                if let Err(e) = self.mark() {
+                    let at = run.location();
+                    run.unwind(&mut self.it);
+                    return Err(fail(format!("{at}: {e}")));
+                }
             }
             self.refresh(cb, false);
         }
@@ -1769,11 +1779,14 @@ impl Runner<'_> {
     }
 
     /// Queue a marker: when print time reaches it, the executed view is
-    /// this line.
-    fn mark(&mut self) {
+    /// this line. The error is a stop of the queue, which the queue tells
+    /// once, to whoever calls it next. A marker that cannot be queued for
+    /// another reason is none: a fault stays, so the next line meets it, and
+    /// a file may have released the motors.
+    fn mark(&mut self) -> Result<(), MachineError> {
         self.since_mark = 0;
         let (d, p) = (self.done.clone(), self.read);
-        let _ = self.m.queue_action(
+        let r = self.m.queue_action(
             Duration::ZERO,
             Box::new(move |_| {
                 if let Ok(mut g) = d.lock() {
@@ -1782,6 +1795,10 @@ impl Runner<'_> {
                 Ok(())
             }),
         );
+        match r {
+            Err(e @ MachineError::Stopped(_)) => Err(e),
+            _ => Ok(()),
+        }
     }
 
     fn done_set(&self, p: FilePoint) {
