@@ -67,7 +67,8 @@ fn event_text(e: &OffsetEvent) -> (Level, String) {
     let until = "it is not applied until it is configured again";
     match &e.change {
         OffsetChange::On => (Level::Info, format!("{who} is on {at}")),
-        OffsetChange::Off => (Level::Info, format!("{who} is taken off {at}")),
+        OffsetChange::Off(None) => (Level::Info, format!("{who} is taken off {at}")),
+        OffsetChange::Off(Some(why)) => (Level::Info, format!("{who} is taken off {at} ({why})")),
         OffsetChange::Muted(why) => (
             Level::Info,
             format!("{who} is off on {at} ({why}): {until}"),
@@ -104,6 +105,7 @@ pub(in crate::core) fn objects(
             .filter(|(_, o)| o.installed && o.owner == owner(&p.name, &st.name))
             .map(|(motor, o)| StageMotorState {
                 motor: motor.clone(),
+                uses_position: o.uses_position,
                 muted: o.muted.clone(),
                 controls: names(st).zip(o.controls.iter().copied()).collect(),
                 // Rounded: a print that changes it all the time does not
@@ -213,7 +215,9 @@ pub(super) fn run(
     };
     match (call, at) {
         (Call::StageConfigure(q), Some(i)) => {
-            // From before the stage is made, which may take long.
+            // From before the stage is made, which may take long. Whether
+            // the stage uses the position is not known yet: a number that
+            // the plugin gave is compared for any stage.
             let epoch = m.motor_reference_epoch(i).map_err(failed)?;
             if let Some(e) = q.reference_epoch.filter(|e| *e != epoch) {
                 return Err(refused(format!(

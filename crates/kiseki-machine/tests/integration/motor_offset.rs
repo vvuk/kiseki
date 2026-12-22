@@ -1444,7 +1444,12 @@ fn a_stage_that_floods_the_queue_is_held_back() {
     }
 }
 
-/// Counts its calls, and sleeps `us` in those `when` picks.
+/// A violation outlives a fault and a homing, also of a stage that no
+/// change of the reference mutes.
+const VIOLATED: (Option<&str>, bool) = (Some("violation"), false);
+
+/// Counts its calls, and sleeps `us` in those `when` picks. Does not use the
+/// position.
 struct Slow {
     clock: kiseki_time::Clock,
     us: std::sync::atomic::AtomicU64,
@@ -1472,6 +1477,9 @@ impl Slow {
 impl MotorOffset for Slow {
     fn bounds(&self) -> OffsetBounds {
         OffsetBounds::new(1.0, 1000.0, &[])
+    }
+    fn uses_position(&self) -> bool {
+        false
     }
     fn eval(&self, _: u32, _: &[f64], _: &[f64], vel: &[f64], out: &mut [f64]) {
         let n = self.calls.fetch_add(1, Relaxed);
@@ -1590,6 +1598,12 @@ fn a_fault_after_a_very_slow_call_names_the_stage() {
         let e = e.to_string();
         assert!(e.contains("stage of stepper `stepper-x`: too slow"), "{e}");
         assert_eq!(violations(&m, &motors), 1);
+        if m.state() != State::Ready {
+            m.recover().unwrap();
+        }
+        m.home(&[]).unwrap();
+        let st = m.motor_offset_status(X).unwrap();
+        assert_eq!((st.muted.as_deref(), st.uses_position), VIOLATED);
     }
 }
 
@@ -1976,6 +1990,8 @@ fn a_clear_right_after_a_halt_works() {
 /// A [`Lead`] that acts on the machine while it is checked (the machine is
 /// not locked then), and that looks at the lock when it is dropped.
 struct Meddler {
+    /// It uses the position.
+    uses: bool,
     m: std::sync::Weak<Machine>,
     during: fn(&Machine),
     /// Drops, and how many of them found the machine locked.
@@ -1986,6 +2002,9 @@ impl MotorOffset for Meddler {
     fn bounds(&self) -> OffsetBounds {
         (self.during)(&self.m.upgrade().unwrap());
         OffsetBounds::new(16.0, 4000.0, &[])
+    }
+    fn uses_position(&self) -> bool {
+        self.uses
     }
     fn eval(&self, _: u32, _: &[f64], _: &[f64], vel: &[f64], out: &mut [f64]) {
         for (o, v) in out.iter_mut().zip(vel) {
@@ -2012,6 +2031,7 @@ fn a_stage_is_dropped_with_the_machine_unlocked() {
     let drops: Arc<[std::sync::atomic::AtomicUsize; 2]> = Arc::default();
     let install = |owner: &str| {
         let s = Meddler {
+            uses: true,
             m: Arc::downgrade(&m),
             during: |_| {},
             drops: drops.clone(),
@@ -2034,8 +2054,10 @@ fn a_stage_is_dropped_with_the_machine_unlocked() {
 fn a_reference_that_changes_during_the_check_refuses_the_install() {
     let (m, _sim) = up(&ender());
     let m = Arc::new(m);
+    let uses = std::cell::Cell::new(true);
     let try_with = |during: fn(&Machine), r: Option<u64>| {
         let s = Meddler {
+            uses: uses.get(),
             m: Arc::downgrade(&m),
             during,
             drops: Arc::default(),
@@ -2067,6 +2089,285 @@ fn a_reference_that_changes_during_the_check_refuses_the_install() {
     try_with(|_| {}, Some(before)).unwrap();
     m.home(&[Axis::X]).unwrap();
     refused(try_with(|_| {}, Some(before)), changed);
+    // Without the position it is made for no reference. A motor that is
+    // released when the check ends is refused all the same.
+    uses.set(false);
+    for during in [release, home_x] {
+        try_with(during, None).unwrap();
+        try_with(during, Some(before)).unwrap();
+        assert_eq!(m.motor_offset_status(X).unwrap().muted, None);
+    }
+    let r = try_with(|m| m.disable().unwrap(), None);
+    assert!(matches!(r, Err(MachineError::State { .. })), "{r:?}");
+}
+
+/// A lead that does not use the position, says so in one of the two ways,
+/// and remembers the largest position it was given.
+struct Free {
+    by_flag: bool,
+    seen: Arc<std::sync::Mutex<f64>>,
+}
+
+const LEAD_S: f64 = 5e-4;
+
+impl MotorOffset for Free {
+    fn bounds(&self) -> OffsetBounds {
+        let b = OffsetBounds::new(16.0, 4000.0, &[]);
+        OffsetBounds {
+            flags: u32::from(self.by_flag),
+            ..b
+        }
+    }
+    fn uses_position(&self) -> bool {
+        // With the flag set this has no say.
+        self.by_flag
+    }
+    fn eval(&self, _: u32, _: &[f64], pos: &[f64], vel: &[f64], out: &mut [f64]) {
+        assert!(pos.len() == vel.len() && pos.len() == out.len());
+        let most = pos.iter().fold(0.0f64, |a, p| a.max(p.abs()));
+        let mut seen = self.seen.lock().unwrap();
+        *seen = seen.max(most);
+        for i in 0..out.len() {
+            // Would break `max_offset` with any position of a job.
+            out[i] = (LEAD_S * vel[i]).clamp(-16.0, 16.0) + pos[i];
+        }
+    }
+}
+
+/// What a stage without the position is given for it is 0, in the checks
+/// and while printing, whatever it does with it. Only the bit that is known
+/// is accepted.
+#[test]
+fn a_stage_without_the_position_is_given_none() {
+    for by_flag in [false, true] {
+        let (m, sim) = up(&ender());
+        let seen = Arc::new(std::sync::Mutex::new(0.0));
+        let s = Arc::new(Free {
+            by_flag,
+            seen: seen.clone(),
+        });
+        m.motor_offset_install(X, s, &[]).unwrap();
+        m.motor_offset_trace(X, Some(1 << 18)).unwrap();
+        let _ = m.take_captured_segments();
+        let start = usteps(&m, X);
+        m.queue_move([Some(180.0), None, None], None, 60.0).unwrap();
+        m.queue_move([Some(20.0), None, None], None, 100.0).unwrap();
+        m.wait_idle().unwrap();
+        assert_eq!(*seen.lock().unwrap(), 0.0);
+        // The trace has the true position, and the offset is right.
+        let tr = m.motor_offset_take_trace(X).unwrap();
+        assert!(tr.iter().any(|s| s.pos.abs() > 5000.0));
+        let (worst, big) = follow(&tr, &ticks(&m.take_captured_segments(), X, start));
+        assert!(worst <= BOUND && (big - 4.0).abs() < 0.1, "{worst} {big}");
+        let st = m.motor_offset_status(X).unwrap();
+        assert!(!st.uses_position && st.violations == 0, "{st:?}");
+        at_rest_on_target(&m, &sim);
+    }
+    let (m, _sim) = up(&ender());
+    let b = OffsetBounds {
+        flags: 3,
+        ..OffsetBounds::new(1.0, 1000.0, &[])
+    };
+    let r = m.motor_offset_install(X, Arc::new(Of(b, |_, _| 0.0)), &[]);
+    refused(r, "flags 0x3): a newer Kiseki is needed");
+}
+
+/// Every kind of change of the position reference, with a stage that uses
+/// the position on Y and one that does not on X: the first is muted, the
+/// second goes on. Around each change the motors stand exactly where the
+/// host has them, no homing move is corrected, no axis that is not homed
+/// moves with an offset, and the offset begins again at zero.
+#[test]
+fn a_stage_without_the_position_stays_over_every_change() {
+    stays_over(vec![
+        ("homing", Box::new(|_, _| ()), "home"),
+        (
+            "release and enable",
+            Box::new(|m, _| {
+                m.disable().unwrap();
+                m.enable().unwrap();
+            }),
+            "disable",
+        ),
+        (
+            "failed homing",
+            Box::new(|m, dead| {
+                dead.store(true, Relaxed);
+                m.home(&[Axis::Y, Axis::X]).unwrap_err();
+                dead.store(false, Relaxed);
+                // Far past the switch: each try backs off a little.
+                let n = (0..40).position(|_| m.home(&[Axis::X]).is_ok());
+                assert!(n.unwrap() > 0);
+            }),
+            "home",
+        ),
+        (
+            "driver setup",
+            Box::new(|m, _| {
+                m.disable().unwrap();
+                m.configure().unwrap();
+                m.enable().unwrap();
+            }),
+            "disable",
+        ),
+        (
+            "driver powered again",
+            Box::new(|m, _| {
+                for s in ["stepper-x", "stepper-y"] {
+                    m.set_tmc_field(s, TmcField::Toff, 0).unwrap();
+                    m.set_tmc_field(s, TmcField::Toff, 3).unwrap();
+                }
+            }),
+            "driver setup",
+        ),
+    ]);
+}
+
+/// As above: a halt before the motion begins, while the offset grows, at
+/// speed and at the turn.
+#[test]
+fn a_stage_without_the_position_stays_over_a_halt() {
+    let halted = |ms: u64| -> Change {
+        Box::new(move |m, _| {
+            m.motor_offset_trace(X, Some(1 << 18)).unwrap();
+            for x in [180.0, 20.0] {
+                m.queue_move([Some(x), Some(x), None], None, 100.0).unwrap();
+            }
+            m.clock().sleep(Duration::from_millis(ms));
+            let at = m.clock().now();
+            m.halt("test");
+            m.recover().unwrap();
+            // The halt came while an offset was applied.
+            let t = m.motor_offset_take_trace(X).unwrap();
+            let last = t.iter().take_while(|s| s.at <= at).last();
+            let applied = last.map_or(0.0, |s| s.applied.abs());
+            assert_eq!(applied > 1.0, ms > 1, "{ms} ms: {applied}");
+        })
+    };
+    let at = [1, 130, 300, 900, 1750].map(|ms| ("halt and recover", halted(ms), "fault"));
+    stays_over(at.into());
+}
+
+/// What is done to the machine; the flag makes the switch of X dead.
+type Change = Box<dyn Fn(&Machine, &std::sync::atomic::AtomicBool)>;
+
+/// Each change with its name and why it mutes the stage on Y.
+fn stays_over(changes: Vec<(&str, Change, &str)>) {
+    for (what, change, why) in changes {
+        let cfg = ender();
+        let at = [100.0, 100.0, 10.0];
+        let (sim, links) = SimPrinter::spawn(&cfg, &sim_opts(at)).unwrap();
+        let dead: Arc<[std::sync::atomic::AtomicBool; 2]> = Arc::default();
+        crate::driver_reg::switches(&cfg, &sim, &dead, at);
+        let opts = MachineOptions {
+            queue: QueueOptions {
+                capture: true,
+                ..QueueOptions::default()
+            },
+            ..MachineOptions::default()
+        };
+        let m = Machine::start(cfg, links, opts).unwrap();
+        m.enable().unwrap();
+        m.home(&[]).unwrap();
+        let seen = Arc::new(std::sync::Mutex::new(0.0));
+        let free = Free {
+            by_flag: true,
+            seen: seen.clone(),
+        };
+        m.motor_offset_install(X, Arc::new(free), &[]).unwrap();
+        let lead = Arc::new(Lead { seconds: LEAD_S });
+        m.motor_offset_install(Y, lead, &[]).unwrap();
+        let status = |i| m.motor_offset_status(i).unwrap();
+        let print = |to: f64| {
+            m.queue_move([Some(to), Some(to), None], None, 100.0)?;
+            m.wait_idle()
+        };
+        print(60.0).unwrap();
+        at_rest_on_target(&m, &sim);
+        let _ = m.try_take_offset_events();
+
+        change(&m, &dead[0]);
+        let host: Vec<i64> = m.position().motors.iter().map(|x| x.usteps).collect();
+        assert_eq!(sim.motor_steps(), host, "{what}");
+        let before = [X, Y].map(|i| status(i).evaluations);
+        if what != "homing" {
+            let r = print(70.0);
+            assert!(matches!(r, Err(MachineError::NotHomed { .. })), "{what}");
+        }
+        m.home(&[]).unwrap();
+        let after = [X, Y].map(|i| status(i).evaluations);
+        assert_eq!(after, before, "{what}: a homing move was corrected");
+        at_rest_on_target(&m, &sim);
+        assert_eq!(status(X).muted, None, "{what}");
+        assert_eq!(status(Y).muted.as_deref(), Some(why), "{what}");
+        // One event, about the stage that is off.
+        let e = m.try_take_offset_events().unwrap();
+        assert_eq!(e.len(), 1, "{what}: {e:?}");
+        assert_eq!(e[0].steppers, ["stepper-y"], "{what}");
+
+        m.motor_offset_trace(X, Some(1 << 18)).unwrap();
+        let _ = m.take_captured_segments();
+        let start = usteps(&m, X);
+        print(80.0).unwrap();
+        at_rest_on_target(&m, &sim);
+        assert!(status(X).evaluations > after[X], "{what}");
+        assert_eq!(status(Y).evaluations, after[Y], "{what}");
+        let tr = m.motor_offset_take_trace(X).unwrap();
+        let step = 4000.0 * period_of(&m, X) * 1.001;
+        let mut last = 0.0;
+        for s in &tr {
+            assert!((s.applied - last).abs() <= step, "{what}: a jump");
+            last = s.applied;
+        }
+        assert!(last.abs() <= step, "{what}: not zero at the end");
+        let (worst, big) = follow(&tr, &ticks(&m.take_captured_segments(), X, start));
+        assert!(worst <= BOUND, "{what}: {worst}");
+        assert!(
+            (big - LEAD_S * 100.0 / 2f64.sqrt() * SPM).abs() < 0.1,
+            "{big}"
+        );
+        assert_eq!(*seen.lock().unwrap(), 0.0);
+        drop(m);
+        sim.stop();
+    }
+}
+
+/// A stage without the position is taken off by a violation alone, and no
+/// homing brings it back.
+#[test]
+fn a_violation_mutes_a_stage_without_the_position() {
+    let (m, sim) = up(&ender());
+    let b = OffsetBounds {
+        flags: 1,
+        ..OffsetBounds::new(1.0, 1000.0, &[])
+    };
+    let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let bad = armed.clone();
+    let s = Of(b, move |_, v: f64| {
+        let much = bad.load(Relaxed) && v.abs() > 4000.0;
+        if much { 5.0 } else { 0.0 }
+    });
+    m.motor_offset_install(X, Arc::new(s), &[]).unwrap();
+    armed.store(true, Relaxed);
+    let r = m
+        .queue_move([Some(20.0), None, None], None, 60.0)
+        .and_then(|()| m.wait_idle());
+    assert!(matches!(r, Err(MachineError::Stopped(_))), "{r:?}");
+    m.wait_idle().unwrap();
+    let state = || {
+        let st = m.motor_offset_status(X).unwrap();
+        (st.muted, st.evaluations)
+    };
+    let was = state();
+    assert_eq!(was.0.as_deref(), Some("violation"));
+    m.home(&[]).unwrap();
+    m.disable().unwrap();
+    m.enable().unwrap();
+    m.home(&[]).unwrap();
+    m.queue_move([Some(150.0), None, None], None, 60.0).unwrap();
+    m.wait_idle().unwrap();
+    assert_eq!(state(), was);
+    at_rest_on_target(&m, &sim);
 }
 
 /// Whether the caller is still the one is looked at when the change is
@@ -2162,7 +2463,7 @@ fn every_mute_of_an_applied_stage_is_one_event() {
     assert_eq!(events(), muted("stepper-x stepper-y", "disable"));
     m.motor_offset_clear(X).unwrap();
     m.motor_offset_clear(X).unwrap();
-    let off = ("p/s".into(), "stepper-x".into(), OffsetChange::Off);
+    let off = ("p/s".into(), "stepper-x".into(), OffsetChange::Off(None));
     assert_eq!(events(), [off]);
 }
 
@@ -2236,7 +2537,8 @@ fn matrix_homing_probing_z_tilt_and_mesh_run_as_without_stages() {
         .iter()
         .map(|p| p.0)
         .collect();
-    let run = |staged: bool| {
+    // `free`: with stages that do not use the position, installed once.
+    let run = |staged: bool, free: bool| {
         let so = SimOptions {
             bed_tilt: [0.0, 0.0008, -0.0006],
             ..sim_opts([150.0, 150.0, 50.0])
@@ -2244,7 +2546,11 @@ fn matrix_homing_probing_z_tilt_and_mesh_run_as_without_stages() {
         let (m, sim) = up_with(&cfg, so);
         let install = |motors: &[usize]| {
             for &i in motors.iter().filter(|_| staged) {
-                let b = OffsetBounds::new(3.0, 1000.0, &[]);
+                if free && m.motor_offset_status(i).unwrap().installed {
+                    continue;
+                }
+                let mut b = OffsetBounds::new(3.0, 1000.0, &[]);
+                b.flags = u32::from(free);
                 let s = Of(b, |_, v: f64| if v == 0.0 { 0.0 } else { 3.0 });
                 m.motor_offset_install(i, Arc::new(s), &[]).unwrap();
             }
@@ -2259,12 +2565,16 @@ fn matrix_homing_probing_z_tilt_and_mesh_run_as_without_stages() {
         let mut out = Vec::new();
         out.push(format!("{:?}", m.home(&[Axis::Z]).unwrap()));
         assert_eq!(muted(X), None);
-        assert_eq!(muted(z[0]).is_some(), staged);
+        assert_eq!(muted(z[0]).is_some(), staged && !free);
         install(&z);
         out.push(format!("{:?}", m.probe_point(100.0, 100.0).unwrap()));
         assert_eq!(muted(z[0]), None);
         out.push(format!("{:?}", m.z_tilt_adjust(&mut |_| {}).unwrap()));
-        assert_eq!(muted(z[0]).is_some(), staged, "Z tilt homes Z again");
+        assert_eq!(
+            muted(z[0]).is_some(),
+            staged && !free,
+            "Z tilt homes Z again"
+        );
         assert_eq!(muted(X), None);
         install(&z);
         out.push(format!("{:?}", m.bed_mesh_calibrate(&mut |_| {}).unwrap()));
@@ -2290,13 +2600,12 @@ fn matrix_homing_probing_z_tilt_and_mesh_run_as_without_stages() {
             "{:?}",
             homed.iter().map(|r| r.correction).collect::<Vec<_>>()
         ));
-        assert_eq!(muted(X).is_some(), staged);
+        assert_eq!(muted(X).is_some(), staged && !free);
         out
     };
-    let (plain, staged) = (run(false), run(true));
-    for (p, s) in plain.iter().zip(&staged) {
-        assert_eq!(p, s);
-    }
+    let plain = run(false, false);
+    assert_eq!(run(true, false), plain);
+    assert_eq!(run(true, true), plain, "without the position");
 }
 
 /// Stops of every kind at many instants of a job in which the stages are

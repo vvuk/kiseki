@@ -4,6 +4,7 @@
 //! The stage library of the tests. Its parameters are a line of text:
 //!
 //! * `lead S`: ahead by S seconds, 16 microsteps at most;
+//! * `speed S`: the same, declared as a stage that does not use the position;
 //! * `ripple AMP PERIOD TOP`: a sine over `PERIOD` microsteps of travel,
 //!   gone at rest and above `TOP` microsteps/s;
 //! * `wait PATH S`: `lead S`, which is made only once the file `PATH.go` is
@@ -25,6 +26,7 @@ const LEAD_MAX: f64 = 16.0;
 
 enum Stage {
     Lead(f64),
+    Speed(f64),
     Waited(f64, String),
     Ripple { amp: f64, period: f64, top: f64 },
     Panic,
@@ -45,6 +47,7 @@ impl FromParams for Stage {
             .collect::<Result<Vec<_>, _>>()?;
         match (kind, v.as_slice()) {
             ("lead", [s]) => Ok(Self::Lead(*s)),
+            ("speed", [s]) => Ok(Self::Speed(*s)),
             ("ripple", [amp, period, top]) => Ok(Self::Ripple {
                 amp: *amp,
                 period: *period,
@@ -61,7 +64,7 @@ impl MotorOffset for Stage {
     fn bounds(&self) -> OffsetBounds {
         match *self {
             // Gains go up to 1.5.
-            Self::Lead(_) | Self::Waited(..) | Self::Panic => {
+            Self::Lead(_) | Self::Speed(_) | Self::Waited(..) | Self::Panic => {
                 OffsetBounds::new(LEAD_MAX, 4000.0, &[])
             }
             Self::Ripple { amp, period, top } => {
@@ -75,6 +78,10 @@ impl MotorOffset for Stage {
         }
     }
 
+    fn uses_position(&self) -> bool {
+        !matches!(self, Self::Speed(_))
+    }
+
     fn eval(&self, _motor: u32, controls: &[f64], pos: &[f64], vel: &[f64], out: &mut [f64]) {
         let gain = controls.first().copied().unwrap_or(1.0);
         assert!(gain != TRAP, "at the trap");
@@ -82,6 +89,8 @@ impl MotorOffset for Stage {
         for ((o, p), v) in out.iter_mut().zip(pos).zip(vel) {
             *o = match *self {
                 Self::Lead(s) | Self::Waited(s, _) => (gain * s * v).clamp(-LEAD_MAX, LEAD_MAX),
+                // Beyond the limit with any position but 0.
+                Self::Speed(s) => (gain * s * v).clamp(-LEAD_MAX, LEAD_MAX) + 1e3 * p,
                 Self::Ripple { amp, period, top } => {
                     // Full from a tenth of `top` to half of it.
                     let x = v.abs() / top;

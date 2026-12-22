@@ -8,8 +8,8 @@
 // the contract in `abi`.
 #![allow(unsafe_code)]
 
-use crate::FromParams;
 use crate::abi::{ABI, ErrBuf, FAILED, Instance, MotorOffsetV1, OK, OffsetBounds};
+use crate::{FromParams, declared};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 /// Export `$stage`, a type that implements [`MotorOffset`](crate::MotorOffset)
@@ -91,7 +91,7 @@ unsafe extern "C" fn bounds<T: FromParams>(
     // SAFETY: `instance` is from `create::<T>` and not destroyed; it is only
     // ever shared.
     let t = unsafe { &*instance.cast::<T>() };
-    match caught(|| Ok(t.bounds())) {
+    match caught(|| Ok(declared(t))) {
         Ok(b) => {
             // SAFETY: `out` is writable.
             unsafe { out.write(b) };

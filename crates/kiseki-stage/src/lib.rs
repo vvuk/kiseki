@@ -22,6 +22,9 @@
 //!     fn bounds(&self) -> OffsetBounds {
 //!         OffsetBounds::new(16.0, 4000.0, &[])
 //!     }
+//!     fn uses_position(&self) -> bool {
+//!         false
+//!     }
 //!     fn eval(&self, _motor: u32, controls: &[f64], _pos: &[f64], vel: &[f64], out: &mut [f64]) {
 //!         let gain = controls.first().copied().unwrap_or(1.0);
 //!         for (o, v) in out.iter_mut().zip(vel) {
@@ -50,6 +53,8 @@
 //! * `pos`: the motor's commanded position in microsteps, after input
 //!   shaping and pressure advance: where the motor would be without the
 //!   stage. Whole microstep `n` is `[n, n + 1)`, its middle `n + 1/2`.
+//!   Always 0 for a stage that does not use it
+//!   ([`MotorOffset::uses_position`]).
 //! * `vel`: its velocity, microsteps per second, signed like `pos`.
 //! * `out`: the offset in microsteps, **added** to `pos`.
 //! * `motor`: the index of the `stepper` node in the printer config.
@@ -96,6 +101,11 @@ impl OffsetBounds {
         let n = usize::try_from(self.n_bands).unwrap_or(MAX_BANDS);
         &self.bands[..n.min(MAX_BANDS)]
     }
+
+    /// [`abi::NO_POSITION`] is not set.
+    pub fn uses_position(&self) -> bool {
+        self.flags & abi::NO_POSITION == 0
+    }
 }
 
 /// A `motor-offset` stage. Units and signs: the crate's documentation.
@@ -113,12 +123,31 @@ impl OffsetBounds {
 pub trait MotorOffset: Send + Sync {
     /// The stage's promise (read once, at install).
     fn bounds(&self) -> OffsetBounds;
+    /// Whether the offset depends on the motor's position (read once, at
+    /// install). `false`, for one that depends on the velocity alone: `eval`
+    /// is given 0 for every position, always, and in return the stage stays
+    /// in force when the motor's position reference changes (enabled,
+    /// released, homed, after a fault). One that uses the position is off
+    /// then, until it is configured again.
+    fn uses_position(&self) -> bool {
+        true
+    }
     /// Pure: the same inputs give the same outputs. No I/O, no locks, no
     /// allocation, no clock. `pos`, `vel` and `out` have the same length;
     /// `out[i]` is the offset for `pos[i]`, `vel[i]`. Must give exactly 0
     /// where `vel[i]` is 0 (checked at install). A panic counts as a
     /// violation: the stage is stopped, and the print with it.
     fn eval(&self, motor: u32, controls: &[f64], pos: &[f64], vel: &[f64], out: &mut [f64]);
+}
+
+/// [`MotorOffset::bounds`] with what [`MotorOffset::uses_position`] says in
+/// its flags: all that a stage declares.
+pub fn declared(stage: &dyn MotorOffset) -> OffsetBounds {
+    let mut b = stage.bounds();
+    if !stage.uses_position() {
+        b.flags |= abi::NO_POSITION;
+    }
+    b
 }
 
 /// How the daemon makes an instance of an exported stage.

@@ -24,6 +24,11 @@ pub const OK: u32 = 0;
 /// See [`OK`].
 pub const FAILED: u32 = 1;
 
+/// A bit of [`OffsetBounds::flags`]: the offset does not depend on the
+/// motor's position ([`crate::MotorOffset::uses_position`]). The daemon
+/// passes 0 for every position then.
+pub const NO_POSITION: u32 = 1;
+
 /// Bytes of text in an [`ErrBuf`].
 pub const ERR_TEXT: usize = 1020;
 
@@ -51,8 +56,9 @@ pub struct OffsetBounds {
     pub max_rate: f64,
     /// Bands in use; 0: the offset has no ripple.
     pub n_bands: u32,
-    /// Must be 0. A later version may give the bits a meaning; a stage that
-    /// sets one this daemon does not know is refused.
+    /// [`NO_POSITION`] or 0. In Rust leave it 0: the trait has a method for
+    /// it. A later version may give more bits a meaning; a stage that sets
+    /// one its daemon does not know is refused.
     pub flags: u32,
     /// The ripple by speed, ascending. Above the last band there is none.
     pub bands: [Band; crate::MAX_BANDS],

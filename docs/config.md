@@ -1951,7 +1951,7 @@ does not return keeps every other plugin with a stage from starting.
 
 **When to configure.** The daemon installs a stage only when nothing moves
 and nothing is queued, so call `Printer::idle` first. It checks the stage
-before it installs it, which takes up to 2 s per motor, and refuses one
+before it installs it, which takes up to about 4 s per motor, and refuses one
 that breaks its promise, takes too much time, or needs more segments than
 the motor has to spare. The refusal lists what the stage needs and what is
 available for each band of speeds. `steppers.<name>.stage_segment_rate` in
@@ -1964,20 +1964,32 @@ refused if the motor was enabled, released or homed since; measure again
 and repeat the call. The daemon itself refuses a stage when that happens
 while the stage is made and checked.
 
-A stage stops being applied when the motor's position reference changes:
-when the motor is enabled, released or homed, or after a fault. The state
-then says why (`muted`), and the stage stays off until the program
-configures it again. The daemon does not remember a stage either: after it
-starts, and after a config reload with changes, no stage is installed.
-The event log says when a stage goes on a motor, when it is taken off, and
-when and why an applied one is off.
+A stage that uses the position stops being applied when the motor's position
+reference changes: when the motor is enabled, released or homed, or after a
+fault. The state then says why (`muted`), and the stage stays off until the
+program configures it again.
 
-The program can do both by watching the objects `toolhead` and
-`ext.<plugin>` and configuring the stage when it finds it missing or
-muted. That works between prints. During a print it does not, because the
-queue is seldom empty. A print whose start homes the printer must
-therefore call a command of the plugin after the homing, best in the start
-macro, and the command configures the stage.
+A stage whose offset depends on the speed alone should say so: return
+`false` from `MotorOffset::uses_position`. The daemon then passes 0 for every
+position, and the stage goes on after a homing, a release or a fault, also
+in the middle of a print. Only a violation takes it off. The stage must not
+work the position out for itself, for example by adding up the velocity: the
+daemon cannot see that, and the sum is wrong after a homing. Homing itself runs
+without an offset, as for every stage. Such a stage needs no
+`reference_epoch`. If the program gives one all the same, it is compared
+when the call comes, and not again.
+
+The daemon does not remember a stage: after it starts, and after a config
+reload with changes, no stage is installed. The event log says when a stage
+goes on a motor, when it is taken off, and when and why an applied one is
+off.
+
+For a stage that uses the position the program can do both by watching the
+objects `toolhead` and `ext.<plugin>` and configuring the stage when it
+finds it missing or muted. That works between prints. During a print it does
+not, because the queue is seldom empty. A print whose start homes the
+printer must then call a command of the plugin after the homing, best in the
+start macro, and the command configures the stage.
 
 **During a print.** `Printer::set_stage` changes controls at any time. The
 change takes effect from the next move that the daemon hands to the
@@ -1985,17 +1997,19 @@ motors, up to about 2 s later. A stage keeps working when the program
 ends, and the program finds it in `Printer::stages` when it starts again.
 
 `ext.<plugin>.stages` lists each stage with `error` (why it is not loaded)
-and, for each motor it is on, `muted`, the `controls`, `held_back` (the
-share of the motion in which the motor's queue had no room for the
-offset), `violations` and `last_violation`. The last two start again when
-another stage is put on the motor. After a violation, which is an
-offset beyond the promised limits or a panic, the print stops as failed
-and the stage is muted.
+and, for each motor it is on, `uses_position`, `muted`, the `controls`,
+`held_back` (the share of the motion in which the motor's queue had no room
+for the offset), `violations` and `last_violation`. The last two start again
+when another stage is put on the motor. After a violation, which is an
+offset beyond the promised limits or a panic, the print stops as failed and
+the stage is muted.
 
 **Without the program.** Only the plugin can take its stage off. When its
 program has ended for good (the daemon gives up after five crashes), the
-stage still works. To stop it, release the motors with `M84`, or home the
-printer: that mutes the stage, and nothing configures it again.
+stage still works. To stop one that uses the position, release the motors
+with `M84`, or home the printer: that mutes the stage, and nothing
+configures it again. One that does not use the position goes on over both.
+`ks reconnect` takes either kind off.
 
 A stage cannot be put on a motor of a motor group, on one that turns with
 the extruder, or on a motor that has another stage.

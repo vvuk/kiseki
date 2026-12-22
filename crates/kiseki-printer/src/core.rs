@@ -5394,6 +5394,7 @@ impl CommandThread {
             }
             m.set_recover_gate(None);
             // The log's last word on a stage is that it is off.
+            m.motor_offsets_gone("the session ended");
             ext::stage::publish_events(&s, &m);
             drop(m);
         }

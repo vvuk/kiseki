@@ -383,7 +383,7 @@ fn every_lost_reference_has_a_new_epoch_and_one_event() {
 
 /// X and Y with switches that close at the axis end they home to, unless
 /// `dead`: on the Ender 3 or on the Sovol Zero's CoreXY.
-fn switches(cfg: &PrinterConfig, sim: &SimPrinter, dead: &Arc<[AtomicBool; 2]>, at: [f64; 3]) {
+pub fn switches(cfg: &PrinterConfig, sim: &SimPrinter, dead: &Arc<[AtomicBool; 2]>, at: [f64; 3]) {
     for (k, a) in [Axis::X, Axis::Y].into_iter().enumerate() {
         let es = cfg.axis(a).endstop.as_ref().unwrap();
         let corexy = cfg.steppers[0].name != "stepper-x";

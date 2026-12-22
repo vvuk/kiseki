@@ -8,7 +8,7 @@
 //! What a microstep count means for the motor's place, and for its driver's
 //! microstep counter, holds only while the motor stays energised and its
 //! axis referenced. Every loss goes through [`Inner::reference_lost`]: it
-//! mutes the motor's `motor-offset` stage, gives the motor a new epoch
+//! mutes the motor's `motor-offset` stage if that uses the position, gives the motor a new epoch
 //! ([`crate::MotorPosition::reference_epoch`]) and, for a change others can
 //! follow, keeps a [`MotorEvent`].
 //!
@@ -155,7 +155,7 @@ impl Inner {
     }
 
     /// The position reference of `which` is not what it was: their stages
-    /// are muted and they get a new epoch. The one place for both.
+    /// that use the position are muted and they get a new epoch. The one place for both.
     pub(crate) fn reference_lost(&mut self, which: Which, change: MotorChange) {
         self.refs.last += 1;
         let epoch = self.refs.last;

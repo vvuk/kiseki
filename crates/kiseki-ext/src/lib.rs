@@ -676,7 +676,8 @@ impl Printer {
     ///
     /// The stage stays when this program ends. It is off (`muted`) once the
     /// motor's position reference is another one (enabled, homed), until it
-    /// is configured again.
+    /// is configured again. A stage that does not use the position
+    /// (`MotorOffset::uses_position`) stays on, and needs no `epoch`.
     pub fn configure_stage(
         &mut self,
         stage: &str,

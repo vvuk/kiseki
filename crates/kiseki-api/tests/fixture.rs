@@ -685,6 +685,7 @@ fn kinds() -> Vec<(&'static str, Object)> {
                     error: Some("lib/liblead.so: not found".into()),
                     motors: vec![ext::StageMotorState {
                         motor: "stepper-x".into(),
+                        uses_position: true,
                         muted: Some("home".into()),
                         controls: controls(),
                         held_back: Some(0.125),

@@ -289,6 +289,8 @@ pub struct Band { pub max_speed: f64, pub ripple: f64 }
 
 pub trait MotorOffset: Send + Sync {
     fn bounds(&self) -> OffsetBounds;
+    /// `false`: always given 0 for `pos`, and not muted by epochs.
+    fn uses_position(&self) -> bool { true }
     /// Pure: the same inputs give the same outputs. No I/O, no locks,
     /// no allocation, no clock.
     /// `controls`: the live values of 5.3, in manifest order.
@@ -341,7 +343,8 @@ What the host guarantees and enforces, so the stage does not have to:
   that was off or whose driver was reset, disable, home, fault, driver
   re-init) the host mutes the stage for that motor until the extension
   configures it again. Stale parameters give an uncorrected move, never a
-  wrong one.
+  wrong one. A stage that declares that it does not use the position is
+  given 0 for it and goes on.
 - The adaptive cubic fitter of the draft's 5.1 is host code and serves
   every `motor-offset` stage.
 - **Motor groups** (user, 2026-12-14; `docs/proposals/motor-groups-proposal.md`
@@ -741,8 +744,9 @@ Deviations from 5.3 and 5.4:
   commands working.
 - `MotorOffsetV1` begins with its ABI number and its size, `create` and
   `eval` return whether they succeeded, and a panic comes back as text.
-  `OffsetBounds` has bands of speed in place of one period, and `flags`,
-  which must be 0: a later version can give a bit a meaning without
+  `OffsetBounds` has bands of speed in place of one period, and `flags`.
+  One bit has a meaning (the stage does not use the position); a stage that
+  sets another is refused, so a later version can give one a meaning without
   breaking the libraries built until then.
 - `stage.configure` has no `flush`, and takes values of controls, so that
   the first move already has them. The parameters are the binary message

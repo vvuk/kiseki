@@ -248,6 +248,10 @@ impl MotorOffset for Foreign {
         b
     }
 
+    fn uses_position(&self) -> bool {
+        self.bounds().uses_position()
+    }
+
     fn eval(&self, motor: u32, controls: &[f64], pos: &[f64], vel: &[f64], out: &mut [f64]) {
         let mut err = ErrBuf::default();
         let n = out.len();
@@ -338,6 +342,9 @@ mod tests {
             };
             OffsetBounds::new(self.0.len() as f64, 7.0, &[b])
         }
+        fn uses_position(&self) -> bool {
+            self.0 != "free"
+        }
         fn eval(&self, motor: u32, controls: &[f64], pos: &[f64], vel: &[f64], out: &mut [f64]) {
             if self.0 == "eval" {
                 // Of no size: `export` never frees such a payload, and Miri
@@ -381,6 +388,12 @@ mod tests {
         let s = l.create(b"four").unwrap();
         assert_eq!(s.bounds().max_offset, 4.0);
         assert_eq!(s.bounds().bands()[0].ripple, 3.0);
+        assert_eq!((s.bounds().flags, s.uses_position()), (0, true));
+        let free = l.create(b"free").unwrap();
+        assert_eq!(free.bounds().flags, abi::NO_POSITION);
+        assert!(!free.uses_position());
+        assert_eq!(crate::declared(free.as_ref()), free.bounds());
+        drop(free);
         let mut out = [0.0; 2];
         s.eval(1, &[10.0, 20.0], &[1.0, 2.0], &[3.0, 4.0], &mut out);
         assert_eq!(out, [34.0, 39.0]);

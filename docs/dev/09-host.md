@@ -668,7 +668,10 @@ C ABI, and behind its feature `load` the loader.
 - A stage is made for one position reference of its motor. The daemon takes
   the motor's `reference_epoch` before `create`, compares it with the one
   the plugin gave, if any, and the machine compares it again under its lock
-  right before the install.
+  right before the install. The machine leaves that out for a stage that
+  does not use the position: a change during the checks matters no more than
+  one after them. The daemon learns that only from the instance, so a number
+  that the plugin gave is compared for every stage.
 - The machine queues an event when a stage goes on a motor, is taken off,
   or stops being applied. The daemon logs them in that order
   (`publish_events`). A change that takes off no applied stage makes none.

@@ -541,6 +541,7 @@
               "last_violation": "too large",
               "motor": "stepper-x",
               "muted": "home",
+              "uses_position": true,
               "violations": 1
             }
           ],
@@ -2052,6 +2053,7 @@
                   "last_violation": "too large",
                   "motor": "stepper-x",
                   "muted": "home",
+                  "uses_position": true,
                   "violations": 1
                 }
               ],
@@ -5740,6 +5742,7 @@
                   "last_violation": "too large",
                   "motor": "stepper-x",
                   "muted": "home",
+                  "uses_position": true,
                   "violations": 1
                 }
               ],
@@ -6586,6 +6589,7 @@
                   "last_violation": "too large",
                   "motor": "stepper-x",
                   "muted": "home",
+                  "uses_position": true,
                   "violations": 1
                 }
               ],

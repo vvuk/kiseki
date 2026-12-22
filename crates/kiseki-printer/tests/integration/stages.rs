@@ -508,6 +508,49 @@ gcode-macro "START_PRINT" {
     assert_eq!(said()[2..], ["on stepper-x", off]);
 }
 
+/// A stage that says that it does not use the position corrects a print to
+/// its end, through a homing and a release in its middle, and the log has
+/// nothing to say. The state shows which kind it is.
+#[test]
+fn a_print_goes_on_with_a_stage_that_does_not_use_the_position() {
+    let (r, c) = up("speed");
+    let text = "G28 X\nG90\nG1 X10 F6000\nSTAGE DO=configure TEXT=\"speed 0.0005\"\n\
+                G1 X60 F6000\nG28 X\nG1 X60\nM84\nG28 X\nG1 X60\n";
+    let t = traced(&r, || {
+        job(&r, &c, text);
+        idle(&c);
+    });
+    let last = last_job(&c);
+    assert!(last.contains("\"state\":\"done\""), "{last}");
+    // Three moves to X60, each corrected at its full speed.
+    let fast: Vec<_> = t.iter().filter(|s| s.vel > 7990.0).collect();
+    let runs = fast.chunk_by(|a, b| (b.at - a.at) < Duration::from_millis(100));
+    assert_eq!(runs.count(), 3);
+    assert!(fast.iter().filter(|s| near(s.applied, 4.0)).count() * 10 > fast.len() * 9);
+    let m = lead(&c, "").unwrap();
+    assert_eq!((m.uses_position, m.muted, m.violations), (false, None, 0));
+    r.clock.sleep(Duration::from_secs(1));
+    assert_eq!(logged(&c, "plugin tune: stage lead is on stepper-x"), 1);
+    assert_eq!(logged(&c, "stage lead is off"), 0, "{:#?}", log(&c));
+    assert_eq!(logged(&c, "stage lead is taken off"), 0, "{:#?}", log(&c));
+    // A reference that the plugin names is compared all the same.
+    let e = refused(&c, "DO=configure-measured GAIN=0 TEXT=\"speed 0.0005\"");
+    let why = "is not the one the parameters were made for";
+    assert!(e.message.contains(why), "{e:?}");
+    // The other kind in its place is muted again.
+    assert!(lead(&c, "DO=configure").unwrap().uses_position);
+    run(&c, "G28 X").unwrap();
+    assert_eq!(lead(&c, "").unwrap().muted.as_deref(), Some("home"));
+    // It goes with the machine, and the log says that too.
+    lead(&c, "DO=configure TEXT=\"speed 0.0005\"").unwrap();
+    c.call(Call::SessionReconnect).unwrap();
+    r.clock.sleep(Duration::from_secs(1));
+    let l = log(&c);
+    let last = l.iter().rfind(|l| l.contains("stage lead is "));
+    let off = "plugin tune: stage lead is taken off stepper-x (the session ended)";
+    assert!(last.is_some_and(|l| l.contains(off)), "{l:#?}");
+}
+
 /// A plugin command that ignores what its wait returned takes the stop's
 /// only message: the job fails all the same.
 #[test]

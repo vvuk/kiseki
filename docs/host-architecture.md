@@ -457,21 +457,20 @@ lost, or replaced, when
 | `driver-setup` | all at bring-up, one when its TOFF comes back from 0 |
 
 `Inner::reference_lost` is the one place for this. It mutes the motor's
-`motor-offset` stage and gives the motor a new *reference epoch*
-(`MotorPosition::reference_epoch`), a number that is another one after
-every change and that never comes back while the daemon runs. Whoever keeps
-something about a motor's place keeps the epoch with it and compares. A
-daemon that is started again counts from the same number again, so an epoch
-kept from before its start proves nothing.
-`homed` cannot serve for that: it stays true when a homed axis is homed
-again.
+`motor-offset` stage, if that uses the position, and gives the motor a new
+*reference epoch* (`MotorPosition::reference_epoch`), a number that is
+another one after every change and that never comes back while the daemon
+runs. Whoever keeps something about a motor's place keeps the epoch with it
+and compares. A daemon that is started again counts from the same number
+again, so an epoch kept from before its start proves nothing. `homed` cannot
+serve for that: it stays true when a homed axis is homed again.
 
 A driver that loses its supply while its motor is on loses its microstep
 position, and its epoch stays until the next `machine.enable`, homing or
 other change above: nothing asks the drivers for a reset in between.
 Whoever relies on an `MSCNT` read earlier can read `GSTAT` for that. The
-enable gives new epochs and mutes the stages, but it does not set the driver
-up again; bringing the machine up does.
+enable gives new epochs and mutes the stages that use the position, but it
+does not set the driver up again; bringing the machine up does.
 
 `Inner::reference_changed` keeps a `MotorEvent` besides, with the change,
 the axis and, per motor, the microsteps where it stands and its new epoch.
@@ -1290,7 +1289,7 @@ for the queue to be dropped. The checks run without the machine
 lock; the state is then checked again under it, together with the queue's.
 An install is refused when the motor's reference epoch is not the one from
 before the stage was made: a homing during the checks would otherwise go
-unnoticed.
+unnoticed. A stage that does not use the position is not asked for it.
 An instance that is replaced, cleared or refused is dropped after the lock
 is released, because its drop is the stage's own code.
 A move that another thread planned before the change and queues after it is
@@ -1409,10 +1408,34 @@ is evaluated with one set of values, from the next move committed (what
 is already committed keeps the old ones).
 
 **Muted.** When a motor's position reference changes ("Motor references"
-above) its stage is not applied until it is installed again. The first
-reason is kept in `OffsetStatus::muted`. The stages that one change takes
-off make one `OffsetEvent` per owner (`try_take_offset_events`), as does a
-violation.
+above), a stage that uses the position is not applied until it is installed
+again. The first reason is kept in `OffsetStatus::muted`. The stages that
+one change takes off make one `OffsetEvent` per owner
+(`try_take_offset_events`), as does a violation.
+
+**Without the position.** A stage may declare that its offset depends on the
+speed alone (`MotorOffset::uses_position`, a bit in `OffsetBounds::flags`).
+The host then gives it 0 for every position, in the install checks and while
+printing (`offset::call`, the one way to a stage's `eval`). The position is
+withheld, so the declaration itself is not taken on trust. That the stage is
+a pure function stays its author's promise, as for every stage: one that adds
+up the velocity knows its own travel, which no check finds. No change of
+the reference mutes it; a violation does, and no homing or recover brings it
+back from that. `OffsetStatus::uses_position` says which kind is installed.
+All else is the same for both kinds, and that makes going on safe:
+
+| change | the offset before it | what follows |
+|---|---|---|
+| homing, probing, Z tilt | 0: the motors stand | their moves have no offset; the next queued move has |
+| homing that failed, or an axis unhomed otherwise | 0 | queued moves of the axis are refused until it is homed |
+| release and enable, driver setup | 0 | the same: every axis has to be homed |
+| fault | whatever was applied: the devices stop the motors where they are | the recover reads where they stand, so the offset becomes part of the position and nothing is left to undo. Every axis has to be homed; then the stage goes on by itself |
+
+Each run begins with an offset of 0 and follows the stage at `max_rate`, so
+nothing jumps. A motor that lost its place gets no offset before an axis
+that it moves is homed, and one whose device is gone gets none: the machine
+does not leave the fault. A fault that a stage caused by being too slow is a
+violation, and mutes it.
 
 **Violations.** An output that is not finite or outside `max_offset`, a
 panic, an offset for which there is no room below the step limit (the
@@ -1446,10 +1469,11 @@ start, 200 ms in a run) still faults the machine, with a start in the past
 or an empty queue; the fault then carries the stage's name and what it
 took.
 
-**Trace.** `motor_offset_trace` records what the stage was given, what it
-returned and what was applied, in a bounded buffer; when it is full,
-samples are dropped and counted, and the motion thread never waits. The
-largest is 2^18 samples per motor (26 s at 10 kHz, about 15 MB).
+**Trace.** `motor_offset_trace` records the motor's commanded position and
+speed, what the stage returned and what was applied, in a bounded buffer;
+when it is full, samples are dropped and counted, and the motion thread
+never waits. The largest is 2^18 samples per motor (26 s at 10 kHz, about 15
+MB).
 
 ### Thermal with continuous motion
 

@@ -2089,6 +2089,7 @@ impl Inner {
         let (epoch, limit) = (run.epoch, pt(run.epoch, now) + horizon);
         let mut end = run.committed_end;
         let mut ended = false;
+        let mut failed = None;
         run.stage_time.pass(run.started);
         for rd in &mut run.devs {
             for (i, g) in rd.tg.motors.iter_mut() {
@@ -2104,13 +2105,18 @@ impl Inner {
                     period: rd.mt / c.rate.max(1.0),
                 }
             };
-            let settle = rd
-                .tg
-                .advance(|k| g.t(k) < limit, &mut run.stage_time)
-                .map_err(|e| Lost {
-                    device: Some(rd.dev),
-                    reason: format!("segment generation: {}", e.0),
-                })?;
+            let settle = match rd.tg.advance(|k| g.t(k) < limit, &mut run.stage_time) {
+                Ok(n) => n,
+                Err(e) => {
+                    // After the look at the stages below: one that broke its
+                    // promise is muted for good, also when this faults.
+                    failed = Some(Lost {
+                        device: Some(rd.dev),
+                        reason: format!("segment generation: {}", e.0),
+                    });
+                    break;
+                }
+            };
             if let Some(n) = settle.filter(|n| *n > 0) {
                 end = end.max(run.committed_end + n as f64 * g.period);
                 ended = true;
@@ -2142,10 +2148,14 @@ impl Inner {
             }
             run.committed_end = end;
         }
+        if failed.is_some() && run.violation.is_none() {
+            // The fault names it.
+            run.violation.clone_from(&eng.offset_violation);
+        }
         for i in violated {
             self.offset_violated(i);
         }
-        Ok(())
+        failed.map_or(Ok(()), Err)
     }
 
     /// The queue stop for a stage that broke its promise. The offset is on

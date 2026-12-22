@@ -27,6 +27,8 @@
 //!   motor would have without the stage, not the corrected one.
 //! * `vel`: the motor's commanded velocity, microsteps per second of print
 //!   time (the derivative of `pos`), signed like `pos`.
+//!   A stage that declares that it does not use it
+//!   ([`MotorOffset::uses_position`]) is always given 0 ([`call`]).
 //! * `out`: the offset in microsteps, **added** to `pos`.
 //! * `motor`: the machine motor index (the order of `stepper` nodes in the
 //!   printer config).
@@ -130,7 +132,8 @@ pub struct TraceSample {
     /// The instant the device runs the sample (print time on the host
     /// clock).
     pub at: std::time::Instant,
-    /// Commanded position, microsteps.
+    /// Commanded position, microsteps (a stage that does not use the
+    /// position was given 0 in its place).
     pub pos: f64,
     /// Commanded velocity, microsteps/s.
     pub vel: f64,
@@ -151,6 +154,9 @@ pub struct OffsetStatus {
     /// Whose it is ([`crate::Machine::motor_offset_install_for`]); empty:
     /// nobody's in particular.
     pub owner: String,
+    /// It uses the motor's position, so a change of the position reference
+    /// mutes it ([`MotorOffset::uses_position`]); `false` without a stage.
+    pub uses_position: bool,
     /// Why the installed instance is not applied (a position-reference
     /// change: "enable", "disable", "home", "fault", "driver setup"; or
     /// "violation"); `None`: applied.
@@ -221,8 +227,8 @@ pub struct OffsetEvent {
 pub enum OffsetChange {
     /// Installed: it is applied from now on.
     On,
-    /// Taken off.
-    Off,
+    /// Taken off; the reason, unless its owner did it.
+    Off(Option<String>),
     /// Applied until now, not any more: the reason, as in
     /// [`OffsetStatus::muted`].
     Muted(String),
@@ -331,6 +337,13 @@ impl OffsetSlot {
         self.applied().map_or(0.0, |i| i.need)
     }
 
+    /// [`Self::mute`] for a change of the motor's position reference, which
+    /// a stage that does not use the position does not notice.
+    pub fn mute_reference(&mut self, why: &str) -> bool {
+        let uses = |i: &Installed| i.bounds.uses_position();
+        self.inst.as_ref().is_some_and(uses) && self.mute(why)
+    }
+
     /// Not applied from the next run on, until installed again. The first
     /// reason since the install is kept. Whether it was applied until now.
     pub fn mute(&mut self, why: &str) -> bool {
@@ -399,6 +412,7 @@ impl OffsetSlot {
         OffsetStatus {
             installed: self.inst.is_some(),
             owner: self.owner().to_string(),
+            uses_position: self.inst.as_ref().is_some_and(|i| i.bounds.uses_position()),
             muted: self.muted.clone(),
             controls: self.controls.clone(),
             available,
@@ -467,7 +481,7 @@ fn control_sets(controls: &[OffsetControl]) -> Vec<Vec<f64>> {
 
 /// The declared numbers are usable.
 fn check_bounds(b: &OffsetBounds, controls: &[OffsetControl], site: &Site) -> Result<(), String> {
-    if b.flags != 0 {
+    if b.flags & !kiseki_stage::abi::NO_POSITION != 0 {
         return Err(format!(
             "it asks for something this Kiseki does not have (flags {:#x}): a newer Kiseki is needed",
             b.flags
@@ -590,7 +604,7 @@ fn check_time(
             let vel = vec![v; n];
             let set = &sets[(i * CALLS + j) % sets.len()];
             let t = clock.now();
-            call(stage, motor, set, &pos, &vel, &mut out)?;
+            call(stage, b, motor, set, &pos, &vel, &mut out)?;
             took += clock.elapsed(t);
             if took > may {
                 return Ok((took, j + 1));
@@ -656,7 +670,7 @@ fn check_output(
     let all = pos.len() * vels.len() * sets.len();
     let stride = all.div_ceil(OUTPUT_SAMPLES).max(1);
     for (i, set) in sets.iter().enumerate() {
-        call(stage, motor, set, &pos, &zero, &mut out)?;
+        call(stage, b, motor, set, &pos, &zero, &mut out)?;
         if let Some((p, o)) = pos.iter().zip(&out).find(|(_, o)| **o != 0.0) {
             return Err(format!(
                 "not zero at rest: offset {o} at position {p} with velocity 0 (controls {set:?})"
@@ -671,7 +685,7 @@ fn check_output(
                 .collect();
             let vel = vec![v; pos.len()];
             let out = &mut out[..pos.len()];
-            call(stage, motor, set, &pos, &vel, out)?;
+            call(stage, b, motor, set, &pos, &vel, out)?;
             for (p, o) in pos.iter().zip(out.iter()) {
                 if !o.is_finite() || o.abs() > b.max_offset {
                     return Err(format!(
@@ -704,7 +718,7 @@ fn trial(
         .collect();
     let vel = vec![v; pos.len()];
     let mut out = vec![0.0; pos.len()];
-    call(stage, motor, set, &pos, &vel, &mut out)?;
+    call(stage, b, motor, set, &pos, &vel, &mut out)?;
     let step = b.max_rate * site.period;
     for (o, p) in out.windows(2).zip(&pos) {
         let d = (o[1] - o[0]).abs();
@@ -742,25 +756,30 @@ fn trial(
     Ok((segs, rate))
 }
 
-/// Check a stage before it is installed and measure what its ripple costs.
-/// `available`: segments/s it may need. Returns the bounds and the
+/// What a stage declares, its flags included; a panic is an error.
+pub(crate) fn declared(stage: &dyn MotorOffset) -> Result<OffsetBounds, String> {
+    crate::contain::contain(|| kiseki_stage::declared(stage))
+        .map_err(|p| format!("the stage panicked: {p}"))
+}
+
+/// Check a stage that declared `b` before it is installed and measure what
+/// its ripple costs. `available`: segments/s it may need. Returns the
 /// segments/s its ripple needs. Errors name what failed; a ripple
 /// that costs too much names need and available of every band.
 pub(crate) fn check_stage(
     stage: &dyn MotorOffset,
+    b: &OffsetBounds,
     motor: u32,
     controls: &[OffsetControl],
     site: &Site,
     available: f64,
     clock: &kiseki_time::Clock,
-) -> Result<(OffsetBounds, f64), String> {
-    let b = crate::contain::contain(|| stage.bounds())
-        .map_err(|p| format!("the stage panicked: {p}"))?;
-    check_bounds(&b, controls, site)?;
+) -> Result<f64, String> {
+    check_bounds(b, controls, site)?;
     let sets = control_sets(controls);
     // First: the other checks call the stage a million times.
-    check_time(stage, motor, &b, &sets, site, clock)?;
-    check_output(stage, motor, &b, &sets, site)?;
+    check_time(stage, motor, b, &sets, site, clock)?;
+    check_output(stage, motor, b, &sets, site)?;
     // With the reserve kept free the motor runs no faster.
     let v_max = site.v_max.min(site.capacity - b.max_rate);
     // Speeds, directions and starts, in every band and above the last.
@@ -774,7 +793,7 @@ pub(crate) fn check_stage(
                     stage,
                     motor,
                     set,
-                    &b,
+                    b,
                     site,
                     (at.0, at.1, travel),
                     most_samples,
@@ -830,20 +849,33 @@ pub(crate) fn check_stage(
             list.join("; ")
         ));
     }
-    Ok((b, most))
+    Ok(most)
 }
 
-/// One call to the stage; a panic is an error and stays here.
+/// One call to the stage; a panic is an error and stays here. The one way to
+/// a stage's `eval`: a stage that declared (`b`) that it does not use the
+/// position gets 0 for it here. That withholds the position; that the stage is
+/// pure, and does not add up the velocity instead, stays its author's promise.
 pub(crate) fn call(
     stage: &dyn MotorOffset,
+    b: &OffsetBounds,
     motor: u32,
     controls: &[f64],
     pos: &[f64],
     vel: &[f64],
     out: &mut [f64],
 ) -> Result<(), String> {
-    crate::contain::contain(|| stage.eval(motor, controls, pos, vel, out))
-        .map_err(|p| format!("the stage panicked: {p}"))
+    static NO_POS: [f64; WINDOW as usize] = [0.0; WINDOW as usize];
+    let eval = || {
+        if b.uses_position() {
+            return stage.eval(motor, controls, pos, vel, out);
+        }
+        let parts = vel.chunks(NO_POS.len());
+        for (vel, out) in parts.zip(out.chunks_mut(NO_POS.len())) {
+            stage.eval(motor, controls, &NO_POS[..vel.len()], vel, out);
+        }
+    };
+    crate::contain::contain(eval).map_err(|p| format!("the stage panicked: {p}"))
 }
 
 /// A trace sample inside a run.
@@ -1174,6 +1206,7 @@ impl OffsetGen {
             let t = self.clock.now();
             let r = call(
                 self.stage.as_ref(),
+                &self.bounds,
                 self.motor,
                 controls,
                 &self.pos,

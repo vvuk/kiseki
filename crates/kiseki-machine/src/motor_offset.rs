@@ -13,6 +13,7 @@ use crate::machine::{Inner, STEP_MARGIN, lock, step_cap};
 use crate::offset::{
     EVAL_MAX_RUN, Installed, MotorOffset, OffsetCaller, OffsetChange, OffsetControl, OffsetEvent,
     OffsetStatus, SEGMENT_SHARE, Site, TRACE_MAX, Trace, TraceSample, WINDOW, check_stage,
+    declared,
 };
 use crate::seg_budget::BucketParams;
 use crate::{Machine, MachineError};
@@ -30,12 +31,12 @@ const START_ROOM: Duration = Duration::from_millis(70);
 const EVENTS_KEPT: usize = 64;
 
 impl Inner {
-    /// Mute the stages of `motors` for a change of the position reference
-    /// ([`Inner::reference_lost`]). One event for all that were applied until
+    /// Mute the stages of `motors` that use the position for a change of its
+    /// reference ([`Inner::reference_lost`]). One event for all that were applied until
     /// now, none if there was no such stage.
     pub(crate) fn mute_motors(&mut self, motors: &[usize], why: &str) {
         let mut off = motors.to_vec();
-        off.retain(|&i| self.offsets[i].mute(why));
+        off.retain(|&i| self.offsets[i].mute_reference(why));
         self.offset_event(&off, OffsetChange::Muted(why.into()));
     }
 
@@ -234,7 +235,8 @@ impl Machine {
     /// ([`crate::MotorPosition::reference_epoch`]) from before the stage was
     /// made. Refused when it is another one now or once the checks are done:
     /// a stage made for the old reference would be applied to the new.
-    /// `None`: the one at the start of this call.
+    /// `None`: the one at the start of this call. Not looked at for a stage
+    /// that does not use the position.
     pub fn motor_offset_install_for(
         &self,
         by: OffsetCaller<'_>,
@@ -258,7 +260,9 @@ impl Machine {
         };
         let site = site.map_err(refuse)?;
         let epoch = epoch.unwrap_or(now);
-        let same = |now: u64| match now == epoch {
+        // Without the machine lock, as the checks: it is the stage's code.
+        let bounds = declared(stage.as_ref()).map_err(refuse)?;
+        let same = |now: u64| match now == epoch || !bounds.uses_position() {
             true => Ok(()),
             false => Err(refuse(
                 "the motor's position reference changed meanwhile (it was enabled, released or \
@@ -269,8 +273,9 @@ impl Machine {
         same(now)?;
         // Without the machine lock: the checks run the stage's code many
         // thousand times, and heaters need the lock meanwhile.
-        let (bounds, need) = check_stage(
+        let need = check_stage(
             stage.as_ref(),
+            &bounds,
             motor as u32,
             controls,
             &site,
@@ -342,7 +347,7 @@ impl Machine {
         }
         self.at_rest(&g, "clear a motor-offset stage")?;
         if g.offsets[motor].installed().is_some() {
-            g.offset_event(&[motor], OffsetChange::Off);
+            g.offset_event(&[motor], OffsetChange::Off(None));
         }
         let old = g.offsets[motor].clear();
         // As in an install.
@@ -422,6 +427,16 @@ impl Machine {
         }
         slot.controls = values.to_vec();
         Ok(())
+    }
+
+    /// The machine goes, and its stages with it: an event for those that were
+    /// applied until now, with the reason `why`. Changes nothing else.
+    pub fn motor_offsets_gone(&self, why: &str) {
+        let mut g = lock(&self.inner);
+        let on: Vec<usize> = (0..g.offsets.len())
+            .filter(|&i| g.offsets[i].applied().is_some())
+            .collect();
+        g.offset_event(&on, OffsetChange::Off(Some(why.into())));
     }
 
     /// What happened to installed stages since the last call, oldest first

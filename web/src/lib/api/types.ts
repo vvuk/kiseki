@@ -1152,6 +1152,8 @@ export interface StageState {
 }
 export interface StageMotorState {
   motor: string;
+  /** False: a change of the motor's position reference does not mute it. */
+  uses_position: boolean;
   /** Why it is not applied until it is configured again; null: applied. */
   muted: S;
   controls: { [name: string]: number };

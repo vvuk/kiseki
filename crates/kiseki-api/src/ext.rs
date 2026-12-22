@@ -197,7 +197,10 @@ pub struct StageConfigureParams {
     pub controls: BTreeMap<String, f64>,
     /// `steppers.<motor>.reference_epoch` that the parameters were made for:
     /// refused when it is another one now. `null`: the one at this call.
-    /// Either way it must stay the same until the stage is in force.
+    /// Either way it must stay the same until the stage is in force, unless
+    /// the stage does not use the position
+    /// ([`StageMotorState::uses_position`]): a given one is then compared at
+    /// this call only.
     #[serde(default)]
     pub reference_epoch: Option<u64>,
 }
@@ -241,6 +244,9 @@ pub struct StageState {
 pub struct StageMotorState {
     /// The motor, as `stage.configure` names it.
     pub motor: String,
+    /// The stage uses the motor's position, so it is muted when the position
+    /// reference changes; `false`: it goes on, and only a violation mutes it.
+    pub uses_position: bool,
     /// Why the stage is not applied until it is configured again: `enable`,
     /// `disable`, `home`, `fault`, `driver setup` (the motor's position
     /// reference is another one) or `violation`; `null`: it is applied.
