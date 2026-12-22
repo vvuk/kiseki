@@ -19,6 +19,9 @@
 //! host -> daemon   {"id":1,"result":{"output":["done"]}}     (the command returned)
 //! ```
 //!
+//! **Bytes** go in a message of their own, right behind the request they
+//! belong to (`stage.configure`), which says how many they are.
+//!
 //! The ids of the two directions are separate. **The yield rule**: after
 //! reading what the daemon sent, a host works until nothing is ready and
 //! then sends `ext.yield`; it works again only when it is sent something.
@@ -171,6 +174,90 @@ pub struct QueuedPosition {
     pub e: f64,
 }
 
+// ----------------------------------------------------------------- stages
+
+/// `stage.configure` parameters: put an instance of a stage of the calling
+/// plugin on a motor, in place of the one there.
+///
+/// The bytes the instance is made from are not in here. With `params_len`
+/// above 0 they are the host's very next message, one binary frame of that
+/// length.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct StageConfigureParams {
+    /// The stage's name in the manifest.
+    pub stage: String,
+    /// The motor: a stepper's name (`stepper-x`).
+    pub motor: String,
+    /// Bytes of parameters that follow, at most [`MAX_MESSAGE`].
+    #[serde(default)]
+    pub params_len: u32,
+    /// Values of live controls, by name. One not given keeps the value that
+    /// this stage has on the motor, or starts at the manifest's default.
+    #[serde(default)]
+    pub controls: BTreeMap<String, f64>,
+    /// `steppers.<motor>.reference_epoch` that the parameters were made for:
+    /// refused when it is another one now. `null`: the one at this call.
+    /// Either way it must stay the same until the stage is in force.
+    #[serde(default)]
+    pub reference_epoch: Option<u64>,
+}
+
+/// `stage.clear` parameters: take a stage off a motor.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StageClearParams {
+    /// The stage's name in the manifest.
+    pub stage: String,
+    /// The motor.
+    pub motor: String,
+}
+
+/// `stage.set` parameters: live controls of an installed stage.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StageSetParams {
+    /// The stage's name in the manifest.
+    pub stage: String,
+    /// The motor; `null`: every motor the stage is on.
+    #[serde(default)]
+    pub motor: Option<String>,
+    /// Values by name; the others stay.
+    pub controls: BTreeMap<String, f64>,
+}
+
+/// A motion stage of a plugin (`ext.<plugin>.stages`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct StageState {
+    /// Its name in the manifest.
+    pub name: String,
+    /// Its kind (`motor-offset`).
+    pub kind: String,
+    /// Why its library is not loaded; `null`: it is, and can be configured.
+    pub error: Option<String>,
+    /// The motors it is on.
+    pub motors: Vec<StageMotorState>,
+}
+
+/// A stage on a motor.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct StageMotorState {
+    /// The motor, as `stage.configure` names it.
+    pub motor: String,
+    /// Why the stage is not applied until it is configured again: `enable`,
+    /// `disable`, `home`, `fault`, `driver setup` (the motor's position
+    /// reference is another one) or `violation`; `null`: it is applied.
+    pub muted: Option<String>,
+    /// The live controls.
+    pub controls: BTreeMap<String, f64>,
+    /// The share of the motion since the stage was configured in which it
+    /// was held back because the motor's queue had no room for it, 0 to 1;
+    /// `null`: nothing has moved with it yet.
+    pub held_back: Option<f64>,
+    /// Times this stage broke its promise on this motor since the machine
+    /// came up or, if later, since another stage was on the motor.
+    pub violations: u64,
+    /// What the last one did.
+    pub last_violation: Option<String>,
+}
+
 // ------------------------------------------------------------------ hosts
 
 /// `ext.restart` parameters.
@@ -228,7 +315,7 @@ pub const FRAME_HEADER: usize = 5;
 pub enum FrameKind {
     /// JSON (UTF-8, no newline needed).
     Text,
-    /// Bytes. Not used by any message yet.
+    /// Bytes: the parameters of a [`StageConfigureParams`].
     Binary,
 }
 

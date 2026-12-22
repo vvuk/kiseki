@@ -47,7 +47,7 @@ option "start" type="string" default="ok"
     load(dir, if start == "none" { "" } else { &node })
 }
 
-fn load(dir: &Path, plugins: &str) -> PrinterConfig {
+pub(crate) fn load(dir: &Path, plugins: &str) -> PrinterConfig {
     std::fs::write(
         dir.join("top.kdl"),
         format!("format-version 1\ninclude \"ender3-skr-mini-test-fixture.kdl\"\n{plugins}"),
@@ -66,7 +66,7 @@ fn load(dir: &Path, plugins: &str) -> PrinterConfig {
     kiseki_machine::sim::with_model_calibration(cfg)
 }
 
-fn plugin() -> &'static Path {
+pub(crate) fn plugin() -> &'static Path {
     Path::new(env!("CARGO_BIN_EXE_test-plugin"))
 }
 
@@ -78,14 +78,14 @@ const HASTY: HostLimits = HostLimits {
     idle: Duration::from_secs(5),
 };
 
-struct Rig {
-    clock: Clock,
-    daemon: Option<Daemon>,
-    dir: PathBuf,
+pub(crate) struct Rig {
+    pub(crate) clock: Clock,
+    pub(crate) daemon: Option<Daemon>,
+    pub(crate) dir: PathBuf,
     /// What a `config.reload` loads.
-    next: Arc<Mutex<PrinterConfig>>,
+    pub(crate) next: Arc<Mutex<PrinterConfig>>,
     /// Every process seen.
-    pids: Mutex<Vec<u32>>,
+    pub(crate) pids: Mutex<Vec<u32>>,
 }
 
 impl Rig {
@@ -108,7 +108,7 @@ impl Rig {
         Self::with(clock, dir, cfg, limits)
     }
 
-    fn with(
+    pub(crate) fn with(
         clock: Clock,
         dir: PathBuf,
         cfg: PrinterConfig,
@@ -142,12 +142,12 @@ impl Rig {
         (r, c)
     }
 
-    fn client(&self) -> LocalClient {
+    pub(crate) fn client(&self) -> LocalClient {
         self.daemon.as_ref().unwrap().handle().client()
     }
 
     /// The host in the state document.
-    fn host(&self, c: &LocalClient) -> Value {
+    pub(crate) fn host(&self, c: &LocalClient) -> Value {
         self.clock.sleep(Duration::from_millis(300));
         let v = c.state().unwrap().ext.get("hosts").cloned();
         let h = v.map(|v| v["tune"].clone()).unwrap_or_default();
@@ -158,7 +158,7 @@ impl Rig {
     }
 
     /// Wait for the host to be in `state`.
-    fn wait(&self, c: &LocalClient, state: HostStatus) -> Value {
+    pub(crate) fn wait(&self, c: &LocalClient, state: HostStatus) -> Value {
         let want = serde_json::to_value(state).unwrap();
         for _ in 0..200 {
             let h = self.host(c);
@@ -188,12 +188,12 @@ impl Drop for Rig {
     }
 }
 
-fn running(pid: u32) -> bool {
+pub(crate) fn running(pid: u32) -> bool {
     Path::new(&format!("/proc/{pid}")).exists()
 }
 
 /// SIGKILL, and wait until it has died.
-fn kill(pid: u32) {
+pub(crate) fn kill(pid: u32) {
     let id = nix::unistd::Pid::from_raw(i32::try_from(pid).unwrap());
     let _ = nix::sys::signal::kill(id, nix::sys::signal::Signal::SIGKILL);
     for _ in 0..500 {
@@ -205,12 +205,12 @@ fn kill(pid: u32) {
     panic!("process {pid} does not die");
 }
 
-fn idle(c: &LocalClient) {
+pub(crate) fn idle(c: &LocalClient) {
     c.wait_state(Duration::from_secs(30), |d| d.summary == Summary::Idle)
         .expect("idle");
 }
 
-fn ready(c: &LocalClient) {
+pub(crate) fn ready(c: &LocalClient) {
     idle(c);
     c.call(Call::MachineEnable).unwrap();
     c.call(Call::MachineHome(HomeParams { axes: Vec::new() }))
@@ -218,29 +218,29 @@ fn ready(c: &LocalClient) {
     run(c, "G1 X10 Y100 Z10 F6000").unwrap();
 }
 
-fn line(l: &str) -> Call {
+pub(crate) fn line(l: &str) -> Call {
     Call::GcodeRun(GcodeRunParams { line: l.into() })
 }
 
-fn run(c: &LocalClient, l: &str) -> Result<Vec<String>, ApiError> {
+pub(crate) fn run(c: &LocalClient, l: &str) -> Result<Vec<String>, ApiError> {
     let v = c.call(line(l))?;
     Ok(serde_json::from_value::<OutputResult>(v).unwrap().output)
 }
 
 /// Start the program afresh, now to begin as `start` says.
-fn again(r: &Rig, c: &LocalClient, start: &str) {
+pub(crate) fn again(r: &Rig, c: &LocalClient, start: &str) {
     std::fs::write(r.dir.join("tune/start"), start).unwrap();
     restart(c).unwrap();
 }
 
-fn restart(c: &LocalClient) -> Result<Value, ApiError> {
+pub(crate) fn restart(c: &LocalClient) -> Result<Value, ApiError> {
     c.call(Call::ExtRestart(ExtRestartParams {
         plugin: "tune".into(),
     }))
 }
 
 /// The event log, each with its time.
-fn log(c: &LocalClient) -> Vec<String> {
+pub(crate) fn log(c: &LocalClient) -> Vec<String> {
     let p = LogGetParams {
         after: None,
         limit: Some(1000),
@@ -251,7 +251,7 @@ fn log(c: &LocalClient) -> Vec<String> {
         .collect()
 }
 
-fn logged(c: &LocalClient, what: &str) -> usize {
+pub(crate) fn logged(c: &LocalClient, what: &str) -> usize {
     log(c).iter().filter(|l| l.contains(what)).count()
 }
 
@@ -269,7 +269,7 @@ fn stopped_before(c: &LocalClient, end: f64) {
     );
 }
 
-fn world() -> Clock {
+pub(crate) fn world() -> Clock {
     kiseki_time::World::new(1)
 }
 

@@ -15,7 +15,8 @@
 // the untyped maps of `objects.get`/`objects.subscribe` (`objects`) and of
 // the `objects` delta (`changed`) and the `objects.schema` result are left
 // out of the shape comparison (schema.test.ts checks the schemas), as is
-// the `select` parameter (a map keyed by object id).
+// the `select` parameter (a map keyed by object id) and the values of the
+// `controls` of motion stages (a map keyed by the control's name).
 import type fixture from './fixture.json';
 import type {
   ApiError,
@@ -35,7 +36,7 @@ type Leaf<T> = T extends string ? 'string' : T extends number ? 'number' : T ext
 type Shape<T> = T extends readonly (infer U)[]
   ? [Shape<NonNullable<U>>]
   : T extends object
-    ? { [K in keyof T]-?: Shape<NonNullable<T[K]>> }
+    ? { [K in keyof T]-?: K extends 'controls' ? 'map' : Shape<NonNullable<T[K]>> }
     : Leaf<T>;
 // Literal tags ('hello', method names) widen to string, as JSON imports do.
 type Equal<A, B> = (<X>() => X extends A ? 1 : 2) extends <X>() => X extends B ? 1 : 2 ? true : false;

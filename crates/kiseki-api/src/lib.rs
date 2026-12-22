@@ -970,6 +970,15 @@ pub enum Call {
     /// `driver.reg.read`, and only with the motors released. Only a
     /// TMC5160's microstep table (0x60 to 0x69) is open to writes.
     DriverRegWrite(driver::DriverRegWriteParams),
+    /// `stage.configure` -> [`Ack`]: put a motion stage on a motor. Only
+    /// from the plugin whose stage it is, as the two below. Refused unless
+    /// nothing moves and nothing is queued.
+    StageConfigure(ext::StageConfigureParams),
+    /// `stage.clear` -> [`Ack`]: take it off (same condition).
+    StageClear(ext::StageClearParams),
+    /// `stage.set` -> [`Ack`]: set its live controls, at any time; a move
+    /// has one set of values.
+    StageSet(ext::StageSetParams),
     /// A `setup.*` method ([`setup::SetupCall`]): the config and board
     /// files over the API. Not in [`METHODS`]; the hello lists
     /// [`setup::METHODS`] after them.
@@ -978,7 +987,7 @@ pub enum Call {
 
 /// Every method of this API version with its class (the `hello` lists the
 /// names).
-pub const METHODS: [(&str, Class); 59] = [
+pub const METHODS: [(&str, Class); 62] = [
     ("state.get", Class::Read),
     ("subscribe", Class::Read),
     ("unsubscribe", Class::Read),
@@ -1038,6 +1047,9 @@ pub const METHODS: [(&str, Class); 59] = [
     ("ext.restart", Class::Immediate),
     ("driver.reg.read", Class::Read),
     ("driver.reg.write", Class::Action),
+    ("stage.configure", Class::Immediate),
+    ("stage.clear", Class::Immediate),
+    ("stage.set", Class::Action),
 ];
 
 impl Call {
@@ -1103,6 +1115,9 @@ impl Call {
             Self::ExtRestart(_) => "ext.restart",
             Self::DriverRegRead(_) => "driver.reg.read",
             Self::DriverRegWrite(_) => "driver.reg.write",
+            Self::StageConfigure(_) => "stage.configure",
+            Self::StageClear(_) => "stage.clear",
+            Self::StageSet(_) => "stage.set",
             Self::Setup(c) => c.method(),
         }
     }
@@ -1148,6 +1163,9 @@ impl Call {
             Self::DriverRegWrite(p) => serde_json::to_value(p),
             Self::SessionClose(p) => serde_json::to_value(p),
             Self::ExtRestart(p) => serde_json::to_value(p),
+            Self::StageConfigure(p) => serde_json::to_value(p),
+            Self::StageClear(p) => serde_json::to_value(p),
+            Self::StageSet(p) => serde_json::to_value(p),
             Self::Setup(c) => Ok(c.params()),
             _ => Ok(Value::Object(serde_json::Map::new())),
         };
@@ -1227,6 +1245,9 @@ impl Call {
             "ext.restart" => Self::ExtRestart(p(method, params)?),
             "driver.reg.read" => Self::DriverRegRead(p(method, params)?),
             "driver.reg.write" => Self::DriverRegWrite(p(method, params)?),
+            "stage.configure" => Self::StageConfigure(p(method, params)?),
+            "stage.clear" => Self::StageClear(p(method, params)?),
+            "stage.set" => Self::StageSet(p(method, params)?),
             m if m.starts_with("setup.") => {
                 let v = match params {
                     None | Some(Value::Null) => Value::Object(serde_json::Map::new()),
@@ -2764,8 +2785,9 @@ pub struct StateDoc {
     /// The command queue.
     pub queue: QueueState,
     /// `hosts`: the plugins' extension hosts ([`ext::HostState`]) by plugin;
-    /// absent when none is started. Every other key is reserved for the
-    /// state a plugin publishes under its name.
+    /// absent when none is started. Every other key is a plugin's object
+    /// ([`objects::PluginObj`]) under its name; absent for one without
+    /// motion stages.
     pub ext: BTreeMap<String, Value>,
     /// The eddy probe's calibration state; absent when the config has no
     /// eddy probe or no machine is up.
@@ -3394,6 +3416,16 @@ mod tests {
                 motor: "stepper-x".into(),
                 reg: 0x69,
                 value: 0x00F7_0000,
+            }),
+            Call::StageConfigure(ext::StageConfigureParams::default()),
+            Call::StageClear(ext::StageClearParams {
+                stage: "s".into(),
+                motor: "x".into(),
+            }),
+            Call::StageSet(ext::StageSetParams {
+                stage: "s".into(),
+                motor: None,
+                controls: BTreeMap::new(),
             }),
         ];
         assert_eq!(calls.len(), METHODS.len());

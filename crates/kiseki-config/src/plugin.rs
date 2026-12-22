@@ -182,8 +182,8 @@ pub struct Control {
     pub max: f64,
 }
 
-/// `stage "name" kind=... lib=... { control ... }` (parsed and checked;
-/// nothing loads it yet).
+/// `stage "name" kind=... lib=... { control ... }`. The daemon loads the
+/// library (`kiseki_stage::load`), never this crate.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Stage {
     /// Its name.
@@ -331,7 +331,10 @@ impl PluginConfig {
             s.push_str(&format!("\n  methods: {}", list(v.collect())));
         }
         if !m.stages.is_empty() {
-            let v = m.stages.iter().map(|x| format!("{} ({})", x.name, x.kind));
+            let v = m.stages.iter().map(|x| match self.stage_problem(x) {
+                Some(why) => format!("{} ({}) cannot run: {why}", x.name, x.kind),
+                None => format!("{} ({}) from {}", x.name, x.kind, x.lib),
+            });
             s.push_str(&format!("\n  stages: {}", list(v.collect())));
         }
         if !self.options.is_empty() {
@@ -349,8 +352,29 @@ impl PluginConfig {
         let Some(Extension::Exec(x)) = &self.manifest.extension else {
             return None;
         };
+        Some(self.path(x))
+    }
+
+    fn path(&self, x: &str) -> PathBuf {
         let p = self.dir.join(x);
-        Some(std::path::absolute(&p).unwrap_or(p))
+        std::path::absolute(&p).unwrap_or(p)
+    }
+
+    /// The library of `stage`, one of the manifest's, as an absolute path.
+    pub fn stage_path(&self, stage: &Stage) -> PathBuf {
+        self.path(&stage.lib)
+    }
+
+    /// Why the library of `stage` cannot be loaded, as far as is known
+    /// without running it: whether the file is there. The config loads all
+    /// the same ([`Self::exec_problem`]).
+    pub fn stage_problem(&self, stage: &Stage) -> Option<String> {
+        let p = self.stage_path(stage);
+        match std::fs::metadata(&p) {
+            Err(e) => Some(format!("{}: {e}", p.display())),
+            Ok(m) if !m.is_file() => Some(format!("{} is not a file", p.display())),
+            Ok(_) => None,
+        }
     }
 
     /// Why the extension's program cannot be started, as far as its file
@@ -668,6 +692,14 @@ pub(crate) fn parse_manifest(ctx: &mut Ctx<'_>) -> Option<Manifest> {
                             );
                             continue;
                         }
+                        if name == "stages" {
+                            ctx.err_help(
+                                c.span().offset(),
+                                "field `stages` is the daemon's own",
+                                Some("`printer.ext.<plugin>.stages` is the state of the plugin's motion stages"),
+                            );
+                            continue;
+                        }
                         if fields.iter().any(|f| f.name == name) {
                             ctx.err(
                                 c.span().offset(),
@@ -956,6 +988,17 @@ fn stage(ctx: &mut Ctx<'_>, node: &KdlNode, earlier: &[Stage]) -> Option<Stage> 
             None => ok = false,
         }
     }
+    if controls.len() > kiseki_stage::MAX_CONTROLS {
+        ctx.err(
+            off,
+            format!(
+                "stage `{name}` has {} controls, at most {}",
+                controls.len(),
+                kiseki_stage::MAX_CONTROLS
+            ),
+        );
+        return None;
+    }
     ok.then_some(Stage {
         name,
         kind,
@@ -1237,6 +1280,21 @@ stage "phase" kind="motor-offset" lib="lib/libphase.so" {{
                 "{HEAD}extension python=\"a\"\nobject {{\n  field \"x\" type=\"list\"\n}}"
             )),
             "4:13: unknown value \"list\""
+        );
+        let nine: String = (0..9)
+            .map(|i| format!("  control \"c{i}\" default=0 min=0 max=1\n"))
+            .collect();
+        assert_eq!(
+            err(&format!(
+                "{HEAD}needs \"stage\"\nstage \"s\" kind=\"motor-offset\" lib=\"x.so\" {{\n{nine}}}"
+            )),
+            "3:1: stage `s` has 9 controls, at most 8"
+        );
+        assert_eq!(
+            err(&format!(
+                "{HEAD}extension python=\"a\"\nobject {{\n  field \"stages\" type=\"string\"\n}}"
+            )),
+            "4:3: field `stages` is the daemon's own"
         );
         assert_eq!(
             err("needs \"motion\""),

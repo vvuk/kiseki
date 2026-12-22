@@ -6,6 +6,9 @@
 //! * `lead S`: ahead by S seconds, 16 microsteps at most;
 //! * `ripple AMP PERIOD TOP`: a sine over `PERIOD` microsteps of travel,
 //!   gone at rest and above `TOP` microsteps/s;
+//! * `wait PATH S`: `lead S`, which is made only once the file `PATH.go` is
+//!   there (20 s at most); `PATH.in` says that it waits, `PATH.gone` that it
+//!   was dropped;
 //! * `panic`: panics in every `eval`;
 //! * anything else is refused.
 //!
@@ -22,6 +25,7 @@ const LEAD_MAX: f64 = 16.0;
 
 enum Stage {
     Lead(f64),
+    Waited(f64, String),
     Ripple { amp: f64, period: f64, top: f64 },
     Panic,
 }
@@ -31,6 +35,11 @@ impl FromParams for Stage {
         let text = std::str::from_utf8(params).map_err(|e| e.to_string())?;
         let mut words = text.split_whitespace();
         let kind = words.next().unwrap_or_default();
+        if kind == "wait" {
+            let path = words.next().ok_or("no path")?;
+            let s = words.next().and_then(|s| s.parse().ok()).ok_or("no S")?;
+            return wait(path).map(|()| Self::Waited(s, path.into()));
+        }
         let v = words
             .map(|w| w.parse::<f64>().map_err(|e| format!("`{w}`: {e}")))
             .collect::<Result<Vec<_>, _>>()?;
@@ -52,7 +61,9 @@ impl MotorOffset for Stage {
     fn bounds(&self) -> OffsetBounds {
         match *self {
             // Gains go up to 1.5.
-            Self::Lead(_) | Self::Panic => OffsetBounds::new(LEAD_MAX, 4000.0, &[]),
+            Self::Lead(_) | Self::Waited(..) | Self::Panic => {
+                OffsetBounds::new(LEAD_MAX, 4000.0, &[])
+            }
             Self::Ripple { amp, period, top } => {
                 let rate = 1.5 * amp * TAU * top / period;
                 let band = Band {
@@ -70,7 +81,7 @@ impl MotorOffset for Stage {
         let gain = gain * controls.get(1).copied().unwrap_or(1.0);
         for ((o, p), v) in out.iter_mut().zip(pos).zip(vel) {
             *o = match *self {
-                Self::Lead(s) => (gain * s * v).clamp(-LEAD_MAX, LEAD_MAX),
+                Self::Lead(s) | Self::Waited(s, _) => (gain * s * v).clamp(-LEAD_MAX, LEAD_MAX),
                 Self::Ripple { amp, period, top } => {
                     // Full from a tenth of `top` to half of it.
                     let x = v.abs() / top;
@@ -81,6 +92,26 @@ impl MotorOffset for Stage {
             };
         }
     }
+}
+
+impl Drop for Stage {
+    fn drop(&mut self) {
+        if let Self::Waited(_, path) = self {
+            let _ = std::fs::write(format!("{path}.gone"), "");
+        }
+    }
+}
+
+#[allow(clippy::disallowed_methods)] // real files
+fn wait(path: &str) -> Result<(), String> {
+    std::fs::write(format!("{path}.in"), "").map_err(|e| e.to_string())?;
+    for _ in 0..2000 {
+        if std::path::Path::new(&format!("{path}.go")).exists() {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    Err("nobody let it go on".into())
 }
 
 export_motor_offset!(Stage);

@@ -9,9 +9,13 @@
 #![allow(clippy::disallowed_methods, clippy::panic)]
 
 use kiseki_ext::kiseki_api::GcodeRunParams;
+use kiseki_ext::kiseki_api::ext::StageConfigureParams;
+use kiseki_ext::kiseki_api::objects::{ObjectsGetParams, ObjectsGetResult};
 use kiseki_ext::{Call, Command, Error, Level, Move, Next, Printer};
 use serde_json::Value;
+use std::io::Write as _;
 use std::os::fd::AsFd as _;
+use std::os::unix::net::UnixStream;
 use std::process::{Stdio, exit};
 use std::time::Duration;
 
@@ -71,6 +75,14 @@ fn main() -> Result<(), Error> {
             p.log(Level::Info, "leaked")?;
         }
         "busy" => return busy(p),
+        "keep-stage" => return keep_stage(p),
+        // Configures at once, outside any session, with what the file `own`
+        // says.
+        "own-stage" => {
+            let text = std::fs::read_to_string("own")?;
+            let r = p.configure_stage("lead", "stepper-x", text.as_bytes(), &[], None);
+            p.log(Level::Info, &format!("own `{text}`: {r:?}"))?;
+        }
         _ => eprintln!("up"),
     }
     p.serve(run)
@@ -196,7 +208,121 @@ fn moves(p: &mut Printer, n: u32, feed: f64) -> Result<(), Error> {
     Ok(())
 }
 
+/// Serves commands, and configures its stage whenever X is homed and the
+/// stage is not there or is muted.
+fn keep_stage(mut p: Printer) -> Result<(), Error> {
+    p.subscribe(
+        [
+            ("toolhead".to_string(), None),
+            ("ext.tune".to_string(), None),
+        ]
+        .into(),
+    )?;
+    loop {
+        let homed = p.objects()["toolhead"]["homed"]["x"] == true;
+        let on = &p.objects()["ext.tune"]["stages"][0]["motors"][0];
+        let muted = on["muted"].as_str().map(String::from);
+        if homed && (on.is_null() || muted.is_some()) {
+            let r = p.configure_stage("lead", "stepper-x", b"lead 0.0005", &[], None);
+            // A refusal: it moves, or a command goes first. Tried again.
+            if r.is_ok() {
+                p.log(Level::Info, &format!("kept, it was {muted:?}"))?;
+            }
+        }
+        let until = p.last_now() + 1.0;
+        match p.next_command_until(Some(until)) {
+            Next::Command(c) => {
+                let r = run(&mut p, &c);
+                p.finish(&c, r)?;
+            }
+            Next::Changed | Next::Time => {}
+            Next::Closed => return Ok(()),
+        }
+    }
+}
+
+/// The motor's `reference_epoch` now.
+fn epoch(p: &mut Printer, motor: &str) -> Result<Option<u64>, Error> {
+    let id = format!("steppers.{motor}");
+    let r: ObjectsGetResult = p.call(&Call::ObjectsGet(ObjectsGetParams {
+        select: [(id.clone(), None)].into(),
+    }))?;
+    Ok(r.objects[&id]["reference_epoch"].as_u64())
+}
+
+/// `STAGE`: calls of its motion stages.
+fn stage(p: &mut Printer, c: &Command) -> Result<Vec<String>, Error> {
+    let (name, motor, text): (String, String, String) =
+        (c.param("NAME")?, c.param("MOTOR")?, c.param("TEXT")?);
+    let gain: f64 = c.param("GAIN")?;
+    let given = [(c.param::<String>("CONTROL")?, gain)];
+    let given: Vec<(&str, f64)> = given
+        .iter()
+        .filter(|g| g.1 >= 0.0)
+        .map(|(n, v)| (n.as_str(), *v))
+        .collect();
+    match c.param::<String>("DO")?.as_str() {
+        // As a plugin should: at rest.
+        "configure" => {
+            p.idle()?;
+            p.configure_stage(&name, &motor, text.as_bytes(), &given, None)?;
+        }
+        "configure-moving" => {
+            x(p, 60.0, 5.0)?;
+            p.configure_stage(&name, &motor, text.as_bytes(), &given, None)?;
+        }
+        "clear" => {
+            p.idle()?;
+            p.clear_stage(&name, &motor)?;
+        }
+        "set" => p.set_stage(&name, (motor != "all").then_some(motor.as_str()), &given)?,
+        // One that does not look at what its wait returned.
+        "ignore" => {
+            let _ = p.idle();
+        }
+        // With the epoch that it measured with; X is homed in between when
+        // the GAIN is 0.
+        "configure-measured" => {
+            p.idle()?;
+            let epoch = epoch(p, &motor)?;
+            if given.iter().any(|g| g.1 == 0.0) {
+                p.gcode("G28 X")?;
+                p.idle()?;
+            }
+            p.configure_stage(&name, &motor, text.as_bytes(), &[], epoch)?;
+        }
+        // The bytes are missing, or are others than were said.
+        "broken" => {
+            let call = Call::StageConfigure(StageConfigureParams {
+                stage: name,
+                motor,
+                params_len: 9,
+                ..Default::default()
+            });
+            let first = p.send(&call)?;
+            p.now()?;
+            let second = p.send(&call)?;
+            let frame = [&[1, 3, 0, 0, 0][..], b"abcabc"];
+            let mut s = UnixStream::from(std::io::stdin().as_fd().try_clone_to_owned()?);
+            s.write_all(frame[0])?;
+            s.write_all(&frame[1][..3])?;
+            // Bytes for nobody.
+            s.write_all(frame[0])?;
+            s.write_all(&frame[1][3..])?;
+            return Ok([first, second]
+                .map(|id| format!("{:?}", p.answer(id)))
+                .to_vec());
+        }
+        _ => {}
+    }
+    let v = serde_json::to_string(&p.stages()?).unwrap_or_default();
+    Ok(vec![v])
+}
+
 fn run(p: &mut Printer, c: &Command) -> Result<Vec<String>, Error> {
+    if c.name == "STAGE" {
+        return stage(p, c);
+    }
     let n: u32 = c.param("N")?;
     match c.param::<String>("MODE")?.as_str() {
         "moves" => {

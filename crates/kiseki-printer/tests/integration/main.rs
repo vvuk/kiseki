@@ -51,6 +51,7 @@ mod setup_firmware;
 mod setup_flash;
 mod setup_schema;
 mod shutdown_host_lost;
+mod stages;
 mod standin;
 mod token;
 mod toolhead_ids;

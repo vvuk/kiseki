@@ -2878,6 +2878,7 @@ dependencies = [
  "kiseki-config",
  "kiseki-kdl",
  "kiseki-proto",
+ "kiseki-stage",
  "kiseki-thermal",
  "rust_decimal",
 ]
@@ -3145,6 +3146,7 @@ dependencies = [
  "kiseki-printer",
  "kiseki-proto",
  "kiseki-sim",
+ "kiseki-stage",
  "kiseki-telemetry",
  "kiseki-term",
  "kiseki-time",

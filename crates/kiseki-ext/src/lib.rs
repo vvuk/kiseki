@@ -68,15 +68,18 @@ mod wire;
 pub use kiseki_api;
 pub use kiseki_api::driver::DriverRegResult;
 pub use kiseki_api::ext::{MotionPositionResult as Position, SessionMove as Move};
+pub use kiseki_api::ext::{StageMotorState, StageState};
 pub use kiseki_api::{ApiError, Call, ErrorCode, Level};
 
 use kiseki_api::driver::{DriverRegReadParams, DriverRegWriteParams};
 use kiseki_api::ext::{
-    ExtHelloResult, ExtInvokeParams, ExtInvokeResult, SessionCallParams, SessionCallResult,
-    SessionCloseParams, SessionOpenResult, SessionPa, ToHost,
+    ExtHelloResult, ExtInvokeParams, ExtInvokeResult, FrameKind, MAX_MESSAGE, SessionCallParams,
+    SessionCallResult, SessionCloseParams, SessionOpenResult, SessionPa, StageClearParams,
+    StageConfigureParams, StageSetParams, ToHost,
 };
 use kiseki_api::objects::{
-    Mirror, ObjectsDelta, ObjectsGetResult, ObjectsSubscribeParams, Selection,
+    Mirror, ObjectsDelta, ObjectsGetParams, ObjectsGetResult, ObjectsSubscribeParams, PluginObj,
+    Selection,
 };
 use kiseki_api::{Ack, HomeParams, Response};
 use serde::{Deserialize, de::DeserializeOwned};
@@ -190,6 +193,7 @@ pub struct Pending(
 /// The connection to the daemon.
 pub struct Printer {
     wire: wire::Wire,
+    plugin: String,
     /// Messages read, as `ext.yield` counts them.
     seen: u64,
     next: u64,
@@ -256,6 +260,7 @@ impl Printer {
     ) -> Result<Self, Error> {
         let mut p = Self {
             wire: wire::Wire::new(stream, own_process)?,
+            plugin: plugin.into(),
             seen: 0,
             next: 1,
             now: 0.0,
@@ -651,6 +656,95 @@ impl Printer {
         }))
     }
 
+    // -------------------------------------------------------------- stages
+
+    /// Put the plugin's motion stage `stage` on the motor `motor` (a
+    /// stepper's name), in place of what it has there, and wait until it is
+    /// checked and in force: a second or two. The stage's `from_params` gets
+    /// `params`, at most 1 MiB. A control that is not in `controls` keeps
+    /// its value, or starts at the manifest's default. Needs `stage`.
+    ///
+    /// Refused while anything moves or is queued: call [`Self::idle`] first.
+    /// It works in a command, also one that a print's start calls, and
+    /// outside any session. The refusal of a stage that asks too much says
+    /// what it needs and what there is.
+    ///
+    /// `epoch`: for `params` that depend on where the motor stands, the
+    /// `reference_epoch` they were measured with, from the object
+    /// `steppers.<motor>` or [`Self::read_driver_register`]. Refused when the
+    /// motor was enabled, released or homed since; measure again then.
+    ///
+    /// The stage stays when this program ends. It is off (`muted`) once the
+    /// motor's position reference is another one (enabled, homed), until it
+    /// is configured again.
+    pub fn configure_stage(
+        &mut self,
+        stage: &str,
+        motor: &str,
+        params: &[u8],
+        controls: &[(&str, f64)],
+        epoch: Option<u64>,
+    ) -> Result<(), Error> {
+        let len = params.len();
+        if len > MAX_MESSAGE {
+            return Err(format!("{len} bytes of parameters, at most {MAX_MESSAGE}").into());
+        }
+        let call = Call::StageConfigure(StageConfigureParams {
+            stage: stage.into(),
+            motor: motor.into(),
+            params_len: len as u32,
+            controls: named(controls),
+            reference_epoch: epoch,
+        });
+        let id = self.send(&call)?;
+        if len > 0 {
+            self.wire
+                .send(FrameKind::Binary, params)
+                .map_err(|_| Error::Closed)?;
+        }
+        self.answer(id).map(|_| ())
+    }
+
+    /// Take the stage off the motor, if it is on it. Refused while anything
+    /// moves or is queued.
+    pub fn clear_stage(&mut self, stage: &str, motor: &str) -> Result<(), Error> {
+        self.call::<Ack>(&Call::StageClear(StageClearParams {
+            stage: stage.into(),
+            motor: motor.into(),
+        }))
+        .map(|_| ())
+    }
+
+    /// Set live controls of an installed stage, on one motor or (`None`) on
+    /// all it is on. At any time; it holds from the next move that the
+    /// daemon hands to the motors.
+    pub fn set_stage(
+        &mut self,
+        stage: &str,
+        motor: Option<&str>,
+        controls: &[(&str, f64)],
+    ) -> Result<(), Error> {
+        self.call::<Ack>(&Call::StageSet(StageSetParams {
+            stage: stage.into(),
+            motor: motor.map(String::from),
+            controls: named(controls),
+        }))
+        .map(|_| ())
+    }
+
+    /// The plugin's stages: whether each is loaded, and the motors it is on.
+    /// It has what [`Self::configure_stage`] and [`Self::clear_stage`] did at
+    /// once, what [`Self::set_stage`] did soon. To follow it, subscribe to
+    /// the object `ext.<plugin>`.
+    pub fn stages(&mut self) -> Result<Vec<StageState>, Error> {
+        let id = format!("ext.{}", self.plugin);
+        let mut r: ObjectsGetResult = self.call(&Call::ObjectsGet(ObjectsGetParams {
+            select: [(id.clone(), None)].into(),
+        }))?;
+        let v = r.objects.remove(&id).unwrap_or_default();
+        parsed::<PluginObj>("objects.get", v).map(|p| p.stages)
+    }
+
     // ---------------------------------------------------------------- time
 
     /// The daemon's time, s since it started.
@@ -763,13 +857,16 @@ impl Printer {
     }
 
     fn write(&self, message: &Value) -> Result<(), Error> {
-        self.wire.send(&message.to_string()).map_err(|e| {
-            if e.kind() == std::io::ErrorKind::InvalidInput {
-                Error::Other(e.to_string())
-            } else {
-                Error::Closed
-            }
-        })
+        let text = message.to_string();
+        self.wire
+            .send(FrameKind::Text, text.as_bytes())
+            .map_err(|e| {
+                if e.kind() == std::io::ErrorKind::InvalidInput {
+                    Error::Other(e.to_string())
+                } else {
+                    Error::Closed
+                }
+            })
     }
 
     /// Take in one message. If none is there, nothing is ready: say so
@@ -844,6 +941,13 @@ impl Printer {
     }
 }
 
+fn named(controls: &[(&str, f64)]) -> BTreeMap<String, f64> {
+    controls
+        .iter()
+        .map(|(n, v)| ((*n).to_string(), *v))
+        .collect()
+}
+
 fn parsed<T: DeserializeOwned>(method: &str, v: Value) -> Result<T, Error> {
     serde_json::from_value(v)
         .map_err(|e| format!("{method}: the answer is not understood: {e}").into())
@@ -905,6 +1009,63 @@ mod tests {
         let p = Printer::over(ours, "tune", "1").unwrap();
         assert_eq!(d.read()["method"], "ext.hello");
         (p, d)
+    }
+
+    /// The bytes go right behind their request; none, no frame.
+    #[test]
+    fn stage_calls_and_their_bytes() {
+        let next = |d: &mut Daemon| loop {
+            let m = d.read();
+            if m["method"] != "ext.yield" {
+                return m;
+            }
+        };
+        let (mut p, mut d) = pair();
+        for id in 2..=5 {
+            d.send(&json!({"id": id, "result": {}}));
+        }
+        p.configure_stage(
+            "lead",
+            "stepper-x",
+            b"\x00\xff\n",
+            &[("gain", 0.5)],
+            Some(7),
+        )
+        .unwrap();
+        p.configure_stage("lead", "stepper-x", b"", &[], None)
+            .unwrap();
+        p.set_stage("lead", None, &[("gain", 1.0)]).unwrap();
+        p.clear_stage("lead", "stepper-x").unwrap();
+        let m = next(&mut d);
+        assert_eq!(m["method"], "stage.configure");
+        assert_eq!(m["params"]["params_len"], 3);
+        assert_eq!(m["params"]["reference_epoch"], 7);
+        assert_eq!(m["params"]["controls"], json!({"gain": 0.5}));
+        let mut b = [0; FRAME_HEADER + 3];
+        d.0.read_exact(&mut b).unwrap();
+        assert_eq!(
+            b[..FRAME_HEADER],
+            frame_header(FrameKind::Binary, 3).unwrap()
+        );
+        assert_eq!(b[FRAME_HEADER..], *b"\x00\xff\n");
+        assert_eq!(next(&mut d)["method"], "stage.configure");
+        let m = next(&mut d);
+        assert_eq!(
+            (&m["method"], &m["params"]["controls"]["gain"]),
+            (&json!("stage.set"), &json!(1.0))
+        );
+        assert_eq!(next(&mut d)["method"], "stage.clear");
+        // Too many are refused here, before anything is sent.
+        let e = p.configure_stage("lead", "stepper-x", &vec![0; MAX_MESSAGE + 1], &[], None);
+        assert!(
+            matches!(e, Err(ref e) if e.to_string().contains("at most")),
+            "{e:?}"
+        );
+
+        let state = json!({"stages": [{"name": "lead", "kind": "motor-offset", "error": null, "motors": []}]});
+        d.send(&json!({"id": 6, "result": {"seq": 1, "generation": 1, "objects": {"ext.tune": state}}}));
+        assert_eq!(p.stages().unwrap()[0].name, "lead");
+        assert!(next(&mut d)["params"]["select"].get("ext.tune").is_some());
     }
 
     #[test]

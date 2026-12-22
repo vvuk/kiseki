@@ -1078,6 +1078,9 @@ pub fn object_ids(cfg: &PrinterConfig) -> Vec<(String, Kind)> {
         v.push(("calibration.eddy".into(), Kind::EddyCalibration));
     }
     v.push(("sim".into(), Kind::Sim));
+    let staged = |p: &&crate::plugin::PluginConfig| !p.manifest.stages.is_empty();
+    let plugins = cfg.plugins.iter().filter(staged);
+    v.extend(plugins.map(|p| (format!("ext.{}", p.name), Kind::Plugin)));
     v
 }
 
@@ -1396,6 +1399,7 @@ fn no_object(ids: &[(String, Kind)], p: &[&str], full: &str) -> String {
             None => list.push(id.clone()),
         }
     }
+    list.retain(|w| !w.starts_with("ext."));
     list.push("ext.<extension>".into());
     let names: Vec<String> = ids.iter().map(|(i, _)| i.clone()).collect();
     format!(

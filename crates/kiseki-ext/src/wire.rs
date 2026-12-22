@@ -46,7 +46,7 @@ impl Wire {
             .name("kiseki-ext-read".into())
             .spawn(move || {
                 while let Ok((kind, bytes)) = read_frame(&mut r) {
-                    // No binary message exists yet; it still counts as read.
+                    // The daemon sends no binary message yet; it still counts.
                     let text = match kind {
                         FrameKind::Text => String::from_utf8_lossy(&bytes).into_owned(),
                         FrameKind::Binary => String::new(),
@@ -90,17 +90,17 @@ impl Wire {
     }
 
     /// Send one message; may block while the daemon does not read.
-    pub(crate) fn send(&self, text: &str) -> Result<()> {
-        if text.len() > MAX_MESSAGE {
+    pub(crate) fn send(&self, kind: FrameKind, bytes: &[u8]) -> Result<()> {
+        if bytes.len() > MAX_MESSAGE {
             return Err(Error::new(
                 ErrorKind::InvalidInput,
-                format!("a message of {} bytes (at most {MAX_MESSAGE})", text.len()),
+                format!("a message of {} bytes (at most {MAX_MESSAGE})", bytes.len()),
             ));
         }
-        let header = frame_header(FrameKind::Text, text.len()).ok_or(ErrorKind::InvalidInput)?;
-        let mut frame = Vec::with_capacity(FRAME_HEADER + text.len());
+        let header = frame_header(kind, bytes.len()).ok_or(ErrorKind::InvalidInput)?;
+        let mut frame = Vec::with_capacity(FRAME_HEADER + bytes.len());
         frame.extend_from_slice(&header);
-        frame.extend_from_slice(text.as_bytes());
+        frame.extend_from_slice(bytes);
         (&self.stream).write_all(&frame)
     }
 

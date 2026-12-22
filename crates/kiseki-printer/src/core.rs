@@ -685,6 +685,10 @@ struct Shared {
     run_plugins: Option<HostLimits>,
     /// What the state says of the hosts the daemon runs, by plugin.
     host_states: Mutex<BTreeMap<String, kiseki_api::ext::HostState>>,
+    /// The motion stages of plugins, loaded (`core_stage.rs`).
+    stages: Mutex<ext::stage::Libraries>,
+    /// Held by the thread that logs the machine's stage events.
+    stage_events: Mutex<()>,
     /// The plugins of the config in use.
     plugins: Mutex<Vec<kiseki_config::plugin::PluginConfig>>,
     /// Output actions for the `daemon-actions` thread.
@@ -1055,7 +1059,8 @@ impl Shared {
     /// or reading again, a `cool` fan at its fault duty): the machine raises
     /// each once per change, and each becomes one `warn` event here
     /// (`thermal: ...`; the machine has written its own log line); and the
-    /// machine's other warnings raised after bring-up. Read-only:
+    /// machine's other warnings raised after bring-up, and what happened to
+    /// motion stages. Read-only:
     /// never waits for the machine lock (a held lock leaves them for the
     /// next pass) and changes nothing in the machine.
     fn thermal_warnings(&self) {
@@ -1068,6 +1073,7 @@ impl Shared {
         for w in m.try_take_warnings().unwrap_or_default() {
             self.event(Level::Warn, w);
         }
+        ext::stage::publish_events(self, &m);
     }
 
     fn kick(&self) {
@@ -1236,6 +1242,7 @@ impl Shared {
             files_dir: self.gcode_dir.display().to_string(),
             files: lock(&self.files_list).clone(),
             eddy,
+            plugins: ext::stage::objects(self, snap.map_or(&[], |s| &s.status.offsets)),
         }
     }
 
@@ -1707,6 +1714,8 @@ impl Daemon {
             hosts: Mutex::default(),
             run_plugins,
             host_states: Mutex::default(),
+            stages: Mutex::default(),
+            stage_events: Mutex::default(),
             plugins: Mutex::new(cfg.as_ref().map(|c| c.plugins.clone()).unwrap_or_default()),
             actions: Monitor::new(clock, ActionInbox::default()),
             estop_gen: AtomicU64::new(0),
@@ -3599,6 +3608,14 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
         call @ (Call::MotionPosition | Call::DriverRegRead(_) | Call::DriverRegWrite(_)) => {
             return read_intake(s, c, id, call);
         }
+        // A plugin's own do not come here (`core_ext`, `Bridge::stage`).
+        call @ (Call::StageConfigure(_) | Call::StageClear(_) | Call::StageSet(_)) => {
+            let e = ApiError::new(
+                ErrorCode::Forbidden,
+                format!("{}: only for the plugin whose stage it is", call.method()),
+            );
+            return s.respond(c, Some(id), Err(e));
+        }
         // Queued in order behind what is already queued, refused unless the
         // printer is idle (user decision 2026-12-07).
         Call::HeaterOffAll => {
@@ -5376,6 +5393,8 @@ impl CommandThread {
                 );
             }
             m.set_recover_gate(None);
+            // The log's last word on a stage is that it is off.
+            ext::stage::publish_events(&s, &m);
             drop(m);
         }
         if let Some(f) = self.on_close.take() {

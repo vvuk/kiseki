@@ -87,10 +87,12 @@ pub enum Kind {
     Accelerometer,
     /// `sim`: [`SimObj`].
     Sim,
+    /// `ext.<plugin>`: [`PluginObj`].
+    Plugin,
 }
 
 /// Every kind.
-pub const KINDS: [Kind; 23] = [
+pub const KINDS: [Kind; 24] = [
     Kind::Daemon,
     Kind::Config,
     Kind::Capabilities,
@@ -114,6 +116,7 @@ pub const KINDS: [Kind; 23] = [
     Kind::Probe,
     Kind::Accelerometer,
     Kind::Sim,
+    Kind::Plugin,
 ];
 
 impl Kind {
@@ -143,6 +146,7 @@ impl Kind {
             Kind::Probe => "probe",
             Kind::Accelerometer => "accelerometer",
             Kind::Sim => "sim",
+            Kind::Plugin => "plugin",
         }
     }
 }
@@ -169,7 +173,7 @@ pub const SINGLETONS: [&str; 15] = [
 
 /// Collection words: an object id is the word, `.`, and the config name
 /// (the tool number `t<n>` for toolheads).
-pub const COLLECTIONS: [&str; 9] = [
+pub const COLLECTIONS: [&str; 10] = [
     "toolheads",
     "heaters",
     "fans",
@@ -179,6 +183,7 @@ pub const COLLECTIONS: [&str; 9] = [
     "steppers",
     "probes",
     "accelerometers",
+    "ext",
 ];
 
 /// The id of the active-toolhead view.
@@ -827,6 +832,19 @@ pub struct StepperObj {
     /// Machine-frame travel.
     #[schemars(extend("x-unit" = "mm", "x-class" = "diagnostic"))]
     pub mm: Option<f64>,
+    /// Segments per second that the ripple of a motion stage on this motor
+    /// may need: what is left of the motor's queue and its device's link.
+    #[serde(default)]
+    #[schemars(extend("x-unit" = "1/s", "x-class" = "live"))]
+    pub stage_segment_rate: Option<f64>,
+}
+
+/// `ext.<plugin>`: a plugin with motion stages.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PluginObj {
+    /// Its motion stages, in manifest order.
+    #[schemars(extend("x-unit" = "none", "x-class" = "live"))]
+    pub stages: Vec<crate::ext::StageState>,
 }
 
 /// `job`: the running job; every field but `state` is `null` without one.
@@ -1059,6 +1077,7 @@ pub enum Object {
     Probe(ProbeObj),
     Accelerometer(AccelerometerObj),
     Sim(SimObj),
+    Plugin(PluginObj),
 }
 
 impl Object {
@@ -1088,6 +1107,7 @@ impl Object {
             Object::Probe(_) => Kind::Probe,
             Object::Accelerometer(_) => Kind::Accelerometer,
             Object::Sim(_) => Kind::Sim,
+            Object::Plugin(_) => Kind::Plugin,
         }
     }
 
@@ -1385,7 +1405,15 @@ impl Model {
                 running: daemon.and_then(|d| d.queue_running.clone()),
                 pending: daemon.map_or(0, |d| d.queue_pending),
             },
-            ext: ext_doc(daemon.map_or(&[], |d| &d.ext_hosts)),
+            ext: {
+                let mut ext = ext_doc(daemon.map_or(&[], |d| &d.ext_hosts));
+                let plugins = self.objects.iter().filter_map(|(id, o)| {
+                    let name = id.strip_prefix("ext.")?;
+                    Some((name.to_string(), o.to_value()))
+                });
+                ext.extend(plugins);
+                ext
+            },
             eddy,
             gcode_offset: self
                 .gcode_offset()
@@ -1657,6 +1685,7 @@ impl Kind {
                     "steppers" => Kind::Stepper,
                     "probes" => Kind::Probe,
                     "accelerometers" => Kind::Accelerometer,
+                    "ext" => Kind::Plugin,
                     _ => return None,
                 }
             }
@@ -1692,6 +1721,7 @@ impl Object {
             Kind::Probe => Object::Probe(f(v)?),
             Kind::Accelerometer => Object::Accelerometer(f(v)?),
             Kind::Sim => Object::Sim(f(v)?),
+            Kind::Plugin => Object::Plugin(f(v)?),
         })
     }
 }
@@ -2267,6 +2297,7 @@ fn root_schema(kind: Kind) -> Value {
         Kind::Probe => gen_for::<ProbeObj>(),
         Kind::Accelerometer => gen_for::<AccelerometerObj>(),
         Kind::Sim => gen_for::<SimObj>(),
+        Kind::Plugin => gen_for::<PluginObj>(),
     }
 }
 

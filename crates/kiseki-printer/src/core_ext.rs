@@ -45,6 +45,8 @@ use kiseki_gcode::plugin::{PluginCall, PluginHost, PluginHostRef, PluginSession,
 
 #[path = "core_host.rs"]
 mod host;
+#[path = "core_stage.rs"]
+pub(super) mod stage;
 
 pub use host::{CRASH_LIMIT, CRASH_WINDOW, SocketIo};
 pub(super) use host::{join_supervised, restart, supervise_all};
@@ -74,7 +76,8 @@ pub enum HostMessage {
     /// A line of JSON without the newline.
     Text(String),
     /// A binary frame. Counts in `ext.yield`'s `seen` as a text does. None
-    /// is sent yet, and one from a host is refused.
+    /// is sent yet; one from a host has the parameters of the
+    /// `stage.configure` right before it.
     Binary(Vec<u8>),
 }
 
@@ -1048,6 +1051,9 @@ const ACCESS: [(&str, &str); METHODS.len()] = [
     ("ext.restart", NEVER),
     ("driver.reg.read", "driver-registers"),
     ("driver.reg.write", "driver-registers"),
+    ("stage.configure", "stage"),
+    ("stage.clear", "stage"),
+    ("stage.set", "stage"),
 ];
 
 fn access(call: &Call) -> Access {
@@ -1218,6 +1224,8 @@ struct Bridge {
     /// The plugin whose process this is, if the daemon runs it.
     process_of: Option<String>,
     budget: Mutex<host::LogBudget>,
+    /// A `stage.configure` whose bytes are the next message.
+    awaits: Mutex<Option<(u64, Call)>>,
 }
 
 /// Serve a host's connection on this thread until either side ends; closed
@@ -1239,6 +1247,7 @@ fn run_bridge(
         me: Mutex::new(None),
         process_of,
         budget: Mutex::new(host::LogBudget::new(now)),
+        awaits: Mutex::default(),
     };
     let why = Arc::new(b).run();
     let hung = out.lock().hung;
@@ -1324,18 +1333,25 @@ impl Bridge {
     #[allow(clippy::disallowed_methods)]
     fn lockstep(&self) -> String {
         loop {
-            let t0 = Instant::now();
+            let mut t0 = Instant::now();
             let y = loop {
                 let left = self.limits.in_session.saturating_sub(t0.elapsed());
                 match self.io.recv(left) {
                     Err(e) => return lost(&e),
                     Ok(None) => return self.hung(self.limits.in_session),
-                    Ok(Some(t)) => match self.message(t) {
-                        Got::End(why) => return why,
-                        Got::Yield(y) if y.seen == self.out.lock().sent => break y,
-                        _ if left.is_zero() => return self.hung(self.limits.in_session),
-                        _ => {}
-                    },
+                    Ok(Some(t)) => {
+                        let began = Instant::now();
+                        let got = self.message(t);
+                        // The daemon's own work is not the host's: checking
+                        // a stage takes a second or two.
+                        t0 += began.elapsed();
+                        match got {
+                            Got::End(why) => return why,
+                            Got::Yield(y) if y.seen == self.out.lock().sent => break y,
+                            _ if left.is_zero() => return self.hung(self.limits.in_session),
+                            _ => {}
+                        }
+                    }
                 }
             };
             {
@@ -1512,10 +1528,23 @@ impl Bridge {
                 HostMessage::Text(ServerMessage::Response(r).to_line()),
             );
         };
-        let HostMessage::Text(text) = &message else {
-            let e = ApiError::new(ErrorCode::BadRequest, "binary messages are not used yet");
-            refuse(None, e);
-            return Got::Nothing;
+        let bad = |m: String| ApiError::new(ErrorCode::BadRequest, m);
+        let awaits = lock(&self.awaits).take();
+        let text = match (&message, awaits) {
+            (HostMessage::Text(t), None) => t,
+            (HostMessage::Text(t), Some((id, call))) => {
+                let e = format!("{}: its bytes were not the next message", call.method());
+                refuse(Some(id), bad(e));
+                t
+            }
+            (HostMessage::Binary(b), Some((id, call))) => {
+                self.stage(id, &call, b);
+                return Got::Nothing;
+            }
+            (HostMessage::Binary(_), None) => {
+                refuse(None, bad("bytes that belong to no request".into()));
+                return Got::Nothing;
+            }
         };
         let Some(client) = client else {
             return match FromHost::parse(text) {
@@ -1562,6 +1591,13 @@ impl Bridge {
                 self.hand(Incoming::ExtReturned(client, r), usize::MAX);
             }
             FromHost::Answer(_) => {}
+            FromHost::Call(id, Call::StageConfigure(p)) if p.params_len > 0 => {
+                *lock(&self.awaits) = Some((id, Call::StageConfigure(p)));
+            }
+            FromHost::Call(
+                id,
+                call @ (Call::StageConfigure(_) | Call::StageClear(_) | Call::StageSet(_)),
+            ) => self.stage(id, &call, &[]),
             FromHost::Call(id, call) => match self.permit(&call) {
                 Ok(()) => self.daemon().submit(client, id, call),
                 Err(e) if matches!(call, Call::SessionCall(_)) => {
@@ -1572,6 +1608,47 @@ impl Bridge {
             },
         }
         Got::Nothing
+    }
+
+    /// A `stage.*` call with its bytes, run and answered here (`core_stage`
+    /// says why).
+    fn stage(&self, id: u64, call: &Call, bytes: &[u8]) {
+        let Some((config, client)) = lock(&self.me).clone() else {
+            return;
+        };
+        let began = self.s.clock.now();
+        heard(&self.s, client);
+        let r = match call {
+            Call::StageConfigure(p) if p.params_len as usize != bytes.len() => Err(ApiError::new(
+                ErrorCode::BadRequest,
+                format!(
+                    "stage.configure: {} bytes were announced, {} came",
+                    p.params_len,
+                    bytes.len()
+                ),
+            )),
+            // The next process is started only after this connection counts
+            // as closed: what is allowed here comes before all of its calls.
+            _ => {
+                self.permit(call).and_then(|()| {
+                    stage::run(&self.s, &config, client, call, bytes, &|| match &self
+                        .out
+                        .lock()
+                        .closed
+                    {
+                        None => Ok(()),
+                        Some(why) => Err(format!("the program that asked has ended: {why}")),
+                    })
+                })
+            }
+        };
+        heard(&self.s, client);
+        // The host waited for the daemon meanwhile, it did not hang.
+        let spent = self.s.clock.elapsed(began);
+        for (_, t) in &mut self.out.lock().unread {
+            *t += spent;
+        }
+        self.s.respond(client, Some(id), r);
     }
 
     fn daemon(&self) -> DaemonHandle {

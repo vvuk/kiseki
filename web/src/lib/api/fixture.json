@@ -63,7 +63,8 @@
       "eddy_calibration",
       "probe",
       "accelerometer",
-      "sim"
+      "sim",
+      "plugin"
     ],
     "level": [
       "info",
@@ -161,7 +162,10 @@
       "motion.position",
       "ext.restart",
       "driver.reg.read",
-      "driver.reg.write"
+      "driver.reg.write",
+      "stage.configure",
+      "stage.clear",
+      "stage.set"
     ],
     "printer": "trident",
     "type": "hello"
@@ -523,6 +527,27 @@
       "square_corner_velocity": 5.0,
       "velocity": 200.0
     },
+    "plugin": {
+      "stages": [
+        {
+          "error": "lib/liblead.so: not found",
+          "kind": "motor-offset",
+          "motors": [
+            {
+              "controls": {
+                "gain": 0.5
+              },
+              "held_back": 0.125,
+              "last_violation": "too large",
+              "motor": "stepper-x",
+              "muted": "home",
+              "violations": 1
+            }
+          ],
+          "name": "lead"
+        }
+      ]
+    },
     "probe": {
       "kind": "eddy",
       "offset": {
@@ -568,6 +593,7 @@
       "reference_epoch": 7,
       "run_current": 0.58,
       "sense_ohm": 0.11,
+      "stage_segment_rate": 840.0,
       "steps_per_mm": 80.0,
       "usteps": 12800
     },
@@ -1119,6 +1145,38 @@
       "id": 10,
       "method": "session.reconnect",
       "params": {}
+    },
+    "stage.clear": {
+      "id": 61,
+      "method": "stage.clear",
+      "params": {
+        "motor": "stepper-x",
+        "stage": "lead"
+      }
+    },
+    "stage.configure": {
+      "id": 60,
+      "method": "stage.configure",
+      "params": {
+        "controls": {
+          "gain": 0.5
+        },
+        "motor": "stepper-x",
+        "params_len": 16,
+        "reference_epoch": 4294967300,
+        "stage": "lead"
+      }
+    },
+    "stage.set": {
+      "id": 62,
+      "method": "stage.set",
+      "params": {
+        "controls": {
+          "gain": 0.5
+        },
+        "motor": "stepper-x",
+        "stage": "lead"
+      }
     },
     "state.get": {
       "id": 1,
@@ -1980,6 +2038,27 @@
           },
           "link_failed": "timeout"
         },
+        "ext.tune": {
+          "stages": [
+            {
+              "error": "lib/liblead.so: not found",
+              "kind": "motor-offset",
+              "motors": [
+                {
+                  "controls": {
+                    "gain": 0.5
+                  },
+                  "held_back": 0.125,
+                  "last_violation": "too large",
+                  "motor": "stepper-x",
+                  "muted": "home",
+                  "violations": 1
+                }
+              ],
+              "name": "lead"
+            }
+          ]
+        },
         "factors": {
           "flow": 105.0,
           "speed": 90.0
@@ -2214,6 +2293,7 @@
           "reference_epoch": 7,
           "run_current": 0.58,
           "sense_ohm": 0.11,
+          "stage_segment_rate": 840.0,
           "steps_per_mm": 80.0,
           "usteps": 12800
         },
@@ -2364,6 +2444,10 @@
         {
           "id": "accelerometers.toolhead",
           "kind": "accelerometer"
+        },
+        {
+          "id": "ext.tune",
+          "kind": "plugin"
         },
         {
           "id": "job",
@@ -4780,6 +4864,21 @@
           ],
           "methods": []
         },
+        "plugin": {
+          "fields": [
+            {
+              "class": "live",
+              "doc": "Its motion stages, in manifest order.",
+              "enum": null,
+              "items": "object",
+              "nullable": false,
+              "path": "stages",
+              "type": "array",
+              "unit": "none"
+            }
+          ],
+          "methods": []
+        },
         "probe": {
           "fields": [
             {
@@ -5146,6 +5245,16 @@
               "path": "sense_ohm",
               "type": "number",
               "unit": "ohm"
+            },
+            {
+              "class": "live",
+              "doc": "Segments per second that the ripple of a motion stage on this motor may need: what is left of the motor's queue and its device's link.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "stage_segment_rate",
+              "type": "number",
+              "unit": "1/s"
             },
             {
               "class": "static",
@@ -5617,6 +5726,27 @@
           },
           "link_failed": "timeout"
         },
+        "ext.tune": {
+          "stages": [
+            {
+              "error": "lib/liblead.so: not found",
+              "kind": "motor-offset",
+              "motors": [
+                {
+                  "controls": {
+                    "gain": 0.5
+                  },
+                  "held_back": 0.125,
+                  "last_violation": "too large",
+                  "motor": "stepper-x",
+                  "muted": "home",
+                  "violations": 1
+                }
+              ],
+              "name": "lead"
+            }
+          ]
+        },
         "factors": {
           "flow": 105.0,
           "speed": 90.0
@@ -5851,6 +5981,7 @@
           "reference_epoch": 7,
           "run_current": 0.58,
           "sense_ohm": 0.11,
+          "stage_segment_rate": 840.0,
           "steps_per_mm": 80.0,
           "usteps": 12800
         },
@@ -6299,6 +6430,9 @@
         "X:1.000 Y:2.000 Z:3.000 E:0.000"
       ]
     },
+    "stage.clear": {},
+    "stage.configure": {},
+    "stage.set": {},
     "state.get": {
       "config": {
         "diagnostics": [
@@ -6437,6 +6571,27 @@
             "restarts": 1,
             "state": "restarting"
           }
+        },
+        "tune": {
+          "stages": [
+            {
+              "error": "lib/liblead.so: not found",
+              "kind": "motor-offset",
+              "motors": [
+                {
+                  "controls": {
+                    "gain": 0.5
+                  },
+                  "held_back": 0.125,
+                  "last_violation": "too large",
+                  "motor": "stepper-x",
+                  "muted": "home",
+                  "violations": 1
+                }
+              ],
+              "name": "lead"
+            }
+          ]
         }
       },
       "fans": [

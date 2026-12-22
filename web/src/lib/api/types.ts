@@ -95,6 +95,7 @@ export const KINDS = [
   'probe',
   'accelerometer',
   'sim',
+  'plugin',
 ] as const;
 export type Kind = (typeof KINDS)[number];
 /** The class of an object field. */
@@ -1135,6 +1136,29 @@ export interface StepperObj {
   /** null from a fault to the recover. */
   usteps: N;
   mm: N;
+  /** Segments/s that the ripple of a motion stage may need here. */
+  stage_segment_rate: N;
+}
+/** `ext.<plugin>`: a plugin with motion stages; also in the state document's `ext`. */
+export interface PluginObj {
+  stages: StageState[];
+}
+export interface StageState {
+  name: string;
+  kind: string;
+  /** Why its library is not loaded; null: it is. */
+  error: S;
+  motors: StageMotorState[];
+}
+export interface StageMotorState {
+  motor: string;
+  /** Why it is not applied until it is configured again; null: applied. */
+  muted: S;
+  controls: { [name: string]: number };
+  /** Share of the motion in which it was held back, 0 to 1. */
+  held_back: N;
+  violations: number;
+  last_violation: S;
 }
 /** `state` is `none` without a job; every other field is then `null`. */
 export interface JobObj {
@@ -1228,6 +1252,7 @@ export interface ObjectKinds {
   probe: ProbeObj;
   accelerometer: AccelerometerObj;
   sim: SimObj;
+  plugin: PluginObj;
 }
 /** One field or member of a kind (`objects.schema`). */
 export interface FieldSchema {
@@ -1355,6 +1380,22 @@ export interface Methods {
   'driver.reg.write': {
     params: { motor: string; reg: number; value: number };
     result: DriverRegResult;
+  };
+  /** The three `stage` methods: from the plugin whose stage it is only. */
+  'stage.configure': {
+    params: {
+      stage: string;
+      motor: string;
+      params_len: number;
+      controls: { [name: string]: number };
+      reference_epoch: N;
+    };
+    result: Empty;
+  };
+  'stage.clear': { params: { stage: string; motor: string }; result: Empty };
+  'stage.set': {
+    params: { stage: string; motor: S; controls: { [name: string]: number } };
+    result: Empty;
   };
 }
 export type Method = keyof Methods;

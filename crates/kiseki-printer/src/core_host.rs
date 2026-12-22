@@ -547,6 +547,7 @@ fn supervise(s: &Arc<Shared>, p: &PluginConfig, ctl: &Monitor<Ctl>, limits: Host
     impl Drop for Over<'_> {
         fn drop(&mut self) {
             lock(&self.0.host_states).remove(self.1);
+            stage::forget(self.0, self.1);
             self.0.kick();
         }
     }
@@ -585,6 +586,8 @@ fn supervise(s: &Arc<Shared>, p: &PluginConfig, ctl: &Monitor<Ctl>, limits: Host
             c.restart = false;
             c.out = Some(out.clone());
         }
+        // Before the extension runs, which may configure one at once.
+        stage::load(s, p);
         let why = run_once(s, p, ctl, out, limits);
         let asked = {
             let c = ctl.lock();

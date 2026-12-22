@@ -284,6 +284,8 @@ pub(crate) struct DaemonPart {
     pub files_dir: String,
     pub files: Option<Vec<FileInfo>>,
     pub eddy: Option<EddyState>,
+    /// The plugins that have an object, by name.
+    pub plugins: Vec<(String, kiseki_api::objects::PluginObj)>,
 }
 
 /// Names of a collection: those the machine reports, in its order, then
@@ -580,6 +582,9 @@ pub(crate) fn stepper(s: &Statics, name: &str, look: Option<&Look<'_>>) -> Stepp
         // Until a recover has read where the device stopped it.
         usteps: m.filter(|_| !stopped).map(|m| m.usteps),
         mm: m.map(|m| m.mm),
+        stage_segment_rate: look
+            .and_then(|l| l.status.offsets.iter().find(|(n, _)| n == name))
+            .map(|(_, o)| o.available),
         ..facts
     }
 }
@@ -759,6 +764,9 @@ pub(crate) fn build(s: &Statics, d: &DaemonPart, look: Option<&Look<'_>>) -> Vec
         ));
     }
     v.push(("sim".into(), Object::Sim(sim(look))));
+    for (n, p) in &d.plugins {
+        v.push((format!("ext.{n}"), Object::Plugin(p.clone())));
+    }
     v
 }
 
@@ -883,6 +891,7 @@ mod tests {
             files_dir: "/g".into(),
             files: None,
             eddy: None,
+            plugins: Vec::new(),
         }
     }
 

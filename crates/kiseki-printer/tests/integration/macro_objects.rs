@@ -12,8 +12,8 @@
 //! schema's. `macro-only` leaves have a value in the macro and `null` in
 //! the API. `printer.toolhead.<leaf>` equals `printer.toolheads.t0.<leaf>`.
 //! The config's object ids are the model's. Two printers between them have
-//! every kind: the Trident with its simulator extras, a neopixel chain and
-//! an input shaper, and the Ender fixture (the eddy probe's kinds).
+//! every kind: the Trident with its simulator extras, a neopixel chain, a
+//! plugin with a motion stage and an input shaper, and the Ender fixture (the eddy probe's kinds).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
 use kiseki_api::objects::{
@@ -320,6 +320,14 @@ impl RuleRig {
         ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
+        // A plugin with an object of its own, for a config that names it.
+        std::fs::create_dir(dir.join("lag")).unwrap();
+        std::fs::write(
+            dir.join("lag/plugin.kdl"),
+            "plugin \"lag\" version=\"1\" api=0 license=\"MPL-2.0\"\nneeds \"stage\"\n\
+             stage \"lead\" kind=\"motor-offset\" lib=\"lead.so\"\n",
+        )
+        .unwrap();
         let f = dir.join("p.kdl");
         std::fs::write(&f, text).unwrap();
         let base = load(&f);
@@ -442,7 +450,7 @@ fn rule(
 fn every_object_leaf_reads_in_a_macro_as_objects_get_gives_it() {
     let mut kinds = rule(
         "trident",
-        &trident_text(),
+        &(trident_text() + "\nplugin \"lag\" path=\"lag\"\n"),
         11,
         Some([150.0, 150.0, 20.0]),
         &[

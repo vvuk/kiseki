@@ -335,7 +335,8 @@ fn enums() -> Value {
             | Kind::EddyCalibration
             | Kind::Probe
             | Kind::Accelerometer
-            | Kind::Sim => {}
+            | Kind::Sim
+            | Kind::Plugin => {}
         }
     }
     let class = [
@@ -656,6 +657,7 @@ fn kinds() -> Vec<(&'static str, Object)> {
                 reference_epoch: Some(7),
                 usteps: Some(12800),
                 mm: Some(40.0),
+                stage_segment_rate: Some(840.0),
             }),
         ),
         (
@@ -672,6 +674,24 @@ fn kinds() -> Vec<(&'static str, Object)> {
                 device: "devices.toolhead".into(),
                 chip: "adxl345".into(),
                 axes: vec!["x".into(), "y".into()],
+            }),
+        ),
+        (
+            "ext.tune",
+            Object::Plugin(PluginObj {
+                stages: vec![ext::StageState {
+                    name: "lead".into(),
+                    kind: "motor-offset".into(),
+                    error: Some("lib/liblead.so: not found".into()),
+                    motors: vec![ext::StageMotorState {
+                        motor: "stepper-x".into(),
+                        muted: Some("home".into()),
+                        controls: controls(),
+                        held_back: Some(0.125),
+                        violations: 1,
+                        last_violation: Some("too large".into()),
+                    }],
+                }],
             }),
         ),
         ("job", Object::Job(JobObj::from_status(Some(&job_status())))),
@@ -733,6 +753,10 @@ fn kinds() -> Vec<(&'static str, Object)> {
 }
 
 /// The fixture's model: one object of every kind.
+fn controls() -> std::collections::BTreeMap<String, f64> {
+    [("gain".to_string(), 0.5)].into()
+}
+
 fn model() -> Model {
     Model {
         seq: 41,
@@ -925,6 +949,22 @@ fn fixture() -> Value {
             motor: "stepper-x".into(),
             reg: 0x69,
             value: 0x00F7_0000,
+        }),
+        Call::StageConfigure(ext::StageConfigureParams {
+            stage: "lead".into(),
+            motor: "stepper-x".into(),
+            params_len: 16,
+            controls: controls(),
+            reference_epoch: Some(4_294_967_300),
+        }),
+        Call::StageClear(ext::StageClearParams {
+            stage: "lead".into(),
+            motor: "stepper-x".into(),
+        }),
+        Call::StageSet(ext::StageSetParams {
+            stage: "lead".into(),
+            motor: Some("stepper-x".into()),
+            controls: controls(),
         }),
     ];
     let model = model();
@@ -1176,7 +1216,10 @@ fn fixture() -> Value {
                 machine: output.machine.clone(),
             }),
             Call::SessionClose(_) => serde_json::to_value(&output),
-            Call::ExtRestart(_) => serde_json::to_value(Ack {}),
+            Call::ExtRestart(_)
+            | Call::StageConfigure(_)
+            | Call::StageClear(_)
+            | Call::StageSet(_) => serde_json::to_value(Ack {}),
             Call::MotionPosition => serde_json::to_value(ext::MotionPositionResult {
                 queued: ext::QueuedPosition {
                     x: Some(10.5),

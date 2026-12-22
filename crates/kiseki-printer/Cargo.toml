@@ -23,6 +23,8 @@ kiseki-term.workspace = true
 kiseki-machine = { workspace = true, features = ["sim"] }
 kiseki-gcode.workspace = true
 kiseki-host.workspace = true
+# Loads the motion stages of plugins (`src/core_stage.rs`).
+kiseki-stage = { workspace = true, features = ["load"] }
 kiseki-proto.workspace = true
 # The monitor's feed served in-process (src/monitor.rs).
 kiseki-monitor = { path = "../kiseki-monitor" }
