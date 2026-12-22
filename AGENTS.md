@@ -72,6 +72,7 @@ H723 stays a supported board without a printer.
 | `configs/printers/` | representative printer configs (pinned by tests, run under `--sim`) |
 | `configs/machines/` | the owner's printers (`bigfoot` Trident, `deadender` Ender 3, `crankyfrank` Sovol Zero): hardware tests run with these, their tuning goes here (saved data is git-ignored) |
 | `configs/sim/` | simulator-only boards and the printers that need them |
+| `examples/plugins/` | example plugins that users copy (`lag-compensation`); in the root workspace, not in a release |
 | `data/test-data/` | test G-code used by tests, docs and hardware tests |
 | `docs/` | design and decisions; `docs/dev/` developer guide, `docs/user/` user guide, `docs/proposals/` designs not yet fully built |
 | `scripts/` | check scripts, landing gate, deploy, remote runner, USB capture, agent sync |

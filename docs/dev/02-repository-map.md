@@ -33,6 +33,7 @@ the root workspace compiles and tests it too.
 | `configs/printers/` | representative printer configs, pinned by tests and run on the simulator |
 | `configs/machines/` | the configs of the printers that hardware tests run on |
 | `configs/sim/` | simulator-only boards, and the printer configs that need them |
+| `examples/plugins/` | example plugins, each a package that can be copied out of the repository; members of the root workspace, so the checks build and test them, and in no release package |
 | `data/test-data/` | G-code programs used by tests, documents and hardware tests |
 | `web/` | the web front end (Svelte 5, TypeScript, Vite, uPlot) |
 | `docs/` | the two guides (`docs/user/`, `docs/dev/`), the reference documents, the decisions and the proposals |

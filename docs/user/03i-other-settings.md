@@ -122,5 +122,6 @@ so a crash in it ends Kiseki and stops the print.
 and whether the libraries of its motion stages are there.
 A program that stops by itself is started again, up to five times within
 10 minutes. After that, correct what the event log reports and reload the
-config. "Plugins" in [`docs/config.md`](../config.md) describes the files,
-and how to write a plugin.
+config. [Writing a plugin](18-writing-a-plugin.md) shows how to make one,
+and "Plugins" in [`docs/config.md`](../config.md#plugins) has every detail
+of the files.

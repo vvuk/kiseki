@@ -69,6 +69,7 @@ Questions, test reports and discussion go on the
 | 15 | [Compared with Klipper](15-compared-with-klipper.md) | how Kiseki's design differs |
 | 16 | [Fluidd and Mainsail](16-moonraker-shim.md) | using the Klipper web front ends with Kiseki |
 | 17 | [The touchscreen interface](17-touchscreen-interface.md) | `ks-gui`, the front end for a display on the printer |
+| 18 | [Writing a plugin](18-writing-a-plugin.md) | a plugin with commands and a motion stage, step by step |
 
 The [developer guide](../dev/README.md) explains how Kiseki works
 inside.

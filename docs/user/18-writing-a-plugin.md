@@ -1,0 +1,283 @@
+# 18. Writing a plugin
+
+A *plugin* adds commands of your own to Kiseki, written in a programming
+language rather than as a [macro](12-macros.md). It can watch the printer,
+compute, move the machine, and correct the motion of the motors while the
+printer prints. This chapter walks through a complete one, the lag
+compensation plugin in `examples/plugins/lag-compensation`, and shows how to
+make your own from it.
+
+You need Rust, and a checkout of Kiseki's source. Everything here runs on
+the simulator. "Plugins" in [`docs/config.md`](../config.md#plugins) is the
+reference: every node of a manifest, every rule, and what a plugin in
+another language must do.
+
+> **Warning:** A plugin runs as the same user as Kiseki and can move the
+> machine. A motion stage runs inside Kiseki itself, and a crash in it stops
+> the print. Try a new plugin on the simulator first.
+
+## What the example does
+
+A motor or its drive may follow its command a little late. The example lets
+each motor run ahead by that time, the *lag*. At 100 mm/s, a lag of 0.001 s
+puts the motor 0.1 mm ahead. At rest the motor stands exactly where it was
+told to.
+
+It has the two parts that a plugin can have:
+
+* The *program* is an ordinary process. Kiseki starts it, sends it the
+  plugin's commands, and starts it again if it stops by itself.
+* The *motion stage* is a shared library. Kiseki loads it and calls one
+  function in it for the motor's offset, many times for each move.
+
+Most plugins need the program alone. A correction that must hold in every
+instant of a move needs a stage, because a program is too slow for that.
+
+```mermaid
+flowchart LR
+    M["plugin.kdl"]:::host --> K["Kiseki"]:::host
+    K <-->|commands, state| P["program<br/>src/main.rs"]:::host
+    K -->|speed| S["motion stage<br/>src/lib.rs"]:::host
+    S -->|offset| K
+    P -.->|"configures, through Kiseki"| S
+```
+
+Follow "Try it" in the plugin's
+[README](../../examples/plugins/lag-compensation/README.md) now. It builds
+the plugin and runs it on a simulated printer in a few commands.
+
+## The manifest
+
+`plugin.kdl` says what the plugin has and what it may do. Kiseki reads it
+with the printer config, before it runs anything of the plugin.
+
+```kdl
+plugin "lag_compensation" version="0.1.0" api=0 license="MPL-2.0"
+
+extension exec="bin/lag_compensation"
+needs "motion" "stage"
+
+option "lag" type="string"
+
+stage "lag" kind="motor-offset" lib="lib/liblag_compensation.so" {
+    control "gain" default=1 min=0 max=1.5
+    control "enabled" default=1 min=0 max=1
+}
+
+command "LAG_GAIN" group="calibration" {
+    description "Scale the lead of every motor"
+    param "GAIN" type="number" min=0 max=1.5
+}
+```
+
+`extension` names the program. `needs` lists what it may ask of Kiseki; a
+call that needs another word is refused.
+
+An `option` is a setting that the owner of the printer writes in the
+`plugin` node of the printer config. An option is one value, so the example
+takes the lag of all motors in one string and takes it apart itself. A
+number with `min` and `max` is better where it is enough, because
+`ks-printer check` then finds a wrong value.
+
+A `command` is declared with its parameters as a macro is. Kiseki checks
+the values before the program sees them. In a print file, a command of a
+plugin waits for the moves before it to end, as `M400` does, and the
+toolhead stands still until it is done. This leaves a short stop, about
+0.2 s, also for a command that moves nothing. The console refuses a plugin's
+commands while a file prints.
+
+A `control` is a number that the program can change without taking the stage
+off, also while the printer moves. A command from a print file still stops
+the motion first.
+
+## The program
+
+The program uses the crate `kiseki-ext`. A plugin that only has commands is
+as short as this:
+
+```rust
+use kiseki_ext::{Error, Printer};
+
+fn main() -> Result<(), Error> {
+    let p = Printer::connect("hello", env!("CARGO_PKG_VERSION"))?;
+    p.serve(|_printer, command| match command.name.as_str() {
+        "HELLO" => Ok(vec!["Hello.".to_string()]),
+        other => Err(format!("no command {other}").into()),
+    })
+}
+```
+
+The function gets each command and returns the lines of its answer. An
+error stops the macro or print that made the call.
+
+The example also does something without being asked: it puts its stage on
+the motors when the machine is up. So its `main` has a loop of its own in
+place of `serve`:
+
+```rust
+let state = Some(vec!["state".to_string()]);
+p.subscribe([("machine".into(), state), (format!("ext.{PLUGIN}"), None)].into())?;
+loop {
+    let waits = plugin.look_after(&mut p)?;
+    let until = waits.then(|| p.last_now() + 1.0);
+    match p.next_command_until(until) {
+        Next::Command(c) => {
+            let r = plugin.run(&mut p, &c);
+            p.finish(&c, r)?;
+        }
+        Next::Changed | Next::Time => {}
+        Next::Closed => return Ok(()),
+    }
+}
+```
+
+`subscribe` names what the program wants to follow, here the state of the
+machine and what Kiseki reports about this plugin. `next_command_until`
+returns when a command comes, when something followed has changed, or when
+the time is up. After each of them `look_after` compares what should be, the
+fields of `Plugin`, with what is, `Printer::stages`, and puts right what
+differs. A command only changes what should be and calls the same function.
+It does not matter what happened in between, which makes this form a good
+one to copy.
+
+Five habits of the example are worth keeping:
+
+* **A wrong option does not end the program.** Kiseki would only start it
+  again, up to five times. The example says what is wrong in the event log,
+  and answers every command with it.
+* **Some refusals pass by themselves.** Kiseki changes a stage only at rest,
+  and says `busy` while anything moves, is measured or is recorded. The
+  codes `state` and `fault` mean that the machine is not up. The example
+  tries again after a second on these. Any other refusal comes again, so the
+  example reports it once and waits for `LAG_ENABLE`.
+* **What stops stays stopped.** When the stage has broken its limits, the
+  print has failed for a reason. The example does not switch the lead on
+  again until somebody asks.
+* **All motors or none.** On a CoreXY, one belt that is corrected alone
+  bends every corner. The example puts the stage on each motor switched
+  off, and switches all of them on together. If one motor cannot have it, no
+  motor leads.
+* **The program may start in the middle of anything.** The stage stays in
+  force without the program, also during a print. A new start asks Kiseki
+  which motors have it, takes over the gain in force, and takes the stage
+  off a motor that should have none.
+
+The state has no field that says that nothing moves any more, so the
+example asks again once a second. Keep what it does then small: it reads two
+objects, and stops at the first motor that is refused with `busy`.
+
+Take the time from `Printer::now` and wait with `Printer::sleep`, never
+with the clock of the computer. The simulator has a time of its own.
+
+## The motion stage
+
+The library uses the crate `kiseki-stage`. The stage is a type with two
+traits. `FromParams` makes one from the bytes that the program sends, in a
+format of your choice. `MotorOffset` does the work:
+
+```rust
+impl MotorOffset for Lead {
+    fn bounds(&self) -> OffsetBounds {
+        OffsetBounds::new(self.max_offset, self.max_rate, &[])
+    }
+
+    fn uses_position(&self) -> bool {
+        false
+    }
+
+    fn eval(&self, _motor: u32, controls: &[f64], _pos: &[f64], vel: &[f64], out: &mut [f64]) {
+        let &[gain, enabled] = controls else {
+            return out.fill(0.0);
+        };
+        let lag = self.lag * gain * enabled;
+        for (offset, v) in out.iter_mut().zip(vel) {
+            *offset = (lag * v).clamp(-self.max_offset, self.max_offset);
+        }
+    }
+}
+
+export_motor_offset!(Lead);
+```
+
+`eval` gets the speeds at several instants, in microsteps per second, and
+writes the offset for each, in microsteps. The offset must be exactly 0
+where the speed is 0, and must depend on nothing but what `eval` is given.
+
+`bounds` is a promise: the largest offset, and how fast it may change.
+Kiseki checks it when the stage is installed and while it runs. A stage that
+breaks it is switched off and the print fails. The example computes both
+limits in its program from the printer's highest speed and acceleration, and
+`eval` keeps the first one itself.
+
+`uses_position` is `false` because the speed is enough. Such a stage goes on
+when the printer is homed in the middle of a print. One that uses the
+position is switched off by every homing, and the plugin must configure it
+again ([Writing a motion stage](../config.md#writing-a-motion-stage)).
+
+## Your own plugin
+
+1. Copy the directory `examples/plugins/lag-compensation` out of the
+   checkout, and go into the copy. Leave out `bin` and `lib`, or delete
+   them.
+2. Choose a name of lower-case letters, digits and `_`, and put it in the
+   place of `lag_compensation` in every file. The plugin, its package, its
+   program and its library all have this one name:
+
+   ```sh
+   grep -rl lag_compensation . | xargs sed -i 's/lag_compensation/my_plugin/g'
+   ```
+
+3. In `Cargo.toml`, let both crates come from the version of Kiseki that
+   your printer runs, either from the repository with its `tag`, or from a
+   checkout:
+
+   ```toml
+   kiseki-ext = { path = "/path/to/kiseki/crates/kiseki-ext" }
+   kiseki-stage = { path = "/path/to/kiseki/crates/kiseki-stage" }
+   ```
+
+4. If you need no motion stage, delete `src/lib.rs`, take `[lib]` and
+   `kiseki-stage` out of `Cargo.toml`, take the `stage` node and the word
+   `"stage"` out of `plugin.kdl`, and begin `src/main.rs` with the short
+   program above. Declare its commands in `plugin.kdl`, and in
+   `sim-printer.kdl` take out the options that it does not have.
+5. Build it, and put both files where `plugin.kdl` names them. Do this again
+   after every change. `install` also replaces a program that is running,
+   which `cp` cannot:
+
+   ```sh
+   cargo build --release
+   install -D -t bin target/release/my_plugin
+   install -D -t lib target/release/libmy_plugin.so
+   ```
+
+6. Check the config. This lists the plugin's commands and says when a file
+   is missing:
+
+   ```sh
+   ks-printer check --config sim-printer.kdl \
+       --board-dir /path/to/kiseki/configs/boards \
+       --include-dir /path/to/kiseki/configs/printers
+   ```
+
+7. Start the simulator with the same arguments, `ks-printer serve --sim
+   --no-listen` in place of `ks-printer check`, and open `ks console` in a
+   second terminal.
+
+Build for the computer that Kiseki runs on. A program and a library for
+another processor do not start there.
+
+After a new build, install the files again and restart Kiseki. A new version of
+Kiseki may need a new build of the plugin; the event log then says so.
+
+## When it does not work
+
+| what you see | what to do |
+|---|---|
+| A command answers "plugin NAME is not running" and a reason | The program ended or never started. `ks log` has what it printed. |
+| `ks log` says that a stage could not be loaded | The `.so` file is missing, is for another processor, or was built with another version of `kiseki-stage`. Build it again and copy it. |
+| "forbidden" | The call needs a word in `needs`. |
+| A stage is refused with a table of speeds | Its offset changes too fast to be sent to the motor at the printer's highest speed. The table has what it needs and what there is. |
+| The print failed and `ks log` names the stage | The offset went beyond what `bounds` promises. |
+| A command is refused while a file prints | The console accepts no plugin command then. Write the command in the print file, where it leaves a short stop. |
+| The motion stops for a moment at a plugin's command in a print file | Kiseki waits for the motion to end before every plugin command. Put the line where the nozzle is not on the part. |

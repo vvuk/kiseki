@@ -508,7 +508,7 @@ macro left them.
 ## Plugin commands
 
 A plugin declares its commands in its `plugin.kdl`, with parameters
-written as a macro's (see `docs/config.md`, "Plugins"). A macro calls one
+written as a macro's ([Writing a plugin](18-writing-a-plugin.md)). A macro calls one
 as it calls another macro, and the call is checked when the config loads
 in the same way: `EXAMPLE_SWEEP AXIS=x FREQ_END=500` is a load error when
 the plugin declares `FREQ_END` with `max=200`. A macro reads the plugin's

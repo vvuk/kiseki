@@ -1285,7 +1285,10 @@ and the mirror do not depend on it.
 **Install.** `Machine::motor_offset_install_for` (also to replace, by the
 same owner only) and `motor_offset_clear` are refused while anything moves
 or is queued, with nothing changed (`MachineError::NotAtRest`, the API's
-`busy`); a job may be running. An install needs a Ready machine, or a
+`busy`); a job may be running. An install is refused in the same way during
+a resonance measurement or an accelerometer recording, which end by
+themselves. The daemon asks `motor_offset_may_install` before it makes the
+instance. An install needs a Ready machine, or a
 Configured one for a stage that does not use the position: an enable does
 not take it off. Right after a halt a clear waits for the queue to be
 dropped. The checks run without the machine lock; the state is then checked

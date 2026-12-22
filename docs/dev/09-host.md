@@ -682,7 +682,8 @@ C ABI, and behind its feature `load` the loader.
 - The object `ext.<plugin>` exists for a plugin that declares stages, and
   is built from the manifest, the loaded libraries and the machine's status.
   Configure and clear refresh it before they answer. The segment rate that
-  a motor has to spare for stages is `steppers.<name>.stage_segment_rate`.
+  a motor has to spare for stages is `steppers.<name>.stage_segment_rate`,
+  and the largest `max_rate` it accepts is `steppers.<name>.stage_max_rate`.
 
 **The client crate** `kiseki-ext` is the host's side for a program in Rust:
 the frames, the yields, sessions, cancelling, daemon time and typed calls,

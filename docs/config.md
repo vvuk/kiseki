@@ -1846,8 +1846,9 @@ them itself.
 ### Writing a plugin in Rust
 
 The crate `kiseki-ext` (`crates/kiseki-ext`, MPL-2.0) is the program's
-side. Its documentation describes sessions, cancelling and time, and
-`crates/kiseki-ext/examples/tune` is a complete plugin.
+side. Its documentation describes sessions, cancelling and time.
+`examples/plugins/lag-compensation` is a complete plugin to copy, and
+[Writing a plugin](user/18-writing-a-plugin.md) walks through it.
 
 1. Make a cargo project of your own that depends on the crate, in the
    version of your daemon:
@@ -1909,8 +1910,11 @@ The library runs inside the daemon, on the thread that feeds the motors. A
 panic in it is caught and stops the print. A crash in it, such as an
 invalid memory access, ends the daemon.
 
-1. Make a second cargo project, a library that depends on `kiseki-stage`
-   (`crates/kiseki-stage`, MPL-2.0) alone:
+1. Make a library that depends on `kiseki-stage` (`crates/kiseki-stage`,
+   MPL-2.0). It can be a cargo project of its own, or the `src/lib.rs` of
+   the program's, as in `examples/plugins/lag-compensation`. The
+   `crate-type` is then `["cdylib", "rlib"]`, so that the program can use
+   its types:
 
    ```toml
    [lib]
@@ -1950,16 +1954,20 @@ them. The daemon loads one library at a time: one whose static constructor
 does not return keeps every other plugin with a stage from starting.
 
 **When to configure.** The daemon installs a stage only when nothing
-moves and nothing is queued, so call `Printer::idle` first. Otherwise the
-call fails with the code `busy`, and may be tried again later; any other
-refusal stays the same until something is changed. The motors must be
-enabled, except for a stage that does not use the position. The daemon
-checks the stage before it installs it, which takes up to about 4 s per
-motor, and refuses one that breaks its promise, takes too much time, or
+moves and nothing is queued, so call `Printer::idle` first. Otherwise, and
+while a resonance is measured or an accelerometer recorded, the call fails
+with the code `busy` and may be tried again later. The motors must be
+enabled, except for a stage that does not use the position. The codes
+`state` and `fault` mean that the machine is not up, or that its motors are
+released: try again when its state is another one. Any other refusal stays
+the same until something is changed. The daemon checks the stage before it
+installs it, which takes up to about 4 s per motor, and refuses one that
+breaks its promise, takes too much time, or
 needs more segments than the motor has to spare. The refusal lists what
 the stage needs and what is available for each band of speeds.
 `steppers.<name>.stage_segment_rate` in the object model has the
-available number beforehand.
+available number beforehand, and `steppers.<name>.stage_max_rate` the
+largest `max_rate` that the motor accepts.
 
 Parameters may depend on where the motor stands, for example on its
 driver's microstep counter. Give `configure_stage` the stepper's
