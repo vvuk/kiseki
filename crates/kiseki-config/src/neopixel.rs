@@ -88,11 +88,28 @@ pub struct NeopixelConfig {
     /// Colour of every LED at connect, `[r, g, b, w]` 0..1 (w 0 without a
     /// white channel).
     pub default: [f64; 4],
+    /// The device's firmware drives the chain. Not on an RP2040 with a CAN
+    /// link, whose PIO block for the LEDs is the CAN controller: the chain
+    /// stays dark there.
+    pub driven: bool,
     /// Where.
     pub origin: Origin,
 }
 
 impl NeopixelConfig {
+    /// The loader's warning for a chain that stays dark.
+    pub(crate) fn dark_warning(&self, device: &str) -> Option<Diagnostic> {
+        (!self.driven).then(|| {
+            self.origin.diag(
+                format!(
+                    "neopixel `{}` stays dark: device `{device}` is an RP2040 on a CAN link, whose firmware has no LED driver",
+                    self.name
+                ),
+                Some("the PIO block that would drive the LEDs is the CAN controller; use the USB link for the LEDs".into()),
+            )
+        })
+    }
+
     /// Frame bytes.
     pub fn frame_bytes(&self) -> usize {
         usize::from(self.count) * self.order.bytes()
@@ -347,6 +364,7 @@ pub(crate) fn resolve(
             order: n.order,
             max_brightness: n.max_brightness,
             default,
+            driven: !(pio && devices[di].link.kind == crate::LinkClass::Can),
             origin: n.origin.clone(),
         });
     }

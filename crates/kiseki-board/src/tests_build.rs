@@ -103,7 +103,7 @@ fn the_can_bridge_is_built_for_the_h7_parts_only() {
     assert!(
         can_bridge_refusal("RP2040")
             .unwrap()
-            .contains("no CAN controller")
+            .contains("not built for the RP2040")
     );
     assert!(can_bridge_refusal("STM32F446ZE").is_some());
     // F1: a bridge is USB and CAN at once, refused for the shared packet SRAM.

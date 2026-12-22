@@ -48,7 +48,9 @@
 //!   assigns it: driving it either way could switch a PSU.
 
 use kiseki_board::Target;
-use kiseki_board::model::{BusKind, DriverKind, HeaderPinKind, Pin, Pull, ResourceKind, UartMode};
+use kiseki_board::model::{
+    BusKind, DriverKind, HeaderPinKind, LinkKind, Pin, Pull, ResourceKind, UartMode,
+};
 use std::fmt::Write as _;
 
 /// A pin with its active level.
@@ -288,18 +290,23 @@ pub struct SafeWords {
     pub low: u32,
 }
 
-/// The RP2040 board's safe levels from its board file: every stepper's
-/// ENABLE and STEP inactive, every heater and pwm-output inactive, every
-/// neopixel data line low (`kiseki-fw-rp`'s `__pre_init` and its forcing
+/// The safe levels of an RP2040 image, from its board file and link: every
+/// stepper's ENABLE and STEP inactive, every heater and pwm-output
+/// inactive, every neopixel data line low, and with a CAN link CAN TX high,
+/// which leaves the bus free (`kiseki-fw-rp`'s `__pre_init` and its forcing
 /// paths drive exactly these pins). DIR, inputs, `output`s and the status
 /// LED are not in it. Errors: a pin that is not `GPIO0`..`GPIO29`, or one
 /// pin at both levels.
-pub fn rp2040_safe_words(board: &kiseki_board::Board) -> Result<SafeWords, String> {
-    rp2040_safe_words_of(rp2040_safe_pins(board))
+pub fn rp2040_safe_words(device: &kiseki_board::Device<'_>) -> Result<SafeWords, String> {
+    let tx = match &device.link.kind {
+        LinkKind::Can { tx, .. } => Some((device.link.name.as_str(), tx.as_str(), true)),
+        _ => None,
+    };
+    rp2040_safe_words_of(rp2040_safe_pins(device.board).into_iter().chain(tx))
 }
 
-/// The pins [`rp2040_safe_words`] drives, as (resource name, pin name,
-/// safe level high), in board-file order.
+/// The board's pins [`rp2040_safe_words`] drives, as (resource name, pin
+/// name, safe level high), in board-file order.
 pub fn rp2040_safe_pins(board: &kiseki_board::Board) -> Vec<(&str, &str, bool)> {
     let mut v = Vec::new();
     for r in &board.resources {
@@ -4492,13 +4499,33 @@ mod tests {
         Board::load(&p).unwrap()
     }
 
+    /// [`rp2040_safe_words`] with the board's first link.
+    fn default_link_words(b: &Board) -> Result<SafeWords, String> {
+        rp2040_safe_words(&b.resolve(&Default::default()).unwrap())
+    }
+
+    /// With the CAN link CAN TX rests high, and nothing else changes.
+    #[test]
+    fn rp2040_safe_words_hold_can_tx_high() {
+        let b = rp_board("mellow-fly-sht36-v3");
+        let usb = default_link_words(&b).unwrap();
+        assert_eq!((usb.high | usb.low) & bits(&[0, 1]), 0);
+        let can = kiseki_board::DeviceChoices {
+            link: Some("can".into()),
+            ..Default::default()
+        };
+        let can = rp2040_safe_words(&b.resolve(&can).unwrap()).unwrap();
+        assert_eq!(can.high, usb.high | bits(&[0]));
+        assert_eq!(can.low, usb.low);
+    }
+
     fn bits(pins: &[u8]) -> u32 {
         pins.iter().fold(0, |w, n| w | 1 << n)
     }
 
     #[test]
     fn rp2040_safe_words_of_the_skr_pico() {
-        let w = rp2040_safe_words(&rp_board("btt-skr-pico-v1.0")).unwrap();
+        let w = default_link_words(&rp_board("btt-skr-pico-v1.0")).unwrap();
         // ENABLE X/Y/Z/E (active low): high.
         assert_eq!(w.high, bits(&[12, 7, 2, 15]));
         // STEP X/Y/Z/E, HB, HE, FAN1-3, RGB: low.
@@ -4517,7 +4544,7 @@ mod tests {
         let (chain, warn) = rp2040_neopixel(&b).unwrap();
         assert_eq!(chain, Some(("RGB".to_string(), 24)));
         assert!(warn.is_empty());
-        let w = rp2040_safe_words(&b).unwrap();
+        let w = default_link_words(&b).unwrap();
         assert_ne!(w.low & 1 << 24, 0);
         assert_eq!(w.high & 1 << 24, 0);
         let (chain, warn) = rp2040_neopixel(&rp_board("btt-eddy-usb")).unwrap();
@@ -4564,7 +4591,7 @@ mod tests {
             }))
         );
         // Every STEP and ENABLE is in the boot code's safe masks.
-        let w = rp2040_safe_words(&b).unwrap();
+        let w = default_link_words(&b).unwrap();
         for x in &m {
             assert_ne!(w.low & 1 << x.step.0, 0, "{} STEP", x.name);
             assert_ne!(w.high & 1 << x.enable.0, 0, "{} ENABLE", x.name);
@@ -4649,7 +4676,7 @@ mod tests {
         );
         assert_eq!(bus, Some(Rp2040Drivers::Line(15)));
         assert_eq!(bus.unwrap().pins(), 1 << 15);
-        let w = rp2040_safe_words(&b).unwrap();
+        let w = default_link_words(&b).unwrap();
         assert_eq!(w.high, 1 << 14);
         assert_ne!(w.low & 1 << 7, 0);
         // The line belongs to the PIO: no input slot, no mirror, no gate.
@@ -4759,7 +4786,7 @@ mod tests {
                     unused: true,
                 }]
             );
-            let w = rp2040_safe_words(b).unwrap();
+            let w = default_link_words(b).unwrap();
             assert_eq!(w.high, 1 << 14, "ENABLE inactive");
             assert_ne!(w.low & 1 << 7, 0, "STEP low");
             assert_eq!((w.high | w.low) & 1 << 15, 0, "the driver's line");
@@ -4817,14 +4844,14 @@ mod tests {
 
     #[test]
     fn rp2040_safe_words_of_the_eddy_are_empty() {
-        let w = rp2040_safe_words(&rp_board("btt-eddy-usb")).unwrap();
+        let w = default_link_words(&rp_board("btt-eddy-usb")).unwrap();
         assert_eq!(w, SafeWords::default());
     }
 
     #[test]
     fn rp2040_safe_words_refuse_two_levels_and_stm32_pins() {
         let skr = skr();
-        let e = rp2040_safe_words(&skr).unwrap_err();
+        let e = default_link_words(&skr).unwrap_err();
         assert!(e.contains("is not GPIO0..GPIO29"), "{e}");
         // One pin at both levels, in either order (the board loader
         // refuses a pin two resources share, so the triples are built
@@ -4894,7 +4921,7 @@ mod tests {
     /// has one), an active-high ENABLE to the low mask.
     #[test]
     fn rp2040_safe_words_follow_active_low_per_class() {
-        let base = rp2040_safe_words(&rp_board("btt-skr-pico-v1.0")).unwrap();
+        let base = default_link_words(&rp_board("btt-skr-pico-v1.0")).unwrap();
         for (from, to, n) in [
             (
                 "heater \"HB\" pin=\"GPIO21\" active-low=#false",
@@ -4908,11 +4935,11 @@ mod tests {
             ),
             ("step \"GPIO11\"", "step \"GPIO11\" active-low=#true", 11),
         ] {
-            let w = rp2040_safe_words(&skr_pico_with(from, to)).unwrap();
+            let w = default_link_words(&skr_pico_with(from, to)).unwrap();
             assert_eq!(w.high, base.high | 1 << n, "{to}");
             assert_eq!(w.low, base.low & !(1 << n), "{to}");
         }
-        let w = rp2040_safe_words(&skr_pico_with(
+        let w = default_link_words(&skr_pico_with(
             "enable \"GPIO12\" active-low=#true",
             "enable \"GPIO12\" active-low=#false",
         ))
@@ -4972,7 +4999,7 @@ mod tests {
                 },
             ]
         );
-        let w = rp2040_safe_words(&b).unwrap();
+        let w = default_link_words(&b).unwrap();
         for x in p.heaters.iter().chain(&p.pwm_outputs) {
             assert_ne!(w.low & 1 << x.pin, 0, "{}", x.name);
         }
@@ -5090,7 +5117,7 @@ mod tests {
                 continue;
             }
             let d = b.resolve(&DeviceChoices::default()).unwrap();
-            let safe = rp2040_safe_words(&b).unwrap();
+            let safe = default_link_words(&b).unwrap();
             let (motors, bus) = rp2040_motors(&b, &[]).unwrap();
             for hw in [true, false] {
                 let p = rp2040_power(&b, hw, 125_000_000).unwrap();

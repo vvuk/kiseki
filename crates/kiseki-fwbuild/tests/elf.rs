@@ -1777,3 +1777,95 @@ fn backup_and_restore_of_every_device_dry_run() {
     assert!(!fake.join("bk1").exists());
     assert!(!fake.join("log").exists(), "cargo ran");
 }
+
+/// `flash` of a config with an RP2040 on CAN: that device is skipped by
+/// name, with how to flash it by hand at the start and as the last thing
+/// said, and the others are planned; named with `--device`, or alone in
+/// the config, it is refused. `build` and `plan` cover it.
+#[test]
+fn flash_of_every_device_leaves_out_an_rp2040_on_can() {
+    let exe = PathBuf::from(env!("CARGO_BIN_EXE_ks-fw"));
+    let root = repo();
+    let fake = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("kiseki-fwbuild-by-hand-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&fake);
+    let cargo = fake_cargo(&fake);
+    let device = |name: &str, board: &str, link: &str| {
+        format!("device \"{name}\" board=\"{board}\" {{ link {link} id=\"{name}\"; }}\n")
+    };
+    let rp = device("rp", "mellow-fly-sht36-v3", "\"can\" interface=\"can0\"");
+    let ebb = device("tool", "btt-ebb36-v1.2", "\"can\" interface=\"can0\"");
+    let manta = device("main", "btt-manta-m8p-v2.0", "\"usb\"");
+    let config = |name: &str, devices: &[&String]| {
+        let p = fake.join(name);
+        let text: String = devices.iter().map(|d| d.as_str()).collect();
+        std::fs::write(&p, format!("format-version 1\n{text}")).unwrap();
+        p.to_str().unwrap().to_string()
+    };
+    let boards = root.join("configs/boards").display().to_string();
+    let out = fake.join("out");
+    let o = out.to_str().unwrap();
+    for (name, devices, order) in [
+        ("three.kdl", &[&manta, &rp, &ebb][..], "tool, main"),
+        ("two.kdl", &[&rp, &ebb][..], "tool"),
+    ] {
+        let c = config(name, devices);
+        let (code, text, err) = ks_fw(
+            &exe,
+            &root,
+            &cargo,
+            &[
+                "flash",
+                "--config",
+                &c,
+                "--board-dir",
+                &boards,
+                "--out",
+                o,
+                "--dry-run",
+            ],
+        );
+        assert_eq!(code, Some(0), "{text}\n{err}");
+        assert!(text.contains("device rp: skipped: "), "{text}");
+        assert!(text.contains(&format!("flash order: {order} (")), "{text}");
+        assert!(!text.contains("flash plan for rp"), "{text}");
+        let last = err.trim_end().lines().last().unwrap_or_default();
+        assert!(
+            last.contains("rp was NOT flashed") && last.contains("hold BOOT"),
+            "{err}"
+        );
+        // Named, it is refused; `plan` has it.
+        let one = [
+            "flash",
+            "--config",
+            &c,
+            "--board-dir",
+            &boards,
+            "--device",
+            "rp",
+            "--dry-run",
+        ];
+        let (code, _, err) = ks_fw(&exe, &root, &cargo, &one);
+        assert_eq!(code, Some(2), "{err}");
+        assert!(err.contains("an RP2040 is not flashed over CAN"), "{err}");
+        let (code, text, err) = ks_fw(
+            &exe,
+            &root,
+            &cargo,
+            &["plan", "--config", &c, "--board-dir", &boards],
+        );
+        assert_eq!(code, Some(0), "{text}\n{err}");
+        assert!(text.contains(": board mellow-fly-sht36-v3"), "{text}");
+        assert!(!text.contains("skipped"), "{text}");
+    }
+    let c = config("alone.kdl", &[&rp]);
+    let (code, _, err) = ks_fw(
+        &exe,
+        &root,
+        &cargo,
+        &["flash", "--config", &c, "--board-dir", &boards, "--dry-run"],
+    );
+    assert_eq!(code, Some(2), "{err}");
+    assert!(err.contains("BOOT"), "{err}");
+    let _ = std::fs::remove_dir_all(&fake);
+}

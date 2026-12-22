@@ -53,6 +53,10 @@ pub const HAL: u8 = 2;
 /// Reserved below the HAL interrupts (not used yet).
 pub const SPARE: u8 = 3;
 
+/// The CAN controller's interrupt of an RP2040 image with a CAN link, above
+/// every other line of core 0: the motion tick is core 1's.
+pub const RP2040_CAN: u8 = 0;
+
 /// Precise-ring step output: the step event interrupt.
 pub const STEP_EVENTS: u8 = 0;
 /// Precise-ring step output: the motion tick, below the step events.

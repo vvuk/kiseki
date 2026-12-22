@@ -1203,6 +1203,39 @@ fn validate(b: &Board, errs: &mut Vec<Diagnostic>) {
         }
     }
 
+    // A CAN link: a controller of the chip on an STM32; on an RP2040, which
+    // has none, the firmware's own on PIO1.
+    for l in &b.links {
+        let LinkKind::Can { periph, rx, tx } = &l.kind else {
+            continue;
+        };
+        let rp = build_target::ChipFamily::of_chip(&b.mcu.chip)
+            == Some(build_target::ChipFamily::Rp2040);
+        if (rp && periph != "PIO1") || (!rp && periph.starts_with("PIO")) {
+            err(
+                o("link", &l.name),
+                format!(
+                    "link `{}`: `{periph}` is no CAN controller of the {}",
+                    l.name, b.mcu.chip
+                ),
+                Some(if rp {
+                    "the RP2040 has none; the firmware is one on its second PIO block: `can \"PIO1\" rx=\"GPIO<n>\" tx=\"GPIO<n>\"`"
+                } else {
+                    "`PIO1` is the RP2040's; an STM32 has for example \"FDCAN1\" or \"CAN1\""
+                }),
+            );
+        }
+        for pin in [rx, tx] {
+            if rp && !pin.as_str().starts_with("GPIO") {
+                err(
+                    o("link", &l.name),
+                    format!("link `{}`: `{pin}` cannot carry CAN", l.name),
+                    Some("CAN RX and TX are two of `GPIO0` to `GPIO29`"),
+                );
+            }
+        }
+    }
+
     // `normal="steady"` only means something on the status LED.
     let status = b.status_led().map(|(r, _)| r.name.as_str());
     for r in &b.resources {

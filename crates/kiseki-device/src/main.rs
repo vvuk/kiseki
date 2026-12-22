@@ -95,7 +95,8 @@ where
         Ok(Err(BootloaderError::NotSupported)) => {
             return Err(
                 "refused: this image's bootloader cannot be entered from the application \
-                 (e.g. sd-card: flash from the SD card at power on; see fw/README.md)"
+                 (sd-card: flash from the SD card at power on; an RP2040 on CAN: hold BOOT while plugging the \
+                 board into USB, then copy the .uf2 file to the drive; see docs/user/05-flashing.md)"
                     .into(),
             );
         }

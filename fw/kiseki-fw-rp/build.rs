@@ -302,8 +302,8 @@ fn main() {
              accelerometer is read by the STM32G0 and STM32F103 firmware only so far)",
         );
     }
-    // No CAN on the RP2040: an image must not claim the bridge (in the
-    // build hash) it cannot have.
+    // No USB-to-CAN bridge on the RP2040: an image must not claim it (in
+    // the build hash).
     kiseki_fw_support::chip::can_bridge_refusal(&mcu.chip, opts.get(OptionKey::CanBridge))
         .unwrap_or_else(|e| fail(e));
     let target = std::env::var("TARGET").unwrap_or_default();
@@ -325,12 +325,24 @@ fn main() {
             board.id
         ));
     }
-    if !matches!(device.link.kind, LinkKind::Usb { .. }) {
-        fail(format!(
-            "board {}: link `{}` is not USB; kiseki-fw-rp has a USB link only",
+    let can = match &device.link.kind {
+        LinkKind::Usb { .. } => None,
+        LinkKind::Can { rx, tx, .. } => {
+            let pin = |p: &kiseki_board::model::Pin| {
+                gpio(p.as_str()).unwrap_or_else(|| {
+                    fail(format!(
+                        "board {}: link `{}`: {p} is not a GPIO0..29",
+                        board.id, device.link.name
+                    ))
+                })
+            };
+            Some((pin(rx), pin(tx)))
+        }
+        LinkKind::Uart(_) => fail(format!(
+            "board {}: link `{}` is a UART; kiseki-fw-rp has USB and CAN links only",
             board.id, device.link.name
-        ));
-    }
+        )),
+    };
     if let Some(v) = opt(OptionKey::UartBaud) {
         fail(format!(
             "uart-baud \"{v}\": link \"{}\" of board {} is not a UART link (only a UART link has a baud rate)",
@@ -342,8 +354,8 @@ fn main() {
 
     // Safe levels (`__pre_init` in ramimage.rs, the forcing in safe.rs):
     // driver enables and STEP inactive, heaters, PWM outputs and LED data
-    // lines low, as two SIO masks.
-    let safe = kiseki_fw_support::tables::rp2040_safe_words(&board)
+    // lines low, CAN TX high (recessive), as two SIO masks.
+    let safe = kiseki_fw_support::tables::rp2040_safe_words(&device)
         .unwrap_or_else(|e| fail(format!("board {}: {e}", board.id)));
 
     // memory.x
@@ -406,7 +418,7 @@ fn main() {
     );
     let _ = writeln!(
         rs,
-        "/// Safe levels (bit n = GPIOn): driven high (driver enables).\npub const SAFE_HIGH: u32 = {:#010x};\n/// Safe levels: driven low (STEP, heaters, PWM outputs, LED data).\npub const SAFE_LOW: u32 = {:#010x};",
+        "/// Safe levels (bit n = GPIOn): driven high (driver enables, CAN TX).\npub const SAFE_HIGH: u32 = {:#010x};\n/// Safe levels: driven low (STEP, heaters, PWM outputs, LED data).\npub const SAFE_LOW: u32 = {:#010x};",
         safe.high, safe.low
     );
     let _ = writeln!(
@@ -479,15 +491,21 @@ fn main() {
 
     // Status LED: `Board::status_led()` (the `led` named STATUS, else the first).
     println!("cargo::rustc-check-cfg=cfg(status_led)");
-    // The shared outbox (`kiseki-fw-stm32/src/outbox.rs`) has link-specific
-    // parts: this crate's only link is USB.
+    // The link (`main.rs`; the shared `kiseki-fw-stm32/src/outbox.rs` has
+    // link-specific parts).
     println!("cargo::rustc-check-cfg=cfg(link_usb)");
     // `usb_link_common.rs` (the STM32 crate's file) mentions the STM32-only
     // CAN bridge; the cfg is never set here.
     println!("cargo::rustc-check-cfg=cfg(can_bridge)");
     println!("cargo::rustc-check-cfg=cfg(link_can)");
     println!("cargo::rustc-check-cfg=cfg(link_uart)");
-    println!("cargo::rustc-cfg=link_usb");
+    match can {
+        None => println!("cargo::rustc-cfg=link_usb"),
+        Some((rx, tx)) => {
+            println!("cargo::rustc-cfg=link_can");
+            can_tables(&opts, rx, tx, &mut rs);
+        }
+    }
     println!("cargo::rustc-check-cfg=cfg(eddy_probe_bus)");
     println!("cargo::rustc-check-cfg=cfg(adc)");
     // Same pick as the STM32 image: `Board::status_led()`.
@@ -523,7 +541,11 @@ fn main() {
     println!("cargo::rustc-check-cfg=cfg(inputs)");
     if !motors_only {
         power_tables(&board, hardware_pwm, &safe, &mut rs);
-        let driven = safe.high | safe.low | motor_pins | led_pin.map_or(0, |n| 1u32 << n);
+        let driven = safe.high
+            | safe.low
+            | motor_pins
+            | led_pin.map_or(0, |n| 1u32 << n)
+            | can.map_or(0, |(rx, tx)| 1u32 << rx | 1u32 << tx);
         input_tables(&device, driven, &mut rs);
     }
 
@@ -535,6 +557,14 @@ fn main() {
     let (chain, warns) = kiseki_fw_support::tables::rp2040_neopixel(&board)
         .unwrap_or_else(|e| fail(format!("board {}: {e}", board.id)));
     match chain.filter(|_| neopixel_used && !motors_only) {
+        // The CAN controller takes PIO1 whole.
+        Some((name, n)) if can.is_some() => {
+            println!(
+                "cargo::warning=board {}: neopixel `{name}` is not driven: with the CAN link PIO1 is the CAN controller; its data line (GPIO{n}) stays low",
+                board.id
+            );
+            no_chain(&mut rs);
+        }
         Some((name, n)) => {
             for w in warns {
                 println!("cargo::warning=board {}: {w}", board.id);
@@ -551,12 +581,7 @@ fn main() {
                  /// (PIO1, DMA channel 0, the data pin) for the LED chain.\nmacro_rules! neopixel_parts {{ ($p:ident) => {{ ($p.PIO1, $p.DMA_CH0, $p.PIN_{n}) }}; }}\npub(crate) use neopixel_parts;"
             );
         }
-        None => {
-            let _ = writeln!(
-                rs,
-                "/// No addressable LED chain driven.\n#[allow(dead_code)]\npub const NEOPIXEL_NAME: &str = \"none\";"
-            );
-        }
+        None => no_chain(&mut rs),
     }
 
     // The I2C bus, the eddy probe's: only with the `i2c-bus` option (a
@@ -682,6 +707,37 @@ fn main() {
         );
     }
     std::fs::write(out.join("board.rs"), rs).unwrap_or_else(|e| fail(e.to_string()));
+}
+
+/// No LED chain in `board.rs`.
+fn no_chain(rs: &mut String) {
+    let _ = writeln!(
+        rs,
+        "/// No addressable LED chain driven.\n#[allow(dead_code)]\npub const NEOPIXEL_NAME: &str = \"none\";"
+    );
+}
+
+/// The CAN link (`can_link.rs`): its pins and bit rate. A rate the
+/// controller cannot make fails the build.
+fn can_tables(opts: &BuildOptions, rx: u8, tx: u8, rs: &mut String) {
+    let rate: u32 = opts.get(OptionKey::CanBitrate).map_or(1_000_000, |v| {
+        v.trim()
+            .parse()
+            .ok()
+            .filter(|b| (10_000..=1_000_000).contains(b))
+            .unwrap_or_else(|| fail(format!("can-bitrate \"{v}\": a bit rate 10000..=1000000")))
+    });
+    if let Err(e) = rp_pio_can::programs::divider(SYSCLK_HZ, rate) {
+        fail(format!(
+            "can-bitrate \"{rate}\": {e:?}: the PIO's clock divider does not make it from {SYSCLK_HZ} Hz"
+        ));
+    }
+    let _ = writeln!(
+        rs,
+        "/// CAN bit rate (`can-bitrate`, default 1 Mbit/s).\npub const CAN_BITRATE: u32 = {rate};\n\
+         /// CAN RX and TX (`GPIOn`).\npub const CAN_PINS: (u8, u8) = ({rx}, {tx});\n\
+         /// (PIO1, RX pin, TX pin) for the CAN controller.\nmacro_rules! can_parts {{ ($p:ident) => {{ ($p.PIO1, $p.PIN_{rx}, $p.PIN_{tx}) }}; }}\npub(crate) use can_parts;"
+    );
 }
 
 /// The motors (`stepper.rs`): the board's steppers in file order

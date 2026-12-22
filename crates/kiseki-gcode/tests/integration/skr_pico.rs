@@ -332,3 +332,69 @@ fn precise_pio_printer_runs_burst_shaped_in_the_simulator() {
     drop(m);
     sim.stop();
 }
+
+/// An RP2040 on a CAN link (the SKR Pico with a made-up transceiver on its
+/// Pi header): the printer comes up over the simulated bus with a warning
+/// for the LED chain its image does not drive, takes a colour for it, and
+/// homes and moves.
+#[test]
+fn an_rp2040_on_can_comes_up_with_a_dark_led_chain() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("skr-pico-can");
+    std::fs::create_dir_all(&dir).unwrap();
+    let board =
+        std::fs::read_to_string(root().join("configs/boards/btt-skr-pico-v1.0.board.kdl")).unwrap();
+    std::fs::write(
+        dir.join("pico-can.board.kdl"),
+        format!("{board}\nlink \"can\" {{ can \"PIO1\" rx=\"GPIO1\" tx=\"GPIO0\"; }}\n"),
+    )
+    .unwrap();
+    let base = std::fs::read_to_string(root().join("configs/sim/cartesian-skr-pico.kdl")).unwrap();
+    let text = base
+        .replace("board=\"btt-skr-pico-v1.0\"", "board=\"pico-can\"")
+        .replace(
+            "link \"usb\" id=\"skr-pico\"",
+            "link \"can\" interface=\"can0\" id=\"skr-pico\"",
+        );
+    let p = dir.join("printer.kdl");
+    std::fs::write(&p, text).unwrap();
+    let lo = LoadOptions {
+        board_dirs: vec![dir.clone(), root().join("configs/boards")],
+        ..LoadOptions::default()
+    };
+    let cfg = kiseki_machine::sim::with_model_calibration(PrinterConfig::load(&p, &lo).unwrap());
+    let dark: Vec<&str> = cfg
+        .warnings
+        .iter()
+        .map(|w| w.message.as_str())
+        .filter(|m| m.contains("stays dark"))
+        .collect();
+    assert_eq!(dark.len(), 1, "{dark:?}");
+    assert!(!config().warnings.iter().any(|w| w.message.contains("dark")));
+
+    let (sim, links) = SimPrinter::spawn(
+        &cfg,
+        &SimOptions {
+            clock: Some(kiseki_time::World::new(47)),
+            start: Some([110.0, 110.0, 20.0]),
+            ..SimOptions::default()
+        },
+    )
+    .unwrap();
+    let m = Machine::start(cfg, links, MachineOptions::default()).unwrap();
+    m.enable().unwrap();
+    let mut it = Interpreter::default();
+    let mut out = Vec::new();
+    let stats = it.run_timed(
+        &m,
+        b"SET_LED LED=status RED=1\nG28\nG1 X100 Y100 F6000\nM400\n".as_slice(),
+        |s| out.push(s.to_string()),
+    );
+    assert_eq!(stats.error, None, "{out:?}");
+    let host: Vec<i64> = m.position().motors.iter().map(|x| x.usteps).collect();
+    assert_eq!(sim.motor_steps(), host);
+    // The simulated image has no LED driver either.
+    assert!(sim.device(0).outputs().leds.shown.is_empty());
+    m.shutdown().unwrap();
+    drop(m);
+    sim.stop();
+}

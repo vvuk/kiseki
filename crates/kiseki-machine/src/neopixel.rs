@@ -44,6 +44,8 @@ pub enum PixelRange {
 impl PixelRt {
     pub(crate) fn new(cfg: NeopixelConfig) -> Self {
         let colors = vec![cfg.default; usize::from(cfg.count)];
+        // A chain nothing drives (`NeopixelConfig::driven`) keeps its
+        // colours here and is never sent.
         Self {
             cfg,
             colors,
@@ -133,7 +135,10 @@ impl PixelRt {
     where
         L::Error: std::fmt::Debug,
     {
-        if !self.sent && d.client.led_frame(self.cfg.chain, &self.frame()).is_ok() {
+        if self.cfg.driven
+            && !self.sent
+            && d.client.led_frame(self.cfg.chain, &self.frame()).is_ok()
+        {
             self.sent = true;
         }
     }

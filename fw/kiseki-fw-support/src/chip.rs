@@ -1118,7 +1118,7 @@ mod can_bridge_tests {
             assert!(e.contains("STM32H723, STM32H743 and STM32H750 only"), "{e}");
         }
         let e = can_bridge_refusal("RP2040", Some("can")).unwrap_err();
-        assert!(e.contains("no CAN controller"), "{e}");
+        assert!(e.contains("not built for the RP2040"), "{e}");
         assert!(can_bridge_refusal("STM32F446ZE", Some("can")).is_err());
         assert_eq!(can_bridge_refusal("stm32h723zg", Some("can")), Ok(()));
         // The other H7 part: the Sovol Zero's H750 (ksk-px0s).

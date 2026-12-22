@@ -239,8 +239,10 @@ fn build_inner(argv: &[String]) -> Result<Option<kiseki_flash::FlashPlan>, Stop>
     }
     // `flash` of a printer config without --device: every device (K-735);
     // with exactly one to write, that one as with --device.
-    if let Some(names) = flash_devices(&a, &probe_at)? {
-        if names.len() > 1 {
+    // One that is flashed by hand keeps the run of every device, which
+    // says so.
+    if let Some((names, by_hand)) = flash_devices(&a, &probe_at)? {
+        if names.len() > 1 || (by_hand && !names.is_empty()) {
             return flash_every(&a, probe_at, out.as_deref(), release.as_ref(), &names)
                 .map(|()| None);
         }
@@ -379,9 +381,9 @@ fn backup_plan(
     let mut a = a.clone();
     // `--out DIR/`: each device into DIR/<device>.bin.
     let dir = out.ends_with('/').then(|| cwd.join(out));
-    if let Some(names) = flash_devices(&a, &at)? {
+    if let Some((names, by_hand)) = flash_devices(&a, &at)? {
         match (names.as_slice(), &dir) {
-            ([one], _) => a.device = Some(one.clone()),
+            ([one], _) if !by_hand || dir.is_none() => a.device = Some(one.clone()),
             (_, Some(d)) => return backup_every(&a, at, d).map(|()| None),
             _ => {
                 return Err(Stop::Build(format!(
@@ -659,7 +661,7 @@ fn restore_plan(
         target_dir: None,
     };
     let mut a = a.clone();
-    if let Some(names) = flash_devices(&a, &at)? {
+    if let Some((names, _)) = flash_devices(&a, &at)? {
         match names.as_slice() {
             [one] => a.device = Some(one.clone()),
             _ => {
@@ -835,19 +837,29 @@ fn destination(
 }
 
 /// `flash` of a printer config without `--device` (K-735): the devices it
-/// writes (the config's, simulated ones left out), or `None` for any other
+/// writes (the config's, simulated ones and those flashed by hand left
+/// out) and whether there is one of the latter, or `None` for any other
 /// command.
-fn flash_devices(a: &args::Args, at: &plan::Where) -> Result<Option<Vec<String>>, Stop> {
+fn flash_devices(a: &args::Args, at: &plan::Where) -> Result<Option<(Vec<String>, bool)>, Stop> {
     if !plan::is_flash_every(a, at)? {
         return Ok(None);
     }
-    Ok(Some(
-        printer::every_device(a, at)?
-            .into_iter()
-            .filter(|d| d.skip.is_none())
-            .map(|d| d.name)
-            .collect(),
-    ))
+    let devices = printer::every_device(a, at)?;
+    let by_hand = devices.iter().any(|d| d.by_hand);
+    let names = devices
+        .into_iter()
+        .filter(|d| d.skip.is_none())
+        .map(|d| d.name)
+        .collect();
+    Ok(Some((names, by_hand)))
+}
+
+/// The end of a run of every device: those still to be flashed by hand.
+fn not_flashed(plans: &[(printer::EveryDevice, Option<plan::Plan>)]) {
+    for (d, _) in plans.iter().filter(|(d, _)| d.by_hand) {
+        let why = d.skip.as_deref().unwrap_or_default();
+        warn(&format!("{} was NOT flashed: {why}", d.name));
+    }
 }
 
 /// The refusal of `flags` (each for one board) by `flash` without
@@ -1006,6 +1018,7 @@ fn flash_every(
              checked, before the first is written",
             order_names.join(", ")
         );
+        not_flashed(&plans);
         return Ok(());
     }
     let _ = writeln!(
@@ -1080,10 +1093,12 @@ fn flash_every(
     let done = kiseki_flash::flash_every(&fps, &mut env).map_err(Stop::Flash)?;
     let _ = writeln!(
         kiseki_term::stdout(),
-        "\nFlashed {} devices: {}",
+        "\nFlashed {} device{}: {}",
         done.len(),
+        if done.len() == 1 { "" } else { "s" },
         order_names.join(", ")
     );
+    not_flashed(&plans);
     Ok(())
 }
 
@@ -1912,8 +1927,8 @@ fn flash_only(
     // `flash --elf` of a printer config without --device: one image, so
     // the config's one device to write (K-735).
     let mut one = a.clone();
-    if let Some(names) = flash_devices(a, &at)? {
-        if names.len() > 1 {
+    if let Some((names, by_hand)) = flash_devices(a, &at)? {
+        if names.len() > 1 || (by_hand && !names.is_empty()) {
             return Err(needs_device(a, &names, &["--elf"]));
         }
         one.device = names.into_iter().next();

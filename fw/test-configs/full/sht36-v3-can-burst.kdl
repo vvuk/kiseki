@@ -1,0 +1,10 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// Mellow Fly SHT36 V3 (RP2040) on its CAN link at 500 kbit/s, with the burst
+// step output.
+test-build board="mellow-fly-sht36-v3" {
+    clippy
+}
+link "can" bitrate=500000

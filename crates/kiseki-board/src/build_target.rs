@@ -147,7 +147,7 @@ pub(crate) fn h7_bridge_part(chip: &str) -> bool {
 /// STM32H723, the STM32H743 and the STM32H750 (`kiseki-fw-stm32`
 /// `can_bridge.rs`; RM0433 covers the last two); the STM32G0 is refused for now (no G0
 /// board needs a bridge, and its FDCAN driver differs); the STM32F103
-/// cannot run USB and CAN at once; the RP2040 has no CAN controller.
+/// cannot run USB and CAN at once; an RP2040 image has one link.
 pub fn can_bridge_refusal(chip: &str) -> Option<String> {
     match ChipFamily::of_chip(chip) {
         Some(ChipFamily::H7) if h7_bridge_part(chip) => None,
@@ -164,7 +164,7 @@ pub fn can_bridge_refusal(chip: &str) -> Option<String> {
             "the USB-to-CAN bridge is built for the STM32H723, STM32H743 and STM32H750 only ({chip} is an STM32F4)"
         )),
         Some(ChipFamily::Rp2040) => {
-            Some("the RP2040 has no CAN controller; no RP2040 image bridges CAN".to_string())
+            Some("the USB-to-CAN bridge is not built for the RP2040".to_string())
         }
         None => Some(format!("{chip} has no firmware with the USB-to-CAN bridge")),
     }

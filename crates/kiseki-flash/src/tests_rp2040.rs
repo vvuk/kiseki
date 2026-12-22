@@ -1174,3 +1174,26 @@ fn an_interrupt_before_the_confirmation_stops_before_the_reboot_request() {
     let rom = f.rom();
     assert!(!rom.rebooted && rom.commands.is_empty());
 }
+
+/// On a CAN link nothing is flashed, by whatever name: the message says how
+/// to do it by hand.
+#[test]
+fn an_rp2040_on_can_is_refused() {
+    for method in [None, Some(Method::Rp2040Rom)] {
+        let mut t = target();
+        t.link = LinkClass::Can;
+        t.can_interface = Some("can0".into());
+        let r = Request {
+            method,
+            ..Request::default()
+        };
+        let Err(e) = plan(t, r) else {
+            panic!("planned a flash over CAN")
+        };
+        let e = format!("{e:?}");
+        assert!(
+            e.contains("probe: an RP2040 is not flashed over CAN") && e.contains("BOOT"),
+            "{e}"
+        );
+    }
+}

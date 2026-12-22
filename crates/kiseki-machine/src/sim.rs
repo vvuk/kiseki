@@ -1030,7 +1030,7 @@ impl SimPrinter {
                     _ => opts.tx,
                 },
                 // An addressable LED chain where the config has one.
-                neopixel: cfg.neopixels.iter().any(|n| n.device == i),
+                neopixel: cfg.neopixels.iter().any(|n| n.device == i && n.driven),
                 step_output: output,
                 motor_groups: {
                     let mut g = [0u8; kiseki_proto::MAX_MOTOR_GROUPS];

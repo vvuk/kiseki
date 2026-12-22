@@ -297,6 +297,14 @@ pub fn methods(
             out.push(m("rp2040-rom", true));
             out.push(m("uf2-copy", false));
         }
+        ("none", LinkClass::Can) if rp2040 => {
+            out.push(m("uf2-copy", false));
+            none = Some(
+                "an RP2040 is not flashed over CAN: hold BOOT while plugging the board into USB and copy \
+                 the .uf2 file to the drive that appears"
+                    .to_string(),
+            );
+        }
         ("none", _) if !rp2040 => out.push(m("probe-rs", true)),
         ("sd-card", _) => {
             none = Some(
@@ -476,6 +484,10 @@ mod tests {
         // Eddy USB: the RP2040 ROM, copying a UF2 file.
         let (m, _) = methods("none", usb, "RP2040", true, false);
         assert_eq!(ids(&m), [("rp2040-rom", true), ("uf2-copy", false)]);
+        // The same board on its CAN link: only the copy by hand.
+        let (m, none) = methods("none", can, "RP2040", true, false);
+        assert_eq!(ids(&m), [("uf2-copy", false)]);
+        assert!(none.unwrap().contains("BOOT"));
         // `bootloader "none"` on an STM32: only a probe.
         let (m, _) = methods("none", usb, "STM32G0B1RE", false, true);
         assert_eq!(ids(&m), [("probe-rs", true)]);

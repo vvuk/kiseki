@@ -24,14 +24,11 @@
 //
 // Not modelled (the RP2040 firmware has no such link or device; the pins stay named here so a
 // config cannot reuse them by accident):
-//   * The host link on CAN or RS232. GPIO0 (CAN_TX) and GPIO1 (CAN_RX) go through a jumper block to
-//     either a CAN transceiver (IC1, TXD/RXD, 3.3 V logic) or a GM3232E RS232 transceiver [SCH];
-//     another path on the same block runs to U1, an MCP2518FD CAN-FD controller on SPI1 (GPIO8 MISO,
-//     GPIO9 CS, GPIO10 SCK, GPIO11 MOSI) [SCH]. Mellow's table gives "RRF CANBus" to the Max V3 only;
-//     the schematic is one drawing for all three, so which boards carry U1 is not known here. SW4
-//     fits a 120 ohm termination (two 60.4 ohm) across CAN_H/CAN_L; CN1 (4 pins: VCC, GND, CAN_L /
-//     RS232_IN, CAN_H / RS232_OUT) and a 2-pin CAN expansion port carry the bus. The host link built
-//     today is USB (the Type-C port). UNVERIFIED: that an RP2040 image can ever use these.
+//   * The host link on RS232, and the MCP2518FD. GPIO0 and GPIO1 go through a jumper block to either the
+//     CAN transceiver (the "can" link below) or a GM3232E RS232 transceiver [SCH]; another path on the
+//     same block runs to U1, an MCP2518FD CAN-FD controller on SPI1 (GPIO8 MISO, GPIO9 CS, GPIO10 SCK,
+//     GPIO11 MOSI) [SCH]. Mellow's table gives "RRF CANBus" to the Max V3 only; the schematic is one
+//     drawing for all three, so which boards carry U1 is not known here.
 //   * LDC1612 INTB (GPIO29) and LIS2DW12 INT1 (GPIO25): no interrupt input is modelled.
 //   * The MOSFET small board on J5 (the fan and heater switching stage, replaceable) and the fan
 //     supply selector J2 (VCC, 12 V or 5 V for the fans): see the output notes below.
@@ -68,6 +65,19 @@ mcu "RP2040" {
 // [SCH]. The USB data pins are also on the Type-C connector's second pair (DP1/DP2, DN1/DN2) [SCH].
 link "usb" {
     usb dp="USB_DP" dm="USB_DM"
+}
+
+// CAN through the board's transceiver IC1 (TXD and RXD, 3.3 V logic) [SCH]. The RP2040 has no CAN
+// controller: the firmware is one, on PIO1 (docs/rp2040.md "CAN link"), so the LED chain is not driven
+// with this link. The jumper block between GPIO0/GPIO1 and the transceivers must be set to CAN. The bus
+// is on CN1 (4 pins: VCC, GND, CAN_L / RS232_IN, CAN_H / RS232_OUT) and on a 2-pin expansion port; SW4
+// fits a 120 ohm termination (two 60.4 ohm) across CAN_H and CAN_L [SCH]. An image is still flashed over
+// USB. UNVERIFIED: the level of CAN_TX (GPIO0) while the RP2040 is in reset or in its ROM bootloader,
+// where the pin only has the chip's pull-down: no pull-up of the board is noted (measure).
+link "can" {
+    can "PIO1" rx="GPIO1" tx="GPIO0"
+    connector "CN1"
+    termination jumper="SW4"
 }
 
 // ---------------------------------------------------------------- Buses

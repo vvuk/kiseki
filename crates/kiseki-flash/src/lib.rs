@@ -1253,9 +1253,28 @@ pub fn plan(target: Target, request: Request) -> Result<FlashPlan, Failure> {
     })
 }
 
+/// An RP2040 on a CAN link: its ROM bootloader has USB only, and the image
+/// that comes back is on a bus this program does not look at yet.
+fn rp2040_can(t: &Target) -> Failure {
+    Failure::refused(
+        Message::error(format!(
+            "{}: an RP2040 is not flashed over CAN",
+            t.device.as_deref().unwrap_or(&t.board)
+        ))
+        .help(
+            "build the image (`cargo fw build`), hold BOOT while plugging the board into USB, and copy the .uf2 file \
+             to the drive that appears (docs/user/05-flashing.md)",
+        ),
+    )
+}
+
 /// The method for this board and link (proposal section 3), or the user's.
 pub fn choose_method(t: &Target, over: Option<Method>) -> Result<(Method, String), Failure> {
     let bl = t.bootloader.as_str();
+    let no_can = t.rp2040 && t.link == LinkClass::Can;
+    if no_can && over.is_none_or(|m| m == Method::Rp2040Rom) {
+        return Err(rp2040_can(t));
+    }
     if let Some(m) = over {
         if m == Method::Katapult && bl == "none" {
             return Err(Failure::refused(

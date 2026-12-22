@@ -59,7 +59,7 @@ link "usb" {
 }
 
 // The Pi header P5 carries UART0 (GPIO0 TXD0, GPIO1 RXD0) [SCH]. Not a
-// link: the RP2040 image has a USB link only.
+// link: the RP2040 image has no UART link.
 
 // ---------------------------------------------------------------- On-board buses
 

@@ -6,7 +6,7 @@
 //! of the BigTreeTech SKR Pico V1.0 board file.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use crate::model::{BusKind, HeaderPinKind, HwPwm, Pull, ResourceKind, UartMode};
+use crate::model::{BusKind, HeaderPinKind, HwPwm, LinkKind, Pull, ResourceKind, UartMode};
 use crate::{Board, Diagnostic, Error, Target};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -348,4 +348,45 @@ fn skr_pico_board_facts() {
         b.resources
     );
     assert!(b.eddy_probes.is_empty());
+}
+
+/// A CAN link on an RP2040: the firmware's controller on PIO1, on any two
+/// GPIOs; nothing else, and an STM32 has no PIO.
+#[test]
+fn rp2040_can_link() {
+    let can = |s: &str| rp(&format!("link \"can\" {{ can {s}; }}"));
+    let b = load_text(&can(r#""PIO1" rx="GPIO1" tx="GPIO0""#)).unwrap();
+    assert_eq!(b.links.len(), 2);
+    for periph in ["PIO0", "PIO2", "FDCAN1", "pio1"] {
+        let e = errors(&can(&format!(r#""{periph}" rx="GPIO1" tx="GPIO0""#)));
+        assert!(has(&e, "is no CAN controller of the RP2040"), "{e:?}");
+    }
+    let e = errors(&can(r#""PIO1" rx="USB_DM" tx="GPIO0""#));
+    assert!(has(&e, "`USB_DM` cannot carry CAN"), "{e:?}");
+    let stm = std::fs::read_to_string(boards_dir().join("btt-ebb36-v1.2.board.kdl"))
+        .unwrap()
+        .replace("can \"FDCAN2\"", "can \"PIO1\"");
+    assert!(stm.contains("can \"PIO1\""));
+    let e = errors(&stm);
+    assert!(
+        has(&e, "`PIO1` is no CAN controller of the STM32G0B1"),
+        "{e:?}"
+    );
+}
+
+/// The SHT36 V3: USB first (the default), CAN on GPIO1 and GPIO0.
+#[test]
+fn the_sht36_v3_has_both_links() {
+    let b = Board::load(boards_dir().join("mellow-fly-sht36-v3.board.kdl")).unwrap();
+    let links: Vec<&str> = b.links.iter().map(|l| l.name.as_str()).collect();
+    assert_eq!(links, ["usb", "can"]);
+    match &b.links[1].kind {
+        LinkKind::Can { periph, rx, tx } => {
+            assert_eq!(
+                (periph.as_str(), rx.as_str(), tx.as_str()),
+                ("PIO1", "GPIO1", "GPIO0")
+            );
+        }
+        k => panic!("{k:?}"),
+    }
 }

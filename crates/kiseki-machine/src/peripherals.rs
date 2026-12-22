@@ -460,6 +460,11 @@ impl Peripherals {
         // hold its frame; then the default colours go out.
         let mut pixels = Vec::new();
         for n in &cfg.neopixels {
+            // The loader warned about it.
+            if !n.driven {
+                pixels.push(crate::neopixel::PixelRt::new(n.clone()));
+                continue;
+            }
             // Asked of every device that carries a chain, whatever else it
             // has: a chain the device cannot drive is a start-up error,
             // never a silently missing light.

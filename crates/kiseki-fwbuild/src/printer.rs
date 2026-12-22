@@ -358,9 +358,27 @@ fn load(args: &Args, at_: &Where) -> Result<(PathBuf, FirmwareView), String> {
 pub struct EveryDevice {
     /// The device's name.
     pub name: String,
-    /// Why it has nothing to build (a simulated board or a `sim` link), if
+    /// Why it has nothing to build (a simulated board or a `sim` link), or
+    /// is not reached by `flash`, `backup` and `restore` ([`by_hand`]), if
     /// so: it is skipped.
     pub skip: Option<String>,
+    /// Skipped although it has firmware: the user has to flash it.
+    pub by_hand: bool,
+}
+
+/// Why `ks-fw flash` cannot reach the device, and how to flash it by hand:
+/// an RP2040 on a CAN link (`kiseki_flash` refuses it by itself).
+fn by_hand(d: &DeviceConfig) -> Option<String> {
+    let rp2040 = kiseki_board::build_target::ChipFamily::of_chip(&d.board.mcu.chip)
+        == Some(kiseki_board::build_target::ChipFamily::Rp2040);
+    (rp2040 && matches!(d.link.transport, Transport::Can { .. })).then(|| {
+        format!(
+            "device `{0}` is an RP2040 on CAN, which this program does not reach. To flash it: \
+             `cargo fw build --config <printer config> --device {0}`, hold BOOT while plugging the board into USB, \
+             and copy the .uf2 file to the drive that appears (docs/user/05-flashing.md)",
+            d.name
+        )
+    })
 }
 
 /// Every device of the printer config INPUT, in the config's order.
@@ -369,9 +387,17 @@ pub fn every_device(args: &Args, at_: &Where) -> Result<Vec<EveryDevice>, String
     Ok(view
         .devices
         .iter()
-        .map(|d| EveryDevice {
-            name: d.name.clone(),
-            skip: refuse_unbuildable(d).err(),
+        .map(|d| {
+            let nothing = refuse_unbuildable(d).err();
+            let hand = match (&nothing, &args.flash) {
+                (None, Some(_)) => by_hand(d),
+                _ => None,
+            };
+            EveryDevice {
+                name: d.name.clone(),
+                by_hand: hand.is_some(),
+                skip: nothing.or(hand),
+            }
         })
         .collect())
 }
@@ -394,8 +420,13 @@ pub fn plan_every(args: &Args, at_: &Where) -> Result<Vec<(EveryDevice, Option<P
     if devices.iter().all(|d| d.skip.is_some()) {
         let why: Vec<String> = devices.iter().filter_map(|d| d.skip.clone()).collect();
         return Err(format!(
-            "no device of {} has firmware to build:\n{}",
+            "no device of {} {}:\n{}",
             args.input,
+            if devices.iter().any(|d| d.by_hand) {
+                "can be reached"
+            } else {
+                "has firmware to build"
+            },
             why.join("\n")
         ));
     }

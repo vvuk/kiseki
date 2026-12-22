@@ -230,7 +230,7 @@ pub async fn run(mut wd: Watchdog, watchdog: bool, mut led: Option<crate::Led>) 
             let faulted = crate::motion::with_link(|l| l.ctx.fault().is_some()).unwrap_or(false);
             let pattern = if faulted {
                 Pattern::Fault
-            } else if crate::usb_link::session_open() {
+            } else if crate::link::session_open() {
                 if cfg!(feature = "bench-stream") {
                     Pattern::Bench
                 } else if crate::board::STATUS_LED_STEADY {

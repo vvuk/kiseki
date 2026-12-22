@@ -395,3 +395,25 @@ fn the_eddy_usb_build_hash_changes_once() {
         want.hash
     );
 }
+
+/// The SHT36 V3 on its CAN link: the image's options. The LED chain stays
+/// in them as the config says it; the build warns that it is not driven.
+#[test]
+fn an_rp2040_on_can() {
+    let p = write(
+        "can",
+        "format-version 1\ndevice \"main\" board=\"mellow-fly-sht36-v3\" {\n\
+         link \"can\" interface=\"can0\" id=\"sht36\" bitrate=500000; }\n\
+         neopixel \"led\" output=\"main:RGB\" { count 1; }\n",
+    );
+    let view = PrinterConfig::load_firmware(&p, &opts()).unwrap();
+    let o: Vec<(OptionKey, String)> = derive(&view, 0)
+        .unwrap()
+        .options
+        .into_iter()
+        .map(|(k, v, _)| (k, v))
+        .collect();
+    assert_eq!(get(&o, OptionKey::Link), Some("can"));
+    assert_eq!(get(&o, OptionKey::CanBitrate), Some("500000"));
+    assert_eq!(get(&o, OptionKey::Neopixel), Some("board"));
+}

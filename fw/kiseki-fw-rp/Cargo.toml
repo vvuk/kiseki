@@ -14,7 +14,7 @@ license.workspace = true
 # Second-stage bootloader: `boot2-generic-03h` works with any QSPI flash
 # that answers the 03h read command (slow, uncached-miss reads), until the
 # board's flash part is known (docs/rp2040.md, "Board facts").
-rp2040 = ["dep:embassy-rp", "embassy-rp/rp2040", "embassy-rp/boot2-generic-03h"]
+rp2040 = ["dep:embassy-rp", "embassy-rp/rp2040", "embassy-rp/boot2-generic-03h", "rp-pio-can/rp2040"]
 # Bench measurement image (docs/rp2040.md "Tick statistics and the bench
 # image"; with `motors-only` only): driver ENABLE pins never driven
 # active, no driver register traffic (every motor reports no driver bus),
@@ -43,11 +43,15 @@ kiseki-fw-core = { path = "../../crates/kiseki-fw-core", features = ["uart-bus"]
 kiseki-motion-eval = { path = "../../crates/kiseki-motion-eval" }
 kiseki-proto = { path = "../../crates/kiseki-proto", default-features = false, features = ["defmt"] }
 kiseki-link = { path = "../../crates/kiseki-link", default-features = false, features = ["defmt"] }
+# The CAN controller on PIO1 (images with a CAN link).
+rp-pio-can = { path = "../rp-pio-can", features = ["defmt"] }
 # `pinned-core`: the motion state is pinned to core 1, which runs the
 # motion tick (docs/rp2040.md, "Two cores").
 kiseki-fw-support = { path = "../kiseki-fw-support", features = ["defmt", "tx-room", "pinned-core", "ldc1612-task", "pio-line"] }
 
 [build-dependencies]
+# The bit rates the CAN controller can make.
+rp-pio-can = { path = "../rp-pio-can" }
 kiseki-proto = { path = "../../crates/kiseki-proto", default-features = false }
 kiseki-board = { path = "../../crates/kiseki-board" }
 kiseki-fw-support = { path = "../kiseki-fw-support", features = ["build"] }

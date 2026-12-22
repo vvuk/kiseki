@@ -11,8 +11,8 @@
 //! device tick (the system timer, 1 MHz), fw-core's contexts (the motion
 //! interrupt on core 1's SysTick runs the motors' burst output, the probe
 //! trigger check and housekeeping, `motion.rs`, `core1.rs`; core 0 runs
-//! everything else), the USB CDC-ACM link with the
-//! Kiseki stream framing (`usb_link.rs`), the driver bus task
+//! everything else), the link (USB CDC-ACM with the Kiseki stream framing,
+//! `usb_link.rs`, or CAN by PIO, `can_link.rs`), the driver bus task
 //! (`drivers.rs`; on a UART, or by PIO on a driver's own line,
 //! `pio_line.rs`), the eddy probe sampling task (`ldc1612.rs`), the
 //! thermistor ADC task (`adc.rs`, shared source), the LED chain
@@ -34,6 +34,11 @@
 #[cfg(adc)]
 #[path = "../../kiseki-fw-stm32/src/adc.rs"]
 mod adc;
+#[cfg(link_can)]
+mod can_link;
+#[cfg(link_can)]
+#[path = "../../kiseki-fw-stm32/src/can_link_common.rs"]
+mod can_link_common;
 mod core1;
 #[cfg(any(driver_uart, driver_line))]
 mod drivers;
@@ -76,15 +81,26 @@ mod status;
 mod stepper;
 #[cfg(feature = "bench-stream")]
 mod tick_stats;
+// The other link's crate is no part of the image.
+#[cfg(link_can)]
+use embassy_usb as _;
+#[cfg(link_usb)]
+use rp_pio_can as _;
+#[cfg(link_usb)]
 mod usb_link;
+#[cfg(link_usb)]
 #[path = "../../kiseki-fw-stm32/src/usb_link_common.rs"]
 mod usb_link_common;
 
+#[cfg(link_can)]
+use can_link as link;
 use defmt::info;
 use embassy_executor::Spawner;
 use embassy_futures::join::join4;
 use embassy_rp::gpio::{Level, Output};
 use kiseki_fw_core::Config as CoreConfig;
+#[cfg(link_usb)]
+use usb_link as link;
 
 mod board {
     include!(concat!(env!("OUT_DIR"), "/board.rs"));
@@ -161,14 +177,20 @@ static IMAGE_ID: core::sync::atomic::AtomicU32 =
 /// most significant bits of each 8-bit field, four levels).
 const PRIO_BITS: u8 = 2;
 
-/// Core 0's NVIC lines at the HAL level (`kiseki_fw_support::irq_prio`).
+/// Core 0's NVIC lines at the HAL level (`kiseki_fw_support::irq_prio`),
+/// and the CAN controller's above them in an image with a CAN link.
 /// The motion interrupt is core 1's SysTick at its reset priority 0, the
 /// highest, alone on core 1 (`core1.rs`).
 fn set_interrupt_priorities(cp: &mut cortex_m::Peripherals) {
-    use kiseki_fw_support::irq_prio::{HAL, encode};
-    let level = u32::from(encode(HAL, PRIO_BITS));
-    let word = level | (level << 8) | (level << 16) | (level << 24);
-    for ipr in cp.NVIC.ipr.iter() {
+    use kiseki_fw_support::irq_prio::{HAL, RP2040_CAN, encode};
+    let can = embassy_rp::pac::Interrupt::PIO1_IRQ_1 as usize;
+    for (i, ipr) in cp.NVIC.ipr.iter().enumerate() {
+        // Four lines a word, the lowest in the lowest byte.
+        let word = [0, 1, 2, 3].map(|b| {
+            let above = cfg!(link_can) && 4 * i + b == can;
+            encode(if above { RP2040_CAN } else { HAL }, PRIO_BITS)
+        });
+        let word = u32::from_le_bytes(word);
         // SAFETY: a plain store to an NVIC priority register (word access,
         // ARMv6-M); a priority change cannot break memory safety. Lines
         // embassy-rp's init already enabled (the time driver's TIMER_IRQ_0)
@@ -409,14 +431,24 @@ async fn main(_spawner: Spawner) {
 
     let cfg = CoreConfig {
         board_hash: *core::hint::black_box(&IMAGE_BUILD_HASH),
-        link: kiseki_proto::LinkKind::Usb,
+        link: if cfg!(link_can) {
+            kiseki_proto::LinkKind::Can
+        } else {
+            kiseki_proto::LinkKind::Usb
+        },
         tick_rate_hz: hal::TICK_HZ,
         motion_tick_ticks: motion::MOTION_TICK_TICKS,
         max_segment_order: 3,
-        max_message: usb_link::MAX_MESSAGE as u16,
+        max_message: link::MAX_MESSAGE as u16,
         max_steps_per_tick: board::MAX_STEPS_PER_TICK as u8,
-        // The RP2040's mask ROM always holds the USB bootloader.
-        bootloader: kiseki_proto::BootloaderKind::RomUsb,
+        // The RP2040's mask ROM always holds the USB bootloader. From a
+        // CAN link it is not entered: it has USB only, so the board would
+        // be off the bus until a power cycle, with CAN TX undriven.
+        bootloader: if cfg!(link_can) {
+            kiseki_proto::BootloaderKind::None
+        } else {
+            kiseki_proto::BootloaderKind::RomUsb
+        },
         reset_cause,
         watchdog: board::WATCHDOG,
         bench: cfg!(feature = "bench-stream"),
@@ -477,7 +509,13 @@ async fn main(_spawner: Spawner) {
     let led: Option<Led> = None;
     let _ = Level::Low;
 
+    #[cfg(link_usb)]
     let link_task = usb_link::run(p.USB, &device_id);
+    #[cfg(link_can)]
+    let link_task = {
+        let (pio, rx, tx) = board::can_parts!(p);
+        can_link::run(pio, rx, tx, &uid, &device_id)
+    };
     let supervisor = status::run(wd, board::WATCHDOG, led);
     #[cfg(eddy_probe_bus)]
     let eddy_probe_task = {

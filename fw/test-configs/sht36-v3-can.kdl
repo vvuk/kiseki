@@ -1,0 +1,14 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// Mellow Fly SHT36 V3 (RP2040) on its CAN link, the most complete image: the
+// CAN controller on PIO1, the extruder on precise-pio with its TMC2209's line
+// beside it on PIO0 (words 17 to 31, state machine 3). The LED chain is not
+// driven: its data line stays low.
+test-build board="mellow-fly-sht36-v3" {
+    clippy
+}
+neopixel "led" output="main:RGB" { count 1; }
+firmware { step-output "precise-pio"; }
+link "can"

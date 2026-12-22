@@ -5328,6 +5328,11 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         raw_neopixels,
         &mut e,
     );
+    warnings.extend(
+        neopixels
+            .iter()
+            .filter_map(|n| n.dark_warning(&devices[n.device].name)),
+    );
     let stepper_mirror = stepper_mirror::resolve(
         &devices,
         &mut find,
