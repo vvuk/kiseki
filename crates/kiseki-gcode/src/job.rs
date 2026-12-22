@@ -52,7 +52,9 @@
 
 use crate::extents::{ExtentsScan, PrintArea};
 use crate::objects::{Gate, ObjectBounds, ObjectCell, ObjectCommand, ObjectView};
-use crate::{Command, GcodeError, Interpreter, UnknownPolicy, fan_name, parse_line, temp_heater};
+use crate::plugin::{PluginSession, SessionNext, next_op, one_line, parse_line_with};
+use crate::{Command, GcodeError, Interpreter, UnknownPolicy, fan_name, temp_heater};
+use kiseki_api::ext::SessionOp;
 use kiseki_machine::{
     Machine, MachineError, QueueHealth, RangeWait, State, TempWait, TemperatureSource,
 };
@@ -435,6 +437,8 @@ pub struct JobOptions {
     /// Where the job's macros read the object fields `kiseki-gcode` does
     /// not read itself (the daemon's; [`crate::macros::ObjectSource`]).
     pub object_source: Option<crate::macros::ObjectSourceRef>,
+    /// Who serves the plugins' commands ([`crate::plugin`]).
+    pub plugins: Option<crate::plugin::PluginHostRef>,
 }
 
 impl Default for JobOptions {
@@ -447,6 +451,7 @@ impl Default for JobOptions {
             factors: crate::MotionFactors::default(),
             macro_job: false,
             object_source: None,
+            plugins: None,
         }
     }
 }
@@ -658,6 +663,7 @@ impl Job {
                 objects: Some(self.handle.objects.clone()),
                 moves_before_job: m.last_queued_move().0,
                 object_source: self.opts.object_source.clone(),
+                plugins: self.opts.plugins.clone(),
                 ..Interpreter::default()
             },
             opts: self.opts.clone(),
@@ -827,7 +833,7 @@ impl Runner<'_> {
                     Err(e) => Err(e),
                 }
             } else {
-                match parse_line(&buf) {
+                match parse_line_with(self.m.config(), &buf) {
                     Err(msg) => Err(GcodeError::Parse { line: line_no, msg }.to_string()),
                     Ok(None) => Ok(()),
                     Ok(Some(c)) => {
@@ -1133,6 +1139,12 @@ impl Runner<'_> {
                 }
                 Ok(Flow::Go)
             }
+            Command::Plugin { name, args } => {
+                let word = self.state_word();
+                let mut s = self.it.open_plugin(self.m, &name, &args, word)?;
+                self.session(&mut *s, cb)
+                    .map_err(|e| MachineError::Refused(format!("{name}: {e}")))
+            }
             c => {
                 if let Some(s) = self.it.execute(self.m, c)? {
                     self.output.push(s);
@@ -1140,6 +1152,111 @@ impl Runner<'_> {
                 Ok(Flow::Go)
             }
         }
+    }
+
+    /// Run a plugin command's session inside the job: between its
+    /// operations cancel, pause and console lines are served as between
+    /// file lines, so a paused job takes no operation until it resumes. An
+    /// error fails the line, and the job with it (motion stopped, heaters
+    /// and fans off, as for any failed line). The file's modes (`G90`,
+    /// `M83`, ...) are as before on every end.
+    fn session(
+        &mut self,
+        s: &mut dyn PluginSession,
+        cb: &mut dyn FnMut(&JobStatus),
+    ) -> Result<Flow, String> {
+        let modes = (self.it.absolute, self.it.relative_e);
+        let r = self.session_loop(s, cb);
+        (self.it.absolute, self.it.relative_e) = modes;
+        r
+    }
+
+    fn session_loop(
+        &mut self,
+        s: &mut dyn PluginSession,
+        cb: &mut dyn FnMut(&JobStatus),
+    ) -> Result<Flow, String> {
+        let mut silent = Duration::ZERO;
+        let ended = |s: &mut dyn PluginSession, f: Flow| {
+            s.end(match &f {
+                Flow::Fail(why) => why,
+                _ => "job cancelled",
+            });
+            Ok(f)
+        };
+        loop {
+            // Pause, cancel and console lines, and room for one item: as
+            // before every file line.
+            match self.room(cb) {
+                Flow::Go => {}
+                f => return ended(s, f),
+            }
+            if let Some(why) = crate::macros::machine_stop(self.m, false) {
+                return ended(s, Flow::Fail(why));
+            }
+            if let Err(why) = s.alive() {
+                s.end(&why);
+                return Err(why);
+            }
+            self.refresh(cb, false);
+            let op = match next_op(self.m, s, &mut silent)? {
+                None => continue,
+                Some(SessionNext::Done(r)) => {
+                    self.output.extend(r?);
+                    return Ok(Flow::Go);
+                }
+                Some(SessionNext::Op(op)) => op,
+            };
+            let from = self.output.len();
+            let r = match op {
+                SessionOp::Gcode(l) => one_line(&l).and_then(|()| self.session_line(&l, cb)),
+                SessionOp::Idle => self.session_exec(Command::WaitIdle, cb),
+                SessionOp::Home(p) => {
+                    crate::plugin::home_command(&p.axes).and_then(|c| self.session_exec(c, cb))
+                }
+                SessionOp::Move(p) => match self.it.move_pieces(self.m, &p) {
+                    Err(e) => Err(e),
+                    Ok(mut run) => loop {
+                        match run.step(self.m) {
+                            Ok(true) => match self.room(cb) {
+                                Flow::Go => {}
+                                f => break Ok(f),
+                            },
+                            Ok(false) => break Ok(Flow::Go),
+                            Err(e) => break Err(e.to_string()),
+                        }
+                    },
+                },
+                op => self.it.session_op(self.m, op).map(|o| {
+                    self.output.extend(o);
+                    Flow::Go
+                }),
+            };
+            match r {
+                Ok(Flow::Go) => {
+                    let out = self.output.get(from..).unwrap_or_default().to_vec();
+                    s.answer(self.m, Ok(out));
+                }
+                Ok(f) => return ended(s, f),
+                Err(e) => s.answer(self.m, Err(e)),
+            }
+        }
+    }
+
+    fn session_exec(&mut self, c: Command, cb: &mut dyn FnMut(&JobStatus)) -> Result<Flow, String> {
+        self.exec(c, cb).map_err(|e| e.to_string())
+    }
+
+    /// One G-code line of a session, run as a line of the file.
+    fn session_line(&mut self, l: &str, cb: &mut dyn FnMut(&JobStatus)) -> Result<Flow, String> {
+        if let Some((def, args)) = crate::macros::called(&self.m.config().macros, l) {
+            return self.run_macro(def, &args?, self.read.lines, cb);
+        }
+        let Some(c) = parse_line_with(self.m.config(), l)? else {
+            return Ok(Flow::Go);
+        };
+        self.it.lines += 1;
+        self.session_exec(c, cb)
     }
 
     /// [`Machine::wait_temperature`]'s rule (within the tolerance for the
@@ -1373,7 +1490,7 @@ impl Runner<'_> {
             let args = args.map_err(InjectError::Refused)?;
             return self.console_macro(def, &args);
         }
-        self.console_command(parse_line(line))
+        self.console_command(parse_line_with(self.m.config(), line))
     }
 
     /// A parsed console line, or a line a console macro yields (never a
@@ -1725,12 +1842,11 @@ impl Runner<'_> {
     }
 }
 
-/// What a refused console line was, for the message.
 /// Commands that wait for every queued move to run before they act (a
 /// flush point): the job runner drains before them ([`Runner::drain`]).
 /// A command that flushes only sometimes (pressure advance, input
 /// shaping) is not listed; it keeps its own wait.
-fn flushes(c: &Command) -> bool {
+pub(crate) fn flushes(c: &Command) -> bool {
     matches!(
         c,
         Command::WaitIdle
@@ -1739,6 +1855,7 @@ fn flushes(c: &Command) -> bool {
             | Command::Enable
             | Command::Disable
             | Command::ForceMove(..)
+            | Command::Plugin { .. }
             | Command::SetTmcField { .. }
             | Command::ZTiltAdjust
             | Command::StallGuardTune { .. }
@@ -1749,6 +1866,7 @@ fn flushes(c: &Command) -> bool {
     )
 }
 
+/// What a refused console line was, for the message.
 fn command_name(c: &Command) -> String {
     match c {
         Command::Move { .. } => "a move (G0/G1)".into(),
@@ -1779,6 +1897,7 @@ fn command_name(c: &Command) -> String {
         Command::VelocityLimit { .. } => "SET_VELOCITY_LIMIT".into(),
         Command::SelectTool(n) => format!("T{n}"),
         Command::Unknown(n) => format!("`{n}`"),
+        Command::Plugin { name, .. } => format!("the plugin command {name}"),
         Command::Object(_) => "an object label (EXCLUDE_OBJECT_DEFINE/_START/_END)".into(),
         _ => "this command".into(),
     }

@@ -235,6 +235,7 @@ fn enums() -> Value {
         ErrorCode::Unavailable,
         ErrorCode::Timeout,
         ErrorCode::Conflict,
+        ErrorCode::Forbidden,
     ];
     for v in &error_code {
         match v {
@@ -251,7 +252,8 @@ fn enums() -> Value {
             | ErrorCode::Unauthorized
             | ErrorCode::Unavailable
             | ErrorCode::Timeout
-            | ErrorCode::Conflict => {}
+            | ErrorCode::Conflict
+            | ErrorCode::Forbidden => {}
         }
     }
     for v in &TOPICS {
@@ -844,6 +846,30 @@ fn fixture() -> Value {
             from: 0,
             count: 4096,
         }),
+        Call::SessionOpen,
+        // Every operation, so the shape check sees them all (the daemon
+        // takes exactly one).
+        Call::SessionCall(ext::SessionCallParams {
+            session: 1,
+            gcode: Some("G1 X10 F6000".into()),
+            move_to: Some(ext::SessionMove {
+                x: Some(10.5),
+                y: Some(20.5),
+                z: Some(0.25),
+                e: Some(1.5),
+                feed: 100.0,
+            }),
+            pa: Some(ext::SessionPa {
+                advance: Some(0.045),
+                smooth_time: Some(0.02),
+            }),
+            idle: Some(Ack {}),
+            home: Some(HomeParams {
+                axes: vec!["x".into()],
+            }),
+        }),
+        Call::SessionClose(ext::SessionCloseParams { session: 1 }),
+        Call::MotionPosition,
     ];
     let model = model();
     let output = OutputResult {
@@ -1086,6 +1112,21 @@ fn fixture() -> Value {
                     r: Some(150.0),
                     late: false,
                 }],
+            }),
+            Call::SessionOpen => serde_json::to_value(ext::SessionOpenResult { session: 1 }),
+            Call::SessionCall(_) => serde_json::to_value(ext::SessionCallResult {
+                output: output.output.clone(),
+                machine: output.machine.clone(),
+            }),
+            Call::SessionClose(_) => serde_json::to_value(&output),
+            Call::MotionPosition => serde_json::to_value(ext::MotionPositionResult {
+                queued: ext::QueuedPosition {
+                    x: Some(10.5),
+                    y: Some(20.5),
+                    z: Some(0.25),
+                    e: 1.5,
+                },
+                live: some3(1.5),
             }),
             // The `setup.*` methods are not in `METHODS` (nor in `calls`).
             Call::Setup(_) => unreachable!("not in the fixture"),

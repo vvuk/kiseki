@@ -74,6 +74,8 @@ pub mod job;
 pub mod macros;
 pub mod objects;
 pub mod offset;
+pub mod outputs;
+pub mod plugin;
 #[cfg(feature = "sim")]
 pub mod sim;
 pub mod testprint;
@@ -268,6 +270,14 @@ pub enum Command {
         advance: Option<f64>,
         /// `SMOOTH_TIME=`, s.
         smooth_time: Option<f64>,
+    },
+    /// A plugin's command (`plugin.kdl`): run in a session by the plugin's
+    /// extension host ([`plugin`]).
+    Plugin {
+        /// Upper case.
+        name: String,
+        /// Its arguments, not bound yet.
+        args: Vec<Arg>,
     },
     /// SET_VELOCITY_LIMIT (absent values are kept; none: report).
     VelocityLimit {
@@ -2113,6 +2123,12 @@ pub struct Interpreter {
     /// itself ([`macros::ObjectSource`]; `None`: no daemon, those names
     /// are run-time errors).
     pub object_source: Option<macros::ObjectSourceRef>,
+    /// Who serves the plugins' commands (`None`: nobody, they fail "not
+    /// running").
+    pub plugins: Option<plugin::PluginHostRef>,
+    /// What the session that runs has set (`None`: no session, or one
+    /// inside a job, whose end turns everything off).
+    pub outputs: Option<outputs::Outputs>,
 }
 
 /// The check a macro makes between its steps ([`Interpreter::macro_check`]).
@@ -2171,6 +2187,8 @@ impl Default for Interpreter {
             retraction_depth: 0.0,
             moves_before_job: 0,
             object_source: None,
+            plugins: None,
+            outputs: None,
         }
     }
 }
@@ -2340,6 +2358,24 @@ pub fn format_position(m: &Machine) -> String {
     Interpreter::default().format_position(m)
 }
 
+/// A straight move in the machine's terms ([`Interpreter::plan_linear`]).
+pub(crate) struct Linear {
+    target: [Option<f64>; 3],
+    e: Option<f64>,
+    /// mm/s.
+    speed: f64,
+    /// [`Interpreter::offset_applied`] once it is queued.
+    applied: [f64; 3],
+    /// What it adds to the G-code E.
+    delta: Option<f64>,
+}
+
+impl Linear {
+    fn moves(&self) -> bool {
+        self.target.iter().any(Option::is_some) || self.e.is_some()
+    }
+}
+
 /// A G2/G3 arc planned and checked ([`Interpreter::arc_begin`]), queued
 /// one chord at a time ([`Interpreter::arc_step`]).
 #[derive(Debug)]
@@ -2376,7 +2412,23 @@ impl Interpreter {
                 | Command::Nothing
         ))
         .then(|| m.hold_busy());
-        let r = self.execute_inner(m, c);
+        let off = matches!(c, Command::TurnOffHeaters);
+        let set = self.outputs.as_ref().and_then(|o| o.before(m, &c));
+        let mut r = self.execute_inner(m, c);
+        if let Some(o) = &mut self.outputs {
+            if off {
+                o.heaters_off();
+            } else if let Some(set) = set {
+                match r {
+                    Err(_) => o.failed(m, set),
+                    Ok(_) => {
+                        if let Err(e) = o.accepted(m, set) {
+                            r = Err(e);
+                        }
+                    }
+                }
+            }
+        }
         self.forget_dropped_retraction(m);
         r
     }
@@ -2840,17 +2892,8 @@ impl Interpreter {
                 maximum,
             } => self.wait_range(m, source, minimum, maximum)?,
             Command::Nothing => {}
+            Command::Plugin { name, args } => return self.run_plugin(m, &name, &args),
             Command::Unknown(name) => {
-                // A plugin's command (the dispatch table's plugin entries,
-                // from the manifests): no extension host serves one yet,
-                // so the call fails as a command, never a fault
-                // (`docs/proposals/plugin-interface-proposal.md` "As built: P1a").
-                if let Some((p, _)) = m.config().plugin_command(&name) {
-                    return Err(MachineError::Refused(format!(
-                        "{name}: plugin {} is not running",
-                        p.name
-                    )));
-                }
                 let harmless = HARMLESS.contains(&name.as_str());
                 let note = |me: &mut Self| {
                     me.skipped += 1;
@@ -2990,6 +3033,25 @@ impl Interpreter {
         relative_e: bool,
         u: [f64; 3],
     ) -> Result<(), MachineError> {
+        let l = self.plan_linear(m, xyz, e, absolute, relative_e, u)?;
+        if l.moves() {
+            m.queue_move(l.target, l.e, l.speed)
+                .map_err(|err| self.name_the_hop(err))?;
+        }
+        self.linear_queued(&l);
+        Ok(())
+    }
+
+    /// The machine move of [`Self::linear`]; changes nothing.
+    fn plan_linear(
+        &self,
+        m: &Machine,
+        xyz: [Option<f64>; 3],
+        e: Option<f64>,
+        absolute: bool,
+        relative_e: bool,
+        u: [f64; 3],
+    ) -> Result<Linear, MachineError> {
         let q = m.queued_pose()?;
         let homed = m.homed();
         let mut target = [None; 3];
@@ -3038,17 +3100,24 @@ impl Interpreter {
             };
             q[3] + d * flow
         });
-        if target.iter().any(Option::is_some) || e_target.is_some() {
-            let speed = self.feed / 60.0 * if has_xyz { f.speed_ratio() } else { 1.0 };
-            m.queue_move(target, e_target, speed)
-                .map_err(|err| self.name_the_hop(err))?;
+        Ok(Linear {
+            target,
+            e: e_target,
+            speed: self.feed / 60.0 * if has_xyz { f.speed_ratio() } else { 1.0 },
+            applied,
+            delta,
+        })
+    }
+
+    /// `l` (or its first piece) is queued.
+    fn linear_queued(&mut self, l: &Linear) {
+        if l.moves() {
             self.moves += 1;
-            self.offset_applied = applied;
+            self.offset_applied = l.applied;
         }
-        if let Some(d) = delta {
+        if let Some(d) = l.delta {
             self.e += d;
         }
-        Ok(())
     }
 
     /// G2/G3, first half: the arc from the queued logical position, cut
@@ -3517,7 +3586,8 @@ impl Interpreter {
             })?;
             return self.run_macro(m, def, &args, line_no);
         }
-        let Some(c) = parse_line(line).map_err(|msg| GcodeError::Parse { line: line_no, msg })?
+        let Some(c) = plugin::parse_line_with(m.config(), line)
+            .map_err(|msg| GcodeError::Parse { line: line_no, msg })?
         else {
             return Ok(None);
         };

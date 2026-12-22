@@ -134,7 +134,9 @@ fn the_example_sim_config_loads_with_its_plugin() {
     let s = c.summary();
     assert!(
         s.contains("plugin example 0.1.0 (MPL-2.0, api 0)")
-            && s.contains("needs: moves the machine, reads the accelerometer")
+            && s.contains(
+                "needs: moves the machine, sets its heaters and fans, reads the accelerometer"
+            )
             && s.contains("commands: EXAMPLE_SWEEP, EXAMPLE_RESET"),
         "{s}"
     );

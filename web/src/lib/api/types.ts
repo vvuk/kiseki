@@ -55,6 +55,7 @@ export const ERROR_CODES = [
   'unavailable',
   'timeout',
   'conflict',
+  'forbidden',
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 export const TOPICS = ['event', 'console', 'job', 'objects'] as const;
@@ -857,6 +858,27 @@ export interface AccelDataResult {
   reads: AccelReadRow[];
 }
 
+export interface SessionCallParams {
+  session: number;
+  gcode?: string;
+  /** Absolute, machine coordinates; feed mm/s. */
+  move?: { x?: number; y?: number; z?: number; e?: number; feed: number };
+  pa?: { advance?: number; smooth_time?: number };
+  idle?: Empty;
+  home?: { axes: string[] };
+}
+export interface SessionCallResult {
+  /** The line's output; empty for the other operations. */
+  output: string[];
+  machine: string;
+}
+export interface MotionPositionResult {
+  /** Where the queue ends. */
+  queued: { x: N; y: N; z: N; e: number };
+  /** Where the toolhead is. */
+  live: { x: N; y: N; z: N };
+}
+
 export interface HeaterCalibrateResult {
   heater: string;
   model: HeaterModel;
@@ -1275,6 +1297,14 @@ export interface Methods {
   'accel.record': { params: AccelRecordParams; result: AccelRecordResult };
   /** Rows of the last recording, at most 4096 per call. */
   'accel.data': { params: AccelDataParams; result: AccelDataResult };
+  /** Hold the command queue for a series of `session.call`s; machine.abort ends it. */
+  'session.open': { params: Empty; result: { session: number } };
+  /** Exactly one operation; answered when accepted (a move: queued), `idle` and `home` when finished. */
+  'session.call': { params: SessionCallParams; result: SessionCallResult };
+  /** After the calls before it; answered when the motion has finished. */
+  'session.close': { params: { session: number }; result: OutputResult };
+  /** Machine coordinates, null for an axis not homed. */
+  'motion.position': { params: Empty; result: MotionPositionResult };
 }
 export type Method = keyof Methods;
 

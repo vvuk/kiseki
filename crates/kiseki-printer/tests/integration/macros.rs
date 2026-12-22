@@ -630,8 +630,8 @@ fn reconnect_and_shutdown_during_a_console_wait() {
     assert!(r.sim.lock().unwrap().is_none());
 }
 
-/// The example plugin (`configs/sim/ender3-plugin.kdl`): no extension
-/// host exists yet, so each of its commands fails as a command (from the
+/// The example plugin (`configs/sim/ender3-plugin.kdl`): nothing
+/// serves it, so each of its commands fails as a command (from the
 /// console, from a macro, in a file job) and the machine stays ready;
 /// `macros.list` carries its commands beside the macros.
 #[test]

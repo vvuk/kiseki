@@ -36,10 +36,12 @@ pub const STREAM_SOURCES: &[&str] = &["accel"];
 pub const STAGE_KINDS: &[&str] = &["motor-offset"];
 
 /// What a plugin may call (`needs`): anything else is refused when the
-/// extension host exists. Not a sandbox (section 3).
+/// extension host calls it. Not a sandbox (section 3).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Need {
-    /// `motion`: sessions that move, home and run G-code.
+    /// `motion`: every method that changes the machine (sessions, G-code,
+    /// heaters, fans, jobs), except a G-code line that does what another
+    /// word is for.
     Motion,
     /// `excite`: the excitation generator (`session.call {excite}`).
     Excite,
@@ -103,7 +105,7 @@ impl Need {
     /// What it lets the plugin do, in words (`ks-printer check`).
     pub fn describe(&self) -> String {
         match self {
-            Need::Motion => "moves the machine".into(),
+            Need::Motion => "moves the machine, sets its heaters and fans".into(),
             Need::Excite => "shakes the machine (excitation)".into(),
             Need::Stream(s) if s == "accel" => "reads the accelerometer".into(),
             Need::Stream(s) => format!("reads the {s} stream"),
@@ -213,6 +215,20 @@ pub struct PluginCommand {
     pub origin: Origin,
 }
 
+impl PluginCommand {
+    /// Bind a call's arguments: every parameter with its value, in
+    /// manifest order, by the rules of a macro's
+    /// ([`macros::MacroDef::bind`]).
+    pub fn bind(
+        &self,
+        args: &[macros::Arg],
+        default: impl FnMut(&macros::Expr) -> Result<Value, String>,
+    ) -> Result<Vec<(String, Value)>, String> {
+        let v = macros::bind_params(&self.name, &self.params, args, default)?;
+        Ok(self.params.iter().map(|p| p.name.clone()).zip(v).collect())
+    }
+}
+
 /// A parsed `plugin.kdl`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Manifest {
@@ -259,6 +275,20 @@ pub struct PluginConfig {
 }
 
 impl PluginConfig {
+    /// Whether `other` is the same plugin with the same options and
+    /// manifest, wherever its nodes now stand in their files.
+    pub fn same(&self, other: &Self) -> bool {
+        let bare = |p: &Self| {
+            let mut p = p.clone();
+            p.origin = Origin::default();
+            for c in &mut p.manifest.commands {
+                c.origin = Origin::default();
+            }
+            p
+        };
+        bare(self) == bare(other)
+    }
+
     /// What `ks-printer check` says about it: the plugin, what it may do,
     /// what it declares, its options (several lines, no final newline).
     pub fn summary(&self) -> String {

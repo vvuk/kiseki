@@ -1,0 +1,455 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Sessions (`session.*`, `motion.position`: any client) and the extension
+//! host protocol (`ext.*`: only between the daemon and a plugin's host).
+//!
+//! A host speaks the envelope of the daemon API, one JSON message per
+//! frame, with these additions:
+//!
+//! ```text
+//! host -> daemon   {"id":1,"method":"ext.hello","params":{"plugin":"tune","version":"1.0"}}
+//!                  {"method":"ext.yield","params":{"seen":4,"until":12.5}}      (no answer)
+//!                  {"method":"ext.log","params":{"level":"info","message":"x"}} (no answer)
+//!                  {"id":2,"method":"session.call","params":{"session":3,"gcode":"G1 X10"}}
+//! daemon -> host   {"id":1,"method":"ext.invoke","params":{"command":"TUNE","params":{"N":3},"session":3}}
+//!                  {"method":"ext.cancel","params":{"session":3,"reason":"..."}}
+//!                  {"method":"ext.tick","params":{"now":12.5}}
+//! host -> daemon   {"id":1,"result":{"output":["done"]}}     (the command returned)
+//! ```
+//!
+//! The ids of the two directions are separate. **The yield rule**: after
+//! reading what the daemon sent, a host works until nothing is ready and
+//! then sends `ext.yield`; it works again only when it is sent something.
+//! In a virtual world the daemon holds time still until the yield.
+
+use crate::{Ack, ApiError, Call, ErrorCode, HomeParams, Level, Response, parse_request};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+/// `session.open` -> the session's number, once it has the command thread.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionOpenResult {
+    /// Names the session in `session.call` and `session.close`.
+    pub session: u64,
+}
+
+/// `session.close` parameters.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionCloseParams {
+    /// The session.
+    pub session: u64,
+}
+
+/// `session.call` parameters: the session and exactly one operation.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SessionCallParams {
+    /// The session.
+    pub session: u64,
+    /// One G-code line (a macro call included).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gcode: Option<String>,
+    /// A linear move.
+    #[serde(default, rename = "move", skip_serializing_if = "Option::is_none")]
+    pub move_to: Option<SessionMove>,
+    /// Pressure advance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pa: Option<SessionPa>,
+    /// Wait until everything queued has run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle: Option<Ack>,
+    /// Home axes (none given: all).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home: Option<HomeParams>,
+}
+
+/// `session.call {move}`: absolute, in machine coordinates (no G-code
+/// offset, no `G92`, no speed or flow factor); axes not given stay.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SessionMove {
+    /// mm.
+    #[serde(default)]
+    pub x: Option<f64>,
+    /// mm.
+    #[serde(default)]
+    pub y: Option<f64>,
+    /// mm.
+    #[serde(default)]
+    pub z: Option<f64>,
+    /// Filament, mm (absolute, as `motion.position`'s `queued.e`).
+    #[serde(default)]
+    pub e: Option<f64>,
+    /// mm/s.
+    pub feed: f64,
+}
+
+/// `session.call {pa}`: absent values are kept.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SessionPa {
+    /// s.
+    #[serde(default)]
+    pub advance: Option<f64>,
+    /// s.
+    #[serde(default)]
+    pub smooth_time: Option<f64>,
+}
+
+/// The operation of a `session.call`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SessionOp {
+    /// One G-code line.
+    Gcode(String),
+    /// A move.
+    Move(SessionMove),
+    /// Pressure advance.
+    Pa(SessionPa),
+    /// Drain the queue.
+    Idle,
+    /// Home.
+    Home(HomeParams),
+}
+
+impl SessionCallParams {
+    /// The one operation, or why there is not exactly one.
+    pub fn op(self) -> Result<SessionOp, ApiError> {
+        let mut ops = [
+            self.gcode.map(SessionOp::Gcode),
+            self.move_to.map(SessionOp::Move),
+            self.pa.map(SessionOp::Pa),
+            self.idle.map(|_| SessionOp::Idle),
+            self.home.map(SessionOp::Home),
+        ]
+        .into_iter()
+        .flatten();
+        match (ops.next(), ops.next()) {
+            (Some(op), None) => Ok(op),
+            _ => Err(ApiError::new(
+                ErrorCode::BadRequest,
+                "session.call: give exactly one of gcode, move, pa, idle, home",
+            )),
+        }
+    }
+}
+
+/// `session.call` -> the operation was accepted (`idle`, `home` and a line
+/// that waits: has finished).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionCallResult {
+    /// The line's output (M114, notes); empty for the other operations.
+    pub output: Vec<String>,
+    /// The machine state afterwards, as text.
+    pub machine: String,
+}
+
+/// `motion.position` -> both views, machine coordinates; an axis that is
+/// not homed is `null`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MotionPositionResult {
+    /// Where the queue ends.
+    pub queued: QueuedPosition,
+    /// Where the toolhead is.
+    pub live: crate::objects::Axes3Opt,
+}
+
+/// The queued view of `motion.position`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QueuedPosition {
+    /// mm.
+    pub x: Option<f64>,
+    /// mm.
+    pub y: Option<f64>,
+    /// mm.
+    pub z: Option<f64>,
+    /// Filament, mm.
+    pub e: f64,
+}
+
+// ------------------------------------------------------------ host protocol
+
+/// `ext.hello`: the host's first message.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExtHelloParams {
+    /// The plugin it serves (the manifest's name).
+    pub plugin: String,
+    /// The host's own version, for the log.
+    #[serde(default)]
+    pub version: String,
+}
+
+/// `ext.hello` -> what the host needs to start.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExtHelloResult {
+    /// Daemon time now, seconds.
+    pub now: f64,
+    /// Virtual time: the daemon holds time still while the host works, so
+    /// the host must do its work before it yields (no worker processes).
+    pub lockstep: bool,
+    /// The plugin's options: the config's values or the defaults.
+    pub options: BTreeMap<String, Value>,
+}
+
+/// `ext.yield`: nothing is ready; the host waits to be sent something.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ExtYieldParams {
+    /// Messages the host has read so far, all of them counted. A yield
+    /// that has not seen everything sent does not count: the host is about
+    /// to read more.
+    pub seen: u64,
+    /// Daemon time of the host's next timer (`null`: none): an `ext.tick`
+    /// comes then.
+    #[serde(default)]
+    pub until: Option<f64>,
+}
+
+/// `ext.log`: an event under the plugin's name.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExtLogParams {
+    /// Its level.
+    pub level: Level,
+    /// Its text.
+    pub message: String,
+}
+
+/// `ext.invoke`: run a command of the manifest. Its response ends the
+/// command and its session.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExtInvokeParams {
+    /// The command.
+    pub command: String,
+    /// Every parameter of the manifest: number, bool or string.
+    pub params: BTreeMap<String, Value>,
+    /// The session opened for it.
+    pub session: u64,
+}
+
+/// The result of an `ext.invoke`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ExtInvokeResult {
+    /// The command's output lines.
+    #[serde(default)]
+    pub output: Vec<String>,
+}
+
+/// `ext.cancel`: the session has ended; its command should clean up. Calls
+/// in it are refused.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExtCancelParams {
+    /// The session.
+    pub session: u64,
+    /// Why.
+    pub reason: String,
+}
+
+/// `ext.tick`: the time of the last yield's `until` has come.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExtTickParams {
+    /// Daemon time now, never before that `until`.
+    pub now: f64,
+}
+
+/// A message to a host other than the API's own.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ToHost {
+    /// A request; the host answers with this id.
+    Invoke(u64, ExtInvokeParams),
+    /// No answer.
+    Cancel(ExtCancelParams),
+    /// No answer.
+    Tick(ExtTickParams),
+}
+
+impl ToHost {
+    /// One line of JSON (no newline).
+    pub fn to_line(&self) -> String {
+        match self {
+            Self::Invoke(id, p) => {
+                serde_json::json!({"id": id, "method": "ext.invoke", "params": p})
+            }
+            Self::Cancel(p) => serde_json::json!({"method": "ext.cancel", "params": p}),
+            Self::Tick(p) => serde_json::json!({"method": "ext.tick", "params": p}),
+        }
+        .to_string()
+    }
+
+    /// The other direction (a host reads it); `None`: not one of these.
+    pub fn parse(text: &str) -> Option<Self> {
+        let mut v: Value = serde_json::from_str(text).ok()?;
+        let p = v.get_mut("params").map(Value::take)?;
+        match v.get("method")?.as_str()? {
+            "ext.invoke" => Some(Self::Invoke(
+                v.get("id")?.as_u64()?,
+                serde_json::from_value(p).ok()?,
+            )),
+            "ext.cancel" => serde_json::from_value(p).ok().map(Self::Cancel),
+            "ext.tick" => serde_json::from_value(p).ok().map(Self::Tick),
+            _ => None,
+        }
+    }
+}
+
+/// A message from a host.
+#[derive(Debug, Clone, PartialEq)]
+pub enum FromHost {
+    /// `ext.hello` with its request id.
+    Hello(u64, ExtHelloParams),
+    /// `ext.yield`.
+    Yield(ExtYieldParams),
+    /// `ext.log`.
+    Log(ExtLogParams),
+    /// The answer to an `ext.invoke`.
+    Answer(Response),
+    /// A request of the daemon API.
+    Call(u64, Call),
+    /// Not understood: the answer to give, with the id if it had one.
+    Bad(Option<u64>, ApiError),
+}
+
+impl FromHost {
+    /// Parse one message.
+    pub fn parse(text: &str) -> Self {
+        let bad = |id, m: String| Self::Bad(id, ApiError::new(ErrorCode::BadRequest, m));
+        let mut v: Value = match serde_json::from_str(text) {
+            Ok(v) => v,
+            Err(e) => return bad(None, format!("not JSON: {e}")),
+        };
+        let id = v.get("id").and_then(Value::as_u64);
+        let Some(method) = v.get("method").and_then(Value::as_str).map(str::to_string) else {
+            // Without parameters it is an answer, and one that is not
+            // understood fails the request it names, instead of leaving it
+            // open for ever.
+            let answer = id.is_some() && v.get("params").is_none();
+            let r = match v.get("result").is_some() || v.get("error").is_some() {
+                true => serde_json::from_value(v).map_err(|e| e.to_string()),
+                false => Err("it has no result and no error".into()),
+            };
+            return match r {
+                Ok(r) => Self::Answer(r),
+                Err(e) if answer => Self::Answer(Response {
+                    id,
+                    result: None,
+                    error: Some(ApiError::new(
+                        ErrorCode::BadRequest,
+                        format!("its host's answer is not understood: {e}"),
+                    )),
+                    seq: None,
+                }),
+                Err(e) => bad(id, format!("neither a request nor an answer: {e}")),
+            };
+        };
+        if !method.starts_with("ext.") {
+            return match parse_request(text) {
+                Ok((id, c)) => Self::Call(id, c),
+                Err((id, e)) => Self::Bad(id, e),
+            };
+        }
+        let p = v.get_mut("params").map(Value::take).unwrap_or_default();
+        let r = match (method.as_str(), id) {
+            ("ext.hello", Some(id)) => serde_json::from_value(p).map(|p| Self::Hello(id, p)),
+            ("ext.hello", None) => return bad(None, "ext.hello: no id".into()),
+            ("ext.yield", _) => serde_json::from_value(p).map(Self::Yield),
+            ("ext.log", _) => serde_json::from_value(p).map(Self::Log),
+            _ => {
+                return Self::Bad(
+                    id,
+                    ApiError::new(
+                        ErrorCode::UnknownMethod,
+                        format!("unknown method `{method}`"),
+                    ),
+                );
+            }
+        };
+        r.unwrap_or_else(|e| bad(id, format!("{method}: params: {e}")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_call_has_exactly_one_operation() {
+        let p = |t: &str| serde_json::from_str::<SessionCallParams>(t).unwrap().op();
+        assert_eq!(
+            p(r#"{"session":1,"gcode":"G28"}"#).unwrap(),
+            SessionOp::Gcode("G28".into())
+        );
+        assert_eq!(p(r#"{"session":1,"idle":{}}"#).unwrap(), SessionOp::Idle);
+        assert_eq!(
+            p(r#"{"session":1,"move":{"x":1,"feed":50}}"#).unwrap(),
+            SessionOp::Move(SessionMove {
+                x: Some(1.0),
+                feed: 50.0,
+                ..Default::default()
+            })
+        );
+        for t in [
+            r#"{"session":1}"#,
+            r#"{"session":1,"warp":{}}"#,
+            r#"{"session":1,"idle":{},"gcode":"G28"}"#,
+        ] {
+            assert_eq!(p(t).unwrap_err().code, ErrorCode::BadRequest, "{t}");
+        }
+    }
+
+    #[test]
+    fn host_messages_round_trip_and_bad_ones_are_named() {
+        for m in [
+            ToHost::Invoke(
+                4,
+                ExtInvokeParams {
+                    command: "TUNE".into(),
+                    params: [("N".to_string(), Value::from(3))].into(),
+                    session: 9,
+                },
+            ),
+            ToHost::Cancel(ExtCancelParams {
+                session: 9,
+                reason: "x".into(),
+            }),
+            ToHost::Tick(ExtTickParams { now: 1.5 }),
+        ] {
+            assert_eq!(ToHost::parse(&m.to_line()), Some(m));
+        }
+        let f = FromHost::parse;
+        assert!(matches!(
+            f(r#"{"id":1,"method":"ext.hello","params":{"plugin":"a"}}"#),
+            FromHost::Hello(1, _)
+        ));
+        assert_eq!(
+            f(r#"{"method":"ext.yield","params":{"seen":2}}"#),
+            FromHost::Yield(ExtYieldParams {
+                seen: 2,
+                until: None
+            })
+        );
+        assert!(matches!(
+            f(r#"{"id":1,"method":"estop"}"#),
+            FromHost::Call(1, Call::Estop)
+        ));
+        assert!(matches!(
+            f(r#"{"id":1,"result":{}}"#),
+            FromHost::Answer(Response { id: Some(1), .. })
+        ));
+        // An answer that is not understood fails the request it names.
+        for t in [
+            r#"{"id":7,"result":{},"error":"text"}"#,
+            r#"{"id":7,"output":[]}"#,
+        ] {
+            assert!(
+                matches!(f(t), FromHost::Answer(Response { id: Some(7), error: Some(e), .. })
+                    if e.message.contains("not understood")),
+                "{t}"
+            );
+        }
+        for (t, code) in [
+            ("{", ErrorCode::BadRequest),
+            (r#"{"id":7,"params":{}}"#, ErrorCode::BadRequest),
+            (r#"{"method":"ext.yield"}"#, ErrorCode::BadRequest),
+            (r#"{"id":1,"method":"ext.warp"}"#, ErrorCode::UnknownMethod),
+        ] {
+            assert!(matches!(f(t), FromHost::Bad(_, e) if e.code == code), "{t}");
+        }
+    }
+}

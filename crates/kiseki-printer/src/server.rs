@@ -1640,7 +1640,7 @@ fn http_status(code: ErrorCode) -> &'static str {
         ErrorCode::NotFound | ErrorCode::Unavailable => "404 Not Found",
         ErrorCode::Timeout => "504 Gateway Timeout",
         ErrorCode::TooLarge => "413 Content Too Large",
-        ErrorCode::Refused => "403 Forbidden",
+        ErrorCode::Refused | ErrorCode::Forbidden => "403 Forbidden",
         ErrorCode::Unauthorized => "401 Unauthorized",
         ErrorCode::Fault | ErrorCode::Cancelled | ErrorCode::Io => "500 Internal Server Error",
     }

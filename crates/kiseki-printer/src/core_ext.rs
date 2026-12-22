@@ -1,0 +1,1428 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Sessions and extension hosts
+//! (`docs/proposals/extensions-proposal.md` sections 2, 5 and 6).
+//!
+//! **A session** is the command thread lent to one client: its
+//! `session.call`s run there one at a time, answered when accepted
+//! (`kiseki_gcode::plugin`). At most one is open ([`Sessions`]): opened by
+//! a queued `session.open`, or for a plugin's command when a line calls it.
+//! The intake puts calls into its inbox ([`intake`]); the command thread
+//! takes them ([`Held`]). [`end`] ends it from any daemon thread: every
+//! call in it is answered `cancelled`, later ones are refused, and the
+//! command thread, which looks at least every 100 ms, stops the motion.
+//!
+//! **A host** ([`DaemonHandle::attach_host`]) is the process that serves
+//! one plugin, behind a [`HostIo`]. Its **bridge** is a thread of the
+//! daemon's clock: it speaks the host protocol (`kiseki_api::ext`), is the
+//! host's client of the daemon API, and refuses what the plugin's `needs`
+//! do not declare ([`ACCESS`], [`line_access`]).
+//!
+//! In a virtual world the bridge reads the host with the world's run token
+//! held, so time stands still until the host yields: what a host does
+//! takes no virtual time and its requests arrive at one virtual instant,
+//! whatever the real speed. On a real clock a second thread reads the host
+//! as messages come, and the yields only tell a working host from a hung
+//! one. That thread keeps the watch, because the bridge may be stuck in
+//! [`HostIo::send`] behind a host that does not read.
+//!
+//! Lock order: `hosts`, then `sessions` and `plugins`; the queue and inbox
+//! locks are never taken with any of them held.
+
+use super::*;
+use kiseki_api::ext::{
+    ExtCancelParams, ExtHelloParams, ExtHelloResult, ExtInvokeParams, ExtInvokeResult,
+    ExtTickParams, ExtYieldParams, FromHost, MotionPositionResult, QueuedPosition,
+    SessionCallResult, SessionOp, SessionOpenResult, ToHost,
+};
+use kiseki_config::macros::Value as PluginValue;
+use kiseki_config::plugin::{Need, PluginConfig};
+use kiseki_gcode::outputs::Beside;
+use kiseki_gcode::plugin::{PluginCall, PluginHost, PluginHostRef, PluginSession, SessionNext};
+
+/// Calls that may wait in a session; one more is refused `busy`.
+const CALLS_BOUND: usize = 64;
+/// Messages that may wait for a host; one more and it has failed.
+const HOST_BOUND: usize = 4096;
+/// Log lines of hosts are dropped while this much waits for the intake.
+const LOG_BOUND: usize = 1024;
+/// A tick comes at least this long after the yield that asked for it: a
+/// host asking for a time already past cannot hold virtual time still.
+const TICK_MIN: Duration = Duration::from_millis(1);
+/// How often the reader of a real host looks whether the bridge has ended.
+const READ_POLL: Duration = Duration::from_millis(500);
+
+/// The largest message a host may send, bytes (a client's limit).
+pub const MAX_HOST_MESSAGE: usize = crate::server::MAX_REQUEST;
+
+/// One message to or from an extension host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HostMessage {
+    /// A line of JSON without the newline.
+    Text(String),
+    /// A binary frame. Counts in `ext.yield`'s `seen` as a text does. None
+    /// is sent yet, and one from a host is refused.
+    Binary(Vec<u8>),
+}
+
+impl HostMessage {
+    fn len(&self) -> usize {
+        match self {
+            Self::Text(t) => t.len(),
+            Self::Binary(b) => b.len(),
+        }
+    }
+}
+
+/// The connection to one extension host: whole messages each way. The
+/// calls block in real time, never on a clock.
+pub trait HostIo: Send + Sync {
+    /// Send one message. May block while the host does not read, until
+    /// [`Self::close`].
+    fn send(&self, message: &HostMessage) -> std::io::Result<()>;
+    /// The next message; `None`: none within `wait`. An error: the host
+    /// has gone. A message larger than [`MAX_HOST_MESSAGE`] is an error
+    /// too, given before more than that is read into memory.
+    fn recv(&self, wait: Duration) -> std::io::Result<Option<HostMessage>>;
+    /// End it: both calls fail from now on, one that blocks included, and
+    /// a process behind it is killed. Called from another thread than the
+    /// one that sends.
+    fn close(&self);
+}
+
+/// How long a host may work without yielding, in real time, before it
+/// counts as hung.
+#[derive(Debug, Clone, Copy)]
+pub struct HostLimits {
+    /// While one of its sessions is open; in a virtual world always (below
+    /// the world's own watchdog).
+    pub in_session: Duration,
+    /// Otherwise.
+    pub idle: Duration,
+}
+
+impl Default for HostLimits {
+    fn default() -> Self {
+        Self {
+            in_session: Duration::from_secs(10),
+            idle: Duration::from_secs(60),
+        }
+    }
+}
+
+// ----------------------------------------------------------------- sessions
+
+/// The open session, if any ([`Shared::sessions`]).
+#[derive(Default)]
+pub(super) struct Sessions {
+    last: u64,
+    open: Option<Open>,
+    /// The last one that ended, and why.
+    ended: Option<(u64, String)>,
+}
+
+impl Sessions {
+    fn begin(&mut self, owner: ClientId, command: bool) -> Result<u64, String> {
+        if let Some(o) = &self.open {
+            // Only a line of a session gets here: one command thread.
+            return Err(format!(
+                "session {} is open; a session cannot start another plugin command",
+                o.id
+            ));
+        }
+        self.last += 1;
+        self.open = Some(Open {
+            id: self.last,
+            owner,
+            command,
+            inbox: VecDeque::new(),
+            current: None,
+            close: None,
+            closing: false,
+            broken: None,
+            returning: false,
+            cancel_to: 0,
+            heard: false,
+            beside: BTreeMap::new(),
+            others: BTreeMap::new(),
+            moves: 0,
+            other_calls: 0,
+        });
+        Ok(self.last)
+    }
+}
+
+struct Open {
+    id: u64,
+    owner: ClientId,
+    /// Opened for a plugin's command: it ends with the command.
+    command: bool,
+    inbox: VecDeque<Req>,
+    /// The operation that runs.
+    current: Option<Current>,
+    /// The `session.close` it ends with.
+    close: Option<u64>,
+    /// Its end is in the inbox: nothing more is taken.
+    closing: bool,
+    /// Why it was ended before its time.
+    broken: Option<String>,
+    /// Its host's answer to the command is on its way to the inbox.
+    returning: bool,
+    /// Calls received up to this number ([`received`]) are not run: one
+    /// before them was refused.
+    cancel_to: u64,
+    /// Its owner has sent something since the last look.
+    heard: bool,
+    /// The heater targets its owner set beside it.
+    beside: BTreeMap<String, Beside>,
+    /// The heaters another client has set, and when last.
+    others: BTreeMap<String, Instant>,
+    /// Moves run, and other operations.
+    moves: u64,
+    other_calls: u64,
+}
+
+struct Current {
+    id: u64,
+    /// For the console log: a line of G-code, or what the operation is.
+    text: String,
+    /// Logged when it succeeds too: a line of G-code that is not a move.
+    logged: bool,
+}
+
+impl Current {
+    fn new(id: u64, op: &SessionOp) -> (Self, bool) {
+        let json = |name: &str, v: serde_json::Result<Value>| {
+            format!("session.call {name} {}", v.unwrap_or_default())
+        };
+        let (text, is_move, logged) = match op {
+            SessionOp::Gcode(l) => {
+                let m = matches!(
+                    kiseki_gcode::parse_line(l),
+                    Ok(Some(Command::Move { .. } | Command::Arc { .. }))
+                );
+                (l.clone(), m, !m)
+            }
+            SessionOp::Move(p) => (json("move", serde_json::to_value(p)), true, false),
+            SessionOp::Pa(p) => (json("pa", serde_json::to_value(p)), false, false),
+            SessionOp::Idle => ("session.call idle".into(), false, false),
+            SessionOp::Home(p) => (json("home", serde_json::to_value(p)), false, false),
+        };
+        (Self { id, text, logged }, is_move)
+    }
+}
+
+enum Req {
+    Call(u64, SessionOp),
+    /// A call that is refused when its turn comes.
+    Refused(Option<u64>, ApiError),
+    Close(u64),
+    Returned(Result<Vec<String>, String>),
+}
+
+/// The number of the last item the intake has been given.
+fn received(s: &Shared) -> u64 {
+    let g = s.inbox.lock();
+    g.taken + g.items.len() as u64
+}
+
+/// The answer to a call received before the refusal of one before it.
+fn after_refusal() -> ApiError {
+    ApiError::new(
+        ErrorCode::Cancelled,
+        "session.call: not run: a call before it was refused",
+    )
+}
+
+/// `c` sent something: its session is not silent.
+pub(super) fn heard(s: &Shared, c: ClientId) {
+    if let Some(o) = s.sessions.lock().open.as_mut().filter(|o| o.owner == c) {
+        o.heard = true;
+    }
+}
+
+/// `c` sets `heater` beside its open session: note it (`None`: forget it).
+/// Returns the note before.
+pub(super) fn beside(s: &Shared, c: ClientId, heater: &str, to: Option<Beside>) -> Option<Beside> {
+    let mut g = s.sessions.lock();
+    let o = g.open.as_mut().filter(|o| o.owner == c)?;
+    match to {
+        Some(t) => o.beside.insert(heater.into(), t),
+        None => o.beside.remove(heater),
+    }
+}
+
+/// `c` has set `heater`: if a session of another client is open, the heater
+/// is no longer that session's.
+pub(super) fn set_by(s: &Shared, c: ClientId, heater: &str) {
+    let now = s.clock.now();
+    if let Some(o) = s.sessions.lock().open.as_mut().filter(|o| o.owner != c) {
+        o.others.insert(heater.into(), now);
+    }
+}
+
+/// Whether a request that was not understood names `session.call`.
+pub(super) fn is_session_call(text: &str) -> bool {
+    serde_json::from_str::<Value>(text)
+        .is_ok_and(|v| v.get("method").and_then(Value::as_str) == Some("session.call"))
+}
+
+/// A `session.call` refused before its session saw it: answered in its
+/// turn, so that the calls behind it are not run.
+pub(super) fn refused(s: &Shared, c: ClientId, id: Option<u64>, e: ApiError) {
+    let taken = {
+        let mut g = s.sessions.lock();
+        match g.open.as_mut().filter(|o| {
+            o.owner == c && !o.closing && o.broken.is_none() && o.inbox.len() < CALLS_BOUND
+        }) {
+            Some(o) => {
+                o.inbox.push_back(Req::Refused(id, e.clone()));
+                true
+            }
+            None => false,
+        }
+    };
+    match taken {
+        true => s.sessions.notify_all(),
+        false => s.respond(c, id, Err(e)),
+    }
+}
+
+/// `session.call` and `session.close` on the intake thread.
+pub(super) fn intake(s: &Shared, c: ClientId, id: u64, call: Call) {
+    let method = call.method();
+    let (sid, req) = match call {
+        Call::SessionClose(p) => (p.session, Req::Close(id)),
+        Call::SessionCall(p) => {
+            let sid = p.session;
+            match p.op() {
+                Ok(op) => (sid, Req::Call(id, op)),
+                Err(e) => return refused(s, c, Some(id), e),
+            }
+        }
+        _ => return,
+    };
+    let (at, last) = (s.intake_at.load(Ordering::SeqCst), received(s));
+    let refused = {
+        let mut g = s.sessions.lock();
+        let ended = match &g.ended {
+            Some((n, why)) if *n == sid => format!("has ended: {why}"),
+            _ => "is not open".to_string(),
+        };
+        match g.open.as_mut().filter(|o| o.id == sid && o.owner == c) {
+            None => Some((ErrorCode::State, ended)),
+            Some(Open {
+                broken: Some(why), ..
+            }) => Some((ErrorCode::State, format!("has ended: {why}"))),
+            Some(o) if o.closing => Some((ErrorCode::State, "is closing".into())),
+            Some(o) if o.command && matches!(req, Req::Close(_)) => Some((
+                ErrorCode::State,
+                "belongs to a command and ends when it returns".into(),
+            )),
+            Some(o) if at <= o.cancel_to && matches!(req, Req::Call(..)) => {
+                drop(g);
+                return s.respond(c, Some(id), Err(after_refusal()));
+            }
+            Some(o) if o.inbox.len() >= CALLS_BOUND => {
+                o.cancel_to = last;
+                Some((
+                    ErrorCode::Busy,
+                    format!("has {CALLS_BOUND} calls waiting; read the answers first"),
+                ))
+            }
+            Some(o) => {
+                o.closing = matches!(req, Req::Close(_));
+                o.inbox.push_back(req);
+                None
+            }
+        }
+    };
+    match refused {
+        None => s.sessions.notify_all(),
+        Some((code, why)) => {
+            let mut e = ApiError::new(code, format!("{method}: session {sid} {why}"));
+            if code == ErrorCode::State {
+                e.summary = Some(s.quick_summary());
+            }
+            s.respond(c, Some(id), Err(e));
+        }
+    }
+}
+
+/// Whether `r` answers the command that runs on the host `c`, once: only
+/// such an answer goes on to the intake.
+fn answers(s: &Shared, c: ClientId, r: &Response) -> bool {
+    let mut g = s.sessions.lock();
+    let Some(o) = g.open.as_mut().filter(|o| {
+        o.owner == c && o.command && Some(o.id) == r.id && !o.returning && o.broken.is_none()
+    }) else {
+        return false;
+    };
+    o.returning = true;
+    true
+}
+
+/// A host's answer to an `ext.invoke` (on the intake thread, so that it
+/// stays behind the calls the host sent before it). One that belongs to no
+/// open session is a cancelled command's: ignored.
+pub(super) fn returned(s: &Shared, c: ClientId, r: Response) {
+    {
+        let mut g = s.sessions.lock();
+        let Some(o) = g.open.as_mut().filter(|o| {
+            o.owner == c && o.command && Some(o.id) == r.id && !o.closing && o.broken.is_none()
+        }) else {
+            return;
+        };
+        let r = match r.into_result() {
+            Err(e) => Err(e.message),
+            Ok(Value::Null) => Ok(Vec::new()),
+            Ok(v) => serde_json::from_value::<ExtInvokeResult>(v)
+                .map(|r| r.output)
+                .map_err(|e| format!("its host's answer is not understood: {e}")),
+        };
+        o.closing = true;
+        o.inbox.push_back(Req::Returned(r));
+    }
+    s.sessions.notify_all();
+}
+
+/// End the open session `which` selects, from any daemon thread: its calls
+/// are answered `cancelled`, its host is told, and the command thread stops
+/// what it queued.
+pub(super) fn end(s: &Shared, which: impl Fn(u64, ClientId) -> bool, why: &str) {
+    let (id, owner, current, waiting) = {
+        let mut g = s.sessions.lock();
+        let Some(o) = g
+            .open
+            .as_mut()
+            .filter(|o| which(o.id, o.owner) && o.broken.is_none())
+        else {
+            return;
+        };
+        o.broken = Some(why.to_string());
+        let current = o.current.take();
+        let mut waiting: Vec<Option<u64>> = current.iter().map(|c| Some(c.id)).collect();
+        waiting.extend(o.inbox.drain(..).filter_map(|r| match r {
+            Req::Call(id, _) | Req::Close(id) => Some(Some(id)),
+            Req::Refused(id, _) => Some(id),
+            Req::Returned(_) => None,
+        }));
+        waiting.extend(o.close.take().map(Some));
+        (o.id, o.owner, current, waiting)
+    };
+    s.sessions.notify_all();
+    s.event(Level::Warn, format!("session {id} ended: {why}"));
+    let e = ApiError::new(ErrorCode::Cancelled, format!("session {id} ended: {why}"));
+    if let Some(c) = current.filter(|c| c.logged) {
+        console_entry(s, owner, c.text, Vec::new(), Some(e.clone()));
+    }
+    for r in waiting {
+        s.respond(owner, r, Err(e.clone()));
+    }
+    let hosts = lock(&s.hosts);
+    if let Some(a) = hosts.attached.values().find(|a| a.client == owner) {
+        let p = ExtCancelParams {
+            session: id,
+            reason: why.to_string(),
+        };
+        push(&a.out, HostMessage::Text(ToHost::Cancel(p).to_line()));
+    }
+}
+
+/// A client (or host) has left, `why`: its session is broken off, unless
+/// it had ended it itself (`session.close`, or its answer to the command).
+/// On the intake thread, so behind everything it sent.
+pub(super) fn client_left(s: &Shared, c: ClientId, why: &str) {
+    let drives = s
+        .sessions
+        .lock()
+        .open
+        .as_ref()
+        .is_some_and(|o| o.owner == c && !o.closing);
+    if drives {
+        s.session_gone.store(c.0, Ordering::SeqCst);
+        end(s, |_, o| o == c, why);
+    }
+}
+
+/// Why the session of a client whose connection closed ends.
+pub(super) const LEFT: &str = "its client left";
+
+/// Whether `c` owns the open session.
+pub(super) fn owns(s: &Shared, c: ClientId) -> bool {
+    s.sessions
+        .lock()
+        .open
+        .as_ref()
+        .is_some_and(|o| o.owner == c)
+}
+
+/// The open session, held by the command thread that runs it; dropped, it
+/// is over.
+struct Held {
+    s: Arc<Shared>,
+    id: u64,
+    /// The host that drives it, if one does.
+    host: Option<Arc<Monitor<Out>>>,
+}
+
+impl Held {
+    /// The session `id`, begun by this thread.
+    fn new(s: Arc<Shared>, id: u64, host: Option<Arc<Monitor<Out>>>) -> Held {
+        s.queue.lock().session_quiet = true;
+        Held { s, id, host }
+    }
+
+    /// Answer a refused call, and `cancelled` every call received before
+    /// that answer.
+    fn refuse(&self, id: Option<u64>, e: ApiError) {
+        let last = received(&self.s);
+        let Some((owner, calls)) = self.with(|o| {
+            o.cancel_to = last;
+            let mut calls = Vec::new();
+            o.inbox.retain(|r| {
+                calls.extend(match r {
+                    Req::Call(id, _) => Some(Some(*id)),
+                    Req::Refused(id, _) => Some(*id),
+                    Req::Close(_) | Req::Returned(_) => return true,
+                });
+                false
+            });
+            (o.owner, calls)
+        }) else {
+            return;
+        };
+        self.s.respond(owner, id, Err(e));
+        for id in calls {
+            self.s.respond(owner, id, Err(after_refusal()));
+        }
+    }
+
+    fn with<R>(&self, f: impl FnOnce(&mut Open) -> R) -> Option<R> {
+        let mut g = self.s.sessions.lock();
+        g.open.as_mut().filter(|o| o.id == self.id).map(f)
+    }
+}
+
+impl PluginSession for Held {
+    fn next(&mut self, wait: Duration) -> Option<SessionNext> {
+        let req = self
+            .s
+            .sessions
+            .wait_timeout(wait, |g| {
+                let o = g.open.as_mut()?;
+                if o.broken.is_some() {
+                    return Some(None);
+                }
+                let req = o.inbox.pop_front()?;
+                match &req {
+                    Req::Call(id, op) => {
+                        let (current, is_move) = Current::new(*id, op);
+                        o.current = Some(current);
+                        o.moves += u64::from(is_move);
+                        o.other_calls += u64::from(!is_move);
+                    }
+                    Req::Close(id) => o.close = Some(*id),
+                    Req::Refused(..) | Req::Returned(_) => {}
+                }
+                Some(Some(req))
+            })
+            .flatten()?;
+        Some(match req {
+            Req::Call(_, op) => SessionNext::Op(op),
+            Req::Close(_) => SessionNext::Done(Ok(Vec::new())),
+            Req::Returned(r) => SessionNext::Done(r),
+            Req::Refused(id, e) => {
+                self.refuse(id, e);
+                return None;
+            }
+        })
+    }
+
+    fn heard(&mut self) -> bool {
+        let timer = self
+            .host
+            .as_ref()
+            .is_some_and(|out| out.lock().until.is_some());
+        self.with(|o| std::mem::take(&mut o.heard)) == Some(true) || timer
+    }
+
+    fn answer(&mut self, m: &Machine, r: Result<Vec<String>, String>) {
+        let Some((owner, Some(c))) = self.with(|o| (o.owner, o.current.take())) else {
+            return;
+        };
+        let state = m.state();
+        let entry = |output, error| console_entry(&self.s, owner, c.text.clone(), output, error);
+        let e = match r {
+            Ok(output) => {
+                if c.logged {
+                    entry(output.clone(), None);
+                }
+                let r = SessionCallResult {
+                    output,
+                    machine: state.to_string(),
+                };
+                return self.s.respond(owner, Some(c.id), to_value(&r));
+            }
+            Err(e) if matches!(state, State::Faulted(_)) => ApiError::new(ErrorCode::Fault, e),
+            Err(e) => ApiError::new(ErrorCode::Refused, e),
+        };
+        entry(Vec::new(), Some(e.clone()));
+        self.refuse(Some(c.id), e);
+    }
+
+    fn alive(&self) -> Result<(), String> {
+        match self.with(|o| o.broken.clone()) {
+            Some(None) => Ok(()),
+            Some(Some(why)) => Err(why),
+            None => Err("the session is not open".into()),
+        }
+    }
+
+    fn blocking(&mut self, on: bool) -> Result<(), String> {
+        // Under the lock `machine.abort` marks the command with: an abort
+        // is either seen here or raises the machine's flag.
+        let mut q = self.s.queue.lock();
+        if on && q.aborted {
+            return Err(ABORTED.into());
+        }
+        q.session_quiet = !on;
+        Ok(())
+    }
+
+    fn end(&mut self, why: &str) {
+        let me = self.id;
+        end(&self.s, |id, _| id == me, why);
+    }
+
+    fn beside(&self) -> BTreeMap<String, Beside> {
+        self.with(|o| o.beside.clone()).unwrap_or_default()
+    }
+
+    fn others(&self) -> BTreeMap<String, Instant> {
+        self.with(|o| o.others.clone()).unwrap_or_default()
+    }
+
+    fn note(&self, text: &str) {
+        self.s
+            .event(Level::Warn, format!("session {}: {text}", self.id));
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        // A panic of the command thread, or a job ended by one: the calls
+        // are answered as for any broken session.
+        if self.with(|o| !o.closing && o.broken.is_none()) == Some(true) {
+            self.end("its command ended");
+        }
+        let over = {
+            let mut g = self.s.sessions.lock();
+            let over = g.open.take_if(|o| o.id == self.id);
+            if let Some(o) = &over {
+                let why = o.broken.clone();
+                g.ended = Some((self.id, why.unwrap_or_else(|| "it was closed".into())));
+            }
+            over
+        };
+        if let Some(o) = over {
+            self.s.event(
+                Level::Info,
+                format!(
+                    "session {} over: {} moves, {} other calls",
+                    o.id, o.moves, o.other_calls
+                ),
+            );
+        }
+        self.s.queue.lock().session_quiet = false;
+    }
+}
+
+impl CommandThread {
+    /// `session.open`: this thread is the session's until it ends.
+    pub(super) fn session(&mut self, m: &Machine, client: ClientId, id: u64) {
+        let s = self.s.clone();
+        // As before a plugin's command: nothing queued earlier is lost with
+        // the session. Every command ends at rest, so this does not wait.
+        if let Err(e) = m.wait_idle() {
+            let e = ApiError::new(ErrorCode::Refused, format!("session.open: {e}"));
+            return s.respond(client, Some(id), Err(e));
+        }
+        let begun = s.sessions.lock().begin(client, false);
+        let host = lock(&s.hosts)
+            .attached
+            .values()
+            .find(|a| a.client == client)
+            .map(|a| a.out.clone());
+        let mut h = match begun {
+            Ok(n) => Held::new(s.clone(), n, host),
+            Err(e) => {
+                let e = ApiError::new(ErrorCode::Refused, format!("session.open: {e}"));
+                return s.respond(client, Some(id), Err(e));
+            }
+        };
+        s.event(
+            Level::Info,
+            format!("session {} opened by client {}", h.id, client.0),
+        );
+        s.respond_ok(client, id, &SessionOpenResult { session: h.id });
+        // Answered, but it runs on (`heater.off_all`'s idle rule, the
+        // extrusion-minimum rule of `heater.set_target`).
+        *lock(&s.running_req) = Some((std::thread::current().id(), client, id));
+        // Left before the session was open: `disconnect` did not see it.
+        if s.sink(client).is_none() {
+            client_left(&s, client, LEFT);
+        }
+        self.it.macro_check = Some(self.stop_check());
+        let r = self.it.run_session(m, &mut h);
+        self.end_console_abort(m);
+        let close = h.with(|o| o.close.take()).flatten();
+        drop(h);
+        s.refresh(true, Some(client));
+        if let Some(close) = close {
+            let r = match r {
+                Ok(output) => to_value(&OutputResult {
+                    output,
+                    machine: m.state().to_string(),
+                }),
+                Err(e) if matches!(m.state(), State::Faulted(_)) => {
+                    Err(ApiError::new(ErrorCode::Fault, e))
+                }
+                Err(e) => Err(ApiError::new(ErrorCode::Refused, e)),
+            };
+            s.respond(client, Some(close), r);
+        }
+    }
+
+    /// After a `config.reload`: hosts whose plugin changed or is gone end.
+    pub(super) fn reload_plugins(&self, new: &PrinterConfig) {
+        *lock(&self.s.plugins) = new.plugins.clone();
+        for a in lock(&self.s.hosts).attached.values() {
+            if !new.plugins.iter().any(|p| p.same(&a.config)) {
+                close(&a.out, "its config changed");
+            }
+        }
+    }
+}
+
+/// `motion.position`, on the actions thread (it waits for the machine
+/// lock).
+pub(super) fn position(s: &Shared) -> Result<Value, ApiError> {
+    let m = s
+        .machine()
+        .ok_or_else(|| ApiError::state(s.quick_summary(), "motion.position: no machine"))?;
+    let live = m.position();
+    let q = m.queued_pose().map_err(|e| {
+        let mut e = machine_error(&m, &e);
+        e.message = format!("motion.position: {}", e.message);
+        e
+    })?;
+    let at = |i: usize| live.homed[i].then_some(q[i]);
+    to_value(&MotionPositionResult {
+        queued: QueuedPosition {
+            x: at(0),
+            y: at(1),
+            z: at(2),
+            e: q[3],
+        },
+        live: objects::Axes3Opt {
+            x: live.toolhead[0],
+            y: live.toolhead[1],
+            z: live.toolhead[2],
+        },
+    })
+}
+
+// -------------------------------------------------------------------- hosts
+
+/// The attached hosts ([`Shared::hosts`]).
+#[derive(Default)]
+pub(super) struct Hosts {
+    /// By plugin, after its `ext.hello`.
+    attached: BTreeMap<String, Attached>,
+    /// Every bridge started.
+    bridges: Vec<(Arc<Monitor<Out>>, Joiner<()>)>,
+}
+
+struct Attached {
+    client: ClientId,
+    config: PluginConfig,
+    out: Arc<Monitor<Out>>,
+}
+
+/// What a bridge is to do, and what it knows of its host.
+#[derive(Default)]
+struct Out {
+    items: VecDeque<HostMessage>,
+    /// Messages sent so far.
+    sent: u64,
+    /// The messages it has not yielded after yet: the number of each and
+    /// when it was sent. It works for as long as the first one stays.
+    unread: VecDeque<(u64, Instant)>,
+    /// Wants a tick at this time.
+    until: Option<(Instant, f64)>,
+    /// `until` changed: the bridge looks at its deadline again.
+    changed: bool,
+    /// The bridge is to end.
+    closed: Option<String>,
+}
+
+fn push(out: &Monitor<Out>, message: HostMessage) {
+    {
+        let mut g = out.lock();
+        if g.items.len() >= HOST_BOUND {
+            g.closed
+                .get_or_insert_with(|| "it does not read its messages".into());
+        } else {
+            g.items.push_back(message);
+        }
+    }
+    out.notify_all();
+}
+
+fn close(out: &Monitor<Out>, why: &str) {
+    out.lock().closed.get_or_insert_with(|| why.into());
+    out.notify_all();
+}
+
+/// At shutdown, once nothing runs: every bridge ends.
+pub(super) fn close_hosts(s: &Shared) {
+    let bridges = std::mem::take(&mut lock(&s.hosts).bridges);
+    for (out, _) in &bridges {
+        close(out, "the daemon is shutting down");
+    }
+    for (_, j) in bridges {
+        let _ = join_within(&s.clock, j, SHUTDOWN_JOIN_MAX);
+    }
+}
+
+/// The host's messages from the daemon core.
+struct HostSink(Arc<Monitor<Out>>);
+
+impl Sink for HostSink {
+    fn send(&self, m: &Arc<ServerMessage>) {
+        // `ext.hello`'s answer says what a host needs.
+        if !matches!(**m, ServerMessage::Hello(_)) {
+            push(&self.0, HostMessage::Text(m.to_line()));
+        }
+    }
+}
+
+/// What a plugin may call.
+#[derive(Debug, PartialEq)]
+enum Access {
+    Free,
+    Needs(Need),
+    Never,
+}
+
+/// Words of [`Need`] as [`ACCESS`] writes them.
+const FREE: &str = "";
+const NEVER: &str = "never";
+
+/// What each method needs, in the order of [`METHODS`]: reads and the
+/// emergency stop are free; what sets up the daemon, clears a fault or
+/// changes files is no plugin's. A method that is not listed is refused.
+const ACCESS: [(&str, &str); METHODS.len()] = [
+    ("state.get", FREE),
+    ("subscribe", FREE),
+    ("unsubscribe", FREE),
+    ("files.list", FREE),
+    ("gcode.run", "motion"),
+    ("machine.home", "motion"),
+    ("machine.enable", "motion"),
+    ("machine.disable", "motion"),
+    ("machine.recover", NEVER),
+    ("session.reconnect", NEVER),
+    ("job.start", "motion"),
+    ("job.pause", "motion"),
+    ("job.resume", "motion"),
+    ("job.cancel", "motion"),
+    ("job.objects", FREE),
+    ("job.exclude_object", "motion"),
+    ("estop", FREE),
+    ("config.reload", NEVER),
+    ("machine.abort", "motion"),
+    ("machine.skip_dwell", "motion"),
+    ("queue.clear", "motion"),
+    ("log.get", FREE),
+    ("files.delete", NEVER),
+    ("eddy.status", "motion"),
+    ("eddy.start", "motion"),
+    ("eddy.accept", "motion"),
+    ("eddy.abort", "motion"),
+    ("machine.force_move", "motion"),
+    ("gcode.batch", "motion"),
+    ("machine.endstops", FREE),
+    ("heater.calibrate", "motion"),
+    ("probe.at", "motion"),
+    ("mesh.get", FREE),
+    ("macros.list", FREE),
+    ("gcode_offset.set", "motion"),
+    ("gcode_offset.adjust", "motion"),
+    ("factors.set", "motion"),
+    ("objects.list", FREE),
+    ("objects.schema", FREE),
+    ("objects.get", FREE),
+    ("objects.subscribe", FREE),
+    ("objects.unsubscribe", FREE),
+    ("resonance.check", FREE),
+    ("resonance.measure", "excite"),
+    ("resonance.last", FREE),
+    ("resonance.apply", "motion"),
+    ("machine.jog", "motion"),
+    ("heater.set_target", "motion"),
+    ("heater.off_all", "motion"),
+    ("fan.set", "motion"),
+    ("accel.record", "stream:accel"),
+    ("accel.data", "stream:accel"),
+    ("session.open", "motion"),
+    ("session.call", "motion"),
+    ("session.close", "motion"),
+    ("motion.position", FREE),
+];
+
+fn access(call: &Call) -> Access {
+    let method = call.method();
+    match ACCESS.iter().find(|(m, _)| *m == method).map(|(_, w)| *w) {
+        Some(FREE) => Access::Free,
+        Some(w) => Need::parse(w).map_or(Access::Never, Access::Needs),
+        None => Access::Never,
+    }
+}
+
+/// What a line of G-code needs beside `motion` (`Free`: nothing): what a
+/// method of its own would need. A line that does not parse is refused
+/// later. A macro of the printer config is its owner's: not looked into.
+fn line_access(line: &str) -> Access {
+    match kiseki_gcode::parse_line(line) {
+        Ok(Some(Command::SetTmcField { .. } | Command::StallGuardTune { .. })) => {
+            Access::Needs(Need::DriverRegisters)
+        }
+        // Saves its result for the printer.
+        Ok(Some(Command::LoadCellCalibrateDelay { .. })) => Access::Needs(Need::Overlay),
+        // `machine.recover`.
+        Ok(Some(Command::Recover)) => Access::Never,
+        _ => Access::Free,
+    }
+}
+
+fn json(v: &PluginValue) -> Value {
+    match v {
+        PluginValue::Bool(b) => (*b).into(),
+        PluginValue::Str(t) => t.as_str().into(),
+        PluginValue::Number(n) => {
+            let x = n.to_f64();
+            // A whole number as one (exact below 2^53).
+            if x.fract() == 0.0 && x.abs() < 9e15 {
+                (x as i64).into()
+            } else {
+                x.into()
+            }
+        }
+    }
+}
+
+/// The command thread's way to the hosts.
+struct ExtHosts(std::sync::Weak<Shared>);
+
+pub(super) fn plugin_host(s: &Arc<Shared>) -> PluginHostRef {
+    PluginHostRef(Arc::new(ExtHosts(Arc::downgrade(s))))
+}
+
+fn not_running(plugin: &str) -> String {
+    format!("plugin {plugin} is not running")
+}
+
+/// Whether `plugin` has a host, as the refusal it would get.
+pub(super) fn running(s: &Shared, plugin: &str) -> Result<(), String> {
+    match lock(&s.hosts).attached.contains_key(plugin) {
+        true => Ok(()),
+        false => Err(not_running(plugin)),
+    }
+}
+
+impl PluginHost for ExtHosts {
+    fn invoke(&self, call: PluginCall) -> Result<Box<dyn PluginSession>, String> {
+        let s = self.0.upgrade().ok_or("the daemon has ended")?;
+        // Held over both steps: a host that goes meanwhile ends the session.
+        let hosts = lock(&s.hosts);
+        let a = hosts
+            .attached
+            .get(&call.plugin)
+            .ok_or_else(|| not_running(&call.plugin))?;
+        let h = s.sessions.lock().begin(a.client, true)?;
+        let p = ExtInvokeParams {
+            command: call.command,
+            params: call
+                .params
+                .iter()
+                .map(|(n, v)| (n.clone(), json(v)))
+                .collect(),
+            session: h,
+        };
+        // One command per session: its number is the request's id.
+        push(&a.out, HostMessage::Text(ToHost::Invoke(h, p).to_line()));
+        let out = a.out.clone();
+        drop(hosts);
+        Ok(Box::new(Held::new(s, h, Some(out))))
+    }
+}
+
+/// What a message of the host means for the bridge.
+enum Got {
+    Nothing,
+    Yield(ExtYieldParams),
+    End(String),
+}
+
+struct Bridge {
+    s: Arc<Shared>,
+    io: Arc<dyn HostIo>,
+    limits: HostLimits,
+    out: Arc<Monitor<Out>>,
+    /// The plugin and its client, after `ext.hello`.
+    me: Mutex<Option<(PluginConfig, ClientId)>>,
+}
+
+impl DaemonHandle {
+    /// Take a host's connection: a bridge serves it until either side
+    /// ends. The host speaks first (`ext.hello`). In a virtual world the
+    /// caller is one of its participants.
+    pub fn attach_host(&self, io: Arc<dyn HostIo>, limits: HostLimits) -> std::io::Result<()> {
+        let s = &self.shared;
+        let out = Arc::new(Monitor::new(&s.clock, Out::default()));
+        out.lock().unread.push_back((0, s.clock.now()));
+        let b = Bridge {
+            s: s.clone(),
+            io,
+            limits,
+            out: out.clone(),
+            me: Mutex::new(None),
+        };
+        let mut hosts = lock(&s.hosts);
+        hosts.bridges.retain(|(_, j)| !j.is_finished());
+        if s.stopping.load(Ordering::SeqCst) {
+            b.io.close();
+            return Err(std::io::Error::other("the daemon is shutting down"));
+        }
+        let j = s.clock.spawn("daemon-ext", move || Arc::new(b).run())?;
+        hosts.bridges.push((out, j));
+        Ok(())
+    }
+}
+
+impl Bridge {
+    fn run(self: Arc<Self>) {
+        // Also when a panic ends the thread: no session outlives its host.
+        struct Gone<'a>(&'a Bridge, String);
+        impl Drop for Gone<'_> {
+            fn drop(&mut self) {
+                self.0.gone(&self.1);
+            }
+        }
+        let mut end = Gone(&self, "its bridge failed".into());
+        if self.s.clock.is_virtual() {
+            end.1 = self.lockstep();
+        } else {
+            let me = self.clone();
+            let reader = self.s.clock.spawn("daemon-ext-read", move || me.read());
+            end.1 = match &reader {
+                Ok(_) => self.write(),
+                Err(e) => format!("no thread to read it: {e}"),
+            };
+            drop(end);
+            if let Ok(j) = reader {
+                let _ = join_within(&self.s.clock, j, SHUTDOWN_JOIN_MAX);
+            }
+        }
+    }
+
+    /// The host has gone: nothing finds it any more, its session ends.
+    fn gone(&self, why: &str) {
+        close(&self.out, why);
+        self.io.close();
+        let stopping = self.s.stopping.load(Ordering::SeqCst);
+        let me = lock(&self.me).take();
+        let name = match me {
+            Some((p, c)) => {
+                lock(&self.s.hosts).attached.remove(&p.name);
+                lock(&self.s.clients).remove(&c);
+                let why = format!("the host of plugin {} ended: {why}", p.name);
+                self.daemon().left(c, why);
+                format!("plugin {}: its host", p.name)
+            }
+            None => "an extension host".into(),
+        };
+        if !stopping {
+            self.s.event(Level::Error, format!("{name} ended: {why}"));
+        }
+    }
+
+    /// Virtual time: the module documentation.
+    // Real time on purpose: the world stands still while the host works.
+    #[allow(clippy::disallowed_methods)]
+    fn lockstep(&self) -> String {
+        loop {
+            let t0 = Instant::now();
+            let y = loop {
+                let left = self.limits.in_session.saturating_sub(t0.elapsed());
+                match self.io.recv(left) {
+                    Err(e) => return format!("it exited ({e})"),
+                    Ok(None) => return self.hung(self.limits.in_session),
+                    Ok(Some(t)) => match self.message(t) {
+                        Got::End(why) => return why,
+                        Got::Yield(y) if y.seen == self.out.lock().sent => break y,
+                        _ if left.is_zero() => return self.hung(self.limits.in_session),
+                        _ => {}
+                    },
+                }
+            };
+            {
+                let until = self.wake(y.until);
+                let mut o = self.out.lock();
+                o.unread.clear();
+                o.until = until;
+            }
+            if let Err(why) = self.next().and_then(|v| self.send(v)) {
+                return why;
+            }
+        }
+    }
+
+    /// A real clock: what is to be sent.
+    fn write(&self) -> String {
+        loop {
+            if let Err(why) = self.next().and_then(|v| self.send(v)) {
+                return why;
+            }
+        }
+    }
+
+    /// A real clock: what the host sends, and the watch on a hung one. It
+    /// ends with the connection closed, which frees a bridge stuck in a
+    /// send.
+    fn read(&self) {
+        loop {
+            let in_session = lock(&self.me)
+                .as_ref()
+                .is_some_and(|(_, c)| owns(&self.s, *c));
+            let limit = match in_session {
+                true => self.limits.in_session,
+                false => self.limits.idle,
+            };
+            let left = {
+                let o = self.out.lock();
+                if o.closed.is_some() {
+                    break;
+                }
+                let now = self.s.clock.now();
+                o.unread.front().map_or(READ_POLL, |(_, t)| {
+                    (*t + limit).saturating_duration_since(now)
+                })
+            };
+            if left.is_zero() {
+                close(&self.out, &self.hung(limit));
+                break;
+            }
+            let got = match self.io.recv(left.min(READ_POLL)) {
+                Err(e) => Got::End(format!("it exited ({e})")),
+                Ok(None) => continue,
+                Ok(Some(t)) => self.message(t),
+            };
+            match got {
+                Got::Nothing => {}
+                Got::End(why) => close(&self.out, &why),
+                Got::Yield(y) => {
+                    let until = self.wake(y.until);
+                    {
+                        let mut o = self.out.lock();
+                        while o.unread.pop_front_if(|(n, _)| *n <= y.seen).is_some() {}
+                        if o.unread.is_empty() && o.items.is_empty() {
+                            o.until = until;
+                            o.changed = true;
+                        }
+                    }
+                    self.out.notify_all();
+                }
+            }
+        }
+        self.io.close();
+    }
+
+    fn hung(&self, limit: Duration) -> String {
+        format!("it did not yield within {} s", limit.as_secs_f64())
+    }
+
+    /// A yield's `until` on the clock.
+    fn wake(&self, until: Option<f64>) -> Option<(Instant, f64)> {
+        let t = until.filter(|t| t.is_finite())?;
+        let at = Duration::try_from_secs_f64(t.max(0.0)).ok()?;
+        let least = self.s.clock.now() + TICK_MIN;
+        Some((self.s.t0.checked_add(at)?.max(least), t))
+    }
+
+    /// Wait for messages to send: the core's, or a tick that is due; the
+    /// error is why the bridge ends.
+    fn next(&self) -> Result<Vec<HostMessage>, String> {
+        let tick = self.out.lock().until;
+        let got = self.out.wait_until(tick.map(|t| t.0), |o| {
+            if let Some(why) = &o.closed {
+                return Some(Err(why.clone()));
+            }
+            (std::mem::take(&mut o.changed) || !o.items.is_empty())
+                .then(|| Ok(o.items.drain(..).collect()))
+        });
+        match (got, tick) {
+            (Some(r), _) => r,
+            (None, Some((_, t))) => {
+                let now = self.s.t_s().max(t);
+                let tick = ToHost::Tick(ExtTickParams { now });
+                Ok(vec![HostMessage::Text(tick.to_line())])
+            }
+            (None, None) => Ok(Vec::new()),
+        }
+    }
+
+    fn send(&self, messages: Vec<HostMessage>) -> Result<(), String> {
+        for m in messages {
+            {
+                let now = self.s.clock.now();
+                let mut o = self.out.lock();
+                o.sent += 1;
+                o.until = None;
+                let n = o.sent;
+                o.unread.push_back((n, now));
+            }
+            self.io.send(&m).map_err(|e| {
+                // Closed by the reader: it knows why.
+                let closed = self.out.lock().closed.clone();
+                closed.unwrap_or_else(|| format!("it exited ({e})"))
+            })?;
+        }
+        Ok(())
+    }
+
+    fn message(&self, message: HostMessage) -> Got {
+        if message.len() > MAX_HOST_MESSAGE {
+            return Got::End(format!(
+                "it sent a message of {} bytes (at most {MAX_HOST_MESSAGE})",
+                message.len()
+            ));
+        }
+        let client = lock(&self.me).as_ref().map(|m| m.1);
+        let refuse = |id: Option<u64>, e: ApiError| {
+            let r = Response {
+                id,
+                result: None,
+                error: Some(e),
+                seq: None,
+            };
+            push(
+                &self.out,
+                HostMessage::Text(ServerMessage::Response(r).to_line()),
+            );
+        };
+        let HostMessage::Text(text) = &message else {
+            let e = ApiError::new(ErrorCode::BadRequest, "binary messages are not used yet");
+            refuse(None, e);
+            return Got::Nothing;
+        };
+        let Some(client) = client else {
+            return match FromHost::parse(text) {
+                FromHost::Hello(id, p) => match self.hello(p) {
+                    Ok(r) => {
+                        let r = Response {
+                            id: Some(id),
+                            result: serde_json::to_value(r).ok(),
+                            error: None,
+                            seq: None,
+                        };
+                        push(
+                            &self.out,
+                            HostMessage::Text(ServerMessage::Response(r).to_line()),
+                        );
+                        Got::Nothing
+                    }
+                    Err(e) => Got::End(format!("ext.hello refused: {e}")),
+                },
+                _ => Got::End("its first message was not ext.hello".into()),
+            };
+        };
+        match FromHost::parse(text) {
+            FromHost::Yield(y) => return Got::Yield(y),
+            FromHost::Hello(id, _) => refuse(
+                Some(id),
+                ApiError::new(ErrorCode::BadRequest, "ext.hello: said already"),
+            ),
+            FromHost::Bad(id, e) if is_session_call(text) => {
+                self.daemon().push(Incoming::ExtRefused(client, id, e));
+            }
+            FromHost::Bad(id, e) => refuse(id, e),
+            FromHost::Log(p) => {
+                let name = lock(&self.me).as_ref().map(|m| m.0.name.clone());
+                let text = format!("plugin {}: {}", name.unwrap_or_default(), p.message);
+                self.hand(Incoming::Note(p.level, text), LOG_BOUND);
+            }
+            // At most one per command: nothing else bounds it.
+            FromHost::Answer(r) if answers(&self.s, client, &r) => {
+                self.hand(Incoming::ExtReturned(client, r), usize::MAX);
+            }
+            FromHost::Answer(_) => {}
+            FromHost::Call(id, call) => match self.permit(&call) {
+                Ok(()) => self.daemon().submit(client, id, call),
+                Err(e) if matches!(call, Call::SessionCall(_)) => {
+                    self.daemon()
+                        .push(Incoming::ExtRefused(client, Some(id), e));
+                }
+                Err(e) => refuse(Some(id), e),
+            },
+        }
+        Got::Nothing
+    }
+
+    fn daemon(&self) -> DaemonHandle {
+        DaemonHandle {
+            shared: self.s.clone(),
+        }
+    }
+
+    /// To the intake, in the order the host sent it.
+    fn hand(&self, i: Incoming, bound: usize) {
+        {
+            let mut g = self.s.inbox.lock();
+            if g.items.len() >= bound {
+                return;
+            }
+            g.items.push_back(i);
+        }
+        self.s.inbox.notify_all();
+    }
+
+    fn permit(&self, call: &Call) -> Result<(), ApiError> {
+        let me = lock(&self.me);
+        let Some((p, _)) = me.as_ref() else {
+            return Err(ApiError::new(ErrorCode::Forbidden, "no plugin"));
+        };
+        let lines: &[String] = match call {
+            Call::SessionCall(p) => p.gcode.as_slice(),
+            Call::GcodeRun(p) => std::slice::from_ref(&p.line),
+            Call::GcodeBatch(p) => &p.lines,
+            _ => &[],
+        };
+        let whole = (access(call), String::new());
+        let lines = lines
+            .iter()
+            .map(|l| (line_access(l), format!(" `{}`", l.trim())));
+        for (a, line) in std::iter::once(whole).chain(lines) {
+            let why = match a {
+                Access::Free => continue,
+                Access::Needs(n) if p.manifest.needs.contains(&n) => continue,
+                Access::Needs(n) => {
+                    format!("its plugin.kdl does not say needs \"{}\"", n.word())
+                }
+                Access::Never => "not open to plugins".into(),
+            };
+            return Err(ApiError::new(
+                ErrorCode::Forbidden,
+                format!("{}{line}: plugin {}: {why}", call.method(), p.name),
+            ));
+        }
+        Ok(())
+    }
+
+    fn hello(&self, p: ExtHelloParams) -> Result<ExtHelloResult, String> {
+        let s = &self.s;
+        // Held from here to where the host is known: a reload in between
+        // would not find it.
+        let mut hosts = lock(&s.hosts);
+        let config = lock(&s.plugins)
+            .iter()
+            .find(|c| c.name == p.plugin)
+            .cloned()
+            .ok_or_else(|| format!("the config names no plugin `{}`", p.plugin))?;
+        if config.manifest.extension.is_none() {
+            return Err(format!("plugin {} declares no extension", p.plugin));
+        }
+        let options = config
+            .options
+            .iter()
+            .map(|(n, v)| (n.clone(), json(v)))
+            .collect();
+        if hosts.attached.contains_key(&config.name) {
+            return Err(format!("plugin {} has a host already", config.name));
+        }
+        let client = self.daemon().connect(Arc::new(HostSink(self.out.clone())));
+        hosts.attached.insert(
+            config.name.clone(),
+            Attached {
+                client,
+                config: config.clone(),
+                out: self.out.clone(),
+            },
+        );
+        *lock(&self.me) = Some((config, client));
+        drop(hosts);
+        let version = match p.version.is_empty() {
+            true => String::new(),
+            false => format!(" (host version {})", p.version),
+        };
+        s.event(
+            Level::Info,
+            format!("plugin {}: running{version}", p.plugin),
+        );
+        Ok(ExtHelloResult {
+            now: s.t_s(),
+            lockstep: s.clock.is_virtual(),
+            options,
+        })
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// A new method must be given its access here, and one that changes
+    /// anything is not free by an oversight.
+    #[test]
+    fn every_method_has_its_access() {
+        for ((m, class), (listed, word)) in METHODS.iter().zip(ACCESS) {
+            assert_eq!(*m, listed, "ACCESS follows METHODS");
+            assert!(
+                [FREE, NEVER].contains(&word) || Need::parse(word).is_some(),
+                "{m}: no such word `{word}`"
+            );
+            let free = matches!(
+                *m,
+                "estop" | "machine.endstops" | "resonance.check" | "motion.position"
+            );
+            assert!(
+                word != FREE || *class == kiseki_api::Class::Read || free,
+                "{m} changes something and is free"
+            );
+        }
+    }
+
+    #[test]
+    fn a_line_needs_the_word_of_what_it_does() {
+        let needs = |l: &str| line_access(l);
+        for l in ["G1 X1", "M104 S200", "M114", "", "nonsense ("] {
+            assert_eq!(needs(l), Access::Free, "{l}");
+        }
+        for l in [
+            "SET_TMC_FIELD STEPPER=stepper-x FIELD=toff VALUE=3",
+            "STALLGUARD_TUNE AXIS=x",
+        ] {
+            assert_eq!(needs(l), Access::Needs(Need::DriverRegisters), "{l}");
+        }
+        assert_eq!(
+            needs("LOAD_CELL_CALIBRATE_DELAY"),
+            Access::Needs(Need::Overlay)
+        );
+        assert_eq!(needs("M999"), Access::Never);
+    }
+}

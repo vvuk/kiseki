@@ -442,7 +442,7 @@ impl Env for FrameEnv<'_> {
     }
 }
 
-struct DefaultEnv<'a>(&'a StateView<'a>);
+pub(crate) struct DefaultEnv<'a>(pub(crate) &'a StateView<'a>);
 
 impl Env for DefaultEnv<'_> {
     fn param(&self, _: usize) -> Value {
@@ -625,7 +625,13 @@ impl MacroRun {
                         }
                         line::Class::Unknown(n) => {
                             let args = c.args(&env)?;
-                            Yield::Command(call_text(&n, &args), Ok(crate::Command::Unknown(n)))
+                            let text = call_text(&n, &args);
+                            let c = if m.config().plugin_command(&n).is_some() {
+                                crate::Command::Plugin { name: n, args }
+                            } else {
+                                crate::Command::Unknown(n)
+                            };
+                            Yield::Command(text, Ok(c))
                         }
                         // A classic word (`G4`): the line as written, for
                         // the classic parser.

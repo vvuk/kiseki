@@ -12,6 +12,9 @@
 // thread to notice a closed connection.
 #![allow(clippy::disallowed_methods)]
 
+#[path = "integration/standin.rs"]
+mod standin;
+
 use kiseki_api::{ServerMessage, Summary};
 use kiseki_config::{LoadOptions, PrinterConfig};
 use kiseki_httpd::tungstenite::{self, client::IntoClientRequest};
@@ -24,6 +27,7 @@ use std::net::TcpStream;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 fn sock(name: &str) -> PathBuf {
@@ -753,4 +757,218 @@ fn force_moves_on_the_socket_all_run() {
     local.call(kiseki_api::Call::EddyAbort).unwrap();
     drop(local);
     daemon.shutdown();
+}
+
+/// A daemon on a real clock with the plugin `reader`, idle; its directory.
+fn with_a_plugin(tag: &str) -> (Daemon, kiseki_printer::LocalClient, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(format!("kiseki-printer-ext-{tag}-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("reader")).unwrap();
+    std::fs::write(
+        dir.join("reader/plugin.kdl"),
+        "plugin \"reader\" version=\"1\" api=0 license=\"MPL-2.0\"\nextension exec=\"x\"\nneeds \"motion\"\ncommand \"PEEK\"\ncommand \"HANG\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("top.kdl"),
+        "format-version 1\ninclude \"ender3-skr-mini-test-fixture.kdl\"\nplugin \"reader\" path=\"reader\"\n",
+    )
+    .unwrap();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let cfg = PrinterConfig::load(
+        dir.join("top.kdl"),
+        &LoadOptions {
+            board_dirs: vec![root.join("configs/boards")],
+            include_dirs: vec![root.join("configs/printers")],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let cfg = kiseki_machine::sim::with_model_calibration(cfg);
+    let clock = kiseki_time::Clock::real();
+    let (source, _) = kiseki_printer::sim_source(SimOptions::default());
+    let daemon = Daemon::spawn(&clock, DaemonOptions::new("ext", Ok(cfg), source, &dir)).unwrap();
+    let c = daemon.handle().client();
+    c.wait_state(Duration::from_secs(20), |d| d.summary == Summary::Idle)
+        .expect("idle");
+    (daemon, c, dir)
+}
+
+/// An extension host on a real clock: requests both ways, a sleep, and a
+/// host that stops yielding is hung.
+#[test]
+fn an_extension_host_on_a_real_clock() {
+    let (daemon, c, dir) = with_a_plugin("real");
+    let limits = kiseki_printer::HostLimits {
+        in_session: Duration::from_millis(500),
+        idle: Duration::from_secs(60),
+    };
+    let host = standin::start(
+        &daemon.handle(),
+        "reader",
+        limits,
+        Box::new(|h, p| {
+            if p.command == "HANG" {
+                return h.hang();
+            }
+            assert!(!h.hello.as_ref().unwrap().lockstep);
+            let t = h.now_exact();
+            // Longer than the limit: a host that sleeps has yielded.
+            h.sleep(0.8);
+            assert!(h.now >= t + 0.8);
+            h.gcode("M104 S40").unwrap();
+            Ok(vec!["woke".into()])
+        }),
+    );
+    let run = |l: &str| {
+        c.call_within(
+            kiseki_api::Call::GcodeRun(kiseki_api::GcodeRunParams { line: l.into() }),
+            Duration::from_secs(20),
+        )
+    };
+    // The hello is not waited for: ask until the host has said it.
+    let mut r = run("PEEK");
+    for _ in 0..400 {
+        if !matches!(&r, Err(e) if e.message.contains("not running")) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+        r = run("PEEK");
+    }
+    assert_eq!(r.unwrap()["output"][0], "woke");
+    let e = run("HANG").unwrap_err();
+    assert!(e.message.contains("did not yield within 0.5 s"), "{e:?}");
+    assert_eq!(c.state().unwrap().summary, Summary::Idle);
+    assert!(run("PEEK").unwrap_err().message.contains("not running"));
+    daemon.shutdown();
+    host.check();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A host connection as a process with a small pipe: after `room` messages
+/// a send blocks until the connection is closed.
+struct Pipe {
+    from_host: Mutex<std::collections::VecDeque<String>>,
+    /// Messages sent, and whether it is closed.
+    state: Mutex<(usize, bool)>,
+    changed: std::sync::Condvar,
+    room: usize,
+    /// Answers every message with a yield that is one behind.
+    yields: bool,
+}
+
+impl Pipe {
+    fn new(room: usize, yields: bool) -> Arc<Pipe> {
+        let hello = r#"{"id":0,"method":"ext.hello","params":{"plugin":"reader"}}"#;
+        Arc::new(Pipe {
+            from_host: Mutex::new([hello.to_string()].into()),
+            state: Mutex::new((0, false)),
+            changed: std::sync::Condvar::new(),
+            room,
+            yields,
+        })
+    }
+    fn sent(&self) -> usize {
+        self.state.lock().unwrap().0
+    }
+    fn closed(&self) -> bool {
+        self.state.lock().unwrap().1
+    }
+}
+
+impl kiseki_printer::HostIo for Pipe {
+    fn send(&self, _: &kiseki_printer::HostMessage) -> std::io::Result<()> {
+        let mut g = self.state.lock().unwrap();
+        while g.0 >= self.room && !g.1 {
+            g = self.changed.wait(g).unwrap();
+        }
+        if g.1 {
+            return Err(std::io::Error::other("closed"));
+        }
+        g.0 += 1;
+        if self.yields {
+            let seen = g.0 - 1;
+            let y = json!({"method": "ext.yield", "params": {"seen": seen}});
+            self.from_host.lock().unwrap().push_back(y.to_string());
+        }
+        Ok(())
+    }
+    fn recv(&self, wait: Duration) -> std::io::Result<Option<kiseki_printer::HostMessage>> {
+        if self.closed() {
+            return Err(std::io::Error::other("closed"));
+        }
+        if let Some(t) = self.from_host.lock().unwrap().pop_front() {
+            return Ok(Some(kiseki_printer::HostMessage::Text(t)));
+        }
+        std::thread::sleep(wait.min(Duration::from_millis(5)));
+        Ok(None)
+    }
+    fn close(&self) {
+        self.state.lock().unwrap().1 = true;
+        self.changed.notify_all();
+    }
+}
+
+/// A hung host that does not read either: the send to it blocks, and it is
+/// found out all the same; another host may take its place.
+#[test]
+fn a_hung_host_with_a_full_pipe_is_found_out() {
+    let (daemon, c, dir) = with_a_plugin("pipe");
+    // Room for the answer to its hello, not for the command.
+    let io = Pipe::new(1, false);
+    let limits = kiseki_printer::HostLimits {
+        in_session: Duration::from_millis(1000),
+        idle: Duration::from_millis(1000),
+    };
+    daemon.handle().attach_host(io.clone(), limits).unwrap();
+    for _ in 0..400 {
+        if io.sent() == 1 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let peek = kiseki_api::Call::GcodeRun(kiseki_api::GcodeRunParams {
+        line: "PEEK".into(),
+    });
+    let e = c.call_within(peek, Duration::from_secs(10)).unwrap_err();
+    assert!(e.message.contains("did not yield within 1 s"), "{e:?}");
+    assert!(io.closed());
+    let next = Pipe::new(usize::MAX, true);
+    daemon.handle().attach_host(next.clone(), limits).unwrap();
+    for _ in 0..400 {
+        if next.sent() == 1 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(next.sent() == 1 && !next.closed(), "its hello was refused");
+    daemon.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A live host whose every yield crosses the next message is not hung.
+#[test]
+fn a_host_whose_yields_cross_messages_is_not_hung() {
+    let (daemon, c, dir) = with_a_plugin("cross");
+    let io = Pipe::new(usize::MAX, true);
+    io.from_host.lock().unwrap().push_back(
+        json!({"id": 1, "method": "subscribe", "params": {"topics": ["event"]}}).to_string(),
+    );
+    let limits = kiseki_printer::HostLimits {
+        in_session: Duration::from_millis(800),
+        idle: Duration::from_millis(800),
+    };
+    daemon.handle().attach_host(io.clone(), limits).unwrap();
+    // An event every 100 ms, over three times the limit.
+    for i in 0..24 {
+        let set = kiseki_api::Call::HeaterSetTarget(kiseki_api::HeaterSetTargetParams {
+            heater: "bed".into(),
+            target: 30.0 + f64::from(i),
+        });
+        c.call_within(set, Duration::from_secs(5)).unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!io.closed(), "after {i} events, {} messages", io.sent());
+    }
+    assert!(io.sent() >= 24, "{}", io.sent());
+    daemon.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
 }

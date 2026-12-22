@@ -53,9 +53,10 @@ function walk(v: unknown, path: string, seen: string[]): void {
   } else if (v !== null && typeof v === 'object') {
     for (const [k, x] of Object.entries(v)) {
       // `session` under an eddy object or eddy method is the calibration
-      // session (an object or its id), not the session-state enum.
-      const eddy = k === 'session' && path.includes('.eddy');
-      const list = eddy ? undefined : keys[k];
+      // session (an object or its id), and under a `session.*` method the
+      // number of an open session, not the session-state enum.
+      const other = k === 'session' && (path.includes('.eddy') || path.includes('.session.'));
+      const list = other ? undefined : keys[k];
       if (list !== undefined && path !== '.enums') {
         for (const s of Array.isArray(x) ? x : [x]) {
           if (s === null) continue;

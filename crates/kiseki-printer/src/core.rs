@@ -50,6 +50,7 @@ use kiseki_api::{
 use kiseki_config::PrinterConfig;
 use kiseki_gcode::job::{InjectError, Job, JobHandle, JobOptions, JobState};
 use kiseki_gcode::macros::{ObjectSource, ObjectSourceRef};
+use kiseki_gcode::outputs::Beside;
 use kiseki_gcode::{
     Command, GcodeError, GcodeOffset, Interpreter, MotionFactors, OffsetChange, UnknownPolicy,
 };
@@ -67,8 +68,12 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
+#[path = "core_ext.rs"]
+mod ext;
 #[path = "core_flash.rs"]
 mod flash;
+
+pub use ext::{HostIo, HostLimits, HostMessage, MAX_HOST_MESSAGE};
 
 /// A test hook of a flash job ([`FlashHookAt`]).
 type FlashHook = Arc<dyn Fn() + Send + Sync>;
@@ -357,6 +362,13 @@ enum Incoming {
     /// An event from a thread outside the core (an upload finished on a
     /// server connection): logged by the intake.
     Note(Level, String),
+    /// A host answered an `ext.invoke`: behind the calls it sent before.
+    ExtReturned(ClientId, Response),
+    /// A `session.call` of a host refused before the daemon core (its
+    /// `needs`, not understood): answered in its turn.
+    ExtRefused(ClientId, Option<u64>, ApiError),
+    /// A client that owns the open session has left.
+    Left(ClientId, String),
 }
 
 /// Requests for the files thread.
@@ -417,6 +429,10 @@ struct CmdQueue {
     /// A `machine.abort` arrived while the running command was taken:
     /// it does not start a machine operation (reset at every take).
     aborted: bool,
+    /// A session is open and runs nothing that waits on the machine: a
+    /// `machine.abort` only marks the command, and the session stops the
+    /// motion by a planned stop (the machine's abort flag would fault it).
+    session_quiet: bool,
     /// Test hook ([`DaemonHandle::hold_close`]): the command thread does
     /// not close the session at shutdown while set.
     hold_close: bool,
@@ -441,6 +457,9 @@ struct Inbox {
     items: VecDeque<Incoming>,
     /// Items waiting, per client ([`INBOX_BOUND`]).
     waiting: BTreeMap<ClientId, usize>,
+    /// Items the intake has taken so far. With what `items` holds: the
+    /// number of the last one received.
+    taken: u64,
     stop: bool,
     /// Test hook ([`DaemonHandle::hold_intake`]): the intake, having
     /// taken a batch, does not go on while set, whatever `stop` says (a
@@ -452,6 +471,9 @@ struct Inbox {
 /// actions thread, the one it is applying included; one more is refused
 /// `busy` (`docs/proposals/explicit-actions-proposal.md` section 4).
 pub const ACTIONS_BOUND: usize = 16;
+
+/// `motion.position` reads one client may have waiting.
+const READS_BOUND: usize = 16;
 
 /// One output action, as the intake accepted it.
 struct Action {
@@ -476,6 +498,9 @@ struct Action {
 #[derive(Default)]
 struct ActionInbox {
     items: VecDeque<Action>,
+    /// Position reads: apart, so that they never take an action's place,
+    /// and served when no action waits.
+    reads: VecDeque<Action>,
     /// The thread has taken an action and not answered it yet.
     in_flight: bool,
     /// Shutdown: what waits is answered `cancelled`, the thread ends.
@@ -637,7 +662,18 @@ struct Shared {
     unknown: UnknownPolicy,
     job_status_interval: Duration,
     inbox: Monitor<Inbox>,
+    /// The number of the item the intake is at ([`Inbox::taken`]).
+    intake_at: AtomicU64,
     queue: Monitor<CmdQueue>,
+    /// The last client (or host) that went with its session open: a heater
+    /// raise of it still under way is dropped.
+    session_gone: AtomicU64,
+    /// The open session (`core_ext.rs`).
+    sessions: Monitor<ext::Sessions>,
+    /// The extension hosts.
+    hosts: Mutex<ext::Hosts>,
+    /// The plugins of the config in use.
+    plugins: Mutex<Vec<kiseki_config::plugin::PluginConfig>>,
     /// Output actions for the `daemon-actions` thread.
     actions: Monitor<ActionInbox>,
     /// [`Live::estop_seq`] as an atomic, stored under `live` with every
@@ -736,6 +772,9 @@ struct Shared {
     /// [`off_all_not_idle`]).
     running_req: Mutex<Option<(ThreadId, ClientId, u64)>>,
 }
+
+/// Why a command that a `machine.abort` ended did.
+const ABORTED: &str = "aborted (machine.abort)";
 
 /// Prefix of the latch reason when the latch file could not be read.
 const LATCH_UNREADABLE: &str = "the latch file";
@@ -1618,7 +1657,12 @@ impl Daemon {
             unknown,
             job_status_interval,
             inbox: Monitor::new(clock, Inbox::default()),
+            intake_at: AtomicU64::new(0),
+            session_gone: AtomicU64::new(0),
             queue: Monitor::new(clock, CmdQueue::default()),
+            sessions: Monitor::new(clock, ext::Sessions::default()),
+            hosts: Mutex::default(),
+            plugins: Mutex::new(cfg.as_ref().map(|c| c.plugins.clone()).unwrap_or_default()),
             actions: Monitor::new(clock, ActionInbox::default()),
             estop_gen: AtomicU64::new(0),
             stop_epoch: AtomicU64::new(0),
@@ -1881,6 +1925,8 @@ impl Daemon {
                     m.halt("daemon shutting down");
                 }
                 (Some(j), _) => j.cancel(),
+                // A session stops its motion itself (`stopping`).
+                (None, Some(_)) if s.queue.lock().session_quiet => {}
                 (None, Some(m)) => m.abort(),
                 _ => {}
             }
@@ -1889,6 +1935,7 @@ impl Daemon {
                 .queue
                 .wait_timeout(SHUTDOWN_POLL, |q| q.running.is_none().then_some(()));
         }
+        ext::close_hosts(&s);
         s.inbox.lock().stop = true;
         s.inbox.notify_all();
         s.pubsig.lock().stop = true;
@@ -2201,6 +2248,18 @@ impl DaemonHandle {
     /// Any thread.
     pub fn disconnect(&self, c: ClientId) {
         lock(&self.shared.clients).remove(&c);
+        if ext::owns(&self.shared, c) {
+            self.left(c, ext::LEFT.into());
+        }
+    }
+
+    /// The intake is told that `c` has gone, behind what it sent.
+    fn left(&self, c: ClientId, why: String) {
+        let left = Incoming::Left(c, why);
+        self.shared.inbox.lock().items.push_back(left);
+        if self.shared.clock.can_block() {
+            self.shared.inbox.notify_all();
+        }
     }
 
     /// Hand one received message (a line, a text frame) to the intake.
@@ -2446,12 +2505,13 @@ impl DaemonHandle {
         let (c, estop) = match &i {
             Incoming::SignalEstop => return self.estop_from_signal(),
             Incoming::SignalReload => return self.reload_from_signal(),
-            Incoming::Note(..) => return,
+            Incoming::Note(..) | Incoming::ExtReturned(..) | Incoming::Left(..) => return,
             // A stop is taken whatever waits (a line that only mentions
             // the word passes too: the bound is about memory, and this
             // errs towards taking a stop).
             Incoming::Text(c, t) => (*c, t.contains("\"estop\"")),
             Incoming::Call(c, _, call) => (*c, matches!(call, Call::Estop)),
+            Incoming::ExtRefused(c, ..) => (*c, false),
         };
         let refused = {
             let mut g = s.inbox.lock();
@@ -2467,7 +2527,12 @@ impl DaemonHandle {
         if let Some(i) = refused {
             let id = match i {
                 Incoming::Call(_, id, _) => Some(id),
-                Incoming::SignalEstop | Incoming::SignalReload | Incoming::Note(..) => None,
+                Incoming::ExtRefused(_, id, _) => id,
+                Incoming::SignalEstop
+                | Incoming::SignalReload
+                | Incoming::Note(..)
+                | Incoming::ExtReturned(..)
+                | Incoming::Left(..) => None,
                 Incoming::Text(_, t) => match kiseki_api::parse_request(&t) {
                     Ok((id, _)) => Some(id),
                     Err((id, _)) => id,
@@ -2945,7 +3010,9 @@ fn intake_loop(s: &Arc<Shared>) {
         let batch = s.inbox.wait_timeout(INTAKE_POLL, |i| {
             (i.stop || !i.items.is_empty()).then(|| {
                 i.waiting.clear();
-                (i.stop, std::mem::take(&mut i.items))
+                let first = i.taken + 1;
+                i.taken += i.items.len() as u64;
+                (i.stop, first, std::mem::take(&mut i.items))
             })
         });
         if s.injected("daemon-intake") {
@@ -2954,7 +3021,7 @@ fn intake_loop(s: &Arc<Shared>) {
                 panic!("injected panic (daemon-intake)");
             }
         }
-        let Some((stop, batch)) = batch else {
+        let Some((stop, first, batch)) = batch else {
             continue;
         };
         if stop {
@@ -2962,13 +3029,19 @@ fn intake_loop(s: &Arc<Shared>) {
         }
         // Test hook: the intake does not go on (a stuck intake).
         s.inbox.wait_until(None, |i| (!i.hold).then_some(()));
-        for inc in batch {
+        for (n, inc) in (first..).zip(batch) {
+            s.intake_at.store(n, Ordering::SeqCst);
+            if let Incoming::Text(c, _) | Incoming::Call(c, ..) = &inc {
+                ext::heard(s, *c);
+            }
             match inc {
                 Incoming::Text(c, text) => match kiseki_api::parse_request(&text) {
                     Ok((id, call)) => intake(s, c, id, call),
+                    Err((id, e)) if ext::is_session_call(&text) => ext::refused(s, c, id, e),
                     Err((id, e)) => s.respond(c, id, Err(e)),
                 },
                 Incoming::Call(c, id, call) => intake(s, c, id, call),
+                Incoming::ExtRefused(c, id, e) => ext::refused(s, c, id, e),
                 Incoming::SignalEstop => {
                     s.signal_estop.store(false, Ordering::SeqCst);
                     estop(s, "signal SIGUSR1", ESTOP_SIGNAL_REASON, None);
@@ -2978,6 +3051,8 @@ fn intake_loop(s: &Arc<Shared>) {
                     intake(s, SIGNAL_CLIENT, 0, Call::ConfigReload);
                 }
                 Incoming::Note(level, text) => s.event(level, text),
+                Incoming::ExtReturned(c, r) => ext::returned(s, c, r),
+                Incoming::Left(c, why) => ext::client_left(s, c, &why),
             }
         }
     }
@@ -3088,6 +3163,7 @@ fn estop(s: &Arc<Shared>, by: &str, reason: &str, answer: Option<ClientId>) -> E
     if let Some(j) = job {
         r.dropped += j.drop_injected("cancelled by an emergency stop") as u32;
     }
+    ext::end(s, |_, _| true, "cancelled by an emergency stop");
     // 5. Output actions not yet taken by the actions thread: after the halt, answered
     //    `cancelled`. One already taken is dropped by its `estop_seq` in
     //    the set's stop check.
@@ -3114,13 +3190,49 @@ fn estop(s: &Arc<Shared>, by: &str, reason: &str, answer: Option<ClientId>) -> E
 /// it, so nothing slips in behind the drain.
 fn drop_queued(s: &Shared, why: &str) -> u32 {
     let dropped: Vec<Queued> = s.queue.lock().items.drain(..).collect();
+    answer_dropped(s, &dropped, why)
+}
+
+/// `machine.abort` while the state is printing only because a `job.start`
+/// waits behind a command an abort can end: drop that job, so that it does
+/// not start on the abort. PROPOSED. `false`: there is none (the job is
+/// starting or runs, which `job.cancel` ends). On the intake thread.
+fn drop_waiting_job(s: &Shared, why: &str) -> bool {
+    let dropped: Vec<Queued> = {
+        let mut q = s.queue.lock();
+        if !q
+            .running
+            .is_some_and(|r| r != "job.start" && is_abortable(r))
+        {
+            return false;
+        }
+        let (jobs, rest) = std::mem::take(&mut q.items)
+            .into_iter()
+            .partition::<Vec<_>, _>(|i| matches!(i.call, Call::JobStart(_)));
+        q.items = rest.into();
+        jobs
+    };
+    if dropped.is_empty() {
+        return false;
+    }
+    answer_dropped(s, &dropped, why);
+    s.event(
+        Level::Warn,
+        format!("the job waiting to start was dropped: {why}"),
+    );
+    s.refresh(false, None);
+    true
+}
+
+/// The answers of [`drop_queued`]; returns how many.
+fn answer_dropped(s: &Shared, dropped: &[Queued], why: &str) -> u32 {
     if dropped.iter().any(|q| matches!(q.call, Call::JobStart(_))) {
         let mut l = lock(&s.live);
         l.starting = false;
         l.job_file = None;
     }
-    flash::dropped(s, &dropped, why);
-    for q in &dropped {
+    flash::dropped(s, dropped, why);
+    for q in dropped {
         let e = ApiError::new(ErrorCode::Cancelled, format!("{}: {why}", q.call.method()));
         s.respond(q.client, Some(q.id), Err(e));
     }
@@ -3237,6 +3349,7 @@ fn is_abortable(method: &str) -> bool {
             | "accel.record"
             | "probe.at"
             | "machine.endstops"
+            | "session.open"
     )
 }
 
@@ -3418,6 +3531,11 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
         call @ (Call::HeaterSetTarget(_) | Call::FanSet(_)) => {
             return action_intake(s, c, id, call);
         }
+        call @ (Call::SessionCall(_) | Call::SessionClose(_)) => {
+            return ext::intake(s, c, id, call);
+        }
+        // Takes the machine lock, which this thread must not (K-705).
+        Call::MotionPosition => return position_intake(s, c, id),
         // Queued in order behind what is already queued, refused unless the
         // printer is idle (user decision 2026-12-07).
         Call::HeaterOffAll => {
@@ -3430,24 +3548,29 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
             }
             Call::HeaterOffAll
         }
-        // A job does not wait behind a running measurement or recording:
-        // refused.
-        Call::JobStart(_)
-            if matches!(
-                s.queue.lock().running,
-                Some("resonance.measure" | "accel.record")
-            ) =>
-        {
-            let what = if s.queue.lock().running == Some("accel.record") {
-                "an accelerometer recording"
-            } else {
-                "a resonance measurement"
+        // A job does not wait behind a running measurement or recording, nor
+        // behind a session, open or waiting for its turn: refused.
+        call @ Call::JobStart(_) => {
+            let what = {
+                let q = s.queue.lock();
+                match q.running {
+                    Some("resonance.measure") => Some("a resonance measurement is running"),
+                    Some("accel.record") => Some("an accelerometer recording is running"),
+                    Some("session.open") => Some("a session is running"),
+                    _ if q.items.iter().any(|i| matches!(i.call, Call::SessionOpen)) => {
+                        Some("a session waits to be opened")
+                    }
+                    _ => None,
+                }
             };
-            let e = ApiError::new(
-                ErrorCode::Refused,
-                format!("job.start: {what} is running (machine.abort ends it)"),
-            );
-            return s.respond(c, Some(id), Err(e));
+            if let Some(what) = what {
+                let e = ApiError::new(
+                    ErrorCode::Refused,
+                    format!("job.start: {what} (machine.abort ends it)"),
+                );
+                return s.respond(c, Some(id), Err(e));
+            }
+            call
         }
         call => call,
     };
@@ -3854,7 +3977,9 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
         }
         Call::MachineAbort => {
             let summary = s.quick_summary();
-            if matches!(summary, Summary::Printing | Summary::Paused) {
+            let why = format!("cancelled by machine.abort (client {})", c.0);
+            if matches!(summary, Summary::Printing | Summary::Paused) && !drop_waiting_job(s, &why)
+            {
                 let e = ApiError::state(
                     summary,
                     format!(
@@ -3884,7 +4009,9 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
                     // Answered `signalled`: a heater raise accepted before
                     // it is dropped (decision 5), before the abort acts.
                     s.stop_epoch.fetch_add(1, Ordering::SeqCst);
-                    if let Some(m) = &machine {
+                    if !q.session_quiet
+                        && let Some(m) = &machine
+                    {
                         m.raise_abort();
                     }
                 }
@@ -4265,7 +4392,10 @@ fn factors_line(p: &kiseki_api::FactorsParams) -> String {
 /// refused, with the error), then the caller's answer. Takes `published`
 /// and `clients` only: never the machine lock.
 fn action_answer(s: &Shared, c: ClientId, id: u64, line: String, r: Result<Value, ApiError>) {
-    console_entry(s, c, line, Vec::new(), r.as_ref().err().cloned());
+    // `motion.position` has none.
+    if !line.is_empty() {
+        console_entry(s, c, line, Vec::new(), r.as_ref().err().cloned());
+    }
     s.respond(c, Some(id), r);
 }
 
@@ -4305,6 +4435,18 @@ fn action_intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
     if let Some(e) = refusal {
         return action_answer(s, c, id, line, Err(e));
     }
+    action_queue(s, c, id, call, line, estop_seq);
+}
+
+/// `motion.position`: answered by the actions thread when no output action
+/// waits.
+fn position_intake(s: &Arc<Shared>, c: ClientId, id: u64) {
+    let estop_seq = lock(&s.live).estop_seq;
+    action_queue(s, c, id, Call::MotionPosition, String::new(), estop_seq);
+}
+
+fn action_queue(s: &Arc<Shared>, c: ClientId, id: u64, call: Call, line: String, estop_seq: u64) {
+    let method = call.method();
     let a = Action {
         client: c,
         id,
@@ -4322,6 +4464,14 @@ fn action_intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
                 ErrorCode::Cancelled,
                 "the daemon is shutting down".into(),
             ))
+        } else if matches!(a.call, Call::MotionPosition) {
+            if q.reads.iter().filter(|r| r.client == c).count() >= READS_BOUND {
+                let why = format!("too many position reads waiting ({READS_BOUND})");
+                Some((a, ErrorCode::Busy, why))
+            } else {
+                q.reads.push_back(a);
+                None
+            }
         } else if q.items.len() + usize::from(q.in_flight) >= ACTIONS_BOUND {
             let why = format!("too many output actions waiting ({ACTIONS_BOUND})");
             Some((a, ErrorCode::Busy, why))
@@ -4352,9 +4502,11 @@ fn actions_loop(s: &Arc<Shared>) {
             if q.stop {
                 return Some(None);
             }
-            let a = q.items.pop_front()?;
-            q.in_flight = true;
-            Some(Some(a))
+            if let Some(a) = q.items.pop_front() {
+                q.in_flight = true;
+                return Some(Some(a));
+            }
+            q.reads.pop_front().map(Some)
         });
         if s.injected("daemon-actions") {
             #[allow(clippy::panic)]
@@ -4367,7 +4519,11 @@ fn actions_loop(s: &Arc<Shared>) {
                 continue;
             }
             // Shutdown: what waits is answered, nothing is applied.
-            let left: Vec<Action> = s.actions.lock().items.drain(..).collect();
+            let left: Vec<Action> = {
+                let mut q = s.actions.lock();
+                let q = &mut *q;
+                q.items.drain(..).chain(q.reads.drain(..)).collect()
+            };
             for a in left {
                 let e = ApiError::new(
                     ErrorCode::Cancelled,
@@ -4420,6 +4576,9 @@ fn crossing_context(s: &Shared) -> Option<String> {
 /// with the stop check on atomics (section 6), an `info` event when it
 /// changed something, the state published before the answer.
 fn apply_action(s: &Arc<Shared>, a: &Action) -> Result<Value, ApiError> {
+    if matches!(a.call, Call::MotionPosition) {
+        return ext::position(s);
+    }
     let method = a.call.method();
     let Some(m) = s.machine() else {
         return Err(ApiError::state(
@@ -4431,13 +4590,17 @@ fn apply_action(s: &Arc<Shared>, a: &Action) -> Result<Value, ApiError> {
     let _busy = m.hold_busy();
     let crossing = crossing_context(s);
     // Asked inside the machine lock: atomics only.
+    let raised = std::cell::Cell::new(false);
     let stop = |raise: bool| -> Option<String> {
+        raised.set(raise);
         if s.estop_gen.load(Ordering::SeqCst) != a.estop_seq {
             Some("overtaken by an emergency stop".into())
         } else if s.stopping.load(Ordering::SeqCst) {
             Some("the daemon is shutting down".into())
         } else if s.recover_gen.load(Ordering::SeqCst) != a.recover_seq {
             Some("overtaken by machine.recover, session.reconnect or config.reload".into())
+        } else if raise && s.session_gone.load(Ordering::SeqCst) == a.client.0 {
+            Some("its session ended with its client gone".into())
         } else if raise && s.stop_epoch.load(Ordering::SeqCst) != a.epoch {
             Some("the raise was overtaken by machine.abort, job.cancel or heater.off_all".into())
         } else {
@@ -4449,10 +4612,27 @@ fn apply_action(s: &Arc<Shared>, a: &Action) -> Result<Value, ApiError> {
         crossing: crossing.as_deref(),
     };
     let (r, change) = match &a.call {
-        Call::HeaterSetTarget(p) => (
-            m.set_temperature_action(&p.heater, p.target, &check),
-            format!("{} {} °C", p.heater, p.target),
-        ),
+        Call::HeaterSetTarget(p) => {
+            // Told to the client's open session before it is set, so that
+            // the session's end cannot miss it.
+            let note = |n| ext::beside(s, a.client, &p.heater, n);
+            let at = s.clock.now();
+            let set = |raised| Beside {
+                target: p.target,
+                raised,
+                at,
+            };
+            let before = note(Some(set(true)));
+            let r = m.set_temperature_action(&p.heater, p.target, &check);
+            note(match r {
+                Ok(kiseki_machine::ActionSet::Applied { .. }) => {
+                    ext::set_by(s, a.client, &p.heater);
+                    Some(set(raised.get() || before.is_some_and(|b| b.raised)))
+                }
+                _ => before,
+            });
+            (r, format!("{} {} °C", p.heater, p.target))
+        }
         Call::FanSet(p) => (
             m.set_fan_action(&p.fan, p.duty, &check),
             format!("{} {:.0} %", p.fan, p.duty * 100.0),
@@ -4845,6 +5025,7 @@ impl CommandThread {
         self.it.gcode_offset = self.s.gcode_offset.clone();
         self.it.factors = self.s.factors.clone();
         self.it.object_source = Some(object_source(&self.s));
+        self.it.plugins = Some(ext::plugin_host(&self.s));
         if let Some(c) = &self.cfg {
             self.s
                 .gcode_offset
@@ -5259,6 +5440,9 @@ impl CommandThread {
             Call::EddyStatus
                 | Call::MachineEndstops
                 | Call::ResonanceCheck(_)
+                // Its operations hold their own: a client that leaves a
+                // session open keeps nothing hot.
+                | Call::SessionOpen
                 | Call::GcodeRun(_)
                 | Call::GcodeBatch(_)
         ))
@@ -5294,6 +5478,7 @@ impl CommandThread {
                 s.refresh(true, Some(client));
                 batch_answer(&s, client, id, r);
             }
+            Call::SessionOpen => self.session(&m, client, id),
             Call::MachineHome(p) => {
                 let axes: Result<Vec<_>, _> = p
                     .axes
@@ -5962,6 +6147,7 @@ impl CommandThread {
         *lock(&s.macros) = convert::macros(&new);
         *lock(&s.bed) = convert::bed(&new);
         *lock(&s.statics) = Arc::new(model::Statics::of(Some(&new)));
+        self.reload_plugins(&new);
         self.cfg = Some(new);
         let diagnostics = s
             .setup
@@ -5982,6 +6168,7 @@ impl CommandThread {
             gcode_offset: s.gcode_offset.clone(),
             factors: s.factors.clone(),
             object_source: Some(object_source(&s)),
+            plugins: Some(ext::plugin_host(&s)),
             ..Interpreter::default()
         };
         s.event(Level::Info, "config reload: a new config applies");
@@ -6045,6 +6232,22 @@ impl CommandThread {
         machine_error(m, e)
     }
 
+    /// What a macro and a session look at between their steps: the abort
+    /// mark and the shutdown (an emergency stop halts the machine: the next
+    /// line fails).
+    fn stop_check(&self) -> kiseki_gcode::MacroCheck {
+        let sh = self.s.clone();
+        kiseki_gcode::MacroCheck(Arc::new(move || {
+            if sh.queue.lock().aborted {
+                Err(ABORTED.into())
+            } else if sh.stopping.load(Ordering::SeqCst) {
+                Err("the daemon is shutting down".into())
+            } else {
+                Ok(())
+            }
+        }))
+    }
+
     /// Run one console or batch line through the interpreter. The line's
     /// operation start (`begin_op`) clears the machine's abort flag; a
     /// `machine.abort` whose mark was set before that clear would then be
@@ -6066,18 +6269,7 @@ impl CommandThread {
             self.s.queue.lock().aborted = true;
             m.abort();
         }
-        // A macro looks at the abort mark and the shutdown between its
-        // steps (an emergency stop halts the machine: its next line fails).
-        let sh = self.s.clone();
-        self.it.macro_check = Some(kiseki_gcode::MacroCheck(Arc::new(move || {
-            if sh.queue.lock().aborted {
-                Err("aborted (machine.abort)".into())
-            } else if sh.stopping.load(Ordering::SeqCst) {
-                Err("the daemon is shutting down".into())
-            } else {
-                Ok(())
-            }
-        })));
+        self.it.macro_check = Some(self.stop_check());
         let r = self.it.run_line(m, line, n);
         if self.s.queue.lock().aborted {
             m.abort();
@@ -6085,14 +6277,12 @@ impl CommandThread {
         r.map(|o| o.into_iter().collect())
     }
 
-    /// A console or batch line's error; a macro that a `machine.abort`
-    /// ended (its check, or a line of it the abort cut short) is
+    /// A console or batch line's error; a macro or a plugin's command that
+    /// a `machine.abort` ended (its check, or a line of it the abort cut short) is
     /// answered `cancelled`, as a plain line's motion is.
     fn line_error(&self, m: &Machine, e: &GcodeError) -> ApiError {
-        if matches!(e, GcodeError::Macro { .. })
-            && !matches!(m.state(), State::Faulted(_))
-            && self.s.queue.lock().aborted
-        {
+        let ended = matches!(e, GcodeError::Macro { .. }) || e.to_string().contains(ABORTED);
+        if ended && !matches!(m.state(), State::Faulted(_)) && self.s.queue.lock().aborted {
             let mut a = gcode_error(m, e);
             a.code = ErrorCode::Cancelled;
             return a;
@@ -6162,7 +6352,7 @@ impl CommandThread {
             let stop = if s.estopped_since(estop_seq) {
                 Some("cancelled by an emergency stop")
             } else if s.queue.lock().aborted {
-                Some("aborted (machine.abort)")
+                Some(ABORTED)
             } else if s.stopping.load(Ordering::SeqCst) {
                 Some("the daemon is shutting down")
             } else {
@@ -6745,25 +6935,27 @@ impl CommandThread {
                             "job.start: give `file` or `run`, not both",
                         ));
                     }
-                    // A plugin's command: no extension host serves one yet
-                    // (the same text as the console's).
-                    let word: String = line
-                        .chars()
-                        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-                        .collect::<String>()
-                        .to_ascii_uppercase();
-                    if let Some((p, _)) = m.config().plugin_command(&word) {
-                        return Err(ApiError::new(
-                            ErrorCode::Refused,
-                            format!("{word}: plugin {} is not running", p.name),
-                        ));
-                    }
+                    use kiseki_gcode::plugin;
+                    let bad = |e: String| {
+                        ApiError::new(ErrorCode::BadRequest, format!("job.start: `{line}`: {e}"))
+                    };
+                    let command = plugin::parse_line_with(m.config(), line);
                     match kiseki_gcode::macros::called(&m.config().macros, line) {
+                        // A plugin's command: its host must run (the same
+                        // text as the console's) and take the parameters.
+                        None if let Ok(Some(Command::Plugin { name, args })) = &command => {
+                            if let Some((p, _)) = m.config().plugin_command(name) {
+                                ext::running(&s, &p.name).map_err(|e| {
+                                    ApiError::new(ErrorCode::Refused, format!("{name}: {e}"))
+                                })?;
+                            }
+                            plugin::bind(m, &self.it, name, args, "none").map_err(bad)?;
+                        }
                         None => {
                             return Err(ApiError::new(
                                 ErrorCode::BadRequest,
                                 format!(
-                                    "job.start: `{line}` does not call a macro of the config (run takes one macro call; a file is `file`)"
+                                    "job.start: `{line}` does not call a macro or plugin command of the config (run takes one call; a file is `file`)"
                                 ),
                             ));
                         }
@@ -6813,6 +7005,7 @@ impl CommandThread {
                 factors: s.factors.clone(),
                 macro_job: false,
                 object_source: Some(object_source(&s)),
+                plugins: Some(ext::plugin_host(&s)),
             };
             match path {
                 None => Ok(Job::macro_call(file, opts)),

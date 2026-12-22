@@ -24,7 +24,8 @@
       "unauthorized",
       "unavailable",
       "timeout",
-      "conflict"
+      "conflict",
+      "forbidden"
     ],
     "field_class": [
       "live",
@@ -147,7 +148,11 @@
       "heater.off_all",
       "fan.set",
       "accel.record",
-      "accel.data"
+      "accel.data",
+      "session.open",
+      "session.call",
+      "session.close",
+      "motion.position"
     ],
     "printer": "trident",
     "type": "hello"
@@ -916,6 +921,11 @@
       "method": "mesh.get",
       "params": {}
     },
+    "motion.position": {
+      "id": 56,
+      "method": "motion.position",
+      "params": {}
+    },
     "objects.get": {
       "id": 44,
       "method": "objects.get",
@@ -1005,6 +1015,43 @@
         "f_min": 5.0,
         "max_accel": 6000.0
       }
+    },
+    "session.call": {
+      "id": 54,
+      "method": "session.call",
+      "params": {
+        "gcode": "G1 X10 F6000",
+        "home": {
+          "axes": [
+            "x"
+          ]
+        },
+        "idle": {},
+        "move": {
+          "e": 1.5,
+          "feed": 100.0,
+          "x": 10.5,
+          "y": 20.5,
+          "z": 0.25
+        },
+        "pa": {
+          "advance": 0.045,
+          "smooth_time": 0.02
+        },
+        "session": 1
+      }
+    },
+    "session.close": {
+      "id": 55,
+      "method": "session.close",
+      "params": {
+        "session": 1
+      }
+    },
+    "session.open": {
+      "id": 53,
+      "method": "session.open",
+      "params": {}
     },
     "session.reconnect": {
       "id": 10,
@@ -1664,6 +1711,19 @@
             0.02
           ]
         ]
+      }
+    },
+    "motion.position": {
+      "live": {
+        "x": 1.5,
+        "y": 2.5,
+        "z": 3.5
+      },
+      "queued": {
+        "e": 1.5,
+        "x": 10.5,
+        "y": 20.5,
+        "z": 0.25
       }
     },
     "objects.get": {
@@ -5994,6 +6054,21 @@
       "t_s": 812.5,
       "tolerance": 0.05,
       "unresolved": false
+    },
+    "session.call": {
+      "machine": "ready (motors enabled)",
+      "output": [
+        "X:1.000 Y:2.000 Z:3.000 E:0.000"
+      ]
+    },
+    "session.close": {
+      "machine": "ready (motors enabled)",
+      "output": [
+        "X:1.000 Y:2.000 Z:3.000 E:0.000"
+      ]
+    },
+    "session.open": {
+      "session": 1
     },
     "session.reconnect": {
       "machine": "ready (motors enabled)",

@@ -32,6 +32,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
+pub mod ext;
 pub mod objects;
 pub mod setup;
 pub mod setup_board;
@@ -340,6 +341,8 @@ pub enum ErrorCode {
     /// A step the daemon ran (a `ks-fw` child) took longer than its time
     /// limit and was stopped (HTTP `504`).
     Timeout,
+    /// A plugin called something its manifest's `needs` does not declare.
+    Forbidden,
     /// A write against a file that changed since the client read it
     /// (`setup.write`, `setup.delete`; HTTP `409`): the error's `data`
     /// holds the file as it is now ([`setup::ConflictData`]).
@@ -934,6 +937,25 @@ pub enum Call {
     AccelRecord(AccelRecordParams),
     /// `accel.data` -> [`AccelDataResult`]: rows of the last recording.
     AccelData(AccelDataParams),
+    /// `session.open` -> [`ext::SessionOpenResult`]: hold the command
+    /// thread for a series of `session.call`s; answered when the session
+    /// has it. Queued as any command; nothing else queued runs until the
+    /// session is closed, its client leaves, or `machine.abort`, `estop`
+    /// or a fault ends it.
+    SessionOpen,
+    /// `session.call` -> [`OutputResult`]: one operation in an open
+    /// session, answered when it is **accepted**: a move once it is in the
+    /// motion queue, so a series of moves is one continuous run.
+    /// Operations that wait for the queue (`idle`, `home`, `M400`, `M109`)
+    /// are answered when they have finished. In order, one at a time.
+    SessionCall(ext::SessionCallParams),
+    /// `session.close` -> [`OutputResult`]: end the session after the
+    /// calls before it; answered when its motion has finished.
+    SessionClose(ext::SessionCloseParams),
+    /// `motion.position` -> [`ext::MotionPositionResult`]: where the queue
+    /// ends and where the toolhead is. Waits while an operation holds the
+    /// machine (a homing).
+    MotionPosition,
     /// A `setup.*` method ([`setup::SetupCall`]): the config and board
     /// files over the API. Not in [`METHODS`]; the hello lists
     /// [`setup::METHODS`] after them.
@@ -942,7 +964,7 @@ pub enum Call {
 
 /// Every method of this API version with its class (the `hello` lists the
 /// names).
-pub const METHODS: [(&str, Class); 52] = [
+pub const METHODS: [(&str, Class); 56] = [
     ("state.get", Class::Read),
     ("subscribe", Class::Read),
     ("unsubscribe", Class::Read),
@@ -995,6 +1017,10 @@ pub const METHODS: [(&str, Class); 52] = [
     ("fan.set", Class::Action),
     ("accel.record", Class::Queued),
     ("accel.data", Class::Read),
+    ("session.open", Class::Queued),
+    ("session.call", Class::Queued),
+    ("session.close", Class::Queued),
+    ("motion.position", Class::Read),
 ];
 
 impl Call {
@@ -1053,6 +1079,10 @@ impl Call {
             Self::FanSet(_) => "fan.set",
             Self::AccelRecord(_) => "accel.record",
             Self::AccelData(_) => "accel.data",
+            Self::SessionOpen => "session.open",
+            Self::SessionCall(_) => "session.call",
+            Self::SessionClose(_) => "session.close",
+            Self::MotionPosition => "motion.position",
             Self::Setup(c) => c.method(),
         }
     }
@@ -1093,6 +1123,8 @@ impl Call {
             Self::FanSet(p) => serde_json::to_value(p),
             Self::AccelRecord(p) => serde_json::to_value(p),
             Self::AccelData(p) => serde_json::to_value(p),
+            Self::SessionCall(p) => serde_json::to_value(p),
+            Self::SessionClose(p) => serde_json::to_value(p),
             Self::Setup(c) => Ok(c.params()),
             _ => Ok(Value::Object(serde_json::Map::new())),
         };
@@ -1165,6 +1197,10 @@ impl Call {
             "fan.set" => Self::FanSet(p(method, params)?),
             "accel.record" => Self::AccelRecord(p(method, params)?),
             "accel.data" => Self::AccelData(p(method, params)?),
+            "session.open" => Self::SessionOpen,
+            "session.call" => Self::SessionCall(p(method, params)?),
+            "session.close" => Self::SessionClose(p(method, params)?),
+            "motion.position" => Self::MotionPosition,
             m if m.starts_with("setup.") => {
                 let v = match params {
                     None | Some(Value::Null) => Value::Object(serde_json::Map::new()),
@@ -3307,6 +3343,14 @@ mod tests {
                 from: 4096,
                 count: 4096,
             }),
+            Call::SessionOpen,
+            Call::SessionCall(ext::SessionCallParams {
+                session: 1,
+                gcode: Some("G28".into()),
+                ..Default::default()
+            }),
+            Call::SessionClose(ext::SessionCloseParams { session: 1 }),
+            Call::MotionPosition,
         ];
         assert_eq!(calls.len(), METHODS.len());
         for (c, (name, class)) in calls.iter().zip(METHODS) {

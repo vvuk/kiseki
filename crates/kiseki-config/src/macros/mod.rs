@@ -859,64 +859,75 @@ impl MacroDef {
     pub fn bind(
         &self,
         args: &[Arg],
-        mut default: impl FnMut(&Expr) -> Result<Value, String>,
+        default: impl FnMut(&Expr) -> Result<Value, String>,
     ) -> Result<Vec<Value>, String> {
-        let mut vals: Vec<Option<Value>> = vec![None; self.params.len()];
-        for a in args {
-            let Some(k) = &a.key else {
-                return Err(format!("`{}` is not KEY=VALUE", a.value.text()));
-            };
-            let key = k.to_ascii_uppercase();
-            let Some(i) = self.params.iter().position(|p| p.name == key) else {
-                return Err(format!("unknown parameter `{k}` ({})", self.param_list()));
-            };
-            if vals[i].is_some() {
-                return Err(format!("{key} is given twice"));
-            }
-            let p = &self.params[i];
-            let x = match &a.value {
-                ArgValue::Quoted(s) if p.ty != Type::Str => {
-                    return Err(quoted_not_text(&key, p.ty, Some(s)));
-                }
-                ArgValue::Typed(v) if v.ty() == p.ty => v.clone(),
-                v => Value::parse_as(&v.text(), p.ty).map_err(|e| format!("{key} {e}"))?,
-            };
-            vals[i] = Some(x);
-        }
-        let mut out = Vec::with_capacity(vals.len());
-        for (p, v) in self.params.iter().zip(vals) {
-            let v = match (v, &p.default) {
-                (Some(v), _) => v,
-                (None, Some(e)) => default(e).map_err(|e| format!("default of {}: {e}", p.name))?,
-                (None, None) => {
-                    return Err(format!("{} is required ({})", p.name, self.param_list()));
-                }
-            };
-            if let Value::Number(x) = v {
-                if let Some(a) = p.min
-                    && x < a
-                {
-                    return Err(format!("{}={} is below its minimum {}", p.name, x, a));
-                }
-                if let Some(b) = p.max
-                    && x > b
-                {
-                    return Err(format!("{}={} is above its maximum {}", p.name, x, b));
-                }
-            }
-            out.push(v);
-        }
-        Ok(out)
+        bind_params(&self.name, &self.params, args, default)
     }
+}
 
-    fn param_list(&self) -> String {
-        if self.params.is_empty() {
-            format!("{} takes no parameters", self.name)
+/// Bind a call's arguments to the parameters `params` of the macro or
+/// plugin command `name`: one value per parameter, in order
+/// ([`MacroDef::bind`]).
+pub(crate) fn bind_params(
+    name: &str,
+    params: &[ParamDef],
+    args: &[Arg],
+    mut default: impl FnMut(&Expr) -> Result<Value, String>,
+) -> Result<Vec<Value>, String> {
+    let param_list = || {
+        if params.is_empty() {
+            format!("{name} takes no parameters")
         } else {
-            let ps: Vec<&str> = self.params.iter().map(|p| p.name.as_str()).collect();
+            let ps: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();
             format!("parameters: {}", ps.join(", "))
         }
+    };
+    let mut vals: Vec<Option<Value>> = vec![None; params.len()];
+    for a in args {
+        let Some(k) = &a.key else {
+            return Err(format!("`{}` is not KEY=VALUE", a.value.text()));
+        };
+        let key = k.to_ascii_uppercase();
+        let Some(i) = params.iter().position(|p| p.name == key) else {
+            return Err(format!("unknown parameter `{k}` ({})", param_list()));
+        };
+        if vals[i].is_some() {
+            return Err(format!("{key} is given twice"));
+        }
+        let p = &params[i];
+        let x = match &a.value {
+            ArgValue::Quoted(s) if p.ty != Type::Str => {
+                return Err(quoted_not_text(&key, p.ty, Some(s)));
+            }
+            ArgValue::Typed(v) if v.ty() == p.ty => v.clone(),
+            v => Value::parse_as(&v.text(), p.ty).map_err(|e| format!("{key} {e}"))?,
+        };
+        vals[i] = Some(x);
     }
+    let mut out = Vec::with_capacity(vals.len());
+    for (p, v) in params.iter().zip(vals) {
+        let v = match (v, &p.default) {
+            (Some(v), _) => v,
+            (None, Some(e)) => default(e).map_err(|e| format!("default of {}: {e}", p.name))?,
+            (None, None) => {
+                return Err(format!("{} is required ({})", p.name, param_list()));
+            }
+        };
+        if let Value::Number(x) = v {
+            if let Some(a) = p.min
+                && x < a
+            {
+                return Err(format!("{}={} is below its minimum {}", p.name, x, a));
+            }
+            if let Some(b) = p.max
+                && x > b
+            {
+                return Err(format!("{}={} is above its maximum {}", p.name, x, b));
+            }
+        }
+        out.push(v);
+    }
+    Ok(out)
 }
 
 /// The macros of a config, by name.

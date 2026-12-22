@@ -118,6 +118,7 @@ pub fn from_api(e: &ApiError) -> RpcError {
         ErrorCode::Conflict => 409,
         ErrorCode::State | ErrorCode::Refused | ErrorCode::Cancelled => 400,
         ErrorCode::BadRequest | ErrorCode::UnknownMethod => 400,
+        ErrorCode::Forbidden => 403,
     };
     RpcError::new(code, e.message.clone())
 }
