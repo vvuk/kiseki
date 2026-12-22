@@ -221,6 +221,7 @@ out: the daemon uses `kiseki-api`,
 | [`fw/kiseki-fw-stm32`](../../fw/kiseki-fw-stm32/src/main.rs) | The one firmware crate for every STM32 chip, on the Embassy HAL. Boards differ only in data that `build.rs` generates from the board file; chip families differ in `src/chip/` (`g0.rs`, `h7.rs`, `f1.rs`). |
 | [`fw/kiseki-fw-rp`](../../fw/kiseki-fw-rp/src/main.rs) | The RP2040 firmware: a probe-only device for the BTT Eddy USB ([`docs/rp2040.md`](../rp2040.md)). |
 | `fw/kiseki-fw-support` | Described above. |
+| [`fw/rp-pio-can`](../../fw/rp-pio-can/README.md) | A CAN controller for the RP2040 made from one PIO block. A standalone crate, MIT OR Apache-2.0, that depends on no Kiseki crate. |
 | `fw/step-time-bench` | A standalone benchmark of the timed step placement code ([chapter 6](06-step-output-and-drivers.md)). |
 | `fw/test-configs/` | One image per file, built by the firmware check; variations in `full/`, expected refusals in `refusals/`. |
 | `fw/check-tick-code.sh` | Disassembles an image and fails if the motion tick calls wide-arithmetic helpers or outgrows its bounds ([chapter 10](10-simulator-and-tests.md)). |
