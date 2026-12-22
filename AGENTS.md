@@ -112,8 +112,8 @@ Designs not yet fully built are in `docs/proposals/<feature>-proposal.md`
 - **Clean-room.** Never read, consult or port Klipper, Kalico, Moonraker,
   Fluidd, Mainsail, OctoPrint, Marlin, grbl or RepRapFirmware code, docs or
   web front ends, locally or on the web. Prunt core (`~/proj/prunt`, MIT)
-  may be read; its `prunt_board_*_software` repos (GPL) may not. Four
-  user-granted exceptions:
+  may be read; its `prunt_board_*_software` repos (GPL) may not. Nor may
+  can2040 or its ports (GPL). Five user-granted exceptions:
   1. Katapult's docs, and minimal source, for its external interface facts
      only (`docs/katapult-interface.md`); no code.
   2. The user's own eddy-ng at `~/proj/k/ng/eddy-ng` may be read in full
@@ -132,6 +132,11 @@ Designs not yet fully built are in `docs/proposals/<feature>-proposal.md`
      words; no code. Kiseki agents use only the recorded facts
      (`docs/klipper-interface.md`), never Klipper itself (user,
      2026-12-19).
+  5. can2040, for one purpose: before `fw/rp-pio-can` is published, a
+     separate agent compares the finished crate with it and reports only
+     which parts of ours are too close, nothing about how can2040 works.
+     That agent builds and reviews nothing else of the crate (user,
+     2026-12-21).
 - **Reference PDFs** (datasheets, reference manuals) live outside the repo
   in `~/proj/kiseki-docs/`. Look there before downloading; save new ones
   as `<part>_<kind>_<revision>.pdf`; cite document, revision and page.
@@ -143,7 +148,8 @@ Designs not yet fully built are in `docs/proposals/<feature>-proposal.md`
   repo is `~/.cache/kiseki-miri`; never keep results or notes under
   `~/.cache`. No compiler cache (sccache) between workspaces: measured
   and rejected (`docs/development.md` "Test speed").
-- Licence MPL-2.0. No personal names or emails in files.
+- Licence MPL-2.0, but `fw/rp-pio-can` is MIT OR Apache-2.0 and depends
+  on no Kiseki crate. No personal names or emails in files.
 - **The code is the truth.** If a doc disagrees with code, fix the doc or
   open an issue.
 - **Docs describe the system as it is**, in the style of

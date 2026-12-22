@@ -27,6 +27,11 @@ representative and machine configs, `PROTOCOL_VERSION`).
   needed to identify a Klipper board and reboot it into its bootloader;
   facts in its own words, no code; Kiseki agents use only
   `docs/klipper-interface.md` (user, 2026-12-19).
+- The RP2040's CAN controller is a standalone crate, `fw/rp-pio-can`,
+  MIT OR Apache-2.0 so that it can be offered to Embassy, with no
+  dependency on Kiseki. It lives here until it is published, and before
+  that a separate agent compares it with can2040 (`AGENTS.md` clean-room
+  exception 5) (user, 2026-12-21).
 - A third-party licence notice that carries its authors' names (as
   `web/src/lib/ui/LICENSE.md` does) is an accepted exception to "no
   personal names in files" (user, 2026-12-15).
@@ -184,6 +189,9 @@ representative and machine configs, `PROTOCOL_VERSION`).
   machine with STEP low, and that FIFO drain is the dead-man. This
   supersedes the slot words and the PIO countdown gate of the entry
   above. `docs/proposals/rp2040-pio-step-redesign.md`.
+- CAN on the RP2040 takes at most one PIO block. An image with it has no
+  neopixel driver, and `precise-pio` stays usable (user, 2026-12-21).
+  `docs/proposals/rp2040-can-proposal.md`.
 - RP2040 `burst` step cap: 25 steps per tick, up from 16, on the strength
   of the measured cost model (user, 2026-12-17).
 - Step outputs consolidated (user, 2026-12-20;
