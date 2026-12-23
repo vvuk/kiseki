@@ -1,0 +1,30 @@
+ KISEKI  ender3-skr-mini-test-fixture  ● idle   hotend 61/60  bed 41/40  devices 1/1      STOP ^\^\ 
+  1 Dashboard   2 Tune   3 Files   4 Calibrate   5 Monitor   6 Console   7 Machine                  
+ [▶ Heaters] Eddy probe  Bed mesh  Input shaper                                     1/4 · Tab moves 
+╭ Heaters ─────────────────────────────────────────────────────────────────────────────────────────╮
+│ ✓ Choose the heater and the method  ✓ Target                                                     │
+│ Step 3 of 4: Run  then: Result                                                                   │
+│ ▸ ■ hotend bang-bang   61.2 / 60 °C  max 260                                                     │
+│   ■ bed    bang-bang   41.2 / 40 °C  max 110                                                     │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│ ▶ calibrate hotend at 210 °C · running · 2m 23s                                                  │
+│   heating hotend to 210 °C                                                                       │
+│   120.4 °C, 1.9 °C/s                                                                             │
+│   208.7 °C: holding                                                                              │
+│   hold 40 s of 120                                                                               │
+│ off: calibrate hotend at 210 °C is running: one long operation at a time                         │
+│  ↑↓  heater   t  calibrate…   x  abort calibrate hotend at 210…                                  │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+  Ctrl-C  abort calibrate hotend at 210…   ↑↓  heater   t  calibrate…   ^\ ^\  stop                 

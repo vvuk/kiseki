@@ -1024,11 +1024,58 @@ pub fn stage3(o: &mut serde_json::Value, session: bool) {
     }
 }
 
-/// The Calibrate tab's screens for reviewers (and their tests): idle with
-/// a mesh and a resonance result, empty, each panel zoomed, the questions,
-/// the calibration field, a heater calibration running (on the Calibrate
-/// tab and as the shell's line on the Dashboard), one halted, the eddy
-/// session open.
+/// A PID calibration of the hotend as `heater.last` gives it; `saved`: in
+/// the saved data, else refused by it.
+pub fn fixture_heat(saved: bool) -> kiseki_api::HeaterLastResult {
+    let g = |kp, ki, kd| kiseki_api::HeaterPidGains { kp, ki, kd };
+    kiseki_api::HeaterLastResult {
+        heaters: vec![kiseki_api::HeaterLast {
+            heater: "hotend".into(),
+            result: Some(kiseki_api::HeaterCalibrateResult {
+                heater: "hotend".into(),
+                model: None,
+                rms: None,
+                pid: Some(kiseki_api::HeaterPid {
+                    gains: g(0.1673, 0.006861, 0.294),
+                    ziegler_nichols: g(0.2208, 0.039847, 0.306),
+                    period: 11.1,
+                    swing: 3.5,
+                }),
+                seconds: 134.0,
+                samples: None,
+                config_text: "control \"pid\" { kp 0.1673; ki 0.006861; kd 0.294; }".into(),
+                saved: saved.then(|| "/etc/kiseki/ender3.saved-data.kdl".into()),
+                not_saved: (!saved).then(|| {
+                    "cannot write /etc/kiseki/ender3.saved-data.kdl: Permission denied".into()
+                }),
+                output: Vec::new(),
+            }),
+            error: None,
+            gains: saved.then_some(kiseki_api::HeaterGains::Standard),
+            cleared: false,
+        }],
+    }
+}
+
+/// The daemon's answer to `LOAD_CELL_READ`, its mean `mean`: one output
+/// string with every line in it.
+pub fn fixture_cell(mean: f64) -> serde_json::Value {
+    let text = [
+        "load cell `nozzle`: 800 readings in 10.0 s, 80 SPS configured, 0 failed, 0 dropped".into(),
+        "interval of good readings: mean 12.501 ms, 80.0 readings/s, min 12.002 ms, max 13.001 ms"
+            .into(),
+        format!("raw: mean {mean:.1}, std dev 177.9, min -200300, max -199706, spread 594 counts"),
+        "drift: +12.4 counts/min".into(),
+    ]
+    .join("\n");
+    serde_json::json!({ "output": [text] })
+}
+
+/// The Calibrate tab's screens for reviewers (and their tests): each tool
+/// idle, empty and during a print, the questions and the target field, a
+/// heater calibration running (in its tool, behind another tool and as the
+/// shell's line on the Dashboard), its result saved and not saved, one
+/// halted, the eddy session open and its result, the load cell's readings.
 pub fn stage3_variants(
     dir: &Path,
     theme: Theme,
@@ -1060,24 +1107,31 @@ pub fn stage3_variants(
     let mut s = dash(DashFixture::Idle, dir, theme, now)?;
     s.tab = Tab::Calibrate;
     s.extra.resonance = Some(Ok(kiseki_api::ResonanceLastResult::default()));
+    crate::app::sync_for_dump(&mut s, now);
     v.push(("calibrate-empty".into(), s));
     v.push((
         "calibrate-printing".into(),
         on(DashFixture::Printing, false)?,
     ));
-    for (id, name) in [
-        (PanelId::Mesh, "mesh"),
-        (PanelId::Shaper, "shaper"),
-        (PanelId::Probe, "probe"),
-        (PanelId::Models, "models"),
-    ] {
-        let mut s = on(DashFixture::Idle, id == PanelId::Probe)?;
+    let show = |s: &mut Screen, id: PanelId| {
         if let Some(b) = s.board_mut() {
             b.focus_on(id);
-            b.zoom = true;
         }
-        v.push((format!("{name}-zoom"), s));
+    };
+    for (id, name, session) in [
+        (PanelId::Mesh, "mesh", false),
+        (PanelId::Shaper, "shaper", false),
+        (PanelId::Probe, "eddy", false),
+        (PanelId::Probe, "eddy-lowering", true),
+    ] {
+        let mut s = on(DashFixture::Idle, session)?;
+        show(&mut s, id);
+        v.push((name.into(), s));
     }
+    let mut s = on(DashFixture::Idle, false)?;
+    show(&mut s, PanelId::Mesh);
+    press(&mut s, PanelId::Mesh, KeyId::Char('b'), now);
+    v.push(("mesh-points".into(), s));
     let mut s = on(DashFixture::Idle, false)?;
     let e = press(&mut s, PanelId::Mesh, KeyId::Char('m'), now);
     open(&mut s, e);
@@ -1089,14 +1143,67 @@ pub fn stage3_variants(
     let mut s = on(DashFixture::Idle, true)?;
     let e = press(&mut s, PanelId::Probe, KeyId::Char('s'), now);
     open(&mut s, e);
-    v.push(("probe-ask-accept".into(), s));
+    v.push(("eddy-ask-accept".into(), s));
+    let mut s = dash_with(DashFixture::Idle, dir, theme, now, &|o| {
+        stage3(o, false);
+        o["toolhead"]["homed"]["z"] = false.into();
+        o["calibration.eddy"]["last_result"] = serde_json::json!({
+            "ok": true, "t_s": 700.0,
+            "message": "51 points, 0.0 to 5.0 mm, RMS 0.0009 mm, saved to /etc/kiseki/ender3.saved-data.kdl"});
+    })?;
+    s.tab = Tab::Calibrate;
+    crate::app::sync_for_dump(&mut s, now);
+    show(&mut s, PanelId::Probe);
+    v.push(("eddy-result".into(), s));
+    let cell = |homed: bool| -> Result<Screen, String> {
+        let mut s = dash_with(DashFixture::Idle, dir, theme, now, &|o| {
+            stage3(o, false);
+            o["toolhead"]["homed"] = serde_json::json!({"x": homed, "y": homed, "z": homed});
+            o["probes.nozzle"] = serde_json::json!({"kind": "load_cell"});
+        })?;
+        s.tab = Tab::Calibrate;
+        crate::app::sync_for_dump(&mut s, now);
+        show(&mut s, PanelId::LoadCell);
+        Ok(s)
+    };
+    v.push(("load-cell".into(), cell(false)?));
+    let mut s = cell(false)?;
+    for mean in [-200_025.3, -198_410.7] {
+        let l = Long {
+            panel: PanelId::LoadCell,
+            what: "read the load cell".into(),
+            name: Some(crate::oper::CELL_READ),
+            heater: None,
+        };
+        let mut o = start(&l, Some(98), now - Duration::from_secs(12));
+        o.finish(now, OpEnd::Done(crate::oper::output(&fixture_cell(mean))));
+        s.extra.op = Some(o);
+        crate::app::sync_for_dump(&mut s, now);
+    }
+    v.push(("load-cell-read".into(), s));
     let mut s = on(DashFixture::Idle, false)?;
     let e = press(&mut s, PanelId::Models, KeyId::Char('t'), now);
     open(&mut s, e);
     if let Some(f) = &mut s.field {
+        f.origin = Some(KeyId::Char('t'));
         f.paste("210");
     }
-    v.push(("models-field".into(), s));
+    v.push(("heaters-field".into(), s));
+    for (saved, name) in [(true, "heaters-result"), (false, "heaters-not-saved")] {
+        let mut s = dash_with(DashFixture::Idle, dir, theme, now, &|o| {
+            stage3(o, false);
+            o["heaters.hotend"]["target"] = 0.0.into();
+            if saved {
+                o["heaters.hotend"]["control"] = "pid".into();
+            }
+        })?;
+        s.tab = Tab::Calibrate;
+        s.extra.heat_last = Some(Ok(fixture_heat(saved)));
+        crate::app::sync_for_dump(&mut s, now);
+        show(&mut s, PanelId::Models);
+        press(&mut s, PanelId::Models, KeyId::Char('p'), now);
+        v.push((name.into(), s));
+    }
     // A heater calibration running, with its progress lines.
     let running = |s: &mut Screen| {
         let l = Long {
@@ -1123,7 +1230,11 @@ pub fn stage3_variants(
     if let Some(b) = s.board_mut() {
         b.focus_on(PanelId::Models);
     }
-    v.push(("models-calibrating".into(), s));
+    v.push(("heaters-calibrating".into(), s));
+    let mut s = on(DashFixture::Idle, false)?;
+    running(&mut s);
+    show(&mut s, PanelId::Mesh);
+    v.push(("calibrate-other-tool".into(), s));
     let mut s = on(DashFixture::Idle, false)?;
     running(&mut s);
     s.tab = Tab::Dashboard;
@@ -1143,7 +1254,7 @@ pub fn stage3_variants(
     if let Some(b) = s.board_mut() {
         b.focus_on(PanelId::Models);
     }
-    v.push(("models-halted".into(), s));
+    v.push(("heaters-halted".into(), s));
     Ok(v)
 }
 

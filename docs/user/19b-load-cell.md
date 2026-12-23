@@ -142,6 +142,8 @@ On the touchscreen, a homing or measurement started there and refused
 for this makes **Lift Z 2 mm** the button to press. It asks, moves Z up
 only, and leaves Z not homed, so home again after it. See
 [When the nozzle may rest on the bed](17-touchscreen-interface.md#when-the-nozzle-may-rest-on-the-bed).
+In `ks-tui`, `u` on the Calibrate tab does the same, and `h` asks before
+it homes until then.
 
 ## Measuring the bed
 

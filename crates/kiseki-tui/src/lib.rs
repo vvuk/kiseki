@@ -22,6 +22,7 @@ pub mod app;
 pub mod ask;
 pub mod bg;
 pub mod calib;
+pub mod calib_tools;
 pub mod console_tab;
 pub mod dashboard;
 pub mod dump;
@@ -48,6 +49,8 @@ pub mod theme;
 pub mod tty;
 pub mod upload;
 
+#[cfg(test)]
+mod tests_cal;
 #[cfg(test)]
 mod tests_caps;
 #[cfg(test)]

@@ -247,7 +247,7 @@ impl Op {
 
 /// An abort of the operation of progress name `name` halts the machine.
 pub fn abort_halts(name: Option<&str>) -> bool {
-    matches!(name, Some("bed-mesh" | "z-tilt"))
+    matches!(name, Some("bed-mesh" | "z-tilt" | CELL_DELAY))
 }
 
 /// The quit question while ours runs: what goes on without this screen,
@@ -257,6 +257,11 @@ pub fn quit_text(o: &Op) -> String {
         Some("heater-calibrate") => ("The heater calibration", "the heater stays on"),
         Some("bed-mesh") => ("The bed mesh measure", "the toolhead keeps moving"),
         Some("z-tilt") => ("Z levelling", "the toolhead keeps moving"),
+        Some(CELL_READ) => ("The load cell read", "nothing moves"),
+        Some(CELL_DELAY) => (
+            "The load cell's delay measure",
+            "the nozzle keeps touching the bed",
+        ),
         Some("resonance") => ("The resonance measure", "the toolhead keeps shaking"),
         _ => ("The eddy calibration sweep", "the toolhead keeps moving"),
     };
@@ -285,6 +290,16 @@ pub const MESH_LINE: &str = "BED_MESH_CALIBRATE";
 /// Z levelling.
 pub const TILT_LINE: &str = "Z_TILT_ADJUST";
 
+/// The G-code lines of the load cell's tool: 10 s of readings, and the
+/// delay measured.
+pub const CELL_READ_LINE: &str = "LOAD_CELL_READ SECONDS=10";
+/// The delay.
+pub const CELL_DELAY_LINE: &str = "LOAD_CELL_CALIBRATE_DELAY";
+/// Their names here (the daemon sends no progress of either).
+pub const CELL_READ: &str = "load-cell-read";
+/// The delay's.
+pub const CELL_DELAY: &str = "load-cell-delay";
+
 /// Whether `call` starts a long operation, and which.
 pub fn long(call: &Call) -> Option<Long> {
     Some(match call {
@@ -300,6 +315,18 @@ pub fn long(call: &Call) -> Option<Long> {
             name: Some("z-tilt"),
             heater: None,
         },
+        Call::GcodeRun(p) if p.line.trim().eq_ignore_ascii_case(CELL_READ_LINE) => Long {
+            panel: PanelId::LoadCell,
+            what: "read the load cell".into(),
+            name: Some(CELL_READ),
+            heater: None,
+        },
+        Call::GcodeRun(p) if p.line.trim().eq_ignore_ascii_case(CELL_DELAY_LINE) => Long {
+            panel: PanelId::LoadCell,
+            what: "measure the load cell's delay".into(),
+            name: Some(CELL_DELAY),
+            heater: None,
+        },
         Call::ResonanceMeasure(p) => Long {
             panel: PanelId::Shaper,
             what: format!(
@@ -312,9 +339,13 @@ pub fn long(call: &Call) -> Option<Long> {
         Call::HeaterCalibrate(p) => Long {
             panel: PanelId::Models,
             what: format!(
-                "calibrate {} at {} °C",
+                "calibrate {} at {} °C{}",
                 crate::panel::clean(&p.heater),
-                crate::numbers::show(p.target)
+                crate::numbers::show(p.target),
+                match p.method {
+                    kiseki_api::HeaterCalibrateMethod::Pid => " (PID)",
+                    kiseki_api::HeaterCalibrateMethod::Model => "",
+                }
             ),
             name: Some("heater-calibrate"),
             heater: Some((p.heater.clone(), p.target)),
@@ -384,13 +415,45 @@ pub fn foreign(name: &str, line: &str, seq: u64, now: Instant) -> Op {
     o
 }
 
-/// The lines of an answer for people: its `output` strings, else none.
+/// The operation the daemon's running command `method` is, for the
+/// methods that name one.
+pub fn of_method(method: &str) -> Option<Long> {
+    let (panel, what, name) = match method {
+        "heater.calibrate" => (
+            PanelId::Models,
+            "heater-calibrate",
+            Some("heater-calibrate"),
+        ),
+        "resonance.measure" => (PanelId::Shaper, "resonance", Some("resonance")),
+        "eddy.accept" => (PanelId::Probe, "eddy calibration sweep", None),
+        _ => return None,
+    };
+    Some(Long {
+        panel,
+        what: what.into(),
+        name,
+        heater: None,
+    })
+}
+
+/// Another client's operation known from the state alone (`method` runs),
+/// with the objects at `seq`.
+pub fn seen(method: &str, seq: u64, now: Instant) -> Option<Op> {
+    let mut o = start(&of_method(method)?, None, now);
+    o.seen_running = true;
+    o.seq_at = seq;
+    Some(o)
+}
+
+/// The lines of an answer for people: its `output` strings (a G-code
+/// line's whole output is one string of several lines), else none.
 pub fn output(v: &serde_json::Value) -> Vec<String> {
     v.get("output")
         .and_then(|o| o.as_array())
         .map(|a| {
             a.iter()
-                .filter_map(|l| l.as_str().map(str::to_string))
+                .filter_map(|l| l.as_str())
+                .flat_map(|l| l.lines().map(str::to_string))
                 .collect()
         })
         .unwrap_or_default()

@@ -611,6 +611,9 @@ fn every_tab_is_usable_at_80x24() {
         let (mut a, clock) = app(DashFixture::Printing, (80, 24));
         a.screen.tab = tab;
         a.screen.line_focus = false;
+        // Which panels the config has (the load cell's tool: none here).
+        let now = clock.now();
+        crate::app::sync_for_dump(&mut a.screen, now);
         a.draw();
         let n = a
             .screen

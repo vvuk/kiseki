@@ -59,6 +59,8 @@ pub enum PanelId {
     Shaper,
     /// The eddy probe and its calibration session (Calibrate).
     Probe,
+    /// The load cell's reading and its delay (Calibrate).
+    LoadCell,
     /// Each heater's control and its calibration (Calibrate).
     Models,
     /// Queued motion against the guarantee (Monitor).
@@ -76,6 +78,14 @@ pub enum PanelId {
 }
 
 impl PanelId {
+    /// A tool of the Calibrate tab.
+    pub fn tool(self) -> bool {
+        matches!(
+            self,
+            PanelId::Models | PanelId::Probe | PanelId::LoadCell | PanelId::Mesh | PanelId::Shaper
+        )
+    }
+
     /// A Monitor panel: it draws the monitor feed, whose staleness is its
     /// own (the session's is not).
     pub fn monitor(self) -> bool {
@@ -285,10 +295,34 @@ pub struct Extra {
     /// `resonance.last` of this session (`Err`: why it failed; `None`:
     /// not read yet).
     pub resonance: Option<Result<kiseki_api::ResonanceLastResult, String>>,
+    /// `heater.last` (`Err`: why it failed, an older daemon has none;
+    /// `None`: not read yet).
+    pub heat_last: Option<Result<kiseki_api::HeaterLastResult, String>>,
+    /// The heater calibration this TUI asked for last, and its answer.
+    pub heat_asked: Option<(
+        kiseki_api::HeaterCalibrateParams,
+        Option<kiseki_api::HeaterCalibrateResult>,
+    )>,
+    /// The daemon refused to bring Z down because the nozzle may rest on
+    /// the bed (its words). It refuses only once: until Z is lifted, the
+    /// next try presses harder.
+    pub bed_press: Option<BedPress>,
+    /// Counts the daemon's restarts: what a panel kept of the one before
+    /// is over.
+    pub instance: u64,
     /// The last `resonance.check`: its axis and its lines (or why not).
     pub check: Option<(String, Result<Vec<String>, String>)>,
     /// The monitor feed as the Monitor tab knows it.
     pub mon: crate::monitor::Mon,
+}
+
+/// The daemon's refusal that says the nozzle may rest on the bed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BedPress {
+    /// Its words.
+    pub text: String,
+    /// The state showed Z not homed since: homed then means homed again.
+    pub z_lost: bool,
 }
 
 /// The running job's labelled objects as `job.objects` gave them.
@@ -335,6 +369,9 @@ pub struct Cx<'a> {
     pub stale: bool,
     /// Calls read beside the objects, the upload under way.
     pub extra: &'a Extra,
+    /// The panel and key whose field or question is open (for drawing
+    /// only; `None` while keys are handled).
+    pub asking: Option<(PanelId, char)>,
     /// Where images are asked for, when graphics are on
     /// ([`crate::gfx`]).
     pub pics: Option<&'a std::cell::RefCell<Vec<crate::gfx::Want>>>,
@@ -496,6 +533,34 @@ impl Cx<'_> {
         self.extra.op.as_ref().filter(|o| o.running())
     }
 
+    /// The kinds of the probes the config has (`None`: no objects yet).
+    pub fn probe_kinds(&self) -> Option<Vec<&str>> {
+        self.m?;
+        Some(
+            coll(self.m, "probes.", |o| match o {
+                Object::Probe(p) => Some(p),
+                _ => None,
+            })
+            .into_iter()
+            .map(|(_, p)| p.kind.as_str())
+            .collect(),
+        )
+    }
+
+    /// The Calibrate tool in which something runs: the operation
+    /// followed, else what the daemon's running command tells.
+    pub fn tool_running(&self) -> Option<PanelId> {
+        if let Some(o) = self.op_running() {
+            return o.panel.tool().then_some(o.panel);
+        }
+        crate::oper::of_method(self.queue_running()?).map(|l| l.panel)
+    }
+
+    /// The eddy probe's calibration session is open.
+    pub fn eddy_open(&self) -> bool {
+        self.eddy().is_some_and(|e| e.session.is_some())
+    }
+
     /// The command the daemon runs now (`queue_running`).
     pub fn queue_running(&self) -> Option<&str> {
         self.m?
@@ -565,9 +630,14 @@ pub trait Panel {
     }
     /// The other way to a larger change than one step of the held `key`
     /// (the end of the note on a dropped event): the number field for the
-    /// same value and its key.
+    /// same value and its key. Empty: none to suggest.
     fn held_alt(&self, _key: KeyId) -> &'static str {
         "type the value"
+    }
+    /// The mm the held `key` moves the nozzle by, for one that can be
+    /// tapped at fine steps ([`crate::held::FINE`]); `None`: one act a run.
+    fn held_mm(&self, _key: KeyId) -> Option<f64> {
+        None
     }
     /// A number field it opened was entered (`v`: the number).
     fn field(&mut self, _what: &FieldUse, _v: Option<f64>, _cx: &Cx) -> Effect {

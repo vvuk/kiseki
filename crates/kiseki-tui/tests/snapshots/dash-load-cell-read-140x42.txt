@@ -1,0 +1,42 @@
+ KISEKI  ender3-skr-mini-test-fixture  ● idle   hotend 61/60  bed 41/40  devices 1/1                                              STOP ^\^\ 
+  1 Dashboard   2 Tune   3 Files   4 Calibrate   5 Monitor   6 Console   7 Machine                               unix socket · daemon 0.1.0 
+  Heaters  Eddy probe [Load cell] Bed mesh  Input shaper                                                                    3/5 · Tab moves 
+╭ Load cell ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ ✓ Check the reading                                                                                                                      │
+│ Step 2 of 4: Home all axes  then: Measure the delay, Home Z again                                                                        │
+│ Clean the nozzle and the bed, let the nozzle cool, then h homes all axes.                                                                │
+│ To see the direction, press the nozzle up gently with a finger and read again: a higher mean is "positive", a lower one "negative".      │
+│                                                                                                                                          │
+│ The last reading                                                                                                                         │
+│ load cell `nozzle`: 800 readings in 10.0 s, 80 SPS configured, 0 failed, 0 dropped                                                       │
+│ interval of good readings: mean 12.501 ms, 80.0 readings/s, min 12.002 ms, max 13.001 ms                                                 │
+│ raw: mean -198410.7, std dev 177.9, min -200300, max -199706, spread 594 counts                                                          │
+│ drift: +12.4 counts/min                                                                                                                  │
+│                                                                                                                                          │
+│ The one before                                                                                                                           │
+│ raw: mean -200025.3, std dev 177.9, min -200300, max -199706, spread 594 counts                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│ off: X, Y, Z not homed: measuring needs X, Y and Z homed                                                                                 │
+│  v  read (nothing moves)   h  home all   m  measure the delay…                                                                           │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+  v  read (nothing moves)   h  home all   m  measure the delay…   Tab  next tool   /  command   1-7  tabs   ?  keys   ^\ ^\  stop           

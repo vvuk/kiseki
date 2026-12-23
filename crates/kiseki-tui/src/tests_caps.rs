@@ -69,7 +69,7 @@ fn available_procedures_are_offered() {
     assert_eq!(why(&a, &MeshPanel::default(), 'l'), None);
     assert_eq!(why(&a, &ShaperPanel::default(), 'k'), None);
     assert_eq!(why(&a, &ShaperPanel::default(), 'r'), None);
-    assert_eq!(why(&a, &ProbePanel, 'e'), None);
+    assert_eq!(why(&a, &ProbePanel::default(), 'e'), None);
 }
 
 #[test]
@@ -93,7 +93,11 @@ fn an_unavailable_procedure_is_dimmed_with_the_reason() {
             .unwrap()
             .contains("z-tilt")
     );
-    assert!(why(&a, &ProbePanel, 'e').unwrap().contains("eddy probe"));
+    assert!(
+        why(&a, &ProbePanel::default(), 'e')
+            .unwrap()
+            .contains("eddy probe")
+    );
     // X is the shaper panel's axis; Y is available: the arrows switch.
     let mut s = ShaperPanel::default();
     assert_eq!(why(&a, &s, 'k').as_deref(), Some(NO_X));
@@ -117,7 +121,7 @@ fn an_object_that_is_missing_or_null_changes_nothing() {
         assert!(no_cap_reason(why(&a, &MeshPanel::default(), 'l')));
         assert!(no_cap_reason(why(&a, &ShaperPanel::default(), 'k')));
         assert!(no_cap_reason(why(&a, &ShaperPanel::default(), 'r')));
-        assert!(no_cap_reason(why(&a, &ProbePanel, 'e')));
+        assert!(no_cap_reason(why(&a, &ProbePanel::default(), 'e')));
     }
 }
 

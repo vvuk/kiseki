@@ -624,6 +624,22 @@ fn a_first_approach_started_pressed_adds_at_most_the_trigger_press() {
 }
 
 #[test]
+fn clients_offer_a_lift_after_a_first_approach_started_pressed() {
+    // The next homing would press on the bed again. What the fit refuses
+    // depends on the speed: too few samples in free air, or pressed ones.
+    for (v, z) in [(0.5, -0.3), (1.0, -0.05), (2.0, -0.2), (2.0, 0.02)] {
+        let e = homes_from(
+            &format!("lc-lift-{v}-{z}"),
+            &format!("load-cell \"nozzle\" {{ probe-speed {v}; }}"),
+            SimLoadCellSpec::default(),
+            z,
+        )
+        .unwrap_err();
+        assert!(kiseki_api::nozzle_on_bed(&e), "{v} mm/s from {z}: {e}");
+    }
+}
+
+#[test]
 fn retries_on_a_nozzle_started_pressed_do_not_press_further() {
     // Unhomed with the nozzle 0.2 mm into the bed, G28 four times (a
     // START_PRINT retry): each try is refused, and moves Z back up off
@@ -646,6 +662,7 @@ fn retries_on_a_nozzle_started_pressed_do_not_press_further() {
         let gap = sim.bed_gap().unwrap();
         println!("try {k}: deepest press {pen:.3} mm, gap now {gap:.3}: {e}");
         assert!(e.to_string().contains("Z moved back up"), "{e}");
+        assert!(clients_offer_a_lift(&e), "try {k}: {e}");
         // Back where it started (0.2 mm in), not left at the stop.
         assert!((gap + 0.2).abs() < 0.01, "try {k}: gap {gap}");
         // Each try stops within a reading's travel (25 um at 2 mm/s) of

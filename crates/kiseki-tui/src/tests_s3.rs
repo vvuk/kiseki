@@ -674,7 +674,8 @@ fn ctrl_c_aborts_from_every_mode() {
             });
         }),
         ("zoom", |a, t| {
-            on_calibrate(a, PanelId::Shaper);
+            // The Calibrate tab has no zoom: another tab's.
+            a.screen.tab = Tab::Tune;
             a.handle(key('z'), t);
             assert!(a.screen.board().unwrap().zoom);
         }),

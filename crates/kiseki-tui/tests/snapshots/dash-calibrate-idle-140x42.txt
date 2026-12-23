@@ -1,42 +1,42 @@
  KISEKI  ender3-skr-mini-test-fixture  ● idle   hotend 61/60  bed 41/40  devices 1/1                                              STOP ^\^\ 
   1 Dashboard   2 Tune   3 Files   4 Calibrate   5 Monitor   6 Console   7 Machine                               unix socket · daemon 0.1.0 
-╭ Bed mesh ────────────────────────────── 9 × 9 · measured — (K-897) ╮╭ Input shaper ───────────────────────────────────────── X · ←→ axis ╮
-│ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ -0.056 ██████████ +0.150      ││ in force  X MZV 50.8 Hz  Y none                                    │
-│ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀                               ││ X: measured at 12m 14s on the daemon's clock, 5–134 Hz             │
-│ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ range   0.206 mm              ││ ━ measured  ━ with the picked shaper  ┊ peak 52.3 Hz               │
-│ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ highest +0.150 mm             ││                         ⢠                                          │
-│ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ lowest  -0.056 mm             ││                         ⡇⡇                                         │
-│ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ mean    +0.018 mm             ││                        ⢰⠁⢱                                         │
-│ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ points  9 × 9                 ││                        ⡸⠨⠸⡀                                        │
-│ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ in force                      ││                        ⡇⠨ ⡇                                        │
-│ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀◆▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀                               ││                       ⢰⠁⠨ ⢱                                        │
-│ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀                               ││                       ⡜ ⢐ ⠘⡄                                       │
-│ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀                               ││                      ⢠⠃ ⢐  ⢣             ⡠⢄                        │
-│ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀                               ││                      ⡎  ⢐  ⠈⡆           ⡔⠁ ⠱⡀                      │
-│ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀                               ││                    ⢀⠎   ⢐   ⠈⠢⡀      ⢀⡠⠊    ⠈⠢⡀                    │
-│ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀                               ││             ⣀⣀⣀⣀⠤⠔⠊⠁    ⢐     ⠈⠉⠒⠒⠒⠒⠊⠁        ⠈⠒⠤⠤⣀⣀⣀⡀             │
-│ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀                               ││  ⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⠤⠤⠤⠤⠤⢄⣀⣀⣀⣀⣀⣀⠤⠤⠤⠤⠤⠤⠔⠒⠒⠒⠢⠤⠤⠤⠤⠤⠤⠤⢄⠈⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉ │
-│ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀                               ││  ───────────────────────────────────────────────────────────────── │
-│ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀                               ││ 5                               70                          134 Hz │
-│ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀                               ││     shaper  freq Hz   left   worst  length    corner  ★ suggested… │
-│                                                                    ││   zv         53.1   8.1%   14.2%    9.4 ms  0.031 mm               │
-│                                                                    ││ ▸ mzv        50.8   1.6%    6.4%   14.7 ms  0.058 mm ★ ●           │
-│                                                                    ││   zvd        55.0   0.9%    3.1%   18.2 ms  0.089 mm               │
-│                                                                    ││  ←→  axis   ↑↓  shaper   k  check   r  measure…   a  apply…        │
-│                                                                    │╰────────────────────────────────────────────────────────────────────╯
-│ X 120.0  Y 120.0  -0.050 mm                                        │╭ Probe ─────────────────────────────────────────────────────────────╮
-│ X 10.0 → 230.0 · Y 10.0 (bottom) → 230.0                           ││ probe       eddy (probes.eddy)                                     │
-│  ←→↑↓  point   m  measure…   l  level Z…   c  clear                ││ calibration 51 points, 0.0–5.0 mm, RMS 0.0009 mm                   │
-╰────────────────────────────────────────────────────────────────────╯│ session     none                                                   │
-╭ Heater models ─────────────────────────────────────────────────────╮│                                                                    │
-│ ▸ ■ hotend bang-bang   61.2 / 60 °C  max 260                       ││ e starts a session: the toolhead goes to the calibration X/Y (X    │
-│   ■ bed    bang-bang   41.2 / 40 °C  max 110                       ││ and Y homed).                                                      │
-│                                                                    ││                                                                    │
-│ t calibrates the picked heater: it heats to the target typed and   ││                                                                    │
-│ holds for several minutes; the result is saved and in force when   ││                                                                    │
-│ it ends.                                                           ││                                                                    │
-│                                                                    ││                                                                    │
-│                                                                    ││ off: No calibration session is open: e starts one                  │
-│  ↑↓  heater   t  calibrate…                                        ││  e  start…   s  set Z = 0 here…                                    │
-╰────────────────────────────────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────╯
-  ←→↑↓  point   m  measure…   l  level Z…   c  clear   Tab  next panel   z  zoom   /  command   1-7  tabs   ?  keys   ^\ ^\  stop           
+ [Heaters] Eddy probe  Bed mesh  Input shaper                                                                               1/4 · Tab moves 
+╭ Heaters ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ Step 1 of 4: Choose the heater and the method  then: Target, Run, Result                                                                 │
+│ ▸ ■ hotend bang-bang   61.2 / 60 °C  max 260                                                                                             │
+│   ■ bed    bang-bang   41.2 / 40 °C  max 110                                                                                             │
+│                                                                                                                                          │
+│ method      [Model] PID                                                                                                                  │
+│ Model: holds more closely, knows the fan, notices a sensor that reads wrong; best for a hotend.                                          │
+│ The heater must be cold and steady. Take the temperature you print at.                                                                   │
+│ fan         none (f picks one that blows on the heater)                                                                                  │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│  ↑↓  heater   p  method   f  fan   t  calibrate…                                                                                         │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+  ↑↓  heater   p  method   f  fan   t  calibrate…   Tab  next tool   /  command   1-7  tabs   ?  keys   q  quit   ^\ ^\  stop               

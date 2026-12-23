@@ -1,11 +1,16 @@
  KISEKI  ender3-skr-mini-test-fixture  ● idle   hotend 61/60  bed 41/40  devices 1/1      STOP ^\^\ 
   1 Dashboard   2 Tune   3 Files   4 Calibrate   5 Monitor   6 Console   7 Machine                  
-╭ Heater models ───────────────────────────────────────────────────────────────────────────────────╮
+ [Heaters] Eddy probe  Bed mesh  Input shaper                                       1/4 · Tab moves 
+╭ Heaters ─────────────────────────────────────────────────────────────────────────────────────────╮
+│ ✓ Choose the heater and the method                                                               │
+│ Step 2 of 4: Target  then: Run, Result                                                           │
 │ ▸ ■ hotend bang-bang   61.2 / 60 °C  max 260                                                     │
 │   ■ bed    bang-bang   41.2 / 40 °C  max 110                                                     │
 │                                                                                                  │
-│ t calibrates the picked heater: it heats to the target typed and holds for several minutes; the  │
-│ result is saved and in force when it ends.                                                       │
+│ method      [Model] PID                                                                          │
+│ Model: holds more closely, knows the fan, notices a sensor that reads wrong; best for a hotend.  │
+│ The heater must be cold and steady. Take the temperature you print at.                           │
+│ fan         none (f picks one that blows on the heater)                                          │
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │
@@ -19,12 +24,7 @@
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │
-│                                                                                                  │
-│                                                                                                  │
-│                                                                                                  │
-│                                                                                                  │
-│                                                                                                  │
-│                                                                                                  │
-│  ↑↓  heater   t  calibrate…                                                                      │
+│ hotend calibration target (above 0 up to 260 °C): 210                                            │
+│ Enter sets · Esc leaves it                                                                       │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
-  ↑↓  heater   t  calibrate…   Esc  back   /  command   1-7  tabs   ?  keys   ^\ ^\  stop           
+  Enter  set   Esc  leave it   ^\ ^\  stop                                                          

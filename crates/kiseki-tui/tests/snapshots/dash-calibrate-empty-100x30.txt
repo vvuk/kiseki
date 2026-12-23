@@ -1,30 +1,30 @@
  KISEKI  ender3-skr-mini-test-fixture  ● idle   hotend 61/60  bed 41/40  devices 1/1      STOP ^\^\ 
   1 Dashboard   2 Tune   3 Files   4 Calibrate   5 Monitor   6 Console   7 Machine                  
-╭ Bed mesh ──────────────────────────────────────╮╭ Input shaper ───────────────────── X · ←→ axis ╮
-│ No bed mesh held                               ││ in force  X none  Y none                       │
-│ m measures it: the toolhead probes the         ││ X: no measurement since the daemon started     │
-│ config's mesh points and the result is         ││                                                │
-│ applied; until then moves are not corrected    ││ r measures this axis (about a minute, the      │
-│ for the bed's shape.                           ││ toolhead shakes); k checks first and moves     │
-│ What the config cannot do is shown beside its  ││ nothing.                                       │
-│ key; the daemon refuses it and says why.       ││ What the config cannot do is shown beside its  │
-│                                                ││ key; the daemon refuses it and says why.       │
-│                                                ││                                                │
-│                                                ││                                                │
-│                                                ││                                                │
-│ measure: X, Y, Z not homed: measuring needs X, ││                                                │
-│ Y and Z homed…                                 ││ off: No result for X: measure it first         │
-│  m  measure…   l  level Z…   c  clear          ││  ←→  axis   k  check   r  measure…             │
-│  h  home all                                   ││  a  apply…                                     │
-╰────────────────────────────────────────────────╯╰────────────────────────────────────────────────╯
-╭ Heater models ─────────────────────────────────╮╭ Probe ─────────────────────────────────────────╮
-│ ▸ ■ hotend bang-bang   61.2 / 60 °C  max 260   ││ probe       eddy (probes.eddy)                 │
-│   ■ bed    bang-bang   41.2 / 40 °C  max 110   ││ calibration 51 points, 0.0–5.0 mm, RMS 0.0009… │
-│                                                ││ session     none                               │
-│ t calibrates the picked heater: it heats to    ││                                                │
-│ the target typed and holds for several         ││ e starts a session: the toolhead goes to the   │
-│ minutes; the result is saved and in force when ││ start: X, Y not homed: the calibration needs X │
-│ it ends.                                       ││ and Y homed…                                   │
-│  ↑↓  heater   t  calibrate…                    ││  e  start…   s  set Z = 0 here…                │
-╰────────────────────────────────────────────────╯╰────────────────────────────────────────────────╯
-  m  measure…   l  level Z…   c  clear   h  home all   Tab  next panel   z  zoom   ^\ ^\  stop      
+ [Heaters] Eddy probe  Bed mesh  Input shaper                                       1/4 · Tab moves 
+╭ Heaters ─────────────────────────────────────────────────────────────────────────────────────────╮
+│ Step 1 of 4: Choose the heater and the method  then: Target, Run, Result                         │
+│ ▸ ■ hotend bang-bang   61.2 / 60 °C  max 260                                                     │
+│   ■ bed    bang-bang   41.2 / 40 °C  max 110                                                     │
+│                                                                                                  │
+│ method      [Model] PID                                                                          │
+│ Model: holds more closely, knows the fan, notices a sensor that reads wrong; best for a hotend.  │
+│ The heater must be cold and steady. Take the temperature you print at.                           │
+│ fan         none (f picks one that blows on the heater)                                          │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│  ↑↓  heater   p  method   f  fan   t  calibrate…                                                 │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+  ↑↓  heater   p  method   f  fan   t  calibrate…   Tab  next tool   /  command   ^\ ^\  stop       

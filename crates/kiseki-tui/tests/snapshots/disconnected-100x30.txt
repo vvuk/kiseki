@@ -1,6 +1,6 @@
  KISEKI  ender3-skr-mini-test-fixture  ● no connection   hotend 22/0  bed 22/0       STOP (no link) 
   1 Dashboard   2 Tune   3 Files   4 Calibrate   5 Monitor   6 Console   7 Machine                  
- no connection to the daemon: the connection to the daemon was lost: the daemon closed it · reconnec
+ no connection to the daemon: the connection to the daemon was lost: the daemon closed it · reconne 
  last known, no connection · ender   job ─────────────────────────────   thermal ───────────────────
 state   idle                        no job                              hotend   22.0 /   0 °C      
 machine ready                                                           bed      22.0 /   0 °C      

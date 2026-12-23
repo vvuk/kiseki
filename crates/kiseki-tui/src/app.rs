@@ -10,7 +10,7 @@ use crate::ask::{Answer, Target};
 use crate::console_tab::log_height;
 use crate::dashboard::{self, Press};
 use crate::field::{FieldStep, FieldUse};
-use crate::held::{Held, RUN};
+use crate::held::{Held, Pass, RUN};
 use crate::input::ToMain;
 use crate::mouse::{ChipSpot, Hit, Hits, LastClick, Mouse, MouseKind};
 use crate::oper::OpEnd;
@@ -59,6 +59,10 @@ impl Inbox for Receiver<ToMain> {
         }
     }
 }
+
+/// The running command that changes `heater.last`, and each heater's
+/// control.
+type HeatState = (Option<String>, Vec<(String, Option<String>)>);
 
 /// The TUI's main-thread state over a ratatui back end.
 pub struct App<B: Backend> {
@@ -132,6 +136,14 @@ pub struct App<B: Backend> {
     /// The session (by its start) `resonance.last` was asked in (`None`
     /// again when a resonance measurement ends: read again).
     res_asked: Option<Instant>,
+    /// The session `heater.last` was asked in (`None`: due again).
+    heat_seen: Option<Instant>,
+    /// What `heater.last` was read for: the command running that changes
+    /// it, and each heater's control.
+    heat_state: Option<HeatState>,
+    /// The daemon's running command as last seen beside an operation
+    /// followed ([`App::check_op`]).
+    op_method: Option<String>,
     /// When the last `machine.abort` was sent ([`ABORT_AGAIN`]).
     last_abort: Option<Instant>,
     /// The `machine.abort` requests sent for an operation (ours, or ours
@@ -203,6 +215,9 @@ impl<B: Backend> App<B> {
             files_asked: None,
             plate_asked: None,
             res_asked: None,
+            heat_seen: None,
+            heat_state: None,
+            op_method: None,
             last_abort: None,
             abort_for: HashMap::new(),
             abort_run: None,
@@ -450,6 +465,7 @@ impl<B: Backend> App<B> {
     /// stale until this session's first state document.
     pub fn connected(&mut self, h: &Hello) {
         if self.instance.as_ref().is_some_and(|i| *i != h.instance) {
+            self.screen.extra.instance += 1;
             self.say(Kind::Info, None, "the daemon restarted");
         }
         if self.instance.is_some() {
@@ -477,6 +493,7 @@ impl<B: Backend> App<B> {
         self.macros_asked = None;
         self.files_asked = None;
         self.res_asked = None;
+        self.heat_seen = None;
         self.plate_asked = None;
     }
 
@@ -489,6 +506,7 @@ impl<B: Backend> App<B> {
         self.macros_asked = self.up_since;
         self.files_asked = self.up_since;
         self.res_asked = self.up_since;
+        self.heat_seen = self.up_since;
         self.plate_asked = crate::panels2::plate_key(&self.screen.cx(self.clock.now()));
     }
 
@@ -838,7 +856,13 @@ impl<B: Backend> App<B> {
     }
 
     fn set_tab(&mut self, t: Tab) {
+        let fresh = self.screen.tab != t;
         self.screen.tab = t;
+        if fresh && let Some(b) = self.screen.board_mut().filter(|b| b.single) {
+            b.opening = true;
+            // What another client applied since: read again.
+            self.heat_seen = None;
+        }
         self.screen.line_focus = t == Tab::Console;
         self.screen.line_open = false;
         self.screen.popup = None;
@@ -1301,7 +1325,7 @@ impl<B: Backend> App<B> {
                     let zoom = self.screen.board().is_some_and(|b| b.zoom);
                     if console && !zoom {
                         self.set_tab(Tab::Console);
-                    } else if let Some(b) = self.screen.board_mut() {
+                    } else if let Some(b) = self.screen.board_mut().filter(|b| !b.single) {
                         b.zoom = !b.zoom;
                     }
                 }
@@ -1517,7 +1541,10 @@ impl<B: Backend> App<B> {
             .board()
             .and_then(|b| b.focused())
             .filter(|p| p.held(k))
-            .map(|p| (self.held.pass((p.id(), k), at), p.held_alt(k)));
+            .map(|p| {
+                let mm = p.held_mm(k);
+                (self.held.pass((p.id(), k), at, mm), p.held_alt(k), mm)
+            });
         let (id, r) = {
             let s = &mut self.screen;
             let cx = shell::cx_parts(
@@ -1543,16 +1570,29 @@ impl<B: Backend> App<B> {
                 None
             }
             Press::Acted(e)
-                if matches!(held, Some((false, _)))
+                if held.is_some_and(|h| h.0 != Pass::Act)
                     && matches!(*e, Effect::Send { .. } | Effect::Field(_)) =>
             {
-                let alt = held.map_or("", |h| h.1);
-                self.screen.flash = Some(format!(
-                    "held key: one step per press; wait a second between presses, or {alt}"
-                ));
+                let (pass, alt) = held.map_or((Pass::Drop, ""), |h| (h.0, h.1));
+                self.screen.flash = Some(match pass {
+                    Pass::Spent => "0.25 mm moved: pause for a second, then go on".into(),
+                    Pass::Soon => "too quick: wait a moment between presses".into(),
+                    _ if alt.is_empty() => {
+                        "held key: one step per press; wait a second between presses".into()
+                    }
+                    _ => format!(
+                        "held key: one step per press; wait a second between presses, or {alt}"
+                    ),
+                });
                 None
             }
-            Press::Acted(e) => self.effect(id, k, *e, at),
+            Press::Acted(e) => {
+                let sent = self.effect(id, k, *e, at);
+                if let (Some(Input::Send { .. }), Some((_, _, Some(mm)))) = (&sent, held) {
+                    self.held.moved((id, k), at, mm);
+                }
+                sent
+            }
         }
     }
 
@@ -1706,6 +1746,9 @@ impl<B: Backend> App<B> {
                         self.abort_for.insert(tag, o.id);
                     }
                 }
+                if let Call::HeaterCalibrate(p) = &call {
+                    self.screen.extra.heat_asked = Some((p.clone(), None));
+                }
                 if let Some(o) = crate::oper::ours(&call, tag, self.clock.now()) {
                     self.screen.extra.op = Some(o);
                 }
@@ -1795,6 +1838,16 @@ impl<B: Backend> App<B> {
                 return Some(i);
             }
         }
+        if self.heat_seen != self.up_since {
+            self.heat_seen = self.up_since;
+            if let Some(i) = self.fetch(
+                PanelId::Models,
+                Call::HeaterLast,
+                "read the last heater calibrations",
+            ) {
+                return Some(i);
+            }
+        }
         let key = crate::panels2::plate_key(&self.screen.cx(self.clock.now()));
         if let Some(k) = key.filter(|k| k.1 > 0)
             && self.plate_asked.as_ref() != Some(&k)
@@ -1864,10 +1917,7 @@ impl<B: Backend> App<B> {
         let s = &self.screen;
         // The tab shown first; a Calibrate panel (whose operation Ctrl-C
         // aborts from any tab) on its own tab.
-        let calib = matches!(
-            panel,
-            PanelId::Mesh | PanelId::Shaper | PanelId::Probe | PanelId::Models
-        );
+        let calib = panel.tool();
         let b = s
             .board()
             .filter(|b| b.panel(panel).is_some())
@@ -1899,6 +1949,15 @@ impl<B: Backend> App<B> {
         // No answer from the daemon (not sent, the session ended) is not a
         // refusal: the request may still run.
         let unanswered = matches!(r, Err(AnswerError { code: None, .. }));
+        // The nozzle may rest on the bed: kept until Z was lifted, or
+        // homed all the same.
+        match &r {
+            Err(e) if e.code.is_some() => self.bed_press(&e.text),
+            Ok(_) if what == crate::calib::LIFT || crate::calib::homes_z(&what) => {
+                self.screen.extra.bed_press = None;
+            }
+            _ => {}
+        }
         let r = r.map_err(|e| e.text);
         // Reads kept beside the objects: stored, an error said.
         if method == Call::MacrosList.method() {
@@ -1928,6 +1987,17 @@ impl<B: Backend> App<B> {
                 serde_json::from_value::<kiseki_api::ResonanceLastResult>(v)
                     .map_err(|e| e.to_string())
             }));
+        } else if method == "heater.last" {
+            self.screen.extra.heat_last = Some(r.clone().and_then(|v| {
+                serde_json::from_value::<kiseki_api::HeaterLastResult>(v).map_err(|e| e.to_string())
+            }));
+        } else if method == "heater.calibrate" {
+            if let Some((_, got)) = &mut self.screen.extra.heat_asked {
+                *got = r.clone().ok().and_then(|v| serde_json::from_value(v).ok());
+            }
+            self.heat_seen = None;
+        } else if method == "heater.apply" {
+            self.heat_seen = None;
         } else if method == "resonance.check" {
             let axis = what.rsplit(' ').next().unwrap_or("").to_lowercase();
             self.screen.extra.check = Some((
@@ -1941,7 +2011,7 @@ impl<B: Backend> App<B> {
         }
         let quiet = matches!(
             method,
-            "macros.list" | "job.objects" | "files.list" | "resonance.last"
+            "macros.list" | "job.objects" | "files.list" | "resonance.last" | "heater.last"
         );
         // An abort that found nothing to end (ours not started yet, or
         // already ended): said, so Ctrl-C can be pressed again.
@@ -1968,6 +2038,36 @@ impl<B: Backend> App<B> {
                 };
                 self.screen.notes.insert(panel, (note, until));
             }
+        }
+    }
+
+    /// The daemon's words for something that failed: kept when they say
+    /// that the nozzle may rest on the bed, whatever homed or probed (a
+    /// tool's key, a typed line, a macro, a job).
+    fn bed_press(&mut self, text: &str) {
+        if kiseki_api::nozzle_on_bed(text) {
+            self.screen.extra.bed_press = Some(crate::panel::BedPress {
+                text: text.to_string(),
+                z_lost: false,
+            });
+        }
+    }
+
+    /// Z was homed since the nozzle was said to rest on the bed, by
+    /// whatever: seen not homed, then homed, in the live state.
+    fn check_bed(&mut self) {
+        let homed = {
+            let cx = self.screen.cx(self.clock.now());
+            if cx.blocked.is_some() {
+                return;
+            }
+            cx.toolhead().map(|t| t.homed.z)
+        };
+        let x = &mut self.screen.extra;
+        match (&mut x.bed_press, homed) {
+            (Some(p), Some(false)) => p.z_lost = true,
+            (Some(p), Some(true)) if p.z_lost => x.bed_press = None,
+            _ => {}
         }
     }
 
@@ -2092,8 +2192,23 @@ impl<B: Backend> App<B> {
         let seq = self.screen.objs.as_ref().map_or(0, |m| m.seq);
         let live = !self.screen.stale();
         let Some(o) = self.screen.extra.op.as_mut().filter(|o| o.running()) else {
+            // One that only the state names: another client's, before its
+            // next progress line. Not the command of an operation followed
+            // before, which the state may still name after its answer.
+            if live && self.op_method != running {
+                self.op_method = None;
+                if let Some(r) = running.as_deref()
+                    && let Some(o) = crate::oper::seen(r, seq, now)
+                {
+                    self.op_method = running;
+                    self.screen.extra.op = Some(o);
+                }
+            }
             return;
         };
+        if live {
+            self.op_method.clone_from(&running);
+        }
         if let Some(h) = &halted {
             o.halt(h);
         }
@@ -2121,7 +2236,42 @@ impl<B: Backend> App<B> {
             if o.name.as_deref() == Some("resonance") {
                 self.res_asked = None;
             }
+            if o.name.as_deref() == Some("heater-calibrate") {
+                self.heat_seen = None;
+            }
         }
+    }
+
+    /// The heaters' results may have changed by another client, or by a
+    /// reload: read again when such a command ends, or when a heater's
+    /// control changes.
+    fn check_heat(&mut self) {
+        if self.screen.stale() {
+            return;
+        }
+        let now = {
+            let cx = self.screen.cx(self.clock.now());
+            let control = cx
+                .heaters()
+                .iter()
+                .map(|(n, h)| (n.to_string(), h.control.clone()))
+                .collect();
+            let cmd = cx.queue_running().filter(|r| {
+                matches!(
+                    *r,
+                    "heater.calibrate" | "heater.apply" | "config.reload" | "session.reconnect"
+                )
+            });
+            (cmd.map(str::to_string), control)
+        };
+        // (Nothing to compare the first state with.)
+        if self.heat_state.as_ref().is_some_and(|was| {
+            let ended = was.0.is_some() && was.0 != now.0;
+            ended || was.1 != now.1
+        }) {
+            self.heat_seen = None;
+        }
+        self.heat_state = Some(now);
     }
 
     /// Withdraw the question when its time is up or its target changed or
@@ -2316,6 +2466,8 @@ impl<B: Backend> App<B> {
         // state document) counts before this poll's keys: a question whose
         // target changed is withdrawn before any key reaches it.
         self.check_op();
+        self.check_bed();
+        self.check_heat();
         self.check_question();
         self.check_field();
         // The lists' picks against the state the runner applied (a list
@@ -2387,7 +2539,13 @@ enum Via {
 }
 
 /// The methods the app sends by itself ([`App::fetch`]): reads only.
-pub const FETCHED: [&str; 4] = ["macros.list", "files.list", "job.objects", "resonance.last"];
+pub const FETCHED: [&str; 5] = [
+    "macros.list",
+    "files.list",
+    "job.objects",
+    "resonance.last",
+    "heater.last",
+];
 
 /// What has the keyboard (rule 2 of [`App::key`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2439,6 +2597,7 @@ fn edit_key(k: Key) -> bool {
 fn busy_why(method: &str) -> String {
     match method {
         "machine.jog" => "waiting for the last jog".into(),
+        "machine.force_move" => "waiting for the last Z step".into(),
         "gcode_offset.adjust" => "waiting for the last step".into(),
         m => format!("waiting for the answer to the last {m}"),
     }
@@ -2778,7 +2937,12 @@ impl<B: Backend> Front for AppFront<B> {
     }
 
     fn line(&mut self, kind: Kind, text: &str) {
-        self.0.borrow_mut().say(kind, None, text);
+        let mut a = self.0.borrow_mut();
+        a.say(kind, None, text);
+        // Why a typed line failed.
+        if kind == Kind::Error {
+            a.bed_press(text);
+        }
     }
 
     fn event(&mut self, e: &Event) {
@@ -2788,6 +2952,9 @@ impl<B: Backend> Front for AppFront<B> {
         };
         let mut a = self.0.borrow_mut();
         a.say(k, Some(e.t_s), &text::event_line(e));
+        if e.level == kiseki_api::Level::Error {
+            a.bed_press(&e.message);
+        }
         a.op_event(e);
     }
 

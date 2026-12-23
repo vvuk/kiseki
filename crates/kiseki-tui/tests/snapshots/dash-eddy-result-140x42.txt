@@ -1,0 +1,42 @@
+ KISEKI  ender3-skr-mini-test-fixture  ● idle   hotend 61/60  bed 41/40  devices 1/1                                              STOP ^\^\ 
+  1 Dashboard   2 Tune   3 Files   4 Calibrate   5 Monitor   6 Console   7 Machine                               unix socket · daemon 0.1.0 
+  Heaters [Eddy probe] Bed mesh  Input shaper                                                                               2/4 · Tab moves 
+╭ Eddy probe ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ ✓ Home X and Y  ✓ Start  ✓ Lower the nozzle  ✓ Calibration moves                                                                         │
+│ Step 5 of 5: Home Z                                                                                                                      │
+│                                                                                                                                          │
+│ The calibration is saved. h homes with it.                                                                                               │
+│                                                                                                                                          │
+│ calibration 51 points, 0.0–5.0 mm, RMS 0.0009 mm                                                                                         │
+│ last result: 51 points, 0.0 to 5.0 mm, RMS 0.0009 mm, saved to /etc/kiseki/ender3.saved-data.kdl                                         │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│  h  home Z   e  start…                                                                                                                   │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+  h  home Z   e  start…   Tab  next tool   /  command   1-7  tabs   ?  keys   q  quit   ^\ ^\  stop                                         

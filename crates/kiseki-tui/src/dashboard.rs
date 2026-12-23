@@ -31,11 +31,6 @@ pub const TWO: (u16, u16) = (100, 28);
 /// size (below it the shell's compact view).
 pub const ONE: (u16, u16) = (80, 24);
 
-/// The panels are one at a time at a terminal of `term`.
-pub fn one_at_a_time(term: (u16, u16)) -> bool {
-    term.0 >= ONE.0 && term.1 >= ONE.1 && !(term.0 >= TWO.0 && term.1 >= TWO.1)
-}
-
 /// How a tab's panels sit: bands from top to bottom, each a row of
 /// columns. A hidden panel's share goes to the others of its column; a
 /// band with no panel shown gives its share to the other bands.
@@ -75,6 +70,16 @@ pub struct Dash {
     /// Which panels were shown at the last [`Dash::sync`] (focus skips
     /// the hidden ones).
     pub shown: Vec<bool>,
+    /// One panel at a time at every size, in its full form (the Calibrate
+    /// tab's tools): no zoom.
+    pub single: bool,
+    /// The tab was just opened: the next [`Dash::sync`] with objects shows
+    /// the tool in which something runs or is open. After that only the
+    /// user moves.
+    pub opening: bool,
+    /// The tool shown before it went from the list (its object left the
+    /// state): shown again when it is back, unless a key moved first.
+    left: Option<usize>,
     three: Arrange,
     two: Arrange,
 }
@@ -128,11 +133,16 @@ impl Dash {
             ),
             Tab::Calibrate => (
                 crate::calib::calibrate_tab(),
-                vec![],
-                // Bed mesh and Heater models left; Input shaper and Probe
-                // right (the mock-up's arrangement in columns).
-                arr(&[1, 1], &[&[(0, 5), (3, 2)], &[(1, 5), (2, 3)]]),
-                arr(&[1, 1], &[&[(0, 5), (3, 3)], &[(1, 5), (2, 3)]]),
+                vec![
+                    PanelId::Models,
+                    PanelId::Probe,
+                    PanelId::LoadCell,
+                    PanelId::Mesh,
+                    PanelId::Shaper,
+                ],
+                // One tool at a time: never laid out in columns.
+                arr(&[], &[]),
+                arr(&[], &[]),
             ),
             Tab::Monitor => (
                 crate::monitor::monitor_tab(),
@@ -187,9 +197,17 @@ impl Dash {
             zoom: false,
             advanced,
             shown: vec![true; n],
+            single: t == Tab::Calibrate,
+            opening: t == Tab::Calibrate,
+            left: None,
             three,
             two,
         }
+    }
+
+    /// The panels are one at a time at a terminal of `term`.
+    pub fn one_at_a_time(&self, term: (u16, u16)) -> bool {
+        term.0 >= ONE.0 && term.1 >= ONE.1 && (self.single || !(term.0 >= TWO.0 && term.1 >= TWO.1))
     }
 
     /// The view of panel `i`: zoomed when it is focused and zoomed, or
@@ -236,6 +254,8 @@ impl Dash {
 
     /// Focus the next (`+1`) or previous (`-1`) shown panel.
     pub fn step(&mut self, d: isize) {
+        self.opening = false;
+        self.left = None;
         let n = self.panels.len() as isize;
         let mut f = self.focus as isize;
         for _ in 0..n {
@@ -256,6 +276,8 @@ impl Dash {
 
     /// Focus the panel `id`.
     pub fn focus_on(&mut self, id: PanelId) {
+        self.opening = false;
+        self.left = None;
         if let Some(i) = self.panels.iter().position(|p| p.id() == id) {
             self.focus = i;
         }
@@ -271,9 +293,24 @@ impl Dash {
             }
         }
         self.shown = self.panels.iter().map(|p| p.shown(cx)).collect();
+        // The tool that went from under the user is back.
+        if let Some(i) = self.left.filter(|i| self.shown.get(*i) == Some(&true)) {
+            self.focus = i;
+            self.left = None;
+        }
+        if self.opening && self.single && cx.m.is_some() && cx.blocked.is_none() {
+            self.opening = false;
+            let open = cx.eddy_open().then_some(PanelId::Probe);
+            if let Some(id) = cx.tool_running().or(open) {
+                self.focus_on(id);
+            }
+        }
         if !self.shown.get(self.focus).copied().unwrap_or(true) {
             self.zoom = false;
+            let (opening, left) = (self.opening, self.left.unwrap_or(self.focus));
             self.step(1);
+            self.opening = opening;
+            self.left = self.single.then_some(left);
         }
     }
 
@@ -289,7 +326,7 @@ impl Dash {
         }
         let shown: Vec<bool> = self.panels.iter().map(|p| p.shown(cx)).collect();
         let mut out = vec![None; self.panels.len()];
-        if !(three || two) {
+        if self.one_at_a_time(term) {
             // One panel at a time: the focused one under the strip that
             // names the tab's panels.
             if shown.get(self.focus).copied().unwrap_or(false)
@@ -409,6 +446,7 @@ pub fn draw(
     let term = (buf.area.width, buf.area.height);
     let rects = d.layout(area, term, cx);
     if d.zoom
+        && !d.single
         && rects.is_some()
         && let Some(p) = d.focused().filter(|p| p.shown(cx))
     {
@@ -419,7 +457,7 @@ pub fn draw(
         too_small(buf, area, th, d.tab);
         return (None, None);
     };
-    if one_at_a_time(term) && area.height > 0 {
+    if d.one_at_a_time(term) && area.height > 0 {
         strip(buf, Rect { height: 1, ..area }, d, cx, hits);
     }
     let mut cur = None;
@@ -457,10 +495,20 @@ fn strip(buf: &mut Buffer, r: Rect, d: &Dash, cx: &Cx, hits: &mut Hits) {
         .iter()
         .filter_map(|i| {
             let p = d.panels.get(*i)?;
-            let t = if *i == d.focus {
-                format!("[{}]", p.title())
+            // What runs or is open in a tool of the Calibrate tab.
+            let mark = if !d.single {
+                ""
+            } else if cx.tool_running() == Some(p.id()) {
+                "▶ "
+            } else if p.id() == PanelId::Probe && cx.eddy_open() {
+                "● "
             } else {
-                format!(" {} ", p.title())
+                ""
+            };
+            let t = if *i == d.focus {
+                format!("[{mark}{}]", p.title())
+            } else {
+                format!(" {mark}{} ", p.title())
             };
             Some((*i, t))
         })
@@ -569,7 +617,9 @@ fn draw_panel(
         width: inner.width.saturating_sub(2),
         ..inner
     };
-    let q = over.question.filter(|q| q.panel == id && focused);
+    // Any open question: one about an operation of another panel (Ctrl-C,
+    // quit) is asked in the focused one.
+    let q = over.question.filter(|_| focused);
     let f = over.field.filter(|f| f.panel == id && focused);
     let keys = p.keys(cx, view);
     let w = inner.width as usize;

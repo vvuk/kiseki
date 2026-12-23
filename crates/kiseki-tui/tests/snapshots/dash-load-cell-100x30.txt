@@ -1,0 +1,30 @@
+ KISEKI  ender3-skr-mini-test-fixture  ● idle   hotend 61/60  bed 41/40  devices 1/1      STOP ^\^\ 
+  1 Dashboard   2 Tune   3 Files   4 Calibrate   5 Monitor   6 Console   7 Machine                  
+  Heaters  Eddy probe [Load cell] Bed mesh  Input shaper                            3/5 · Tab moves 
+╭ Load cell ───────────────────────────────────────────────────────────────────────────────────────╮
+│ Step 1 of 4: Check the reading  then: Home all axes, Measure the delay, Home Z again             │
+│ v reads the load cell for 10 s; nothing moves. No reading should fail, and the spread should     │
+│ stay below tare-spread.                                                                          │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│ off: X, Y, Z not homed: measuring needs X, Y and Z homed                                         │
+│  v  read (nothing moves)   h  home all   m  measure the delay…                                   │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+  v  read (nothing moves)   h  home all   m  measure the delay…   Tab  next tool   ^\ ^\  stop      

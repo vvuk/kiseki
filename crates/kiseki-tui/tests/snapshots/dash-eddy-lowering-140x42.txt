@@ -1,0 +1,42 @@
+ KISEKI  ender3-skr-mini-test-fixture  ● idle   hotend 61/60  bed 41/40  devices 1/1                                              STOP ^\^\ 
+  1 Dashboard   2 Tune   3 Files   4 Calibrate   5 Monitor   6 Console   7 Machine                               unix socket · daemon 0.1.0 
+  Heaters [● Eddy probe] Bed mesh  Input shaper                                                                             2/4 · Tab moves 
+╭ Eddy probe ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ ✓ Home X and Y  ✓ Start                                                                                                                  │
+│ Step 3 of 5: Lower the nozzle  then: Calibration moves, Home Z                                                                           │
+│                                                                                                                                          │
+│ Put a sheet of paper under the nozzle. ↓ lowers the nozzle one step per press, ←→ picks the step; take small steps near the bed. When    │
+│ the paper just drags, s takes this height as Z = 0.                                                                                      │
+│                                                                                                                                          │
+│ step, mm     0.01  0.05  0.10 [0.25] 1.00                                                                                                │
+│ reading     2.214 mm (3041220.5 Hz ± 2.1)                                                                                                │
+│ calibration 51 points, 0.0–5.0 mm, RMS 0.0009 mm                                                                                         │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│  ↓  down 0.25   ↑  up 0.25   ←→  step   s  set Z = 0 here…   d  end the session                                                          │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+  ↓  down 0.25   ↑  up 0.25   ←→  step   s  set Z = 0 here…   d  end the session   Tab  next tool   /  command   1-7  tabs   ^\ ^\  stop    

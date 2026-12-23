@@ -2,28 +2,28 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The Calibrate tab: Bed mesh (a half-block heat map with a cursor; zoomed,
-//! the points table; measure, level Z, clear, home), Input shaper (the
-//! shapers in force, the last resonance result as a braille plot with its
-//! candidates; check, measure, apply), Probe (the eddy probe's calibration
-//! session: start, accept, abort) and Heater models (each heater's control;
-//! calibrate one). Starting anything that moves, heats or shakes asks first;
-//! a long operation shows its progress in its panel and can be aborted (`x`,
-//! or Ctrl-C from any tab). What the daemon does not serve is offered and
-//! left to the daemon, whose refusal is shown.
+//! The Calibrate tab: one tool at a time, each a short sequence of steps
+//! ([`steps`]), its step told by the daemon's state. Here: what the tools
+//! share (reasons, the abort, the operation's rows), Bed mesh (a half-block
+//! heat map with a cursor beside its figures, or the points table) and Input
+//! shaper (the shapers in force, the last resonance result as a braille plot
+//! with its candidates). Heaters, Eddy probe and Load cell:
+//! [`crate::calib_tools`]. Starting anything that moves, heats or shakes asks
+//! first; a long operation shows its progress in its tool and can be aborted
+//! (`x`, or Ctrl-C from any tab and tool). What the daemon does not serve is
+//! offered and left to the daemon, whose refusal is shown.
 
 use crate::ask::{Question, Target};
-use crate::field::{Field, FieldUse};
-use crate::numbers::{self, Empty, NumSpec, TARGET_MAX_UNKNOWN};
+pub use crate::calib_tools::{LoadCellPanel, ModelsPanel, ProbePanel, calibrate_spec};
 use crate::oper::{HALTS, MESH_LINE, Op, OpEnd, TILT_LINE};
 use crate::panel::{
-    Cx, Effect, KeyHint, KeyId, Panel, PanelId, Pick, Req, View, clean, dur, fit, num, pad, strong,
+    Cx, Effect, KeyHint, KeyId, Panel, PanelId, Pick, Req, View, clean, dur, fit, num, strong,
 };
 use crate::rules;
 use crate::theme::{self, Theme};
 use kiseki_api::{
-    Call, EddyAcceptParams, ErrorCode, GcodeRunParams, HeaterCalibrateParams, HomeParams,
-    MeshState, ResonanceApplyParams, ResonanceParams, ResonanceResult, Summary,
+    Call, ErrorCode, GcodeRunParams, HomeParams, MeshState, ResonanceApplyParams, ResonanceParams,
+    ResonanceResult, Summary,
 };
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -35,14 +35,15 @@ use ratatui::widgets::{Axis, Chart, Dataset, GraphType, Paragraph, Widget, Wrap}
 /// The Calibrate tab's panels, in focus order.
 pub fn calibrate_tab() -> Vec<Box<dyn Panel>> {
     vec![
+        Box::new(ModelsPanel::default()),
+        Box::new(ProbePanel::default()),
+        Box::new(LoadCellPanel::default()),
         Box::new(MeshPanel::default()),
         Box::new(ShaperPanel::default()),
-        Box::new(ProbePanel),
-        Box::new(ModelsPanel::default()),
     ]
 }
 
-fn why(cx: &Cx) -> rules::Reasons {
+pub(crate) fn why(cx: &Cx) -> rules::Reasons {
     rules::reasons(
         cx.blocked.as_deref(),
         cx.summary,
@@ -65,12 +66,12 @@ pub fn busy_why(cx: &Cx) -> Option<String> {
 
 /// Why a long operation that moves, heats or shakes cannot start: idle
 /// only (not during a job), then one at a time.
-fn start_why(cx: &Cx) -> Option<String> {
+pub(crate) fn start_why(cx: &Cx) -> Option<String> {
     why(cx).moves.or_else(|| busy_why(cx))
 }
 
 /// The axes not homed, as letters (`None`: no toolhead).
-fn unhomed(cx: &Cx, axes: usize) -> Option<Vec<&'static str>> {
+pub(crate) fn unhomed(cx: &Cx, axes: usize) -> Option<Vec<&'static str>> {
     let h = cx.toolhead()?.homed.to_array();
     Some(
         ["X", "Y", "Z"]
@@ -84,7 +85,7 @@ fn unhomed(cx: &Cx, axes: usize) -> Option<Vec<&'static str>> {
 }
 
 /// Why X, Y (and Z, `axes` 3) are not homed for `what`.
-fn homed_why(cx: &Cx, axes: usize, what: &str) -> Option<String> {
+pub(crate) fn homed_why(cx: &Cx, axes: usize, what: &str) -> Option<String> {
     let Some(u) = unhomed(cx, axes) else {
         return Some("No toolhead: the printer serves none".into());
     };
@@ -100,7 +101,7 @@ fn homed_why(cx: &Cx, axes: usize, what: &str) -> Option<String> {
 
 /// The abort key of `panel`: listed only while an operation of the panel
 /// runs ([`abort_why`] says when it is enabled).
-fn abort_hint(cx: &Cx, panel: PanelId) -> Option<KeyHint> {
+pub(crate) fn abort_hint(cx: &Cx, panel: PanelId) -> Option<KeyHint> {
     let o = cx.op_running().filter(|o| o.panel == panel)?;
     Some(KeyHint::one('x', abort_label(o), abort_why(cx, o)))
 }
@@ -221,8 +222,171 @@ pub fn abort_effect(cx: &Cx) -> Effect {
 
 /// The operation of `panel` (running, or the last one, which stays until
 /// the next starts).
-fn op_of<'a>(cx: &'a Cx, panel: PanelId) -> Option<&'a Op> {
+pub(crate) fn op_of<'a>(cx: &'a Cx, panel: PanelId) -> Option<&'a Op> {
     cx.extra.op.as_ref().filter(|o| o.panel == panel)
+}
+
+/// A tool's steps in at most two rows: the ones done, then `Step 2 of 4:
+/// title` and the names of the later ones. `now` is the step's index;
+/// `skip`: earlier steps not known to be done, left out.
+pub fn steps(
+    th: &Theme,
+    w: usize,
+    names: &[&str],
+    now: usize,
+    skip: &[&str],
+) -> Vec<Line<'static>> {
+    let now = now.min(names.len().saturating_sub(1));
+    let mut v = Vec::new();
+    let done: Vec<String> = names[..now]
+        .iter()
+        .filter(|n| !skip.contains(n))
+        .map(|n| format!("✓ {n}"))
+        .collect();
+    if !done.is_empty() {
+        v.push(Line::styled(fit(&done.join("  "), w), th.fg(theme::OK)));
+    }
+    let head = format!(
+        "Step {} of {}: {}",
+        now + 1,
+        names.len(),
+        names.get(now).copied().unwrap_or("")
+    );
+    let room = w.saturating_sub(crate::panel::width(&head));
+    let mut l = vec![Span::styled(head, th.bold(th.fg(theme::ACCENT_TEXT)))];
+    let later = names.get(now + 1..).unwrap_or(&[]).join(", ");
+    if !later.is_empty() && crate::panel::width(&later) + 8 <= room {
+        l.push(Span::styled(format!("  then: {later}"), th.dim()));
+    }
+    v.push(Line::from(l));
+    v
+}
+
+/// Draw `lines` at the top of `area`; the area left below them.
+pub(crate) fn top_of(buf: &mut Buffer, area: Rect, lines: Vec<Line<'static>>) -> Rect {
+    let n = (lines.len() as u16).min(area.height);
+    Paragraph::new(lines).render(Rect { height: n, ..area }, buf);
+    Rect {
+        y: area.y + n,
+        height: area.height - n,
+        ..area
+    }
+}
+
+/// `text` as rows of `w` columns, words kept whole.
+pub(crate) fn words(text: &str, w: usize, st: Style) -> Vec<Line<'static>> {
+    crate::panel::wrap_words(text, w)
+        .into_iter()
+        .map(|l| Line::styled(l, st))
+        .collect()
+}
+
+/// The key that homes what a tool's step needs (`axes` empty: all), the
+/// same letter in every tool.
+pub(crate) fn home_hint(cx: &Cx, label: &str) -> KeyHint {
+    KeyHint::one('h', label, start_why(cx))
+}
+
+/// The names of the homings that include Z.
+const HOME_ALL: &str = "home all axes";
+/// Z alone.
+const HOME_Z: &str = "home Z";
+
+/// The request named `what` homes Z.
+pub fn homes_z(what: &str) -> bool {
+    [HOME_ALL, HOME_Z].contains(&what)
+}
+
+/// The key that homes `axes` (none: all), in every tool: X and Y at once;
+/// Z too, unless the daemon refused because the nozzle may rest on the
+/// bed: then it asks, and says to lift Z first.
+pub(crate) fn home(cx: &Cx, panel: PanelId, axes: &[&str]) -> Effect {
+    let z = axes.is_empty() || axes.contains(&"z");
+    let what = match axes {
+        [] => HOME_ALL,
+        ["z"] => HOME_Z,
+        _ => "home X and Y",
+    };
+    let call = Call::MachineHome(HomeParams {
+        axes: axes.iter().map(|a| a.to_string()).collect(),
+    });
+    if !z || cx.extra.bed_press.is_none() {
+        return Effect::Send {
+            call,
+            what: what.into(),
+        };
+    }
+    Effect::Ask(Question {
+        panel,
+        key: 'h',
+        text: format!("{}Home without lifting it?", press_note(cx, panel)),
+        yes: format!("{what} without lifting"),
+        no: "keep".into(),
+        call: Req::Call(call),
+        what: what.into(),
+        target: Target::Machine,
+        opened: cx.now,
+    })
+}
+
+/// What the lift is called in the log (its answer ends the warning).
+pub const LIFT: &str = "lift Z 2 mm";
+
+/// What a question about bringing Z down says first after that refusal.
+fn press_note(cx: &Cx, panel: PanelId) -> String {
+    if cx.extra.bed_press.is_none() {
+        return String::new();
+    }
+    // The lift is a key of the Calibrate tools.
+    let key = if panel.tool() { "u" } else { "4, then u" };
+    format!(
+        "The nozzle may be resting on the bed: lift Z first ({key}). The daemon refuses only once, and the next try presses the nozzle harder on the bed. "
+    )
+}
+
+/// `text` with that note in front.
+pub(crate) fn z_text(cx: &Cx, panel: PanelId, text: &str) -> String {
+    format!("{}{text}", press_note(cx, panel))
+}
+
+/// The refusal, kept on the screen until Z is lifted, and what to do.
+pub(crate) fn press_lines(cx: &Cx, w: usize) -> Vec<Line<'static>> {
+    let Some(t) = &cx.extra.bed_press else {
+        return Vec::new();
+    };
+    let mut v = words(&clean(&t.text), w, cx.th.fg(theme::WARN));
+    v.extend(words(
+        "u lifts Z 2 mm. Do that before you home again.",
+        w,
+        strong(cx.th),
+    ));
+    v
+}
+
+/// The lift's key: only after that refusal, before the other keys.
+pub(crate) fn lift_hint(cx: &Cx) -> Option<KeyHint> {
+    cx.extra.bed_press.as_ref()?;
+    Some(KeyHint::one('u', "lift Z 2 mm…", start_why(cx)))
+}
+
+/// Its question: upwards only.
+pub(crate) fn lift(cx: &Cx, panel: PanelId) -> Effect {
+    Effect::Ask(Question {
+        panel,
+        key: 'u',
+        text: "Lift the nozzle 2 mm off the bed? Z moves up only.".into(),
+        yes: "lift".into(),
+        no: "keep".into(),
+        call: Req::Call(Call::MachineForceMove(kiseki_api::ForceMoveParams {
+            x: None,
+            y: None,
+            z: Some(2.0),
+            speed: None,
+        })),
+        what: LIFT.into(),
+        target: Target::Machine,
+        opened: cx.now,
+    })
 }
 
 /// An operation's rows: what, phase, elapsed; then its progress lines in
@@ -288,17 +452,26 @@ pub fn op_lines(cx: &Cx, o: &Op, rows: usize, w: usize) -> Vec<Line<'static>> {
     if let Some(h) = &o.halted {
         body.push((format!("machine halted: {}", clean(h)), th.fg(theme::FAULT)));
     }
+    // Whole sentences: a line longer than the row goes on in the next.
+    let body: Vec<(String, Style)> = body
+        .into_iter()
+        .flat_map(|(l, st)| {
+            crate::panel::wrap_words(&l, w.saturating_sub(2))
+                .into_iter()
+                .map(move |l| (l, st))
+        })
+        .collect();
     let room = rows - 1;
     let skip = body.len().saturating_sub(room);
     for (l, st) in body.into_iter().skip(skip) {
-        v.push(Line::styled(fit(&format!("  {l}"), w), st));
+        v.push(Line::styled(format!("  {l}"), st));
     }
     v
 }
 
 /// Draw the operation of `panel` at the bottom of `area`, if any; the
 /// area left above it.
-fn draw_op(buf: &mut Buffer, area: Rect, cx: &Cx, panel: PanelId, view: View) -> Rect {
+pub(crate) fn draw_op(buf: &mut Buffer, area: Rect, cx: &Cx, panel: PanelId, view: View) -> Rect {
     let Some(o) = op_of(cx, panel) else {
         return area;
     };
@@ -636,6 +809,8 @@ impl MeshCur {
 pub struct MeshPanel {
     /// The cursor (`None`: not placed yet).
     pub cur: Option<MeshCur>,
+    /// The points table instead of the map.
+    pub points: bool,
 }
 
 fn mm(v: Option<f64>) -> String {
@@ -674,6 +849,45 @@ impl MeshPanel {
             ),
             (None, None) => "arrows move the cursor".into(),
         }
+    }
+
+    /// The steps, and the one the state is at. Z levelled is known only
+    /// from the operation seen here, and only when it is known to be done
+    /// (another client's end is not).
+    fn at(cx: &Cx) -> (Vec<&'static str>, usize, Vec<&'static str>) {
+        let tilt = cx.cap_why("z_tilt").is_none();
+        let names = if tilt {
+            vec!["Home", "Level Z", "Measure", "The mesh"]
+        } else {
+            vec!["Home", "Measure", "The mesh"]
+        };
+        let last = names.len() - 1;
+        let op = op_of(cx, PanelId::Mesh);
+        let is = |n: &str| op.is_some_and(|o| o.name.as_deref() == Some(n));
+        let running = op.is_some_and(Op::running);
+        let levelled =
+            is("z-tilt") && op.is_some_and(|o| matches!(o.end, Some((_, OpEnd::Done(_)))));
+        let at = if running && is("z-tilt") {
+            last.saturating_sub(2)
+        } else if running && is("bed-mesh") {
+            last - 1
+        } else if Self::grid(cx).is_some() && !levelled {
+            last
+        } else if unhomed(cx, 3).is_none_or(|u| !u.is_empty()) {
+            0
+        } else if tilt && !levelled {
+            1
+        } else {
+            last - 1
+        };
+        let mut skip = Vec::new();
+        if !levelled {
+            skip.push("Level Z");
+        }
+        if unhomed(cx, 3).is_none_or(|u| !u.is_empty()) {
+            skip.push("Home");
+        }
+        (names, at, skip)
     }
 
     fn side(&self, cx: &Cx, m: &MeshState, g: &Grid, view: View) -> Vec<Line<'static>> {
@@ -807,12 +1021,15 @@ impl Panel for MeshPanel {
     }
     fn note(&self, cx: &Cx, _view: View) -> Option<String> {
         let g = Self::grid(cx)?;
-        Some(format!("{} × {} · measured — (K-897)", g.nx, g.ny))
+        Some(format!("{} × {} points", g.nx, g.ny))
     }
 
     fn draw(&self, buf: &mut Buffer, area: Rect, cx: &Cx, view: View) {
         let th = cx.th;
         let area = draw_op(buf, area, cx, PanelId::Mesh, view);
+        let (names, at, skip) = Self::at(cx);
+        let area = top_of(buf, area, steps(th, area.width as usize, &names, at, &skip));
+        let area = top_of(buf, area, press_lines(cx, area.width as usize));
         let msg = |buf: &mut Buffer, l: Vec<Line<'static>>| {
             Paragraph::new(l)
                 .wrap(Wrap { trim: true })
@@ -843,50 +1060,27 @@ impl Panel for MeshPanel {
                         strong(th),
                     ),
                     Line::styled(
-                        "m measures it: the toolhead probes the config's mesh points and the result is applied; until then moves are not corrected for the bed's shape.",
+                        match names.get(at).copied() {
+                            Some("Home") => "h homes all axes first.",
+                            Some("Level Z") => {
+                                "l levels the bed with the Z motors; m goes on without it."
+                            }
+                            _ => {
+                                "m measures: the toolhead probes the bed's points, and moves follow its shape from then on."
+                            }
+                        },
                         th.fg(theme::TEXT_2),
-                    ),
-                    Line::styled(
-                        "What the config cannot do is shown beside its key; the daemon refuses it and says why.",
-                        th.dim(),
                     ),
                 ],
             );
         };
-        if view == View::Zoomed {
-            let side = self.side(cx, m, &g, view);
-            let sh = side.len() as u16 + 1;
-            let top = Rect {
-                height: sh.min(area.height),
-                ..area
-            };
-            Paragraph::new(side).render(top, buf);
-            let rest = Rect {
-                y: area.y + top.height,
-                height: area.height - top.height,
-                ..area
-            };
-            // The table, and the map beside it when there is room.
-            let tw = (8 + 8 * g.nx) as u16;
-            if area.width >= tw + 26 {
-                let t = Rect { width: tw, ..rest };
-                Paragraph::new(self.table(cx, &g, t)).render(t, buf);
-                let m = Rect::new(
-                    rest.x + tw + 2,
-                    area.y,
-                    area.width - tw - 2,
-                    area.height.saturating_sub(1),
-                );
-                heat(buf, m, &g, self.picked(&g), th);
-                heat_image(cx, m, &g, self.picked(&g));
-            } else {
-                Paragraph::new(self.table(cx, &g, rest)).render(rest, buf);
-            }
+        if self.points {
+            Paragraph::new(self.table(cx, &g, area)).render(area, buf);
             return;
         }
         // The map on the left, the figures on the right, the readout and
         // the corners below.
-        let side_w = 26u16.min(area.width / 2);
+        let side_w = 40u16.min(area.width / 2);
         let map = Rect {
             width: area.width.saturating_sub(side_w + 1),
             height: area.height.saturating_sub(2),
@@ -938,7 +1132,7 @@ impl Panel for MeshPanel {
     }
 
     fn keys(&self, cx: &Cx, _view: View) -> Vec<KeyHint> {
-        let mut v = Vec::new();
+        let mut v: Vec<KeyHint> = lift_hint(cx).into_iter().collect();
         if Self::grid(cx).is_some() {
             v.push(KeyHint::many(
                 &[KeyId::Left, KeyId::Right, KeyId::Up, KeyId::Down],
@@ -947,9 +1141,20 @@ impl Panel for MeshPanel {
                 None,
             ));
         }
+        if Self::grid(cx).is_some() {
+            v.push(KeyHint::one(
+                'b',
+                if self.points { "map" } else { "points" },
+                None,
+            ));
+        }
         v.push(KeyHint::one(
             'm',
-            "measure…",
+            if Self::grid(cx).is_some() {
+                "measure again…"
+            } else {
+                "measure…"
+            },
             Self::mesh_why(cx, "measuring", "bed_mesh"),
         ));
         v.push(KeyHint::one(
@@ -962,16 +1167,11 @@ impl Panel for MeshPanel {
             'c',
             "clear",
             w.moves
-                .clone()
                 .or_else(|| busy_why(cx))
                 .or_else(|| (cx.mesh().flatten().is_none()).then(|| "No mesh is held".to_string())),
         ));
         if unhomed(cx, 3).is_some_and(|u| !u.is_empty()) {
-            v.push(KeyHint::one(
-                'h',
-                "home all",
-                w.moves.or_else(|| busy_why(cx)),
-            ));
+            v.push(home_hint(cx, "home all"));
         }
         v.extend(abort_hint(cx, PanelId::Mesh));
         v
@@ -1017,8 +1217,12 @@ impl Panel for MeshPanel {
                 Effect::Ask(Question {
                     panel: PanelId::Mesh,
                     key: 'm',
-                    text: format!(
-                        "Measure the bed mesh? The toolhead moves over the whole bed and probes every point of the config's mesh{pts}; the new mesh replaces the one held. x or Ctrl-C stops it and halts the machine (recover and home after)."
+                    text: z_text(
+                        cx,
+                        PanelId::Mesh,
+                        &format!(
+                            "Measure the bed mesh? The toolhead moves over the whole bed and probes every point of the config's mesh{pts}; the new mesh replaces the one held. x or Ctrl-C stops it and halts the machine (recover and home after)."
+                        ),
                     ),
                     yes: "measure".into(),
                     no: "keep".into(),
@@ -1033,7 +1237,11 @@ impl Panel for MeshPanel {
             KeyId::Char('l') => Effect::Ask(Question {
                 panel: PanelId::Mesh,
                 key: 'l',
-                text: "Level Z? The Z motors move to level the bed, each by its own correction, then Z is homed again. x or Ctrl-C stops it and halts the machine (recover and home after).".into(),
+                text: z_text(
+                    cx,
+                    PanelId::Mesh,
+                    "Level Z? The Z motors move to level the bed, each by its own correction, then Z is homed again. x or Ctrl-C stops it and halts the machine (recover and home after).",
+                ),
                 yes: "level".into(),
                 no: "keep".into(),
                 call: Req::Call(Call::GcodeRun(GcodeRunParams {
@@ -1049,10 +1257,12 @@ impl Panel for MeshPanel {
                 }),
                 what: "clear the bed mesh".into(),
             },
-            KeyId::Char('h') => Effect::Send {
-                call: Call::MachineHome(HomeParams { axes: Vec::new() }),
-                what: "home all axes".into(),
-            },
+            KeyId::Char('b') => {
+                self.points = !self.points;
+                Effect::None
+            }
+            KeyId::Char('h') => home(cx, PanelId::Mesh, &[]),
+            KeyId::Char('u') => lift(cx, PanelId::Mesh),
             KeyId::Char('x') => abort_effect(cx),
             _ => Effect::None,
         }
@@ -1136,6 +1346,41 @@ impl ShaperPanel {
             s.kind.as_deref() == Some(c.shaper.as_str())
                 && s.frequency.is_some_and(|f| (f - c.frequency).abs() < 0.05)
         })
+    }
+
+    /// The step the axis shown is at.
+    fn at(&self, cx: &Cx) -> usize {
+        let i = usize::from(self.axis == "y");
+        let failed = cx
+            .extra
+            .resonance
+            .as_ref()
+            .and_then(|r| r.as_ref().ok())
+            .is_some_and(|l| if i == 0 { &l.x } else { &l.y }.error.is_some());
+        let checked = matches!(&cx.extra.check, Some((a, Ok(_))) if *a == self.axis);
+        if op_of(cx, PanelId::Shaper).is_some_and(Op::running) {
+            2
+        } else if last_result(cx, &self.axis).is_some() && !failed {
+            3
+        } else if cx
+            .toolhead()
+            .is_none_or(|t| !t.homed.to_array().iter().all(|h| *h))
+        {
+            0
+        } else if checked {
+            2
+        } else {
+            1
+        }
+    }
+
+    /// An axis's own state on the X / Y switch.
+    fn short(cx: &Cx, axis: &str) -> &'static str {
+        if last_result(cx, axis).is_some() {
+            "measured"
+        } else {
+            "not measured"
+        }
     }
 
     fn state_line(&self, cx: &Cx) -> String {
@@ -1355,7 +1600,35 @@ impl Panel for ShaperPanel {
         let th = cx.th;
         let area = draw_op(buf, area, cx, PanelId::Shaper, view);
         let w = area.width as usize;
-        let mut top = vec![
+        let mut skip = Vec::new();
+        if !matches!(&cx.extra.check, Some((a, Ok(_))) if *a == self.axis) {
+            skip.push("Check");
+        }
+        if unhomed(cx, 3).is_none_or(|u| !u.is_empty()) {
+            skip.push("Home");
+        }
+        let mut top = steps(
+            th,
+            w,
+            &["Home", "Check", "Measure", "Result"],
+            self.at(cx),
+            &skip,
+        );
+        top.extend(press_lines(cx, w));
+        let ax = |a: &str| {
+            let t = format!(" {}: {} ", a.to_uppercase(), Self::short(cx, a));
+            if a == self.axis {
+                Span::styled(format!("[{}]", t.trim()), strong(th))
+            } else {
+                Span::styled(t, th.fg(theme::TEXT_2))
+            }
+        };
+        top.extend([
+            Line::from(vec![
+                Span::styled("axis      ", th.fg(theme::TEXT_3)),
+                ax("x"),
+                ax("y"),
+            ]),
             Line::from(vec![
                 Span::styled("in force  ", th.fg(theme::TEXT_3)),
                 Span::styled(format!("X {}", Self::in_force(cx, "x")), strong(th)),
@@ -1363,7 +1636,7 @@ impl Panel for ShaperPanel {
                 Span::styled(format!("Y {}", Self::in_force(cx, "y")), strong(th)),
             ]),
             Line::styled(fit(&self.state_line(cx), w), th.fg(theme::TEXT_2)),
-        ];
+        ]);
         if let Some((a, c)) = &cx.extra.check
             && *a == self.axis
         {
@@ -1400,12 +1673,12 @@ impl Panel for ShaperPanel {
             Paragraph::new(vec![
                 Line::raw(""),
                 Line::styled(
-                    "r measures this axis (about a minute, the toolhead shakes); k checks first and moves nothing.",
+                    match self.at(cx) {
+                        0 => "h homes all axes. Then put the toolhead in the middle of the bed, clear of it.",
+                        1 => "k checks the axis and says what the measurement will do; nothing moves.",
+                        _ => "r measures this axis: the toolhead shakes for about a minute. Keep it in the middle, clear of the bed.",
+                    },
                     th.fg(theme::TEXT_2),
-                ),
-                Line::styled(
-                    "What the config cannot do is shown beside its key; the daemon refuses it and says why.",
-                    th.dim(),
                 ),
             ])
             .wrap(Wrap { trim: true })
@@ -1457,12 +1730,13 @@ impl Panel for ShaperPanel {
     fn keys(&self, cx: &Cx, _view: View) -> Vec<KeyHint> {
         let r = last_result(cx, &self.axis);
         let names = Self::names(r);
-        let mut v = vec![KeyHint::many(
+        let mut v: Vec<KeyHint> = lift_hint(cx).into_iter().collect();
+        v.push(KeyHint::many(
             &[KeyId::Left, KeyId::Right],
             "←→",
             "axis",
             None,
-        )];
+        ));
         if names.len() > 1 {
             v.push(KeyHint::many(
                 &[KeyId::Up, KeyId::Down],
@@ -1477,6 +1751,9 @@ impl Panel for ShaperPanel {
         } else {
             "resonance_y"
         });
+        if unhomed(cx, 3).is_some_and(|u| !u.is_empty()) {
+            v.push(home_hint(cx, "home all"));
+        }
         v.push(KeyHint::one(
             'k',
             "check",
@@ -1503,7 +1780,7 @@ impl Panel for ShaperPanel {
     }
 
     fn held(&self, key: KeyId) -> bool {
-        matches!(key, KeyId::Char('k' | 'x'))
+        matches!(key, KeyId::Char('k' | 'x' | 'h'))
     }
 
     fn sync(&mut self, cx: &Cx, _view: View) {
@@ -1530,6 +1807,8 @@ impl Panel for ShaperPanel {
             }
             KeyId::Up => self.sel.step(&names, -1),
             KeyId::Down => self.sel.step(&names, 1),
+            KeyId::Char('h') => return home(cx, PanelId::Shaper, &[]),
+            KeyId::Char('u') => return lift(cx, PanelId::Shaper),
             KeyId::Char('k') => {
                 return Effect::Send {
                     call: Call::ResonanceCheck(ResonanceParams {
@@ -1593,438 +1872,5 @@ impl Panel for ShaperPanel {
             _ => {}
         }
         Effect::None
-    }
-}
-
-// ----------------------------------------------------------------- Probe
-
-/// Probe: the eddy probe's calibration and its session.
-#[derive(Debug, Default)]
-pub struct ProbePanel;
-
-impl ProbePanel {
-    fn base_why(cx: &Cx) -> Option<String> {
-        let Some(e) = cx.eddy() else {
-            return Some("No eddy probe in this config".into());
-        };
-        e.problem
-            .as_ref()
-            .map(|p| format!("The eddy probe is not working: {}", clean(p)))
-    }
-}
-
-impl Panel for ProbePanel {
-    fn id(&self) -> PanelId {
-        PanelId::Probe
-    }
-    fn title(&self) -> &'static str {
-        "Probe"
-    }
-    fn reads(&self) -> &'static [&'static str] {
-        &["calibration.eddy", "probes.", "capabilities"]
-    }
-    fn rows(&self, _cx: &Cx) -> u16 {
-        10
-    }
-
-    fn draw(&self, buf: &mut Buffer, area: Rect, cx: &Cx, view: View) {
-        let th = cx.th;
-        let area = draw_op(buf, area, cx, PanelId::Probe, view);
-        let w = area.width as usize;
-        let lab = |s: &str| Span::styled(format!("{s:<12}"), th.fg(theme::TEXT_3));
-        let row = |l: &str, v: String, st: Style| {
-            Line::from(vec![
-                lab(l),
-                Span::styled(fit(&v, w.saturating_sub(12)), st),
-            ])
-        };
-        let Some(e) = cx.eddy() else {
-            Paragraph::new(vec![
-                Line::styled("No eddy probe in this config.", th.fg(theme::TEXT_2)),
-                Line::styled(
-                    "A switch probe has no panel; probe-at is a console word.",
-                    th.dim(),
-                ),
-            ])
-            .wrap(Wrap { trim: true })
-            .render(area, buf);
-            return;
-        };
-        let mut v = vec![row(
-            "probe",
-            format!(
-                "eddy{}",
-                e.probe
-                    .as_deref()
-                    .map(|p| format!(" ({})", clean(p)))
-                    .unwrap_or_default()
-            ),
-            strong(th),
-        )];
-        if let Some(p) = &e.problem {
-            v.push(row("problem", clean(p), th.fg(theme::FAULT)));
-        }
-        v.push(match (&e.calibrated, &e.uncalibrated) {
-            (Some(c), _) => row(
-                "calibration",
-                format!(
-                    "{} points, {}–{} mm, RMS {} mm",
-                    c.points,
-                    num(Some(c.range_mm[0]), 1),
-                    num(Some(c.range_mm[1]), 1),
-                    num(Some(c.rms_mm), 4)
-                ),
-                th.fg(theme::OK),
-            ),
-            (None, Some(u)) => row(
-                "calibration",
-                format!("none: {}", clean(u)),
-                th.fg(theme::WARN),
-            ),
-            (None, None) => row("calibration", "—".into(), th.dim()),
-        });
-        match (&e.session, &e.sweep) {
-            (Some(s), Some(sw)) => {
-                let f = if sw.total > 0 {
-                    sw.index as f64 / sw.total as f64
-                } else {
-                    0.0
-                };
-                v.push(row(
-                    "session",
-                    format!(
-                        "#{} sweeping {}/{} at Z {} mm ({:.0}%)",
-                        s.id,
-                        sw.index,
-                        sw.total,
-                        num(Some(sw.z), 3),
-                        f.clamp(0.0, 1.0) * 100.0
-                    ),
-                    th.fg(theme::ACCENT),
-                ));
-            }
-            (Some(s), None) => v.push(row(
-                "session",
-                format!("#{} {}", s.id, clean(&s.step)),
-                th.fg(theme::ACCENT),
-            )),
-            (None, _) => v.push(row("session", "none".into(), th.fg(theme::TEXT_2))),
-        }
-        if let Some(r) = &e.last_reading {
-            v.push(row("reading", clean(&r.text), th.fg(theme::TEXT_2)));
-        }
-        if let Some(r) = &e.last_result {
-            v.push(row(
-                "last result",
-                clean(&r.message),
-                th.fg(if r.ok { theme::OK } else { theme::WARN }),
-            ));
-        }
-        if let Some(c) = &e.closed {
-            v.push(row("closed", clean(c), th.fg(theme::TEXT_3)));
-        }
-        let hint = match &e.session {
-            None => "e starts a session: the toolhead goes to the calibration X/Y (X and Y homed).",
-            Some(s) if s.step == "open" => {
-                "Lower the nozzle until it touches the bed (`/` force-move z=-0.05, repeated), then s sets that height as Z = 0; d ends the session."
-            }
-            Some(_) => "The probe sweeps Z through its range; x stops it.",
-        };
-        v.push(Line::raw(""));
-        v.push(Line::styled(hint, th.fg(theme::TEXT_3)));
-        Paragraph::new(v)
-            .wrap(Wrap { trim: false })
-            .render(area, buf);
-    }
-
-    fn keys(&self, cx: &Cx, _view: View) -> Vec<KeyHint> {
-        let base = Self::base_why(cx);
-        let cap = cx.cap_why("eddy_calibration");
-        let e = cx.eddy();
-        let session = e.and_then(|e| e.session.as_ref());
-        let mut v = vec![KeyHint::one(
-            'e',
-            "start…",
-            cap.or_else(|| base.clone())
-                .or_else(|| session.map(|_| "A calibration session is open".to_string()))
-                .or_else(|| start_why(cx))
-                .or_else(|| homed_why(cx, 2, "the calibration")),
-        )];
-        v.push(KeyHint::one(
-            's',
-            "set Z = 0 here…",
-            base.clone().or_else(|| match session {
-                None => Some("No calibration session is open: e starts one".into()),
-                Some(s) if s.step != "open" => Some("The sweep runs".into()),
-                // The sweep moves Z: idle only, one at a time.
-                Some(_) => start_why(cx),
-            }),
-        ));
-        match (
-            cx.op_running().filter(|o| o.panel == PanelId::Probe),
-            session,
-        ) {
-            (Some(_), _) => v.extend(abort_hint(cx, PanelId::Probe)),
-            (None, Some(s)) => v.push(KeyHint::one(
-                'd',
-                "end the session (abort)",
-                (s.step != "open").then(|| "The sweep runs: machine abort stops it".to_string()),
-            )),
-            (None, None) => {}
-        }
-        v
-    }
-
-    fn held(&self, key: KeyId) -> bool {
-        matches!(key, KeyId::Char('x' | 'd'))
-    }
-
-    fn act(&mut self, key: KeyId, cx: &Cx, _view: View) -> Effect {
-        match key {
-            KeyId::Char('e') => Effect::Ask(Question {
-                panel: PanelId::Probe,
-                key: 'e',
-                text: "Start the eddy probe calibration? The toolhead moves to the calibration X/Y; Z counts as not homed until the session ends.".into(),
-                yes: "start".into(),
-                no: "keep".into(),
-                call: Req::Call(Call::EddyStart),
-                what: "start the eddy calibration".into(),
-                target: Target::Machine,
-                opened: cx.now,
-            }),
-            KeyId::Char('s') => {
-                let Some(s) = cx.eddy().and_then(|e| e.session.as_ref()) else {
-                    return Effect::None;
-                };
-                Effect::Ask(Question {
-                    panel: PanelId::Probe,
-                    key: 's',
-                    text: format!(
-                        "Does the nozzle touch the bed (this height is Z = 0)? The probe then sweeps Z through its range and writes the calibration file (session #{}).",
-                        s.id
-                    ),
-                    yes: "accept".into(),
-                    no: "not yet".into(),
-                    call: Req::Call(Call::EddyAccept(EddyAcceptParams { session: s.id })),
-                    what: "eddy calibration sweep".into(),
-                    target: Target::Eddy(s.id),
-                    opened: cx.now,
-                })
-            }
-            KeyId::Char('x') => abort_effect(cx),
-            KeyId::Char('d') => Effect::Send {
-                call: Call::EddyAbort,
-                what: "abort the eddy session".into(),
-            },
-            _ => Effect::None,
-        }
-    }
-}
-
-// --------------------------------------------------------- Heater models
-
-/// Heater models: each heater's control; calibrate one.
-#[derive(Debug, Default)]
-pub struct ModelsPanel {
-    /// The heater picked, by name.
-    pub sel: Pick,
-}
-
-/// The calibration target field of `heater`.
-pub fn calibrate_spec(heater: &str, max: Option<f64>) -> NumSpec {
-    NumSpec {
-        label: format!("{heater} calibration target"),
-        unit: "°C",
-        min: 0.0,
-        max: max.filter(|m| m.is_finite()).unwrap_or(TARGET_MAX_UNKNOWN),
-        min_exclusive: true,
-        signed: false,
-        empty: Empty::Required,
-    }
-}
-
-impl ModelsPanel {
-    fn names<'a>(cx: &'a Cx) -> Vec<&'a str> {
-        cx.heaters().iter().map(|(n, _)| *n).collect()
-    }
-
-    fn picked<'a>(&self, cx: &'a Cx) -> Option<(&'a str, &'a kiseki_api::objects::HeaterObj)> {
-        cx.heaters().get(self.sel.idx(&Self::names(cx))?).copied()
-    }
-}
-
-impl Panel for ModelsPanel {
-    fn id(&self) -> PanelId {
-        PanelId::Models
-    }
-    fn title(&self) -> &'static str {
-        "Heater models"
-    }
-    fn reads(&self) -> &'static [&'static str] {
-        &["heaters."]
-    }
-    fn rows(&self, cx: &Cx) -> u16 {
-        cx.heaters().len() as u16 + 4
-    }
-
-    fn draw(&self, buf: &mut Buffer, area: Rect, cx: &Cx, view: View) {
-        let th = cx.th;
-        let area = draw_op(buf, area, cx, PanelId::Models, view);
-        let w = area.width as usize;
-        let hs = cx.heaters();
-        let hot = cx.tool_heaters();
-        let nw = hs
-            .iter()
-            .map(|(n, _)| crate::panel::width(&clean(n)))
-            .max()
-            .unwrap_or(0)
-            .clamp(6, 16);
-        let sel = self.sel.idx(&Self::names(cx));
-        let mut v = Vec::new();
-        if hs.is_empty() {
-            v.push(Line::styled("no heaters", th.dim()));
-        }
-        if self.sel.gone(&Self::names(cx)) {
-            v.push(Line::styled(
-                fit(
-                    &format!(
-                        "{} is not listed any more: ↑↓ picks",
-                        clean(self.sel.name().unwrap_or(""))
-                    ),
-                    w,
-                ),
-                th.fg(theme::WARN),
-            ));
-        }
-        for (i, (name, h)) in hs.iter().enumerate() {
-            let on = Some(i) == sel;
-            let (kind, tok) = match h.control.as_deref() {
-                Some("model") => ("model", theme::OK),
-                Some("calibration") => ("calibrating", theme::WARN),
-                Some("pid") => ("PID", theme::OK),
-                Some("bang-bang") => ("bang-bang", theme::TEXT_2),
-                Some(k) => (k, theme::TEXT_2),
-                None => ("—", theme::TEXT_3),
-            };
-            let tokh = theme::heater_token(name, i, &hot);
-            // While it calibrates the daemon drives the duty and its target
-            // stays 0: the calibration's target is shown (ours; another
-            // client's is not known here).
-            let target = if h.control.as_deref() == Some("calibration") {
-                cx.extra
-                    .op
-                    .as_ref()
-                    .filter(|o| o.running())
-                    .and_then(|o| o.heater.as_ref())
-                    .filter(|(n, _)| n == name)
-                    .map(|(_, t)| *t)
-            } else {
-                h.target
-            };
-            v.push(Line::from(vec![
-                Span::styled(if on { "▸ " } else { "  " }, th.fg(theme::ACCENT)),
-                Span::styled("■ ", th.fg(tokh)),
-                Span::styled(
-                    pad(&clean(name), nw + 1),
-                    if on { strong(th) } else { th.fg(theme::TEXT) },
-                ),
-                Span::styled(format!("{:<12}", fit(&clean(kind), 11)), th.fg(tok)),
-                Span::styled(
-                    format!(
-                        "{} / {} °C  max {}",
-                        num(h.temp, 1),
-                        num(target, 0),
-                        num(h.max_target, 0)
-                    ),
-                    th.fg(theme::TEXT_3),
-                ),
-            ]));
-        }
-        v.push(Line::raw(""));
-        v.push(Line::styled(
-            "t calibrates the picked heater: it heats to the target typed and holds for several minutes; the result is saved and in force when it ends.",
-            th.fg(theme::TEXT_3),
-        ));
-        Paragraph::new(v)
-            .wrap(Wrap { trim: false })
-            .render(area, buf);
-    }
-
-    fn keys(&self, cx: &Cx, _view: View) -> Vec<KeyHint> {
-        let mut v = Vec::new();
-        if cx.heaters().len() > 1 {
-            v.push(KeyHint::many(
-                &[KeyId::Up, KeyId::Down],
-                "↑↓",
-                "heater",
-                None,
-            ));
-        }
-        let w = match self.picked(cx) {
-            None if self.sel.gone(&Self::names(cx)) => {
-                Some("The picked heater is not listed any more: pick one (↑↓)".to_string())
-            }
-            None => Some("No heater".to_string()),
-            Some(_) => start_why(cx),
-        };
-        v.push(KeyHint::one('t', "calibrate…", w));
-        v.extend(abort_hint(cx, PanelId::Models));
-        v
-    }
-
-    fn held(&self, key: KeyId) -> bool {
-        matches!(key, KeyId::Char('x'))
-    }
-
-    fn sync(&mut self, cx: &Cx, _view: View) {
-        self.sel.pin(&Self::names(cx));
-    }
-
-    fn act(&mut self, key: KeyId, cx: &Cx, _view: View) -> Effect {
-        let names = Self::names(cx);
-        match key {
-            KeyId::Up => self.sel.step(&names, -1),
-            KeyId::Down => self.sel.step(&names, 1),
-            KeyId::Char('t') => {
-                if let Some((name, h)) = self.picked(cx) {
-                    return Effect::Field(Field::new(
-                        PanelId::Models,
-                        calibrate_spec(&clean(name), h.max_target),
-                        FieldUse::Calibrate(name.to_string()),
-                        "",
-                    ));
-                }
-            }
-            KeyId::Char('x') => return abort_effect(cx),
-            _ => {}
-        }
-        Effect::None
-    }
-
-    fn field(&mut self, what: &FieldUse, v: Option<f64>, cx: &Cx) -> Effect {
-        let (FieldUse::Calibrate(h), Some(t)) = (what, v) else {
-            return Effect::None;
-        };
-        let n = clean(h);
-        Effect::Ask(Question {
-            panel: PanelId::Models,
-            key: 't',
-            text: format!(
-                "Calibrate {n} at {} °C? It heats to {} °C and holds there for several minutes (watched by its runaway check); x or Ctrl-C ends it with the heater off.",
-                numbers::show(t),
-                numbers::show(t)
-            ),
-            yes: "calibrate".into(),
-            no: "keep".into(),
-            call: Req::Call(Call::HeaterCalibrate(HeaterCalibrateParams {
-                heater: h.clone(),
-                target: t,
-                fan: None,
-                method: kiseki_api::HeaterCalibrateMethod::Model,
-            })),
-            what: format!("calibrate {n} at {} °C", numbers::show(t)),
-            target: Target::Heater(h.clone()),
-            opened: cx.now,
-        })
     }
 }

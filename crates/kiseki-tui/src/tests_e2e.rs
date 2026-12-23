@@ -1195,7 +1195,7 @@ impl Transport for Watched {
 #[test]
 fn a_session_cut_during_a_calibration_keeps_it_as_maybe_running() {
     let r = Rig::up(77);
-    let mut keys = calibrate_ready(3);
+    let mut keys = calibrate_ready(0);
     keys.extend(keys_at(17_000, "t"));
     keys.extend(typed(17_100, "200"));
     keys.extend(keys_at(17_800, "y"));
@@ -2479,6 +2479,54 @@ impl Rig {
 
     /// `accel`, with the setup homing only when `home` (without it the
     /// daemon refuses a measurement: axis not homed).
+    /// The Sovol SV06 ACE homing Z on its load cell, homed, then the
+    /// nozzle pressed 0.3 mm into the bed.
+    fn load_cell(seed: u64) -> Rig {
+        let dir = std::env::temp_dir().join(format!(
+            "kiseki-tui-e2e-{}-{}",
+            std::process::id(),
+            DIRS.fetch_add(1, Ordering::SeqCst)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut cfg = PrinterConfig::load(
+            root().join("configs/sim/sovol-sv06-ace-load-cell.kdl"),
+            &LoadOptions::default(),
+        )
+        .unwrap();
+        cfg.saved_data = dir.join("saved-data.kdl");
+        let clock = kiseki_time::World::new(seed);
+        let (source, _sim) = kiseki_printer::sim_source(SimOptions {
+            clock: Some(clock.clone()),
+            seed,
+            start: Some([100.0, 100.0, 5.0]),
+            ..SimOptions::default()
+        });
+        let opts = DaemonOptions::new("load-cell", Ok(cfg), source, &dir);
+        let daemon = Daemon::spawn(&clock, opts).unwrap();
+        let r = Rig {
+            clock,
+            daemon: Some(daemon),
+            dir,
+        };
+        let c = r.local();
+        c.wait_state(Duration::from_secs(30), |d| {
+            d.summary != Summary::Connecting
+        })
+        .unwrap();
+        let run = |l: &str| {
+            c.call_within(
+                kiseki_api::Call::GcodeRun(kiseki_api::GcodeRunParams { line: l.into() }),
+                Duration::from_secs(300),
+            )
+            .unwrap_or_else(|e| panic!("{l}: {e:?}"));
+        };
+        for l in ["G28", "G1 Z0 F300", "FORCE_MOVE Z=-0.3"] {
+            run(l);
+        }
+        r
+    }
+
     fn accel_with(seed: u64, home: bool) -> Rig {
         let dir = std::env::temp_dir().join(format!(
             "kiseki-tui-e2e-{}-{}",
@@ -2535,6 +2583,10 @@ impl Rig {
     }
 }
 
+/// Input shaper's place on the Calibrate tab of the accelerometer rig (no
+/// eddy probe: Heaters, Bed mesh, Input shaper).
+const ACCEL_SHAPER: usize = 2;
+
 /// To the Calibrate tab's panel `tabs` (from the first) at 1 s, the
 /// machine already homed.
 fn accel_ready(tabs: usize) -> Vec<(u64, Event)> {
@@ -2542,8 +2594,8 @@ fn accel_ready(tabs: usize) -> Vec<(u64, Event)> {
 }
 
 /// Enable and home from the console line, then to the Calibrate tab's
-/// panel `tabs` Tab presses from the first (Bed mesh 0, Input shaper 1,
-/// Probe 2, Heater models 3) at 16 s (`G28` ends at about 14.5 s).
+/// panel `tabs` Tab presses from the first (Heaters 0, Eddy probe 1, Bed
+/// mesh 2, Input shaper 3) at 16 s (`G28` ends at about 14.5 s).
 fn calibrate_ready(tabs: usize) -> Vec<(u64, Event)> {
     let mut keys = colon(0, "enable");
     keys.extend(colon(500, "G28"));
@@ -2573,7 +2625,7 @@ fn op_of(o: &Out) -> crate::oper::Op {
 #[test]
 fn calibrate_measure_and_clear_the_bed_mesh() {
     let r = Rig::up(70);
-    let mut keys = calibrate_ready(0);
+    let mut keys = calibrate_ready(2);
     keys.extend(keys_at(17_000, "m"));
     // `m` again is not a yes; `y` after the guard is.
     keys.extend(keys_at(17_200, "m"));
@@ -2633,7 +2685,7 @@ fn calibrate_measure_and_clear_the_bed_mesh() {
 #[test]
 fn a_double_stop_halts_a_mesh_measure() {
     let r = Rig::up(71);
-    let mut keys = calibrate_ready(0);
+    let mut keys = calibrate_ready(2);
     keys.extend(keys_at(17_000, "m"));
     keys.extend(keys_at(17_700, "y"));
     keys.push((24_000, stop_key()));
@@ -2660,7 +2712,7 @@ fn a_double_stop_halts_a_mesh_measure() {
 #[test]
 fn level_z_without_z_tilt_is_dimmed_with_the_reason() {
     let r = Rig::up(72);
-    let mut keys = calibrate_ready(0);
+    let mut keys = calibrate_ready(2);
     keys.extend(keys_at(17_000, "l"));
     keys.extend(keys_at(24_000, "q"));
     let o = r.tui(on_tab(Tab::Calibrate, (140, 42), keys, &[17_400]));
@@ -2677,7 +2729,7 @@ fn level_z_without_z_tilt_is_dimmed_with_the_reason() {
 #[test]
 fn a_heater_calibration_runs_and_x_aborts_it() {
     let r = Rig::up(73);
-    let mut keys = calibrate_ready(3);
+    let mut keys = calibrate_ready(0);
     keys.extend(keys_at(17_000, "t"));
     keys.extend(typed(17_100, "200"));
     keys.extend(keys_at(17_800, "y"));
@@ -2721,7 +2773,7 @@ fn a_heater_calibration_runs_and_x_aborts_it() {
 #[test]
 fn ctrl_c_on_the_dashboard_aborts_a_heater_calibration() {
     let r = Rig::up(74);
-    let mut keys = calibrate_ready(3);
+    let mut keys = calibrate_ready(0);
     keys.extend(keys_at(17_000, "t"));
     keys.extend(typed(17_100, "200"));
     keys.extend(keys_at(17_800, "y"));
@@ -2747,7 +2799,7 @@ fn ctrl_c_on_the_dashboard_aborts_a_heater_calibration() {
 #[test]
 fn a_double_stop_halts_a_heater_calibration() {
     let r = Rig::up(75);
-    let mut keys = calibrate_ready(3);
+    let mut keys = calibrate_ready(0);
     keys.extend(keys_at(17_000, "t"));
     keys.extend(typed(17_100, "200"));
     keys.extend(keys_at(17_800, "y"));
@@ -2773,7 +2825,7 @@ fn a_double_stop_halts_a_heater_calibration() {
 #[test]
 fn a_resonance_measure_without_an_accelerometer_is_dimmed() {
     let r = Rig::up(76);
-    let mut keys = calibrate_ready(1);
+    let mut keys = calibrate_ready(3);
     keys.extend(keys_at(17_000, "r"));
     keys.extend(keys_at(24_000, "q"));
     let o = r.tui(on_tab(Tab::Calibrate, (140, 42), keys, &[17_400]));
@@ -2793,7 +2845,7 @@ fn a_resonance_measure_without_an_accelerometer_is_dimmed() {
 #[test]
 fn check_measure_and_apply_a_resonance_result() {
     let r = Rig::accel(77);
-    let mut keys = accel_ready(1);
+    let mut keys = accel_ready(ACCEL_SHAPER);
     keys.extend(keys_at(13_000, "k"));
     keys.extend(keys_at(15_000, "r"));
     keys.extend(keys_at(15_700, "y"));
@@ -2827,7 +2879,7 @@ fn check_measure_and_apply_a_resonance_result() {
 #[test]
 fn a_double_stop_halts_a_resonance_measure() {
     let r = Rig::accel(78);
-    let mut keys = accel_ready(1);
+    let mut keys = accel_ready(ACCEL_SHAPER);
     keys.extend(keys_at(13_000, "r"));
     keys.extend(keys_at(13_700, "y"));
     keys.push((30_000, stop_key()));
@@ -2856,7 +2908,7 @@ fn a_double_stop_halts_a_resonance_measure() {
 #[test]
 fn an_eddy_session_starts_and_x_aborts_it() {
     let r = Rig::up(79);
-    let mut keys = calibrate_ready(2);
+    let mut keys = calibrate_ready(1);
     keys.extend(keys_at(17_000, "e"));
     keys.extend(keys_at(17_700, "y"));
     keys.extend(keys_at(29_000, "d"));
@@ -2873,12 +2925,323 @@ fn an_eddy_session_starts_and_x_aborts_it() {
         "{}",
         o.shots[0]
     );
-    assert!(o.shots[1].contains("session     #"), "{}", o.shots[1]);
+    assert!(
+        o.shots[1].contains("Step 3 of 5: Lower the nozzle"),
+        "{}",
+        o.shots[1]
+    );
     assert!(o.shots[1].contains("s  set Z = 0 here…"), "{}", o.shots[1]);
-    assert!(o.shots[2].contains("session     none"), "{}", o.shots[2]);
+    assert!(
+        !o.shots[2].contains("Step 3 of 5") && o.shots[2].contains("e  start…"),
+        "{}",
+        o.shots[2]
+    );
     let log = o.log();
     assert!(log.contains("start the eddy calibration: done"), "{log}");
     assert!(log.contains("abort the eddy session: done"), "{log}");
+}
+
+/// The eddy probe calibrated by the tool's keys alone: `h` homes X and Y,
+/// the session started, the nozzle lowered with the arrows to the bed, the
+/// height taken, and Z homed with the result.
+#[test]
+fn an_eddy_calibration_by_keys_to_a_homed_z() {
+    let r = Rig::up(81);
+    let mut keys = colon(0, "enable");
+    keys.push(at(1_000, KeyCode::Tab));
+    keys.extend(keys_at(1_500, "h"));
+    keys.extend(keys_at(16_000, "e"));
+    keys.extend(keys_at(16_700, "y"));
+    // The simulated nozzle is 10 mm above the bed: ten steps of 1 mm.
+    keys.push(at(23_000, KeyCode::Right));
+    for n in 0..EDDY_DOWN {
+        keys.push(at(24_000 + 1_500 * n, KeyCode::Down));
+    }
+    keys.extend(keys_at(42_000, "s"));
+    keys.extend(keys_at(42_700, "y"));
+    keys.extend(keys_at(200_000, "h"));
+    keys.extend(keys_at(260_000, "q"));
+    let o = r.tui(on_tab(
+        Tab::Calibrate,
+        (100, 30),
+        keys,
+        &[15_500, 23_500, 41_500, 46_000, 199_000, 259_000],
+    ));
+    assert_eq!(o.res, Ok(EXIT_OK));
+    let want = [
+        "Step 2 of 5: Start",
+        "Step 3 of 5: Lower the nozzle",
+        "Step 3 of 5: Lower the nozzle",
+        "Step 4 of 5: Calibration moves",
+        "Step 5 of 5: Home Z",
+        "Done. e starts another calibration.",
+    ];
+    for (s, w) in o.shots.iter().zip(want) {
+        assert!(s.contains(w), "{w}: {s}\n{}", o.log());
+    }
+    assert!(o.shots[4].contains("h  home Z"), "{}", o.shots[4]);
+    assert!(o.shots[4].contains("saved-data.kdl"), "{}", o.shots[4]);
+    let app = o.app.borrow();
+    let cx = app.screen.cx(app.clock().now());
+    assert!(
+        cx.toolhead().unwrap().homed.z,
+        "Z homed with the calibration"
+    );
+}
+
+/// The nozzle pressed on the bed of a printer that homes on a load cell:
+/// the daemon's own refusal is recognised, `u` lifts Z, and `h` homes.
+#[test]
+fn a_nozzle_on_the_bed_is_lifted_before_homing() {
+    let r = Rig::load_cell(83);
+    let mut keys = Vec::new();
+    // Heaters, then Load cell (no eddy probe).
+    keys.push(at(1_000, KeyCode::Tab));
+    keys.extend(keys_at(2_000, "h"));
+    keys.extend(keys_at(20_000, "u"));
+    keys.extend(keys_at(20_700, "y"));
+    keys.extend(keys_at(25_000, "h"));
+    keys.extend(keys_at(200_000, "q"));
+    let o = r.tui(on_tab(
+        Tab::Calibrate,
+        (100, 30),
+        keys,
+        &[19_000, 24_000, 199_000],
+    ));
+    assert_eq!(o.res, Ok(EXIT_OK));
+    let s = &o.shots[0];
+    assert!(
+        kiseki_api::nozzle_on_bed(&o.log()),
+        "the daemon's words: {}",
+        o.log()
+    );
+    assert!(s.contains("u lifts Z 2 mm."), "{s}");
+    assert!(s.contains("u  lift Z 2 mm…"), "{s}");
+    assert!(!o.shots[1].contains("u  lift Z"), "{}", o.shots[1]);
+    let app = o.app.borrow();
+    let cx = app.screen.cx(app.clock().now());
+    assert!(cx.toolhead().unwrap().homed.z, "{}", o.log());
+}
+
+/// The load cell tool on the simulator: a good reading, the axes homed,
+/// the delay measured and Z homed with it; the daemon's own answers take
+/// each step on and are shown line by line.
+#[test]
+fn the_load_cell_tool_from_the_reading_to_a_homed_z() {
+    let r = Rig::load_cell(91);
+    let mut keys = vec![at(1_000, KeyCode::Tab)];
+    // Off the bed (the rig presses the nozzle into it).
+    keys.extend(colon(2_000, "FORCE_MOVE Z=5"));
+    keys.extend(keys_at(6_000, "v"));
+    keys.extend(keys_at(26_000, "h"));
+    keys.extend(keys_at(120_000, "m"));
+    keys.extend(keys_at(120_800, "y"));
+    keys.extend(keys_at(400_000, "h"));
+    keys.extend(keys_at(520_000, "q"));
+    let o = r.tui(on_tab(
+        Tab::Calibrate,
+        (100, 30),
+        keys,
+        &[8_000, 24_000, 119_000, 125_000, 399_000, 519_000],
+    ));
+    assert_eq!(o.res, Ok(EXIT_OK));
+    let want: [&[&str]; 6] = [
+        &[
+            "Step 1 of 4: Check the reading",
+            "read the load cell · running",
+        ],
+        &[
+            "Step 2 of 4: Home all axes",
+            "│ load cell `nozzle`: 800 readings in 10.0 s",
+            "│ raw: mean -",
+            "│ failed: no-data-ready 0",
+        ],
+        &["Step 3 of 4: Measure the delay", "│ raw: mean -"],
+        &[
+            "Step 3 of 4: Measure the delay",
+            "load cell's delay · running",
+        ],
+        &[
+            "Step 4 of 4: Home Z again",
+            "│ load cell `nozzle` sample delay:",
+            "│ at 1 mm/s: 5 touches",
+            "h homes it again",
+            "h  home Z",
+        ],
+        &["Done: the delay is saved", "│ at 2 mm/s: 5 touches"],
+    ];
+    for (s, w) in o.shots.iter().zip(want) {
+        for w in w {
+            assert!(s.contains(w), "{w}: {s}\n{}", o.log());
+        }
+        assert!(!s.contains("No reading was good"), "{s}");
+        assert!(!s.contains('\u{fffd}'), "{s}");
+    }
+    assert!(o.app.borrow().screen.extra.bed_press.is_none());
+}
+
+/// A `G28` typed on the tab's line and refused for a nozzle on the bed is
+/// kept like one from `h`; homed all the same, the first approach presses
+/// and its contact fit is refused, which is kept too; lifted, Z homes.
+#[test]
+fn a_typed_homing_refused_on_the_bed_is_kept() {
+    let r = Rig::load_cell(93);
+    let mut keys = vec![at(1_000, KeyCode::Tab)];
+    keys.extend(colon(2_000, "G28"));
+    keys.extend(keys_at(30_000, "h"));
+    keys.extend(keys_at(31_000, "y"));
+    keys.extend(keys_at(60_000, "u"));
+    keys.extend(keys_at(61_000, "y"));
+    keys.extend(colon(66_000, "G28"));
+    keys.extend(keys_at(200_000, "q"));
+    let o = r.tui(on_tab(
+        Tab::Calibrate,
+        (100, 30),
+        keys,
+        &[29_000, 30_500, 59_000, 65_000, 199_000],
+    ));
+    assert_eq!(o.res, Ok(EXIT_OK));
+    let want = [
+        "the nozzle may be resting on the",
+        "Home without lifting it?",
+        "the contact fit was refused",
+    ];
+    for (s, w) in o.shots.iter().zip(want) {
+        assert!(s.contains(w), "{w}: {s}\n{}", o.log());
+        assert!(s.contains("u lifts Z 2 mm."), "{s}");
+    }
+    assert!(!o.shots[3].contains("u lifts"), "{}", o.shots[3]);
+    let app = o.app.borrow();
+    let cx = app.screen.cx(app.clock().now());
+    assert!(cx.toolhead().unwrap().homed.z, "{}", o.log());
+}
+
+/// Fine steps tapped twice a second in a real session: five act (each
+/// answered before the next), then a pause.
+#[test]
+fn fine_z_steps_are_tapped_in_a_session() {
+    let r = Rig::up(94);
+    let mut keys = calibrate_ready(1);
+    keys.extend(keys_at(17_000, "e"));
+    keys.extend(keys_at(17_700, "y"));
+    keys.push(at(29_000, KeyCode::Left));
+    keys.push(at(29_050, KeyCode::Left));
+    for n in 0..8 {
+        keys.push(at(30_000 + 500 * n, KeyCode::Down));
+    }
+    keys.push(at(35_000, KeyCode::Down));
+    keys.extend(keys_at(40_000, "d"));
+    keys.extend(keys_at(45_000, "q"));
+    let o = r.tui(on_tab(Tab::Calibrate, (100, 30), keys, &[33_600]));
+    assert_eq!(o.res, Ok(EXIT_OK));
+    let log = o.log();
+    assert_eq!(log.matches("→ move Z -0.05").count(), 6, "{log}");
+    assert!(o.shots[0].contains("pause for a second"), "{}", o.shots[0]);
+}
+
+/// Another client's calibration that ran before `ks-tui` started has its
+/// row and its abort at once, before its next progress line.
+#[test]
+fn a_calibration_already_running_can_be_aborted_at_once() {
+    let r = Rig::up(99);
+    let f = other_client(&r);
+    f(kiseki_api::Call::MachineEnable);
+    f(kiseki_api::Call::HeaterCalibrate(
+        kiseki_api::HeaterCalibrateParams {
+            heater: "hotend".into(),
+            target: 200.0,
+            fan: None,
+            method: kiseki_api::HeaterCalibrateMethod::Pid,
+        },
+    ));
+    r.clock.sleep(Duration::from_secs(60));
+    let mut keys = vec![(900, ctrl('c'))];
+    keys.extend(keys_at(1_800, "y"));
+    keys.extend(keys_at(10_000, "q"));
+    let o = r.tui(on_tab(
+        Tab::Calibrate,
+        (100, 30),
+        keys,
+        &[800, 1_500, 5_000],
+    ));
+    assert_eq!(o.res, Ok(EXIT_OK));
+    let s = &o.shots[0];
+    assert!(s.contains("running (started by another client)"), "{s}");
+    assert!(s.contains("x  abort… heater-calibrate"), "{s}");
+    assert!(
+        o.shots[1].contains("Another client started it"),
+        "{}",
+        o.shots[1]
+    );
+    assert!(o.log().contains("told to end"), "{}", o.log());
+    assert!(o.shots[2].contains("Step 1 of 4"), "{}", o.shots[2]);
+}
+
+/// Steps of 1 mm from the session's start to the bed.
+const EDDY_DOWN: u64 = 10;
+
+/// A PID calibration by the tool's keys: the method, the target, the run,
+/// the result saved and in force, then the more aggressive gains in place
+/// of it; both in the saved data file.
+#[test]
+fn a_pid_calibration_then_the_more_aggressive_gains() {
+    let r = Rig::up(82);
+    let mut keys = colon(0, "enable");
+    keys.extend(keys_at(1_000, "p"));
+    keys.extend(keys_at(1_500, "t"));
+    keys.extend(typed(1_600, "200"));
+    keys.extend(keys_at(2_300, "y"));
+    keys.extend(keys_at(900_000, "g"));
+    keys.extend(keys_at(900_700, "y"));
+    keys.extend(keys_at(910_000, "q"));
+    let o = r.tui(on_tab(
+        Tab::Calibrate,
+        (100, 30),
+        keys,
+        &[2_000, 20_000, 899_000, 909_000],
+    ));
+    assert_eq!(o.res, Ok(EXIT_OK));
+    for (i, w) in [
+        (0, "method PID?"),
+        (1, "Step 3 of 4: Run"),
+        (1, "▶ calibrate hotend at 200 °C (PID) · running"),
+        (2, "Step 4 of 4: Result"),
+        (2, "saved-data.kdl, in force"),
+        (2, "g  use the more aggressive gains…"),
+        (3, "g  use the standard gains…"),
+        (3, "saved-data.kdl, in force"),
+    ] {
+        assert!(
+            o.shots[i].contains(w),
+            "{i} {w}: {}\n{}",
+            o.shots[i],
+            o.log()
+        );
+    }
+    let line = |s: &str, l: &str| {
+        s.lines()
+            .find(|x| x.contains(l) && x.contains("kp "))
+            .map(str::to_string)
+            .unwrap_or_default()
+    };
+    assert!(line(&o.shots[2], "standard").contains("● saved"));
+    assert!(line(&o.shots[3], "aggressive").contains("● saved"));
+    // The file holds what the screen says is saved.
+    let kp = line(&o.shots[3], "aggressive");
+    let kp = kp
+        .split_whitespace()
+        .skip_while(|w| *w != "kp")
+        .nth(1)
+        .unwrap();
+    let kp: f64 = kp.parse().unwrap();
+    let file = std::fs::read_to_string(r.dir.join("saved-data.kdl")).unwrap();
+    let got: f64 = file
+        .split("kp ")
+        .nth(1)
+        .and_then(|t| t.split(&[';', '\n', ' '][..]).next())
+        .and_then(|t| t.parse().ok())
+        .unwrap_or_else(|| panic!("{file}"));
+    assert!((got - kp).abs() < 1e-3, "{kp} {file}");
 }
 
 /// The eddy session accepted (asks, bound to the session): the sweep
@@ -2886,7 +3249,7 @@ fn an_eddy_session_starts_and_x_aborts_it() {
 #[test]
 fn an_eddy_session_accepted_sweeps_as_an_operation() {
     let r = Rig::up(80);
-    let mut keys = calibrate_ready(2);
+    let mut keys = calibrate_ready(1);
     keys.extend(keys_at(17_000, "e"));
     keys.extend(keys_at(17_700, "y"));
     keys.extend(keys_at(24_000, "s"));
@@ -2900,7 +3263,7 @@ fn an_eddy_session_accepted_sweeps_as_an_operation() {
     ));
     assert_eq!(o.res, Ok(EXIT_OK));
     assert!(
-        o.shots[0].contains("Does the nozzle touch the bed"),
+        o.shots[0].contains("Does the paper just drag"),
         "{}",
         o.shots[0]
     );
@@ -2926,7 +3289,7 @@ fn an_eddy_session_accepted_sweeps_as_an_operation() {
         "{}",
         o.shots[2]
     );
-    assert!(o.shots[2].contains("session     none"), "{}", o.shots[2]);
+    assert!(o.shots[2].contains("Step 2 of 5: Start"), "{}", o.shots[2]);
 }
 
 // --- Stage 3 review: regression tests from the reviewer's experiments ---
@@ -2979,7 +3342,7 @@ fn hotend_samples(r: &Rig, at_ms: &[u64], out: &Samples) -> Vec<Probe> {
 #[test]
 fn x_aborts_a_heater_calibration_and_the_heater_is_off() {
     let r = Rig::up(173);
-    let mut keys = calibrate_ready(3);
+    let mut keys = calibrate_ready(0);
     keys.extend(keys_at(17_000, "t"));
     keys.extend(typed(17_100, "200"));
     keys.extend(keys_at(17_800, "y"));
@@ -3015,7 +3378,7 @@ fn another_clients_calibration_ends_without_a_result() {
     let r = Rig::up(174);
     let f = other_client(&r);
     let f2 = f.clone();
-    let mut keys = calibrate_ready(3);
+    let mut keys = calibrate_ready(0);
     keys.extend(keys_at(64_000, "q"));
     let mut sess = on_tab(Tab::Calibrate, (140, 42), keys, &[29_000, 49_000]);
     sess.probes = vec![
@@ -3093,7 +3456,7 @@ fn a_mesh_inside_a_print_is_no_operation() {
 #[test]
 fn a_refusal_then_a_stop_keeps_the_refusal() {
     let r = Rig::accel_with(176, false);
-    let mut keys = accel_ready(1);
+    let mut keys = accel_ready(ACCEL_SHAPER);
     keys.extend(keys_at(2_000, "r"));
     keys.extend(keys_at(2_700, "y"));
     keys.push((3_500, stop_key()));
@@ -3119,7 +3482,7 @@ fn a_refusal_then_a_stop_keeps_the_refusal() {
 #[test]
 fn ctrl_c_with_help_open_aborts_a_heater_calibration() {
     let r = Rig::up(177);
-    let mut keys = calibrate_ready(3);
+    let mut keys = calibrate_ready(0);
     keys.extend(keys_at(17_000, "t"));
     keys.extend(typed(17_100, "200"));
     keys.extend(keys_at(17_800, "y"));
@@ -3145,10 +3508,10 @@ fn ctrl_c_with_help_open_aborts_a_heater_calibration() {
 #[test]
 fn a_heater_calibration_during_an_eddy_session() {
     let r = Rig::up(178);
-    let mut keys = calibrate_ready(2);
+    let mut keys = calibrate_ready(1);
     keys.extend(keys_at(17_000, "e"));
     keys.extend(keys_at(17_700, "y"));
-    keys.push(at(24_000, KeyCode::Tab));
+    keys.push(at(24_000, KeyCode::BackTab));
     keys.extend(keys_at(24_100, "t"));
     keys.extend(typed(24_200, "200"));
     keys.extend(keys_at(24_900, "y"));
@@ -3176,7 +3539,7 @@ fn a_heater_calibration_during_an_eddy_session() {
 fn a_queued_calibration_after_ours_is_another_clients() {
     let r = Rig::up(179);
     let f = other_client(&r);
-    let mut keys = calibrate_ready(3);
+    let mut keys = calibrate_ready(0);
     keys.extend(keys_at(17_000, "t"));
     keys.extend(typed(17_100, "200"));
     keys.extend(keys_at(17_800, "y"));

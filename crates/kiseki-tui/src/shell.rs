@@ -352,6 +352,14 @@ pub fn cx_of(s: &Screen, now: Instant) -> Cx<'_> {
         &s.extra,
     );
     cx.pics = s.gfx_on.then_some(&s.pics);
+    cx.asking = match (&s.question, &s.field) {
+        (Some(q), _) => Some((q.panel, q.key)),
+        (None, Some(f)) => match f.origin {
+            Some(crate::panel::KeyId::Char(c)) => Some((f.panel, c)),
+            _ => None,
+        },
+        _ => None,
+    };
     cx
 }
 
@@ -392,6 +400,7 @@ pub fn cx_parts<'a>(
         log,
         stale,
         extra,
+        asking: None,
         pics: None,
     }
 }
@@ -547,6 +556,11 @@ fn draw_full(buf: &mut Buffer, s: &Screen, now: Instant, area: Rect) -> Drawn {
     for (i, (line, st)) in banners.into_iter().take(2).enumerate() {
         let r = row(area, 2 + i as u16);
         buf.set_style(r, st);
+        // The last column stays free, as in every shell row.
+        let r = Rect {
+            width: r.width.saturating_sub(1),
+            ..r
+        };
         Paragraph::new(line).render(r, buf);
     }
     let content = Rect::new(
@@ -727,8 +741,12 @@ fn help(buf: &mut Buffer, s: &Screen, content: Rect, now: Instant) -> Rect {
         "tabs (Alt-1 to Alt-7 also from the console line)",
         t2,
     );
-    k("Tab, Shift-Tab", "next, previous panel", t2);
-    k("z, Esc", "zoom the focused panel; back", t2);
+    if s.board().is_some_and(|b| b.single) {
+        k("Tab, Shift-Tab", "next, previous calibration tool", t2);
+    } else {
+        k("Tab, Shift-Tab", "next, previous panel", t2);
+        k("z, Esc", "zoom the focused panel; back", t2);
+    }
     k("/", "the console line (Tab completes; Esc closes it)", t2);
     k("?", "this reference", t2);
     k("q", "leave (changes nothing on the printer)", t2);
@@ -1276,17 +1294,33 @@ fn banners(s: &Screen, now: Instant) -> Vec<(Line<'static>, Style)> {
     v
 }
 
-/// The long operation as a shell line on the tabs other than Calibrate
-/// (where its panel shows it): what, phase, elapsed, the daemon's last
+/// The long operation as a shell line wherever its own panel is not shown
+/// (every tab but Calibrate, and Calibrate with another tool open): what, phase, elapsed, the daemon's last
 /// progress line, and the abort key while it runs; once ended, for
 /// [`NOTE_FOR`].
 fn op_line(s: &Screen, now: Instant) -> Option<(Line<'static>, Style)> {
     let th = &s.theme;
-    let o = s.extra.op.as_ref()?;
-    if s.tab == Tab::Calibrate || o.end.as_ref().is_some_and(|e| now >= e.0 + NOTE_FOR) {
-        return None;
-    }
+    let shown = |id| {
+        s.tab == Tab::Calibrate
+            && s.board()
+                .and_then(|b| b.focused())
+                .is_some_and(|p| p.id() == id)
+    };
     let st = th.on(theme::TEXT, theme::ACCENT_SOFT);
+    // An open eddy session is no operation: it holds Z until it ends.
+    let session = |s: &Screen| {
+        let cx = s.cx(now);
+        (s.tab == Tab::Calibrate && cx.eddy_open() && !shown(PanelId::Probe)).then(|| {
+            let t = " ● An eddy probe calibration is open: Tab to Eddy probe, d ends it";
+            (Line::styled(t, th.bold(st)), st)
+        })
+    };
+    let Some(o) = s.extra.op.as_ref() else {
+        return session(s);
+    };
+    if shown(o.panel) || o.end.as_ref().is_some_and(|e| now >= e.0 + NOTE_FOR) {
+        return session(s);
+    }
     let mut l = vec![Span::styled(
         format!(
             " {} {} · {} · {}",
@@ -1297,15 +1331,18 @@ fn op_line(s: &Screen, now: Instant) -> Option<(Line<'static>, Style)> {
         ),
         th.bold(st),
     )];
-    if let Some(t) = o.last() {
-        l.push(Span::styled(format!(" · {}", crate::panel::clean(&t)), st));
-    }
-    if o.running() {
-        l.push(Span::styled(
-            format!(" · Ctrl-C {} · 4 Calibrate", crate::calib::abort_label(o)),
-            st,
-        ));
-    }
+    let abort = o
+        .running()
+        .then(|| format!(" · Ctrl-C {}", crate::calib::abort_label(o)));
+    let last = o.last().map(|t| format!(" · {}", crate::panel::clean(&t)));
+    // On the Calibrate tab the abort comes first: a narrow row cuts the
+    // progress, not the way out.
+    let parts = if s.tab == Tab::Calibrate {
+        [abort, last]
+    } else {
+        [last, abort.map(|a| a + " · 4 Calibrate")]
+    };
+    l.extend(parts.into_iter().flatten().map(|t| Span::styled(t, st)));
     Some((Line::from(l), st))
 }
 
@@ -1472,7 +1509,9 @@ pub fn keys(s: &Screen, now: Instant, term: (u16, u16)) -> Vec<FKey> {
                 if busy {
                     v.push(fk("Ctrl-C", "abort the line"));
                 }
-                if b.is_some_and(|b| b.zoom) {
+                if b.is_some_and(|b| b.single) {
+                    v.push(fkp("Tab", "next tool", TermEvent::Key(Key::Tab)));
+                } else if b.is_some_and(|b| b.zoom) {
                     v.push(fkp("Esc", "back", esc));
                 } else {
                     v.push(fkp("Tab", "next panel", TermEvent::Key(Key::Tab)));

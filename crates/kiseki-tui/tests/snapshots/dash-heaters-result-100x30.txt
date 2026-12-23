@@ -1,0 +1,30 @@
+ KISEKI  ender3-skr-mini-test-fixture  ● idle   hotend 61/0  bed 41/40  devices 1/1       STOP ^\^\ 
+  1 Dashboard   2 Tune   3 Files   4 Calibrate   5 Monitor   6 Console   7 Machine                  
+ [Heaters] Eddy probe  Bed mesh  Input shaper                                       1/4 · Tab moves 
+╭ Heaters ─────────────────────────────────────────────────────────────────────────────────────────╮
+│ ✓ Choose the heater and the method  ✓ Target  ✓ Run                                              │
+│ Step 4 of 4: Result                                                                              │
+│ ▸ ■ hotend PID         61.2 / 0 °C  max 260                                                      │
+│   ■ bed    bang-bang   41.2 / 40 °C  max 110                                                     │
+│                                                                                                  │
+│ method       Model [PID]                                                                         │
+│ PID: the control most firmware uses; may start warm.                                             │
+│ Take the temperature you print at. The first swing goes a few degrees past it: leave that much   │
+│ room below max.                                                                                  │
+│                                                                                                  │
+│ Result for hotend                                                                                │
+│ standard    kp 0.1673  ki 0.006861  kd 0.294  ● saved                                            │
+│ aggressive  kp 0.2208  ki 0.039847  kd 0.306  recovers sooner, overshoots more                   │
+│ swing       3.5 °C, a period of 11.1 s                                                           │
+│ Saved to /etc/kiseki/ender3.saved-data.kdl, in force                                             │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│  ↑↓  heater   p  method   t  calibrate…   g  use the more aggressive gains…                      │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+  ↑↓  heater   p  method   t  calibrate…   g  use the more aggressive gains…   ^\ ^\  stop          

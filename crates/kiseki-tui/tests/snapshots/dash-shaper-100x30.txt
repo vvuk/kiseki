@@ -1,0 +1,30 @@
+ KISEKI  ender3-skr-mini-test-fixture  ● idle   hotend 61/60  bed 41/40  devices 1/1      STOP ^\^\ 
+  1 Dashboard   2 Tune   3 Files   4 Calibrate   5 Monitor   6 Console   7 Machine                  
+  Heaters  Eddy probe  Bed mesh [Input shaper]                                      4/4 · Tab moves 
+╭ Input shaper ─────────────────────────────────────────────────────────────────────── X · ←→ axis ╮
+│ ✓ Home  ✓ Measure                                                                                │
+│ Step 4 of 4: Result                                                                              │
+│ axis      [X: measured] Y: not measured                                                          │
+│ in force  X MZV 50.8 Hz  Y none                                                                  │
+│ X: measured at 12m 14s on the daemon's clock, 5–134 Hz                                           │
+│ ━ measured  ━ with the picked shaper  ┊ peak 52.3 Hz                                             │
+│                                    ⣠                                                             │
+│                                   ⢸⢨⢣                                                            │
+│                                   ⡇⢐⠈⡆                                                           │
+│                                  ⡸ ⢐ ⢣                                                           │
+│                                 ⢀⠇ ⢐ ⠘⡄                                                          │
+│                                 ⢸  ⠰  ⢸                                                          │
+│                                ⢀⠇  ⠨   ⢇                                                         │
+│                               ⢀⠎   ⠨   ⠈⢆                 ⣀⠔⠊⠉⠑⢢                                 │
+│                             ⣀⠔⠁    ⠨     ⠑⠤⡀           ⣀⡠⠔⠁     ⠑⠢⣀                              │
+│                    ⢀⣀⣀⣀⡠⠤⠤⠒⠊       ⢘       ⠈⠉⠒⠒⠒⠤⠤⠤⠔⠒⠒⠊            ⠑⠒⠤⠤⢄⣀⣀⣀⡀                     │
+│  ⠒⠊⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠁⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⡠⠤⠤⠤⠤⠤⠤⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⠤⠤⠤⠤⠤⠤⠤⠤⠒⠒⠒⠒⠒⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⢄⠈⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠒⠒⠒⠒ │
+│  ─────────────────────────────────────────────────────────────────────────────────────────────── │
+│ 5                                              70                                         134 Hz │
+│     shaper  freq Hz   left   worst  length    corner  ★ suggested ● in use                       │
+│   zv         53.1   8.1%   14.2%    9.4 ms  0.031 mm                                             │
+│ ▸ mzv        50.8   1.6%    6.4%   14.7 ms  0.058 mm ★ ●                                         │
+│   zvd        55.0   0.9%    3.1%   18.2 ms  0.089 mm                                             │
+│  ←→  axis   ↑↓  shaper   k  check   r  measure…   a  apply…                                      │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+  ←→  axis   ↑↓  shaper   k  check   r  measure…   a  apply…   Tab  next tool   ^\ ^\  stop         

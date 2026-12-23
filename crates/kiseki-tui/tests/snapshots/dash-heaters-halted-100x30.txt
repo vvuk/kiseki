@@ -1,0 +1,30 @@
+ KISEKI  ender3-skr-mini-test-fixture  ● HALTED   hotend 62/0  bed 39/0  devices 1/1      STOP ^\^\ 
+  1 Dashboard   2 Tune   3 Files   4 Calibrate   5 Monitor   6 Console   7 Machine                  
+  HALTED  emergency stop (api) · type `recover` once the cause is fixed                             
+ [Heaters] Eddy probe  Bed mesh  Input shaper                                       1/4 · Tab moves 
+╭ Heaters ─────────────────────────────────────────────────────────────────────────────────────────╮
+│ Step 1 of 4: Choose the heater and the method  then: Target, Run, Result                         │
+│ ▸ ■ hotend bang-bang   61.7 / 0 °C  max 260                                                      │
+│   ■ bed    bang-bang   39.4 / 0 °C  max 110                                                      │
+│                                                                                                  │
+│ method      [Model] PID                                                                          │
+│ Model: holds more closely, knows the fan, notices a sensor that reads wrong; best for a hotend.  │
+│ The heater must be cold and steady. Take the temperature you print at.                           │
+│ fan         none (f picks one that blows on the heater)                                          │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│ ■ calibrate hotend at 210 °C · failed: the machine faulted · machine halted · 2m 21s             │
+│   fault: machine faulted: emergency stop requested                                               │
+│   machine halted: emergency stop requested                                                       │
+│ off: The machine is faulted: Recover first (Machine panel or the banner)                         │
+│  ↑↓  heater   p  method   f  fan   t  calibrate…                                                 │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+  ↑↓  heater   p  method   f  fan   t  calibrate…   Tab  next tool   /  command   ^\ ^\  stop       

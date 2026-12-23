@@ -1,6 +1,6 @@
  KISEKI  ender3-skr-mini-test-fixture  ● no connection   hotend 62/60  bed 40/40     STOP (no link) 
   1 Dashboard   2 Tune   3 Files   4 Calibrate   5 Monitor   6 Console   7 Machine                  
- no connection to the daemon: the connection to the daemon was lost: the daemon closed it · reconnec
+ no connection to the daemon: the connection to the daemon was lost: the daemon closed it · reconne 
 ╭ Job ───────────────────────────────────────────╮╭ Temperatures ───────────────────────── seen 2m ╮
 │ cube.gcode                             running ││   heater      now  target  power               │
 │ ██████▍░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  15% ││ ▸■ hotend    62.4°     60°  ░░░░░░░░░░░░░   0% │

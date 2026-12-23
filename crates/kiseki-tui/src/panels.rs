@@ -20,8 +20,7 @@ use crate::rules::{self, all_off_blocked, jog_why};
 use crate::theme::{self, Theme, Token};
 use kiseki_api::objects::Object;
 use kiseki_api::{
-    Call, FactorsParams, FanSetParams, GcodeOffsetParams, HeaterSetTargetParams, HomeParams,
-    JogParams,
+    Call, FactorsParams, FanSetParams, GcodeOffsetParams, HeaterSetTargetParams, JogParams,
 };
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -999,7 +998,7 @@ impl Panel for ToolheadPanel {
         "type a longer step (s)"
     }
 
-    fn act(&mut self, key: KeyId, _cx: &Cx, _view: View) -> Effect {
+    fn act(&mut self, key: KeyId, cx: &Cx, _view: View) -> Effect {
         match key {
             KeyId::Left => self.jog(0, -1.0),
             KeyId::Right => self.jog(0, 1.0),
@@ -1007,10 +1006,7 @@ impl Panel for ToolheadPanel {
             KeyId::Down => self.jog(1, -1.0),
             KeyId::PageUp => self.jog(2, 1.0),
             KeyId::PageDown => self.jog(2, -1.0),
-            KeyId::Char('h') => Effect::Send {
-                call: Call::MachineHome(HomeParams { axes: Vec::new() }),
-                what: "home all axes".into(),
-            },
+            KeyId::Char('h') => crate::calib::home(cx, PanelId::Toolhead, &[]),
             KeyId::Char('[') => {
                 self.step = JOG_STEPS
                     .iter()

@@ -1,13 +1,16 @@
  KISEKI  ender3-skr-mini-test-fixture  ● idle   hotend 61/60  bed 41/40  devices 1/1                                              STOP ^\^\ 
   1 Dashboard   2 Tune   3 Files   4 Calibrate   5 Monitor   6 Console   7 Machine                               unix socket · daemon 0.1.0 
-╭ Probe ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
-│ probe       eddy (probes.eddy)                                                                                                           │
-│ calibration 51 points, 0.0–5.0 mm, RMS 0.0009 mm                                                                                         │
-│ session     #7 open                                                                                                                      │
+  Heaters [● Eddy probe] Bed mesh  Input shaper                                                                             2/4 · Tab moves 
+╭ Eddy probe ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ ✓ Home X and Y  ✓ Start                                                                                                                  │
+│ Step 3 of 5: Lower the nozzle  then: Calibration moves, Home Z                                                                           │
+│                                                                                                                                          │
+│ Put a sheet of paper under the nozzle. ↓ lowers the nozzle one step per press, ←→ picks the step; take small steps near the bed. When    │
+│ the paper just drags, s takes this height as Z = 0.                                                                                      │
+│                                                                                                                                          │
+│ step, mm     0.01  0.05  0.10 [0.25] 1.00                                                                                                │
 │ reading     2.214 mm (3041220.5 Hz ± 2.1)                                                                                                │
-│                                                                                                                                          │
-│ Lower the nozzle until it touches the bed (`/` force-move z=-0.05, repeated), then s sets that height as Z = 0; d ends the session.      │
-│                                                                                                                                          │
+│ calibration 51 points, 0.0–5.0 mm, RMS 0.0009 mm                                                                                         │
 │                                                                                                                                          │
 │                                                                                                                                          │
 │                                                                                                                                          │
@@ -32,11 +35,8 @@
 │                                                                                                                                          │
 │                                                                                                                                          │
 │                                                                                                                                          │
-│                                                                                                                                          │
-│                                                                                                                                          │
-│                                                                                                                                          │
-│                                                                                                                                          │
-│ off: A calibration session is open                                                                                                       │
-│  e  start…   s  set Z = 0 here…   d  end the session (abort)                                                                             │
+│ Does the paper just drag under the nozzle (this height is Z = 0)? The nozzle then moves up in steps while the probe is read, and the     │
+│ calibration is saved.                                                                                                                    │
+│  y  accept    n  or any other key: not yet   withdrawn in 10 s                                                                           │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
-  e  start…   s  set Z = 0 here…   d  end the session (abort)   Esc  back   /  command   1-7  tabs   ?  keys   q  quit   ^\ ^\  stop        
+  y  accept   any other key  not yet   ^\ ^\  stop                                                                                          

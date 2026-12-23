@@ -19,7 +19,7 @@ the **STOP** chip. The second row holds the tabs:
 | `1` | Dashboard | the job, the toolhead, temperatures, the console, objects, live tune, the machine |
 | `2` | Tune | live tune, fans and outputs, temperatures, objects |
 | `3` | Files | the printer's G-code files, macros, the job |
-| `4` | Calibrate | bed mesh, input shaper, probe, heater models |
+| `4` | Calibrate | one calibration tool at a time: heaters, eddy probe, load cell, bed mesh, input shaper ([below](#calibrating)) |
 | `5` | Monitor | the daemon's monitor feed (below) |
 | `6` | Console | the console log and its command line |
 | `7` | Machine | the machine's devices and state, fans and outputs |
@@ -30,7 +30,8 @@ halted, amber while the connection is down), the tab's panels, and on
 the last row the footer: the keys that work now, a key that does not
 dimmed with the reason (`jog — locked: printing`).
 
-One panel has the focus (its border in the accent colour). Tab and
+One panel has the focus (its border in the accent colour). The
+Calibrate tab shows one tool at a time instead, and has no zoom. Tab and
 Shift-Tab move it; `z` zooms the focused panel to its larger form and
 Esc returns; `/` opens the console line from any tab (on the Dashboard
 it is the Console panel's prompt row) and keeps it after Enter, so one
@@ -52,7 +53,7 @@ there it gets a series colour.
 
 | terminal | layout |
 |---|---|
-| 140 x 32 and larger | the tab's panels in three columns; the Dashboard is a 3 x 3 grid: Job, Toolhead and Temperatures along the top, the Console in the 2 x 2 below them (Objects under it while a print has objects), Live tune and Machine down the right |
+| 140 x 32 and larger | the tab's panels in three columns (the Calibrate tab: one tool over the whole tab, at every size from 80 x 24); the Dashboard is a 3 x 3 grid: Job, Toolhead and Temperatures along the top, the Console in the 2 x 2 below them (Objects under it while a print has objects), Live tune and Machine down the right |
 | 100 x 28 and larger | two columns |
 | 80 x 24 and larger | one panel at a time: a strip under the tabs names the tab's panels, the focused one in brackets, and Tab moves between them |
 | smaller | the top bar, the banners, and the footer; a tab of panels says in their place what it needs (`The Dashboard needs at least 80 x 24 (this terminal: 60 x 20).`), and `6` shows the Console, whose log and line work at any size |
@@ -310,34 +311,111 @@ first 20 problems, then how many more). `ks-tui
 (flag, file, `NO_COLOR`, detected, default) and the file's problems, and
 exits 1 when there are any. No entry can change the emergency stop.
 
+## Calibrating
+
+The Calibrate tab (`4`) shows one tool at a time over the whole tab. The
+strip under the tabs names the tools: Heaters, Eddy probe, Load cell, Bed
+mesh and Input shaper. Tab and Shift-Tab (or a click on a name) go from
+one to the next. Eddy probe and Load cell are listed only when the config
+has one. The tab opens on the tool in which something runs or is open,
+else on the one you had last; after that only you change it.
+
+Every tool goes in steps. Its first rows name the steps done and the
+step you are at (`Step 2 of 5: Start`), read from the printer's state, so
+a restart of `ks-tui` goes on where the printer is. `h` homes what the
+step needs, in every tool; its label says which axes. Results are written
+to the [saved data](03d-your-own-printers-file.md#saved-data) and are in
+force at once; there is nothing to paste. A bed mesh is the exception: it
+is held until it is cleared or the daemon stops.
+
+| tool | keys |
+|---|---|
+| Heaters | `↑↓` heater, `p` method (Model or PID), `f` fan (Model only), `t` target and start, `g` the other PID gains, `s` the standard ones (while none are saved) |
+| Eddy probe | `h` home, `e` start, `↓` `↑` nozzle down and up, `←→` size of the step, `s` set Z = 0 here, `d` end the session |
+| Load cell | `v` read it, `h` home, `m` measure the delay |
+| Bed mesh | `h` home, `l` level Z, `m` measure, arrows a point, `b` the table of points or the map, `c` clear |
+| Input shaper | `←→` axis, `h` home, `k` check, `r` measure, `↑↓` shaper, `a` apply |
+| all, while it runs | `x` or Ctrl-C abort |
+
+**Heaters.** Pick the heater and the method. *Model* holds more closely,
+knows the fan and notices a sensor that reads wrong; it is best for a
+hotend, and starts with the heater cold and steady. With `f` you name a
+fan that blows on the heater. *PID* is the control most firmware uses and
+may start warm; its first swing goes a few degrees past the target, so
+leave that much room below the heater's limit. After the run the tool
+shows the result and the file it is saved in, also after a restart of
+`ks-tui`. PID gives two sets of gains: the standard one is saved, and `g`
+saves the more aggressive one in its place (it recovers sooner and
+overshoots more), or the standard one again. The heater must be off for
+that. If the result could not be saved, the tool says why and shows the
+line for the config; `s` and `g` save the standard or the more aggressive
+gains once the file can be written.
+
+**Eddy probe.** Heat the bed to the temperature you print at, home X and
+Y with `h`, and start with `e`. Put a sheet of paper under the nozzle and
+lower it with `↓`, by the step picked with `←→`: 0.01, 0.05, 0.10, 0.25
+or 1.00 mm. One press is one step. At 0.01 and 0.05 mm you can tap about
+twice a second. After 0.25 mm the tool wants a pause of one second, so a
+key held down never lowers the nozzle further than that. At the larger
+steps a held key moves once; wait a second between presses. When the
+paper just drags, `s` takes this height as Z = 0 and the calibration
+moves run. Then `h` homes Z with the result.
+
+> **Warning:** Nothing stops the nozzle at the bed while you lower it.
+> Use the small steps as soon as it is close.
+
+**Load cell.** `v` reads the load cell for 10 s without moving anything;
+the last two readings stay on the screen, so you can press the nozzle up
+and compare. Then home, and `m` measures the delay. The nozzle touches
+the bed several times: it must be cold and clean. Z must be homed again
+after it. [Load cell](19b-load-cell.md) explains the numbers.
+
+If homing Z was refused because the nozzle may be resting on the bed, the
+refusal stays on the screen of every tool that homes Z, and `u` lifts Z by
+2 mm. Do that first: the daemon refuses only once, and the next try would
+press the nozzle harder on the bed. `h` asks before it homes until then,
+here and on the Dashboard. A homing typed on the `/` line or started by a
+macro counts too. A refusal that another client got is not shown here.
+
+**Bed mesh.** Home, level Z if the printer has `z-tilt` (you can skip
+it), and measure. The map shows with its figures beside it.
+
+**Input shaper.** Each axis has its own result, and `←→` changes the
+axis. Put the toolhead in the middle of the bed and clear of it before
+you measure. `a` applies the shaper picked.
+
 ## What the config can do
 
 The Calibrate tab offers only what the printer's config allows. The
 daemon reports it (`capabilities`) and the keys follow it: when the
 config has no `bed-mesh`, or no probe to measure with, `m` (measure) is
 dimmed with the daemon's reason, `l` (level Z) likewise without
-`z-tilt`, `e` (start) of the Probe panel without an eddy probe, and `k`
-(check) and `r` (measure) of Input shaper when no accelerometer
-measures the axis shown (the arrows switch the axis, so one axis can be
-offered and the other not). The reason is the one the daemon would
+`z-tilt`, `e` (start) of the Eddy probe tool when the config cannot
+calibrate it, and `k` (check) and `r` (measure) of Input shaper when no
+accelerometer measures the axis shown (the arrows switch the axis, so one
+axis can be offered and the other not). The reason is the one the daemon would
 refuse with. Against a daemon that does not report capabilities, or
 while its config does not load, every key is offered as before and the
 daemon refuses what it cannot do.
 
 ## Stopping a calibration
 
-The Calibrate tab (`4`) runs one long operation at a time: a bed mesh
-measure, Z levelling, a resonance measure, a heater calibration or an
-eddy probe sweep. While it runs, `x` in its panel or Ctrl-C from any
-tab aborts it, even with help, a field or a question open (a console
-line that is running keeps Ctrl-C for itself). Aborting a bed mesh
-measure or Z levelling halts the machine, as `ks abort` does: the key's
+The Calibrate tab (`4`) runs one long operation at a time: a heater
+calibration, the eddy probe's calibration moves, a load cell measurement,
+a bed mesh measure, Z levelling or a resonance measure. While it runs, `x`
+in its tool or Ctrl-C from any tab and tool aborts it, even with help, a
+field or a question open (a console line that is running keeps Ctrl-C for
+itself). Changing the tool or the tab stops nothing: the strip marks the
+tool with `▶`, and a line under the tabs names what runs and its abort.
+An eddy probe calibration that is open and waits for you is marked `●`.
+Aborting a bed mesh measure, Z levelling or the load cell's delay
+measurement halts the machine, as `ks abort` does: the key's
 label says so beforehand, and afterwards you recover and home again.
 One abort goes out per operation: once the daemon has answered it,
 Ctrl-C and `x` say "abort sent and answered" and send nothing more, and
 holding the key never aborts what runs next. An operation another
 client started (the web page, `ks`) is shown while it runs; Ctrl-C asks
-before aborting it, and when it stops the panel says it ended, its
+before aborting it, and when it stops the tool says it ended, its
 result not known here.
 
 `q` while a calibration of yours runs asks first: quitting leaves it
