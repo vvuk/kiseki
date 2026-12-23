@@ -21,6 +21,7 @@ use kiseki_time::Clock;
 use serde_json::Value;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::TryRecvError;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -497,6 +498,23 @@ fn a_slow_host_loses_samples_and_its_answers_do_not_wait() {
     };
     m.motor_offset_install(0, Arc::new(Still), &[control])
         .unwrap();
+    // The machine's own calls: they may wait for its lock, which only a
+    // participant of the virtual world can. Done while the host sleeps.
+    type Todo = Box<dyn FnOnce(&kiseki_machine::Machine) + Send>;
+    let (todo, asked) = std::sync::mpsc::channel::<Todo>();
+    let clock = r.clock.clone();
+    r.clock
+        .spawn_daemon("machine-calls", move || {
+            loop {
+                match asked.try_recv() {
+                    Ok(f) => f(&m),
+                    Err(TryRecvError::Empty) => {}
+                    Err(TryRecvError::Disconnected) => return,
+                }
+                clock.sleep(Duration::from_millis(20));
+            }
+        })
+        .unwrap();
     // Outside the virtual world, like a process.
     #[allow(clippy::disallowed_methods)]
     let host = std::thread::spawn(move || {
@@ -513,12 +531,22 @@ fn a_slow_host_loses_samples_and_its_answers_do_not_wait() {
                 ..Default::default()
             })?;
             for v in [0.0, 0.5, 1.0] {
-                m.motor_offset_set_controls(0, &[v]).unwrap();
+                todo.send(Box::new(move |m| {
+                    m.motor_offset_set_controls(0, &[v]).unwrap();
+                }))
+                .unwrap();
                 p.sleep(Duration::from_millis(300))?;
             }
             p.idle()?;
-            m.motor_offset_clear(0).unwrap();
-            let e = m.motor_offset_install(0, Arc::new(Still), &[]).unwrap_err();
+            let (tell, told) = std::sync::mpsc::channel();
+            todo.send(Box::new(move |m| {
+                m.motor_offset_clear(0).unwrap();
+                let e = m.motor_offset_install(0, Arc::new(Still), &[]);
+                tell.send(e.unwrap_err()).unwrap();
+            }))
+            .unwrap();
+            p.sleep(Duration::from_secs(1))?;
+            let e = told.try_recv().unwrap();
             assert!(e.to_string().contains("stream is open"), "{e}");
             let asked = p.now()?;
             p.position()?;
