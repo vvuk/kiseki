@@ -950,6 +950,8 @@ fn fixture() -> Value {
             f_max: Some(70.0),
             max_accel: Some(4000.0),
             accel_per_hz: Some(150.0),
+            glide_distance: Some(40.0),
+            glide_accel: Some(400.0),
         }),
         Call::ResonanceMeasure(ResonanceParams {
             axis: "y".into(),
@@ -958,6 +960,8 @@ fn fixture() -> Value {
             f_max: Some(130.0),
             max_accel: Some(6000.0),
             accel_per_hz: Some(150.0),
+            glide_distance: Some(40.0),
+            glide_accel: Some(400.0),
         }),
         Call::ResonanceLast,
         Call::ResonanceData(ResonanceDataParams {
@@ -1775,6 +1779,8 @@ fn res_check() -> ResonanceCheckResult {
         band: [5.0, 130.0],
         max_accel: 6000.0,
         accel_per_hz: Some(150.0),
+        glide_distance: Some(40.0),
+        glide_accel: Some(400.0),
         peak_velocity: 25.0,
         travel: [-0.9, 1.6],
         start: 150.0,
@@ -1827,6 +1833,7 @@ fn res_result() -> ResonanceResult {
         overflows: 0,
         alignment_ms: 1.45,
         by_magnitude: true,
+        advice: Some("the glide was too slow for this shaking".into()),
         plot: ResonancePlot {
             frequency: vec![47.0, 47.8],
             gain: vec![6.0, 6.3],

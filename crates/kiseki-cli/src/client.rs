@@ -32,7 +32,8 @@
 //!   heater calibrate H T [FAN|--pid]  measure a heater's model or PID gains, save
 //!                                them and use them (progress shown live)
 //!   heater apply H [--aggressive]  save and use the last PID calibration's gains
-//!   resonance check|measure X|Y [--from HZ] [--to HZ] [--max-accel MM/S2] [--accel-per-hz N] [--accel NAME]
+//!   resonance check|measure X|Y [--from HZ] [--to HZ] [--max-accel MM/S2] [--accel-per-hz N]
+//!           [--glide-distance MM] [--glide-accel MM/S2] [--accel NAME]
 //!                                pre-flight (moves nothing) or measure one axis's
 //!                                resonances with the accelerometer (progress shown live)
 //!   resonance last [X|Y] | resonance apply X|Y [zv|mzv|zvd]
@@ -988,6 +989,8 @@ fn resonance(c: &mut Conn, what: &ResonanceCmd, out: &mut dyn Write) -> Res<()> 
                 f_max: w.to,
                 max_accel: w.max_accel,
                 accel_per_hz: w.accel_per_hz,
+                glide_distance: w.glide_distance,
+                glide_accel: w.glide_accel,
                 accel: w.accel.clone(),
             };
             if matches!(what, ResonanceCmd::Check(_)) {
@@ -2527,6 +2530,24 @@ mod tests {
             &[""],
         ] {
             assert!(parse_offset(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    /// A resonance command as the daemon's advice prints it.
+    #[test]
+    #[allow(clippy::unwrap_used, clippy::panic)]
+    fn resonance_glide_arguments() {
+        use crate::cli::{Cmd, Line, ResonanceCmd};
+        use clap::Parser as _;
+        let line = "resonance measure x --accel-per-hz 150 --glide-distance 0 --glide-accel 1250 --from 20";
+        match Line::try_parse_from(line.split(' ')).map(|l| l.cmd) {
+            Ok(Cmd::Resonance {
+                what: ResonanceCmd::Measure(w),
+            }) => {
+                assert_eq!((w.glide_distance, w.glide_accel), (Some(0.0), Some(1250.0)));
+                assert_eq!((w.accel_per_hz, w.from), (Some(150.0), Some(20.0)));
+            }
+            other => panic!("{other:?}"),
         }
     }
 

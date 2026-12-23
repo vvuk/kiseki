@@ -266,7 +266,10 @@ fn measure_x_and_y_through_the_api() {
     );
     let shown = run(&c, "SET_INPUT_SHAPER").join("\n");
     assert!(
-        shown.contains(&format!("{:.1}", a.shaper.frequency)),
+        shown.contains(&format!(
+            " {} Hz",
+            (a.shaper.frequency * 10.0).round() / 10.0
+        )),
         "{shown}"
     );
     let a: ResonanceApplyResult = serde_json::from_value(
@@ -645,6 +648,17 @@ fn apply_takes_the_latest_run_and_results_end_with_the_machine() {
         e.message.contains("poorly resolved") && e.message.contains("paste by hand"),
         "{e:?}"
     );
+    // A slow glide: refused with what to run.
+    h.edit_resonance_last(|l| {
+        l.x.result.as_mut().unwrap().advice = Some("the glide was too slow: do this".into());
+    });
+    let e = apply(&c, "x").unwrap_err();
+    assert!(
+        e.message
+            .ends_with("not applied: the glide was too slow: do this"),
+        "{e:?}"
+    );
+    h.edit_resonance_last(|l| l.x.result.as_mut().unwrap().advice = None);
     // Flagged and resolved: applied, said plainly.
     h.edit_resonance_last(|l| {
         let x = l.x.result.as_mut().unwrap();
@@ -707,13 +721,24 @@ fn apply_takes_the_latest_run_and_results_end_with_the_machine() {
 fn the_velocity_refusal_names_a_frequency_that_passes() {
     let r = Rig::build(59, false, |c| c.kinematics.max_velocity = 25.0);
     let c = r.ready();
+    let still = |band| ResonanceParams {
+        glide_distance: Some(0.0),
+        ..params("x", band)
+    };
+    // The glide alone is faster than that, and the refusal says so.
     let e = c.call(Call::ResonanceCheck(params("x", None))).unwrap_err();
+    assert!(
+        e.message.contains("above the velocity limit 25.0 mm/s")
+            && e.message.contains("`--glide-distance 0`"),
+        "{e:?}"
+    );
+    let e = c.call(Call::ResonanceCheck(still(None))).unwrap_err();
     assert!(
         e.message
             .contains("above the velocity limit 25.0 mm/s: start the sweep at 7 Hz or higher"),
         "{e:?}"
     );
-    c.call(Call::ResonanceCheck(params("x", Some((7.0, 130.0)))))
+    c.call(Call::ResonanceCheck(still(Some((7.0, 130.0)))))
         .unwrap();
 }
 
@@ -748,7 +773,7 @@ fn a_move_sent_during_a_measurement_runs_after_it() {
         "{:?}",
         run(&c, "M114")
     );
-    // Aborted sweep (from 5 Hz, where a stop travels furthest), then the
+    // Aborted sweep (its glide leaves the head far from the start), then the
     // move: it plans from the displaced position and lands exactly.
     run(&c, "G1 X150 F3000");
     run(&c, "M400");
@@ -764,7 +789,15 @@ fn a_move_sent_during_a_measurement_runs_after_it() {
         .unwrap()
         .into_result()
         .unwrap_err();
-    assert!(e.message.contains("at rest -"), "{e:?}");
+    let moved: f64 = e
+        .message
+        .split_once("at rest ")
+        .and_then(|(_, r)| r.split_once(" mm"))
+        .unwrap()
+        .0
+        .parse()
+        .unwrap();
+    assert!(moved > 5.0, "{e:?}");
     // The abort was the measurement's: the queued line runs after it.
     c.wait(Some(mv), Duration::from_secs(30))
         .unwrap()

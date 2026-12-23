@@ -13,12 +13,36 @@ use kiseki_board::model::ResourceKind;
 use kiseki_kdl::kdl::KdlNode;
 use kiseki_kdl::*;
 
-const RT_CHILDREN: &str = "accel, max-accel, accel-per-hz, frequency-range, sample-rate";
+const RT_CHILDREN: &str =
+    "accel, max-accel, accel-per-hz, glide-distance, glide-accel, frequency-range, sample-rate";
 
 /// `resonance-test accel-per-hz` without the node, mm/s² per Hz.
 pub const RESONANCE_ACCEL_PER_HZ: f64 = 75.0;
 /// Its bounds, for the config and for a run.
 pub const RESONANCE_ACCEL_PER_HZ_RANGE: (f64, f64) = (10.0, 500.0);
+
+/// `resonance-test glide-distance` without the node, mm: how far the axis
+/// glides back and forth under the shaking, from one turn to the other.
+pub const RESONANCE_GLIDE_DISTANCE: f64 = 40.0;
+/// Its bounds, for the config and for a run (0 besides: no glide).
+pub const RESONANCE_GLIDE_DISTANCE_RANGE: (f64, f64) = (5.0, 200.0);
+/// `resonance-test glide-accel` without the node, mm/s².
+pub const RESONANCE_GLIDE_ACCEL: f64 = 400.0;
+/// Its bounds, for the config and for a run.
+pub const RESONANCE_GLIDE_ACCEL_RANGE: (f64, f64) = (100.0, 5000.0);
+
+/// Why `mm` is no glide distance, `None` when it is one.
+pub fn glide_distance_refusal(mm: f64) -> Option<String> {
+    let (lo, hi) = RESONANCE_GLIDE_DISTANCE_RANGE;
+    (mm != 0.0 && !(lo..=hi).contains(&mm))
+        .then(|| format!("{mm} is neither 0 (no glide) nor in {lo}..={hi} mm"))
+}
+
+/// Why `a` is no glide acceleration, `None` when it is one.
+pub fn glide_accel_refusal(a: f64) -> Option<String> {
+    let (lo, hi) = RESONANCE_GLIDE_ACCEL_RANGE;
+    (!(lo..=hi).contains(&a)).then(|| format!("{a} is outside {lo}..={hi} mm/s²"))
+}
 
 /// Lowest frequency the sweep may start at, Hz (3.5: the orientation fit
 /// needs 5-8 Hz).
@@ -122,6 +146,11 @@ pub struct ResonanceTestConfig {
     /// How hard the sweep shakes: its acceleration at a frequency is this
     /// times the frequency, mm/s² per Hz, up to `max_accel`.
     pub accel_per_hz: f64,
+    /// How far the axis glides back and forth under the shaking, from one
+    /// turn to the other, mm (0: no glide).
+    pub glide_distance: f64,
+    /// The glide's acceleration at its turns, mm/s².
+    pub glide_accel: f64,
     /// Sweep band, Hz: `5 <= min < max <= min(150, sample-rate / 4)`.
     pub frequency_range: (f64, f64),
     /// 800, 1600 or 3200 Hz (3200 only when no LIS2DW12 is measured).
@@ -142,6 +171,8 @@ pub(crate) struct RawResonanceTest {
     accels: Vec<(String, Vec<Axis>, Origin)>,
     max_accel: Option<f64>,
     accel_per_hz: Option<f64>,
+    glide_distance: Option<f64>,
+    glide_accel: Option<f64>,
     range: Option<(f64, f64)>,
     rate: Option<u16>,
     origin: Origin,
@@ -182,6 +213,8 @@ pub(crate) fn resonance_test(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawRes
         accels: Vec::new(),
         max_accel: None,
         accel_per_hz: None,
+        glide_distance: None,
+        glide_accel: None,
         range: None,
         rate: None,
         origin: ctx.origin(node.span().offset()),
@@ -272,6 +305,27 @@ pub(crate) fn resonance_test(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawRes
                 }
                 None => ok = false,
             },
+            "glide-distance" | "glide-accel" => {
+                let distance = name == "glide-distance";
+                let refusal = if distance {
+                    glide_distance_refusal
+                } else {
+                    glide_accel_refusal
+                };
+                match child_f64(ctx, c) {
+                    Some(v) => {
+                        if let Some(why) = refusal(v) {
+                            ctx.err(off, format!("`{name}` {why}"));
+                            ok = false;
+                        } else if distance {
+                            r.glide_distance = Some(v);
+                        } else {
+                            r.glide_accel = Some(v);
+                        }
+                    }
+                    None => ok = false,
+                }
+            }
             "frequency-range" => {
                 shape(ctx, c, 2, &[], false);
                 let v: Vec<Option<f64>> = args(c).map(|e| v_finite(ctx, e)).collect();
@@ -533,6 +587,8 @@ fn resolve_test(
         accels: Vec::new(),
         max_accel: kin_max_accel,
         accel_per_hz: RESONANCE_ACCEL_PER_HZ,
+        glide_distance: RESONANCE_GLIDE_DISTANCE,
+        glide_accel: RESONANCE_GLIDE_ACCEL,
         frequency_range: RESONANCE_RANGE_DEFAULT,
         sample_rate: SAMPLE_RATE_DEFAULT,
     };
@@ -566,6 +622,8 @@ fn resolve_test(
     rt.sample_rate = r.rate.unwrap_or(SAMPLE_RATE_DEFAULT);
     rt.max_accel = r.max_accel.unwrap_or(kin_max_accel);
     rt.accel_per_hz = r.accel_per_hz.unwrap_or(RESONANCE_ACCEL_PER_HZ);
+    rt.glide_distance = r.glide_distance.unwrap_or(RESONANCE_GLIDE_DISTANCE);
+    rt.glide_accel = r.glide_accel.unwrap_or(RESONANCE_GLIDE_ACCEL);
     let top = RESONANCE_F_MAX.min(f64::from(rt.sample_rate) / 4.0);
     match r.range {
         Some((a, b)) if a >= RESONANCE_F_MIN && a < b && b <= top => rt.frequency_range = (a, b),

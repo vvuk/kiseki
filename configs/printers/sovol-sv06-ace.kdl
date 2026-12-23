@@ -310,8 +310,9 @@ accelerometer "toolhead-accel" from="toolhead:LIS2DW" bus="toolhead-spi"
 resonance-test {
     accel "bed-accel" axes="y"
     accel "toolhead-accel" axes="x"
-    // At max-accel 5000 the bed moves less than a microstep above 129 Hz.
-    frequency-range 5 125
+    // At max-accel 5000, 400 of it for the glide, the bed moves less than a
+    // microstep above 123 Hz.
+    frequency-range 5 120
     sample-rate 1600
 }
 

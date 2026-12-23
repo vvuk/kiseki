@@ -584,6 +584,8 @@ pub(crate) fn resonance_check(
         band: [c.band.0, c.band.1],
         max_accel: c.max_accel,
         accel_per_hz: Some(c.accel_per_hz),
+        glide_distance: Some(c.glide_distance),
+        glide_accel: Some(c.glide_accel),
         peak_velocity: c.peak_velocity,
         travel: [c.travel.0, c.travel.1],
         start: c.start,
@@ -669,7 +671,7 @@ pub(crate) fn resonance_result(
             }
         ));
     }
-    if a.unresolved {
+    if a.unresolved && (a.by_magnitude || r.advice.is_none()) {
         output.push(if a.by_magnitude {
             "found from the height of the response alone, which cannot show a sensor that clips or a resonance above the range: the remaining vibration is not certain; check with a test print"
                 .into()
@@ -677,12 +679,13 @@ pub(crate) fn resonance_result(
             "the resonances are poorly resolved: the remaining vibration is not known; check with a test print"
                 .into()
         });
-    } else if a.flagged {
+    } else if a.flagged && !a.unresolved {
         output.push(
             "no shaper reaches the 10 % target: the one with the least worst case is suggested"
                 .into(),
         );
     }
+    output.extend(r.advice.clone());
     output.push(format!(
         "{} samples, {} lost, {} FIFO overflows, alignment within {:.1} ms, scale {:.2}",
         r.samples, r.lost, r.overflows, r.alignment_ms, a.orientation.scale
@@ -732,6 +735,7 @@ pub(crate) fn resonance_result(
         overflows: r.overflows as u64,
         alignment_ms: r.alignment_ms,
         by_magnitude: a.by_magnitude,
+        advice: r.advice.clone(),
         plot: resonance_plot(&a.plot),
         output,
     }
@@ -770,12 +774,13 @@ pub(crate) fn resonance_data(
 ) -> kiseki_api::ResonanceDataResult {
     let c = &r.check;
     let mut notes = vec![format!(
-        "resonance sweep of {}: {} to {} Hz, {} mm/s² per Hz up to {} mm/s², `{}` on `{}` at {} Hz",
+        "resonance sweep of {}: {} to {} Hz, {} mm/s² per Hz up to {} mm/s²{}, `{}` on `{}` at {} Hz",
         axis_name(c.axis).to_uppercase(),
         c.band.0,
         c.band.1,
         c.accel_per_hz,
         c.max_accel,
+        kiseki_api::text::glide_text(Some(c.glide_distance), Some(c.glide_accel)),
         c.accel,
         c.device,
         c.sample_rate

@@ -14,13 +14,17 @@
 //! move found in the window as a bug (`Inner::step_excite`). The shapers
 //! are never read or changed: the excitation bypasses shaping.
 
-use crate::excite::{self, Checked, MotorShare, Plan};
+use crate::excite::{self, Checked, GLIDE_SPEED_SURE, Glide, MotorShare, Plan};
 use crate::kinematics::KinematicsModel;
 use crate::machine::{Inner, STEP_MARGIN, step_cap};
 use crate::queue::ExciteSource;
 use crate::resonance::{self, AxisResult, Options, Plot, Recording};
 use crate::{Machine, MachineError, State};
-use kiseki_config::accelerometer::{RESONANCE_ACCEL_PER_HZ_RANGE, RESONANCE_MAX_ACCEL_LIMIT};
+use kiseki_config::accelerometer::{
+    RESONANCE_ACCEL_PER_HZ, RESONANCE_ACCEL_PER_HZ_RANGE, RESONANCE_GLIDE_ACCEL_RANGE,
+    RESONANCE_GLIDE_DISTANCE, RESONANCE_GLIDE_DISTANCE_RANGE, RESONANCE_MAX_ACCEL_LIMIT,
+    ResonanceTestConfig, glide_accel_refusal, glide_distance_refusal,
+};
 use kiseki_config::{Axis, Transport};
 use kiseki_host::accel::{AccelEnd, AccelStream, Nominal, raw_to_g};
 use kiseki_host::clock::ClockModel;
@@ -89,6 +93,11 @@ pub struct MeasureRequest {
     pub max_accel: Option<f64>,
     /// Acceleration per frequency, mm/s² per Hz (default: the config's).
     pub accel_per_hz: Option<f64>,
+    /// How far the axis glides back and forth meanwhile, mm (0: no glide;
+    /// default: the config's).
+    pub glide_distance: Option<f64>,
+    /// The glide's acceleration, mm/s² (default: the config's).
+    pub glide_accel: Option<f64>,
     /// TEST HOOK: shift every sample time by this, s (the alignment test).
     #[doc(hidden)]
     pub test_time_shift: f64,
@@ -112,6 +121,10 @@ pub struct MeasureCheck {
     pub max_accel: f64,
     /// Acceleration per frequency, mm/s² per Hz.
     pub accel_per_hz: f64,
+    /// The glide's travel from turn to turn, mm (0: no glide).
+    pub glide_distance: f64,
+    /// Its acceleration, mm/s².
+    pub glide_accel: f64,
     /// Peak velocity, mm/s.
     pub peak_velocity: f64,
     /// Travel from the start position: lowest, highest, mm.
@@ -290,6 +303,9 @@ pub struct MeasureResult {
     pub alignment_ms: f64,
     /// The same with its terms and when it was reached.
     pub timing: SweepTiming,
+    /// Why the result cannot be trusted and what to run instead, where the
+    /// run's glide was too slow.
+    pub advice: Option<String>,
 }
 
 impl Inner {
@@ -381,6 +397,14 @@ impl Inner {
                 "accel_per_hz {slope}: from {lo} to {hi} mm/s² per Hz"
             )));
         }
+        let glide_distance = req.glide_distance.unwrap_or(rt.glide_distance);
+        if let Some(why) = glide_distance_refusal(glide_distance) {
+            return Err(MachineError::Refused(format!("glide_distance {why}")));
+        }
+        let glide_accel = req.glide_accel.unwrap_or(rt.glide_accel);
+        if let Some(why) = glide_accel_refusal(glide_accel) {
+            return Err(MachineError::Refused(format!("glide_accel {why}")));
+        }
         let bus = |d: usize| match &cfg.devices[d].link.transport {
             Transport::Can { interface, .. } => Some(interface.clone()),
             _ => None,
@@ -424,6 +448,10 @@ impl Inner {
             band: (f0, f1),
             a_cap,
             slope,
+            glide: (glide_distance > 0.0).then_some(Glide {
+                distance: glide_distance,
+                accel: glide_accel,
+            }),
             a_cap_from: a_from,
             config_cap: req.max_accel.map(|_| rt.max_accel),
             position,
@@ -449,6 +477,8 @@ impl Inner {
             band: (f0, f1),
             max_accel: a_cap,
             accel_per_hz: slope,
+            glide_distance,
+            glide_accel,
             peak_velocity: checked.peak_velocity,
             travel: checked.extent,
             start: position,
@@ -461,37 +491,90 @@ impl Inner {
         Ok((check, checked, acc))
     }
 
-    /// What to do after a run whose shaking was too weak, least where the head
-    /// followed least (`stuck.0`, Hz) and up to `stuck.1`.
+    /// What to do after a run in which friction held the head, least where it
+    /// followed least (`stuck.0`, Hz) and up to `stuck.1`: first the glide,
+    /// or a faster one where it was slow beside the shaking, then more
+    /// strength.
     fn shake_harder(
         &mut self,
         req: &MeasureRequest,
         run: &MeasureCheck,
         stuck: (f64, f64),
     ) -> String {
+        // Not when the machine now refuses the same run too (a fault since):
+        // that says nothing about what is asked for.
+        let can = self.resonance_plan(req).is_ok();
+        let mut no_room = None;
+        for (next, weaker) in glide_first(req, run, &self.cfg.resonance_test) {
+            let refused = if can {
+                self.resonance_plan(&next).err()
+            } else {
+                None
+            };
+            match refused {
+                None => return glide_text(&next, run, weaker),
+                // A faster glide is only an improvement; a first one is worth
+                // making room for.
+                Some(e) if run.glide_distance == 0.0 => {
+                    no_room.get_or_insert(e.to_string());
+                }
+                Some(_) => {}
+            }
+        }
         let plain = MeasureRequest {
             max_accel: None,
             ..req.clone()
         };
-        // Twice as much, or what the limits of speed and travel leave of it.
-        // Not when the machine now refuses the same run too (a fault since):
-        // that says nothing about the strength.
+        // Twice as much, or what the limits of speed and travel leave of it;
+        // with a glide twice as fast where the present one is too slow for it.
         let now = run.accel_per_hz;
-        let mut next = Ok((2.0 * now).min(RESONANCE_ACCEL_PER_HZ_RANGE.1));
-        if self.resonance_plan(&plain).is_ok() {
-            let mut plan = |k: f64| {
-                let harder = MeasureRequest {
+        let cfg = self.cfg.resonance_test.clone();
+        // With a glide, never a run whose result would not be trusted.
+        let harder = |k: f64, glide_accel: Option<f64>| {
+            sure_glide(
+                &MeasureRequest {
                     accel_per_hz: Some(k),
+                    glide_accel: glide_accel.or(plain.glide_accel),
                     ..plain.clone()
-                };
-                self.resonance_plan(&harder).map(|_| k)
-            };
-            if let Ok(k) = next {
-                next = plan(k)
-                    .or_else(|e| plan((1.5 * now).floor()).map_err(|_| e))
-                    .or_else(|e| plan((1.25 * now).floor()).map_err(|_| e))
-                    .map_err(|e| e.to_string());
-            }
+                },
+                k,
+                &cfg,
+            )
+        };
+        let most = (2.0 * now).min(RESONANCE_ACCEL_PER_HZ_RANGE.1);
+        let mut next = Ok(harder(most, None));
+        if can {
+            let faster = (run.glide_distance > 0.0).then_some(4.0 * run.glide_accel);
+            let mut why = None;
+            // The strongest shake the fastest glide still serves.
+            let served = (run.glide_distance > 0.0).then(|| {
+                Glide {
+                    distance: run.glide_distance,
+                    accel: (excite::fastest_glide(run.glide_distance, run.band.0)
+                        .min(RESONANCE_GLIDE_ACCEL_RANGE.1)
+                        .min(run.max_accel / 2.0)
+                        / 50.0)
+                        .floor()
+                        * 50.0,
+                }
+                .speed()
+                .floor()
+                    * 8.0
+                    / GLIDE_SPEED_SURE
+            });
+            let found = [most, (1.5 * now).floor(), (1.25 * now).floor()]
+                .into_iter()
+                .chain(served.map(f64::floor).filter(|k| *k > now && *k < most))
+                .flat_map(|k| [Some(harder(k, None)), faster.map(|a| harder(k, Some(a)))])
+                .flatten()
+                .find(|q| match self.resonance_plan(q) {
+                    Ok(_) => true,
+                    Err(e) => {
+                        why.get_or_insert(e.to_string());
+                        false
+                    }
+                });
+            next = found.ok_or_else(|| why.unwrap_or_default());
         }
         let cap = self.cfg.resonance_test.max_accel;
         // The highest cap to suggest: never above the printer's own limit, a
@@ -505,7 +588,43 @@ impl Inner {
             })
             .fold(self.cfg.kinematics.max_accel, f64::min)
             .min(RESONANCE_MAX_ACCEL_LIMIT);
-        shake_harder_text(req, run, stuck, (cap, limit), next)
+        let text = shake_harder_text(run, stuck, (cap, limit), next);
+        match no_room {
+            Some(why) => format!(
+                "A glide under the shaking would keep the head moving, but is not possible as set: {why}. Without it: {text}"
+            ),
+            None => text,
+        }
+    }
+
+    /// What to say of a result whose glide was too slow for its shaking: why
+    /// it is not trusted, and the run to do instead.
+    fn glide_faster(&mut self, req: &MeasureRequest, run: &MeasureCheck) -> String {
+        const WHY: &str =
+            "the glide was too slow for this shaking, so friction may have shifted the result";
+        let can = self.resonance_plan(req).is_ok();
+        let mut why = None;
+        for (next, weaker) in faster_glides(req, run, &self.cfg.resonance_test) {
+            match can.then(|| self.resonance_plan(&next).err()).flatten() {
+                None => {
+                    let command = measure_command(run.axis, &next);
+                    return if weaker {
+                        format!(
+                            "{WHY}: a glide fast enough for it does not fit, so measure again with weaker shaking: `{command}`"
+                        )
+                    } else {
+                        format!("{WHY}: measure again with `{command}`")
+                    };
+                }
+                Some(e) => {
+                    why.get_or_insert(e.to_string());
+                }
+            }
+        }
+        format!(
+            "{WHY}. No faster glide or weaker shaking is possible here as set{}: measure without the glide (`--glide-distance 0`)",
+            why.map_or(String::new(), |w| format!(" ({w})"))
+        )
     }
 
     /// Whether the stream of accelerometer `acc` at `rate` Hz is within the
@@ -583,49 +702,221 @@ impl Inner {
     }
 }
 
-/// What to do after a run whose shaking was too weak at `at` and up to `top`
-/// Hz: the command for the strength `next`, with the `max-accel` that lets it
-/// through (`cap`: the config's; none above `limit` is suggested), or why it
-/// cannot be more (`next` an error: what the pre-flight says); then what to
-/// look at when it does not help.
-fn shake_harder_text(
+/// Up to this many times the shaking's own speed (`accel-per-hz / 8` against
+/// [`Glide::speed`]; 11 at the defaults) a faster glide helps more than a
+/// stronger shake: in a friction model the default run's peak rises by half
+/// with twice the glide's acceleration, and not with twice the strength.
+const GLIDE_FAST: f64 = 15.0;
+
+/// The distance and acceleration of the glide of a run `q` asks for.
+fn glide_of(q: &MeasureRequest, cfg: &ResonanceTestConfig) -> Glide {
+    Glide {
+        distance: q.glide_distance.unwrap_or(cfg.glide_distance),
+        accel: q.glide_accel.unwrap_or(cfg.glide_accel),
+    }
+}
+
+/// `q`, whose shake has `slope` mm/s² per Hz, with its glide's acceleration
+/// raised where the glide was too slow for a result to be trusted.
+fn sure_glide(q: &MeasureRequest, slope: f64, cfg: &ResonanceTestConfig) -> MeasureRequest {
+    let g = glide_of(q, cfg);
+    let mut q = q.clone();
+    if g.distance > 0.0 && !g.sure(slope) {
+        q.glide_accel = Some((Glide::sure_accel(g.distance, slope) / 50.0).ceil() * 50.0);
+    }
+    q
+}
+
+/// The runs that would be trusted after `run`, whose glide was too slow, the
+/// best first; `true`: with weaker shaking.
+fn faster_glides(
     req: &MeasureRequest,
+    run: &MeasureCheck,
+    cfg: &ResonanceTestConfig,
+) -> Vec<(MeasureRequest, bool)> {
+    let now = run.accel_per_hz;
+    let had = Glide {
+        distance: run.glide_distance,
+        accel: run.glide_accel,
+    };
+    let mut runs = vec![(sure_glide(req, now, cfg), false)];
+    // A longer glide is faster too.
+    let longer = (GLIDE_SPEED_SURE * now / 8.0).powi(2) * 26.0 / (18.75 * had.accel);
+    runs.push((
+        MeasureRequest {
+            glide_distance: Some((longer / 5.0).ceil() * 5.0),
+            ..req.clone()
+        },
+        false,
+    ));
+    // Weaker: the config's strength, the default's, then what the run's own
+    // glide serves.
+    let served = (had.speed() * 8.0 / GLIDE_SPEED_SURE).floor();
+    for k in [cfg.accel_per_hz, RESONANCE_ACCEL_PER_HZ, served] {
+        if k < now && k >= RESONANCE_ACCEL_PER_HZ_RANGE.0 {
+            let q = MeasureRequest {
+                accel_per_hz: (k != cfg.accel_per_hz).then_some(k),
+                ..req.clone()
+            };
+            runs.push((sure_glide(&q, k, cfg), true));
+        }
+    }
+    // Only those that are trusted.
+    runs.retain(|(q, _)| {
+        let g = glide_of(q, cfg);
+        g.sure(q.accel_per_hz.unwrap_or(cfg.accel_per_hz))
+            && g.distance <= RESONANCE_GLIDE_DISTANCE_RANGE.1
+    });
+    runs
+}
+
+/// The runs to try first after `run` stuck, the best first: with the glide, or
+/// with a faster one where that was slow; `true`: with weaker shaking. None
+/// where the glide was fast.
+fn glide_first(
+    req: &MeasureRequest,
+    run: &MeasureCheck,
+    cfg: &ResonanceTestConfig,
+) -> Vec<(MeasureRequest, bool)> {
+    let now = run.accel_per_hz;
+    // The config's strength, where the glide cannot serve the run's.
+    let weaker = (cfg.accel_per_hz < now).then(|| MeasureRequest {
+        accel_per_hz: None,
+        ..req.clone()
+    });
+    if run.glide_distance == 0.0 {
+        let on = |q: &MeasureRequest, k: f64| {
+            let q = MeasureRequest {
+                // The config's, unless that has none.
+                glide_distance: (cfg.glide_distance == 0.0).then_some(RESONANCE_GLIDE_DISTANCE),
+                ..q.clone()
+            };
+            sure_glide(&q, k, cfg)
+        };
+        return std::iter::once((on(req, now), false))
+            .chain(weaker.map(|q| (on(&q, cfg.accel_per_hz), true)))
+            .collect();
+    }
+    let glide = Glide {
+        distance: run.glide_distance,
+        accel: run.glide_accel,
+    };
+    let times = glide.speed() / (now / 8.0);
+    if times >= GLIDE_FAST {
+        return Vec::new();
+    }
+    // At most twice as fast, and turning no more often than it may.
+    let more = (GLIDE_FAST / times).min(2.0).powi(2);
+    let most = excite::fastest_glide(run.glide_distance, run.band.0)
+        .min(RESONANCE_GLIDE_ACCEL_RANGE.1)
+        .min(run.max_accel / 2.0);
+    let need = (Glide::sure_accel(run.glide_distance, now) / 50.0).ceil() * 50.0;
+    let accel = ((run.glide_accel * more / 50.0).ceil() * 50.0)
+        .max(need)
+        .min((most / 50.0).floor() * 50.0);
+    let faster = (accel >= 1.2 * run.glide_accel && accel >= need).then(|| MeasureRequest {
+        glide_accel: Some(accel),
+        ..req.clone()
+    });
+    // A glide too slow for this strength: the config's strength instead.
+    let weaker = weaker
+        .filter(|_| !glide.sure(now))
+        .map(|q| sure_glide(&q, cfg.accel_per_hz, cfg))
+        .filter(|q| glide_of(q, cfg).accel <= most);
+    faster
+        .map(|q| (q, false))
+        .into_iter()
+        .chain(weaker.map(|q| (q, true)))
+        .collect()
+}
+
+/// The `ks` command for a run, with every value `q` sets.
+fn measure_command(axis: Axis, q: &MeasureRequest) -> String {
+    let mut command = format!("ks resonance measure {}", axis.name());
+    for (name, v) in [
+        ("accel-per-hz", q.accel_per_hz),
+        ("max-accel", q.max_accel),
+        ("glide-distance", q.glide_distance),
+        ("glide-accel", q.glide_accel),
+        ("from", q.f_min),
+        ("to", q.f_max),
+    ] {
+        if let Some(v) = v {
+            command.push_str(&format!(" --{name} {v}"));
+        }
+    }
+    if let Some(a) = &q.accel {
+        let safe = |c: char| c.is_ascii_alphanumeric() || "-_.".contains(c);
+        if a.chars().all(safe) {
+            command.push_str(&format!(" --accel {a}"));
+        } else {
+            let quoted = a.replace('\'', r"'\''");
+            command.push_str(&format!(" --accel '{quoted}'"));
+        }
+    }
+    command
+}
+
+/// What to look at when the next run does not help.
+const STILL_STUCK: &str = "If this message stays, check that the head starts moving without a firm push (a dry or tight rail holds it) and that the belts are tight";
+
+/// The advice to measure `next`, with a glide or a faster one.
+fn glide_text(next: &MeasureRequest, run: &MeasureCheck, weaker: bool) -> String {
+    let command = measure_command(run.axis, next);
+    if weaker {
+        format!(
+            "A glide fast enough for this shaking does not fit, so measure again with weaker shaking and a glide, which keeps friction from holding the head: `{command}` (this run used {}). {STILL_STUCK}",
+            run.accel_per_hz
+        )
+    } else if run.glide_distance == 0.0 {
+        format!(
+            "Measure again with the glide, a slow travel back and forth under the shaking that keeps friction from holding the head: `{command}` (this run had none). {STILL_STUCK}"
+        )
+    } else {
+        format!(
+            "Measure again with a faster glide: `{command}` (this run used {}). {STILL_STUCK}",
+            run.glide_accel
+        )
+    }
+}
+
+/// What to do after a run whose shaking was too weak at `at` and up to `top`
+/// Hz: the command for the run `next`, with the `max-accel` that lets its
+/// strength through (`cap`: the config's; none above `limit` is suggested), or
+/// why it cannot be more (`next` an error: what the pre-flight says); then what
+/// to look at when it does not help.
+fn shake_harder_text(
     run: &MeasureCheck,
     (at, top): (f64, f64),
     (cap, limit): (f64, f64),
-    next: Result<f64, String>,
+    next: Result<MeasureRequest, String>,
 ) -> String {
     let now = run.accel_per_hz;
+    // The glide's part of the cap is not for the shaking.
+    let glide = |accel: f64| {
+        if run.glide_distance > 0.0 { accel } else { 0.0 }
+    };
     let what = match next {
-        Err(why) => format!("Stronger shaking is not possible here: {why}"),
-        Ok(next) if next <= now => {
-            format!("This was the strongest shaking there is ({now} mm/s² per Hz)")
+        // What the pre-flight says then is about doing without the glide.
+        Err(_) if run.glide_distance > 0.0 => {
+            "Stronger shaking with this glide goes beyond what the printer allows".into()
         }
+        Err(why) => format!("Stronger shaking is not possible here: {why}"),
         Ok(next) => {
-            let need = ((next * top / 500.0).ceil() * 500.0).min(limit.floor());
-            if need <= cap && cap <= run.max_accel && cap <= now * at {
+            let strength = next.accel_per_hz.unwrap_or(now);
+            let accel = glide(next.glide_accel.unwrap_or(run.glide_accel));
+            let need = (((strength * top + accel) / 500.0).ceil() * 500.0).min(limit.floor());
+            if strength <= now {
+                format!("This was the strongest shaking there is ({now} mm/s² per Hz)")
+            } else if need <= cap
+                && cap <= run.max_accel
+                && cap - glide(run.glide_accel) <= now * at
+            {
                 format!(
                     "The shaking had already reached max-accel in resonance-test ({cap} mm/s²). You can set that above the printer's own max-accel, but a motor may then lose steps: home again after the run"
                 )
             } else {
-                let mut command = format!(
-                    "ks resonance measure {} --accel-per-hz {next}",
-                    run.axis.name()
-                );
-                for (name, v) in [("from", req.f_min), ("to", req.f_max)] {
-                    if let Some(v) = v {
-                        command.push_str(&format!(" --{name} {v}"));
-                    }
-                }
-                if let Some(a) = &req.accel {
-                    let safe = |c: char| c.is_ascii_alphanumeric() || "-_.".contains(c);
-                    if a.chars().all(safe) {
-                        command.push_str(&format!(" --accel {a}"));
-                    } else {
-                        let quoted = a.replace('\'', r"'\''");
-                        command.push_str(&format!(" --accel '{quoted}'"));
-                    }
-                }
+                let command = measure_command(run.axis, &next);
                 let first = if cap < need {
                     format!("Set max-accel in resonance-test to {need} (now {cap}), then measure")
                 } else {
@@ -635,9 +926,7 @@ fn shake_harder_text(
             }
         }
     };
-    format!(
-        "{what}. If this message stays, check that the head starts moving without a firm push (a dry or tight rail holds it) and that the belts are tight"
-    )
+    format!("{what}. {STILL_STUCK}")
 }
 
 /// Ends the measurement's hold on the machine on every exit.
@@ -1105,14 +1394,27 @@ impl Machine {
         if let Some(plot) = response {
             progress(MeasureProgress::Response(plot));
         }
-        let result = result.map_err(|r| match r {
+        let mut result = result.map_err(|r| match r {
             resonance::Refusal::Friction { at, top, .. } => {
                 let next = self.inner.lock().shake_harder(req, &check, (at, top));
                 MachineError::Resonance(format!("{r}. {next}"))
             }
             r => with_hint(r.to_string()),
         })?;
+        let glide = Glide {
+            distance: check.glide_distance,
+            accel: check.glide_accel,
+        };
+        let advice = if check.glide_distance > 0.0 && !glide.sure(check.accel_per_hz) {
+            result.slow_glide = true;
+            result.unresolved = true;
+            result.flagged = true;
+            Some(self.inner.lock().glide_faster(req, &check))
+        } else {
+            None
+        };
         Ok(MeasureResult {
+            advice,
             check,
             samples: rec.0.len(),
             lost,
@@ -1598,8 +1900,8 @@ mod align_tests {
 mod shake_tests {
     use super::*;
 
-    fn text(req: MeasureRequest, per_hz: f64, run_cap: f64, cap: f64, limit: f64) -> String {
-        let run = MeasureCheck {
+    fn run(per_hz: f64, run_cap: f64, glide: (f64, f64)) -> MeasureCheck {
+        MeasureCheck {
             axis: Axis::X,
             accel: "a".into(),
             device: "d".into(),
@@ -1607,6 +1909,8 @@ mod shake_tests {
             band: (5.0, 150.0),
             max_accel: run_cap,
             accel_per_hz: per_hz,
+            glide_distance: glide.0,
+            glide_accel: glide.1,
             peak_velocity: 0.0,
             travel: (0.0, 0.0),
             start: 0.0,
@@ -1615,14 +1919,17 @@ mod shake_tests {
             min_lobe_usteps: 1.0,
             stream_seconds: 1,
             chip_id: None,
+        }
+    }
+
+    fn text(req: MeasureRequest, per_hz: f64, run_cap: f64, cap: f64, limit: f64) -> String {
+        let next = MeasureRequest {
+            accel_per_hz: Some((2.0 * per_hz).min(500.0)),
+            max_accel: None,
+            ..req
         };
-        let t = shake_harder_text(
-            &req,
-            &run,
-            (45.0, 90.0),
-            (cap, limit),
-            Ok((2.0 * per_hz).min(500.0)),
-        );
+        let run = run(per_hz, run_cap, (0.0, 400.0));
+        let t = shake_harder_text(&run, (45.0, 90.0), (cap, limit), Ok(next));
         assert!(t.contains("firm push"), "{t}");
         t
     }
@@ -1668,5 +1975,238 @@ mod shake_tests {
         assert!(t.contains("--accel 'my sensor'`"), "{t}");
         let t = text(d(), 500.0, 50_000.0, 50_000.0, 50_000.0);
         assert!(t.contains("strongest shaking there is"), "{t}");
+    }
+
+    /// Without a glide the first step is the glide; with a slow one, a faster
+    /// one; with a fast one, more strength. What the run set otherwise stays.
+    #[test]
+    fn the_glide_comes_before_more_strength() {
+        let cfg = |distance: f64| ResonanceTestConfig {
+            accels: Vec::new(),
+            max_accel: 10_000.0,
+            accel_per_hz: 75.0,
+            glide_distance: distance,
+            glide_accel: 400.0,
+            frequency_range: (5.0, 130.0),
+            sample_rate: 1600,
+        };
+        let off = MeasureRequest {
+            glide_distance: Some(0.0),
+            f_max: Some(150.0),
+            accel_per_hz: Some(100.0),
+            ..MeasureRequest::default()
+        };
+        let stuck = run(100.0, 1e4, (0.0, 400.0));
+        let t = |q: &MeasureRequest, r: &MeasureCheck, c: f64| {
+            glide_first(q, r, &cfg(c))
+                .first()
+                .map(|(n, weaker)| glide_text(n, r, *weaker))
+        };
+        let e = t(&off, &stuck, 40.0).unwrap();
+        println!("{e}");
+        assert!(
+            e.contains("`ks resonance measure x --accel-per-hz 100 --to 150` (this run had none)"),
+            "{e}"
+        );
+        // Off in the config too: say how long.
+        let e = t(&off, &stuck, 0.0).unwrap();
+        assert!(e.contains(" --glide-distance 40 --to 150`"), "{e}");
+        // The defaults leave something to gain, then only strength is left.
+        let d = MeasureRequest::default();
+        let e = t(&d, &run(75.0, 1e4, (40.0, 400.0)), 40.0).unwrap();
+        assert!(
+            e.contains("measure x --glide-accel 700` (this run used 400)"),
+            "{e}"
+        );
+        assert_eq!(t(&d, &run(75.0, 1e4, (40.0, 700.0)), 40.0), None);
+        // Slow beside a strong shaking: up to twice as fast.
+        let e = t(&d, &run(150.0, 1e4, (40.0, 400.0)), 40.0).unwrap();
+        println!("{e}");
+        assert!(
+            e.contains("faster glide: `ks resonance measure x --glide-accel 1600`"),
+            "{e}"
+        );
+        // Fast enough for the strength, where twice as fast is not.
+        let e = t(&d, &run(500.0, 1e4, (110.0, 400.0)), 40.0).unwrap();
+        assert!(e.contains("--glide-accel 3200`"), "{e}");
+        // As fast as it may turn: nothing to gain.
+        let set = MeasureRequest {
+            glide_distance: Some(10.0),
+            glide_accel: Some(450.0),
+            accel_per_hz: Some(150.0),
+            ..d.clone()
+        };
+        assert_eq!(t(&set, &run(150.0, 1e4, (10.0, 450.0)), 40.0), None);
+        // The glide's part of the cap is not for the shaking.
+        let next = MeasureRequest {
+            accel_per_hz: Some(150.0),
+            ..d
+        };
+        let gliding = run(75.0, 13_500.0, (40.0, 400.0));
+        let e = shake_harder_text(&gliding, (45.0, 90.0), (13_500.0, 25_000.0), Ok(next));
+        println!("{e}");
+        assert!(
+            e.starts_with("Set max-accel in resonance-test to 14000 (now 13500)"),
+            "{e}"
+        );
+    }
+
+    /// After a glide too slow for its shaking: a faster one for the same
+    /// strength first, a longer one, then weaker shaking; only trusted runs.
+    #[test]
+    fn a_slow_glide_is_answered_with_a_faster_one_or_weaker_shaking() {
+        let cfg = ResonanceTestConfig {
+            accels: Vec::new(),
+            max_accel: 10_000.0,
+            accel_per_hz: 75.0,
+            glide_distance: 40.0,
+            glide_accel: 400.0,
+            frequency_range: (5.0, 130.0),
+            sample_rate: 1600,
+        };
+        let d = MeasureRequest {
+            accel_per_hz: Some(225.0),
+            ..MeasureRequest::default()
+        };
+        let ways = faster_glides(&d, &run(225.0, 2e4, (40.0, 400.0)), &cfg);
+        assert_eq!(ways[0].0.glide_accel, Some(1800.0));
+        assert!(!ways[0].1);
+        assert_eq!(ways[1].0.glide_distance, Some(180.0));
+        assert_eq!((ways[2].0.accel_per_hz, ways[2].1), (None, true));
+        for (q, _) in &ways {
+            let k = q.accel_per_hz.unwrap_or(75.0);
+            assert!(glide_of(q, &cfg).sure(k), "{q:?}");
+        }
+        assert!(
+            Glide {
+                distance: 40.0,
+                accel: 400.0
+            }
+            .sure(107.0)
+        );
+        assert!(
+            !Glide {
+                distance: 40.0,
+                accel: 400.0
+            }
+            .sure(108.0)
+        );
+    }
+
+    /// The values a printed command sets.
+    #[cfg(feature = "sim")]
+    fn parsed(text: &str) -> Option<MeasureRequest> {
+        let command = text.split('`').find(|s| s.starts_with("ks resonance"))?;
+        let words: Vec<&str> = command.split(' ').skip(3).collect();
+        let mut q = MeasureRequest {
+            axis: Some(if words[0] == "x" { Axis::X } else { Axis::Y }),
+            ..MeasureRequest::default()
+        };
+        for w in words[1..].chunks(2) {
+            let v = w[1].parse::<f64>().ok();
+            match w[0] {
+                "--from" => q.f_min = v,
+                "--to" => q.f_max = v,
+                "--max-accel" => q.max_accel = v,
+                "--accel-per-hz" => q.accel_per_hz = v,
+                "--glide-distance" => q.glide_distance = v,
+                "--glide-accel" => q.glide_accel = v,
+                "--accel" => q.accel = Some(w[1].into()),
+                o => panic!("{o}"),
+            }
+        }
+        Some(q)
+    }
+
+    /// The commands the advice prints pass the pre-flight as printed, where
+    /// the axis stands; each run leads to another one until nothing is left.
+    #[cfg(feature = "sim")]
+    #[test]
+    fn the_printed_commands_are_accepted() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut cfg = kiseki_config::PrinterConfig::load(
+            root.join("configs/sim/corexy-accel-ebb36.kdl"),
+            &kiseki_config::LoadOptions::default(),
+        )
+        .unwrap();
+        cfg.resonance_test.max_accel = 50_000.0;
+        let so = crate::sim::SimOptions {
+            clock: Some(kiseki_time::World::new(1)),
+            start: Some([150.0, 150.0, 20.0]),
+            ..Default::default()
+        };
+        let (_sim, links) = crate::sim::SimPrinter::spawn(&cfg, &so).unwrap();
+        let m = Machine::start(cfg, links, crate::MachineOptions::default()).unwrap();
+        m.enable().unwrap();
+        m.home(&[]).unwrap();
+        let d = MeasureRequest {
+            axis: Some(Axis::X),
+            ..MeasureRequest::default()
+        };
+        let off = MeasureRequest {
+            glide_distance: Some(0.0),
+            ..d.clone()
+        };
+        for (x, first) in [
+            (150.0, d.clone()),
+            (150.0, off.clone()),
+            (
+                150.0,
+                MeasureRequest {
+                    accel_per_hz: Some(300.0),
+                    f_min: Some(20.0),
+                    accel: Some("toolhead".into()),
+                    ..off.clone()
+                },
+            ),
+            (
+                150.0,
+                MeasureRequest {
+                    glide_distance: Some(20.0),
+                    ..d.clone()
+                },
+            ),
+            (10.0, off),
+        ] {
+            m.move_to([Some(x), None, None], 100.0).unwrap();
+            let mut q = first;
+            let mut steps = 0;
+            loop {
+                let mut g = m.inner.lock();
+                let run = g.resonance_plan(&q).unwrap().0;
+                let text = g.shake_harder(&q, &run, (45.0, 90.0));
+                println!("{text}\n");
+                let Some(next) = parsed(&text) else {
+                    let done = [
+                        "strongest shaking there is",
+                        "beyond what the printer allows",
+                    ];
+                    assert!(done.iter().any(|d| text.contains(d)), "{text}");
+                    break;
+                };
+                assert_ne!(next, q);
+                assert_eq!((next.f_min, next.accel.clone()), (q.f_min, q.accel.clone()));
+                q = next;
+                steps += 1;
+                assert!(steps < 12, "{text}");
+            }
+            assert!(steps > 0);
+        }
+        // No room for the glide: that is said, with what makes room, before
+        // the stronger run without it.
+        m.move_to([Some(8.0), None, None], 100.0).unwrap();
+        let mut g = m.inner.lock();
+        Arc::make_mut(&mut g.cfg).axes[0].max = 16.0;
+        let q = MeasureRequest {
+            glide_distance: Some(0.0),
+            ..d
+        };
+        let run = g.resonance_plan(&q).unwrap().0;
+        let text = g.shake_harder(&q, &run, (45.0, 90.0));
+        println!("{text}");
+        assert!(text.starts_with("A glide under the shaking"), "{text}");
+        let next = parsed(&text).unwrap();
+        assert_eq!(next.glide_distance, Some(0.0));
+        g.resonance_plan(&next).unwrap();
     }
 }

@@ -433,6 +433,12 @@ pub struct Sweep {
     /// How hard to shake: acceleration per frequency, mm/s² per Hz, 10 to 500.
     #[arg(long = "accel-per-hz", value_name = "N", value_parser = finite)]
     pub accel_per_hz: Option<f64>,
+    /// How far the axis glides back and forth while it shakes, mm: 5 to 200, 0: not at all.
+    #[arg(long = "glide-distance", value_name = "MM", value_parser = finite)]
+    pub glide_distance: Option<f64>,
+    /// The glide's acceleration, mm/s², 100 to 5000.
+    #[arg(long = "glide-accel", value_name = "MM/S2", value_parser = finite)]
+    pub glide_accel: Option<f64>,
     /// The accelerometer (default: the one `resonance-test` names for the axis).
     #[arg(long, value_name = "NAME")]
     pub accel: Option<String>,

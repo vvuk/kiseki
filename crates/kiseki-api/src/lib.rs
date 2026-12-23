@@ -732,6 +732,13 @@ pub struct ResonanceParams {
     /// 500; default: the config's), up to the cap.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accel_per_hz: Option<f64>,
+    /// How far the axis glides slowly back and forth while it shakes, mm (5
+    /// to 200, 0: not at all; default: the config's).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub glide_distance: Option<f64>,
+    /// The glide's acceleration, mm/s² (100 to 5000; default: the config's).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub glide_accel: Option<f64>,
 }
 
 /// `accel.record` parameters: record a named accelerometer at rest (K-635).
@@ -2107,6 +2114,13 @@ pub struct ResonanceCheckResult {
     /// older daemon (which has 75).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accel_per_hz: Option<f64>,
+    /// How far the axis glides back and forth while it shakes, mm (0: not at
+    /// all); absent from an older daemon (which does not).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub glide_distance: Option<f64>,
+    /// The glide's acceleration, mm/s²; absent like `glide_distance`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub glide_accel: Option<f64>,
     /// Peak velocity, mm/s, a stop at any moment of the sweep included.
     pub peak_velocity: f64,
     /// Travel from the start: lowest, highest, mm, a stop at any moment of
@@ -2228,6 +2242,10 @@ pub struct ResonanceResult {
     /// `unresolved` is set too.
     #[serde(default)]
     pub by_magnitude: bool,
+    /// Why the result cannot be trusted and what to run instead: the glide
+    /// was too slow for the shaking. Then `unresolved` and `flagged` are set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub advice: Option<String>,
     /// Plot data.
     pub plot: ResonancePlot,
     /// For people.
@@ -3740,6 +3758,8 @@ mod tests {
                 f_max: Some(70.0),
                 max_accel: Some(4000.0),
                 accel_per_hz: Some(150.0),
+                glide_distance: Some(60.0),
+                glide_accel: Some(800.0),
             }),
             Call::ResonanceLast,
             Call::ResonanceData(ResonanceDataParams {

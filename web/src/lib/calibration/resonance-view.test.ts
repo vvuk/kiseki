@@ -11,12 +11,12 @@ import { hasMissing, plotModel } from './resonance-plot';
 import { BUSY_NOTE, CHECK_TTL_MS, LOST_NOTE, RESONANCE_WANT, differences, lastView, lineFigures, pctText, sweepParams } from './resonance-view.svelte';
 import { appliedAbove, checked, configured, daemonText, delta, events, fixture, flagged, lastWith, measuring, params, reconnect, refusal, replay, result, rig, serve, state, tick, unresolved } from './resonance-kit';
 
-const empty = { from: '', to: '', maxAccel: '', perHz: '' };
+const empty = { from: '', to: '', maxAccel: '', perHz: '', glide: '', glideAccel: '' };
 
 describe('the sweep form', () => {
   it('sends only what the user typed', () => {
     expect(sweepParams('x', empty, null)).toEqual({ axis: 'x' });
-    expect(sweepParams('y', { from: '20', to: '70', maxAccel: '3000', perHz: '' }, 6000)).toEqual({ axis: 'y', f_min: 20, f_max: 70, max_accel: 3000 });
+    expect(sweepParams('y', { from: '20', to: '70', maxAccel: '3000', perHz: '', glide: '', glideAccel: '' }, 6000)).toEqual({ axis: 'y', f_min: 20, f_max: 70, max_accel: 3000 });
   });
   it('refuses what is not a number, a reversed band and an acceleration above the known cap', () => {
     expect(sweepParams('x', { ...empty, from: 'abc' }, null)).toMatch(/From: "abc" is not a positive number/);
@@ -26,6 +26,12 @@ describe('the sweep form', () => {
     // Before the cap is known the daemon decides (and refuses: see below).
     expect(sweepParams('x', { ...empty, perHz: '150' }, null)).toEqual({ axis: 'x', accel_per_hz: 150 });
     expect(sweepParams('x', { ...empty, perHz: '501' }, null)).toBe('Strength: from 10 to 500 mm/s² per Hz');
+    expect(sweepParams('x', { ...empty, glide: '60', glideAccel: '800' }, null)).toEqual({ axis: 'x', glide_distance: 60, glide_accel: 800 });
+    // 0 is a value: no glide.
+    for (const v of ['0', ' 0 ', '0.0']) expect(sweepParams('x', { ...empty, glide: v }, null)).toEqual({ axis: 'x', glide_distance: 0 });
+    for (const v of ['4', '201']) expect(sweepParams('x', { ...empty, glide: v }, null)).toBe('Glide distance: 0 (no glide) or from 5 to 200 mm');
+    expect(sweepParams('x', { ...empty, glide: '-0' }, null)).toMatch(/^Glide distance: .* is not a positive number/);
+    expect(sweepParams('x', { ...empty, glideAccel: '99' }, null)).toBe('Glide acceleration: from 100 to 5000 mm/s²');
     expect(sweepParams('x', { ...empty, maxAccel: '9000' }, null)).toEqual({ axis: 'x', max_accel: 9000 });
   });
   it('never reinterprets what was typed (review 4)', () => {
@@ -35,12 +41,12 @@ describe('the sweep form', () => {
     for (const v of ['abc', '-5', '0', '1e9', '0x10', 'Infinity', '1.2.3', '2 0', '9'.repeat(400)]) {
       expect(sweepParams('x', { ...empty, from: v }, null), v).toMatch(/^From: .* is not a positive number/);
     }
-    expect(sweepParams('x', { from: ' 20.5 ', to: '  ', maxAccel: '.5', perHz: '' }, null)).toEqual({ axis: 'x', f_min: 20.5, max_accel: 0.5 });
+    expect(sweepParams('x', { from: ' 20.5 ', to: '  ', maxAccel: '.5', perHz: '', glide: '', glideAccel: '' }, null)).toEqual({ axis: 'x', f_min: 20.5, max_accel: 0.5 });
   });
   it('takes a range wider than that of the config, within what the daemon sweeps', () => {
     expect(sweepParams('x', { ...empty, from: '2' }, 6000)).toBe('From: a sweep can go from 5 to 150 Hz');
     expect(sweepParams('x', { ...empty, to: '200' }, 6000)).toBe('To: a sweep can go from 5 to 150 Hz');
-    expect(sweepParams('x', { from: '5', to: '150', maxAccel: '6000', perHz: '' }, 6000)).toEqual({ axis: 'x', f_min: 5, f_max: 150, max_accel: 6000 });
+    expect(sweepParams('x', { from: '5', to: '150', maxAccel: '6000', perHz: '', glide: '', glideAccel: '' }, 6000)).toEqual({ axis: 'x', f_min: 5, f_max: 150, max_accel: 6000 });
   });
 });
 
@@ -470,10 +476,10 @@ describe('a check is a snapshot (review 1)', () => {
     // 6000 and reloaded without the page noticing anything.
     const r = await rig();
     const c = r.view.check('x');
-    r.s.answer('resonance.check', { ...result<ResonanceCheckResult>('check-pass'), max_accel: 3000, accel_per_hz: 150 });
+    r.s.answer('resonance.check', { ...result<ResonanceCheckResult>('check-pass'), max_accel: 3000, accel_per_hz: 150, glide_distance: 0, glide_accel: 400 });
     await c;
     void r.view.measure('x');
-    expect(r.s.last('resonance.measure').params).toEqual({ axis: 'x', f_min: 5, f_max: 130, max_accel: 3000, accel_per_hz: 150 });
+    expect(r.s.last('resonance.measure').params).toEqual({ axis: 'x', f_min: 5, f_max: 130, max_accel: 3000, accel_per_hz: 150, glide_distance: 0, glide_accel: 400 });
     r.view.stop();
   });
 

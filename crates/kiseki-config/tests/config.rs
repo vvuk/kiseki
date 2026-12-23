@@ -5969,6 +5969,26 @@ resonance-test { accel-per-hz 150; }"#,
     )
     .unwrap();
     assert_eq!(c150.resonance_test.accel_per_hz, 150.0);
+    let glide = |c: &PrinterConfig| {
+        (
+            c.resonance_test.glide_distance,
+            c.resonance_test.glide_accel,
+        )
+    };
+    assert_eq!(glide(&c), (40.0, 400.0));
+    assert_eq!(glide(&c150), (40.0, 400.0));
+    for (mm, a) in [(0.0, 400.0), (5.0, 5000.0), (200.0, 100.0)] {
+        let g = accel_cfg(
+            "rt_glide",
+            &format!(
+                r#"spi-bus "accel" from="tool:SPI2-BUS"
+accelerometer "t" from="tool:ADXL345" bus="accel"
+resonance-test {{ glide-distance {mm}; glide-accel {a}; }}"#
+            ),
+        )
+        .unwrap();
+        assert_eq!(glide(&g), (mm, a));
+    }
     assert!(c.resonance_test.accels.is_empty());
     let c = accel_cfg(
         "rt_800",
@@ -6048,6 +6068,22 @@ accelerometer "t" from="tool:ADXL345" bus="accel""#
         (
             format!("{a}\nresonance-test {{ accel-per-hz 9; }}"),
             "outside 10..=500",
+        ),
+        (
+            format!("{a}\nresonance-test {{ glide-distance 4; }}"),
+            "`glide-distance` 4 is neither 0 (no glide) nor in 5..=200 mm",
+        ),
+        (
+            format!("{a}\nresonance-test {{ glide-distance 201; }}"),
+            "nor in 5..=200",
+        ),
+        (
+            format!("{a}\nresonance-test {{ glide-distance -5; }}"),
+            "nor in 5..=200",
+        ),
+        (
+            format!("{a}\nresonance-test {{ glide-accel 0; }}"),
+            "outside 100..=5000",
         ),
         (
             format!("{a}\nresonance-test {{ frequency-range 4 100; }}"),

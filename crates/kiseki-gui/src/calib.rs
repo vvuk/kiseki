@@ -126,6 +126,9 @@ pub fn suggestion(last: &ResonanceLastResult, i: usize) -> Result<(String, f64),
             format!("No {n} result to apply.")
         });
     };
+    if let Some(advice) = &r.advice {
+        return Err(format!("The {n} result is not applied: {advice}"));
+    }
     if r.unresolved {
         return Err(format!("The {n} result is poorly resolved: not applied."));
     }

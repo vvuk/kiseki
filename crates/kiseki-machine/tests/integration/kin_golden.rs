@@ -403,6 +403,7 @@ fn corexy_accel(perturb: Option<u64>) -> Rec {
             axis: Some(Axis::X),
             f_min: Some(30.0),
             f_max: Some(60.0),
+            glide_distance: Some(0.0),
             ..MeasureRequest::default()
         };
         let r = m.resonance_measure(&q, &mut |_| {}).unwrap();
@@ -511,14 +512,16 @@ fn trident_bind(perturb: Option<u64>) -> Rec {
 /// unchanged. See the module docs before changing a line.
 ///
 /// Re-recorded for K-1392 (`corexy_accel` events only): the measurement's
-/// report has its timing's terms and moments; for K-1397: and `accel_per_hz`.
+/// report has its timing's terms and moments; for K-1397: and `accel_per_hz`;
+/// for K-1401: and the glide's settings (off here: the streams are those of
+/// the shaking alone).
 const GOLDEN: &[(&str, &str, usize, u64, &str)] = &[
     (
         "corexy_accel",
         "events",
         6,
-        0x4529389d5b25da09,
-        "f8b1c02ad11b578ee364da09",
+        0x899fb1a05b56441a,
+        "f8b1c02ad11b578ea19f441a",
     ),
     (
         "corexy_accel",

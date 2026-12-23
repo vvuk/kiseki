@@ -2473,6 +2473,8 @@ fn apply_sets_only_the_result_shown_across_another_clients_runs() {
                 f_min: Some(lo),
                 f_max: Some(hi),
                 max_accel: Some(3000.0),
+                // Without the glide the panel's run had, so that it differs.
+                glide_distance: Some(0.0),
                 ..Default::default()
             })
         };

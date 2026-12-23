@@ -7150,6 +7150,12 @@ impl CommandThread {
                 format!("resonance.apply: {why}"),
             ));
         };
+        if let Some(advice) = &r.advice {
+            return Err(ApiError::new(
+                ErrorCode::Refused,
+                format!("resonance.apply: the result for {name} is not applied: {advice}"),
+            ));
+        }
         if r.unresolved {
             return Err(ApiError::new(
                 ErrorCode::Refused,
@@ -7639,14 +7645,21 @@ fn resonance_request(
     p: &kiseki_api::ResonanceParams,
 ) -> Result<kiseki_machine::MeasureRequest, ApiError> {
     let axis = parse_axis(&p.axis, "resonance")?;
-    for v in [p.f_min, p.f_max, p.max_accel, p.accel_per_hz]
-        .into_iter()
-        .flatten()
+    for v in [
+        p.f_min,
+        p.f_max,
+        p.max_accel,
+        p.accel_per_hz,
+        p.glide_distance,
+        p.glide_accel,
+    ]
+    .into_iter()
+    .flatten()
     {
         if !v.is_finite() {
             return Err(ApiError::new(
                 ErrorCode::BadRequest,
-                "resonance: f_min, f_max, max_accel and accel_per_hz must be numbers",
+                "resonance: f_min, f_max, max_accel, accel_per_hz, glide_distance and glide_accel must be numbers",
             ));
         }
     }
@@ -7657,6 +7670,8 @@ fn resonance_request(
         f_max: p.f_max,
         max_accel: p.max_accel,
         accel_per_hz: p.accel_per_hz,
+        glide_distance: p.glide_distance,
+        glide_accel: p.glide_accel,
         ..kiseki_machine::MeasureRequest::default()
     })
 }

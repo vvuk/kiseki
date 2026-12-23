@@ -1282,6 +1282,8 @@ resonance-test {
     accel "toolhead" axes="x y"   // which sensor measures which axis; repeatable
     max-accel 6000                // mm/s^2, > 0 and <= 50000; default the kinematics max-accel
     accel-per-hz 75               // mm/s^2 per Hz, 10 to 500; default 75: acceleration at a frequency = this x frequency, up to max-accel
+    glide-distance 40             // mm from turn to turn, 5 to 200, or 0 (no glide); default 40: the axis travels slowly back and forth under the shaking
+    glide-accel 400               // mm/s^2, 100 to 5000; default 400: the glide's highest acceleration, at its turns
     frequency-range 5 130         // Hz: 5 <= min < max <= min(150, sample-rate / 4); default 5 130
     sample-rate 1600              // 800, 1600 (default) or 3200 (not with a LIS2DW12 or a bit-banged bus)
 }
@@ -1302,12 +1304,19 @@ resonance-test {
   No axis mapping: the measurement fits the orientation.
 * What a run may change: `accel` any configured sensor; `max-accel` (the
   sweep's cap, replacing the kinematics' for the sweep; a stepper's still
-  applies) only lower; `accel-per-hz` anything from 10 to 500;
-  `frequency-range` anything within its bounds
+  applies) only lower; `accel-per-hz`, `glide-distance`,
+  `glide-accel` and `frequency-range` anything within their bounds
   above; `sample-rate` not.
   Out of range is refused, not clipped; so is a sweep under one microstep
   at the top of the band (an Ender-like 500 mm/s^2 at 80 steps/mm needs
-  5070 for 130 Hz).
+  5470 for 130 Hz, 400 of it for the glide).
+* The glide is checked for each run. Its top speed (0.85
+  `sqrt(distance x accel)`) is at least twice `accel-per-hz / 8`, it makes
+  at most a third of the sweep's lowest frequency in cycles per second, its
+  acceleration is at most half of the run's cap, and it fits between the
+  axis' limits from where the axis stands. A result is trusted only with
+  a glide at least 8 times `accel-per-hz / 8` fast (`GLIDE_SPEED_SURE`):
+  with the default glide, an `accel-per-hz` up to 107.
 * At most one `accelerometer` per device, one sensor per axis. Refused:
   a board without that resource, another chip, an out-of-bound value, and
   CAN buses the streams would load above 50 % on average (summed per

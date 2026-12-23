@@ -961,6 +961,8 @@ pub fn fixture_resonance(axis: &str, t_s: f64) -> kiseki_api::ResonanceResult {
         band: [5.0, 134.0],
         max_accel: 5000.0,
         accel_per_hz: None,
+        glide_distance: None,
+        glide_accel: None,
         peak_velocity: 80.0,
         travel: [-2.5, 2.5],
         start: 110.0,
@@ -1000,6 +1002,7 @@ pub fn fixture_resonance(axis: &str, t_s: f64) -> kiseki_api::ResonanceResult {
         overflows: 0,
         alignment_ms: 0.4,
         by_magnitude: false,
+        advice: None,
         plot: kiseki_api::ResonancePlot {
             frequency: f.clone(),
             gain: g.clone(),

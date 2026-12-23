@@ -16,7 +16,7 @@
   import ConfigText from './ConfigText.svelte';
   import ResonancePlot from './ResonancePlot.svelte';
   import { hasMissing, plotModel, responseModel } from './resonance-plot';
-  import { AXES, CHECK_TTL_MS, SWEEP_HZ, lastView, pctText, type Axis, type ResonanceView } from './resonance-view.svelte';
+  import { AXES, CHECK_TTL_MS, GLIDE_MM, SWEEP_HZ, lastView, pctText, type Axis, type ResonanceView } from './resonance-view.svelte';
   import Steps, { type Done } from './Steps.svelte';
 
   let { view }: { view: ResonanceView } = $props();
@@ -171,13 +171,15 @@
           <label>From, Hz <input class="field" type="text" inputmode="decimal" autocomplete="off" data-testid="from" placeholder={view.band ? `config: ${view.band[0]}` : "config's"} bind:value={view.input.from} /></label>
           <label>To, Hz <input class="field" type="text" inputmode="decimal" autocomplete="off" data-testid="to" placeholder={view.band ? `config: ${view.band[1]}` : "config's"} bind:value={view.input.to} /></label>
           <label>Strength, mm/s² per Hz <input class="field" type="text" inputmode="decimal" autocomplete="off" data-testid="per-hz" placeholder="config's" bind:value={view.input.perHz} /></label>
+          <label>Glide distance, mm <input class="field" type="text" inputmode="decimal" autocomplete="off" data-testid="glide" placeholder="config's" bind:value={view.input.glide} /></label>
+          <label>Glide acceleration, mm/s² <input class="field" type="text" inputmode="decimal" autocomplete="off" data-testid="glide-accel" placeholder="config's" bind:value={view.input.glideAccel} /></label>
           <label>Acceleration limit, mm/s² <input class="field" type="text" inputmode="decimal" autocomplete="off" data-testid="accel" placeholder={view.cap ? `config: ${view.cap}` : "config's"} bind:value={view.input.maxAccel} /></label>
         </div>
-        <p class="muted" data-testid="cap">An empty field takes the config's value{view.band ? ` (${view.band[0]} to ${view.band[1]} Hz)` : ''}. The range can be anything from {SWEEP_HZ[0]} to {SWEEP_HZ[1]} Hz. The strength is how hard it shakes: the acceleration at a frequency is this times the frequency, up to the limit. Raise it when the head sticks. The limit can only be lowered{view.cap !== null ? `: at most ${view.cap} mm/s²` : ''}.</p>
+        <p class="muted" data-testid="cap">An empty field takes the config's value{view.band ? ` (${view.band[0]} to ${view.band[1]} Hz)` : ''}. The range can be anything from {SWEEP_HZ[0]} to {SWEEP_HZ[1]} Hz. The strength is how hard it shakes: the acceleration at a frequency is this times the frequency, up to the limit. The glide is a slow travel back and forth under the shaking, which keeps friction from holding the head: from {GLIDE_MM[0]} to {GLIDE_MM[1]} mm, 0 for none. If the head sticks all the same, make the glide faster with more glide acceleration, or raise the strength. The limit can only be lowered{view.cap !== null ? `: at most ${view.cap} mm/s²` : ''}.</p>
       </div>
     </details>
   {:else if step === 3 && runHere}
-    <p>The axis shakes and buzzes, rising in pitch.{view.measuring === null && view.link !== 'open' ? ' (As last seen: the daemon does not answer.)' : ''}</p>
+    <p>The axis shakes and buzzes, rising in pitch, and glides slowly back and forth unless the glide is off.{view.measuring === null && view.link !== 'open' ? ' (As last seen: the daemon does not answer.)' : ''}</p>
     <div class="stack" data-testid="running">
       {#if view.progress.length}
         <p class="mono" data-testid="progress" aria-live="polite">{view.progress.at(-1)}</p>
@@ -187,7 +189,7 @@
       <div class="row">
         <button class="btn danger big" data-testid="abort" disabled={view.link !== 'open' || !view.running} onclick={() => view.abort()}>Stop the measurement</button>
       </div>
-      <p class="muted">Stop ends the shaking within about a second, without a result and without a fault; the toolhead stays where it is then, a few millimetres from the start. Leaving this page does not stop it.</p>
+      <p class="muted">Stop ends the shaking within about 1.5 s, without a result and without a fault; the toolhead stays where it is then, at most the glide's travel and a few millimetres from the start. Leaving this page does not stop it.</p>
       {#if view.progress.length > 1}<details><summary>All lines</summary><pre class="out">{view.progress.join('\n')}</pre></details>{/if}
     </div>
   {:else if step === 3 && ok}
@@ -207,6 +209,7 @@
         <div><dt>Sensor</dt><dd>accelerometer <code>{ok.accel}</code> on <code>{ok.device}</code> at {ok.sample_rate} Hz {#if ok.chip_id != null}(answered, chip id {hex(ok.chip_id)}){/if}</dd></div>
         <div><dt>Sweep</dt><dd class="num">{ok.band[0]} to {ok.band[1]} Hz in {fmt(ok.duration_s, 1, 's')}</dd></div>
         <div><dt>Acceleration</dt><dd class="num">{ok.accel_per_hz === undefined ? '' : `${ok.accel_per_hz} mm/s² per Hz, `}up to {ok.max_accel} mm/s²</dd></div>
+        {#if ok.glide_distance !== undefined}<div><dt>Glide</dt><dd class="num">{ok.glide_distance === 0 ? 'none' : `${ok.glide_distance} mm back and forth${ok.glide_accel === undefined ? '' : ` at ${ok.glide_accel} mm/s²`}`}</dd></div>{/if}
         <div><dt>Travel</dt><dd class="num">{fmt(ok.travel[0], 2)} to {ok.travel[1] >= 0 ? '+' : ''}{fmt(ok.travel[1], 2)} mm from {fmt(ok.start, 2)} (a stop at any moment included)</dd></div>
         <div><dt>Peak speed</dt><dd class="num">{fmt(ok.peak_velocity, 1, 'mm/s')} (a stop at any moment included)</dd></div>
         <div><dt>Segments</dt><dd class="num">{fmt(ok.segment_rate, 0)} of {fmt(ok.segment_capacity, 0)} per second; smallest lobe {fmt(ok.min_lobe_usteps, 2)} microsteps</dd></div>
@@ -216,7 +219,7 @@
     <div class="stack" data-testid={`result-${a}`}>
       {#if v.kind === 'failed'}
         <p class="banner warn" role="status" data-testid={`failed-${a}`}>{U(a)}: the latest run gave no result: {v.error}</p>
-        {#if stuck}<p data-testid={`stuck-${a}`}>On this page: press <strong>Measure again</strong> and give a higher <strong>Strength</strong> under <strong>Range and strength</strong>.</p>{/if}
+        {#if stuck}<p data-testid={`stuck-${a}`}>On this page: press <strong>Measure again</strong>. Under <strong>Range and strength</strong>, fill in what the command in the message sets (<code>--accel-per-hz</code> is the strength) and empty the other fields.</p>{/if}
       {/if}
       {#if response && responsePlot}
         <div data-testid={`response-${a}`}>
@@ -235,7 +238,7 @@
         {#if old}<p class="muted" data-testid={`older-${a}`}>Below is an earlier run of {U(a)}, measured at {fmt(r.t_s, 0)} s. It cannot be applied: measure again.</p>{/if}
         {#if hasMissing(r)}<p class="banner warn" role="status" data-testid={`missing-${a}`}>Some values in the daemon's result are not numbers: they show as – and their points are left out of the plot.</p>{/if}
         {#if r.unresolved}
-          <p class="banner warn" role="status" data-testid={`unresolved-${a}`}>{#if r.by_magnitude}The resonances were found from the height of the response alone, because the sample times or the phase could not be used. That cannot show a sensor that clips or a resonance above the range, so no shaper is offered to apply. Measure again, or put the config text below in your config and check with a test print.{:else}The resonances are poorly resolved: the remaining vibration is not known, so no shaper is offered. Check the accelerometer's mounting and measure again.{/if}</p>
+          <p class="banner warn" role="status" data-testid={`unresolved-${a}`}>{#if r.advice}No shaper is offered to apply: {r.advice}.{:else if r.by_magnitude}The resonances were found from the height of the response alone, because the sample times or the phase could not be used. That cannot show a sensor that clips or a resonance above the range, so no shaper is offered to apply. Measure again, or put the config text below in your config and check with a test print.{:else}The resonances are poorly resolved: the remaining vibration is not known, so no shaper is offered. Check the accelerometer's mounting and measure again.{/if}</p>
         {:else if r.flagged}
           <p class="banner warn" role="status" data-testid={`flagged-${a}`}>No shaper reaches the 10 % target: the one with the least worst case is suggested. It is the best available, not a good one.</p>
         {/if}

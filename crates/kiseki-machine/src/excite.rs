@@ -29,6 +29,23 @@
 //! travels further than the sweep does (up to 2.4 mm more, and 1.34x its
 //! peak velocity, on the default sweep).
 //!
+//! **Glide** ([`Glide`], [`Schedule::gliding`]). Under the shaking the axis
+//! may travel slowly back and forth, so that it is hardly ever at rest and
+//! friction pulls steadily one way instead of holding it. The glide is a
+//! second piecewise-linear acceleration, added to the chirp's: the sum has a
+//! knot wherever either has one, so every piece is still exactly one cubic.
+//! Each knot also carries the glide's own acceleration and velocity
+//! ([`Knot::ga`], [`Knot::gv`]). With `q` = [`Glide::unit`], a turn is in the
+//! middle of `4q` at the full acceleration, and between two turns the
+//! acceleration changes sign over `2q`, at the highest speed: a third of the
+//! time from turn to turn (`6q`), which takes the glide's harmonics from
+//! 5 Hz on below 3 % of its acceleration. It starts at one end of its travel,
+//! at rest, makes an even number of passes and ends there at rest. The chirp
+//! starts late by what the passes take longer than it, so both end together.
+//! A stop ends each of the two on its own from its own part of the state
+//! ([`glide_stop`]); the tail is their sum, and the accelerations of the two
+//! together stay within the cap because each stays within its share.
+//!
 //! **Bounds** ([`preflight`]): every one is computed before anything moves,
 //! from the whole schedule and from the stop begun at every one of its
 //! knots ([`Schedule::stop_bounds`]); see the proposal's section 15 for the
@@ -48,6 +65,24 @@ pub const RAMP_HALF_PERIODS: usize = 6;
 pub const PIECE_MAX: f64 = 0.020;
 /// Shortest closing or stopping piece, s.
 const CLOSE_MIN: f64 = 0.025;
+/// Longest interval between two knots while only the glide moves, s (that of
+/// the lowest frequency): a stop starts from a knot.
+const LEAD_MAX: f64 = 0.1;
+/// Two knots closer than this are one, s.
+const SAME: f64 = 1e-9;
+/// The glide's top speed is at least this many times the speed the shaking
+/// alone reaches (`accel-per-hz / 8`): then the axis is slower than it
+/// shakes for less than half of the time.
+pub const GLIDE_SPEED_MIN: f64 = 2.0;
+
+/// The glide's highest speed against the shake's (`accel-per-hz / 8`) from
+/// which a result can be trusted. Below it the head still reverses in much of
+/// each pass, friction adds damping there and moves the peak, and the fit
+/// stays good. In a friction model (modes 18 to 125 Hz, damping 0.03 to 0.1,
+/// friction 2500 to 12000 mm/s²) the resolved results are within 1.5 % of the
+/// frequency from 8 times on and 11.5 (the default), but 5 % off at 3.8
+/// times and 18 % at 2.1.
+pub const GLIDE_SPEED_SURE: f64 = 8.0;
 
 /// The acceleration law `a(f) = min(max(k f, min(a_lo, a_cap)), a_cap)`,
 /// `k` the slope (`accel-per-hz`), mm/s² per Hz (review F8): defined for
@@ -70,6 +105,130 @@ pub struct Knot {
     /// Local chirp frequency of the half period starting here, Hz (0 in the
     /// closing and stopping pieces).
     pub f: f64,
+    /// The glide's part of `a`.
+    pub ga: f64,
+    /// The glide's part of `v`.
+    pub gv: f64,
+    /// The shaking has a knot here (else only the glide has).
+    pub own: bool,
+}
+
+impl Knot {
+    /// A knot before [`Schedule::integrate`], without a glide.
+    fn at(t: f64, a: f64, f: f64) -> Self {
+        Self {
+            t,
+            a,
+            v: 0.0,
+            p: 0.0,
+            f,
+            ga: 0.0,
+            gv: 0.0,
+            own: true,
+        }
+    }
+}
+
+/// The slow travel back and forth under the shaking.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Glide {
+    /// From one turn to the other, mm; negative: towards the axis' minimum.
+    pub distance: f64,
+    /// The highest acceleration, at the turns, mm/s².
+    pub accel: f64,
+}
+
+impl Glide {
+    /// `q`, a sixth of the time from one turn to the other, s: from a turn
+    /// to the next the axis travels `26/3 A q²`.
+    pub fn unit(&self) -> f64 {
+        (3.0 * self.distance.abs() / (26.0 * self.accel)).sqrt()
+    }
+
+    /// Whether it is fast enough for a result to be trusted when the shake
+    /// has `slope` mm/s² per Hz ([`GLIDE_SPEED_SURE`]).
+    pub fn sure(&self, slope: f64) -> bool {
+        self.speed() >= GLIDE_SPEED_SURE * slope / 8.0 - 1e-9
+    }
+
+    /// The acceleration with which a glide of `distance` mm is [`sure`](Self::sure)
+    /// for `slope`, mm/s².
+    pub fn sure_accel(distance: f64, slope: f64) -> f64 {
+        let v = GLIDE_SPEED_SURE * slope / 8.0;
+        v * v * 26.0 / (18.75 * distance.abs())
+    }
+
+    /// The highest speed, mm/s: `5/2 A q`, 0.85 `sqrt(distance accel)`.
+    pub fn speed(&self) -> f64 {
+        2.5 * self.accel * self.unit()
+    }
+
+    /// The knots `(t, a)` of `passes` passes (an even number returns to the
+    /// start). The first and the last ramp take `q` and the full
+    /// acceleration next to them `3/2 q`, so that the passes between have
+    /// the speed of the design; the start lies `A q² / 24` outside the turn.
+    fn knots(&self, passes: usize) -> Vec<(f64, f64)> {
+        let q = self.unit();
+        let mut a = self.accel.copysign(self.distance);
+        let mut u = 1.0;
+        let mut out = vec![(0.0, 0.0), (q, a)];
+        for i in 0..passes {
+            u += if i == 0 { 1.5 } else { 4.0 };
+            out.push((u * q, a));
+            u += 2.0;
+            a = -a;
+            out.push((u * q, a));
+        }
+        out.push(((u + 1.5) * q, a));
+        out.push(((u + 2.5) * q, 0.0));
+        out
+    }
+
+    /// The fewest passes, an even number, that take at least `t` s; what
+    /// they take ([`Self::knots`]: `6q` each, and `q`).
+    fn passes(&self, t: f64) -> (usize, f64) {
+        let q = self.unit();
+        let n = ((t / q - 1.0) / 12.0).ceil().max(1.0) as usize * 2;
+        (n, (6.0 * n as f64 + 1.0) * q)
+    }
+}
+
+/// The knots `(time from the stop, a)` that bring a glide with acceleration
+/// `a` and velocity `v` to rest, never above `limit` (at least `|a|`): to the
+/// full deceleration within [`CLOSE_MIN`], held, and back to 0. When there is
+/// too little speed for that, a lower peak.
+fn glide_stop(a: f64, v: f64, limit: f64) -> Vec<(f64, f64)> {
+    let r = CLOSE_MIN;
+    // The velocity to take away besides what `a` running out adds.
+    let w = v + r * a / 2.0;
+    let hold = w.abs() / limit - r;
+    if hold > 0.0 {
+        let b = -limit.copysign(w);
+        vec![(r, b), (r + hold, b), (2.0 * r + hold, 0.0)]
+    } else {
+        vec![(r, -w / r), (2.0 * r, 0.0)]
+    }
+}
+
+/// The value at `t` of the line through two knots.
+fn line(t: f64, (t0, a0): (f64, f64), (t1, a1): (f64, f64)) -> f64 {
+    if t1 > t0 {
+        a0 + (a1 - a0) * ((t - t0) / (t1 - t0))
+    } else {
+        a1
+    }
+}
+
+/// The value at `t` of the piecewise-linear `k` (its last value after it),
+/// from its piece `i` on, which is moved to the one that holds `t`.
+fn value(k: &[(f64, f64)], i: &mut usize, t: f64) -> f64 {
+    while *i + 1 < k.len() && k[*i + 1].0 <= t {
+        *i += 1;
+    }
+    match k.get(*i + 1) {
+        Some(next) => line(t, k[*i], *next),
+        None => k[*i].1,
+    }
 }
 
 /// The whole excitation as knots (linear acceleration between them).
@@ -79,8 +238,14 @@ pub struct Schedule {
     pub knots: Vec<Knot>,
     /// The band swept, Hz.
     pub band: (f64, f64),
-    /// The acceleration cap, mm/s².
+    /// The shaking's acceleration cap, mm/s² (with a glide, what its
+    /// acceleration leaves of the run's).
     pub a_cap: f64,
+    /// The glide's highest acceleration, mm/s² (0: no glide).
+    pub glide_accel: f64,
+    /// When the shaking starts, s (0 without a glide; before that the axis
+    /// only glides).
+    pub lead: f64,
     /// Index of the last sweep knot (the closing or stopping pieces follow).
     pub sweep_end: usize,
     /// Set by [`Schedule::stop_after`]: the knot the stop started from.
@@ -156,18 +321,14 @@ impl Schedule {
                 let (t0, t1) = (t - ts[k - 1], ts[k + 1] - t);
                 -(t0 * even(k - 1) + t1 * even(k + 1)) / (t0 + t1)
             };
-            knots.push(Knot {
-                t,
-                a,
-                v: 0.0,
-                p: 0.0,
-                f: f0 + r * t,
-            });
+            knots.push(Knot::at(t, a, f0 + r * t));
         }
         let mut s = Schedule {
             knots,
             band,
             a_cap,
+            glide_accel: 0.0,
+            lead: 0.0,
             sweep_end: n,
             stopped_at: None,
         };
@@ -186,13 +347,7 @@ impl Schedule {
             (a1, a2) = close_pieces(last.v, last.p, t);
         }
         for (i, a) in [a1, 0.0, a2, 0.0].into_iter().enumerate() {
-            s.knots.push(Knot {
-                t: last.t + t * (i + 1) as f64,
-                a,
-                v: 0.0,
-                p: 0.0,
-                f: 0.0,
-            });
+            s.knots.push(Knot::at(last.t + t * (i + 1) as f64, a, 0.0));
         }
         s.integrate(n);
         // The closing is exact in arithmetic; what float rounding leaves is
@@ -205,6 +360,77 @@ impl Schedule {
         Ok(s)
     }
 
+    /// The sweep with the axis gliding under it: `a_cap` is for both
+    /// together. It starts and ends at rest where the glide does.
+    pub fn gliding(
+        band: (f64, f64),
+        a_cap: f64,
+        slope: f64,
+        glide: &Glide,
+    ) -> Result<Schedule, String> {
+        let ok = glide.distance.is_finite() && glide.distance != 0.0 && glide.accel.is_finite();
+        if !ok || glide.accel <= 0.0 || glide.accel >= a_cap {
+            return Err(format!(
+                "excitation: glide of {} mm at {} mm/s² not usable within {a_cap} mm/s²",
+                glide.distance, glide.accel
+            ));
+        }
+        let shake = Self::sweep(band, a_cap - glide.accel, slope)?;
+        let (passes, total) = glide.passes(shake.duration());
+        let lead = (total - shake.duration()).max(0.0);
+        let under = glide.knots(passes);
+        // The shaking's knots, those of the lead before them.
+        let steps = (lead / LEAD_MAX).ceil().max(1.0) as usize;
+        let mut own: Vec<Knot> = (0..steps)
+            .filter(|_| lead > 0.0)
+            .map(|i| Knot::at(lead * i as f64 / steps as f64, 0.0, 0.0))
+            .collect();
+        let before = own.len();
+        own.extend(shake.knots.iter().map(|k| Knot::at(lead + k.t, k.a, k.f)));
+        let end = before + shake.sweep_end;
+        // Both, a knot wherever either has one.
+        let mut knots: Vec<Knot> = Vec::with_capacity(own.len() + under.len());
+        let mut sweep_end = 0;
+        let (mut next, mut piece) = (1, 0);
+        for (i, k) in own.iter().enumerate() {
+            if let Some(prev) = i.checked_sub(1).map(|i| own[i]) {
+                while let Some(&(t, ga)) = under.get(next).filter(|g| g.0 < k.t - SAME) {
+                    next += 1;
+                    if t > prev.t + SAME {
+                        let a = line(t, (prev.t, prev.a), (k.t, k.a));
+                        let mut both = Knot::at(t, a + ga, prev.f);
+                        both.ga = ga;
+                        both.own = false;
+                        knots.push(both);
+                    }
+                }
+            }
+            if i == end {
+                sweep_end = knots.len();
+            }
+            let ga = value(&under, &mut piece, k.t);
+            let mut both = Knot::at(k.t, k.a + ga, k.f);
+            both.ga = ga;
+            knots.push(both);
+        }
+        let mut s = Schedule {
+            knots,
+            band,
+            a_cap: shake.a_cap,
+            glide_accel: glide.accel,
+            lead,
+            sweep_end,
+            stopped_at: None,
+        };
+        s.integrate(0);
+        if let Some(k) = s.knots.last_mut() {
+            debug_assert!(k.v.abs() < 1e-6 && k.p.abs() < 1e-6, "{k:?}");
+            (k.a, k.v, k.p) = (0.0, 0.0, 0.0);
+            (k.ga, k.gv) = (0.0, 0.0);
+        }
+        Ok(s)
+    }
+
     /// Velocity and displacement at every knot from knot `from` on.
     fn integrate(&mut self, from: usize) {
         for i in from..self.knots.len().saturating_sub(1) {
@@ -212,64 +438,76 @@ impl Schedule {
             let (v, p) = advance(k0.v, k0.p, k0.a, k1.a, k1.t - k0.t);
             self.knots[i + 1].v = v;
             self.knots[i + 1].p = p;
+            self.knots[i + 1].gv = k0.gv + (k1.t - k0.t) * (k0.ga + k1.ga) / 2.0;
         }
     }
 
-    /// The stop's four knots after knot `k` (`k` itself excluded), from
-    /// `k`'s state: `M` to 0 over one period at the local frequency (an
-    /// odd knot `-a_k / 2`, then 0: the ramp changes the velocity by
+    /// The stop's knots after knot `k` (`k` itself excluded), from `k`'s
+    /// state. The shaking: `M` to 0 over one period at the local frequency
+    /// (an odd knot `-a_k / 2`, then 0: the ramp changes the velocity by
     /// exactly 0), then two pieces `0 -> A -> 0` of length
     /// `t = max(CLOSE_MIN, τ, |v_k| / lim)` with `A = -v_k / t`, which zero
     /// the velocity with `|A| <= lim = min(ACCEL_LO, a_cap) / 2` (so the
-    /// whole stop stays within `max(|a_k|, lim) <= a_cap`). Velocity and
-    /// displacement of the four knots are integrated exactly.
-    fn stop_tail(&self, k: usize) -> [Knot; 4] {
-        let kk = self.knots[k];
+    /// whole stop stays within `max(|a_k|, lim) <= a_cap`). From a knot
+    /// inside a half period, which only the glide has, the shaking first
+    /// runs on to its own next one: in between it is at its highest speed.
+    /// The glide stops from `k` at once ([`glide_stop`]). Velocity and displacement of the
+    /// knots are integrated exactly.
+    fn stop_tail(&self, k: usize) -> Vec<Knot> {
+        let from = self.knots[k];
+        let kk = self.knots[k..].iter().find(|n| n.own).unwrap_or(&from);
         let f = if kk.f > 0.0 { kk.f } else { self.band.0 };
         let tau = 1.0 / (2.0 * f);
         let lim = ACCEL_LO.min(self.a_cap) / 2.0;
+        let (a_k, v_k) = (kk.a - kk.ga, kk.v - kk.gv);
         // The ramp leaves the velocity at `v_k` (exactly, in arithmetic).
-        let t = CLOSE_MIN.max(tau).max(kk.v.abs() / lim);
-        let a = -kk.v / t;
-        let mut out = [
-            Knot {
-                t: kk.t + tau,
-                a: -kk.a / 2.0,
-                v: 0.0,
-                p: 0.0,
-                f,
-            },
-            Knot {
-                t: kk.t + 2.0 * tau,
-                a: 0.0,
-                v: 0.0,
-                p: 0.0,
-                f: 0.0,
-            },
-            Knot {
-                t: kk.t + 2.0 * tau + t,
-                a,
-                v: 0.0,
-                p: 0.0,
-                f: 0.0,
-            },
-            Knot {
-                t: kk.t + 2.0 * tau + 2.0 * t,
-                a: 0.0,
-                v: 0.0,
-                p: 0.0,
-                f: 0.0,
-            },
+        let t = CLOSE_MIN.max(tau).max(v_k.abs() / lim);
+        let a = -v_k / t;
+        let mut out = vec![
+            Knot::at(kk.t + tau, -a_k / 2.0, f),
+            Knot::at(kk.t + 2.0 * tau, 0.0, 0.0),
+            Knot::at(kk.t + 2.0 * tau + t, a, 0.0),
+            Knot::at(kk.t + 2.0 * tau + 2.0 * t, 0.0, 0.0),
         ];
-        let mut prev = kk;
+        if self.glide_accel > 0.0 {
+            // Before the shaking there is only the glide to stop.
+            let mut shake = vec![(from.t, from.a - from.ga)];
+            if from.t >= self.lead - SAME {
+                shake.extend((kk.t > from.t).then_some((kk.t, a_k)));
+                shake.extend(out.iter().map(|n| (n.t, n.a)));
+            }
+            let mut glide = vec![(from.t, from.ga)];
+            glide.extend(
+                glide_stop(from.ga, from.gv, self.glide_accel)
+                    .into_iter()
+                    .map(|(t, a)| (from.t + t, a)),
+            );
+            let mut times: Vec<f64> = shake[1..].iter().chain(&glide[1..]).map(|k| k.0).collect();
+            times.sort_by(f64::total_cmp);
+            times.dedup_by(|b, a| *b - *a < SAME);
+            let (mut i, mut j) = (0, 0);
+            out = times
+                .into_iter()
+                .map(|t| {
+                    let ga = value(&glide, &mut j, t);
+                    let mut n = Knot::at(t, value(&shake, &mut i, t) + ga, 0.0);
+                    n.ga = ga;
+                    n
+                })
+                .collect();
+        }
+        let mut prev = from;
         for n in &mut out {
             let (v, p) = advance(prev.v, prev.p, prev.a, n.a, n.t - prev.t);
             n.v = v;
             n.p = p;
+            n.gv = prev.gv + (n.t - prev.t) * (prev.ga + n.ga) / 2.0;
             prev = *n;
         }
-        debug_assert!(out[3].v.abs() < 1e-9, "{:?}", out[3]);
-        out[3].v = 0.0;
+        if let Some(end) = out.last_mut() {
+            debug_assert!(end.v.abs() < 1e-6 && end.a.abs() < 1e-6, "{end:?}");
+            (end.a, end.v, end.ga, end.gv) = (0.0, 0.0, 0.0, 0.0);
+        }
         out
     }
 
@@ -334,10 +572,16 @@ impl Schedule {
             // Windows of 100 ms ending at each tail start: the sweep's
             // pieces before knot `k` and the tail's own.
             let before = &starts[..first_of[k]];
+            let mut from = before.partition_point(|&s| kk.t - s >= 0.1);
+            let mut first = 0;
             for (j, &e) in tail_starts.iter().enumerate() {
-                let from = before.partition_point(|&s| e - s >= 0.1);
-                let own = tail_starts[..=j].iter().filter(|&&s| e - s < 0.1).count();
-                let n = before.len() - from + own;
+                while from < before.len() && e - before[from] >= 0.1 {
+                    from += 1;
+                }
+                while e - tail_starts[first] >= 0.1 {
+                    first += 1;
+                }
+                let n = before.len() - from + j + 1 - first;
                 b.segment_rate = b.segment_rate.max(n as f64 / 0.1);
             }
         }
@@ -400,12 +644,13 @@ impl Schedule {
     }
 
     /// Local chirp frequency at `t`, Hz (0 outside the sweep).
+    /// Before the shaking starts, its lowest.
     pub fn frequency_at(&self, t: f64) -> f64 {
         let end = self.knots.get(self.sweep_end).map_or(0.0, |k| k.t);
         if t < 0.0 || t > end {
             return 0.0;
         }
-        self.band.0 + SWEEP_RATE * t
+        self.band.0 + SWEEP_RATE * (t - self.lead).max(0.0)
     }
 
     /// Lowest and highest displacement reached, mm (exact: the extremes of
@@ -559,6 +804,9 @@ pub struct Plan {
     pub a_cap: f64,
     /// Acceleration per frequency, mm/s² per Hz.
     pub slope: f64,
+    /// The glide (`distance` above 0), `None` without one. It goes towards
+    /// the side of the axis with more room, or the other if only that fits.
+    pub glide: Option<Glide>,
     /// Where the cap was set (for the message).
     pub a_cap_from: String,
     /// The config's `resonance-test max-accel` when the run set its own
@@ -649,12 +897,17 @@ pub fn preflight(p: &Plan) -> Result<Checked, String> {
         return Err(format!("axis {}: no motor moves it", p.axis));
     }
     // Minimum amplitude: the lobe a(f) / (24 f²) decreases with f, so the
-    // top of the band decides.
+    // top of the band decides. The glide's share of the cap is not for the
+    // shaking; one that would take most of it is refused below, where the cap
+    // itself is not what is too low.
     let ustep = moving
         .iter()
         .map(|m| 1.0 / m.c.abs())
         .fold(0.0f64, f64::max);
-    let lobe = |f: f64| accel_law(f, p.a_cap, p.slope) / (24.0 * f * f);
+    let share = p.glide.map_or(0.0, |g| g.accel);
+    let greedy = share > p.a_cap / 2.0;
+    let a_cap = if greedy { p.a_cap } else { p.a_cap - share };
+    let lobe = |f: f64| accel_law(f, a_cap, p.slope) / (24.0 * f * f);
     if lobe(f1) < ustep {
         // Highest frequency still at one microstep (bisection on the
         // decreasing lobe).
@@ -670,11 +923,12 @@ pub fn preflight(p: &Plan) -> Result<Checked, String> {
                 hi = mid;
             }
         }
-        let need = (ustep * 24.0 * f1 * f1 - 1e-6).ceil();
+        let alone = (ustep * 24.0 * f1 * f1 - 1e-6).ceil();
+        let need = alone + share.ceil();
         // What to raise: the run's own cap when it set one (up to the
         // config's), else the config's.
-        let per_hz = (need / f1).ceil();
-        let slope_too = if p.slope * f1 < need {
+        let per_hz = (alone / f1).ceil();
+        let slope_too = if p.slope * f1 < alone {
             format!(" and accel-per-hz to at least {per_hz:.0}")
         } else {
             String::new()
@@ -703,7 +957,149 @@ pub fn preflight(p: &Plan) -> Result<Checked, String> {
             lo.floor()
         ));
     }
-    let s = Schedule::sweep(p.band, p.a_cap, p.slope)?;
+    let Some(glide) = p.glide else {
+        return match attempt(p, None)? {
+            Ok(c) => Ok(c),
+            Err(misfit) => Err(plain_refusal(p, &misfit)),
+        };
+    };
+    if greedy {
+        // What leaves the shaking its microstep too.
+        let alone = (ustep * 24.0 * f1 * f1 - 1e-6).ceil();
+        let less = Glide {
+            accel: (p.a_cap / 2.0).min(p.a_cap - alone).floor(),
+            ..glide
+        };
+        let least = kiseki_config::accelerometer::RESONANCE_GLIDE_ACCEL_RANGE.0;
+        let lower = if less.accel >= least && glide_refusal(p, &less).is_none() {
+            format!(
+                "lower the glide's acceleration (`--glide-accel {:.0}`), or ",
+                less.accel
+            )
+        } else {
+            String::new()
+        };
+        return Err(format!(
+            "{}: the glide's {share} mm/s² is more than half of {} ({} mm/s²), which leaves too little for the shaking: {lower}measure without the glide (`--glide-distance 0`)",
+            p.axis, p.a_cap_from, p.a_cap
+        ));
+    }
+    if let Some(why) = glide_refusal(p, &glide) {
+        return Err(why);
+    }
+    match attempt(p, Some(glide))? {
+        Ok(c) => Ok(c),
+        Err(misfit) => Err(glide_misfit(p, &glide, &misfit)),
+    }
+}
+
+/// The shortest glide of acceleration `accel`, mm, that does its work: it is
+/// faster than the shaking ([`GLIDE_SPEED_MIN`]), and its first and its third
+/// harmonic are below the band.
+fn shortest_glide(p: &Plan, accel: f64) -> f64 {
+    let speed = GLIDE_SPEED_MIN * p.slope / 8.0;
+    let q = (speed / (2.5 * accel)).max(3.0 / (12.0 * p.band.0));
+    26.0 / 3.0 * accel * q * q
+}
+
+/// The highest acceleration, mm/s², at which a glide of `distance` mm turns
+/// seldom enough for a sweep from `f0` Hz ([`shortest_glide`]).
+pub fn fastest_glide(distance: f64, f0: f64) -> f64 {
+    distance * 3.0 / 26.0 * (4.0 * f0).powi(2)
+}
+
+/// Why the glide cannot do its work, whatever the room: with what would.
+fn glide_refusal(p: &Plan, g: &Glide) -> Option<String> {
+    let need = shortest_glide(p, g.accel);
+    if g.distance >= need - 1e-9 {
+        return None;
+    }
+    let shake = p.slope / 8.0;
+    let slow = g.speed() < GLIDE_SPEED_MIN * shake;
+    let why = if slow {
+        format!(
+            "reaches {:.0} mm/s, less than twice the shaking's own {shake:.0} mm/s: too slow to keep friction from holding the head",
+            g.speed()
+        )
+    } else {
+        format!(
+            "turns {:.1} times a second, too often for a sweep that starts at {} Hz",
+            1.0 / (6.0 * g.unit()),
+            p.band.0
+        )
+    };
+    let mut ways = Vec::new();
+    let need = need.ceil();
+    if need <= kiseki_config::accelerometer::RESONANCE_GLIDE_DISTANCE_RANGE.1 {
+        ways.push(format!(
+            "glide at least {need:.0} mm (`--glide-distance {need:.0}`)"
+        ));
+    }
+    // The acceleration that would do for this distance.
+    let accel = if slow {
+        let v = GLIDE_SPEED_MIN * shake;
+        (v * v * 26.0 / (18.75 * g.distance)).ceil()
+    } else {
+        fastest_glide(g.distance, p.band.0).floor()
+    };
+    let (least, most) = kiseki_config::accelerometer::RESONANCE_GLIDE_ACCEL_RANGE;
+    let with = Glide { accel, ..*g };
+    if (least..=most.min(p.a_cap / 2.0)).contains(&accel)
+        && g.distance >= shortest_glide(p, with.accel) - 1e-9
+    {
+        let word = if slow { "at least" } else { "at most" };
+        ways.push(format!(
+            "accelerate it by {word} {accel:.0} mm/s² (`--glide-accel {accel:.0}`)"
+        ));
+    }
+    ways.push("measure without the glide (`--glide-distance 0`)".into());
+    Some(format!(
+        "{}: a glide of {} mm at {} mm/s² {why}: {}",
+        p.axis,
+        g.distance,
+        g.accel,
+        ways.join(", or ")
+    ))
+}
+
+/// What a schedule goes beyond.
+enum Misfit {
+    /// The velocity limit: the speed reached, mm/s.
+    Speed(f64),
+    /// A motor's step rate: its message.
+    Steps(String),
+    /// The axis' ends: the travel from the start, mm.
+    Room((f64, f64)),
+}
+
+/// The schedule for `p` with this glide (either way; first where there is
+/// more room) and everything it needs, or what it goes beyond; the outer
+/// error is a refusal that neither the place nor the glide changes.
+fn attempt(p: &Plan, glide: Option<Glide>) -> Result<Result<Checked, Misfit>, String> {
+    let Some(g) = glide else {
+        return check(p, Schedule::sweep(p.band, p.a_cap, p.slope)?);
+    };
+    let up = if p.max - p.position >= p.position - p.min {
+        g.distance
+    } else {
+        -g.distance
+    };
+    let mut first = None;
+    for distance in [up, -up] {
+        let g = Glide { distance, ..g };
+        match check(p, Schedule::gliding(p.band, p.a_cap, p.slope, &g)?)? {
+            Ok(c) => return Ok(Ok(c)),
+            Err(m) => {
+                first.get_or_insert(m);
+            }
+        }
+    }
+    Ok(Err(first.unwrap_or(Misfit::Room((0.0, 0.0)))))
+}
+
+/// Every bound of the schedule `s` for `p`.
+fn check(p: &Plan, s: Schedule) -> Result<Result<Checked, Misfit>, String> {
+    let moving: Vec<&MotorShare> = p.motors.iter().filter(|m| m.c != 0.0).collect();
     let stop = s.stop_bounds();
     let peak_a = s.peak_accel().max(stop.peak_accel);
     if peak_a > p.a_cap * (1.0 + 1e-12) {
@@ -714,35 +1110,16 @@ pub fn preflight(p: &Plan) -> Result<Checked, String> {
     }
     let v = s.peak_velocity().max(stop.peak_velocity);
     if v > p.max_velocity {
-        let softer = if p.slope > kiseki_config::accelerometer::RESONANCE_ACCEL_PER_HZ {
-            format!("shake less (accel-per-hz below {}), or ", p.slope)
-        } else {
-            String::new()
-        };
-        let how = match lowest_start(p, |s, stop| {
-            s.peak_velocity().max(stop.peak_velocity) <= p.max_velocity
-        }) {
-            Some(f) => format!(
-                "start the sweep at {f} Hz or higher (f_min, `--from {f}`; its low end sets the speed)"
-            ),
-            None => format!(
-                "no starting frequency brings it within the limit, which is too low for this measurement: {f0} to {f1} Hz needs a velocity limit of at least {:.1} mm/s",
-                (v * 10.0).ceil() / 10.0
-            ),
-        };
-        return Err(format!(
-            "{}: the sweep, or a stop during it, reaches {v:.1} mm/s, above the velocity limit {:.1} mm/s: {softer}{how}",
-            p.axis, p.max_velocity
-        ));
+        return Ok(Err(Misfit::Speed(v)));
     }
     for m in &moving {
         if m.c.abs() * v > m.step_rate {
-            return Err(format!(
+            return Ok(Err(Misfit::Steps(format!(
                 "stepper `{}`: the sweep, or a stop during it, needs {:.0} microsteps/s, above its step rate limit {:.0}",
                 m.name,
                 m.c.abs() * v,
                 m.step_rate
-            ));
+            ))));
         }
         if let Some((ma, share)) = m.max_accel
             && share * peak_a > ma
@@ -760,47 +1137,11 @@ pub fn preflight(p: &Plan) -> Result<Checked, String> {
         sweep_extent.1.max(stop.extent.1),
     );
     let margin = travel_margin(p.slope);
-    let need_lo = p.position + lo - margin;
-    let need_hi = p.position + hi + margin;
-    if need_lo < p.min || need_hi > p.max {
-        // The figures named are rounded away from the limit, so that
-        // going exactly there passes.
-        let up = |x: f64| (x * 100.0 - 1e-6).ceil() / 100.0;
-        let down = |x: f64| (x * 100.0 + 1e-6).floor() / 100.0;
-        let room = p.max - p.min - 2.0 * margin;
-        let how = if hi - lo > room {
-            let from = lowest_start(p, |s, stop| {
-                let e = s.extent();
-                e.1.max(stop.extent.1) - e.0.min(stop.extent.0) <= room
-            });
-            match from {
-                Some(f) => format!(
-                    "the axis is too short for this sweep: start it at {f} Hz or higher (f_min, `--from {f}`; its low end sets the travel)"
-                ),
-                None => format!(
-                    "the axis is too short for this measurement: {f0} to {f1} Hz needs {:.2} mm of travel, margins included",
-                    up(hi - lo + 2.0 * margin)
-                ),
-            }
-        } else if need_lo < p.min {
-            let to = up(p.min - lo + margin);
-            format!(
-                "move {} at least {:.2} mm towards its maximum first (to {to:.2} or above)",
-                p.axis,
-                up(to - p.position)
-            )
-        } else {
-            let to = down(p.max - hi - margin);
-            format!(
-                "move {} at least {:.2} mm towards its minimum first (to {to:.2} or below)",
-                p.axis,
-                up(p.position - to)
-            )
-        };
-        return Err(format!(
-            "{}: the sweep, or a stop during it, moves {:.2} to {:.2} mm from {:.2} (with {margin:.1} mm margin), outside the axis limits {} to {}: {how}",
-            p.axis, lo, hi, p.position, p.min, p.max
-        ));
+    // A message's place is rounded to 0.01 mm, and the travel ends in a
+    // rounding residue: forgive that, so going exactly there passes.
+    let slack = 1e-6;
+    if p.position + lo - margin < p.min - slack || p.position + hi + margin > p.max + slack {
+        return Ok(Err(Misfit::Room((lo, hi))));
     }
     let rate = s.segment_rate().max(stop.segment_rate);
     let cap = moving
@@ -813,17 +1154,188 @@ pub fn preflight(p: &Plan) -> Result<Checked, String> {
             p.axis
         ));
     }
-    Ok(Checked {
+    let ustep = moving
+        .iter()
+        .map(|m| 1.0 / m.c.abs())
+        .fold(0.0f64, f64::max);
+    let f1 = p.band.1;
+    Ok(Ok(Checked {
         peak_velocity: v,
         peak_accel: peak_a,
         extent: (lo, hi),
         sweep_extent,
         segment_rate: rate,
         segment_capacity: cap,
-        min_lobe_usteps: lobe(f1) / ustep,
+        min_lobe_usteps: accel_law(f1, s.a_cap, p.slope) / (24.0 * f1 * f1) / ustep,
         stop,
         schedule: s,
-    })
+    }))
+}
+
+/// Rounded away from a limit, so that going exactly there passes.
+fn up(x: f64) -> f64 {
+    (x * 100.0 - 1e-6).ceil() / 100.0
+}
+
+/// See [`up`].
+fn down(x: f64) -> f64 {
+    (x * 100.0 + 1e-6).floor() / 100.0
+}
+
+/// The message for a sweep without a glide that goes beyond `misfit`.
+fn plain_refusal(p: &Plan, misfit: &Misfit) -> String {
+    let (f0, f1) = p.band;
+    let (lo, hi) = match misfit {
+        Misfit::Steps(why) => return why.clone(),
+        Misfit::Speed(v) => {
+            let softer = if p.slope > kiseki_config::accelerometer::RESONANCE_ACCEL_PER_HZ {
+                format!("shake less (accel-per-hz below {}), or ", p.slope)
+            } else {
+                String::new()
+            };
+            let how = match lowest_start(p, |s, stop| {
+                s.peak_velocity().max(stop.peak_velocity) <= p.max_velocity
+            }) {
+                Some(f) => format!(
+                    "start the sweep at {f} Hz or higher (f_min, `--from {f}`; its low end sets the speed)"
+                ),
+                None => format!(
+                    "no starting frequency brings it within the limit, which is too low for this measurement: {f0} to {f1} Hz needs a velocity limit of at least {:.1} mm/s",
+                    (v * 10.0).ceil() / 10.0
+                ),
+            };
+            return format!(
+                "{}: the sweep, or a stop during it, reaches {v:.1} mm/s, above the velocity limit {:.1} mm/s: {softer}{how}",
+                p.axis, p.max_velocity
+            );
+        }
+        Misfit::Room(e) => *e,
+    };
+    let margin = travel_margin(p.slope);
+    let room = p.max - p.min - 2.0 * margin;
+    let how = if hi - lo > room {
+        let from = lowest_start(p, |s, stop| {
+            let e = s.extent();
+            e.1.max(stop.extent.1) - e.0.min(stop.extent.0) <= room
+        });
+        match from {
+            Some(f) => format!(
+                "the axis is too short for this sweep: start it at {f} Hz or higher (f_min, `--from {f}`; its low end sets the travel)"
+            ),
+            None => format!(
+                "the axis is too short for this measurement: {f0} to {f1} Hz needs {:.2} mm of travel, margins included",
+                up(hi - lo + 2.0 * margin)
+            ),
+        }
+    } else if p.position + lo - margin < p.min {
+        go_to(p, up(p.min - lo + margin))
+    } else {
+        go_to(p, down(p.max - hi - margin))
+    };
+    format!(
+        "{}: the sweep, or a stop during it, moves {:.2} to {:.2} mm from {:.2} (with {margin:.1} mm margin), outside the axis limits {} to {}: {how}",
+        p.axis, lo, hi, p.position, p.min, p.max
+    )
+}
+
+/// Where to move the axis: to `to` or further from the end it is near.
+fn go_to(p: &Plan, to: f64) -> String {
+    let (side, further) = if to > p.position {
+        ("maximum", "above")
+    } else {
+        ("minimum", "below")
+    };
+    format!(
+        "move {} at least {:.2} mm towards its {side} first (to {to:.2} or {further})",
+        p.axis,
+        up((to - p.position).abs())
+    )
+}
+
+/// The message for a glide that goes beyond `misfit`: where it would fit, or
+/// the longest glide that fits here, or no glide.
+fn glide_misfit(p: &Plan, g: &Glide, misfit: &Misfit) -> String {
+    let fits = |at: f64, distance: f64| {
+        let p = Plan {
+            position: at,
+            ..p.clone()
+        };
+        let g = (distance > 0.0).then_some(Glide { distance, ..*g });
+        matches!(attempt(&p, g), Ok(Ok(_)))
+    };
+    // The longest whole number of mm below the glide's that fits at `at`.
+    let shorter = |at: f64| {
+        let least = shortest_glide(p, g.accel)
+            .max(kiseki_config::accelerometer::RESONANCE_GLIDE_DISTANCE_RANGE.0)
+            .ceil();
+        let mut hi = g.distance.ceil();
+        if least >= hi || !fits(at, least) {
+            return None;
+        }
+        let mut lo = least;
+        while hi - lo > 1.0 {
+            let mid = ((lo + hi) / 2.0).floor();
+            if fits(at, mid) {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        Some(lo)
+    };
+    let glide_less = |mm: f64| format!("glide {mm:.0} mm (`--glide-distance {mm:.0}`)");
+    let none = "measure without the glide (`--glide-distance 0`)";
+    let mut ways = Vec::new();
+    let what = match misfit {
+        Misfit::Speed(v) => format!(
+            "{}: the sweep with its glide of {} mm, or a stop during it, reaches {v:.1} mm/s, above the velocity limit {:.1} mm/s",
+            p.axis, g.distance, p.max_velocity
+        ),
+        Misfit::Steps(why) => why.clone(),
+        Misfit::Room((lo, hi)) => {
+            // Where it does fit: the nearest place, for either direction.
+            let margin = travel_margin(p.slope);
+            let near = [g.distance, -g.distance]
+                .into_iter()
+                .filter_map(|distance| {
+                    let g = Glide { distance, ..*g };
+                    let s = Schedule::gliding(p.band, p.a_cap, p.slope, &g).ok()?;
+                    let (e, b) = (s.extent(), s.stop_bounds().extent);
+                    let from = up(p.min - e.0.min(b.0) + margin);
+                    let to = down(p.max - e.1.max(b.1) - margin);
+                    (from <= to).then(|| p.position.clamp(from, to))
+                })
+                .min_by(|a, b| (a - p.position).abs().total_cmp(&(b - p.position).abs()));
+            ways.extend(near.map(|to| go_to(p, to)));
+            format!(
+                "{}: no room for the glide of {} mm: with a stop during it and {margin:.1} mm margin the axis moves {lo:.2} to {hi:.2} mm from {:.2}, outside its limits {} to {}",
+                p.axis, g.distance, p.position, p.min, p.max
+            )
+        }
+    };
+    if let Some(mm) = shorter(p.position) {
+        ways.push(glide_less(mm));
+    } else if fits(p.position, 0.0) {
+        ways.push(none.into());
+    } else if ways.is_empty() {
+        // Not here: in the middle, where the most fits.
+        let middle = down((p.min + p.max) / 2.0);
+        if let Some(mm) = shorter(middle) {
+            ways.push(format!(
+                "move {} to {middle:.2} and {}",
+                p.axis,
+                glide_less(mm)
+            ));
+        } else {
+            let plain = Plan {
+                glide: None,
+                ..p.clone()
+            };
+            let then = preflight(&plain).err().unwrap_or_default();
+            return format!("{what}. Turn the glide off (`--glide-distance 0`); then: {then}");
+        }
+    }
+    format!("{what}: {}", ways.join(", or "))
 }
 
 /// Emit knot interval `i` of `s` (from print time `t0` for the schedule's

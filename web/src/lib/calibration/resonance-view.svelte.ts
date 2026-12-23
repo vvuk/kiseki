@@ -111,12 +111,20 @@ export const SWEEP_HZ = [5, 150] as const;
  *  of kiseki-config). */
 export const PER_HZ = [10, 500] as const;
 
+/** How far an axis can glide under the shaking, mm (0 besides: no glide), and
+ *  with what acceleration, mm/s² (`RESONANCE_GLIDE_DISTANCE_RANGE` and
+ *  `RESONANCE_GLIDE_ACCEL_RANGE` of kiseki-config). */
+export const GLIDE_MM = [5, 200] as const;
+export const GLIDE_ACCEL = [100, 5000] as const;
+
 /** The sweep's parameters as typed (empty: the config's value). */
 export interface SweepInput {
   from: string;
   to: string;
   maxAccel: string;
   perHz: string;
+  glide: string;
+  glideAccel: string;
 }
 
 /** A field's number, `undefined` for an empty field, or why it is not one.
@@ -138,15 +146,22 @@ export function sweepParams(axis: Axis, s: SweepInput, cap: number | null, band:
   const t = fieldNumber(s.to, 'To');
   const a = fieldNumber(s.maxAccel, 'Acceleration');
   const k = fieldNumber(s.perHz, 'Strength');
-  for (const v of [f, t, a, k]) if (typeof v === 'string') return v;
+  // 0 is a glide distance too: none.
+  const g = /^\s*0+(\.0*)?\s*$/.test(s.glide) ? 0 : fieldNumber(s.glide, 'Glide distance');
+  const ga = fieldNumber(s.glideAccel, 'Glide acceleration');
+  for (const v of [f, t, a, k, g, ga]) if (typeof v === 'string') return v;
   if (typeof f === 'number') p.f_min = f;
   if (typeof t === 'number') p.f_max = t;
   if (typeof a === 'number') p.max_accel = a;
   if (typeof k === 'number') p.accel_per_hz = k;
+  if (typeof g === 'number') p.glide_distance = g;
+  if (typeof ga === 'number') p.glide_accel = ga;
   for (const [what, v] of [['From', p.f_min], ['To', p.f_max]] as const) {
     if (v !== undefined && (v < SWEEP_HZ[0] || v > SWEEP_HZ[1])) return `${what}: a sweep can go from ${SWEEP_HZ[0]} to ${SWEEP_HZ[1]} Hz`;
   }
   if (p.accel_per_hz !== undefined && (p.accel_per_hz < PER_HZ[0] || p.accel_per_hz > PER_HZ[1])) return `Strength: from ${PER_HZ[0]} to ${PER_HZ[1]} mm/s² per Hz`;
+  if (p.glide_distance !== undefined && p.glide_distance !== 0 && (p.glide_distance < GLIDE_MM[0] || p.glide_distance > GLIDE_MM[1])) return `Glide distance: 0 (no glide) or from ${GLIDE_MM[0]} to ${GLIDE_MM[1]} mm`;
+  if (p.glide_accel !== undefined && (p.glide_accel < GLIDE_ACCEL[0] || p.glide_accel > GLIDE_ACCEL[1])) return `Glide acceleration: from ${GLIDE_ACCEL[0]} to ${GLIDE_ACCEL[1]} mm/s²`;
   // An empty field is the config's end of the range (once a check told it).
   const [lo, hi] = [p.f_min ?? band?.[0], p.f_max ?? band?.[1]];
   if (lo !== undefined && hi !== undefined && lo >= hi) return `From must be below To (${lo} to ${hi} Hz)`;
@@ -158,7 +173,7 @@ export function sweepParams(axis: Axis, s: SweepInput, cap: number | null, band:
 
 /** Same request: a check stands for a measurement with these parameters. */
 export function sameParams(a: ResonanceParams, b: ResonanceParams): boolean {
-  return a.axis === b.axis && a.f_min === b.f_min && a.f_max === b.f_max && a.max_accel === b.max_accel && a.accel_per_hz === b.accel_per_hz && a.accel === b.accel;
+  return a.axis === b.axis && a.f_min === b.f_min && a.f_max === b.f_max && a.max_accel === b.max_accel && a.accel_per_hz === b.accel_per_hz && a.glide_distance === b.glide_distance && a.glide_accel === b.glide_accel && a.accel === b.accel;
 }
 
 /** One check's outcome, per axis. */
@@ -274,7 +289,7 @@ export class ResonanceView {
   state = $state.raw<Seen | null>(null);
   store: ObjectStore;
   last = $state.raw<ResonanceLastResult | null>(null);
-  input = $state<SweepInput>({ from: '', to: '', maxAccel: '', perHz: '' });
+  input = $state<SweepInput>({ from: '', to: '', maxAccel: '', perHz: '', glide: '', glideAccel: '' });
   /** The config's acceleration cap, from a check sent without a lower value. */
   cap = $state<number | null>(null);
   /** The config's band, from a check sent without a range. */
@@ -735,7 +750,7 @@ export class ResonanceView {
     this.applied = { ...this.applied, [axis]: null };
     this.differs = { ...this.differs, [axis]: null };
     try {
-      const r = await this.client.call('resonance.measure', { axis, f_min: ok.band[0], f_max: ok.band[1], max_accel: ok.max_accel, ...(ok.accel_per_hz === undefined ? {} : { accel_per_hz: ok.accel_per_hz }) });
+      const r = await this.client.call('resonance.measure', { axis, f_min: ok.band[0], f_max: ok.band[1], max_accel: ok.max_accel, ...(ok.accel_per_hz === undefined ? {} : { accel_per_hz: ok.accel_per_hz }), ...(ok.glide_distance === undefined ? {} : { glide_distance: ok.glide_distance }), ...(ok.glide_accel === undefined ? {} : { glide_accel: ok.glide_accel }) });
       this.noteDifferences(axis, ok, r.check);
     } catch (e) {
       const m = this.fail(e);

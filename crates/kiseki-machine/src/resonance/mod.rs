@@ -639,6 +639,10 @@ pub struct AxisResult {
     /// or the phase did not fit. Then `unresolved` is set too: a sensor that
     /// clips, or a mode above the range, would go unnoticed.
     pub by_magnitude: bool,
+    /// The run's glide was too slow for its shaking
+    /// ([`crate::excite::GLIDE_SPEED_SURE`]): friction may have shifted the
+    /// modes, so `unresolved` and `flagged` are set.
+    pub slow_glide: bool,
     /// Plot data.
     pub plot: Plot,
 }
@@ -660,6 +664,8 @@ impl AxisResult {
         let when = note.map(|n| format!(" {n}")).unwrap_or_default();
         let what = if self.by_magnitude {
             "; found from the height of the response alone, the remaining vibration is not certain: check with a test print".to_string()
+        } else if self.slow_glide {
+            "; the glide was too slow for this shaking, so friction may have shifted the result: measure again".to_string()
         } else if self.unresolved {
             "; the resonances are poorly resolved, the remaining vibration is not known: check with a test print".to_string()
         } else {
@@ -1058,6 +1064,7 @@ pub fn analyse_keeping(
         flagged,
         unresolved,
         by_magnitude: !joint.phase,
+        slow_glide: false,
         plot,
     })
 }

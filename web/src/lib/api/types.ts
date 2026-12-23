@@ -700,6 +700,9 @@ export interface ResonanceParams {
   f_max?: number;
   max_accel?: number;
   accel_per_hz?: number;
+  /** How far the axis glides back and forth while it shakes, mm; 0: not at all. */
+  glide_distance?: number;
+  glide_accel?: number;
 }
 
 /** The pre-flight's figures (nothing moved). */
@@ -712,6 +715,9 @@ export interface ResonanceCheckResult {
   max_accel: number;
   /** Absent from an older daemon. */
   accel_per_hz?: number;
+  /** Absent from an older daemon, which has no glide; 0: this run has none. */
+  glide_distance?: number;
+  glide_accel?: number;
   peak_velocity: number;
   travel: [number, number];
   start: number;
@@ -771,6 +777,8 @@ export interface ResonanceResult {
   alignment_ms: number;
   /** Fitted to the height of the response alone; absent from an older daemon. */
   by_magnitude?: boolean;
+  /** Why the result is not trusted and what to run instead (a slow glide). */
+  advice?: string;
   plot: ResonancePlot;
   output: string[];
 }

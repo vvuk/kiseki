@@ -70,14 +70,26 @@ fn req(axis: Axis, band: (f64, f64)) -> MeasureRequest {
     }
 }
 
+/// The same with the axis only shaking: for tests of the shaking itself.
+fn no_glide(q: MeasureRequest) -> MeasureRequest {
+    MeasureRequest {
+        glide_distance: Some(0.0),
+        ..q
+    }
+}
+
 /// The excitation's motion after a stop request ends within this, s: the
 /// committed knot intervals (the 250 ms horizon plus at most half a period,
-/// the interval under way), the ramp-down (one period) and the velocity
-/// zeroing (two pieces of `max(τ, 25 ms)`), plus the run's end check and
-/// this test's 10 ms poll.
+/// the interval under way), then the longer of the two parts' stops: the
+/// shaking's run to its next knot, ramp-down (one period) and velocity
+/// zeroing (two pieces of `max(τ, 25 ms)`), or the default glide's from its
+/// highest speed (107 mm/s at 400 mm/s², and two ramps of 25 ms); plus the
+/// run's end check and this test's 10 ms poll.
 fn stop_bound(f: f64) -> f64 {
     let tau = 1.0 / (2.0 * f);
-    0.25 + tau + 2.0 * tau + 2.0 * tau.max(0.025) + 0.03
+    let shake = 3.0 * tau + 2.0 * tau.max(0.025);
+    let glide = 107.4 / 400.0 + 2.0 * 0.025;
+    0.25 + tau + shake.max(glide) + 0.03
 }
 
 /// Whether the queue is idle, polled every 10 ms; the time it took, s.
@@ -310,10 +322,10 @@ fn excitation_runs_at_its_frequency() {
     let r = rig_with(SimPlantSpec::default(), SimAccelSpec::default(), true);
     let _ = r.m.take_captured_segments();
     let res = r.m.resonance_measure(
-        &MeasureRequest {
+        &no_glide(MeasureRequest {
             axis: Some(Axis::X),
             ..MeasureRequest::default()
-        },
+        }),
         &mut |_| {},
     );
     assert!(res.is_ok(), "{res:?}");
@@ -412,13 +424,42 @@ fn excitation_limits_checked_before_moving() {
     assert_eq!(r.m.position().motors, before);
     // Too close to the axis end for the 5 Hz lobes.
     r.m.move_to([Some(1.0), None, None], 100.0).unwrap();
-    refuse(
-        MeasureRequest {
-            axis: Some(Axis::X),
-            ..MeasureRequest::default()
-        },
-        "axis limits",
-    );
+    let x = || MeasureRequest {
+        axis: Some(Axis::X),
+        ..MeasureRequest::default()
+    };
+    refuse(no_glide(x()), "axis limits");
+    refuse(x(), "no room for the glide of 40 mm");
+    // Glide values out of their bounds.
+    for (distance, accel, want) in [
+        (
+            Some(3.0),
+            None,
+            "glide_distance 3 is neither 0 (no glide) nor in 5..=200 mm",
+        ),
+        (Some(f64::NAN), None, "nor in 5..=200"),
+        (Some(-40.0), None, "nor in 5..=200"),
+        (
+            None,
+            Some(50.0),
+            "glide_accel 50 is outside 100..=5000 mm/s²",
+        ),
+        (Some(0.0), Some(f64::INFINITY), "outside 100..=5000"),
+        (
+            None,
+            Some(4000.0),
+            "more than half of resonance-test max-accel",
+        ),
+    ] {
+        refuse(
+            MeasureRequest {
+                glide_distance: distance,
+                glide_accel: accel,
+                ..x()
+            },
+            want,
+        );
+    }
     // Motion queued.
     r.m.queue_move([Some(100.0), None, None], None, 20.0)
         .unwrap();
@@ -454,7 +495,7 @@ fn excitation_limits_checked_before_moving() {
     assert_eq!(c.band, (5.0, 130.0));
     assert_eq!(c.max_accel, 6000.0);
     assert!(
-        (c.segment_rate.0 - 260.0).abs() < 10.0 && c.segment_rate.1 >= 384.0 - 1.0,
+        (c.segment_rate.0 - 265.0).abs() < 10.0 && c.segment_rate.1 >= 384.0 - 1.0,
         "{:?}",
         c.segment_rate
     );
@@ -701,8 +742,9 @@ fn a_rate_that_fills_the_can_path_ends_with_the_remedy() {
 fn doubtful_sample_times_leave_the_phase_out() {
     let r = can_rig(3200, -0.085);
     let (mut rec, mut plot) = (None, None);
+    let q = no_glide(req(Axis::X, (20.0, 130.0)));
     let res =
-        r.m.resonance_measure(&req(Axis::X, (20.0, 130.0)), &mut |p| match p {
+        r.m.resonance_measure(&q, &mut |p| match p {
             MeasureProgress::Recorded(r) => rec = Some(r),
             MeasureProgress::Response(p) => plot = Some(p),
             _ => {}
@@ -810,7 +852,7 @@ fn a_run_sets_how_hard_it_shakes() {
     let with = |k: Option<f64>| {
         r.m.resonance_check(&MeasureRequest {
             accel_per_hz: k,
-            ..req(Axis::X, (30.0, 40.0))
+            ..no_glide(req(Axis::X, (30.0, 40.0)))
         })
     };
     let (a, b) = (with(None).unwrap(), with(Some(150.0)).unwrap());
@@ -821,6 +863,63 @@ fn a_run_sets_how_hard_it_shakes() {
         let e = with(Some(k)).unwrap_err().to_string();
         assert!(e.contains("from 10 to 500"), "{e}");
     }
+}
+
+/// The default glide end to end over the default range ([`glides`]).
+#[test]
+fn a_gliding_axis_gives_the_same_mode() {
+    glides((5.0, 130.0), 150.0, 1.0);
+}
+
+/// The same over short ranges, and near the end of the axis.
+#[test]
+fn a_gliding_axis_gives_the_same_mode_over_short_ranges() {
+    glides((30.0, 60.0), 150.0, 1.0);
+    glides((20.0, 70.0), 250.0, -1.0);
+}
+
+/// A sweep of X from `x` finds the mode as it does without the glide; the
+/// axis is back at its start, travelled the glide's distance `towards` the
+/// roomier side and no further than checked; every device kept 100 ms queued.
+fn glides(band: (f64, f64), x: f64, towards: f64) {
+    let r = rig();
+    r.m.move_to([Some(x), None, None], 100.0).unwrap();
+    let x0 = r.sim.toolhead()[0];
+    let clk = r.sim.clock().clone();
+    let q = req(Axis::X, band);
+    let ((lo, hi), res) = std::thread::scope(|s| {
+        let h = clk
+            .spawn_scoped(s, "measure", || r.m.resonance_measure(&q, &mut |_| {}))
+            .unwrap();
+        let (mut lo, mut hi) = (0.0f64, 0.0f64);
+        for _ in 0..3000 {
+            clk.sleep(Duration::from_millis(2));
+            let at = r.sim.toolhead()[0] - x0;
+            (lo, hi) = (lo.min(at), hi.max(at));
+        }
+        ((lo, hi), h.join().unwrap().unwrap())
+    });
+    let c = &res.check;
+    assert_eq!((c.glide_distance, c.glide_accel), (40.0, 400.0));
+    assert!(
+        lo >= c.travel.0 - 0.0126 && hi <= c.travel.1 + 0.0126,
+        "{lo} {hi} {c:?}"
+    );
+    let far = if towards > 0.0 { hi } else { -lo };
+    assert!((38.0..42.5).contains(&far), "{lo} {hi}");
+    assert!((r.sim.toolhead()[0] - x0).abs() < 1e-9);
+    let m = res.result.modes[0];
+    eprintln!(
+        "{band:?}: {m:?} {:?} {lo:.2}..{hi:.2}",
+        res.result.orientation
+    );
+    assert!((m.frequency / 48.0 - 1.0).abs() < 0.01, "{m:?}");
+    assert!((m.damping - 0.08).abs() < 0.01, "{m:?}");
+    assert!(!res.result.unresolved);
+    assert!((res.result.orientation.scale - 1.0).abs() < 0.03);
+    let st = r.m.motion_stats();
+    assert!(st.min_buffered[0] >= 0.1, "{:?}", st.min_buffered);
+    assert_eq!(st.below_guarantee[0], 0.0);
 }
 
 /// Section 5's `measure_low_mode`: 25 Hz, ζ 0.1, the full default sweep:
@@ -1162,14 +1261,29 @@ fn leaving_ready_during_the_rest_ends_the_run_at_once() {
 /// start).
 #[test]
 fn a_stop_in_the_ramp_up_and_low_band_stays_inside_the_checked_travel() {
-    stops_inside((5.0, 130.0), &[0.5, 1.03, 1.1, 1.2, 1.3, 1.45, 1.7, 3.5]);
+    let phases = [0.5, 1.03, 1.1, 1.2, 1.3, 1.45, 1.7, 3.5];
+    stops_inside(no_glide(req(Axis::X, (5.0, 130.0))), &phases);
+}
+
+/// The same with the glide: in the time before the shaking, across a whole
+/// cycle of the glide at the low end (at rest, at full speed either way, at
+/// the turns), and higher up.
+#[test]
+fn a_stop_of_a_gliding_sweep_stays_inside_the_checked_travel() {
+    let phases = [1.02, 1.1, 1.35, 1.7, 2.0, 2.3];
+    stops_inside(req(Axis::X, (5.0, 130.0)), &phases);
 }
 
 /// The same in the middle of a band (a sweep from 25 Hz: its first lobes
 /// and 30 Hz).
 #[test]
 fn a_stop_mid_band_stays_inside_the_checked_travel() {
-    stops_inside((25.0, 40.0), &[1.05, 3.5]);
+    for q in [
+        req(Axis::X, (25.0, 40.0)),
+        no_glide(req(Axis::X, (25.0, 40.0))),
+    ] {
+        stops_inside(q, &[1.05, 3.5]);
+    }
 }
 
 /// [`a_stop_in_the_ramp_up_and_low_band_stays_inside_the_checked_travel`]
@@ -1177,16 +1291,22 @@ fn a_stop_mid_band_stays_inside_the_checked_travel() {
 /// stop) and its closing (the sweep complete).
 #[test]
 fn a_stop_at_the_top_of_a_band_stays_inside_the_checked_travel() {
-    stops_inside((120.0, 130.0), &[1.02, 3.0]);
+    stops_inside(no_glide(req(Axis::X, (120.0, 130.0))), &[1.02, 3.0]);
 }
 
-fn stops_inside(band: (f64, f64), phases: &[f64]) {
+/// The same with the glide.
+#[test]
+fn a_stop_of_a_glide_at_the_top_of_a_band_stays_inside_the_checked_travel() {
+    stops_inside(req(Axis::X, (120.0, 130.0)), &[3.0]);
+}
+
+fn stops_inside(q: MeasureRequest, phases: &[f64]) {
     let clk_sleep = Duration::from_millis(1);
-    let band = &band;
+    let band = &(q.f_min.unwrap(), q.f_max.unwrap());
     let mut worst = (0.0f64, 0.0f64);
     {
         let probe = rig();
-        let c = probe.m.resonance_check(&req(Axis::X, *band)).unwrap();
+        let c = probe.m.resonance_check(&q).unwrap();
         drop(probe);
         let mut phases = phases.to_vec();
         if band.0 > 100.0 {
@@ -1203,7 +1323,7 @@ fn stops_inside(band: (f64, f64), phases: &[f64]) {
             let clk = r.sim.clock().clone();
             let x0 = r.sim.toolhead()[0];
             let (mut lo, mut hi) = (0.0f64, 0.0f64);
-            let (res, _) = measure_timed(&r, &req(Axis::X, *band), Duration::ZERO, |r| {
+            let (res, _) = measure_timed(&r, &q, Duration::ZERO, |r| {
                 let t0 = clk.now();
                 let mut aborted = false;
                 for _ in 0..200_000 {
@@ -1286,7 +1406,7 @@ fn the_next_move_after_a_stop_plans_from_the_motors() {
     r.m.wait_idle().unwrap();
     let (res, _) = measure_timed(
         &r,
-        &req(Axis::X, (5.0, 30.0)),
+        &no_glide(req(Axis::X, (5.0, 30.0))),
         Duration::from_millis(1300),
         |r| {
             r.m.abort();
@@ -1563,4 +1683,34 @@ fn a_stage_waits_for_a_measurement_to_end() {
     );
     res.unwrap();
     install(&r).unwrap();
+}
+
+/// A glide too slow for its shaking: the result is not trusted however good
+/// the fit, and says which run is, which then passes.
+#[test]
+fn a_slow_glide_is_not_trusted() {
+    let r = rig();
+    let q = MeasureRequest {
+        accel_per_hz: Some(225.0),
+        ..req(Axis::X, (5.0, 100.0))
+    };
+    let res = r.m.resonance_measure(&q, &mut |_| {}).unwrap();
+    assert!(res.result.unresolved && res.result.flagged && res.result.slow_glide);
+    let advice = res.advice.unwrap();
+    assert!(
+        advice.starts_with("the glide was too slow for this shaking")
+            && advice.contains("measure again with `ks resonance measure x --accel-per-hz 225 --glide-accel 1800 --from 5 --to 100`"),
+        "{advice}"
+    );
+    assert!(res.result.config_text(None).contains("glide was too slow"));
+    let next = MeasureRequest {
+        glide_accel: Some(1800.0),
+        ..q
+    };
+    let res = r.m.resonance_measure(&next, &mut |_| {}).unwrap();
+    assert!(
+        !res.result.unresolved && res.advice.is_none(),
+        "{:?}",
+        res.result.modes
+    );
 }

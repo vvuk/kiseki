@@ -14,6 +14,7 @@
 
 use super::fft::Complex;
 use super::*;
+use crate::excite::{Glide, Schedule};
 use crate::shaping::residual;
 
 const G: f64 = 9806.65; // mm/s² per g
@@ -1759,36 +1760,200 @@ fn no_resonance_says_what_the_response_looks_like() {
     assert!(why.text(150.0).contains("goes no higher"));
 }
 
-/// A mode at `f` whose mass is held by friction: a spring of `1.6 k` that
-/// slips at `fc` (mm/s² of the mass), as the head on its rail. The commanded
-/// acceleration is `gain` times the default sweep's.
-fn record_with_friction(f: f64, zeta: f64, fc: f64, gain: f64) -> Rec {
-    const OVER: usize = 16;
-    let chirp = Chirp::default_sweep();
-    let count = ((chirp.end() + 0.5) * FS) as usize;
-    let w = std::f64::consts::TAU * f;
-    let (k, c, h) = (w * w, 2.0 * zeta * w, 1.0 / (FS * OVER as f64));
-    let slip = fc / (1.6 * k);
-    let (mut xm, mut vm, mut x, mut v, mut q) = (0.0, 0.0, 0.0, 0.0, 0.0f64);
-    let mut y = Vec::with_capacity(count);
-    for i in 0..count {
-        let mut a = 0.0;
-        for j in 0..OVER {
-            let u = gain * chirp.at((i as f64 + j as f64 / OVER as f64) / FS);
-            xm += vm * h + u * h * h / 2.0;
-            vm += u * h;
-            a = k * (xm - x) + c * (vm - v) - 1.6 * k * q;
-            v += a * h;
-            x += v * h;
-            q = (q + v * h).clamp(-slip, slip);
+/// A head of one mode that friction holds: `fc` mm/s² of it, reached over a
+/// short elastic stretch. `slip`: the part of the belt's stiffness that gives
+/// way, and at what acceleration of the head: the mode's frequency then falls
+/// as it is shaken harder.
+#[derive(Debug, Clone, Copy)]
+struct Sticky {
+    f: f64,
+    zeta: f64,
+    fc: f64,
+    slip: Option<(f64, f64)>,
+}
+
+impl Sticky {
+    /// Its response to the commanded acceleration `u`, for `end` s.
+    fn record(&self, u: &dyn Fn(f64) -> f64, end: f64) -> Rec {
+        const OVER: usize = 16;
+        let count = ((end + 0.5) * FS) as usize;
+        let w = std::f64::consts::TAU * self.f;
+        let (k, c, h) = (w * w, 2.0 * self.zeta * w, 1.0 / (FS * OVER as f64));
+        let stretch = self.fc / (1.6 * k);
+        let (part, most) = self.slip.unwrap_or((0.0, 0.0));
+        let give = if part > 0.0 { most / (part * k) } else { 0.0 };
+        let (mut xm, mut vm, mut x, mut v) = (0.0, 0.0, 0.0, 0.0);
+        let (mut q, mut s) = (0.0f64, 0.0f64);
+        let mut y = Vec::with_capacity(count);
+        for i in 0..count {
+            let mut a = 0.0;
+            for j in 0..OVER {
+                let u = u((i as f64 + j as f64 / OVER as f64) / FS);
+                xm += vm * h + u * h * h / 2.0;
+                vm += u * h;
+                s = (s + (vm - v) * h).clamp(-give, give);
+                a = (1.0 - part) * k * (xm - x) + part * k * s + c * (vm - v) - 1.6 * k * q;
+                v += a * h;
+                x += v * h;
+                q = (q + v * h).clamp(-stretch, stretch);
+            }
+            y.push(a);
         }
-        y.push(a);
+        let times: Vec<f64> = (0..count).map(|i| i as f64 / FS).collect();
+        Rec {
+            accel: sense(&y, &Sensor::default()),
+            commanded: times.iter().map(|t| u(*t)).collect(),
+            times,
+        }
     }
-    let times: Vec<f64> = (0..count).map(|i| i as f64 / FS).collect();
-    Rec {
-        accel: sense(&y, &Sensor::default()),
-        commanded: times.iter().map(|t| gain * chirp.at(*t)).collect(),
-        times,
+
+    /// On the schedule a run really has: `slope` mm/s² per Hz, with a glide
+    /// of `(distance, accel)`.
+    fn sweep(&self, band: (f64, f64), slope: f64, glide: Option<(f64, f64)>) -> Rec {
+        let cap = 21_000.0;
+        let s = match glide {
+            Some((distance, accel)) => {
+                Schedule::gliding(band, cap, slope, &Glide { distance, accel })
+            }
+            None => Schedule::sweep(band, cap, slope),
+        }
+        .unwrap();
+        self.record(&|t| s.accel_at(t), s.duration())
+    }
+}
+
+fn record_with_friction(f: f64, zeta: f64, fc: f64, gain: f64) -> Rec {
+    let chirp = Chirp::default_sweep();
+    let head = Sticky {
+        f,
+        zeta,
+        fc,
+        slip: None,
+    };
+    head.record(&|t| gain * chirp.at(t), chirp.end())
+}
+
+/// The frequency range of the friction tests.
+const WIDE: (f64, f64) = (5.0, 150.0);
+
+fn wide(r: &Rec) -> Result<AxisResult, Refusal> {
+    analyse(Axis::X, &r.rec(), &Options::new(WIDE.0, WIDE.1))
+}
+
+const DEFAULT_GLIDE: Option<(f64, f64)> = Some((
+    kiseki_config::accelerometer::RESONANCE_GLIDE_DISTANCE,
+    kiseki_config::accelerometer::RESONANCE_GLIDE_ACCEL,
+));
+
+/// The run that is refused for friction gives the mode once the axis glides,
+/// on the schedule a run has and at the same strength: within 1 % of its
+/// frequency, with the scale and the low-frequency gain of a free axis.
+#[test]
+fn the_default_glide_finds_the_mode_that_friction_hid() {
+    let head = Sticky {
+        f: 68.0,
+        zeta: 0.05,
+        fc: 5400.0,
+        slip: None,
+    };
+    let e = wide(&head.sweep(WIDE, 75.0, None)).unwrap_err();
+    assert!(matches!(e, Refusal::Friction { .. }), "{e}");
+    for (f, zeta, fc) in [
+        (68.0, 0.05, 2000.0),
+        (68.0, 0.05, 5400.0),
+        (68.0, 0.05, 15_000.0),
+        (68.0, 0.1, 5400.0),
+        (40.0, 0.05, 9000.0),
+        (130.0, 0.05, 5400.0),
+    ] {
+        let head = Sticky {
+            f,
+            zeta,
+            fc,
+            slip: None,
+        };
+        let a = wide(&head.sweep(WIDE, 75.0, DEFAULT_GLIDE)).unwrap();
+        show(&a);
+        let m = a.modes[0];
+        assert!(
+            rel(m.frequency, f) < 0.01 && !a.unresolved,
+            "{head:?}: {m:?}"
+        );
+        // Friction still takes a little of the peak.
+        assert!(
+            m.damping >= zeta && m.damping < zeta + 0.025,
+            "{head:?}: {m:?}"
+        );
+        assert!((a.orientation.scale - 1.0).abs() < 0.02, "{head:?}");
+        assert!(a.orientation.residual < 0.15, "{:?}", a.orientation);
+    }
+}
+
+/// A belt that gives way as it is shaken harder: the glide frees the head,
+/// and the frequency found is the one this strength gives on a head without
+/// friction, lower for a stronger run, as it is without friction.
+#[test]
+fn a_mode_that_falls_with_strength_is_measured_at_that_strength() {
+    let head = |fc: f64| Sticky {
+        f: 72.0,
+        zeta: 0.05,
+        fc,
+        slip: Some((0.4, 6000.0)),
+    };
+    let e = wide(&head(5400.0).sweep(WIDE, 75.0, None)).unwrap_err();
+    assert!(matches!(e, Refusal::Friction { .. }), "{e}");
+    let mut last = f64::INFINITY;
+    for slope in [75.0, 150.0, 225.0] {
+        let at = |fc: f64| {
+            let a = wide(&head(fc).sweep(WIDE, slope, DEFAULT_GLIDE)).unwrap();
+            show(&a);
+            a.modes[0].frequency
+        };
+        let (free, stuck) = (at(1e-3), at(5400.0));
+        assert!(rel(stuck, free) < 0.05, "{slope}: {stuck} for {free}");
+        assert!(stuck < last - 2.0, "{slope}: {stuck}");
+        last = stuck;
+    }
+}
+
+/// The glide leaves the analysis of a free axis alone: orientation, scale,
+/// coherence and mode as without it, over the whole range and a short one.
+#[test]
+fn a_glide_does_not_disturb_the_analysis() {
+    let plant = Plant::Single {
+        f: 48.0,
+        zeta: 0.08,
+    };
+    for band in [WIDE, (30.0, 60.0)] {
+        let run = |s: Schedule| {
+            let count = ((s.duration() + 0.5) * FS) as usize;
+            let times: Vec<f64> = (0..count).map(|i| i as f64 / FS).collect();
+            let r = Rec {
+                accel: sense(
+                    &simulate(plant, &|t| s.accel_at(t), FS, 5, count),
+                    &Sensor::default(),
+                ),
+                commanded: times.iter().map(|t| s.accel_at(*t)).collect(),
+                times,
+            };
+            analyse(Axis::X, &r.rec(), &Options::new(band.0, band.1)).unwrap()
+        };
+        let still = run(Schedule::sweep(band, 6000.0, 75.0).unwrap());
+        for distance in [40.0, -40.0] {
+            let g = Glide {
+                distance,
+                accel: 400.0,
+            };
+            let a = run(Schedule::gliding(band, 6000.0, 75.0, &g).unwrap());
+            let (m, n) = (a.modes[0], still.modes[0]);
+            println!("{band:?}: {m:?} {:?}", a.orientation);
+            assert!(!a.unresolved && rel(m.frequency, n.frequency) < 0.002);
+            assert!((m.damping - n.damping).abs() < 0.002, "{m:?} {n:?}");
+            assert!(rel(a.orientation.scale, still.orientation.scale) < 0.01);
+            assert!(a.orientation.residual < 0.02, "{:?}", a.orientation);
+            let least = a.plot.coherence.iter().fold(1.0, |m: f64, c| m.min(*c));
+            assert!(least > 0.9, "{least}");
+        }
     }
 }
 

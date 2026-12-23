@@ -390,8 +390,12 @@ says how far that axis is.
    **Raise Z to 10 mm**. **Check** asks the daemon what the measurement
    would do; nothing moves. Under **Range and strength** you can
    set another frequency range than the config's `resonance-test`, wider
-   or narrower, from 5 to 150 Hz, and a strength: how hard it shakes,
-   for a head that sticks. The acceleration limit can only be lowered,
+   or narrower, from 5 to 150 Hz, and a strength: how hard it shakes.
+   The glide is a slow travel back and forth under the shaking, about
+   40 mm to the side with more room, which keeps friction from holding the
+   head; a glide distance of 0 turns it off. A glide less than 8 times as
+   fast as the shaking gives a result that is not offered to apply, with
+   the run to do instead. The acceleration limit can only be lowered,
    never raised above the config's (without a `max-accel` there, the
    printer's). Write numbers with digits
    and a decimal point.
@@ -399,7 +403,7 @@ says how far that axis is.
    how far, and asks before it starts. A check is good for 60 s, and is dropped sooner when anything
    moves or changes. Check again then. If the daemon's figures for the run
    differ from the ones announced, a red box says how. **Stop the
-   measurement** ends the shaking within about a second, without a fault
+   measurement** ends the shaking within about 1.5 s, without a fault
    and without a result.
 4. **Result**: the resonance, the suggested shaper, and a plot of the
    response before and after each shaper. **Apply** uses the shaper from

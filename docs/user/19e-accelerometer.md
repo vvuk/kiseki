@@ -46,8 +46,27 @@ These are the limits you can set in `resonance-test`:
 |---|---|---|
 | `max-accel` | the printer's `max-accel` | The hardest shake allowed, in mm/s². |
 | `accel-per-hz` | 75 | How hard the sweep shakes, from 10 to 500: at each frequency the acceleration is this times the frequency, in mm/s², up to `max-accel`. With 75 it is 7500 mm/s² at 100 Hz. |
+| `glide-distance` | 40 | How far the axis glides slowly back and forth while it shakes, from one turn to the other, in mm: from 5 to 200, or 0 for no glide. |
+| `glide-accel` | 400 | The highest acceleration of the glide, in mm/s², from 100 to 5000. It counts towards `max-accel`. |
 | `frequency-range` | `5 130` | The range of the sweep, in Hz: anything from 5 to 150. A run can use another range. |
 | `sample-rate` | 1600 | Readings per second: 800, 1600 or 3200. 3200 needs an ADXL345 on a hardware SPI bus: the LIS2DW12 has no such rate, and a bus that the board file marks `peripheral="none"` is too slow. |
+
+The **glide** keeps friction out of the measurement. A head at rest needs
+a push before it starts to move, and the small shakes of a sweep can be
+too weak for that. While the head glides, friction only pulls steadily one
+way. For that the glide has to be clearly faster than the shaking. Its top
+speed is about 0.85 times the square root of distance times acceleration:
+107 mm/s with the defaults. The shaking reaches `accel-per-hz` divided by
+8: 9.4 mm/s with 75. A glide of less than twice that speed is refused, and
+so is one that turns so often that its own motion would reach into the
+sweep.
+
+A result can be trusted only from a glide at least 8 times as fast as the
+shaking. A slower one still lets the head stop and turn round in much of
+each pass, and the friction then moves the resonance, by up to 18 % in a
+friction model, without showing in the fit. Such a run gives its figures,
+but `apply` refuses them and the output names the run to do instead. With
+the default glide this concerns an `accel-per-hz` above 107.
 
 Build and flash the board's firmware again after you add the sensor. A
 sensor on the printer's own computer needs no firmware.
@@ -92,6 +111,11 @@ Home the axis you want to measure, move the toolhead to the middle of the
 bed, and raise Z well clear of the bed. Only the measured axis has to be
 homed. Nothing checks Z for you.
 
+With the default glide the measured axis travels about 40 mm to one side
+of where it starts, the side with more room, and a few millimetres to the
+other. It needs about 46 mm in all, margins included. From the middle, an
+axis of 90 mm is long enough. Keep that path clear.
+
 First ask what the measurement would do. This moves nothing:
 
 ```sh
@@ -99,8 +123,8 @@ ks resonance check x
 ```
 
 ```text
-X: sweep 5 to 130 Hz in 62.7 s at up to 6000 mm/s², accelerometer `toolhead` on `tool` at 1600 Hz (answered, chip id 0xe5)
-travel -5.01 to +0.00 mm from 150.00 and peak 30.5 mm/s (a stop at any moment included), 260 of 762 segments/s, smallest lobe 1.18 microsteps
+X: sweep 5 to 130 Hz in 63.3 s at 75 mm/s² per Hz, up to 6000 mm/s², gliding 40 mm at 400 mm/s², accelerometer `toolhead` on `tool` at 1600 Hz (answered, chip id 0xe5)
+travel -3.46 to +40.20 mm from 150.00 and peak 129.2 mm/s (a stop at any moment included), 270 of 762 segments/s, smallest lobe 1.10 microsteps
 ```
 
 A sensor that does not answer is refused here. The travel and the peak
@@ -116,12 +140,14 @@ ks resonance measure y
 ```
 
 Each takes a little over a minute. The axis shakes and buzzes, rising in
-pitch, and ends where it began.
+pitch, while it glides back and forth, and ends where it began.
 
 | option | does |
 |---|---|
 | `--from HZ`, `--to HZ` | Sweep another range than the config's, from 5 to 150 Hz. Keep the expected resonance inside it. |
 | `--accel-per-hz N` | Shake harder or softer than the config's `accel-per-hz`. |
+| `--glide-distance MM` | Glide another distance than the config's; 0 turns the glide off. |
+| `--glide-accel MM/S2` | Glide with another acceleration. More makes the glide faster. |
 | `--max-accel MM/S2` | Lower the acceleration limit. |
 | `--accel NAME` | Use another sensor than the one `resonance-test` names for the axis. |
 
@@ -130,7 +156,7 @@ gentle for the motors to follow, it is refused, and the message says
 which `max-accel` to set in `resonance-test`:
 
 ```text
-X would move less than one microstep (0.0125 mm) above 40.8 Hz at resonance-test max-accel 500 mm/s²: set resonance-test max-accel to at least 5070 mm/s² to reach 130 Hz, or measure up to 40 Hz
+X would move less than one microstep (0.0125 mm) above 40.8 Hz at resonance-test max-accel 500 mm/s²: set resonance-test max-accel to at least 5470 mm/s² to reach 130 Hz, or measure up to 40 Hz
 ```
 
 `max-accel` in `resonance-test` may be higher than your printing limit. A
@@ -146,12 +172,12 @@ does the same step by step
 ```text
 X: resonance 48.0 Hz, damping 0.081, peak gain 6.3
 type       Hz  damping  remaining  worst ±5%    length    corner
-zv       47.9     0.08       <1 %        7 %   10.5 ms  0.052 mm  <- suggested
+zv       48.0     0.08       <1 %        7 %   10.5 ms  0.052 mm  <- suggested
 mzv      47.8     0.08       <1 %        4 %   15.7 ms  0.079 mm
-zvd      47.9     0.08       <1 %       <1 %   20.9 ms  0.105 mm
-40971 samples, 0 lost, 0 FIFO overflows, alignment within 1.6 ms, scale 1.00
+zvd      48.0     0.08       <1 %       <1 %   20.9 ms  0.105 mm
+42355 samples, 0 lost, 0 FIFO overflows, alignment within 0.6 ms, scale 1.00
 not in force yet: `resonance apply x` uses the suggested shaper and saves it. As config text:
-axis "x" { input-shaper "zv" frequency=47.9 damping=0.08 }   // measured, remaining vibration under 1 %, at most 7 % if the resonances are up to 5 % off
+axis "x" { input-shaper "zv" frequency=48.0 damping=0.08 }   // measured, remaining vibration under 1 %, at most 7 % if the resonances are up to 5 % off
 ```
 
 This run is from the simulator, with `--from 20 --to 70`.
@@ -189,6 +215,9 @@ refused during a print. It uses the latest measurement of the axis:
 * If that measurement gave no result, because it was stopped or refused,
   `apply` is refused. It does not fall back to an older one; measure
   again.
+* If the glide was [too slow](#the-config) for the shaking, friction may
+  have shifted the result, and `apply` is refused with the run to do
+  instead.
 * If the resonances were poorly resolved, or found from the height of the
   response alone, no figure backs the suggestion
   and `apply` is refused. Judge the line that `resonance last` shows, and
@@ -203,9 +232,9 @@ restarts. `last` and `apply` then say that the result was cleared.
 
 ### Stopping it
 
-* `ks abort`, from a second terminal, stops the shaking within about a
-  second. The toolhead stays where the stop leaves it, up to about 5 mm
-  from the start on the default range, and the message says how far. The
+* `ks abort`, from a second terminal, stops the shaking within about
+  1.5 s (0.7 s with the default glide). The toolhead stays where the stop leaves it, at most as far from
+  the start as the travel that `check` shows, and the message says how far. The
   axes stay homed, there is no fault, and there is no result. If the
   sweep had already finished, the toolhead is back at its start; the
   recording runs on for 2 s after that, and an abort then only ends it
@@ -287,8 +316,11 @@ start a measurement.
 | the message contains | do this |
 |---|---|
 | `not homed` | Home the axis. |
+| `no room for the glide` | The glide does not fit where the axis is. Move the axis as the message says, or use the `--glide-distance` it names: a shorter glide, or 0 for none. |
+| `too slow to keep friction`, `turns … times a second, too often` | The glide would not help. Use the `--glide-distance` or the `--glide-accel` the message names. |
+| `more than half of … too little for the shaking` | The glide's acceleration is too high for this `max-accel`. Lower it with `--glide-accel`, or raise `max-accel`. |
 | `towards its maximum first`, `towards its minimum first` | The sweep, a stop during it and a margin (1 mm, more for a stronger shake) do not fit there. Move by the amount the message names. |
-| `reaches … mm/s, above the velocity limit` | A stop early in the sweep is faster than the sweep itself (30.5 mm/s on the default range). Start higher, with the `--from` the message names; a lower `--max-accel` does not help. If you raised `accel-per-hz`, lower it. Or raise the axis's `max-velocity` if it is set very low. |
+| `reaches … mm/s, above the velocity limit` | If the message names a `--glide-distance`, use that. Without a glide: a stop early in the sweep is faster than the sweep itself (30.5 mm/s on the default range). Start higher, with the `--from` the message names; a lower `--max-accel` does not help. If you raised `accel-per-hz`, lower it. Or raise the axis's `max-velocity` if it is set very low. |
 | `axis is too short` | Start higher, with the `--from` the message names. If it names none, the axis cannot be measured over that range. |
 | `less than one microstep` | Raise `resonance-test max-accel`, the `--max-accel` you gave or `accel-per-hz`, or lower `--to`, as the message says. |
 | `did not answer its configuration` | The sensor is missing, unplugged, or not in the board's firmware. |
@@ -298,9 +330,10 @@ start a measurement.
 | `above its max-accel` | Lower `resonance-test max-accel`. |
 | `this firmware image has no accelerometer` | Build the board's firmware with the accelerometer. |
 | `bus error`, `sent nothing for 500 ms` | Check the sensor's cable. |
-| `do not follow the motion`, `follows the motion at only` | Check that the sensor is fixed firmly to what moves, and check the wiring. |
+| `do not follow the motion`, `follows the motion at only` | Check that the sensor is fixed firmly to what moves, and check the wiring. Friction can cause this too: if the message goes on to name a command, run it. |
+| `the glide was too slow for this shaking` | Run the command the message gives: a faster or longer glide, or weaker shaking where no faster glide fits. |
 | `no resonance found`, `still rising at` | The axis resonates above the range. Widen it, at most to 150 Hz. |
-| `the shaking was too weak to overcome friction` | The head stuck instead of moving with the motors, so nothing is known about its resonance. Measure again with the `--accel-per-hz` the message gives, and raise `max-accel` first if it says so. If it stays, check that the head starts moving without a firm push (grease the rail) and that the belts are tight. |
+| `the shaking was too weak to overcome friction` | The head stuck instead of moving with the motors, so nothing is known about its resonance. Run the command the message gives. After a run without the glide that is one with it; after a run with it, a faster glide or a higher `--accel-per-hz`. Raise `max-accel` first if it says so. If it stays, check that the head starts moving without a firm push (grease the rail) and that the belts are tight. |
 | `no resonance found`, `only a weak peak` | The axis hardly rings, so an input shaper would change little. |
 | `no resonance found`, `does not have the shape of a resonance` | Look at the response. Check for loose parts, and that the sensor is fixed firmly. |
 | `no resonance found`, `the response is flat` | The axis is stiff over this range. Widen it if it can be wider. |

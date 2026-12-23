@@ -4661,6 +4661,36 @@
           "unit": "mm/s^2/Hz"
         },
         {
+          "count": 1,
+          "default": 40,
+          "help": "How far the axis glides slowly back and forth while it shakes, so that friction does not hold the head: 5 to 200, from one turn to the other; 0: no glide",
+          "many": false,
+          "name": "glide-distance",
+          "range": [
+            0.0,
+            200.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "mm"
+        },
+        {
+          "count": 1,
+          "default": 400,
+          "help": "The glide's acceleration: more makes it faster",
+          "many": false,
+          "name": "glide-accel",
+          "range": [
+            100.0,
+            5000.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "mm/s^2"
+        },
+        {
           "count": 2,
           "help": "Sweep band, min max: 5 <= min < max <= min(150, sample-rate / 4) (default 5 130)",
           "many": false,

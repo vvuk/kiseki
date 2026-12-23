@@ -203,14 +203,18 @@ describe('resonance section', () => {
     type('to', '70');
     type('accel', '4000');
     type('per-hz', '150');
+    type('glide', '0');
+    type('glide-accel', '800');
     flushSync();
     p.b('check-y')!.click();
-    expect(p.s.last('resonance.check').params).toEqual({ axis: 'y', f_min: 20, f_max: 70, max_accel: 4000, accel_per_hz: 150 });
+    expect(p.s.last('resonance.check').params).toEqual({ axis: 'y', f_min: 20, f_max: 70, max_accel: 4000, accel_per_hz: 150, glide_distance: 0, glide_accel: 800 });
     replay(p.s, 'resonance.check', 'check-narrow');
     await tick();
     p.axis('x');
     type('accel', '');
     type('per-hz', '');
+    type('glide', '');
+    type('glide-accel', '');
     flushSync();
     p.b('check-x')!.click();
     expect(p.s.last('resonance.check').params).toEqual({ axis: 'x', f_min: 20, f_max: 70 });
@@ -397,6 +401,13 @@ describe('resonance section', () => {
     expect(p.q('unresolved-x')!.textContent).toContain('height of the response alone');
     const shown = [...document.querySelectorAll('input, textarea')].map((e) => (e as HTMLInputElement).value);
     expect(shown).toContain(r.config_text);
+    expect(p.q(`apply-x-${r.candidates[r.suggested].shaper}`)).toBeNull();
+  });
+
+  it('a slow glide: why it is not applied, and what to run', async () => {
+    const r = { ...unresolved(), advice: 'the glide was too slow for this shaking: measure again with `ks resonance measure x --glide-accel 1800`' };
+    const p = await page(await rig(state(), lastWith({ result: r })));
+    expect(p.q('unresolved-x')!.textContent).toContain('--glide-accel 1800');
     expect(p.q(`apply-x-${r.candidates[r.suggested].shaper}`)).toBeNull();
   });
 

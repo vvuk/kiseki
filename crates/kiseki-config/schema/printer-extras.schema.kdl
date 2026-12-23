@@ -44,6 +44,8 @@ node "resonance-test" parent="" {
     doc "config.md#accelerometer-and-resonance-test"
     value "max-accel" type="f64" unit="mm/s^2" range="0..50000" help="The sweep's acceleration cap, above 0 (default: the kinematics max-accel)"
     value "accel-per-hz" type="f64" unit="mm/s^2/Hz" default=75 range="10..500" help="How hard the sweep shakes: its acceleration at a frequency is this times the frequency, up to max-accel. Raise it when the head sticks."
+    value "glide-distance" type="f64" unit="mm" default=40 range="0..200" help="How far the axis glides slowly back and forth while it shakes, so that friction does not hold the head: 5 to 200, from one turn to the other; 0: no glide"
+    value "glide-accel" type="f64" unit="mm/s^2" default=400 range="100..5000" help="The glide's acceleration: more makes it faster"
     value "frequency-range" type="f64" unit="Hz" count=2 help="Sweep band, min max: 5 <= min < max <= min(150, sample-rate / 4) (default 5 130)"
     value "sample-rate" type="u32" unit="Hz" enum="800 1600 3200" default=1600 help="Accelerometer sample rate: 800, 1600 or 3200 (a LIS2DW12: 800 or 1600)"
     example #"""

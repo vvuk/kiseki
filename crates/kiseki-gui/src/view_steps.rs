@@ -813,9 +813,14 @@ impl St {
             if !modes.is_empty() {
                 full.push_str(&format!(" Resonances: {modes}."));
             }
-            full.push_str(" Apply uses this shaper from now on and saves it.");
+            if r.advice.is_none() {
+                full.push_str(" Apply uses this shaper from now on and saves it.");
+            }
             let mut short = line;
-            if flagged {
+            if let Some(advice) = &r.advice {
+                full.push_str(&format!(" Not applied: {advice}."));
+                short.push_str(" Glide too slow: measure again.");
+            } else if flagged {
                 full.push_str(
                     " The measurement is flagged: look at its plot in the web interface.",
                 );

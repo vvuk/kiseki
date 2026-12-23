@@ -214,6 +214,7 @@ fn plan(c: f64, a_cap: f64, band: (f64, f64)) -> Plan {
         band,
         a_cap,
         slope: SLOPE,
+        glide: None,
         a_cap_from: "resonance-test max-accel".into(),
         config_cap: None,
         position: 117.5,
@@ -643,7 +644,21 @@ fn the_extremes_fit_the_wire_and_the_mirror_is_bit_exact() {
             }
             Ok(ck) => eprintln!("{name}: peak {:.2} mm/s", ck.peak_velocity),
         }
-        for (what, sched) in [("sweep", s.clone()), ("worst stop", s.stop_after(worst_k))] {
+        let mut scheds = vec![("sweep", s.clone()), ("worst stop", s.stop_after(worst_k))];
+        if c[0] <= 200.0 {
+            // With a glide, and a stop of it at full speed in the sweep.
+            let g = Glide {
+                distance: -40.0,
+                ..GLIDE
+            };
+            let s = Schedule::gliding(band, cap, SLOPE, &g).unwrap();
+            let fast = (s.sweep_end / 2..s.sweep_end)
+                .max_by(|a, b| s.knots[*a].gv.abs().total_cmp(&s.knots[*b].gv.abs()))
+                .unwrap();
+            let stop = s.stop_after(fast);
+            scheds.extend([("gliding sweep", s), ("stop of a glide", stop)]);
+        }
+        for (what, sched) in scheds {
             let segs =
                 emit_all(&sched, &c, start).unwrap_or_else(|e| panic!("{name} {what}: {}", e.0));
             for (slot, segs) in segs.iter().enumerate() {
@@ -697,4 +712,467 @@ fn the_extremes_fit_the_wire_and_the_mirror_is_bit_exact() {
             }
         }
     }
+}
+
+const GLIDE: Glide = Glide {
+    distance: 40.0,
+    accel: 400.0,
+};
+
+/// The glide's own shape: from turn to turn the distance asked for, the
+/// speed of [`Glide::speed`], its full acceleration at every turn, at rest
+/// where it started at the end, and little left of it from 5 Hz on.
+#[test]
+fn a_glide_has_the_distance_and_speed_asked_for() {
+    for (distance, accel) in [(40.0, 400.0), (-40.0, 400.0), (5.0, 100.0), (200.0, 5000.0)] {
+        let g = Glide { distance, accel };
+        let (passes, total) = g.passes(3.0);
+        assert!(passes % 2 == 0 && total >= 3.0, "{passes} {total}");
+        let k = g.knots(passes);
+        assert!((k.last().unwrap().0 - total).abs() < 1e-12);
+        let (mut v, mut p, mut top) = (0.0, 0.0, 0.0f64);
+        let mut turns = Vec::new();
+        for w in k.windows(2) {
+            let ((t0, a0), (t1, a1)) = (w[0], w[1]);
+            let d = t1 - t0;
+            let (v0, p0) = (v, p);
+            (v, p) = advance(v, p, a0, a1, d);
+            if a0 == a1 && v0 * v < 0.0 {
+                // A turn, at the full acceleration.
+                assert_eq!(a0.abs(), accel);
+                turns.push(p0 + v0 * (-v0 / a0) / 2.0);
+            } else if a0 == -a1 {
+                let mid = v0 + a0 * d / 4.0;
+                top = top.max(mid.abs());
+            }
+        }
+        assert!(v.abs() < 1e-9 && p.abs() < 1e-9, "{v} {p}");
+        assert_eq!(turns.len(), passes - 1);
+        for w in turns.windows(2) {
+            assert!(((w[1] - w[0]).abs() - distance.abs()).abs() < 1e-9);
+        }
+        let q = g.unit();
+        assert!((turns[0].abs() - distance.abs() - accel * q * q / 24.0).abs() < 1e-9);
+        assert!((top - g.speed()).abs() < 1e-9, "{top}");
+        assert!((top / (distance.abs() * accel).sqrt() - 0.849).abs() < 1e-3);
+    }
+    // Harmonics of the default from 5 Hz on, against its acceleration.
+    let k = GLIDE.knots(20);
+    let period = 12.0 * GLIDE.unit();
+    let n = 20_000;
+    let from = k[3].0;
+    for h in (1..40).filter(|h| f64::from(*h) / period >= 5.0) {
+        let (mut re, mut im, mut i) = (0.0, 0.0, 0);
+        for j in 0..n {
+            let x = f64::from(j) / f64::from(n);
+            let a = value(&k, &mut i, from + x * period);
+            let w = std::f64::consts::TAU * f64::from(h) * x;
+            (re, im) = (re + a * w.cos(), im + a * w.sin());
+        }
+        let part = 2.0 * f64::hypot(re, im) / f64::from(n) / GLIDE.accel;
+        assert!(part < 0.0301, "harmonic {h}: {part}");
+    }
+}
+
+/// The gliding sweep is the plain one, later, plus the glide: at every knot
+/// and between them; at rest at the start at both ends; both end together.
+#[test]
+fn a_gliding_sweep_is_the_sum_of_both() {
+    for (g, band, slope) in [
+        (GLIDE, (5.0, 130.0), 75.0),
+        (
+            Glide {
+                distance: -40.0,
+                ..GLIDE
+            },
+            (30.0, 60.0),
+            150.0,
+        ),
+        (
+            Glide {
+                distance: 200.0,
+                accel: 100.0,
+            },
+            (5.0, 40.0),
+            10.0,
+        ),
+        (
+            Glide {
+                distance: 40.0,
+                accel: 1500.0,
+            },
+            (5.0, 150.0),
+            500.0,
+        ),
+    ] {
+        let s = Schedule::gliding(band, 6000.0, slope, &g).unwrap();
+        let plain = Schedule::sweep(band, 6000.0 - g.accel, slope).unwrap();
+        let (passes, total) = g.passes(plain.duration());
+        assert!((s.duration() - total).abs() < 1e-9);
+        assert!((s.lead + plain.duration() - total).abs() < 1e-9);
+        assert!(s.lead < 12.0 * g.unit() + 1e-9);
+        let under = g.knots(passes);
+        let last = s.knots.last().unwrap();
+        assert_eq!((last.a, last.v, last.p), (0.0, 0.0, 0.0));
+        let (end, plain_end) = (s.knots[s.sweep_end].t, plain.knots[plain.sweep_end].t);
+        assert!((end - s.lead - plain_end).abs() < 1e-9);
+        assert!((s.frequency_at(end) - plain.frequency_at(plain_end)).abs() < 1e-6);
+        assert_eq!(s.frequency_at(s.lead / 2.0), band.0);
+        // A stop is never far away.
+        for w in s.knots[..=s.sweep_end].windows(2) {
+            assert!(w[1].t - w[0].t <= LEAD_MAX + 1e-9 && w[1].t > w[0].t);
+        }
+        let (mut i, mut gv, mut gp, mut prev) = (0, 0.0, 0.0, (0.0, 0.0));
+        for k in &s.knots {
+            let a = value(&under, &mut i, k.t.min(total));
+            assert!((k.ga - a).abs() < 1e-6, "{k:?} {a}");
+            (gv, gp) = advance(gv, gp, prev.1, k.ga, k.t - prev.0);
+            prev = (k.t, k.ga);
+            let t = k.t - s.lead;
+            assert!(
+                (k.a - k.ga - plain.accel_at(t)).abs() < 1e-6 * k.a.abs().max(1.0),
+                "{k:?}"
+            );
+            assert!((k.gv - gv).abs() < 1e-8);
+            assert!((k.v - gv - plain.vel_at(t)).abs() < 1e-7, "{k:?}");
+            assert!((k.p - gp - plain.pos_at(t)).abs() < 1e-7, "{k:?}");
+        }
+    }
+}
+
+/// A stop from **every** knot, for slopes, caps, bands and glides from one
+/// end of their ranges to the other, both ways: at rest (velocity and
+/// acceleration 0) at its end; inside the pre-flight's travel, speed,
+/// acceleration and time; the two parts together within the cap. Computed
+/// here from the knots of the tail by sampling, not by
+/// [`Schedule::stop_bounds`].
+#[test]
+fn a_stop_from_every_knot_of_a_gliding_sweep_is_within_the_bounds() {
+    let mut runs = 0;
+    for slope in [10.0, 75.0, 225.0, 500.0] {
+        for cap in [900.0, 6000.0, 50_000.0] {
+            for (distance, accel) in [(5.0, 230.0), (40.0, 400.0), (200.0, 100.0), (110.0, 5000.0)]
+            {
+                if accel > cap / 2.0 {
+                    continue;
+                }
+                for (sign, band) in [(1.0, (5.0, 40.0)), (-1.0, (5.0, 40.0)), (1.0, (30.0, 60.0))] {
+                    let g = Glide {
+                        distance: distance * sign,
+                        accel,
+                    };
+                    let s = Schedule::gliding(band, cap, slope, &g).unwrap();
+                    let b = s.stop_bounds();
+                    let mut found = StopBounds::default();
+                    for k in 0..s.sweep_end {
+                        let tail = s.stop_tail(k);
+                        let mut prev = s.knots[k];
+                        for n in &tail {
+                            let d = n.t - prev.t;
+                            assert!(d > 0.0, "{g:?} k {k}: {tail:?}");
+                            assert!(n.a.abs() <= cap * (1.0 + 1e-12), "{g:?} k {k}: {}", n.a);
+                            assert!(n.ga.abs() <= accel * (1.0 + 1e-12));
+                            for j in 0..=8 {
+                                let x = f64::from(j) / 8.0 * d;
+                                let jerk = (n.a - prev.a) / d;
+                                let v = prev.v + prev.a * x + jerk * x * x / 2.0;
+                                let p = prev.p
+                                    + prev.v * x
+                                    + prev.a * x * x / 2.0
+                                    + jerk * x * x * x / 6.0;
+                                found.peak_velocity = found.peak_velocity.max(v.abs());
+                                found.extent.0 = found.extent.0.min(p);
+                                found.extent.1 = found.extent.1.max(p);
+                            }
+                            prev = *n;
+                        }
+                        let end = tail.last().unwrap();
+                        let before = tail[tail.len() - 2];
+                        // Set to 0 at the end: what the pieces give is 0 too.
+                        let (v, _) = advance(before.v, before.p, before.a, end.a, end.t - before.t);
+                        assert!(v.abs() < 1e-8, "{g:?} k {k}: {v}");
+                        assert_eq!((end.a, end.v), (0.0, 0.0));
+                        found.longest = found.longest.max(end.t - s.knots[k].t);
+                    }
+                    let what = format!("{slope} {cap} {g:?} {band:?}: {found:?} {b:?}");
+                    assert!(found.extent.0 >= b.extent.0 - 1e-9, "{what}");
+                    assert!(found.extent.1 <= b.extent.1 + 1e-9, "{what}");
+                    assert!(found.peak_velocity <= b.peak_velocity + 1e-9, "{what}");
+                    assert!((found.longest - b.longest).abs() < 1e-9, "{what}");
+                    // ... and not far above what stops do.
+                    assert!(b.peak_velocity < found.peak_velocity * 1.05, "{what}");
+                    assert!(
+                        b.extent.1 - b.extent.0 < (found.extent.1 - found.extent.0) * 1.05,
+                        "{what}"
+                    );
+                    // The glide's part of a stop hardly passes its turns.
+                    let plain = Schedule::sweep(band, cap - accel, slope).unwrap();
+                    let (e, pb) = (plain.extent(), plain.stop_bounds());
+                    let room = (e.1.max(pb.extent.1) - e.0.min(pb.extent.0)) + distance;
+                    assert!(
+                        b.extent.1 - b.extent.0 < room + distance * 0.02,
+                        "{what} {room}"
+                    );
+                    assert!(
+                        b.longest
+                            <= (pb.longest + LEAD_MAX).max(g.speed() / accel + 2.0 * CLOSE_MIN),
+                        "{what}"
+                    );
+                    // The schedule as the queue runs it, for some.
+                    for k in (0..s.sweep_end).step_by(211) {
+                        let st = s.stop_after(k);
+                        assert_eq!(&st.knots[..=k], &s.knots[..=k]);
+                        assert_eq!(&st.knots[k + 1..], &s.stop_tail(k)[..]);
+                        let all = s.segment_rate().max(b.segment_rate);
+                        assert!(st.segment_rate() <= all + 1e-9);
+                    }
+                    runs += 1;
+                }
+            }
+        }
+    }
+    println!("{runs} schedules");
+}
+
+fn gliding_plan(slope: f64, g: Option<Glide>) -> Plan {
+    Plan {
+        slope,
+        glide: g,
+        ..plan(80.0, 10_000.0, (5.0, 130.0))
+    }
+}
+
+/// The default run on the default sweep: its figures (documented), from
+/// the middle of a small axis, and towards the roomier side.
+#[test]
+fn the_default_glide_fits_a_small_axis_from_its_middle() {
+    let mut p = gliding_plan(SLOPE, Some(GLIDE));
+    (p.min, p.max, p.position) = (0.0, 120.0, 60.0);
+    let c = preflight(&p).unwrap();
+    println!(
+        "travel {:?}, sweep {:?}, {} mm/s, {} mm/s², {} s, lead {} s, segments {}/s, longest stop {} s",
+        c.extent,
+        c.sweep_extent,
+        c.peak_velocity,
+        c.peak_accel,
+        c.schedule.duration(),
+        c.schedule.lead,
+        c.segment_rate,
+        c.stop.longest
+    );
+    assert!(c.extent.1 > 40.0 && c.extent.1 - c.extent.0 < 50.0);
+    assert!(c.peak_accel <= 10_000.0);
+    p.position = 70.0;
+    let c = preflight(&p).unwrap();
+    assert!(c.extent.0 < -40.0 && c.extent.1 < 10.0, "{:?}", c.extent);
+    // Without a glide nothing changed.
+    p.glide = None;
+    let c = preflight(&p).unwrap();
+    let plain = Schedule::sweep(p.band, p.a_cap, p.slope).unwrap();
+    assert_eq!(c.schedule, plain);
+}
+
+/// No room or too fast: what the message says to do passes, each way of it.
+#[test]
+fn a_glide_that_does_not_fit_says_what_does() {
+    let mut seen = Vec::new();
+    for slope in [SLOPE, 225.0] {
+        for (min, max, at) in [
+            (0.0, 80.0, 40.0),
+            (0.0, 235.0, 1.5),
+            (0.0, 60.0, 30.0),
+            (0.0, 60.0, 3.0),
+            (0.0, 40.0, 38.0),
+            (0.0, 40.0, 20.0),
+            (0.0, 14.0, 7.0),
+            (0.0, 14.0, 1.0),
+        ] {
+            let mut p = gliding_plan(slope, Some(GLIDE));
+            (p.min, p.max, p.position) = (min, max, at);
+            let Err(e) = preflight(&p) else { continue };
+            println!("{e}\n");
+            let mut any = false;
+            if e.contains("(to ") {
+                any = true;
+                let mut q = p.clone();
+                q.position = named(&e, "(to ");
+                if e.contains("then: ") {
+                    q.glide = None;
+                }
+                preflight(&q).unwrap();
+                seen.push("move");
+            }
+            if let Some(i) = e.find("--glide-distance ") {
+                any = true;
+                let n: String = e[i + 17..]
+                    .chars()
+                    .take_while(char::is_ascii_digit)
+                    .collect();
+                let mm: f64 = n.parse().unwrap();
+                let mut q = p.clone();
+                if e.contains(&format!("move X to {:.2}", (min + max) / 2.0)) {
+                    q.position = (min + max) / 2.0;
+                    seen.push("middle");
+                }
+                q.glide = (mm > 0.0).then_some(Glide {
+                    distance: mm,
+                    ..GLIDE
+                });
+                seen.push(if mm > 0.0 { "shorter" } else { "none" });
+                if !e.contains("then: ") {
+                    preflight(&q).unwrap();
+                    if mm > 0.0 {
+                        q.glide = Some(Glide {
+                            distance: mm + 1.0,
+                            ..GLIDE
+                        });
+                        preflight(&q).unwrap_err();
+                    }
+                }
+            }
+            assert!(any, "{e}");
+        }
+    }
+    for what in ["move", "middle", "shorter", "none"] {
+        assert!(seen.contains(&what), "{what}: {seen:?}");
+    }
+    // The speed and step limits.
+    for limit in [90.0, 40.0, 31.0] {
+        let mut p = gliding_plan(SLOPE, Some(GLIDE));
+        p.max_velocity = limit;
+        let e = preflight(&p).unwrap_err();
+        println!("{e}\n");
+        assert!(e.contains("above the velocity limit"), "{e}");
+        let n: String = e[e.find("--glide-distance ").unwrap() + 17..]
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect();
+        let mm: f64 = n.parse().unwrap();
+        p.glide = (mm > 0.0).then_some(Glide {
+            distance: mm,
+            ..GLIDE
+        });
+        preflight(&p).unwrap();
+    }
+    let mut p = gliding_plan(SLOPE, Some(GLIDE));
+    p.motors[0].step_rate = 90.0 * 80.0;
+    let e = preflight(&p).unwrap_err();
+    assert!(
+        e.contains("step rate") && e.contains("`--glide-distance"),
+        "{e}"
+    );
+}
+
+/// A glide that cannot help is refused, with the least that can.
+#[test]
+fn a_glide_that_is_too_slow_or_turns_too_often_is_refused() {
+    let mut by_accel = 0;
+    for (slope, distance, accel, want) in [
+        (
+            300.0,
+            10.0,
+            400.0,
+            "less than twice the shaking's own 38 mm/s",
+        ),
+        (75.0, 5.0, 400.0, "turns 4.4 times a second"),
+        (75.0, 40.0, 5000.0, "turns 5.5 times a second"),
+        (500.0, 40.0, 400.0, "too slow"),
+        (500.0, 200.0, 100.0, "too slow"),
+    ] {
+        let mut p = gliding_plan(slope, Some(Glide { distance, accel }));
+        p.a_cap = 20_000.0;
+        let e = preflight(&p).unwrap_err();
+        println!("{e}\n");
+        assert!(e.contains(want), "{e}");
+        if e.contains("glide at least ") {
+            let distance = named(&e, "glide at least ");
+            p.glide = Some(Glide { distance, accel });
+            (p.min, p.max, p.max_velocity) = (-500.0, 500.0, 2000.0);
+            p.motors[0].step_rate = 1e6;
+            preflight(&p).unwrap();
+            p.glide = Some(Glide {
+                distance: distance - 1.0,
+                accel,
+            });
+            preflight(&p).unwrap_err();
+        }
+        if e.contains("accelerate it by ") {
+            let accel = named(
+                &e,
+                if e.contains("by at least ") {
+                    "by at least "
+                } else {
+                    "by at most "
+                },
+            );
+            p.glide = Some(Glide { distance, accel });
+            (p.min, p.max, p.max_velocity) = (-500.0, 500.0, 2000.0);
+            p.motors[0].step_rate = 1e6;
+            preflight(&p).unwrap();
+            by_accel += 1;
+        }
+    }
+    assert!(by_accel >= 3, "{by_accel}");
+    // The cap: the glide's share comes on top of the shaking's.
+    let e = preflight(&Plan {
+        a_cap: 500.0,
+        ..gliding_plan(SLOPE, Some(GLIDE))
+    })
+    .unwrap_err();
+    assert!(e.contains("at least 5470 mm/s²"), "{e}");
+    let e = preflight(&Plan {
+        a_cap: 5400.0,
+        ..gliding_plan(SLOPE, Some(GLIDE))
+    })
+    .unwrap_err();
+    assert!(e.contains("at least 5470 mm/s²"), "{e}");
+    preflight(&Plan {
+        a_cap: 5470.0,
+        ..gliding_plan(SLOPE, Some(GLIDE))
+    })
+    .unwrap();
+    let mut p = Plan {
+        a_cap: 700.0,
+        band: (5.0, 40.0),
+        ..gliding_plan(SLOPE, Some(GLIDE))
+    };
+    let e = preflight(&p).unwrap_err();
+    println!("{e}\n");
+    assert!(
+        e.contains("more than half") && e.contains("--glide-accel 220"),
+        "{e}"
+    );
+    p.glide = Some(Glide {
+        accel: 220.0,
+        ..GLIDE
+    });
+    preflight(&p).unwrap();
+}
+
+/// Going exactly where a message says is accepted, at both limits, with and
+/// without the glide.
+#[test]
+fn going_exactly_where_the_message_says_passes() {
+    let (mut followed, glide) = (0, Some(GLIDE));
+    for slope in [75.0, 150.0, 225.0] {
+        for max in [90.0, 120.0, 235.0, 300.0] {
+            for g in [None, glide] {
+                for band in [(5.0, 130.0), (5.0, 40.0), (20.0, 60.0)] {
+                    for at in [0.5, max - 0.5] {
+                        let mut p = plan(80.0, 8000.0, band);
+                        (p.slope, p.max, p.position, p.glide) = (slope, max, at, g);
+                        p.max_velocity = 500.0;
+                        let Err(e) = preflight(&p) else { continue };
+                        if !e.contains("(to ") {
+                            continue;
+                        }
+                        followed += 1;
+                        p.position = named(&e, "(to ");
+                        preflight(&p).unwrap_or_else(|e2| panic!("{e}: then {e2}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(followed > 50, "{followed}");
 }

@@ -1147,6 +1147,8 @@
         "axis": "x",
         "f_max": 70.0,
         "f_min": 20.0,
+        "glide_accel": 400.0,
+        "glide_distance": 40.0,
         "max_accel": 4000.0
       }
     },
@@ -1173,6 +1175,8 @@
         "axis": "y",
         "f_max": 130.0,
         "f_min": 5.0,
+        "glide_accel": 400.0,
+        "glide_distance": 40.0,
         "max_accel": 6000.0
       }
     },
@@ -6379,6 +6383,8 @@
       "chip_id": 229,
       "device": "tool",
       "duration_s": 62.5,
+      "glide_accel": 400.0,
+      "glide_distance": 40.0,
       "max_accel": 6000.0,
       "min_lobe_usteps": 1.18,
       "peak_velocity": 25.0,
@@ -6449,6 +6455,7 @@
           }
         },
         "result": {
+          "advice": "the glide was too slow for this shaking",
           "alignment_ms": 1.45,
           "axis": "x",
           "by_magnitude": true,
@@ -6476,6 +6483,8 @@
             "chip_id": 229,
             "device": "tool",
             "duration_s": 62.5,
+            "glide_accel": 400.0,
+            "glide_distance": 40.0,
             "max_accel": 6000.0,
             "min_lobe_usteps": 1.18,
             "peak_velocity": 25.0,
@@ -6581,6 +6590,7 @@
           }
         },
         "result": {
+          "advice": "the glide was too slow for this shaking",
           "alignment_ms": 1.45,
           "axis": "x",
           "by_magnitude": true,
@@ -6608,6 +6618,8 @@
             "chip_id": 229,
             "device": "tool",
             "duration_s": 62.5,
+            "glide_accel": 400.0,
+            "glide_distance": 40.0,
             "max_accel": 6000.0,
             "min_lobe_usteps": 1.18,
             "peak_velocity": 25.0,
@@ -6678,6 +6690,7 @@
       }
     },
     "resonance.measure": {
+      "advice": "the glide was too slow for this shaking",
       "alignment_ms": 1.45,
       "axis": "x",
       "by_magnitude": true,
@@ -6705,6 +6718,8 @@
         "chip_id": 229,
         "device": "tool",
         "duration_s": 62.5,
+        "glide_accel": 400.0,
+        "glide_distance": 40.0,
         "max_accel": 6000.0,
         "min_lobe_usteps": 1.18,
         "peak_velocity": 25.0,

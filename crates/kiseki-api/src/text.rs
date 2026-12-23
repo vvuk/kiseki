@@ -554,11 +554,21 @@ pub fn resonance_gain_lines(p: &crate::ResonancePlot) -> Vec<String> {
         .collect()
 }
 
+/// The glide of a resonance run, to follow its acceleration; nothing for a
+/// daemon that has none.
+pub fn glide_text(distance: Option<f64>, accel: Option<f64>) -> String {
+    match (distance, accel) {
+        (Some(d), Some(a)) if d > 0.0 => format!(", gliding {d} mm at {a} mm/s²"),
+        (Some(_), _) => ", no glide".into(),
+        _ => String::new(),
+    }
+}
+
 /// `resonance.check`'s figures as lines for people.
 pub fn resonance_check_lines(c: &crate::ResonanceCheckResult) -> Vec<String> {
     vec![
         format!(
-            "{}: sweep {:.0} to {:.0} Hz in {:.1} s at {}up to {:.0} mm/s², accelerometer `{}` on `{}` at {} Hz{}",
+            "{}: sweep {:.0} to {:.0} Hz in {:.1} s at {}up to {:.0} mm/s²{}, accelerometer `{}` on `{}` at {} Hz{}",
             c.axis.to_uppercase(),
             c.band[0],
             c.band[1],
@@ -566,6 +576,7 @@ pub fn resonance_check_lines(c: &crate::ResonanceCheckResult) -> Vec<String> {
             c.accel_per_hz
                 .map_or(String::new(), |k| format!("{k} mm/s² per Hz, ")),
             c.max_accel,
+            glide_text(c.glide_distance, c.glide_accel),
             c.accel,
             c.device,
             c.sample_rate,

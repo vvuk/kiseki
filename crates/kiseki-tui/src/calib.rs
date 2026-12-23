@@ -1590,7 +1590,19 @@ impl ShaperPanel {
                 th.fg(theme::WARN),
             ));
         }
-        if r.unresolved {
+        if let Some(advice) = &r.advice {
+            // In full, over as many lines as it takes: it ends in a command.
+            let mut line = String::from(" ");
+            for word in advice.split_whitespace() {
+                if line.len() > 1 && line.chars().count() + word.chars().count() + 2 > w {
+                    v.push(Line::styled(line, th.fg(theme::WARN)));
+                    line = String::from(" ");
+                }
+                line.push(' ');
+                line.push_str(word);
+            }
+            v.push(Line::styled(fit(&line, w), th.fg(theme::WARN)));
+        } else if r.unresolved {
             v.push(Line::styled(
                 fit(
                     "  the resonances are poorly resolved: what is left is uncertain",
@@ -1823,6 +1835,9 @@ impl Panel for ShaperPanel {
             )),
             Some(_) if latest_failed(cx, &self.axis) => {
                 Some("The latest run gave no result: measure again".into())
+            }
+            Some(r) if r.advice.is_some() => {
+                Some("The glide was too slow for this shaking: measure again".into())
             }
             Some(r) if r.unresolved => {
                 Some("No figure backs a shaper: check with a test print".into())
