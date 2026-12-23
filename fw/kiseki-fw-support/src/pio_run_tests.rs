@@ -1038,7 +1038,7 @@ impl<const M: usize> Rig<M> {
                         falls.push(e.0)
                     }
                 } else if e.1 == dir_pin(m) {
-                    dirs.push(e.0);
+                    dirs.push((e.0, e.2));
                 }
             }
             assert_eq!(rises.len(), falls.len(), "motor {m}: STEP left high");
@@ -1059,15 +1059,17 @@ impl<const M: usize> Rig<M> {
                     w[1] - w[0]
                 );
             }
-            for d in dirs {
-                if let Some(f) = falls.iter().rev().find(|f| **f <= d) {
+            // Edges are recorded in time order, so the neighbours of a cycle
+            // are found by halving: a scan per step makes long runs quadratic.
+            for &(d, _) in &dirs {
+                if let Some(f) = falls[..falls.partition_point(|f| *f <= d)].last() {
                     assert!(
                         d - f >= u64::from(r.dir_setup()),
                         "motor {m}: DIR hold {}",
                         d - f
                     );
                 }
-                if let Some(x) = rises.iter().find(|x| **x >= d) {
+                if let Some(x) = rises.get(rises.partition_point(|x| *x < d)) {
                     assert!(
                         x - d >= u64::from(r.dir_setup()),
                         "motor {m}: DIR setup {}",
@@ -1086,8 +1088,9 @@ impl<const M: usize> Rig<M> {
                 .collect();
             assert_eq!(rises.len(), want.len(), "motor {m}: steps");
             for (x, fwd) in rises.iter().zip(&want) {
+                let changes = &dirs[..dirs.partition_point(|d| d.0 <= *x)];
                 assert_eq!(
-                    self.pio.level_at(dir_pin(m), *x),
+                    changes.last().is_some_and(|d| d.1),
                     *fwd,
                     "motor {m}: DIR at {x}"
                 );
