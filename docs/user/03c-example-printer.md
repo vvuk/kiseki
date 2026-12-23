@@ -53,16 +53,9 @@ would have its `include` lines next. This one stands alone.
 
 ## The machine
 
-```kdl
-machine {
-    faulted-release-timeout "off"
-}
-```
-
-`machine` holds the settings of the printer as a whole. Most printers
-leave the node out. This one changes one default: a faulted machine
-normally releases its motors after 600 seconds, and with `"off"` this
-printer keeps them energised until you act.
+`machine` holds the settings of the printer as a whole, such as how long
+a faulted machine keeps its motors energised (600 seconds by default).
+Most printers leave the node out, and so does this one.
 
 More: [Machine settings](03e-devices-and-links.md#machine-settings).
 
@@ -439,7 +432,7 @@ ks-printer check --config configs/printers/ender3-skr-mini-eddy.kdl
 
 ```text
 printer configs/printers/ender3-skr-mini-eddy.kdl: Cartesian kinematics, max velocity 50 mm/s, max accel 500 mm/s^2
-  machine: release drivers after never Faulted, real-time relay priority requested
+  machine: release drivers after 600 s Faulted, no idle release, real-time relay priority requested
   device main: board btt-skr-mini-e3-v3.0 (hash 5177c7892f5dcbef), link usb (USB device `jv4d97r6md1r`), host-loss timeout 5 s, image build hash 015c094436e09981
     board file: configs/printers/../boards/btt-skr-mini-e3-v3.0.board.kdl
   device eddy: board btt-eddy-usb (hash 0078a7bd5489a25a), link usb (USB device `eddy`), host-loss timeout 5 s, image build hash 01a4144012d1698e

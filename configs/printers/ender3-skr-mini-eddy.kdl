@@ -20,25 +20,17 @@
 // then `accept`; not committed).
 //
 // Z: belt-driven through a geared motor. The motors are released at the
-// end of a `ks-printer` one-shot, on `disable`, 5 s after the host dies
-// and at a reset; under `ks-printer` they stay energised between client
-// commands.
+// end of a `ks-printer` one-shot, on `disable`, 5 s after the host dies,
+// 600 s after a fault and at a reset; under `ks-printer` they stay
+// energised between client commands.
 //
 // Heaters: stay with the printer for the first heating and the first print.
 format-version 1
 
-machine {
-    // A faulted machine keeps every motor energised until the user acts
-    // (`recover`, `disable` or the end of the session) instead of
-    // releasing after 600 s. The cost: a faulted machine holds its
-    // motors (warm, drawing current) indefinitely; the heaters are
-    // switched off by the fault as always. Leave this out for the default.
-    faulted-release-timeout "off"
-    // Release an idle printer (motors, heaters, free fans) after this many
-    // seconds; default "off" (docs/user/03e-devices-and-links.md,
-    // "Releasing an idle printer").
-    // idle-timeout 1800
-}
+// Releases an idle printer (motors, heaters, free fans) after this many
+// seconds; default "off" (docs/user/03e-devices-and-links.md, "Releasing an
+// idle printer").
+// machine { idle-timeout 1800; }
 
 device "main" board="btt-skr-mini-e3-v3.0" {
     link "usb" id="jv4d97r6md1r"
