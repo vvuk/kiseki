@@ -222,7 +222,7 @@ with "off the bed".
 | `stuck` failures | The reading does not change at all. Check the load cell's wires. |
 | "the readings at rest spread by ... counts, more than tare-spread" | Something moves or touches the toolhead: a cable, a fan, the bed. If the noise is normal for your printer, raise `tare-spread`. |
 | "the load cell did not trigger within ..." | There is no bed under the nozzle, `direction` is wrong, or `threshold` is too high. |
-| "the nozzle may be resting on the bed or something presses on it" | Raise Z, with `FORCE_MOVE Z=2` if it is not homed (**Lift Z 2 mm** on the touchscreen), and only then try again. |
+| "the nozzle may be resting on the bed or something presses on it" | Raise Z, with `FORCE_MOVE Z=2` if it is not homed (**Lift Z 2 mm** on the web page and the touchscreen), and only then try again. |
 | "the nozzle started on the bed: lift Z" | The same. |
 | "the last approach ended pressed into the bed ..." | Z could not move back by itself. Raise it by the distance in the message. |
 | "the force in free air changed by ..." | A cable drags on the toolhead, or the load cell drifts. |

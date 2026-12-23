@@ -181,7 +181,7 @@
   // Removing a panel whose controls run something (a calibration):
   // refused, with the reason, until it ends; the edit stays open.
   let notRemoved = $state<string | null>(null);
-  const busy = $derived(editing && def?.busy ? def.busy(objs) : null);
+  const busy = $derived(editing && def?.busy ? def.busy(objs, app) : null);
   $effect(() => {
     if (busy === null) notRemoved = null;
   });

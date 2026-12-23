@@ -31,6 +31,7 @@ import { ApiClient, ApiFailure, apiProblem, type Handlers, type Link } from '../
 import { jobStatus, NO_OBJECTS, ObjectStore, type Objects, type Want } from '../api/objects';
 import type { ConsoleEntry, DaemonObj, Event, Hello, JobObj, JobStatus, Method, Methods, Notification, Summary } from '../api/types';
 import { auth } from '../auth.svelte';
+import { OnBed } from './on-bed.svelte';
 
 /** The objects the shell follows (top bar and banner). */
 export const SHELL_WANT: Want = {
@@ -124,6 +125,12 @@ export class App {
   events = $state.raw<Event[]>([]);
   /** The shared console (`console` topic, replayed the same way). */
   console = $state.raw<ConsoleRow[]>([]);
+  /** The G-code lines this page sent that are not answered yet, oldest
+   *  first (the daemon names a running one only as `gcode.run`). */
+  lines = $state.raw<string[]>([]);
+  /** The daemon refused to home or probe because the nozzle may rest on
+   *  the bed: its words, until Z was lifted or homed. */
+  readonly onBed = new OnBed();
   private started = false;
   // Not state: who listens is no part of what is shown.
   // eslint-disable-next-line svelte/prefer-svelte-reactivity
@@ -142,6 +149,9 @@ export class App {
       note: (n) => this.onNote(n),
       change: () => this.onChange(),
       closed: () => this.authLost(),
+      refused: (e) => {
+        if (e.data?.nozzle_on_bed) this.onBed.refused(e.message);
+      },
     });
     this.store = new ObjectStore(
       (m, p) => this.client.call(m, p),
@@ -265,6 +275,7 @@ export class App {
     // (a restarted daemon) also has a new console.
     if (this.hello && this.hello.instance !== h.instance) this.console = [];
     this.events = [];
+    this.onBed.hello(h.instance);
     this.hello = h;
     this.problem = apiProblem(h);
     this.snapped = false;
@@ -281,10 +292,12 @@ export class App {
       case 'event':
         if (!this.events.some((e) => e.seq === n.data.seq)) {
           this.events = [...this.events, n.data].slice(-KEPT);
+          this.onBed.event(n.data);
           this.tell((p) => p.event?.(n.data));
         }
         break;
       case 'console':
+        this.onBed.console(n.data);
         this.addConsole(n.data);
         break;
     }
@@ -305,15 +318,32 @@ export class App {
   async run<M extends Method>(method: M, params: Methods[M]['params']): Promise<Methods[M]['result'] | null> {
     this.clearFailure(method);
     this.busy = [...this.busy, method];
+    const answered = method === 'gcode.run' ? this.line((params as { line: string }).line) : () => {};
     try {
       return await this.client.call(method, params);
     } catch (e) {
       this.keep(failure(method, e));
       return null;
     } finally {
+      answered();
       const i = this.busy.indexOf(method);
       this.busy = this.busy.filter((_, k) => k !== i);
     }
+  }
+
+  /** Lift Z 2 mm off the bed, upwards only; done, the nozzle no longer
+   *  counts as resting on it. */
+  async lift(): Promise<void> {
+    if (await this.run('machine.force_move', { z: 2 })) this.onBed.lifted();
+  }
+
+  /** Note a G-code line as sent; the returned call notes its answer. */
+  private line(text: string): () => void {
+    this.lines = [...this.lines, text];
+    return () => {
+      const i = this.lines.indexOf(text);
+      this.lines = this.lines.filter((_, k) => k !== i);
+    };
   }
 
   /** Show a refusal of this page's own (bad input; nothing was sent). */
@@ -360,6 +390,7 @@ export class App {
     const text = line.trim();
     if (!text) return;
     this.sent.push(text);
+    const answered = this.line(text);
     try {
       await this.client.call('gcode.run', { line: text });
     } catch (e) {
@@ -373,6 +404,8 @@ export class App {
         // after what came before it and before what comes later.
         this.pushConsole({ key: `l${this.local++}`, seq: null, t_s: this.newestTime(), line: text, output: [], error: describe(e), mine: true, truncated: false });
       }
+    } finally {
+      answered();
     }
   }
 

@@ -22,7 +22,11 @@
   import { E_STEPS, JOG_STEPS, fanPercent, jogWhy, reasons, stateWhy } from '../../control/controls';
   import { EXTRUDE_MAX_MM, EXTRUDE_SPEED_MAX, JOG_SPEED_MAX, firstWhy, parseNum, rangeText, type NumSpec } from '../../control/numbers';
   import { Actions } from '../../control/actions';
+  import AskLine from '../../control/AskLine.svelte';
+  import { Ask } from '../../control/ask.svelte';
+  import BedRest from '../../control/BedRest.svelte';
   import { homingWhy } from '../../control/capabilities';
+  import { homeAsk, homesZ } from '../../control/homing';
   import { dash, fmt } from '../../monitor/format';
   import Aside from '../Aside.svelte';
   import type { PanelProps } from '../types';
@@ -103,7 +107,18 @@
   }
   // An axis the config gives no homing has no Home control (disabled, with why).
   const axisHomeWhy = (a: Axis) => homingWhy(config, a) ?? homeWhy;
-  const homeWhy = $derived(why.move ?? (homing ? 'Homing is running' : null) ?? (jogging ? 'A jog is running' : null));
+  const homeWhy = $derived(why.move ?? (homing ? 'Homing is running' : null) ?? (jogging ? 'A jog is running' : null) ?? (app.isBusy('machine.force_move') ? 'Z is being lifted' : null));
+  // Homing Z asks while the nozzle may rest on the bed (`App.onBed`).
+  const pressed = $derived(app.onBed.text !== null);
+  const ask = new Ask<Axis[]>((_, axes) => pressed && (axes.length ? axisHomeWhy(axes[0]) : homeWhy) === null);
+  function home(axes: Axis[]) {
+    if (pressed && homesZ(axes)) ask.arm(`home-${axes.join('')}`, axes);
+    else void act.home(axes);
+  }
+  function homeAnyway() {
+    const q = ask.key === null ? null : ask.take(ask.key);
+    if (q) void act.home(q.target);
+  }
 
   // The endstops, read on demand.
   let endstops = $state.raw<EndstopState[] | null>(null);
@@ -132,6 +147,7 @@
   {/if}
   <LockLine reason={why.move} id={ids.lock} testid="th-lock" />
   {#if homedLine}<p class="pp-lockline" id={ids.homed} data-testid="th-homed">{homedLine}</p>{/if}
+  <BedRest {app} {objs} />
   <div class="pos">
     {#each AXES as a (a)}
       <div class="tile" data-testid={`pos-${a}`}>
@@ -148,9 +164,9 @@
 
   {#if view === 'advanced'}
     <div class="row wrap homes">
-      <button class="btn" disabled={homeWhy !== null} aria-describedby={why.move ? ids.lock : undefined} title={homeWhy ?? 'Home every axis'} onclick={() => act.home([])} data-testid="home-all">Home all</button>
+      <button class="btn" disabled={homeWhy !== null} aria-describedby={why.move ? ids.lock : undefined} title={homeWhy ?? 'Home every axis'} onclick={() => home([])} data-testid="home-all">Home all</button>
       {#each AXES as a (a)}
-        <button class="btn" disabled={axisHomeWhy(a) !== null} aria-describedby={why.move && homingWhy(config, a) === null ? ids.lock : undefined} title={axisHomeWhy(a) ?? `Home ${a.toUpperCase()}`} onclick={() => act.home([a])} data-testid={`home-${a}`}>{a.toUpperCase()}</button>
+        <button class="btn" disabled={axisHomeWhy(a) !== null} aria-describedby={why.move && homingWhy(config, a) === null ? ids.lock : undefined} title={axisHomeWhy(a) ?? `Home ${a.toUpperCase()}`} onclick={() => home([a])} data-testid={`home-${a}`}>{a.toUpperCase()}</button>
       {/each}
       <span class="grow"></span>
       <button class="btn" disabled={why.move !== null || app.isBusy('machine.enable')} aria-describedby={why.move ? ids.lock : undefined} title={why.move ?? 'Enable the motors (holding torque)'} onclick={() => app.run('machine.enable', {})} data-testid="motors-on">Motors on</button>
@@ -162,7 +178,7 @@
     <div class="pad">
       <button class="btn" style:grid-area="yp" disabled={jw('y') !== null} title={jw('y') ?? `Y +${step} mm`} onclick={() => jog('y', 1)} aria-describedby={described('y')} data-testid="jog-y+">Y+</button>
       <button class="btn" style:grid-area="xm" disabled={jw('x') !== null} title={jw('x') ?? `X −${step} mm`} onclick={() => jog('x', -1)} aria-describedby={described('x')} data-testid="jog-x-">X−</button>
-      <button class="btn" style:grid-area="hm" disabled={homeWhy !== null} title={homeWhy ?? 'Home all axes'} aria-label="Home all" onclick={() => act.home([])} aria-describedby={homeWhy && why.move ? ids.lock : undefined} data-testid="pad-home"><HouseIcon aria-hidden="true" /></button>
+      <button class="btn" style:grid-area="hm" disabled={homeWhy !== null} title={homeWhy ?? 'Home all axes'} aria-label="Home all" onclick={() => home([])} aria-describedby={homeWhy && why.move ? ids.lock : undefined} data-testid="pad-home"><HouseIcon aria-hidden="true" /></button>
       <button class="btn" style:grid-area="xp" disabled={jw('x') !== null} title={jw('x') ?? `X +${step} mm`} onclick={() => jog('x', 1)} aria-describedby={described('x')} data-testid="jog-x+">X+</button>
       <button class="btn" style:grid-area="ym" disabled={jw('y') !== null} title={jw('y') ?? `Y −${step} mm`} onclick={() => jog('y', -1)} aria-describedby={described('y')} data-testid="jog-y-">Y−</button>
     </div>
@@ -202,6 +218,11 @@
       {/if}
     </div>
   </div>
+
+  {#if ask.key !== null}
+    {@const q = homeAsk(app, ask.target ?? [])}
+    <AskLine text={q.text} yes={q.yes} no="Cancel" onyes={homeAnyway} onno={() => ask.withdraw()} testid="th-ask-home" />
+  {/if}
 
   {#if view === 'advanced'}
     <div class="sect">

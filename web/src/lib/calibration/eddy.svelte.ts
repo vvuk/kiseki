@@ -20,6 +20,7 @@
 import { ApiFailure, apiProblem, type ApiClient, type Link } from '../api/client';
 import { NO_OBJECTS, type ObjectStore, type Objects, type Want } from '../api/objects';
 import type { DaemonObj, EddyAcceptResult, ConfigObj, EddyCalibrationObj, Hello, MachineObj, Method, Methods, ToolheadObj } from '../api/types';
+import { RAISED_Z } from '../control/homing';
 import type { App } from '../shell/app.svelte';
 
 /** The steps of the procedure. */
@@ -172,6 +173,23 @@ export class EddyCalView {
     const p = this.toolhead?.live_position;
     if (this.centreWhy !== null || !c || !p || p.x == null || p.y == null) return;
     await this.act('machine.jog', { x: c.x - p.x, y: c.y - p.y });
+  }
+
+  /** Why Z cannot be raised to a safe height (null: it can). */
+  get raiseWhy(): string | null {
+    const th = this.toolhead;
+    if (!this.ready) return 'Not connected, or a request is running';
+    if (!this.live) return 'The values are not live';
+    if (this.daemon?.summary !== 'idle') return `The daemon is ${this.daemon?.summary ?? 'not known'}: moves need it idle`;
+    if (!th?.homed.z || th.live_position.z == null) return 'Z is not homed';
+    return th.live_position.z < RAISED_Z ? null : 'Z is high enough';
+  }
+
+  /** Raise Z to `RAISED_Z`: only ever upwards. */
+  async raise(): Promise<void> {
+    const z = this.toolhead?.live_position.z;
+    if (this.raiseWhy !== null || z == null) return;
+    await this.act('machine.jog', { z: RAISED_Z - z });
   }
 
   /** Seconds between the reading's arrival and the last change seen;

@@ -22,6 +22,8 @@
   // is polled: the `mesh` object follows the daemon.
   import AskLine from '../../control/AskLine.svelte';
   import { Ask } from '../../control/ask.svelte';
+  import BedRest from '../../control/BedRest.svelte';
+  import { bedText, homeAsk } from '../../control/homing';
   import { capabilityWhy } from '../../control/capabilities';
   import { reasons, stateWhy } from '../../control/controls';
   import { dash, fmt } from '../../monitor/format';
@@ -30,9 +32,13 @@
   import type { PanelProps } from '../types';
   import type { CapabilitiesObj, DaemonObj, MachineObj, MeshObj, Summary, ToolheadObj } from '../../api/types';
   import { cellShowsValue, inkOn, meshFigures, meshScale, pointLabel, posMm, signedMm, type MeshPoint } from './mesh-scale';
+  import Steps, { type Done } from '../../calibration/Steps.svelte';
+  import { HALTING, stopText } from '../../calibration/tools';
   import './calibration.css';
 
-  let { app, objs, view }: PanelProps = $props();
+  /** `guided`: the Calibrate page's bed mesh tool, the same content as
+   *  steps; `running`: what of it runs now (`calibration/tools.ts`). */
+  let { app, objs, view, guided = null }: PanelProps & { guided?: { running: string | null } | null } = $props();
   const uid = $props.id();
 
   const daemon = $derived(objs.get<DaemonObj>('daemon'));
@@ -133,7 +139,7 @@
   const LINES: Record<Key, string> = { measure: 'BED_MESH_CALIBRATE', tilt: 'Z_TILT_ADJUST' };
   // Another client's (or this page's earlier) mesh, tilt or homing runs:
   // a second one would only queue behind it.
-  const running = $derived(daemon?.queue_running ? `${daemon.queue_running} is running` : null);
+  const running = $derived(daemon?.queue_running ? `${daemon.queue_running} is running` : app.isBusy('machine.force_move') ? 'Z is being lifted' : null);
   const actWhy = (k: Key): string | null => why.tuneLine ?? capWhy[k] ?? commonWhy;
   const commonWhy = $derived(homeWhy ?? running ?? (busyLine ? 'A console line is being sent' : homing ? 'Homing is running' : null));
   const clearWhy = $derived(why.tuneLine ?? running ?? (!mesh ? 'No mesh is held' : busyLine ? 'A console line is being sent' : null));
@@ -144,7 +150,17 @@
     tilt: 'Level Z? The Z motors move to level the bed, each by its own correction, then Z is homed again.',
   });
   // This copy's own question; withdrawn when its action stops being possible.
-  const ask = new Ask<null>((k) => actWhy(k as Key) === null);
+  // `home`: homing after the nozzle was said to rest on the bed.
+  const pressed = $derived(app.onBed.text !== null);
+  const ask = new Ask<null>((k) => (k === 'home' ? homeAllWhy === null && pressed : actWhy(k as Key) === null));
+  function homeAll() {
+    if (homeAllWhy !== null) return;
+    if (pressed) ask.arm('home', null);
+    else void app.run('machine.home', { axes: [] });
+  }
+  function homeAnyway() {
+    if (homeAllWhy === null && ask.take('home')) void app.run('machine.home', { axes: [] });
+  }
   function arm(k: Key) {
     if (actWhy(k) !== null) return;
     ask.arm(k, null);
@@ -157,13 +173,38 @@
     if (clearWhy !== null) return;
     void app.run('gcode.run', { line: 'BED_MESH_CLEAR' });
   }
+
+  // ---- The steps of the guided form. Whether Z was levelled is read from
+  // the console and the motors' log: levelled since they last went off.
+  const levelled = $derived.by(() => {
+    const at = app.console.filter((r) => !r.error && /^\s*Z_TILT_ADJUST\b/i.test(r.line)).at(-1)?.t_s ?? null;
+    const off = app.events.filter((e) => e.motors?.change === 'disabled' || e.motors?.change === 'faulted').at(-1)?.t_s ?? -Infinity;
+    return at !== null && at > off;
+  });
+  type StepId = 'home' | 'tilt' | 'measure' | 'mesh';
+  const STEP_TITLE: Record<StepId, string> = { home: 'Home all axes', tilt: 'Level Z', measure: 'Measure', mesh: 'The mesh' };
+  const steps = $derived<StepId[]>(capWhy.tilt ? ['home', 'measure', 'mesh'] : ['home', 'tilt', 'measure', 'mesh']);
+  const stepNow = $derived.by<StepId>(() => {
+    if (guided?.running) return /tilt|level/i.test(guided.running) && steps.includes('tilt') ? 'tilt' : 'measure';
+    if (mesh) return 'mesh';
+    if (unhomed.length || !homed) return 'home';
+    return steps.includes('tilt') && !levelled ? 'tilt' : 'measure';
+  });
+  /** The running operation's own lines: those after the last answered line. */
+  const progress = $derived.by(() => {
+    const since = app.console.at(-1)?.t_s ?? -Infinity;
+    return app.events.filter((e) => (e.progress === 'bed-mesh' || e.progress === 'z-tilt') && e.t_s > since).map((e) => e.message.replace(/^((bed-mesh|z-tilt): )+/, ''));
+  });
+  const lastFailed = $derived(app.console.filter((r) => /^\s*(BED_MESH_CALIBRATE|Z_TILT_ADJUST)\b/i.test(r.line)).at(-1)?.error ?? null);
   const homeAllWhy = $derived(why.move ?? running ?? (homing ? 'Homing is running' : null));
+  const done = $derived(steps.map((k): Done => (k === 'home' ? (unhomed.length || !homed ? 'open' : null) : k === 'tilt' && !levelled ? false : null)));
+  const HALT = stopText(HALTING);
 </script>
 
 {#snippet act(k: Key, label: string, primary: boolean)}
   <button
     class="btn"
-    class:primary
+    class:primary={primary && !pressed}
     disabled={actWhy(k) !== null}
     aria-describedby={capWhy[k] ? ids[k] : actWhy(k) ? describedBy : undefined}
     aria-expanded={ask.is(k)}
@@ -173,7 +214,7 @@
   >
 {/snippet}
 
-<div class="pp cal mesh" class:adv={view === 'advanced'}>
+{#snippet held()}
   {#if !meshObj}
     <p class="cal-empty" data-testid="mesh-absent">{blocked ? `Bed mesh: ${blocked}.` : 'The bed mesh is not served yet: waiting for the daemon’s values.'}</p>
   {:else if !mesh || !fig || !scale}
@@ -259,30 +300,80 @@
       </div>
     </div>
   {/if}
+{/snippet}
 
-  <div class="acts">
+{#snippet asking()}
+    {#if ask.key === 'measure' || ask.key === 'tilt'}
+      {@const k = ask.key as Key}
+      <AskLine text={bedText(app, ASKS[k])} yes={k === 'measure' ? 'Measure' : 'Level Z'} onyes={() => confirm(k)} onno={() => ask.withdraw()} danger={false} testid={`mesh-ask-${k}`} />
+    {:else if ask.key === 'home'}
+      {@const q = homeAsk(app, [])}
+      <AskLine text={q.text} yes={q.yes} no="Cancel" onyes={homeAnyway} onno={() => ask.withdraw()} testid="mesh-ask-home" />
+    {/if}
+{/snippet}
+
+{#snippet locks()}
     <LockLine reason={why.tuneLine} id={ids.lock} testid="mesh-lock" prefix="Measure and level" />
     {#if capWhy.measure}<p class="pp-lockline" id={ids.measure} data-testid="mesh-cap-measure">Measure mesh: {capWhy.measure}</p>{/if}
     {#if capWhy.tilt}<p class="pp-lockline" id={ids.tilt} data-testid="mesh-cap-tilt">Level Z: {capWhy.tilt}</p>{/if}
+{/snippet}
+
+{#snippet actions()}
+  <div class="acts">
+    {#if !guided}<BedRest {app} {objs} />{/if}
+    {@render locks()}
     {#if homeWhy && !(capWhy.measure && capWhy.tilt)}
       <div class="row wrap">
         <p class="pp-lockline grow" id={ids.homed} data-testid="mesh-homed">{homeWhy}</p>
-        {#if homed}<button class="btn sm" disabled={homeAllWhy !== null} title={homeAllWhy ?? 'Home every axis'} onclick={() => app.run('machine.home', { axes: [] })} data-testid="mesh-home">Home all</button>{/if}
+        {#if homed}<button class="btn sm" disabled={homeAllWhy !== null} title={homeAllWhy ?? 'Home every axis'} onclick={homeAll} data-testid="mesh-home">Home all{pressed ? '…' : ''}</button>{/if}
       </div>
     {/if}
     <div class="row wrap btns">
-      {@render act('measure', 'Measure mesh', true)}
+      {@render act('measure', guided ? 'Measure again' : 'Measure mesh', true)}
       {@render act('tilt', 'Level Z (tilt)', false)}
-      {#if view === 'advanced'}
+      {#if view === 'advanced' || guided}
         <button class="btn ghost" disabled={clearWhy !== null} aria-describedby={why.tuneLine ? ids.lock : undefined} title={clearWhy ?? 'BED_MESH_CLEAR: drop the mesh held'} onclick={clear} data-testid="mesh-clear">Clear mesh</button>
       {/if}
     </div>
-    {#if ask.key === 'measure' || ask.key === 'tilt'}
-      {@const k = ask.key as Key}
-      <AskLine text={ASKS[k]} yes={k === 'measure' ? 'Measure' : 'Level Z'} onyes={() => confirm(k)} onno={() => ask.withdraw()} danger={false} testid={`mesh-ask-${k}`} />
-    {/if}
+    {@render asking()}
     {#if daemon?.queue_running}<p class="hint" data-testid="mesh-running">Running now: {daemon.queue_running}</p>{/if}
   </div>
+{/snippet}
+
+{#if guided}
+  <div class="pp cal mesh adv guided">
+    <Steps titles={steps.map((k) => STEP_TITLE[k])} current={steps.indexOf(stepNow) + 1} running={!!guided.running} {done}>
+      {#if lastFailed && !guided.running}<p class="banner warn" role="status" data-testid="mesh-failed">The last run failed: {lastFailed}</p>{/if}
+      {#if guided.running}
+        <p data-testid="mesh-progress" class="mono" aria-live="polite">{progress.at(-1) ?? 'Waiting for the first line.'}</p>
+        {#if progress.length > 1}<details><summary>All lines</summary><pre class="out">{progress.join('\n')}</pre></details>{/if}
+        <div class="row"><button class="btn danger big" disabled={app.link !== 'open'} onclick={() => void app.run('machine.abort', {})} data-testid="mesh-stop">{HALT.label}</button></div>
+        <p class="muted" data-testid="mesh-stop-after">{HALT.after}</p>
+      {:else if stepNow === 'mesh'}
+        {@render held()}
+        {@render actions()}
+      {:else if stepNow === 'home'}
+        <p>{steps.includes('tilt') ? 'Levelling and measuring need' : 'Measuring needs'} X, Y and Z homed. Clear the bed first.</p>
+        {@render locks()}
+        <div class="row"><button class="btn big" class:primary={!pressed} disabled={homeAllWhy !== null} title={homeAllWhy ?? 'Home every axis'} onclick={homeAll} data-testid="mesh-home">Home all{pressed ? '…' : ''}</button></div>
+        {@render asking()}
+        {#if homeAllWhy && !why.tuneLine}<p class="muted">{homeAllWhy}</p>{/if}
+      {:else}
+        <p>{stepNow === 'tilt' ? 'The Z motors move to level the bed, then Z is homed again. Do it first: the mesh then only has to correct the bed’s shape.' : 'The toolhead probes the bed at every point of the config’s mesh. The mesh is in force at once, until the printer restarts.'}</p>
+        {@render locks()}
+        {#if commonWhy && !why.tuneLine}<p class="muted" id={ids.homed}>{commonWhy}</p>{/if}
+        <div class="row">
+          {#if stepNow === 'tilt'}{@render act('tilt', 'Level Z', true)}{@render act('measure', 'Skip: measure mesh', false)}{:else}{@render act('measure', 'Measure mesh', true)}{#if steps.includes('tilt')}{@render act('tilt', 'Level Z again', false)}{/if}{/if}
+        </div>
+        {@render asking()}
+      {/if}
+    </Steps>
+  </div>
+{:else}
+<div class="pp cal mesh" class:adv={view === 'advanced'}>
+  {@render held()}
+
+  {@render actions()}
 
   {#if view === 'advanced'}
     {#if mesh && fig}
@@ -323,6 +414,7 @@
     </div>
   {/if}
 </div>
+{/if}
 
 <style>
   .mesh {
@@ -344,6 +436,9 @@
   .adv .body {
     flex: none;
     min-height: 260px;
+  }
+  .guided .body {
+    min-height: 340px;
   }
   .map {
     margin: 0;
@@ -478,6 +573,9 @@
     .map {
       flex: 1 1 auto;
       min-height: 150px;
+    }
+    .guided .map {
+      min-height: 320px;
     }
     .side {
       flex: none;

@@ -53,8 +53,9 @@ export interface PanelDef<Options = Record<string, unknown>> {
   /** Why removing the panel now would drop something running that only
    *  this panel shows the controls of (a calibration), or null. Edit
    *  mode refuses the removal with this reason (stage 4: edit mode while
-   *  printing). `objs`: the panel's `want`. */
-  busy?(objs: Objects): string | null;
+   *  printing). `objs`: the panel's `want`; `app`: the logs and the
+   *  lines sent. */
+  busy?(objs: Objects, app: App): string | null;
   /** What `available` reads (absent: nothing). */
   probe?: Want;
   /** One line for the library. */

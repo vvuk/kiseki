@@ -22,6 +22,7 @@ import { NO_OBJECTS, type ObjectStore, type Objects, type Want } from '../api/ob
 import { capabilityWhy } from '../control/capabilities';
 import type {
   CapabilitiesObj,
+  ConfigObj,
   DaemonObj,
   Hello,
   MachineObj,
@@ -33,16 +34,18 @@ import type {
   ResonanceParams,
   ResonanceResult,
   Session,
+  ShaperObj,
   Summary,
   ToolheadObj,
 } from '../api/types';
+import { RAISED_Z } from '../control/homing';
 import type { App } from '../shell/app.svelte';
 
 export type Axis = 'x' | 'y';
 export const AXES: readonly Axis[] = ['x', 'y'];
 
 /** The objects the section follows. */
-export const RESONANCE_WANT: Want = { daemon: null, machine: null, toolhead: null, capabilities: ['resonance_x', 'resonance_y'] };
+export const RESONANCE_WANT: Want = { daemon: null, machine: null, toolhead: null, capabilities: ['resonance_x', 'resonance_y'], shaper: null, config: ['axes'] };
 
 /** What the section reads of those objects. */
 export interface Seen {
@@ -54,6 +57,10 @@ export interface Seen {
   machine: { state: string; homed: boolean[]; position: (number | null)[] } | null;
   /** The daemon's reason an axis cannot be measured (`capabilities`), per axis; null: it can, or the daemon does not say. */
   unavailable: Record<Axis, string | null>;
+  /** The shaper in force per axis; null: none, or not known. */
+  shaper: Record<Axis, { type: string; frequency: number | null } | null>;
+  /** The middle of the X and Y travel, mm; null: not known. */
+  middle: Record<Axis, number> | null;
 }
 
 function seen(o: Objects): Seen | null {
@@ -61,13 +68,23 @@ function seen(o: Objects): Seen | null {
   const m = o.get<MachineObj>('machine');
   const t = o.get<ToolheadObj>('toolhead');
   const caps = o.get<CapabilitiesObj>('capabilities');
+  const sh = o.get<ShaperObj>('shaper');
+  const ax = o.get<ConfigObj>('config')?.axes;
   if (!d || !m || !t) return null;
+  const inForce = (a: Axis) => {
+    const s = sh?.[a];
+    return s?.type != null && s.type !== 'none' ? { type: s.type, frequency: s.frequency } : null;
+  };
+  const mid = (a: Axis) => (ax?.[a]?.min != null && ax[a].max != null ? (ax[a].min + ax[a].max) / 2 : null);
+  const [mx, my] = [mid('x'), mid('y')];
   const xyz = <T>(v: { x: T; y: T; z: T }): T[] => [v.x, v.y, v.z];
   return {
     summary: d.summary,
     session: d.session,
     running: d.queue_running,
     unavailable: { x: capabilityWhy(caps, 'resonance_x'), y: capabilityWhy(caps, 'resonance_y') },
+    shaper: { x: inForce('x'), y: inForce('y') },
+    middle: mx !== null && my !== null ? { x: mx, y: my } : null,
     machine: m.state === null ? null : { state: m.state, homed: xyz(t.homed), position: xyz(t.live_position) },
   };
 }
@@ -242,6 +259,9 @@ export class ResonanceView {
   measuring = $state<Axis | null>(null);
   /** The progress lines of the measurement running now (verbatim). */
   progress = $state.raw<string[]>([]);
+  /** `progress` is of a run that has ended: the axis in it is not the one
+   *  a new run measures. */
+  private over = $state(false);
   note = $state<string | null>(null);
   failure = $state<string | null>(null);
   /** Bumped by every drop of an axis: a check answered across one does not
@@ -281,6 +301,8 @@ export class ResonanceView {
       },
       RESONANCE_WANT,
     );
+    // The log came before this view: the run's lines so far.
+    for (const e of this.app.events) if (e.progress === 'resonance') this.addProgress(e.message);
   }
 
   stop(): void {
@@ -312,6 +334,14 @@ export class ResonanceView {
   /** A measurement runs on the daemon (from any client). */
   get running(): boolean {
     return this.state?.running === MEASURE;
+  }
+
+  /** The axis measured now, by any client; null: none, or not known. */
+  get runAxis(): Axis | null {
+    if (this.measuring) return this.measuring;
+    if (this.over) return null;
+    const a = this.running ? /^([XY]):/.exec(this.progress[0] ?? '')?.[1] : undefined;
+    return a === 'X' ? 'x' : a === 'Y' ? 'y' : null;
   }
 
   /** Why nothing can be started now, or null. */
@@ -412,9 +442,7 @@ export class ResonanceView {
     else if (n.topic === 'console') this.drop('G-code was run');
     else if (n.topic !== 'event') return;
     else if (n.data.progress === 'resonance') {
-      const m = n.data.message.replace(/^resonance: /, '');
-      // A new run starts with its pre-flight line; "ended: …" closes one.
-      this.progress = /^[XY]: sweep /.test(m) ? [m] : [...this.progress, m];
+      const m = this.addProgress(n.data.message);
       const f = this.announced && lineFigures(m);
       if (this.announced && f) this.noteDifferences(this.announced.axis, this.announced.check, f);
     } else if (/^resonance\.apply: [XY] /.test(n.data.message)) {
@@ -428,6 +456,17 @@ export class ResonanceView {
     }
   }
 
+  /** One progress line; returned without its operation. */
+  private addProgress(message: string): string {
+    const m = message.replace(/^resonance: /, '');
+    // A new run starts with its pre-flight line; "ended: …" closes one.
+    if (/^[XY]: sweep /.test(m)) {
+      this.progress = [m];
+      this.over = false;
+    } else this.progress = [...this.progress, m];
+    return m;
+  }
+
   private noteDifferences(axis: Axis, announced: Figures, ran: Figures): void {
     const d = differences(announced, ran);
     this.differs = { ...this.differs, [axis]: d.length ? d : null };
@@ -436,8 +475,9 @@ export class ResonanceView {
   private onObjects(): void {
     this.refused = this.store.error;
     if (!this.store.live) this.current = false;
-    else if (this.store.view !== this.looked) {
-      this.looked = this.store.view;
+    else if (this.store.view.narrow(RESONANCE_WANT) !== this.looked) {
+      // Another part may follow the same objects with fewer fields.
+      this.looked = this.store.view.narrow(RESONANCE_WANT);
       const d = seen(this.looked);
       if (d) this.setState(d);
     }
@@ -472,6 +512,8 @@ export class ResonanceView {
     if (!prev) return;
     // Anything that can change or clear the results: read them again.
     const ran = prev.running;
+    if (ran === MEASURE && running !== MEASURE) this.over = true;
+    else if (running === MEASURE && ran !== MEASURE && this.over) this.progress = [];
     if (
       (ran !== null && ran !== running && !HARMLESS.includes(ran)) ||
       prev.session !== d.session ||
@@ -518,6 +560,64 @@ export class ResonanceView {
     else if (e instanceof ApiFailure && e.code === 'io' && this.link !== 'open') this.note = LOST_NOTE;
     else return describe(e);
     return null;
+  }
+
+  /** Why this page's own moves (homing, to the middle) cannot start now,
+   *  or null. */
+  get moveWhy(): string | null {
+    if (this.blocked) return this.blocked;
+    if (this.state?.running) return `${this.state.running} is running`;
+    return this.pending !== null ? 'A request is in flight' : null;
+  }
+
+  private async move(method: 'machine.home' | 'machine.jog', params: { axes: string[] } & Partial<Record<Axis | 'z', number>>): Promise<void> {
+    this.pending = method;
+    this.note = null;
+    this.failure = null;
+    const { axes, ...by } = params;
+    try {
+      if (method === 'machine.home') await this.client.call(method, { axes });
+      else await this.client.call(method, by);
+    } catch (e) {
+      this.failure = this.fail(e);
+    } finally {
+      this.pending = null;
+    }
+  }
+
+  async home(axis: Axis): Promise<void> {
+    if (this.moveWhy === null) await this.move('machine.home', { axes: [axis] });
+  }
+
+  /** The relative jog to the middle of the travel, for X and Y as far as
+   *  they are homed; null: there already, or not known. Z stays. */
+  get toMiddle(): Partial<Record<Axis, number>> | null {
+    const m = this.state?.machine;
+    const mid = this.state?.middle;
+    if (!m || !mid) return null;
+    const by: Partial<Record<Axis, number>> = {};
+    AXES.forEach((a, i) => {
+      const p = m.position[i];
+      if (m.homed[i] && p !== null && Math.abs(mid[a] - p) > 0.01) by[a] = mid[a] - p;
+    });
+    return Object.keys(by).length ? by : null;
+  }
+
+  /** The nozzle's height as far as Z is homed, mm; null: not known. */
+  get z(): number | null {
+    const m = this.state?.machine;
+    return m?.homed[2] ? m.position[2] : null;
+  }
+
+  /** Raise Z to `RAISED_Z`: only ever upwards. */
+  async raise(): Promise<void> {
+    const z = this.z;
+    if (this.moveWhy === null && this.live && z !== null && z < RAISED_Z) await this.move('machine.jog', { axes: [], z: RAISED_Z - z });
+  }
+
+  async moveToMiddle(): Promise<void> {
+    const by = this.toMiddle;
+    if (this.moveWhy === null && this.live && by) await this.move('machine.jog', { axes: [], ...by });
   }
 
   /** `resonance.check` for an axis with the form's parameters. */

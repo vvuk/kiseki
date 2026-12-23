@@ -1,0 +1,226 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+
+/* The Calibrate page's one look, on top of the panels' `.pp` (buttons,
+   fields, hints: printing.css). Everything under `.calib`. */
+.calib {
+  max-width: 960px;
+  width: 100%;
+  font-size: var(--f-md);
+}
+.calib h3 {
+  margin: 0;
+  font-size: var(--f-lg);
+}
+.calib .row {
+  flex-wrap: wrap;
+}
+.calib .card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r);
+  padding: var(--s3) var(--s4) var(--s4);
+  box-shadow: var(--shadow);
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  min-width: 0;
+}
+.calib .stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  min-width: 0;
+}
+.calib .chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}
+.calib .chip {
+  font-size: var(--f-sm);
+  padding: 2px var(--s2);
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  color: var(--text-2);
+}
+.calib .chip.ok {
+  color: var(--ok);
+  border-color: color-mix(in srgb, var(--ok) 40%, var(--border));
+}
+.calib .chip.warn {
+  color: var(--warn);
+  border-color: color-mix(in srgb, var(--warn) 50%, var(--border));
+}
+.calib .banner {
+  padding: var(--s2) var(--s3);
+  border-radius: var(--r);
+  border: 1px solid var(--fault);
+  color: var(--text);
+  background: color-mix(in srgb, var(--fault) 10%, var(--surface));
+  overflow-wrap: anywhere;
+}
+.calib .banner.warn {
+  border-color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 10%, var(--surface));
+}
+.calib .banner.note {
+  border-color: var(--border);
+  background: var(--surface-2);
+}
+.calib .banner p + p {
+  margin-top: var(--s2);
+}
+.calib .muted {
+  color: var(--text-3);
+  font-size: var(--f-sm);
+}
+/* On the chosen label's tint the faint text is too faint. */
+.calib .pick:has(input:checked) .muted {
+  color: var(--text-2);
+}
+.calib .warn-text {
+  color: var(--warn);
+}
+.calib .err {
+  color: var(--fault);
+}
+.calib .num {
+  font-variant-numeric: tabular-nums;
+}
+.calib code,
+.calib .mono {
+  font-family: var(--mono);
+  overflow-wrap: anywhere;
+}
+/* The step's one main action, and the stop: the fault tone outlined on a
+   tint (`.btn.danger`), never the emergency stop's filled red. */
+.calib .btn.big {
+  height: auto;
+  min-height: 48px;
+  padding: var(--s2) var(--s5);
+  font-weight: 600;
+  white-space: normal;
+}
+.calib .facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: var(--s2);
+  margin: 0;
+}
+.calib .facts > div {
+  background: var(--surface-2);
+  border-radius: 6px;
+  padding: var(--s2) var(--s3);
+  min-width: 0;
+}
+.calib .facts dt {
+  font-size: var(--f-sm);
+  color: var(--text-2);
+}
+.calib .facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+/* A daemon's lines, as it wrote them. */
+.calib .out {
+  margin: 0;
+  padding: var(--s2) var(--s3);
+  background: var(--surface-2);
+  border-radius: 6px;
+  font-family: var(--mono);
+  font-size: var(--f-sm);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.calib .help {
+  margin: 0;
+  padding-left: var(--s5);
+  list-style: disc;
+  color: var(--text-2);
+  font-size: var(--f-sm);
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+}
+.calib details > summary {
+  cursor: pointer;
+  color: var(--text-2);
+  font-size: var(--f-sm);
+  padding: var(--s1) 0;
+}
+.calib details[open] > summary {
+  margin-bottom: var(--s2);
+}
+.calib .form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s3);
+}
+.calib .form label {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+  font-size: var(--f-sm);
+  color: var(--text-2);
+}
+/* A choice of one: cards that are radio buttons. */
+.calib fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: var(--s2);
+}
+.calib legend {
+  font-size: var(--f-sm);
+  color: var(--text-2);
+  padding: 0 0 var(--s1);
+}
+.calib .pick {
+  display: flex;
+  gap: var(--s2);
+  align-items: flex-start;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: var(--s2) var(--s3);
+  cursor: pointer;
+  min-width: 0;
+}
+.calib .pick:has(input:checked) {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.calib .pick:has(input:focus-visible) {
+  outline: 3px solid color-mix(in srgb, var(--accent) 60%, transparent);
+  outline-offset: 2px;
+}
+.calib .pick input {
+  margin-top: 3px;
+  accent-color: var(--accent);
+}
+.calib .pick span {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.calib progress {
+  width: 100%;
+  height: 12px;
+  accent-color: var(--accent);
+}
+@media (pointer: coarse) {
+  .calib .btn {
+    min-height: 44px;
+  }
+  .calib details > summary {
+    padding: var(--s3) 0;
+  }
+}
+@media (max-width: 560px) {
+  .calib .card > .row > .btn {
+    flex: 1 1 auto;
+  }
+}

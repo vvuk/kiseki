@@ -71,11 +71,11 @@ const MONITOR_HEIGHT = 1300;
 
 // Before the print: the Calibrate tab, dark scheme, its upper part (the
 // rest is empty), with X and Y homed and the printer idle, so that the
-// eddy probe's first step is ready to start.
+// eddy probe's calibration is ready to start.
 async function idle(url, out) {
   const base = url.replace(/\/?$/, '/');
   const ctx = await context({ ...desktop, colorScheme: 'dark' });
-  const page = await open(ctx, `${base}#/calibrate`, 'calibrate');
+  const page = await open(ctx, `${base}#/calibrate?section=eddy-probe`, 'calibrate');
   try {
     await page.getByTestId('start').and(page.locator(':enabled')).waitFor({ timeout: 15000 });
   } catch {
@@ -83,7 +83,7 @@ async function idle(url, out) {
     console.error('calibrate: the eddy calibration never became ready to start');
   }
   await page.waitForTimeout(1500);
-  await page.screenshot({ path: `${out}/web-calibrate.png`, clip: { x: 0, y: 0, width: 1440, height: 470 } });
+  await page.screenshot({ path: `${out}/web-calibrate.png`, clip: { x: 0, y: 0, width: 1440, height: 520 } });
   console.log('  web-calibrate.png');
   await ctx.close();
 }

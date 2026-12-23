@@ -288,8 +288,9 @@ unhomed, and it is never saved. Measure it at the start of each print,
 after `G28` and Z tilt. A run that fails applies nothing and keeps the
 mesh held before it.
 
-On the web page, the **Bed mesh** panel draws the mesh and has buttons for
-**Measure mesh** and **Level Z**
+On the web page, the **Bed mesh** tool of the **Calibrate** tab does it
+step by step ([Bed mesh](07-web-interface.md#bed-mesh)). The **Bed mesh**
+panel, for any tab, draws the mesh and has the same buttons
 ([The Dashboard](07-web-interface.md#the-dashboard)).
 
 ### Scanning the bed

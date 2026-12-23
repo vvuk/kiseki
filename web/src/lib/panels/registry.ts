@@ -11,6 +11,7 @@
 // entry here, a line in `web/README.md`.
 import type { Component } from "svelte";
 import type { Objects, Want } from "../api/objects";
+import { calibrationBusy, CALIBRATION_WANT } from "../calibration/tools";
 import type { Known, Size } from "./layout";
 import type { PanelDef, PanelProps } from "./types";
 import "./control/control.css";
@@ -434,17 +435,10 @@ export const PANELS: PanelDef[] = [
     sizes: { basic: s(12, 8), advanced: s(12, 8), min: s(6, 5) },
     hasAdvanced: false,
     defaults: {},
-    // What `busy` reads: an open eddy probe session, a resonance
-    // measurement in the queue.
-    want: { daemon: ["queue_running"], "calibration.eddy": ["session"] },
+    want: CALIBRATION_WANT,
     available: always,
-    busy: (o: Objects) =>
-      o.get<{ session?: unknown }>("calibration.eddy")?.session != null
-        ? "an eddy probe calibration is open in it"
-        : o.get<{ queue_running?: string | null }>("daemon")?.queue_running === "resonance.measure"
-          ? "a resonance measurement is running in it"
-          : null,
-    blurb: "The guided procedures: eddy probe, resonance (best alone on a tab)",
+    busy: calibrationBusy,
+    blurb: "Heaters, probes, bed mesh and input shaper, step by step (best alone on a tab)",
   },
 ];
 

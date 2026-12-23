@@ -135,9 +135,9 @@ X would move less than one microstep (0.0125 mm) above 40.8 Hz at resonance-test
 motor can then skip steps without Kiseki noticing, so home again after
 the first run at a new value.
 
-On the web interface, the **Resonance** section of the **Calibrate** tab
-does the same with a button for each step
-([The resonance section](07-web-interface.md#the-resonance-section)).
+On the web interface, the **Input shaper** tool of the **Calibrate** tab
+does the same step by step
+([Input shaper](07-web-interface.md#input-shaper)).
 
 ### Reading the result
 

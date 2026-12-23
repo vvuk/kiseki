@@ -21,24 +21,29 @@ vi.mock('uplot', () => ({
   },
 }));
 
+import { askGuard } from '../control/AskLine.svelte';
 import Resonance from './Resonance.svelte';
 import type { ResonanceView } from './resonance-view.svelte';
 import type { ResonanceLastResult, ResonanceResult } from '../api/types';
 import { pctText } from './resonance-view.svelte';
-import { LIST } from '../api/objects-testkit';
 import { checked, configured, delta, events, flagged, lastWith, measuring, refusal, replay, result, reconnect, rig, serve, state, tick, unresolved } from './resonance-kit';
+
+// What a press sends is tested without the guard time (`Steps.svelte`).
+askGuard.ms = 0;
 
 const mounted: { c: object; view: ResonanceView }[] = [];
 async function page(r: Awaited<ReturnType<typeof rig>>) {
   const target = document.createElement('div');
   document.body.appendChild(target);
-  const c = mount(Resonance, { target, props: { view: r.view, autostart: false } });
+  const c = mount(Resonance, { target, props: { view: r.view } });
   mounted.push({ c, view: r.view });
   flushSync();
   const q = (id: string) => target.querySelector<HTMLElement>(`[data-testid="${id}"]`);
   const b = (id: string) => target.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`);
   const text = () => target.textContent ?? '';
-  return { target, q, b, text, ...r };
+  const step = () => target.querySelector('[data-testid="step-title"]')!.textContent!;
+  const axis = (x: 'x' | 'y') => (b(`axis-${x}`)!.click(), flushSync());
+  return { target, q, b, text, step, axis, ...r };
 }
 afterEach(() => {
   for (const m of mounted.splice(0)) {
@@ -55,11 +60,13 @@ describe('what the config allows (capabilities)', () => {
   it('an axis the config cannot measure: the reason, Check and Measure disabled, the other axis as before', async () => {
     const o = state();
     const p = await page(await rig({ ...o, capabilities: { ...(o.capabilities as object), resonance_y: NO_Y } as never }));
-    expect(p.q('unavailable-y')!.textContent).toContain(NO_Y.reason);
-    expect(p.b('check-y')!.disabled).toBe(true);
-    expect(p.b('measure-y')!.disabled).toBe(true);
     expect(p.q('unavailable-x')).toBeNull();
     expect(p.b('check-x')!.disabled).toBe(false);
+    expect(p.b('axis-y')!.textContent).toContain('cannot be measured');
+    p.axis('y');
+    expect(p.q('unavailable-y')!.textContent).toContain(NO_Y.reason);
+    expect(p.b('check-y')!.disabled).toBe(true);
+    expect(p.b('measure-y')).toBeNull();
     await p.view.check('y');
     expect(p.s.of('resonance.check').length).toBe(0);
   });
@@ -69,20 +76,61 @@ describe('what the config allows (capabilities)', () => {
     for (const c of [null, { resonance_x: null, resonance_y: null }, { probe: null }]) {
       const p = await page(await rig({ ...o, capabilities: c as never }));
       expect(p.q('unavailable-x')).toBeNull();
-      expect(p.q('unavailable-y')).toBeNull();
       expect(p.b('check-x')!.disabled).toBe(false);
+      p.axis('y');
+      expect(p.q('unavailable-y')).toBeNull();
       expect(p.b('check-y')!.disabled).toBe(false);
     }
+  });
+});
+
+describe('what moves asks', () => {
+  it('low over the bed: the question names the height; raising Z is offered, upwards only', async () => {
+    const p = await page(await rig(state({ machine: { homed: [true, true, true], position: [10, 10, 0.2] } })));
+    p.b('middle')!.click();
+    flushSync();
+    expect(p.q('middle-ask-text')!.textContent).toContain('The nozzle is at Z 0.20 mm');
+    p.b('raise')!.click();
+    expect(p.s.of('machine.jog').map((q) => q.params)).toEqual([{ z: 9.8 }]);
+    p.s.answer('machine.jog', { output: [] });
+    await tick();
+    // The height changed: the question about the old one is gone.
+    p.s.push(delta(state({ machine: { homed: [true, true, true], position: [10, 10, 10] } })));
+    flushSync();
+    expect(p.q('middle-ask')).toBeNull();
+    expect(p.b('raise')).toBeNull();
+  });
+
+  it("the question goes with its check, and another client's run is not taken for the last axis", async () => {
+    const p = await page(await rig());
+    await checked(p);
+    flushSync();
+    p.b('measure-x')!.click();
+    flushSync();
+    expect(p.q('measure-ask')).not.toBeNull();
+    p.s.push({ topic: 'console', data: { seq: 900, t_s: 1, client: 9, line: 'M114', output: [], error: null, truncated: false } });
+    flushSync();
+    expect(p.q('measure-ask')).toBeNull();
+    p.s.push(delta(measuring()));
+    for (const e of events.slice(0, 3)) p.s.push({ topic: 'event', data: e });
+    expect(p.view.runAxis).toBe('x');
+    p.s.push(delta(state()));
+    p.s.push(delta(measuring()));
+    flushSync();
+    expect(p.view.runAxis).toBeNull();
+    expect(p.view.progress).toEqual([]);
   });
 });
 
 describe('resonance section', () => {
   it('nothing measured: check offered, measure not before a passing check', async () => {
     const p = await page(await rig());
-    expect(p.q('none-x')?.textContent).toContain('No measurement of X since the daemon started.');
+    expect(p.step()).toBe('Step 2 of 4: Get ready and check');
+    expect(p.b('axis-x')!.textContent).toContain('not measured');
     expect(p.b('check-x')!.disabled).toBe(false);
-    expect(p.b('measure-x')!.disabled).toBe(true);
-    expect(p.text()).toContain('Measure is offered after a check of X with these values has passed.');
+    expect(p.b('measure-x')).toBeNull();
+    // The other axis is one press away, never on the page too.
+    expect(p.b('check-y')).toBeNull();
     expect(p.s.of('resonance.measure').length).toBe(0);
   });
 
@@ -114,24 +162,33 @@ describe('resonance section', () => {
     replay(p.s, 'resonance.check', 'check-pass');
     await c;
     flushSync();
+    expect(p.step()).toBe('Step 3 of 4: Measure X');
     const f = p.q('check-result-x')!.textContent!;
     expect(f).toContain('accelerometer toolhead on tool at 1600 Hz (answered, chip id 0xe5)');
     expect(f).toContain('5 to 130 Hz in 62.7 s');
     expect(f).toContain('up to 6000 mm/s²');
     expect(f).toContain('-5.01 to +0.00 mm from 150.00 (a stop at any moment included)');
     expect(f).toContain('30.5 mm/s (a stop at any moment included)');
-    expect(p.q('cap')!.textContent).toContain("The config's acceleration cap is 6000 mm/s²");
-    expect(p.target.querySelector<HTMLInputElement>('[data-testid="accel"]')!.placeholder).toBe('config: 6000');
-    expect(p.text()).toContain('A check is a snapshot: it is dropped after 60 s');
-    expect(p.q('measure-note-x')!.textContent).toContain('shakes the printer for about 63 s at up to 6000 mm/s²');
+    expect(p.text()).toContain('The check stands for 60 s');
+    expect(p.q('measure-note-x')!.textContent).toContain('shakes the printer for about 63 s, from 5 to 130 Hz at up to 6000 mm/s²');
+    expect(p.q('measure-note-x')!.textContent).toContain('-5.01 to +0.00 mm around 150.00');
     const m = p.b('measure-x')!;
     expect(m.disabled).toBe(false);
     m.click();
+    flushSync();
     m.click();
+    expect(p.s.of('resonance.measure').length).toBe(0);
+    expect(p.q('measure-ask-text')!.textContent).toContain('along X for about 63 s, from 5 to 130 Hz at up to 6000 mm/s²');
+    const yes = p.b('measure-ask-yes')!;
+    yes.click();
+    yes.click();
     flushSync();
     expect(p.s.of('resonance.measure').length).toBe(1);
-    expect(p.b('measure-x')!.disabled).toBe(true);
+    expect(p.b('measure-x')).toBeNull();
+    p.axis('y');
     expect(p.b('check-y')!.disabled).toBe(true);
+    expect(p.q('cap')!.textContent).toContain('at most 6000 mm/s²');
+    expect(p.target.querySelector<HTMLInputElement>('[data-testid="accel"]')!.placeholder).toBe('config: 6000');
   });
 
   it('values typed into the fields are sent as numbers; empty fields are left out', async () => {
@@ -141,6 +198,7 @@ describe('resonance section', () => {
       i.value = v;
       i.dispatchEvent(new Event('input', { bubbles: true }));
     };
+    p.axis('y');
     type('from', '20');
     type('to', '70');
     type('accel', '4000');
@@ -149,6 +207,7 @@ describe('resonance section', () => {
     expect(p.s.last('resonance.check').params).toEqual({ axis: 'y', f_min: 20, f_max: 70, max_accel: 4000 });
     replay(p.s, 'resonance.check', 'check-narrow');
     await tick();
+    p.axis('x');
     type('accel', '');
     flushSync();
     p.b('check-x')!.click();
@@ -164,10 +223,10 @@ describe('resonance section', () => {
     const e = p.q('check-error-x')!.textContent!;
     expect(e).toContain(`Refused: ${refusal('check-no-accel').message}`);
     expect(e).toContain('The printer config must declare an accelerometer');
-    expect(p.b('measure-x')!.disabled).toBe(true);
+    expect(p.b('measure-x')).toBeNull();
   });
 
-  it('running (here): progress lines, the stop and what each stop leaves behind', async () => {
+  it('running (here): progress lines, the stop and what it leaves behind', async () => {
     const p = await page(await rig());
     await checked(p);
     void p.view.measure('x');
@@ -176,10 +235,9 @@ describe('resonance section', () => {
     flushSync();
     expect(p.q('progress')!.textContent).toBe('X: 30 Hz');
     const t = p.q('running')!.textContent!;
-    expect(t).toContain('Measuring X');
-    expect(t).toContain('Closing or reloading this page does not stop it.');
-    expect(t).toContain('There is no result. The toolhead stays where the stop leaves it');
-    expect(t).toContain('The machine faults: recover it afterwards.');
+    expect(p.step()).toBe('Step 3 of 4: Measure X');
+    expect(t).toContain('Leaving this page does not stop it.');
+    expect(t).toContain('without a result and without a fault; the toolhead stays where it is then');
     expect(p.b('abort')!.disabled).toBe(false);
     expect(p.b('estop')).toBeNull();
     p.b('abort')!.click();
@@ -188,13 +246,58 @@ describe('resonance section', () => {
 
   it('running (elsewhere): shown, nothing can start', async () => {
     const p = await page(await rig(measuring()));
-    expect(p.q('running')!.textContent).toContain('A measurement is running.');
+    expect(p.q('running')).not.toBeNull();
+    expect(p.b('abort')!.disabled).toBe(false);
     expect(p.text()).not.toContain('another client');
-    expect(p.b('check-x')!.disabled).toBe(true);
-    expect(p.b('measure-y')!.disabled).toBe(true);
+    expect(p.b('check-x')).toBeNull();
+    expect(p.b('measure-x')).toBeNull();
   });
 
-  it('a normal result: modes, the table with the result numbers, the plot arrays, the config text', async () => {
+  it('a run of the other axis: said with its stop, the axis shown stays', async () => {
+    const p = await page(await rig());
+    p.axis('y');
+    p.s.push(delta(measuring()));
+    for (const e of events.slice(0, 3)) p.s.push({ topic: 'event', data: e });
+    flushSync();
+    expect(p.step()).toContain('Get ready');
+    expect(p.b('axis-x')!.textContent).toContain('measuring');
+    expect(p.b('check-y')!.disabled).toBe(true);
+    p.q('other-axis')!.querySelector('button')!.click();
+    expect(p.s.of('machine.abort').length).toBe(1);
+  });
+
+  it('a tool opened late has the run: its axis and its lines, from the log', async () => {
+    const r = await rig();
+    for (const e of events.slice(0, 3)) r.s.push({ topic: 'event', data: e });
+    const { ResonanceView: V } = await import('./resonance-view.svelte');
+    const late = new V(r.app);
+    late.start();
+    await tick();
+    expect(late.progress.at(-1)).toBe('X: 30 Hz');
+    late.stop();
+  });
+
+  it('step 1: an axis not homed is homed here, one request; to the middle moves only what is homed', async () => {
+    const p = await page(await rig(state({ machine: { homed: [false, false, false] } })));
+    expect(p.step()).toBe('Step 1 of 4: Home X');
+    p.b('home-x')!.click();
+    p.b('home-x')!.click();
+    expect(p.s.of('machine.home').map((q) => q.params)).toEqual([{ axes: ['x'] }]);
+    p.s.answer('machine.home', { output: [] });
+    await tick();
+    p.s.push(delta(state({ machine: { homed: [true, false, false] } })));
+    flushSync();
+    expect(p.step()).toContain('Step 2 of 4');
+    p.b('middle')!.click();
+    flushSync();
+    expect(p.s.of('machine.jog')).toEqual([]);
+    expect(p.q('middle-ask-text')!.textContent).toContain('Z is not homed, so the height of the nozzle is not known');
+    p.b('middle-ask-yes')!.click();
+    // The fixture's X travel is 0 to 250 mm.
+    expect(p.s.of('machine.jog').map((q) => q.params)).toEqual([{ x: 115 }]);
+  });
+
+  it('a normal result: modes, the table with the result numbers, the plot arrays, one apply up front, no config text', async () => {
     const p = await page(await rig(state(), result('last-after-x')));
     const r = result<ResonanceResult>('measure-x');
     expect(p.q('modes-x')!.textContent).toContain(`Resonance ${r.modes[0].frequency.toFixed(1)} Hz, damping ${r.modes[0].damping.toFixed(3)}`);
@@ -222,10 +325,18 @@ describe('resonance section', () => {
     expect(d.slice(2, 2 + r.plot.shaped.length)).toEqual(r.plot.shaped);
     expect(d.at(-1)).toEqual(r.plot.coherence);
     expect(plots[0].opts.series.length).toBe(d.length);
-    expect(p.target.querySelector<HTMLTextAreaElement>('[data-testid="config-x"]')!.value).toBe(r.config_text);
-    expect(p.text()).toContain('Apply now uses that shaper from then on and saves it');
-    expect(p.q('floor')!.textContent).toContain('about 27 % of a small move');
-    expect(p.b('apply-x-zv')!.disabled).toBe(false);
+    expect(p.step()).toBe('Step 4 of 4: Result for X');
+    // The suggestion and its button come before the plot.
+    const apply = p.target.querySelector('.btn.primary')!;
+    expect(apply.compareDocumentPosition(p.target.querySelector('[role="img"], .plot, figure')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const best = r.candidates[r.suggested];
+    expect(p.q('suggested-x')!.textContent).toContain(`${best.shaper} at ${best.frequency.toFixed(1)} Hz`);
+    expect(p.b(`apply-x-${best.shaper}`)!.classList.contains('primary')).toBe(true);
+    // The others are in the folded table, once each.
+    expect(p.q('candidates-x')!.closest('details')!.open).toBe(false);
+    expect(p.q('candidates-x')!.querySelectorAll('button').length).toBe(r.candidates.length - 1);
+    expect(p.q('config-x')).toBeNull();
+    expect(p.text()).toContain("saves it in the printer's saved data");
   });
 
   it('flagged: stated, apply offered; the answer above the target shown in full', async () => {
@@ -233,7 +344,6 @@ describe('resonance section', () => {
     const p = await page(await rig(state(), lastWith({ result: f })));
     expect(p.q('flagged-x')!.textContent).toContain('No shaper reaches the 10 % target');
     const s = f.candidates[f.suggested].shaper;
-    expect(p.target.querySelector<HTMLTextAreaElement>('[data-testid="config-x"]')!.value).toContain(f.candidates[f.suggested].config_line);
     p.b(`apply-x-${s}`)!.click();
     expect(p.s.last('resonance.apply').params).toEqual({ axis: 'x', shaper: s });
     const { appliedAbove } = await import('./resonance-kit');
@@ -242,15 +352,18 @@ describe('resonance section', () => {
     flushSync();
     expect(p.q('applied-x')!.textContent).toContain('above the 10 % target');
     expect(p.q('applied-x')!.textContent).toContain('in force now and saved to');
+    expect(p.q('config-x')).toBeNull();
   });
 
   it('unresolved: no figure claimed, no apply', async () => {
     const p = await page(await rig(state(), lastWith({ result: unresolved() })));
-    expect(p.q('unresolved-x')!.textContent).toContain('poorly resolved: the remaining vibration is not known; check with a test print');
+    expect(p.q('unresolved-x')!.textContent).toContain('poorly resolved: the remaining vibration is not known, so no shaper is offered');
     expect(p.q('modes-x')!.textContent).toContain('(poorly resolved)');
     expect(p.q('candidates-x')!.textContent).toContain('not known');
     expect(p.q('candidates-x')!.querySelectorAll('button').length).toBe(0);
-    expect(p.q('no-apply-x')).not.toBeNull();
+    expect(p.target.querySelector('[data-testid^="apply-x-"]')).toBeNull();
+    expect(p.q('suggested-x')).toBeNull();
+    expect(p.b('again-x')).not.toBeNull();
   });
 
   it('the latest run gave no result: its message first, the earlier result labelled, no apply (review 5)', async () => {
@@ -258,19 +371,18 @@ describe('resonance section', () => {
     const p = await page(await rig(state(), l));
     // The CLI's words (`ks resonance last`).
     expect(p.q('failed-x')!.textContent!.trim()).toBe(`X: the latest run gave no result: ${l.x.error}`);
-    expect(p.q('older-x')!.textContent).toBe(`X: measured at ${l.x.result!.t_s.toFixed(0)} s`);
+    expect(p.q('older-x')!.textContent).toContain(`an earlier run of X, measured at ${l.x.result!.t_s.toFixed(0)} s. It cannot be applied`);
     const card = p.q('result-x')!.textContent!;
     expect(card.indexOf('the latest run gave no result')).toBeLessThan(card.indexOf('measured at'));
-    expect(card).toContain('From an earlier run');
-    expect(p.q('candidates-x')!.querySelectorAll('button').length).toBe(0);
-    expect(p.q('no-apply-x')!.textContent).toContain('earlier run');
-    expect(p.target.querySelector<HTMLTextAreaElement>('[data-testid="config-x"]')!.value).toBe(l.x.result!.config_text);
-    expect(p.b('copy-x')).not.toBeNull();
+    expect(p.target.querySelector('[data-testid^="apply-x-"]')).toBeNull();
+    expect(p.b('again-x')).not.toBeNull();
+    expect(p.q('config-x')).toBeNull();
     expect(plots.length).toBe(1);
   });
 
   it('a stopped run of this page: the daemon message', async () => {
     const p = await page(await rig());
+    p.axis('y');
     p.view.input.from = '20';
     p.view.input.to = '70';
     const c = p.view.check('y');
@@ -300,14 +412,31 @@ describe('resonance section', () => {
     await tick();
     flushSync();
     expect(p.q('apply-error-x')!.textContent).toBe(`Apply refused: ${refusal('apply-cleared').message}`);
+    // Not saved: the result is not lost.
+    expect(p.target.querySelector<HTMLTextAreaElement>('[data-testid="config-x"]')!.value).toBe(result<ResonanceResult>('measure-x').config_text);
+  });
+
+  it('an older daemon does not save the shaper: said, with the config text', async () => {
+    const f = flagged();
+    const p = await page(await rig(state(), lastWith({ result: f })));
+    p.b(`apply-x-${f.candidates[f.suggested].shaper}`)!.click();
+    const { appliedAbove } = await import('./resonance-kit');
+    p.s.answer('resonance.apply', { ...appliedAbove(f), saved: undefined });
+    await tick();
+    flushSync();
+    expect(p.q('applied-x')!.textContent).toContain('lost at a restart');
+    expect(p.q('config-x')).not.toBeNull();
   });
 
   it('a job running: says why, offers nothing', async () => {
     const p = await page(await rig(state({ summary: 'printing' }), result('last-after-x')));
     expect(p.q('blocked')!.textContent).toContain('A print is running');
-    for (const id of ['check-x', 'check-y', 'measure-x', 'measure-y', 'apply-x-zv', 'apply-x-mzv', 'apply-x-zvd']) {
-      expect(p.b(id)!.disabled, id).toBe(true);
-    }
+    for (const id of ['apply-x-zv', 'apply-x-mzv', 'apply-x-zvd']) expect(p.b(id)!.disabled, id).toBe(true);
+    p.b('again-x')!.click();
+    flushSync();
+    expect(p.b('check-x')!.disabled).toBe(true);
+    p.axis('y');
+    expect(p.b('check-y')!.disabled).toBe(true);
   });
 
   it('disconnected: says so; nothing enabled', async () => {
@@ -316,30 +445,8 @@ describe('resonance section', () => {
     p.s.close();
     flushSync();
     vi.useRealTimers();
-    expect(p.q('away')!.textContent).toContain('No connection to the printer.');
-    expect(p.b('check-x')!.disabled).toBe(true);
+    expect(p.q('blocked')!.textContent).toContain('Not connected');
     expect(p.b('apply-x-zv')!.disabled).toBe(true);
-  });
-
-  it('marks the values as not live while they are subscribed again and when disconnected', async () => {
-    const p = await page(await rig());
-    expect(p.text()).not.toContain('values not live');
-    // A new generation: the store subscribes again.
-    p.s.push(delta({ daemon: {} }, { generation: LIST.generation + 1 }));
-    await tick();
-    p.s.push({ id: p.s.last('objects.list').id, result: { ...LIST, generation: LIST.generation + 1 } });
-    await tick();
-    flushSync();
-    expect(p.text()).toContain('values not live');
-    p.s.push({ id: p.s.last('objects.subscribe').id, result: { generation: LIST.generation + 1, seq: 20, t_s: 2, objects: state() } });
-    await tick();
-    flushSync();
-    expect(p.text()).not.toContain('values not live');
-    vi.useFakeTimers({ toFake: ['setTimeout'] });
-    p.s.close();
-    flushSync();
-    vi.useRealTimers();
-    expect(p.text()).toContain('values not live');
   });
 
   const type = (p: Awaited<ReturnType<typeof page>>, id: string, v: string) => {
@@ -354,9 +461,8 @@ describe('resonance section', () => {
     const p = await page(await rig());
     for (const [id, v] of [['from', '20,5'], ['accel', '1,5e3'], ['accel', '1,234'], ['to', 'abc'], ['from', '-5']]) {
       expect(type(p, id, v).value).toBe(v);
-      expect(p.q('axis-x')!.querySelector('.err')!.textContent, v).toContain(v);
+      expect(p.q('field-error')!.textContent, v).toContain(v);
       expect(p.b('check-x')!.disabled).toBe(true);
-      expect(p.b('measure-x')!.disabled).toBe(true);
       type(p, id, '');
     }
     expect(p.b('check-x')!.disabled).toBe(false);
@@ -371,7 +477,7 @@ describe('resonance section', () => {
     p.s.push(delta(configured()));
     p.s.push(delta(state()));
     flushSync();
-    expect(p.b('measure-x')!.disabled).toBe(true);
+    expect(p.b('measure-x')).toBeNull();
     expect(p.q('measure-note-x')).toBeNull();
     expect(p.q('check-result-x')).toBeNull();
     expect(p.q('dropped-x')!.textContent).toContain('Check again');
@@ -409,7 +515,7 @@ describe('resonance section', () => {
     p.s.push(delta(measuring()));
     const s2 = await reconnect(p);
     flushSync();
-    expect(p.q('running')!.textContent).toContain('A measurement is running');
+    expect(p.q('running')).not.toBeNull();
     expect(p.text()).not.toContain('another client');
     await serve(s2, state());
     s2.answer('resonance.last', result('last-after-x'));
@@ -417,14 +523,16 @@ describe('resonance section', () => {
     flushSync();
     expect(p.q('running')).toBeNull();
     expect(p.text()).not.toContain('was lost while');
+    p.b('again-x')!.click();
+    flushSync();
     expect(p.b('check-x')!.disabled).toBe(false);
   });
 
   it('no machine: said, nothing offered', async () => {
     const p = await page(await rig(state({ summary: 'no-device', session: 'none', machine: null })));
     expect(p.q('blocked')!.textContent).toContain('No machine');
-    expect(p.b('check-x')!.disabled).toBe(true);
-    expect(p.b('measure-x')!.disabled).toBe(true);
+    expect(p.b('home-x')!.disabled).toBe(true);
+    expect(p.b('check-x')).toBeNull();
   });
 
   it('values that are not numbers: the card stands and says so (review 9)', async () => {
@@ -442,6 +550,10 @@ describe('resonance section', () => {
 
   it('copy claims success only when the browser reports it (review ruling 7)', async () => {
     const p = await page(await rig(state(), result('last-after-x')));
+    p.b('apply-x-zv')!.click();
+    replay(p.s, 'resonance.apply', 'apply-cleared');
+    await tick();
+    flushSync();
     // jsdom, like a page on plain http, has no clipboard API.
     const exec = vi.fn(() => false);
     document.execCommand = exec;

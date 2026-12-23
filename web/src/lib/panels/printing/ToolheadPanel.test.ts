@@ -259,4 +259,23 @@ describe('Toolhead panel: fixes of the review (K-845)', () => {
     expect(ids(a).filter((i) => ids(b).includes(i))).toEqual([]);
     expect(a.q('e-len')!.getAttribute('list')).not.toBe(b.q('e-len')!.getAttribute('list'));
   });
+
+  it('the nozzle may rest on the bed: the lift is offered, homing Z asks, X does not', async () => {
+    sessionStorage.clear();
+    const p = await panel('toolhead', idle, 'advanced');
+    p.click(p.q('pad-home'));
+    p.s.push({ id: p.s.last('machine.home').id, error: fixture.response.error });
+    await p.flush();
+    expect(p.q('on-bed-lift')).not.toBeNull();
+    for (const b of ['pad-home', 'home-all', 'home-z']) p.click(p.q(b));
+    expect(p.sent('machine.home').length).toBe(1);
+    expect(p.text('th-ask-home-text')).toContain('lift Z first');
+    p.click(p.q('th-ask-home-yes'));
+    expect(p.sent('machine.home').at(-1)!.params).toEqual({ axes: ['z'] });
+    p.s.answer('machine.home', answer);
+    await p.flush();
+    p.click(p.q('home-x'));
+    expect(p.sent('machine.home').at(-1)!.params).toEqual({ axes: ['x'] });
+    sessionStorage.clear();
+  });
 });

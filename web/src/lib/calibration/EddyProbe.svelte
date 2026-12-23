@@ -6,21 +6,20 @@
 
 <script lang="ts">
   // Eddy-probe calibration (user decision 2026-12-02, ksk-nbu7): start,
-  // move the nozzle down to the bed, confirm. Every step is taken from the
-  // daemon's objects.
-  import { onDestroy, onMount } from 'svelte';
-  import { useApp } from '../shell/app.svelte';
+  // move the nozzle down to the bed, confirm, home Z. Every step is taken
+  // from the daemon's objects.
   import { clock, dash, fmt } from '../monitor/format';
-  import { EddyCalView, Z_DOWN, Z_UP, zLabel, type EddyStep } from './eddy.svelte';
+  import AskLine from '../control/AskLine.svelte';
+  import { Ask } from '../control/ask.svelte';
+  import { homeAsk, LOW_Z, RAISED_Z, sidewaysText } from '../control/homing';
+  import Steps, { type Done } from './Steps.svelte';
+  import { stopText, SWEEP } from './tools';
+  import type { EddyCalView } from './eddy.svelte';
+  import { Z_DOWN, Z_UP, zLabel, type EddyStep } from './eddy.svelte';
 
-  let { view = new EddyCalView(useApp()), autostart = true }: { view?: EddyCalView; autostart?: boolean } = $props();
-  onMount(() => {
-    if (autostart) view.start();
-  });
-  onDestroy(() => {
-    if (autostart) view.stop();
-  });
+  let { view }: { view: EddyCalView } = $props();
 
+  const TITLES = ['Heat the bed, home X and Y', 'Put the coil over the bed', 'Lower the nozzle to the bed', 'Calibrate', 'Result, then home Z'] as const;
   const daemon = $derived(view.daemon);
   const e = $derived(view.eddy);
   const step = $derived<EddyStep>(view.step);
@@ -35,23 +34,34 @@
   const result = $derived(e?.last_result ?? null);
   const cal = $derived(view.accepted?.calibration ?? result?.calibration ?? null);
   const sweep = $derived(e?.sweep ?? null);
+  const zHomed = $derived(!!m && !!th?.homed.z);
+  const z = $derived(th?.live_position.z ?? null);
+  const low = $derived(!!th?.homed.z && z !== null && z < LOW_Z);
+  const pressed = $derived(view.app.onBed.text !== null);
+  const HALT = stopText(SWEEP);
+  const refused = $derived(step === 'result' && result?.ok === false && !view.accepted);
+  // No calibration came out: neither lowering nor calibrating is done.
+  const done = $derived<Done[]>([xyHomed ? null : 'open', null, refused ? 'open' : null, refused ? 'failed' : null]);
+  // The result says it already.
+  const failure = $derived(refused && result && view.failure?.includes(result.message) ? null : view.failure);
+  const centreText = $derived(`Move X and Y to the middle of the travel? ${sidewaysText(!!th?.homed.z, z)}`);
+  // Asked about exactly this height.
+  const ask = new Ask<string>((k, q) => (k === 'centre' ? step === 'start' && view.centreWhy === null && q === centreText : step === 'result' && ok && idle && pressed));
+  function centre() {
+    if (ask.take('centre')) void view.moveToCentre();
+  }
+  function homeZ() {
+    if (pressed) ask.arm('home', '');
+    else void view.home(['z']);
+  }
+  function homeAnyway() {
+    if (ask.take('home')) void view.home(['z']);
+  }
+  const n = $derived(step === 'start' ? (xyHomed ? 2 : 1) : step === 'lower' ? 3 : step === 'sweeping' ? 4 : 5);
 </script>
 
-<div class="head">
-  <div class="who">
-    <span class="chip {view.link === 'open' ? 'ok' : 'warn'}">{view.link === 'open' ? 'connected' : view.link === 'connecting' ? 'connecting' : `daemon away (attempt ${view.attempt})`}</span>
-    {#if daemon}<span class="chip">{daemon.summary}</span>{/if}
-    {#if m}<span class="chip">{m.state}</span>{/if}
-    {#if !view.live}<span class="chip warn" role="status" title={view.staleWhy ?? ''}>values not live</span>{/if}
-  </div>
-</div>
-
-{#if view.problem}<p class="banner" role="alert">{view.problem}</p>{/if}
-{#if view.link === 'reconnecting'}
-  <p class="banner warn" role="status">No connection to the printer.</p>
-{/if}
 {#if view.note}<p class="banner note" role="status">{view.note}</p>{/if}
-{#if view.failure}<p class="banner warn" role="status">{view.failure}</p>{/if}
+{#if failure}<p class="banner warn" role="status" data-testid="eddy-failure">{failure}</p>{/if}
 
 {#if step === 'none'}
   <p class="muted">
@@ -60,268 +70,106 @@
 {:else if e}
   {#if e.problem}<p class="banner warn" role="status">Probe: {e.problem}</p>{/if}
 
-  {#if step === 'start'}
-    {#if e.closed}<p class="banner warn" role="status" data-testid="closed">The last session ended without a result: {e.closed}</p>{/if}
-    <section class="card" aria-labelledby="h-start">
-      <h3 id="h-start">Step 1: start</h3>
-      <p>Move the sensor over the bed, then start.</p>
+  <Steps titles={TITLES} current={n} running={step === 'sweeping'} {done}>
+    {#if step === 'start'}
+      {#if e.closed}<p class="banner warn" role="status" data-testid="closed">The last session ended without a result: {e.closed}</p>{/if}
       {#if !idle}<p class="muted">The printer is {daemon?.summary}: calibration needs it idle.</p>{/if}
-      <div class="row secondary">
-        <button data-testid="centre" disabled={view.centreWhy !== null} title={view.centreWhy ?? 'Move X and Y to the middle of the travel; Z stays'} onclick={() => view.moveToCentre()}>Move to centre</button>
-        {#if view.centreWhy}<span class="muted" data-testid="centre-why">{view.centreWhy}</span>{/if}
-      </div>
       {#if !xyHomed}
-        <div class="row secondary">
-          <span class="muted">Start needs X and Y homed.</span>
-          <button data-testid="home-xy" disabled={!ok || !idle} title="Home X and Y (turns released motors on)" onclick={() => view.home(['x', 'y'])}>Home X Y</button>
+        <p>Heat the bed to the temperature you print at and let it settle: the calibration is best at that temperature. Then home X and Y.</p>
+        <div class="row">
+          <button class="btn primary big" data-testid="home-xy" disabled={!ok || !idle} title="Home X and Y (turns released motors on)" onclick={() => view.home(['x', 'y'])}>Home X Y</button>
         </div>
+      {:else}
+        <p>Move the sensor over the bed, then start. The bed is best at the temperature you print at.</p>
+        <div class="row">
+          <button class="btn primary big" data-testid="start" disabled={!ok || !idle} onclick={() => view.begin()}>Start eddy sensor calibration</button>
+          <button class="btn" data-testid="centre" disabled={view.centreWhy !== null} title={view.centreWhy ?? 'Move X and Y to the middle of the travel; Z stays (asks first)'} onclick={() => ask.arm('centre', centreText)}>Move to centre…</button>
+          {#if low}<button class="btn" data-testid="raise" disabled={view.raiseWhy !== null} title={view.raiseWhy ?? undefined} onclick={() => view.raise()}>Raise Z to {RAISED_Z} mm</button>{/if}
+          {#if view.centreWhy}<span class="muted" data-testid="centre-why">{view.centreWhy}</span>{/if}
+        </div>
+        {#if ask.is('centre')}
+          <AskLine text={centreText} yes="Move" no="Cancel" danger={false} onyes={centre} onno={() => ask.withdraw()} testid="centre-ask" />
+        {/if}
       {/if}
-      <div class="row">
-        <button class="primary big" data-testid="start" disabled={!ok || !idle || !xyHomed} onclick={() => view.begin()}>Start eddy sensor calibration</button>
-      </div>
-    </section>
-  {:else if step === 'lower'}
-    <section class="card" aria-labelledby="h-lower">
-      <h3 id="h-lower">Step 2: move the nozzle down to the bed</h3>
-      <p>Move the nozzle down until it just touches the bed, then confirm. Each button moves Z by that many millimetres; nothing stops a move at the bed.</p>
+    {:else if step === 'lower'}
+      <p>Lower the nozzle until a sheet of paper under it just drags, then confirm. Each button moves Z by that many millimetres; nothing stops a move at the bed.</p>
       <div class="zgrid" data-testid="z-up" role="group" aria-label="Z up">
         {#each Z_UP as mm (mm)}
-          <button class="z" disabled={!zOk} onclick={() => view.moveZ(mm)}>{zLabel(mm)}</button>
+          <button class="btn calib-z" disabled={!zOk} onclick={() => view.moveZ(mm)}>{zLabel(mm)}</button>
         {/each}
       </div>
       <div class="zgrid" data-testid="z-down" role="group" aria-label="Z down">
         {#each Z_DOWN as mm (mm)}
-          <button class="z" disabled={!zOk} onclick={() => view.moveZ(mm)}>{zLabel(mm)}</button>
+          <button class="btn calib-z" disabled={!zOk} onclick={() => view.moveZ(mm)}>{zLabel(mm)}</button>
         {/each}
       </div>
-      <dl class="facts">
-        <div>
-          <dt>Probe reading (at start)</dt>
-          <dd class="mono" data-testid="reading">{e.last_reading?.text ?? dash}{#if readingAge != null} <span class="muted">({clock(readingAge)} ago)</span>{/if}</dd>
-        </div>
-      </dl>
       <div class="row">
-        <button class="primary big" data-testid="confirm" disabled={!zOk || view.moving > 0} onclick={() => view.accept()}>Confirm: the nozzle touches the bed</button>
-        <button data-testid="abort" disabled={!linked} onclick={() => view.abort()}>Abort</button>
+        <button class="btn primary big" data-testid="confirm" disabled={!zOk || view.moving > 0} onclick={() => view.accept()}>Confirm: the nozzle touches the bed</button>
+        <button class="btn" data-testid="abort" disabled={!linked} onclick={() => view.abort()}>Abort</button>
       </div>
-    </section>
-  {:else if step === 'sweeping'}
-    <section class="card" aria-labelledby="h-sweep">
-      <h3 id="h-sweep">Step 3: calibrating</h3>
+      <details>
+        <summary>Probe reading at the start</summary>
+        <p class="muted">The probe sees the bed only near it: a reading that says so was normal while the nozzle was high.</p>
+        <p class="mono" data-testid="reading">{e.last_reading?.text ?? dash}{#if readingAge != null} <span class="muted">({clock(readingAge)} ago)</span>{/if}</p>
+      </details>
+    {:else if step === 'sweeping'}
       {#if sweep}
-        <progress max={sweep.total} value={sweep.index}></progress>
+        <progress max={sweep.total} value={sweep.index} aria-label="Calibration moves"></progress>
         <p class="num" data-testid="sweep">Point {sweep.index} of {sweep.total}, Z {fmt(sweep.z, 3, 'mm')}</p>
       {:else}
         <p class="muted">Starting the calibration moves.</p>
       {/if}
       <div class="row">
-        <button class="danger" disabled={view.link !== 'open'} onclick={() => view.stopSweep()}>Stop</button>
+        <button class="btn danger big" disabled={view.link !== 'open'} onclick={() => view.stopSweep()} data-testid="eddy-stop">{HALT.label}</button>
       </div>
-    </section>
-  {:else if step === 'result'}
-    <section class="card" aria-labelledby="h-result" data-testid="result">
-      <h3 id="h-result">{result?.ok === false && !view.accepted ? 'Not calibrated' : 'Calibrated'}</h3>
-      {#if result && !view.accepted}<p class:err={!result.ok}>{result.message}</p>{/if}
-      {#if cal}
-        <dl class="facts">
-          <div><dt>Points</dt><dd class="num">{cal.points}</dd></div>
-          <div><dt>Range</dt><dd class="num">{fmt(cal.range_mm[0], 3)} to {fmt(cal.range_mm[1], 3, 'mm')}</dd></div>
-          <div><dt>RMS</dt><dd class="num">{fmt(cal.rms_mm, 4, 'mm')}</dd></div>
-          <div><dt>Largest residual</dt><dd class="num">{fmt(cal.max_residual_mm, 4, 'mm')}</dd></div>
-        </dl>
-      {/if}
-      {#if view.accepted}
-        {#if view.accepted.warnings.length}
-          <ul class="warnings">{#each view.accepted.warnings as w, i (i)}<li>{w}</li>{/each}</ul>
+      <p class="muted" data-testid="eddy-stop-after">{HALT.after}</p>
+    {:else}
+      <div class="stack" data-testid="result">
+        <p><strong>{result?.ok === false && !view.accepted ? 'Not calibrated' : 'Calibrated'}</strong></p>
+        {#if result && !view.accepted}<p class:err={!result.ok}>{result.message}</p>{/if}
+        {#if cal}
+          <dl class="facts">
+            <div><dt>Points</dt><dd class="num">{cal.points}</dd></div>
+            <div><dt>Range</dt><dd class="num">{fmt(cal.range_mm[0], 3)} to {fmt(cal.range_mm[1], 3, 'mm')}</dd></div>
+            <div><dt>RMS</dt><dd class="num">{fmt(cal.rms_mm, 4, 'mm')}</dd></div>
+            <div><dt>Largest residual</dt><dd class="num">{fmt(cal.max_residual_mm, 4, 'mm')}</dd></div>
+          </dl>
         {/if}
-        <p>Written to <code>{view.accepted.file}</code>.</p>
-      {/if}
-      <div class="row">
-        {#if cal}<button class="primary big" disabled={!ok || !idle} onclick={() => view.home(['z'])}>Home Z</button>{/if}
-        <button disabled={!ok} onclick={() => view.done()}>Done</button>
+        {#if view.accepted}
+          {#if view.accepted.warnings.length}
+            <ul class="help warn-text">{#each view.accepted.warnings as w, i (i)}<li>{w}</li>{/each}</ul>
+          {/if}
+          <p>Saved to <code>{view.accepted.file}</code> and in force.</p>
+        {/if}
+        {#if cal}<p>{zHomed ? 'Z is homed.' : 'Z is not homed after calibrating: home it now with the new calibration.'}</p>{/if}
+        <div class="row">
+          {#if cal && !zHomed}<button class="btn big" class:primary={!pressed} data-testid="home-z" disabled={!ok || !idle || view.app.isBusy('machine.force_move')} onclick={homeZ}>Home Z{pressed ? '…' : ''}</button>{/if}
+          <button class="btn" class:primary={!cal || zHomed} class:big={!cal || zHomed} data-testid="done" disabled={!ok} onclick={() => view.done()}>{cal ? 'Done' : 'Start again'}</button>
+        </div>
+        {#if ask.is('home')}
+          {@const q = homeAsk(view.app, ['z'])}
+          <AskLine text={q.text} yes={q.yes} no="Cancel" onyes={homeAnyway} onno={() => ask.withdraw()} testid="eddy-ask-home" />
+        {/if}
       </div>
-      {#if cal}<p class="muted">Z is not homed after calibrating: home it now with the new calibration.</p>{/if}
-    </section>
-  {/if}
+    {/if}
+  </Steps>
 {/if}
 
 <style>
-  .head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--s3);
-    flex-wrap: wrap;
-    margin-bottom: var(--s3);
-  }
-  .who {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--s2);
-  }
-  .chip {
-    font-size: var(--f-sm);
-    padding: 2px var(--s2);
-    border-radius: 999px;
-    border: 1px solid var(--border);
-    color: var(--text-2);
-    white-space: nowrap;
-  }
-  .chip.ok {
-    color: var(--ok);
-    border-color: color-mix(in srgb, var(--ok) 40%, var(--border));
-  }
-  .chip.warn {
-    color: var(--warn);
-    border-color: color-mix(in srgb, var(--warn) 50%, var(--border));
-  }
-  .banner {
-    padding: var(--s3) var(--s4);
-    border-radius: var(--r);
-    margin: 0 0 var(--s4);
-    border: 1px solid var(--fault);
-    color: var(--fault);
-    background: color-mix(in srgb, var(--fault) 10%, var(--surface));
-    overflow-wrap: anywhere;
-  }
-  .banner.warn {
-    border-color: var(--warn);
-    color: var(--warn);
-    background: color-mix(in srgb, var(--warn) 10%, var(--surface));
-  }
-  .banner.note {
-    border-color: var(--border);
-    color: var(--text);
-    background: var(--surface-2);
-  }
-  .card {
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: var(--r);
-    padding: var(--s3) var(--s4) var(--s4);
-    box-shadow: var(--shadow);
-    display: flex;
-    flex-direction: column;
-    gap: var(--s3);
-    max-width: 760px;
-  }
-  h3 {
-    margin: 0;
-    font-size: var(--f-lg);
-  }
-  p {
-    margin: 0;
-  }
-  .row {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--s2);
-    align-items: center;
-  }
-  .secondary {
-    border-top: 1px solid var(--grid);
-    padding-top: var(--s3);
-  }
-  button {
-    font: inherit;
-    color: var(--text);
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    padding: 6px var(--s3);
-    min-height: 34px;
-    cursor: pointer;
-  }
-  button:hover:not(:disabled) {
-    background: var(--surface-2);
-  }
-  button:focus-visible {
-    outline: 3px solid color-mix(in srgb, var(--accent) 60%, transparent);
-    outline-offset: 2px;
-  }
-  button:disabled {
-    color: var(--text-3);
-    cursor: not-allowed;
-    opacity: 0.6;
-  }
-  button.primary:not(:disabled) {
-    background: var(--accent);
-    border-color: var(--accent);
-    color: var(--accent-fg);
-  }
-  /* This procedure's stop: the fault tone outlined on a tint, never the
-     emergency stop's filled red (the top bar's is the one filled red
-     button). */
-  button.danger:not(:disabled) {
-    background: var(--danger-bg);
-    border: 1.5px solid var(--fault);
-    color: var(--danger-text);
-    font-weight: 600;
-  }
-  button.big {
-    min-height: 48px;
-    padding: var(--s2) var(--s5);
-    font-weight: 600;
-  }
   .zgrid {
     display: grid;
     grid-template-columns: repeat(8, minmax(0, 1fr));
     gap: var(--s2);
   }
-  .z {
+  .calib-z {
     min-height: 48px;
+    padding: 0;
     font-weight: 650;
     font-variant-numeric: tabular-nums;
-  }
-  .facts {
-    display: grid;
-    gap: var(--s2);
-    margin: 0;
-  }
-  .facts div {
-    background: var(--surface-2);
-    border-radius: 6px;
-    padding: var(--s2) var(--s3);
-  }
-  dt {
-    font-size: var(--f-sm);
-    color: var(--text-2);
-  }
-  dd {
-    margin: 0;
-    overflow-wrap: anywhere;
-  }
-  .mono,
-  code {
-    font-family: var(--mono);
-  }
-  .err {
-    color: var(--fault);
-  }
-  .warnings {
-    color: var(--warn);
-    margin: 0;
-  }
-  progress {
-    width: 100%;
-    height: 12px;
-    accent-color: var(--accent);
-  }
-  .muted {
-    color: var(--text-3);
-    font-size: var(--f-sm);
   }
   @media (max-width: 560px) {
     .zgrid {
       grid-template-columns: repeat(4, minmax(0, 1fr));
-    }
-    .row > button {
-      flex: 1 1 auto;
-    }
-  }
-  @media (pointer: coarse) {
-    button {
-      min-height: 44px;
     }
   }
 </style>

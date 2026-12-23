@@ -161,8 +161,8 @@ describe('panel frame', () => {
     expect(f.q('calibration')).not.toBeNull();
     expect(f.q('panel-error')).toBeNull();
     const tabs = [...f.target.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
-    expect(tabs.map((t) => t.textContent)).toEqual(['Eddy probe', 'Resonance']);
-    expect(tabs.find((t) => t.getAttribute('aria-selected') === 'true')?.textContent).toBe('Resonance');
+    expect(tabs.map((t) => t.textContent)).toEqual(['Heaters', 'Eddy probe', 'Bed mesh', 'Input shaper']);
+    expect(tabs.find((t) => t.getAttribute('aria-selected') === 'true')?.textContent).toBe('Input shaper');
     // Another section named later is followed.
     location.hash = '#/calibration?section=eddy-probe';
     window.dispatchEvent(new HashChangeEvent('hashchange'));

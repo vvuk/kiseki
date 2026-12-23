@@ -81,7 +81,8 @@ describe('the control panels on the app connection', () => {
       last_job: null,
       gcode_offset: null,
       factors: null,
-      'calibration.eddy': ['session'],
+      'calibration.eddy': ['session', 'probe'],
+      'probes.eddy': ['kind', 'z_endstop'],
       capabilities: ['bed_mesh', 'z_tilt', 'resonance_x', 'resonance_y'],
       files: null,
     });

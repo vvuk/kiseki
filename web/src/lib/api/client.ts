@@ -48,7 +48,7 @@ export class ApiFailure extends Error {
     this.code = e.code;
     this.summary = e.summary;
     this.delivery = delivery;
-    this.data = (e as ApiError & { data?: unknown }).data;
+    this.data = e.data;
   }
 }
 
@@ -92,6 +92,8 @@ export interface Handlers {
   /** The connection closed or could not be opened (a refused token among
    *  the reasons: a browser does not see the handshake's status). */
   closed?(): void;
+  /** The daemon answered a request, whoever sent it, with an error. */
+  refused?(e: ApiError): void;
 }
 
 interface Pending {
@@ -192,7 +194,10 @@ export class ApiClient {
     const p = this.pending.get(msg.id);
     if (!p) return;
     this.pending.delete(msg.id);
-    if (msg.error) p.reject(new ApiFailure(msg.error));
+    if (msg.error) {
+      this.handlers.refused?.(msg.error);
+      p.reject(new ApiFailure(msg.error));
+    }
     else p.resolve(msg.result);
   }
 

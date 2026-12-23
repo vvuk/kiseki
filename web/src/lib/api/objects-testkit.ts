@@ -32,7 +32,7 @@ export function pick(objects: Record<string, ObjectValue>, select: Selection): R
 }
 
 /** The kind of a collection member the fixture does not list. */
-const MEMBER_KIND: Record<string, string> = { heaters: 'heater', fans: 'fan', sensors: 'sensor', toolheads: 'toolhead', steppers: 'stepper', leds: 'led', devices: 'device' };
+const MEMBER_KIND: Record<string, string> = { heaters: 'heater', fans: 'fan', sensors: 'sensor', toolheads: 'toolhead', steppers: 'stepper', leds: 'led', devices: 'device', probes: 'probe' };
 
 /** Answer the page's `objects.list`, then its `objects.subscribe` with the
  *  fixture's objects, `over` replacing whole objects. A collection member

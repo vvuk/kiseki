@@ -427,12 +427,50 @@ when the panel has room for the plot with its axis, else a line saying
 so; default 6×6); "Open
 calibration" goes to `#/calibration?section=resonance`; an axis the
 config cannot measure (`capabilities.resonance_x`, `resonance_y`) says
-why instead of "no measurement". The guided
-calibration page is the `calibration` type
-(`lib/calibration/CalibrationPanel.svelte`, minimum 6×5 cells; the
-shipped Calibrate tab is it alone with fit rows, 8);
-`#/calibration?section=resonance` opens that section, and a later
-`hashchange` is followed.
+why instead of "no measurement".
+
+**The Calibrate page** (`src/lib/calibration/`) is the `calibration` type
+(`CalibrationPanel.svelte`, minimum 6×5 cells; the shipped Calibrate tab
+is it alone with fit rows, 8). It shows one tool at a time:
+
+- `tools.ts` has the tools and their order, which ones the printer has
+  (`toolsOf`), what runs and in which tool (`runningTool`), and the
+  panel's `want` and `busy`. The daemon names a running console line only
+  as `gcode.run`. Which line it is comes from `App.lines` (sent by this
+  page, not answered yet), else from the `bed-mesh` and `z-tilt` progress
+  events. Another client's load cell command, or a mesh before its first
+  progress, has no tool: it shows as "A G-code command" after a second.
+  `Running.halts` says whether its stop halts the machine; `stopText` is
+  the one text of every such stop button.
+- The tool that opens: the address's (`?section=heaters`, `eddy-probe`,
+  `load-cell`, `bed-mesh`, `input-shaper`; `resonance` is the input
+  shaper), else the running one, else the last one used in this browser
+  tab (`last-tool.ts`), else the first. After that only the user or a
+  later `hashchange` switches.
+- The page owns the tools' views (`HeaterCalView`, `EddyCalView`,
+  `ResonanceView`), so an answer that arrives while another tool is shown
+  is kept. The connection's chips and banners are the page's too.
+- `Steps.svelte` is the one "Step n of m", `calib.css` the one look, on
+  top of the panels' `.pp`. The step comes from the daemon's state: the
+  objects, `heater.last`, `resonance.last`, and for the load cell the
+  console's replayed rows. Only what precedes a request (the heater's
+  form, "Measure again") is the page's own.
+- The bed mesh tool is `BedMeshPanel` with its `guided` prop: the same
+  map, rules and questions, arranged as steps.
+- `Steps.svelte` ignores clicks in its card for the questions' guard time
+  (`askGuard`) after the card changed: the next step's button is often
+  where the last one was. It also moves the focus to the new title and
+  announces the step. Its `done` says what each earlier step came to
+  (`Done`): a failed one is not ticked.
+- "The nozzle may be resting on the bed" is `App.onBed`
+  (`shell/on-bed.svelte.ts`): set by any answer, console entry or event
+  the daemon marks with `nozzle_on_bed`, cleared by the page's lift and by
+  Z's `homed` event, the newest by the daemon's clock winning, and kept in
+  `sessionStorage`. `control/BedRest.svelte` shows it with the lift;
+  `control/homing.ts` has the words of the questions. A new control that
+  homes or probes Z uses both.
+- A calibration's config text shows only when it could not be saved
+  (`ConfigText.svelte`).
 
 ### Tabs, edit mode and layout files
 
@@ -708,9 +746,8 @@ and `dpkg -x` and put on `LD_LIBRARY_PATH` work).
 Three shipped tabs (`src/lib/panels/layout.ts`): the Dashboard
 (`#/dashboard`, the panels above; `docs/user/06-running-kiseki.md`), the
 Monitor (`#/monitor`, fed by `ks-printer`'s telemetry; `docs/monitor.md`,
-"Web UI") and Calibrate (`#/calibrate`, the calibration page as a panel:
-one section per procedure in `src/lib/calibration/procedures.ts`, the
-eddy probe and the resonance measurement). The page talks to the
+"Web UI") and Calibrate (`#/calibrate`, the calibration page as a panel,
+one tool at a time). The page talks to the
 server that served it. The monitor's feed (`/monitor/ws`,
 `/monitor/history`) is served by `ks-printer` itself, so every page
 works on the daemon's port (`ks-printer replay FILE` answers the same
@@ -1003,10 +1040,16 @@ eddy calibration's steps and request rules (`src/lib/calibration/eddy.test.ts`:
 one request per click, the step from `calibration.eddy`, nothing re-sent after a
 reconnect) against a fake socket, and `EddyProbe.test.ts` mounts the
 page (jsdom, a dev dependency) to pin which buttons exist and are
-disabled on each step (Move to centre, in step 1: one `machine.jog` in X
+disabled on each step (Move to centre, in step 2, asks: one `machine.jog` in X
 and Y to the middle of the config's limits, only with X and Y homed, the
 daemon idle and the values live).
-The resonance section's tests (`resonance-view.test.ts`,
+`CalibrationPanel.svelte.test.ts` mounts the whole page: the tools listed
+and the one that opens, the addresses, a run in another tool with its
+stop, the tab keys, `busy`, and the steps of the heaters, the load cell
+and the bed mesh, each also as after a reload; what each kind of run says
+of its stop; and the nozzle on the bed: the lift, the questions, a reload
+and a replayed log.
+The input shaper tool's tests (`resonance-view.test.ts`,
 `Resonance.test.ts`) replay exchanges recorded from `--sim` daemons
 (`src/lib/calibration/resonance-recorded.json`); after a change to the
 `resonance.*` answers, record them again with

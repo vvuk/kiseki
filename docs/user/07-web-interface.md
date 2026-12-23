@@ -268,75 +268,146 @@ the emergency stop is disabled, since no printer is connected.
 
 ## The Calibrate tab
 
-![The upper part of the Calibrate tab: the Eddy probe and Resonance sections, the first step of the eddy probe calibration ready to start on an idle printer.](images/web-calibrate.png)
+![The Calibrate tab with its tools as tabs: Heaters, Eddy probe, Bed mesh and Input shaper. The eddy probe's calibration is at step 2 of 5, ready to start on an idle printer.](images/web-calibrate.png)
 
-*The Calibrate tab, with the printer idle and X and Y homed.*
+*The Calibrate tab at the eddy probe, with the printer idle and X and Y
+homed.*
 
-The Calibrate tab guides you through two procedures, one section each:
+The Calibrate tab shows one tool at a time, each as a short sequence of
+steps. Only the tools your printer has the hardware for are listed:
 
-* **Eddy probe**: the calibration that lets an eddy probe home Z, with
-  buttons for the Z moves, and Home X Y and Move to centre (X and Y to
-  the middle of their limits) before it starts. See
-  [Calibrating the eddy probe](19a-eddy-probe.md#calibrating-the-eddy-probe).
-* **Resonance**: measuring each axis's resonance for input shaping,
-  described below. The address `#/calibrate?section=resonance` opens
-  the tab at this section. The
-  procedure itself is in
-  [Measuring resonances](19e-accelerometer.md#measuring-resonances).
+| tool | what it does | address |
+|---|---|---|
+| **Heaters** | measures a heater, so that it holds its temperature well | `#/calibrate?section=heaters` |
+| **Eddy probe** | calibrates an eddy probe, so that Z can home on it | `#/calibrate?section=eddy-probe` |
+| **Load cell** | reads the load cell and measures its delay | `#/calibrate?section=load-cell` |
+| **Bed mesh** | levels Z and measures the bed's shape | `#/calibrate?section=bed-mesh` |
+| **Input shaper** | measures an axis's resonance and suggests a shaper | `#/calibrate?section=input-shaper` |
 
-Z tilt and the bed mesh are run from the Bed mesh panel or the console
-([Z tilt and bed mesh](09-calibration.md#z-tilt-and-bed-mesh)).
+The tab opens at the tool that is running something, or else at the one
+you used last. Switching tools stops nothing. When something runs in a
+tool you are not looking at, its tab carries a dot, and a line at the top
+names it, with **Show** and a button that stops it. A G-code command
+that belongs to none of the tools shows there too once it has run for a
+second.
 
-A procedure belongs to the daemon, not the page. Closing or reloading
-the page, or losing the connection, does not stop it, and another
-browser or `ks` sees it too.
+Some of these runs cannot be stopped without halting the printer: a bed
+mesh, **Level Z**, the load cell's delay and the eddy probe's calibration
+moves. Their button says **Stop (halts the printer)**. Afterwards, press
+**Recover** and home again. The other stops end the run and leave the
+printer ready.
 
-### The resonance section
+What moves or heats the printer asks first. Homing, **Raise Z to 10 mm**
+and the eddy probe's steps at the bed do not. When a press brings up the next step, clicks in it do
+nothing for half a second, so that a double click cannot start it.
 
-The section does what `ks resonance check`, `measure` and `apply` do,
-with a button for each axis.
+A calibration belongs to the daemon, not to the page. Closing or
+reloading the page, or losing the connection, does not stop it. The page
+takes the step from the printer, so after a reload, or in another
+browser, you are at the same step.
 
-**The fields.** **From** and **To** (Hz) narrow the frequency range, and
-**Acceleration** (mm/s²) lowers the acceleration. An empty field takes
-the config's `resonance-test` value. The fields can only narrow the
-config's range and lower its acceleration, never widen or raise them.
-Write numbers with digits and a decimal point: a comma or anything else
-is refused with a message, and **Check** stays disabled until you
-correct it.
+Every result is saved in the printer's
+[saved data](03d-your-own-printers-file.md#saved-data) and used at once:
+there is nothing to paste and nothing to reload. The bed mesh is the
+exception: it is lost when the printer restarts. If a result cannot be
+saved, the page says why and shows it as config text with a **Copy**
+button.
 
-**Check, then measure.** **Check X** (or **Check Y**) asks the daemon
-for its figures: the sensor, the range, the acceleration, and how far
-and fast the toolhead could move if the measurement were stopped at any
-moment. Nothing moves. **Measure X** is offered once a check of X with
-the same values has passed. Before you press it, it says how long the
-axis will shake and how hard.
+### Heaters
 
-A check is a snapshot. It is dropped after 60 s, and sooner when the
-page sees the machine change: a config reload or reconnect, the machine
-leaving ready, a print, another command, or the toolhead moving.
-Applying a shaper to an axis drops that axis's check. Check again then.
-The page cannot see everything: if the daemon's figures for the run
-differ from the ones the check announced, a red box says how, and if
-the config now allows less than was checked, the daemon refuses and
-nothing moves.
+1. **Choose the heater and the method.** *Model* holds more closely,
+   knows the fan and notices a sensor that reads wrong. It is best for a
+   hotend, and the heater must be cold. *PID* is the control most firmware
+   uses, and may start warm.
+2. **Set the target**: the temperature you print at. PID goes a few
+   degrees past it on its first swing. For the model you can also name a
+   fan that blows on the heater. The list has only the fans you set by
+   hand.
+3. **Calibrate.** The page asks first, then shows each phase. It takes
+   several minutes. **Stop** turns the heater off, without a fault.
+4. **Result**: the figures and the file they are saved in. PID finds two
+   sets of gains: the standard ones, which are saved, and more aggressive
+   ones, which recover sooner from a change and overshoot more. Each has a
+   button that saves it, and the one in use says so. The heater must be
+   off for it.
 
-**While it runs** the page shows the daemon's progress, one line for
-every 10 Hz of the sweep, with two buttons. **Stop the measurement** is
-`ks abort`: the shaking stops within about a second, without a fault and
-without a result. The **Emergency stop** halts everything.
+[Heaters](09-calibration.md#heaters) explains the methods and the
+figures.
 
-**The result.** Each axis gets a card with the resonances it found, a
-plot of the measured response and the predicted response after each
-shaper, and a table of the shapers with the suggested one marked. The
-config line has a **Copy** button. **Apply now** beside a shaper uses it
-from then on and saves it in the printer's
-[saved data](03d-your-own-printers-file.md#saved-data); there is nothing
-to paste. It is refused during a print.
+### Eddy probe
 
-If the latest run of an axis gave no result, its card shows why, and
-below it the result of an earlier run if there is one. That result can
-be copied but not applied. After a config reload or a reconnect the
-card says the measurement was cleared: measure again.
+Heat the bed and home X and Y, put the coil over the bed (**Move to
+centre** does it on most printers; it asks first and says how high the
+nozzle is, if Z is homed), start, and lower the nozzle with the
+Z buttons until a sheet of paper just drags. After you confirm, the
+calibration moves run. Then press **Home Z**. See
+[Calibrating the eddy probe](19a-eddy-probe.md#calibrating-the-eddy-probe).
+
+### Load cell
+
+1. **Check the reading.** The page reads the load cell for 10 s; nothing
+   moves. Read again while you push the nozzle up gently, to see the
+   direction. You can skip this step. If readings failed, the page stays
+   here: check the wiring and the config, then read again.
+2. **Home all axes**, with a cold, clean nozzle and a clean bed.
+3. **Measure the delay.** The page asks first: the nozzle touches the bed
+   several times.
+4. **Home Z again**, since the delay changed.
+
+[Load cells](19b-load-cell.md#checking-it-and-choosing-the-threshold)
+says how to judge the reading.
+
+#### When the nozzle rests on the bed
+
+If the printer refused to home or probe because the nozzle may be resting
+on the bed, the refusal stays on the page, with **Lift Z 2 mm**. Do that
+first. The daemon may refuse only once, and the next try would press the
+nozzle harder on the bed. Until Z was lifted or homed, everything that
+brings Z down asks and says so: the home buttons, the delay, **Level Z**
+and **Measure mesh**, in the Calibrate tab and in the Toolhead and Bed
+mesh panels.
+
+It does not matter what homed or probed: a button, a typed line, a macro,
+a job, or a line sent by another client. Only a refusal that another
+client got for its own home button is not shown here.
+
+### Bed mesh
+
+Home all axes, level Z if the config has a `z-tilt` section (you can
+skip it), and measure. While a mesh is held, the page shows its map, with
+**Measure again**, **Level Z** and **Clear mesh**. See
+[Z tilt and bed mesh](09-calibration.md#z-tilt-and-bed-mesh).
+
+### Input shaper
+
+One axis at a time: choose **X** or **Y** at the top. Each button also
+says how far that axis is.
+
+1. **Home** the axis.
+2. **Get ready and check.** Bring the toolhead to the middle and raise Z
+   well clear of the bed. **Move to the middle** asks first and says how
+   high the nozzle is, if Z is homed. Below 5 mm the page also offers
+   **Raise Z to 10 mm**. **Check** asks the daemon what the measurement
+   would do; nothing moves. Under **Range and acceleration** you can
+   narrow the frequency range and lower the acceleration of the config's
+   `resonance-test`, never widen or raise them. Write numbers with digits
+   and a decimal point.
+3. **Measure.** The page says how long the axis will shake, how hard and
+   how far, and asks before it starts. A check is good for 60 s, and is dropped sooner when anything
+   moves or changes. Check again then. If the daemon's figures for the run
+   differ from the ones announced, a red box says how. **Stop the
+   measurement** ends the shaking within about a second, without a fault
+   and without a result.
+4. **Result**: the resonance, the suggested shaper, and a plot of the
+   response before and after each shaper. **Apply** uses the shaper from
+   then on and saves it. It is refused during a print. **All shapers and the figures**
+   has the other shapers, each with its own **Apply**.
+
+If the latest run of an axis gave no result, the page says why and shows
+the result of an earlier run if there is one. That one cannot be applied.
+After a config reload or a reconnect the measurement is cleared: measure
+again. [Measuring resonances](19e-accelerometer.md#measuring-resonances)
+describes the procedure and how to read the result.
 
 ## Arranging the layout
 

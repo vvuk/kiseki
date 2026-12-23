@@ -173,7 +173,7 @@ Image sizes and their budgets are in "Size" in
 | thermistors | tested | `docs/thermal.md` |
 | bang-bang control | tested | `docs/thermal.md` |
 | model-based control, `heater calibrate` | built | `docs/thermal.md` |
-| PID control, `heater calibrate --pid` | built; not offered by the web interface | `docs/thermal.md` "Calibration (PID)" |
+| PID control, `heater calibrate --pid` | built | `docs/thermal.md` "Calibration (PID)" |
 | device-side limits and deadlines, runaway monitor | built; no fault has been provoked on a board | `docs/thermal.md` |
 | fans on hardware PWM; fans bound to heaters and motors | tested | `docs/thermal.md` "Bound fans" |
 | single-colour LEDs | tested | `docs/thermal.md` "LEDs" |
