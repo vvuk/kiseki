@@ -178,7 +178,7 @@ then expects that term, and refuses the image without it.)
 reach the device-side `Bus` refusal): `ks-printer ... --allow-firmware-mismatch
 ...` (a command-line option of the daemon and its one-shots; not the API,
 not the config). A hash mismatch is
-then a `WARNING: device ... runs firmware that was NOT built for this config`
+then a `warning: device ... runs firmware that was not built for this config`
 line naming both hashes and bring-up goes on; every other check (schema, id,
 previous-id, link kind, the device's own refusals) stays. The entries below say
 where it is used. Without it a mismatch is the refusal of hwtest 223.

@@ -407,21 +407,20 @@ pub(crate) fn note_rom_loaders(env: &dyn crate::env::Env, seen: &mut Vec<String>
 
 /// The help and detail lines when Katapult does not answer after a Klipper
 /// board (or another firmware) was asked to reboot into it: it may sit in
-/// its ROM loader now, where some boards power a heater. `seen`: ROM loader
-/// devices seen on USB meanwhile (`<vid:pid> <name> on <usb path>`).
+/// its ROM loader now. `seen`: ROM loader devices seen on USB meanwhile
+/// (`<vid:pid> <name> on <usb path>`).
 pub fn no_katapult_lines(seen: &[String], klipper: bool) -> Vec<String> {
     let mut v = vec![
         format!(
             "{}Without Katapult (or with Katapult at another rate or application offset) the board is now in its \
-             ROM loader (STM32: USB DFU; F1/F4: a HID or stm32duino bootloader; RP2040: USB boot), where some boards \
-             power a heater output",
+             ROM loader (STM32: USB DFU; F1/F4: a HID or stm32duino bootloader; RP2040: USB boot)",
             if klipper {
                 "The board left Klipper. "
             } else {
                 ""
             }
         ),
-        "Switch the board's power off now. After power-on it runs its firmware again".to_string(),
+        "Switch the board off and on: it then runs its firmware again".to_string(),
     ];
     if !seen.is_empty() {
         v.push(format!("seen on USB: {}", seen.join(", ")));
@@ -545,18 +544,17 @@ pub(crate) fn confirm_lines(
             p.target.board
         ),
         "No Klipper host may run for this board: stop it first".into(),
-        rom_loader_warning(p, katapult_at),
+        rom_loader_note(p, katapult_at),
     ]
 }
 
 /// The line before the question that Katapult must be installed: a
 /// Klipper board without it reboots into its ROM loader. `katapult_at`
 /// follows the application start (a UART's rate).
-pub(crate) fn rom_loader_warning(p: &crate::FlashPlan, katapult_at: &str) -> String {
+pub(crate) fn rom_loader_note(p: &crate::FlashPlan, katapult_at: &str) -> String {
     format!(
         "Katapult must be installed on it, its application starting at {:#010x}{katapult_at}: without it a board running Klipper \
-         reboots into its ROM loader (STM32: USB DFU; F1/F4: a HID or stm32duino bootloader; RP2040: USB boot), and on some \
-         boards that mode powers a heater",
+         reboots into its ROM loader (STM32: USB DFU; F1/F4: a HID or stm32duino bootloader; RP2040: USB boot)",
         p.target.app_start
     )
 }

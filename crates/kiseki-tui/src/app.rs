@@ -97,7 +97,7 @@ pub struct App<B: Backend> {
     real: bool,
     /// The input thread ended: why.
     ended: Option<String>,
-    /// The last log line is this "STOP NOT SENT" line, said this many
+    /// The last log line is this "stop not sent" line, said this many
     /// times (a repeat counts there instead of adding a line).
     not_sent: Option<(String, usize)>,
     /// The panels' requests waiting for their answer: tag -> (panel,
@@ -425,7 +425,7 @@ impl<B: Backend> App<B> {
         self.screen.model.push(kind, t_s, text, w);
     }
 
-    /// A "STOP NOT SENT" line: a repeat of the last log line counts there
+    /// A "stop not sent" line: a repeat of the last log line counts there
     /// ("(x N)") instead of adding one per press (a key held at a daemon
     /// that does not read).
     fn say_not_sent(&mut self, t: String) {
@@ -740,7 +740,7 @@ impl<B: Backend> App<B> {
             StopNote::NotSent { why } => {
                 s.armed_until = None;
                 s.chip_armed_until = None;
-                let t = format!("STOP NOT SENT: {why}");
+                let t = format!("Couldn't send emergency stop: printer NOT stopped ({why})");
                 s.note = None;
                 s.alarm = Some(Note {
                     text: t.clone(),
@@ -749,7 +749,7 @@ impl<B: Backend> App<B> {
                 });
                 self.say_not_sent(match via {
                     Via::Keys => t,
-                    Via::Chip => format!("STOP NOT SENT (the STOP chip clicked twice): {why}"),
+                    Via::Chip => format!("Couldn't send emergency stop: printer NOT stopped ({why}; the STOP chip clicked twice)"),
                 });
             }
             StopNote::LineUp => s.link = true,

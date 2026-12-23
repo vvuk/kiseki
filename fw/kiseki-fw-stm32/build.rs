@@ -766,7 +766,7 @@ fn main() {
     };
     if heat_unguarded && !watchdog {
         println!(
-            "cargo::warning=heat-without-watchdog \"1\" without the IWDG: this image HEATS WITHOUT A WATCHDOG. A dead motion interrupt is covered only by the supervisor task, a full hang (HardFault aside) by nothing. The printer config must say `heat-without-watchdog #true` for this device. Never leave it unattended."
+            "cargo::warning=heat-without-watchdog \"1\" without the IWDG: this image heats without a watchdog. A dead motion interrupt is covered only by the supervisor task, a full hang (HardFault aside) by nothing. The printer config must say `heat-without-watchdog #true` for this device. Stay with the printer while it heats."
         );
     }
     let _ = writeln!(
@@ -1667,7 +1667,7 @@ fn main() {
                 ))
             });
         println!(
-            "cargo::warning=TEST PWM OUTPUT IMAGE (--set test-pwm-outputs={spec}): the board's PWM outputs are held off; PWM output indices are the test pins"
+            "cargo::warning=test PWM output image (--set test-pwm-outputs={spec}): the board's PWM outputs are held off; PWM output indices are the test pins"
         );
     }
     // Bench test chain (`test-neopixel`, docs/hardware-test-queue.md):
@@ -1688,7 +1688,7 @@ fn main() {
             },
         );
         println!(
-            "cargo::warning=TEST CHAIN IMAGE (--set test-neopixel={spec}): the LED data line is the test pin, not the board's neopixel pin"
+            "cargo::warning=test chain image (--set test-neopixel={spec}): the LED data line is the test pin, not the board's neopixel pin"
         );
     }
     // Boot-stage marker (`boot-marker`, bench/test images only):
@@ -1705,7 +1705,7 @@ fn main() {
         rs.push_str(&m);
         println!("cargo::rustc-cfg=boot_marker");
         println!(
-            "cargo::warning=BOOT MARKER IMAGE (--set boot-marker={spec}): the pin is driven at boot stages (fw/README.md)"
+            "cargo::warning=boot marker image (--set boot-marker={spec}): the pin is driven at boot stages (fw/README.md)"
         );
     }
     // PWM outputs: hardware PWM where the board file names a timer channel, unless

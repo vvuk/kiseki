@@ -1452,7 +1452,7 @@ fn a_probe_wired_to_another_board_is_refused_naming_both() {
     assert!(
         e.message
             .to_string()
-            .contains("probe 1366:0101:000801 is NOT wired to mcu")
+            .contains("probe 1366:0101:000801 is not wired to mcu")
             && e.message.to_string().contains("990203040506070809")
             && e.message.to_string().contains(&format!("{want:#018x}")),
         "{e}"
@@ -2347,7 +2347,7 @@ fn precheck_refuses_what_the_flash_refuses() {
     let mut f = Fake::new("pr-5");
     f.probe_uid = Some([9; 12]);
     let e = precheck_with(target("pr-5"), probe_req(), &mut f).unwrap_err();
-    assert!(e.message.to_string().contains("NOT wired to mcu"), "{e}");
+    assert!(e.message.to_string().contains("not wired to mcu"), "{e}");
     refused_untouched(&f, &e);
     // A board named by --port that waits in a bootloader is not pre-checked.
     let mut t = target("pr-6");

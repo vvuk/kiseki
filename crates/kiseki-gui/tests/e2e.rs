@@ -803,11 +803,11 @@ fn a_stop_without_its_connection_says_not_sent() {
         );
         d.stop_twice();
         let s = d.until("not sent", Duration::from_secs(1), |s| {
-            s.notice.contains("NOT sent")
+            s.notice.contains("Couldn't send")
         });
         assert_eq!(
             s.notice,
-            "Emergency stop NOT sent. The printer was NOT stopped."
+            "Couldn't send emergency stop: printer NOT stopped."
         );
         assert!(s.notice_detail.contains("no connection"), "{s:#?}");
         // The × under the stop takes no touch right after: the line that
@@ -815,7 +815,7 @@ fn a_stop_without_its_connection_says_not_sent() {
         d.touch(780.0, 82.0);
         d.clock.sleep(ms(200));
         assert!(
-            d.seen().notice.contains("NOT sent"),
+            d.seen().notice.contains("Couldn't send"),
             "closed by a near miss"
         );
         d.wires.stop_cut.store(false, Ordering::SeqCst);
@@ -824,7 +824,7 @@ fn a_stop_without_its_connection_says_not_sent() {
         d.until("the guard ends", Duration::from_secs(2), |s| !s.guard);
         // Still said until closed (the × at the line's right end).
         let s = d.seen();
-        assert!(s.notice.contains("NOT sent"));
+        assert!(s.notice.contains("Couldn't send"));
         d.touch(780.0, 82.0);
         d.until("closed", Duration::from_secs(1), |s| s.notice.is_empty());
     });

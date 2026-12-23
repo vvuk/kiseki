@@ -2024,7 +2024,7 @@ fn klipper_board_without_katapult_fails_unwritten() {
     assert!(
         m.contains("nothing was written")
             && m.contains("Without Katapult")
-            && m.contains("Switch the board's power off now")
+            && m.contains("Switch the board off and on")
             && m.contains("ROM loader"),
         "{m}"
     );
@@ -2033,10 +2033,10 @@ fn klipper_board_without_katapult_fails_unwritten() {
 }
 
 /// After the reboot request, an interrupt or a failing query while
-/// Katapult has not answered: the failure says to switch the board off (it
+/// Katapult has not answered: the failure says to switch the board off and on (it
 /// may be in its ROM loader), never that its old image is intact.
 #[test]
-fn klipper_board_not_found_after_the_reboot_says_switch_it_off() {
+fn klipper_board_not_found_after_the_reboot_says_power_cycle_it() {
     for query_fails in [false, true] {
         let (b, o) = bench_klipper(Some(NEW), false);
         let mut e = CanEnv::new(b);
@@ -2056,7 +2056,7 @@ fn klipper_board_not_found_after_the_reboot_says_switch_it_off() {
         assert!(
             m.contains(want)
                 && m.contains("nothing was written")
-                && m.contains("Switch the board's power off now")
+                && m.contains("Switch the board off and on")
                 && m.contains("ROM loader")
                 && !m.contains("intact"),
             "{m}"

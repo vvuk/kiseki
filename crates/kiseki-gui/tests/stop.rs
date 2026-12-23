@@ -99,7 +99,7 @@ fn overlays(g: &Gui, n: usize) {
         1 => ui::NoticeKind::Fault,
         _ => ui::NoticeKind::Warn,
     });
-    l.set_text("Emergency stop NOT sent. The printer was NOT stopped.".into());
+    l.set_text("Couldn't send emergency stop: printer NOT stopped.".into());
     l.set_detail("no connection to the daemon".into());
     l.set_closable((n >> 1) & 3 != 3);
     app.global::<ui::Ink>().set_stale(n & 8 != 0);

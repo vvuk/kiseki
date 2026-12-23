@@ -1225,7 +1225,7 @@ fn a_klipper_uart_board_is_rebooted_backed_up_and_flashed() {
             "Katapult must be installed on it, its application starting at 0x08004000 and its UART at 250000 baud"
         ) < pos("klipper rebooted")
     );
-    assert!(pos("powers a heater") < pos("klipper rebooted"));
+    assert!(pos("reboots into its ROM loader") < pos("klipper rebooted"));
     assert!(pos("klipper rebooted") < pos("Katapult on /dev/ttyS1"));
     let rec = crate::backup::test_record(&dir.join("main-20261219T102231Z.backup.kdl"));
     assert_eq!(
@@ -1342,10 +1342,10 @@ fn klipper_baud_names_klippers_rate() {
 }
 
 /// Without Katapult the board goes silent (its ROM loader): exit 1,
-/// nothing written, the message says to switch it off and names the DFU
+/// nothing written, the message says to switch it off and on and names the DFU
 /// device seen on USB.
 #[test]
-fn a_klipper_uart_board_without_katapult_says_switch_it_off() {
+fn a_klipper_uart_board_without_katapult_says_power_cycle_it() {
     let mut f = klipper_fake();
     f.has_katapult = false;
     let e = run_with(&mut f, klipper_req()).unwrap_err();
@@ -1356,7 +1356,7 @@ fn a_klipper_uart_board_without_katapult_says_switch_it_off() {
         "nothing was written",
         "The board left Klipper",
         "ROM loader",
-        "Switch the board's power off now",
+        "Switch the board off and on",
         "seen on USB: 0483:df11 STM32 ROM USB DFU on 1-1.4",
         "install Katapult",
     ] {
@@ -1367,10 +1367,10 @@ fn a_klipper_uart_board_without_katapult_says_switch_it_off() {
 }
 
 /// The port cannot be opened again after Klipper's bootloader request:
-/// the failure says to switch the board off (it may be in its ROM loader),
+/// the failure says to switch the board off and on (it may be in its ROM loader),
 /// never that its old image is intact.
 #[test]
-fn a_klipper_uart_port_taken_after_the_request_says_switch_it_off() {
+fn a_klipper_uart_port_taken_after_the_request_says_power_cycle_it() {
     let mut f = klipper_fake();
     f.has_katapult = false;
     f.taken_after_request = true;
@@ -1381,7 +1381,7 @@ fn a_klipper_uart_port_taken_after_the_request_says_switch_it_off() {
         "cannot be opened again",
         "nothing was written",
         "The board left Klipper",
-        "Switch the board's power off now",
+        "Switch the board off and on",
         "seen on USB: 0483:df11 STM32 ROM USB DFU on 1-1.4",
     ] {
         assert!(m.contains(want), "{want}: {m}");

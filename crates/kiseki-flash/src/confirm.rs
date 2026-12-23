@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The one rule for a write whose board identity is NOT checked, shared by
+//! The one rule for a write whose board identity is not checked, shared by
 //! every flash method (user decision 2026-12-02): when the user named the
 //! target with its flag (`--probe`, `--usb-path`, `--uf2-dir`, `--port`)
 //! AND gave `--yes`, the write goes ahead without a question, on a

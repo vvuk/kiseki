@@ -112,6 +112,11 @@ packs a whole design into one sentence.
   rarely, a warning. It is not for emphasis in running text.
 * A **Warning** is for what can damage the printer or hurt someone. A
   **Note** is for what is easy to miss. A page full of them has none.
+* State a hazard calmly, in proportion and once. Say what can happen,
+  when, and what the reader does about it. Leave out capitals, "never" and
+  "at once" where a plain instruction will do, and precautions larger than
+  the risk: a reader who is alarmed for nothing stops reading warnings.
+  This holds for what the programs print too.
 * Diagrams are Mermaid, with the `host`, `device` and `wire` classes
   described in `docs/tools/README.md`.
 * Code is cited as a path and the name of a function, type or constant,

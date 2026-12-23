@@ -1111,7 +1111,7 @@ fn fixture() -> Value {
             Call::EddyStart => serde_json::to_value(EddyStartResult {
                 session: 4_503_599_627_370_495,
                 reading: eddy_reading(),
-                output: vec!["at the calibration X/Y; Z is NOT homed now".into()],
+                output: vec!["at the calibration X/Y; Z is not homed now".into()],
             }),
             Call::EddyAccept(_) => serde_json::to_value(EddyAcceptResult {
                 calibration: eddy_calibration(),

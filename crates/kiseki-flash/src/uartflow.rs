@@ -801,7 +801,7 @@ fn from_klipper(
                 Message::error(format!(
                     "{name}: Klipper's bootloader request on {path} failed ({e}): nothing was written"
                 ))
-                .detail("it may have reached the board: if Katapult does not answer, switch the board's power off"),
+                .detail("it may have reached the board: if Katapult does not answer, switch the board off and on"),
             ));
         }
         env.gap();
@@ -951,8 +951,7 @@ fn wait_for_katapult(
             ));
             return Err(Failure::failed(if klipper {
                 // The board left Klipper (decision 9): without Katapult it
-                // is in its ROM loader now, where some boards power a
-                // heater.
+                // is in its ROM loader now.
                 let mut roms = Vec::new();
                 crate::klipper::note_rom_loaders(env, &mut roms);
                 crate::klipper::not_in_katapult(m, &roms, true)
@@ -991,7 +990,7 @@ fn wait_for_katapult(
         )),
         Err(e) if klipper => {
             // The board left Klipper: without Katapult it is in its ROM
-            // loader now, where some boards power a heater.
+            // loader now.
             let mut roms = Vec::new();
             crate::klipper::note_rom_loaders(env, &mut roms);
             let m = Message::error(format!(

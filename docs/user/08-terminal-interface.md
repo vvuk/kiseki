@@ -88,8 +88,9 @@ Either way `ks-tui` sends the stop over a connection of its own, so a
 busy screen or a command still running does not delay it, and the
 Console log says which sent it (`STOP sent (Ctrl-\ twice)` or `STOP
 sent (the STOP chip clicked twice)`). If the stop could not be sent, a
-red `STOP NOT SENT` banner says so for 10 s, and the stop is never sent
-later: stop the printer at the machine.
+red banner, `Couldn't send emergency stop: printer NOT stopped`, says so
+for 10 s, and the stop is never sent later: stop the printer at the
+machine.
 
 No setting changes the stop. Text pasted into a terminal that marks
 pastes (almost every terminal does) is taken as text, never as keys or

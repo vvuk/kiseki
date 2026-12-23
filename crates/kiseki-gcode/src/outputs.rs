@@ -222,7 +222,7 @@ impl Outputs {
                 out.push(match m.set_temperature(&name, want) {
                     Ok(()) if want == 0.0 => format!("heater {name} turned off"),
                     Ok(()) => format!("heater {name} set to {want} °C"),
-                    Err(e) => format!("heater {name} NOT set to {want} °C: {e}"),
+                    Err(e) => format!("heater {name} not set to {want} °C: {e}"),
                 });
             }
         }
@@ -233,7 +233,7 @@ impl Outputs {
             {
                 out.push(match m.set_fan(&name, want) {
                     Ok(()) => format!("fan {name} set to {:.0} %", want * 100.0),
-                    Err(e) => format!("fan {name} NOT set to {:.0} %: {e}", want * 100.0),
+                    Err(e) => format!("fan {name} not set to {:.0} %: {e}", want * 100.0),
                 });
             }
         }

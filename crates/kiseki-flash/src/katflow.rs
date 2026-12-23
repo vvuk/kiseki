@@ -325,7 +325,7 @@ pub(crate) fn run(
         );
         // It did not answer Klipper's identify, which a slow or busy
         // Klipper board can miss: the touch may still reach Klipper.
-        env.notice(&crate::klipper::rom_loader_warning(p, ""));
+        env.notice(&crate::klipper::rom_loader_note(p, ""));
         crate::backup::before_reset(p, env)?;
     } else {
         env.notice(&format!(
@@ -618,8 +618,8 @@ fn wait_for_katapult(
     loop {
         crate::klipper::note_rom_loaders(env, &mut roms);
         // A ROM loader on the board's own USB path: it is not in Katapult
-        // and will not be; some boards power a heater there, so the
-        // switch-off message comes at once rather than after the wait.
+        // and will not be, so the message comes at once rather than after
+        // the wait.
         let on_path = format!(" on {usb}");
         if let Some(rom) = roms.iter().find(|r| r.ends_with(&on_path)) {
             let m = Message::error(format!(
@@ -658,7 +658,7 @@ fn wait_for_katapult(
         }
         // Decision 9: after the touch of a board that did not answer as
         // Kiseki, Katapult not found (interrupted or the wait over) means
-        // it may be in its ROM loader, where some boards power a heater.
+        // it may be in its ROM loader.
         if env.interrupted() {
             let m = Message::error(format!(
                 "interrupted while waiting for {name}'s bootloader: nothing was written"

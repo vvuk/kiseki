@@ -833,7 +833,7 @@ fn probe_rest(
                 if got != want {
                     return Err(Failure::refused(
                         Message::error(format!(
-                            "the debug probe {sel} is NOT wired to {name}: the chip behind it has UID {} (default id `{}`), \
+                            "the debug probe {sel} is not wired to {name}: the chip behind it has UID {} (default id `{}`), \
                              {name} reported UID hash {want:#018x}",
                             hex(&uid),
                             kiseki_proto::identity::derive_device_id(&uid)
@@ -934,7 +934,7 @@ fn probe_rest(
         Ok(Some(0)) if env.interrupted() => {
             return Err(Failure::failed(
                 Message::error(format!(
-                    "flash interrupted: the write was let finish, {name} was NOT reset"
+                    "flash interrupted: the write was let finish, {name} was not reset"
                 ))
                 .detail(format!(
                     "{name} is probably halted with the new image, unchecked"

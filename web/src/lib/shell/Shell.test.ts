@@ -219,7 +219,7 @@ describe('Shell', () => {
     stop.click();
     await tick();
     flushSync();
-    expect(q('banner-failure')!.textContent).toMatch(/NOT sent: not connected.*The printer was NOT stopped/);
+    expect(q('banner-failure')!.textContent).toMatch(/Couldn't send emergency stop: printer NOT stopped\. Reason: not connected/);
     expect(q('banner-failure')!.getAttribute('role')).toBe('alert');
     s.onopen?.();
     flushSync();
@@ -564,14 +564,14 @@ describe('Shell', () => {
     await app.estop();
     flushSync();
     const f = q('banner-failure')!;
-    expect(f.textContent).toMatch(/Emergency stop NOT sent: not connected to the daemon\. The printer was NOT stopped\./);
+    expect(f.textContent).toMatch(/Couldn't send emergency stop: printer NOT stopped\. Reason: not connected to the daemon\./);
     expect(f.getAttribute('role')).toBe('alert');
     expect(f.classList.contains('fault')).toBe(true);
   });
 
   // Delta review finding 4: the line stays (also across a log out and
   // other failures) until dismissed or until a later stop is sent.
-  it('keeps the "NOT sent" line of the stop until dismissed or a later stop is sent', async () => {
+  it('keeps the "NOT stopped" line of the stop until dismissed or a later stop is sent', async () => {
     const { app, s, q, qa, sockets } = await shell({ open: false });
     const stop = q('estop') as HTMLButtonElement;
     stop.click();

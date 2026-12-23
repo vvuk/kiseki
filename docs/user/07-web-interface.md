@@ -97,10 +97,10 @@ reaches it.
 **When the page has no connection** the stop stays clickable, but a
 click cannot reach the printer. Nothing is sent, neither then nor later
 when the connection is back. A red line under the top bar says
-"Emergency stop NOT sent ... The printer was NOT stopped", and stays
-until you close it or a later stop is sent. Press the stop again once
-the page is connected, or stop the printer at the machine: its power
-switch, or `ks estop` on the printer's computer.
+"Couldn't send emergency stop: printer NOT stopped.", and stays until you
+close it or a later stop is sent. Press the stop again once the page is
+connected, or stop the printer at the machine: its power switch, or
+`ks estop` on the printer's computer.
 
 The stop is disabled in two cases only: while the page shows the login
 form, when its tooltip says "Connect to use the emergency stop", and

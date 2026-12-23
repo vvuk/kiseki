@@ -146,8 +146,7 @@
           <b>Emergency stop: no answer</b> ({f.message}). It was sent and may or may not have reached the daemon; the state shows whether it
           did once the connection is back. If in doubt, stop it at the machine.
         {:else}
-          <b>Emergency stop NOT sent:</b> {f.message}. The printer was NOT stopped. Press the stop again once connected, or stop it at the
-          machine.
+          <b>Couldn't send emergency stop: printer NOT stopped.</b> Reason: {f.message}. Press the stop again once connected, or stop it at the machine.
         {/if}
       </span>
       <button class="close" onclick={() => app.dismiss(f)} aria-label="Dismiss"><XIcon class="size-4" aria-hidden="true" /></button>

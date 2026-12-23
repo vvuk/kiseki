@@ -8,9 +8,9 @@ Kiseki is young. The protections described here run on the simulator
 with every change to the code, but few of them have yet been provoked on
 a real board. In particular, no thermal fault has yet been triggered on
 real hardware; [Hardware status](14-hardware-status.md) says what has
-been tested. Do not leave a printer running Kiseki unattended, keep the
-power switch within reach, and fit a thermal fuse or another hardware
-cut-off to every heater.
+been tested. For now, stay near the printer while it runs. Printing
+unattended also needs a thermal fuse or another hardware cut-off on every
+heater, as with any firmware.
 
 ## Faults
 
@@ -132,8 +132,8 @@ An image without a watchdog refuses to heat, because a firmware that
 hangs with a heater on would otherwise leave it on. To heat without a
 watchdog anyway, set `heat-without-watchdog #true` on the device: the
 image is then built to heat, and the daemon accepts it and warns at
-every bring-up. A firmware hang on such a machine can leave a heater on at
-full power. Never leave it unattended.
+every bring-up. If the firmware hangs on such a machine, a heater can
+stay on at full power, so stay with the printer while it heats.
 
 ### Recovery
 
@@ -152,7 +152,7 @@ enter Katapult, if the board has it, or use the chip's ROM bootloader.
   off. The host notices a heater that warms while it should be off and
   faults the printer: a full short of a hotend within about 25 seconds,
   a partial short later or not at all. The heater goes on heating all
-  the same. Only a thermal fuse and your power switch help.
+  the same, until a thermal fuse or the power switch cuts it off.
 * **A sensor that reads wrong but plausibly,** such as the wrong
   `sensor-type` in the config, a wrong pull-up resistor or a thermistor
   half out of its bore. With model-based control the host may notice

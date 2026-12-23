@@ -904,7 +904,7 @@ fn flash_devices(a: &args::Args, at: &plan::Where) -> Result<Option<(Vec<String>
 fn not_flashed(plans: &[(printer::EveryDevice, Option<plan::Plan>)]) {
     for (d, _) in plans.iter().filter(|(d, _)| d.by_hand) {
         let why = d.skip.as_deref().unwrap_or_default();
-        warn(&format!("{} was NOT flashed: {why}", d.name));
+        warn(&format!("{} was not flashed: {why}", d.name));
     }
 }
 

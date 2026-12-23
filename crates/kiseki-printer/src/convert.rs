@@ -322,7 +322,7 @@ pub(crate) fn endstops(v: &[kiseki_machine::EndstopStatus]) -> kiseki_api::Endst
                 if e.triggered { "TRIGGERED" } else { "open" }
             ));
             if e.floating {
-                output.push("  WARNING: nothing pulls this input (no board resistor, MCU pull none): an open contact floats and this reading means nothing".into());
+                output.push("  warning: nothing pulls this input (no board resistor, MCU pull none): an open contact floats and this reading means nothing".into());
             }
             kiseki_api::EndstopState {
                 axis: e.axis.to_string().to_ascii_lowercase(),
@@ -378,7 +378,7 @@ pub(crate) fn mesh(m: &kiseki_machine::BedMesh, active: bool) -> kiseki_api::Mes
         if active {
             "in force"
         } else {
-            "held, NOT in force (an axis is not homed; homing Z discards it)"
+            "held, not in force (an axis is not homed; homing Z discards it)"
         }
         .into(),
     );

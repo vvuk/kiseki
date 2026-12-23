@@ -18,11 +18,11 @@
 //   ks-printer serve --config configs/printers/trident-manta-ebb36.kdl --sim   (daemon; `ks console`)
 //   ks-printer run --config configs/printers/trident-manta-ebb36.kdl --sim data/test-data/test-print.gcode
 //
-// NOTHING here has run on hardware with Kiseki. SAFETY: the Z probe is a
+// Nothing here has run on hardware with Kiseki. The Z probe is a
 // nozzle contact probe; Z = 0 after homing means "nozzle on the bed" only if
 // the homing `position` of the z axis (the Z at which the switch fires,
-// below the touch) is right. Check it BEFORE any print. BEFORE THE
-// FIRST REAL RUN, VERIFY every value marked VERIFY (endstop polarity with
+// below the touch) is right: check it before you print. Before the
+// first run on the printer, check every value marked VERIFY (endstop polarity with
 // `machine "endstops"`, directions by a short jog, thermistor readings).
 //
 // Not expressible yet:

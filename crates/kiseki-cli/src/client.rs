@@ -1983,7 +1983,7 @@ fn eddy(c: &mut Conn, what: &EddyCmd, out: &mut dyn Write) -> Res {
             )?;
             writeln!(
                 out,
-                "  WARNING: force-move moves blind and has no limit (Z is unhomed): each step goes exactly as far as you type."
+                "  force-move moves blind and has no limit (Z is unhomed): each step goes exactly as far as you type."
             )?;
         }
         EddyCmd::Accept => {

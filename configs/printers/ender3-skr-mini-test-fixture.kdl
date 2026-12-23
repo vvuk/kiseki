@@ -3,7 +3,7 @@
 // Minimal cartesian bed-slinger: Ender 3 style frame with a BigTreeTech
 // SKR Mini E3 V3.0 on USB. Motion, extruder, heaters and fans; Z homes
 // against an LDC1612 eddy-current probe (BTT Eddy style coil board).
-// BEFORE THE FIRST REAL RUN, VERIFY every value marked VERIFY below:
+// Before the first run on a printer, check every value marked VERIFY below:
 //   * endstop `trigger=`: run `machine "endstops"` with each switch open and
 //     pressed; open must read "open", pressed "TRIGGERED". If wrong, homing
 //     refuses (the switch "stays triggered") or, inverted the other way,
@@ -14,7 +14,7 @@
 //   * `run-current` against the motor's rated current (and `max-current`
 //     to the rating): too high overheats motor and driver.
 //   * the probe (`eddy-probe "eddy"` below): every VERIFY there, then the
-//     calibration (docs/user/09-calibration.md, "Calibrating the eddy
+//     calibration (docs/user/19a-eddy-probe.md, "Calibrating the eddy
 //     probe"). Without a saved calibration Z homing refuses.
 //     (Several tests count this file's lines: keep their number.)
 format-version 1
@@ -202,8 +202,8 @@ eddy-probe "eddy" bus="probe" {
     // amplitude-high, which a fixed drive current gives with the coil far
     // from metal. The default; `far-flags` with no name makes every flag
     // fatal. VERIFY on hardware (hardware test queue).
-    // WARNING: too much drive current, a different sheet, a hot bed or a
-    // moved coil can make EVERY reading "far" down to the bed: the probe
+    // Too much drive current, a different sheet, a hot bed or a
+    // moved coil can make every reading "far" down to the bed: the probe
     // then never triggers and the nozzle may reach the bed (with Z
     // unhomed, anywhere within the Z travel; with Z homed, Kiseki stops
     // 0.5 mm above the known bed and faults). Before the first `home z`, hold the nozzle

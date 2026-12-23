@@ -272,11 +272,14 @@ fn a_chip_stop_not_sent_does_not_label_a_later_key_stop() {
         .unwrap();
     while a.poll_input().is_some() {}
     let log: Vec<String> = a.screen.model.log.iter().map(|e| e.text.clone()).collect();
-    let stops: Vec<&String> = log.iter().filter(|l| l.starts_with("STOP ")).collect();
+    let stops: Vec<&String> = log
+        .iter()
+        .filter(|l| l.starts_with("STOP ") || l.contains("NOT stopped"))
+        .collect();
     assert_eq!(
         stops,
         vec![
-            "STOP NOT SENT (the STOP chip clicked twice): line down",
+            "Couldn't send emergency stop: printer NOT stopped (line down; the STOP chip clicked twice)",
             "STOP sent (Ctrl-\\ twice)",
             "STOP sent (the STOP chip clicked twice)",
         ],

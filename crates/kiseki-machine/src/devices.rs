@@ -72,7 +72,7 @@ pub fn board_mismatch_error(device: &str, why: &str) -> String {
 /// config (`--allow-firmware-mismatch`): the one line the CLI prints.
 pub fn firmware_mismatch_warning(device: &str, got: u64, expected: u64, why: &str) -> String {
     format!(
-        "WARNING: device `{device}` runs firmware that was NOT built for this config (reports \
+        "warning: device `{device}` runs firmware that was not built for this config (reports \
          build hash {got:#018x}, the config implies {expected:#018x}: {why}); continuing because \
          --allow-firmware-mismatch was given. The image may not have the options this config \
          relies on; every other check stays in force",

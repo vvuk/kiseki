@@ -34,7 +34,7 @@
 // held Enter or Space sends one. Behind a proxy (started by this script in front of URL)
 // that answers 404, 502, 401, 403, then drops connections, each for 4 s:
 // a click during each outage sends nothing, then or later, and shows the
-// "NOT sent" alert; the page recovers by itself, and after each outage
+// "NOT stopped" alert; the page recovers by itself, and after each outage
 // one click on the stop sends exactly one `estop` and the machine faults
 // (a 404 never disables the stop: only a recording's own word does, and
 // never over a printer API that answered). With REPLAY_URL the proxy
@@ -806,7 +806,7 @@ if (process.env.REPLAY_URL) {
 // upstream is gone), then 502, then 401, then 403 (not auth statuses: a
 // proxy's own refusal, never "log in"), then drops every connection, each
 // for 4 s. During each outage the stop stays enabled and one click on it
-// sends nothing and shows the fault-toned "NOT sent" alert; nothing is
+// sends nothing and shows the fault-toned "NOT stopped" alert; nothing is
 // sent after the link is back either (5 s watched). The page recovers by
 // itself (no reload), and after each outage one click on the stop sends
 // exactly one `estop` and the machine faults (Recover clears it before
@@ -924,7 +924,7 @@ if (process.env.REPLAY_URL) {
     await click(page);
     await settle(page, 300);
     const s = await state(page);
-    const okAlert = !!s.alert && s.alert.role === 'alert' && s.alert.fault && s.alert.seen && /NOT sent.*The printer was NOT stopped/.test(s.alert.text);
+    const okAlert = !!s.alert && s.alert.role === 'alert' && s.alert.fault && s.alert.seen && /Couldn't send emergency stop: printer NOT stopped/.test(s.alert.text);
     check(
       down && !pre.disabled && !pre.login && !pre.noprinter && pre.pill !== 'Recording' && okAlert && st.estops === before,
       `${label}: ${m} for 4 s, a click during it (pill "${pre.pill}", stop ${pre.disabled ? 'DISABLED' : 'enabled'}${pre.login ? ', LOGIN FORM' : ''}): ${st.estops - before} estop frame(s), alert ${JSON.stringify(s.alert && { ...s.alert, text: s.alert.text.slice(0, 60) })}`,

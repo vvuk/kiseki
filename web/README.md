@@ -20,8 +20,8 @@ fetched at run time, the printer may be offline).
   auth.needed)` in `status.ts`, a recording that said so itself or a
   login needed. A closed or reconnecting link, a missing or failing API
   never disable it: a click then sends nothing and says so (a
-  fault-toned `role="alert"` line: "Emergency stop NOT sent: not
-  connected to the daemon. The printer was NOT stopped. ..."), and is
+  fault-toned `role="alert"` line: "Couldn't send emergency
+  stop: printer NOT stopped. Reason: not connected to the daemon. ..."), and is
   never sent later.
   The words come from `status.ts` (pure functions, `status.test.ts`).
 - **Only live state is shown.** The pill, the heater chips, the devices
@@ -633,7 +633,7 @@ of URL (presenting the upstream's Origin) that answers `404`, `502`,
 `401`, `403`, then drops every connection, each for 4 s, on the
 Dashboard (and a `404` on the Monitor tab). During each outage the stop
 must stay enabled with no login form, and one click on it sends nothing
-and shows the "NOT sent" alert (`role="alert"`, fault tone); nothing is
+and shows the "NOT stopped" alert (`role="alert"`, fault tone); nothing is
 sent in the 5 s after the link is back; the page must be live again
 without a reload, and one click on the stop sends one `estop` and the
 machine faults (Recover between). With `REPLAY_URL` the proxy also
@@ -1053,7 +1053,7 @@ result, its candidates and states.
 state pill per summary, the heater chips from the objects and a heater
 added later, the stop (enabled before the link opens and after it
 closes, a click then sending nothing, never later, and showing the
-"NOT sent" alert, kept until dismissed or a later stop is sent; exactly
+"NOT stopped" alert, kept until dismissed or a later stop is sent; exactly
 one `estop` per click; the refusal in the banner), the tabs setting and
 the scheme from the settings menu (opened with the keyboard), log out
 only with a token, a `404` from `/api/auth` (the stop enabled; Recording

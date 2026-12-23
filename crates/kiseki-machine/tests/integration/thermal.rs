@@ -690,7 +690,7 @@ fn no_watchdog_refuses_bring_up_with_heaters_and_recover_rearms() {
     });
     let (_s3, links) = SimPrinter::spawn(&cfg_ok, &so2).unwrap();
     let m2 = Machine::start(cfg_ok.clone(), links, MachineOptions::default()).unwrap();
-    assert!(m2.thermal_notices()[0].contains("WITHOUT a hardware watchdog"));
+    assert!(m2.thermal_notices()[0].contains("without a hardware watchdog"));
     m2.set_temperature("hotend", 50.0).unwrap();
     m2.shutdown().unwrap();
     // A thermal fault, then recover: heaters re-armed and usable.

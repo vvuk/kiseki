@@ -172,7 +172,8 @@ the Z moves.
 
 Before the first homing, hold the nozzle a few millimetres above the bed
 and run `ks eddy status`. It must show a height. If it says `far` there,
-the probe does not see the bed, and homing would not stop.
+the probe does not see the bed, for example because the coil is unplugged,
+and homing would not stop before the end of the travel.
 
 `G28` then homes Z from any height. The coil moves to `xy-position`, Z
 comes down until the probe sees the bed, and the last millimetres go in
@@ -183,10 +184,6 @@ is refused when the coil is not over the bed. A bare `G28` then homes X
 and Y, fails at Z and leaves every axis unhomed. Home in three steps
 instead: `G28 X Y`, a `G1` that puts the coil over the bed, then
 `G28 Z`.
-
-> **Warning:** With Z not homed, a probe that never sees the bed, such as
-> one with an unplugged coil, does not stop Z before the end of its
-> travel. Check `ks eddy status` first on a new setup.
 
 ## Measuring the bed
 
@@ -250,10 +247,9 @@ it can stop a travel although every probed point would measure. Remove
 it, level the bed better, or raise `scan-height`: each 0.1 mm adds
 0.1 mm of margin.
 
-> **Warning:** `guard-height "off"` turns the guard off. Nothing then
-> protects the nozzle from a bed that has moved since homing. Use it only
-> when clips, screws or magnets under the sheet keep stopping moves
-> falsely.
+If clips, screws or magnets under the sheet keep stopping moves,
+`guard-height "off"` turns the guard off. The nozzle can then touch a bed
+that has moved since homing.
 
 ## Commands
 

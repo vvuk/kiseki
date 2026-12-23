@@ -1457,7 +1457,7 @@
     },
     "eddy.start": {
       "output": [
-        "at the calibration X/Y; Z is NOT homed now"
+        "at the calibration X/Y; Z is not homed now"
       ],
       "reading": {
         "at": "height",

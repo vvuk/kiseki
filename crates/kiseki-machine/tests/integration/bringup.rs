@@ -437,7 +437,7 @@ fn allow_firmware_mismatch_warns_and_continues() {
         .warnings()
         .iter()
         .find(|w| {
-            w.starts_with("WARNING: device `main` runs firmware that was NOT built for this config")
+            w.starts_with("warning: device `main` runs firmware that was not built for this config")
         })
         .unwrap_or_else(|| panic!("{:?}", m.warnings()));
     assert!(w.contains("0x1111222233334444"), "{w}");

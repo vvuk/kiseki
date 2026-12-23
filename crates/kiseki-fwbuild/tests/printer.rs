@@ -621,7 +621,7 @@ fn can_flash_plan() {
         "method        katapult over CAN (bootloader katapult, CAN link)",
         "interface     can0",
         "interface `can0`, device id `new-tool`, device id `old-tool`",
-        "resets the node ids of EVERY Kiseki device on can0",
+        "resets the node ids of every Kiseki device on can0",
         "NEVER clear [0x12]",
         "0x200 host->node, 0x201 node->host",
         "low 6 bytes of uid_hash",

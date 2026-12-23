@@ -276,8 +276,8 @@ impl Peripherals {
             }
             if info.heat_without_watchdog && !info.watchdog {
                 notices.push(format!(
-                    "WARNING: device `{}` heats WITHOUT a hardware watchdog (built with `heat-without-watchdog`): \
-                     a full firmware hang with a heater on is not stopped by the device; never leave it unattended",
+                    "device `{}` heats without a hardware watchdog (built with `heat-without-watchdog`): \
+                     if its firmware hangs, a heater can stay on at full power; stay with the printer while it heats",
                     cfg.devices[i].name
                 ));
             }
@@ -626,7 +626,7 @@ impl Peripherals {
                             Some(m) => format!("temperature-sensor `{}`: {m}", t.cfg.name),
                             None => format!("temperature-sensor `{}`: reading again", t.cfg.name),
                         };
-                        note!("machine: WARNING: {w}");
+                        note!("machine: warning: {w}");
                         self.warnings.push(w);
                     }
                     t.temp = if fault.is_some() { None } else { temp };
@@ -723,7 +723,7 @@ impl Peripherals {
                             } else {
                                 format!("fan `{}`: reading again, back to control", f.cfg.name)
                             };
-                            note!("machine: WARNING: {w}");
+                            note!("machine: warning: {w}");
                             self.warnings.push(w);
                         }
                         if out.over_max && control {

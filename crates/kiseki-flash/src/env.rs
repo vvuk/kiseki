@@ -669,7 +669,7 @@ pub mod interrupt {
                         let _ = writeln!(
                             e,
                             "\n{name}: interrupt held until `probe-rs download` ends (a cut-off write leaves a partial image); \
-                             the board will NOT be reset afterwards. Interrupt again to stop the write now."
+                             the board will not be reset afterwards. Interrupt again to stop the write."
                         );
                     } else if n == 1 && s.run.load(Ordering::SeqCst) {
                         let _ = writeln!(

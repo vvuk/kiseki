@@ -606,14 +606,12 @@ whenever a reload brings the default back:
 the default password "kiseki" opens 0.0.0.0:8780: set your own with `machine { password "..." }` in the printer config
 ```
 
-> **Warning:** a config that does not load when the daemon starts gives
-> the default password `kiseki`, whatever that config sets. Your own
-> password, or `password #false`, takes effect only once the config
-> loads. This is deliberate: a typing error in the config must not lock
-> you out of a printer you reach over the network, and the daemon stays
-> up so that you can fix it from the web page. Until the config loads,
-> anyone on the network who knows the default password can use the
-> printer. Fix the config at once, or stop the daemon. The daemon says so:
+> **Note:** if the config does not load when the daemon starts, the
+> password is `kiseki` until it does, whatever the config sets. That way a
+> typing error cannot lock you out of a printer that you reach over the
+> network: log in, correct the config on the web page and reload. Until
+> then, anyone on your network who knows that default can log in. The
+> daemon says so:
 >
 > ```text
 > the printer config did not load, so the default password "kiseki" opens 0.0.0.0:8780 (a password the config sets, or `password #false`, takes effect only once it loads): fix the config and reload
@@ -641,16 +639,13 @@ printer, or someone else on the network opening the printer's address.
 The default password `kiseki` stops only the first of these, so set your
 own.
 
-> **Warning:** there is no TLS. The token, the password's hash and
-> everything else travel in clear text, so anyone who can watch the
-> network traffic can read them and use them. The hash does not protect
-> the password either: it is a single unsalted SHA-256, so a password
-> taken from the traffic is found by trying likely passwords at great
-> speed. Never use a password here that you use anywhere else. Where that
-> matters, keep the daemon on its own computer, as the next section
-> shows, and reach it through `ssh -L 8780:127.0.0.1:8780 printer-host`,
-> or through a TLS reverse proxy on the printer's computer with
-> `--require-token`.
+> **Note:** there is no TLS. Someone who can watch the network traffic can
+> read what a browser or `ks` sends to log in, and log in with it. They can
+> also work out a simple password from it, so use one that you use nowhere
+> else. On a network you do not trust, keep the daemon on
+> its own computer, as the next section shows, and reach it through
+> `ssh -L 8780:127.0.0.1:8780 printer-host`, or through a TLS reverse
+> proxy on the printer's computer with `--require-token`.
 
 ### On this computer only
 
@@ -1015,14 +1010,14 @@ A read of `MSCNT` or `MSCURACT` (107) right after a move takes about
 0.1 s, because it waits until the driver reports that the motor stands
 still.
 
-> **Warning:** a microstep table sets the current of each motor coil.
+> **Warning:** a microstep table sets the current of each motor coil, and
 > Kiseki does not check what is in it. A wrong table can heat the motor and
 > the driver to about twice what your `run-current` does, or make the
-> current jump while the motor is on. It stays in the driver after the
-> program, the plugin and Kiseki have ended. A write that fails or is
-> interrupted, also by an emergency stop, can leave a damaged table, and
-> neither `M999` nor a new start repairs it. In both cases switch the motor
-> supply off and on before you enable the motors again.
+> current jump. The table stays in the driver after the program that wrote
+> it has ended. If a write fails or is interrupted, for example by an
+> emergency stop, the table may be damaged. `M999` and a restart do not
+> repair it: switch the motor supply off and on before you enable the
+> motors again. That also brings back the driver's own table.
 
 A table is lost when the driver loses its supply, and nothing writes it
 again for you.

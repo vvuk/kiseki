@@ -24,7 +24,7 @@
 // and at a reset; under `ks-printer` they stay energised between client
 // commands.
 //
-// Heaters: keep one hand on the power switch until a print has run.
+// Heaters: stay with the printer for the first heating and the first print.
 format-version 1
 
 machine {

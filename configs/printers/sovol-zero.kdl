@@ -22,12 +22,12 @@
 // Images: cargo fw build --config configs/printers/sovol-zero.kdl --device main
 //         (and --device toolhead)
 //
-// NOT A PRINTING CONFIG YET:
+// Not a printing config yet:
 //   * The extruder has not run on hardware (K-639): its driver's line, its
 //     direction and its rotation distance are UNVERIFIED until a jog and a
 //     measured extrusion.
 //   * No bed mesh or Z tilt.
-// NOTHING here has printed with Kiseki. Checked on crankyfrank (2026-12-10
+// Nothing here has printed with Kiseki. Checked on crankyfrank (2026-12-10
 // and 11, hardware tests 359 and 362): directions and CoreXY roles by
 // short jogs, both endstops, X/Y homing, eddy Z homing and probing, the bed
 // thermistor against a reference. Values still UNVERIFIED are marked.

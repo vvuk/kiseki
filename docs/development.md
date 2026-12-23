@@ -686,6 +686,8 @@ What the programs print is read by a person at a terminal, so it is short
   `ks`, `ks-fw` and its flash step) warn on `clippy::print_stdout` and
   `print_stderr`; `ks-device` warns too, with an `allow` on each function
   that still has its older unstyled `println!` lines.
+- A hazard is stated calmly, in proportion and once, with what to do about
+  it (`docs/writing.md`): no capitals.
 - A question is one line: `Continue? [y/N]`; the lines above it say what
   is about to happen.
 - A failure is a short first line, then at most a few lines of state and

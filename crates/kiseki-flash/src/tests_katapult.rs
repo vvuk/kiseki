@@ -1682,7 +1682,7 @@ fn a_touch_without_katapult_fails_with_nothing_written() {
     let m = e.message.to_string();
     assert!(
         m.contains("nothing was written")
-            && m.contains("Switch the board's power off now")
+            && m.contains("Switch the board off and on")
             && m.contains("does not reset on the 1200-baud touch"),
         "{m}"
     );
@@ -2745,7 +2745,7 @@ fn a_klipper_usb_board_is_identified_before_the_touch() {
         "runs Klipper v0.13.0-42-gabc (MCU `stm32g0b1xx`)",
         "No Klipper host may run for this board",
         "Katapult must be installed on it, its application starting at 0x08002000",
-        "powers a heater",
+        "reboots into its ROM loader",
     ] {
         assert!(pos(want) < pos("touch /dev/ttyACM0"), "{want}");
     }
@@ -2796,9 +2796,9 @@ fn a_klipper_usb_board_without_app_is_refused() {
 }
 
 /// Klipper without Katapult: the touch lands it in the ROM loader; the
-/// failure says to switch it off and names the DFU device seen.
+/// failure says to switch it off and on and names the DFU device seen.
 #[test]
-fn a_klipper_usb_board_without_katapult_says_switch_it_off() {
+fn a_klipper_usb_board_without_katapult_says_power_cycle_it() {
     let mut f = KFake::new();
     f.silent = true;
     f.touch_resets = false;
@@ -2811,7 +2811,7 @@ fn a_klipper_usb_board_without_katapult_says_switch_it_off() {
     for want in [
         "nothing was written",
         "The board left Klipper",
-        "Switch the board's power off now",
+        "Switch the board off and on",
         "seen on USB: 0483:df11 STM32 ROM USB DFU on 1-1.3",
     ] {
         assert!(m.contains(want), "{want}: {m}");
@@ -2821,7 +2821,7 @@ fn a_klipper_usb_board_without_katapult_says_switch_it_off() {
 }
 
 /// A ROM loader on the board's USB path ends the wait for Katapult at
-/// once, with the switch-off message, instead of after the bootloader
+/// once, with the power-cycle message, instead of after the bootloader
 /// timeout; one on another USB path does not.
 #[test]
 fn a_rom_loader_on_the_board_path_ends_the_wait_at_once() {
@@ -2840,7 +2840,7 @@ fn a_rom_loader_on_the_board_path_ends_the_wait_at_once() {
         "entered its ROM loader on USB 1-1.3 (0483:df11 STM32 ROM USB DFU on 1-1.3), not Katapult",
         "nothing was written",
         "The board left Klipper",
-        "Switch the board's power off now",
+        "Switch the board off and on",
     ] {
         assert!(m.contains(want), "{want}: {m}");
     }
@@ -2866,7 +2866,7 @@ fn a_kiseki_board_in_its_rom_loader_ends_the_wait_at_once() {
     for want in [
         "entered its ROM loader on USB 1-1.3",
         "the board is now in its ROM loader",
-        "Switch the board's power off now",
+        "Switch the board off and on",
     ] {
         assert!(m.contains(want), "{want}: {m}");
     }
@@ -2876,11 +2876,11 @@ fn a_kiseki_board_in_its_rom_loader_ends_the_wait_at_once() {
 }
 
 /// Ctrl-C while a touched board does not come back as Katapult: the
-/// failure says to switch it off (it may be in its ROM loader), never that
+/// failure says to switch it off and on (it may be in its ROM loader), never that
 /// its old image is intact. As Klipper and as another firmware. A ROM
 /// loader on another USB path does not end the wait; it is listed.
 #[test]
-fn an_interrupt_after_the_touch_says_switch_it_off() {
+fn an_interrupt_after_the_touch_says_power_cycle_it() {
     for klipper in [true, false] {
         let mut f = KFake::new();
         f.silent = true;
@@ -2900,7 +2900,7 @@ fn an_interrupt_after_the_touch_says_switch_it_off() {
         for want in [
             "interrupted while waiting",
             "nothing was written",
-            "Switch the board's power off now",
+            "Switch the board off and on",
             "seen on USB: 0483:df11 STM32 ROM USB DFU on 2-1",
         ] {
             assert!(m.contains(want), "{klipper} {want}: {m}");
@@ -2913,20 +2913,16 @@ fn an_interrupt_after_the_touch_says_switch_it_off() {
 
 /// The confirmation before the touch of a board that did not answer
 /// Klipper's identify (it may still be a Klipper board that missed it)
-/// says that Katapult must be installed and what the ROM loader may do.
+/// says that Katapult must be installed.
 #[test]
-fn the_touch_without_a_klipper_answer_warns_of_the_rom_loader() {
+fn the_touch_without_a_klipper_answer_names_the_rom_loader() {
     let mut f = KFake::new();
     f.silent = true;
     run_with(&mut f, other_fw()).unwrap();
     let log = f.log();
     let warn = log
         .iter()
-        .position(|l| {
-            l.contains("Katapult must be installed")
-                && l.contains("ROM loader")
-                && l.contains("heater")
-        })
+        .position(|l| l.contains("Katapult must be installed") && l.contains("ROM loader"))
         .unwrap_or_else(|| panic!("{log:#?}"));
     let touch = log.iter().position(|l| l.starts_with("touch")).unwrap();
     assert!(warn < touch, "{log:#?}");
@@ -3478,7 +3474,7 @@ fn a_restore_without_identity_is_asked() {
     )
     .unwrap();
     assert!(
-        p.describe().contains("identity      NOT checked"),
+        p.describe().contains("identity      not checked"),
         "{}",
         p.describe()
     );

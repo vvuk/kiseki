@@ -74,7 +74,7 @@ use crate::touch::Touches;
 use crate::ui;
 
 /// The text of a stop that was not sent.
-pub const NOT_SENT: &str = "Emergency stop NOT sent. The printer was NOT stopped.";
+pub const NOT_SENT: &str = "Couldn't send emergency stop: printer NOT stopped.";
 /// The text when the touch thread has ended.
 pub const STOP_DEAD: &str = "The emergency stop on this screen is NOT working.";
 /// The text while there is no touch input.

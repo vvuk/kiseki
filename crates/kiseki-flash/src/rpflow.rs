@@ -347,10 +347,10 @@ fn write_rom(
                     )
                 }
                 WriteError::Interrupted(_) => {
-                    "interrupted during the read-back: the image is written but NOT verified".into()
+                    "interrupted during the read-back: the image is written but not verified".into()
                 }
                 WriteError::Command(_, e) => {
-                    format!("the read-back failed ({e}): the image is written but NOT verified")
+                    format!("the read-back failed ({e}): the image is written but not verified")
                 }
                 WriteError::Mismatch { addr } => {
                     format!(
@@ -361,7 +361,7 @@ fn write_rom(
             };
             return Err(in_bootloader(
                 Message::error(format!("{name}: {what}"))
-                    .detail("it was NOT rebooted")
+                    .detail("it was not rebooted")
                     .detail(recover(usb)),
             ));
         }

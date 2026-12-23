@@ -5915,7 +5915,7 @@ impl CommandThread {
                         "eddy-probe {}: chip ids 0x{:04x} 0x{:04x}",
                         st.name, id.manufacturer, id.device
                     ),
-                    Err(e) => format!("eddy-probe {}: NOT WORKING: {e}", st.name),
+                    Err(e) => format!("eddy-probe {}: not working: {e}", st.name),
                 }];
                 match &st.calibration {
                     Ok(c) => output.push(format!(
@@ -6006,7 +6006,7 @@ impl CommandThread {
                         to_value(&kiseki_api::EddyStartResult {
                             session: id,
                             output: vec![
-                                "at the calibration X/Y; Z is NOT homed now".into(),
+                                "at the calibration X/Y; Z is not homed now".into(),
                                 format!("reading: {r}"),
                             ],
                             reading,

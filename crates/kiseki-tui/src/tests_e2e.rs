@@ -793,13 +793,13 @@ fn a_stop_while_its_line_is_down_is_never_sent() {
         1
     );
     assert!(
-        o.shots[1].contains("STOP NOT SENT: no connection to the daemon"),
+        o.shots[1].contains("printer NOT stopped (no connection to the daemon"),
         "{}",
         o.shots[1]
     );
     assert!(
         o.log()
-            .contains("STOP NOT SENT: no connection to the daemon")
+            .contains("printer NOT stopped (no connection to the daemon")
     );
     // Back up (the chip says so), and nothing was sent then or later.
     assert_eq!(o.count(|n| *n == StopNote::LineUp), 1);
@@ -914,7 +914,7 @@ fn a_daemon_that_never_accepts_does_not_block_the_tui() {
         not_sent.is_some_and(|t| t < Duration::from_millis(1000)),
         "{not_sent:?}"
     );
-    assert!(log.contains("STOP NOT SENT"), "{log}");
+    assert!(log.contains("printer NOT stopped"), "{log}");
 }
 
 /// Review finding 4: a bracketed paste of one line goes into the console
@@ -1025,7 +1025,7 @@ fn the_newest_stop_outcome_wins() {
     // The top bar and the banner rows (the log keeps every line).
     let top = crate::dump::text(app.terminal().backend().buffer())[..4].join("\n");
     assert!(top.contains("STOP sent: halted"), "{top}");
-    assert!(!top.contains("STOP NOT SENT"), "{top}");
+    assert!(!top.contains("printer NOT stopped"), "{top}");
     let q = Q(VecDeque::from(vec![
         ToMain::Stop(StopNote::Sent { at: now }),
         ToMain::Stop(StopNote::NoAnswer { lost: false }),
@@ -1041,7 +1041,7 @@ fn the_newest_stop_outcome_wins() {
     );
     app.poll_input();
     let top = crate::dump::text(app.terminal().backend().buffer())[..4].join("\n");
-    assert!(top.contains("STOP NOT SENT: x"), "{top}");
+    assert!(top.contains("printer NOT stopped (x)"), "{top}");
     assert!(!top.contains("no answer"), "{top}");
 }
 
@@ -1565,7 +1565,7 @@ fn a_state_that_stops_parsing_is_marked_stale() {
 /// Delta review findings 1, 3 and note 6: a stop whose connection the
 /// daemon lost says it will not act later (one still waiting says it may);
 /// a reason the stop line never came up for is logged; repeats of the
-/// same NOT SENT reason count on one line.
+/// same "not sent" reason count on one line.
 #[test]
 fn stop_notes_are_logged_as_they_mean() {
     struct Q(VecDeque<ToMain>);
@@ -1616,15 +1616,15 @@ fn stop_notes_are_logged_as_they_mean() {
     );
     let lines: Vec<&str> = log
         .lines()
-        .filter(|l| l.contains("STOP NOT SENT"))
+        .filter(|l| l.contains("printer NOT stopped"))
         .collect();
     assert_eq!(
         lines.len(),
         3,
         "ten repeats on one line, another reason, the first again: {log}"
     );
-    assert!(lines[0].ends_with(&format!("{cap} (x 10)")), "{log}");
-    assert!(lines[2].ends_with(cap), "{log}");
+    assert!(lines[0].ends_with(&format!("({cap}) (x 10)")), "{log}");
+    assert!(lines[2].ends_with(&format!("({cap})")), "{log}");
 }
 
 /// Delta review finding 3: panics of other threads while the terminal is

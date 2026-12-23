@@ -13,9 +13,9 @@ Where a detail matters, check it in Klipper's own documentation.
 [Compared with Klipper](15-compared-with-klipper.md) explains how the two
 designs differ.
 
-> **Warning:** Kiseki is young, and two printers print with it. Read
-> [Safety and limits](02-safety-and-limits.md) first, keep the backup of
-> your boards, and stay beside the printer.
+Kiseki is young, and two printers print with it so far. Read
+[Safety and limits](02-safety-and-limits.md) first, and keep the backup of
+your boards.
 
 ## Can Kiseki run your printer?
 

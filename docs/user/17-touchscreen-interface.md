@@ -201,7 +201,7 @@ The stop disarms after 3 s without a second tap, or at once at a touch
 anywhere else. A finger that slides onto it, or off it, is no tap.
 
 If the stop could not be sent (no connection to the daemon), a red line
-says **Emergency stop NOT sent. The printer was NOT stopped.**, and stays
+says **Couldn't send emergency stop: printer NOT stopped.**, and stays
 until you close it or a later stop is sent. Stop the printer another
 way. While the stop's own connection is down, an amber line says so.
 

@@ -32,8 +32,8 @@ A reading below `min-temp` counts as a broken sensor, and one at
 [Heaters](03g-heaters-fans-and-lights.md#heaters).
 
 > **Warning:** The sensor type decides what temperature a heater really
-> reaches. With the wrong one a hotend can be far hotter than its
-> reading. Check the first heating against a thermometer.
+> reaches. With the wrong one a hotend can be hotter than it reads, so
+> check the first heating against a thermometer.
 
 ## A sensor of its own
 

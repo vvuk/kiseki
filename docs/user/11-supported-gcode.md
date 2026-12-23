@@ -130,7 +130,7 @@ stepper without a TMC2209 or TMC5160 that Kiseki sets up (a `plain`
 module, no driver) is refused, and so is a value outside 0 to 15 or any
 other field name. The reply says what was set and what it was before.
 
-> **Warning:** `SET_TMC_FIELD` is a low-level debugging command. Once a
+> **Note:** `SET_TMC_FIELD` is a low-level debugging command. Once a
 > driver is at `VALUE=0`, the machine's position and levelling state are
 > no longer valid, and Kiseki does not check what you do next.
 

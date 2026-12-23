@@ -109,7 +109,7 @@ fn main() {
             ));
         }
         println!(
-            "cargo::warning=PLACEHOLDER board {}: test image only, never flash it ({what})",
+            "cargo::warning=placeholder board {}: a test image, not for flashing ({what})",
             board.id
         );
     }
@@ -481,7 +481,7 @@ fn main() {
     }
     if heat_unguarded && !watchdog {
         println!(
-            "cargo::warning=heat-without-watchdog \"1\" without the watchdog: this image HEATS WITHOUT A WATCHDOG. A dead motion interrupt is covered only by the supervisor task, a full hang (HardFault aside) by nothing. The printer config must say `heat-without-watchdog #true` for this device. Never leave it unattended."
+            "cargo::warning=heat-without-watchdog \"1\" without the watchdog: this image heats without a watchdog. A dead motion interrupt is covered only by the supervisor task, a full hang (HardFault aside) by nothing. The printer config must say `heat-without-watchdog #true` for this device. Stay with the printer while it heats."
         );
     }
     let _ = writeln!(

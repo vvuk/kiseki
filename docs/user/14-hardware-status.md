@@ -150,12 +150,12 @@ Seven notes on these boards:
 | addressable LEDs | not tested |
 | thermal faults | not tested |
 
-The last row deserves a plain statement. The firmware watches every
+About the last row: the firmware watches every
 heater and turns it off when a sensor fails, a temperature leaves its
 limits or the host goes silent
 ([Safety and limits](02-safety-and-limits.md)). These reactions run on
 the simulator on every change to the code. Nobody has yet provoked one
-on a real board. Do not leave a printer running Kiseki unattended.
+on a real board, so stay near the printer while it runs.
 
 ### Programs
 

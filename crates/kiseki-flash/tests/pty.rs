@@ -455,7 +455,7 @@ fn a_probe_on_another_board_is_refused_before_the_write() {
     assert!(
         e.message
             .to_string()
-            .contains("probe 1366:0101:000801 is NOT wired to mcu"),
+            .contains("probe 1366:0101:000801 is not wired to mcu"),
         "{e}"
     );
     no_tool_write(&b);
@@ -907,7 +907,7 @@ fn ctrl_c_during_the_write_lets_it_finish_and_skips_the_reset() {
     assert_eq!(code, 1, "{out}");
     assert!(out.contains("flash interrupted"), "{out}");
     assert!(
-        out.contains("NOT reset") && out.contains("run the flash again"),
+        out.contains("not reset") && out.contains("run the flash again"),
         "{out}"
     );
     assert!(log.contains("download") && !log.contains("reset"), "{log}");
@@ -970,7 +970,7 @@ fn run_ctrl_c_during_the_write_is_held_as_flash() {
     let (code, out, log, _b) = t.finish(Duration::from_secs(10));
     assert_eq!(code, 1, "{out}");
     assert!(
-        out.contains("flash interrupted") && out.contains("NOT reset"),
+        out.contains("flash interrupted") && out.contains("not reset"),
         "{out}"
     );
     assert!(

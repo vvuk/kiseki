@@ -616,7 +616,7 @@ pub(crate) fn describe(p: &FlashPlan, spec: &RestoreSpec) -> String {
         .into());
     if !identity_datum(r) {
         line(format!(
-            "  identity      NOT checked: the record holds no serial number, Katapult UUID or chip id's hash to compare \
+            "  identity      not checked: the record holds no serial number, Katapult UUID or chip id's hash to compare \
              over {}; asked on a terminal (--yes --accept-unknown-state without one), and a record of another board id \
              or device is refused",
             link_word(link_class(&r.link))

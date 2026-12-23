@@ -18,7 +18,7 @@
 //   ks-printer check --config configs/printers/sovol-sv06-ace.kdl --sim
 //   ks-printer serve --config configs/printers/sovol-sv06-ace.kdl --sim
 //
-// NOT A PRINTING CONFIG YET: nothing here has run on the printer; every
+// Not a printing config yet: nothing here has run on the printer; every
 // direction, the sensorless thresholds, the probe's trigger level and the
 // extruder's rotation distance need checking on the machine first.
 //

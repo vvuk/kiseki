@@ -2159,7 +2159,7 @@ fn flash_of_every_device_leaves_out_an_rp2040_on_can() {
         assert!(!text.contains("flash plan for rp"), "{text}");
         let last = err.trim_end().lines().last().unwrap_or_default();
         assert!(
-            last.contains("rp was NOT flashed") && last.contains("hold BOOT"),
+            last.contains("rp was not flashed") && last.contains("hold BOOT"),
             "{err}"
         );
         // Named, it is refused; `plan` has it.

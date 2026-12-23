@@ -186,7 +186,7 @@ pub(crate) fn describe(p: &FlashPlan) -> String {
                 "  find          a board ALREADY waiting in Katapult, named by --katapult-uuid {}: nothing Kiseki is sent",
                 uuid_hex(uuid)
             ));
-            line("  identity      NOT checked (which board answers to that UUID is not known): --katapult-uuid with --yes, else a terminal question, else refused".into());
+            line("  identity      not checked (which board answers to that UUID is not known): --katapult-uuid with --yes, else a terminal question, else refused".into());
             line(format!(
                 "  klipper       if that UUID answers the query as another firmware (Klipper): state unknown too, and no Klipper host \
                  may run for it (a terminal question, else --yes --accept-unknown-state); queried again, then [0x02, {}] on \
@@ -197,7 +197,7 @@ pub(crate) fn describe(p: &FlashPlan) -> String {
         }
         Finding::Can { id, previous, .. } => {
             line(format!(
-                "  find          Kiseki discovery on {iface} (a bring-up: resets the node ids of EVERY Kiseki device on {iface}, as a host start does), device `{id}`{}",
+                "  find          Kiseki discovery on {iface} (a bring-up: resets the node ids of every Kiseki device on {iface}, as a host start does), device `{id}`{}",
                 previous
                     .as_ref()
                     .map(|p| format!(", else its previous id `{p}`"))

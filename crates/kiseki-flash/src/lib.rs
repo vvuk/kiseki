@@ -864,7 +864,7 @@ impl FlashPlan {
                 "  run           {} (reads the image back, no second write; resets; the defmt log until stopped)",
                 probe::run_command(&t.probe_chip(), &sel, &t.elf, t.behind_bootloader()).render()
             ));
-            line("  interrupt     during the write as `flash`'s: the first Ctrl-C is held until the write ends, then nothing more is done (the board is NOT reset); a second stops the write".into());
+            line("  interrupt     during the write as `flash`'s: the first Ctrl-C is held until the write ends, then nothing more is done (the board is not reset); a second stops the write".into());
             line("                during the run: Ctrl-C is passed on to probe-rs as SIGINT and ends the run normally (exit 0); a second stops it at once".into());
         } else {
             line(format!(
