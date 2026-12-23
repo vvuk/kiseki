@@ -30,8 +30,8 @@ Usage: scripts/landing-gate.sh [WORD...]
 Three stages; the first failure stops the run:
   1. side by side: the static checks of every part (fmt, clippy, the no_std
      build, the firmware's fmt, the web front end), then fw-config
-  2. side by side: the host tests, the firmware (fw-support tests, then
-     images), the Miri lines
+  2. side by side: the host tests, the firmware's tests, its images, the
+     Miri lines
   3. alone: the serial step (cargo test-realtime)
 
 Parts, on by default:
@@ -632,8 +632,8 @@ class Run:
                 self.selection, self.selection + "; doc-tests in full")
             self.tests_line = f"{kind}, selected by change: {what}" if select else f"{kind}, every test"
         if w.fw and not self.light:
-            tests.append(Part("fw tests and images", [sh / "check-fw.sh", "tests"],
-                              [sh / "check-fw.sh", "images", *["full"] * (w.fw == "full")], nice=side))
+            tests.append(Part("fw tests", [sh / "check-fw.sh", "tests"], nice=side))
+            tests.append(Part("fw images", [sh / "check-fw.sh", "images", *["full"] * (w.fw == "full")], nice=side))
         if w.miri and not self.light:
             tests.append(Part("miri fw-support", [sh / "check-miri.sh", "fw-support"], nice=side))
             tests.append(Part("miri host crates", [sh / "check-miri.sh", "host"], nice=side))

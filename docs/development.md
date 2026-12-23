@@ -196,7 +196,7 @@ that is accepted (no image's behaviour changes).
      and then its `tests` (short, with time limits of their own, so not
      next to the host tests), `check-fw-config.sh`, and the gate's own
      tests (`scripts/test_landing_gate.py`) when `scripts/` changed;
-   - the host tests; `check-fw.sh tests` and then `images` (with `full`
+   - the host tests; `check-fw.sh tests`; `check-fw.sh images` (with `full`
      for `fw-full`); the two halves of `check-miri.sh`. All but the host
      tests run at a lower priority;
    - the serial step, alone. Its tests have wall-clock bounds, and cargo
@@ -296,10 +296,21 @@ feature, I2C, SPI, accelerometer, socket modules, CAN bridge, timed steps,
 F1 USB, is in at least one built and linted image). For each file it runs
 `cargo fw plan --test-config <file>` (reading the `test:` and `elf:` lines), the
 build, `fw/check-tick-code.sh <elf>` at once when the header has
-`tick-code`, and `cargo fw clippy` when it has `clippy`. Each image's build
-and guards hold the lock `fw/target/.images.lock`, because a build of
-another image of the same target and profile replaces the ELF; a test that
-builds a real image takes it too. The stack frame check of
+`tick-code`, and `cargo fw clippy` when it has `clippy`.
+
+The images are built in **lanes**, side by side, because the link of an
+image is one thread for seconds. A lane is the images of one target and
+profile, at most eight; a larger group is split, chip by chip. Within a
+lane the images follow one another, each checked before the next build
+replaces its ELF, and each lane has a target directory of its own,
+`fw/target/lanes/<target>.<profile>.<n>` (about 1 GB each, since each
+holds the dependencies), with a lock beside it, so that a second run of the
+script in the same workspace waits for the lane. A failing image stops the other lanes before their
+next image, and the output of the failed lanes comes last. A single link
+costs little beside the others in its lane, so an image is worth leaving
+out of the normal set only when another one covers it entirely.
+
+The stack frame check of
 the images with the stack below the statics (every STM32F103 image: no
 frame over the budget that keeps an overflow's first write in the
 reserved range below the SRAM, K-618) is part of `cargo fw` itself
@@ -319,8 +330,7 @@ in `fw/test-configs/refusals/`). The full set runs on demand or daily
 selection (`fw-full`). A new board or option: its most complete image a
 test config in the normal set, further variations in the full set.
 `scripts/check-fw.sh --out DIR` keeps every image (and its `print` text)
-in `DIR/<name>/`; without it each build overwrites the last of its target
-and profile in `fw/target`.
+in `DIR/<name>/`; without it each build overwrites the last one in its lane.
 
 ### Comparing images
 

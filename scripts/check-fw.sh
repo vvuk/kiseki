@@ -26,7 +26,7 @@
 #             (seconds). The landing gate runs every part's static checks
 #             first
 #   images    the images only: each test config's build and its checks,
-#             and with `full` the refusals
+#             in parallel lanes, and with `full` the refusals
 #   tests     the tests of the host-testable crates only (rp-pio-can,
 #             fw-support), and rp-pio-can's example images
 #             Any of these may be combined; without one, all three run, in
@@ -34,7 +34,7 @@
 #   --out DIR copy each image to DIR/<name>/ (<board>-<link>.elf, and .uf2),
 #             with DIR/<name>/print.txt (the `plan` text: options, hash,
 #             `same as:`). Without it nothing beyond fw/target is kept, and
-#             each build overwrites the last of its target and profile.
+#             each build overwrites the last one in its lane.
 #   NAME...   only these test configs (a file stem, looked up in the normal
 #             set, then the full set; `full/NAME` is accepted), without the
 #             fixed steps.
@@ -132,32 +132,23 @@ if [ ${#names[@]} -eq 0 ] && stage lint; then
 fi
 cd "$ROOT"
 
-# A cargo build of another image of the same target and profile replaces the
-# ELF, so each image's build and guards hold this lock; the test of
-# kiseki-fwbuild that builds a real image takes it too (tests/remote.rs), as
-# the gate runs the host tests next to this script.
-if [ ${#files[@]} -gt 0 ]; then
-    build_ks_fw
-    mkdir -p "$ROOT/fw/target"
-    exec 8>"$ROOT/fw/target/.images.lock"
-fi
-for f in ${files[@]+"${files[@]}"}; do
-    rel="${f#"$ROOT"/}"
-    name="$(basename "$f" .kdl)"
+# image FILE: one test config's image, its guards, and clippy if it asks.
+# `set -e` does not work here (worker tests the lane's result): every command
+# that matters is a step or has its own `|| fail`.
+image() {
+    local rel="${1#"$ROOT"/}" name checks elf
+    name="$(basename "$1" .kdl)"
     capture "$KS_FW" plan --test-config "$rel"
     checks="$(sed -n 's/^test: *//p' <<<"$CAPTURED")"
     elf="$(sed -n 's/^elf: *//p' <<<"$CAPTURED")"
     [ -n "$checks" ] || fail "$rel: no 'test:' line in \`plan\` (not a test config?)"
-    [ -n "$elf" ] || fail "$rel: no 'elf:' line in \`print\`"
-    # The lock covers this directory only.
     case "$elf" in
-    "$ROOT"/fw/target/*) ;;
-    *) fail "$rel: the image is not built in fw/target but at $elf" ;;
+    "$CARGO_TARGET_DIR"/*) ;;
+    *) fail "$rel: the image is not built in its lane, $CARGO_TARGET_DIR, but at '$elf'" ;;
     esac
-    flock 8
     if [ -n "$out" ]; then
-        mkdir -p "$out/$name"
-        printf '%s\n' "$CAPTURED" >"$out/$name/print.txt"
+        mkdir -p "$out/$name" && printf '%s\n' "$CAPTURED" >"$out/$name/print.txt" \
+            || fail "$rel: cannot write $out/$name/print.txt"
         step "$KS_FW" build --test-config "$rel" --out "$out/$name"
     else
         step "$KS_FW" build --test-config "$rel"
@@ -172,8 +163,105 @@ for f in ${files[@]+"${files[@]}"}; do
     # passes the others with a note.
     step fw/check-rp-ram.sh "$elf"
     case " $checks " in *" clippy "*) step "$KS_FW" clippy --test-config "$rel" ;; esac
-    flock -u 8
-done
+}
+
+# The images are built in lanes, side by side: an image's link is one thread
+# for seconds, and cargo runs one build at a time in a target directory.
+# A lane has a target directory of its own; its images follow one another, so
+# none replaces an ELF before its guards have read it. Every lane builds the
+# dependencies again (CPU time, about 1 GB), so there are few: the images of
+# one target and profile, in parts of at most LANE_IMAGES, chip by chip.
+LANE_IMAGES=8
+# $work/lanes/NAME lists a lane's files, $work/logs/NAME is its output.
+
+# lane NAME: in a subshell of its own. Two runs in one workspace (a check by
+# hand during another) must not share a lane at the same time: its lock.
+lane() {
+    local f t
+    export CARGO_TARGET_DIR="$ROOT/fw/target/lanes/$1"
+    STEP_TIMES=()
+    { mkdir -p "$ROOT/fw/target/lanes" && exec 8>"$CARGO_TARGET_DIR.lock" && flock 8; } \
+        || fail "cannot lock the lane $1"
+    while read -r f; do
+        [ ! -e "$work/failed" ] || return 0
+        basename "$f" .kdl >"$work/at/$1"
+        t=$SECONDS
+        image "$f" </dev/null
+        : >"$work/images/$(basename "$f" .kdl)" || fail "cannot write in $work"
+        printf '    %s: passed (%s)\n' "$(basename "$f" .kdl)" "$(fmt_secs $((SECONDS - t)))" >&3
+    done <"$work/lanes/$1"
+}
+
+# worker: takes lanes nobody has taken until none is left.
+worker() {
+    local l t
+    for l in "${lanes[@]}"; do
+        # O_EXCL: one worker gets it. Not mkdir: that of uutils (Ubuntu) can
+        # succeed for two at once.
+        (set -C && : >"$work/taken/$l") 2>/dev/null || continue
+        t=$SECONDS
+        if (lane "$l") >"$work/logs/$l" 2>&1; then
+            printf '%s\n' $((SECONDS - t)) >"$work/passed/$l"
+        else
+            printf '%s\n' "$l" >>"$work/failed"
+        fi
+    done
+}
+
+# end_tree PID: ends a process and all below it. Stopped first, so that it
+# starts no other meanwhile.
+end_tree() {
+    local p
+    kill -STOP "$1" 2>/dev/null || return 0
+    for p in $(pgrep -P "$1" || true); do end_tree "$p"; done
+    kill "$1" 2>/dev/null || true
+    kill -CONT "$1" 2>/dev/null || true
+}
+
+if [ ${#files[@]} -gt 0 ]; then
+    build_ks_fw
+    work="$(mktemp -d)"
+    # The lanes do not get the terminal's signals: end them with the script.
+    trap 'for p in $(jobs -p); do end_tree "$p"; done; wait; rm -rf "$work"' EXIT
+    trap 'exit 130' INT TERM HUP
+    mkdir "$work/lanes" "$work/logs" "$work/taken" "$work/passed" "$work/images" "$work/at"
+    for f in "${files[@]}"; do
+        plan="$(timeout "$STEP_TIMEOUT" "$KS_FW" plan --test-config "${f#"$ROOT"/}")" || fail "$KS_FW plan --test-config ${f#"$ROOT"/}"
+        l="$(sed -nE 's/^command: .* --profile (\S+) .*--target (\S+) --features ([^ )]+).*/\2.\1 \3/p' <<<"$plan")"
+        [[ "$l" =~ ^[a-z0-9._-]+\ [a-z0-9,_-]+$ ]] \
+            || fail "$f: no profile, target and features in \`plan\`'s 'command:' line"
+        printf '%s %s\n' "$l" "$f" >>"$work/plan"
+    done
+    n=0 last=
+    while read -r l _ f; do
+        [ "$l" = "$last" ] || n=0
+        printf '%s\n' "$f" >>"$work/lanes/$l.$((n / LANE_IMAGES + 1))"
+        n=$((n + 1)) last="$l"
+    done < <(LC_ALL=C sort "$work/plan")
+    # The longest first.
+    mapfile -t lanes < <(cd "$work/lanes" && wc -l -- * | sort -rn | awk '$2 != "total" { print $2 }')
+    cpus="$(getconf _NPROCESSORS_ONLN)"
+    workers=$((cpus / 2 < ${#lanes[@]} ? cpus / 2 : ${#lanes[@]}))
+    say "${#files[@]} images in ${#lanes[@]} lanes, ${workers/#0/1} at a time"
+    exec 3>&2
+    for _ in $(seq "${workers/#0/1}"); do worker & done
+    wait
+    exec 3>&-
+    # A failed lane's output comes last.
+    for l in "${lanes[@]}"; do
+        [ -e "$work/passed/$l" ] || continue
+        cat "$work/logs/$l" >&2
+        STEP_TIMES+=("$(cat "$work/passed/$l")"$'\t'"$(wc -l <"$work/lanes/$l") images, $l")
+    done
+    if [ -e "$work/failed" ]; then
+        while read -r l; do cat "$work/logs/$l" >&2; done <"$work/failed"
+        fail "images: $(while read -r l; do cat "$work/at/$l"; done <"$work/failed" | tr '\n' ' ')"
+    fi
+    # An image that nobody built must not count as a pass.
+    for f in "${files[@]}"; do
+        [ -e "$work/images/$(basename "$f" .kdl)" ] || fail "images: $(basename "$f" .kdl) was not checked"
+    done
+fi
 
 if [ "$full" = 1 ] && [ ${#names[@]} -eq 0 ] && stage images; then
     # USB and CAN share the F103's packet SRAM. cargo fw refuses the

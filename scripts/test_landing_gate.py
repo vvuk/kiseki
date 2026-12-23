@@ -281,7 +281,7 @@ exit $rc
         self.assertIn("failed: x::y a_test", out)
         r = self.records()[0]
         self.assertEqual((r["outcome"], r["failures"]), ("failed", ["x::y a_test", "cargo test-gate"]))
-        self.assertEqual({p["name"]: p["result"] for p in r["parts"]}["fw tests and images"], "stopped")
+        self.assertEqual({p["name"]: p["result"] for p in r["parts"]}["fw tests"], "stopped")
         left = subprocess.run(["pgrep", "-f", f"{self.tmp}/survived"], capture_output=True, text=True).stdout
         self.assertEqual(left, "")
 
