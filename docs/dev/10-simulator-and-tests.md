@@ -531,7 +531,7 @@ modules that contain `unsafe` or directly support it run under Miri. Miri
 is the only check that needs the nightly toolchain
 (`rustup +nightly component add miri`).
 
-`scripts/check-miri.sh` runs two commands:
+`scripts/check-miri.sh` runs, among others, these two commands:
 
 ```sh
 (cd fw && CARGO_TARGET_DIR=$HOME/.cache/kiseki-miri cargo +nightly miri test \
@@ -547,7 +547,7 @@ covers the fw-core code that uses them. When you add a module with
 
 Miri runs only at the landing gate, as its `miri` word. The gate refuses
 to land a branch that touches what Miri covers (`MIRI_PATHS` in
-`scripts/landing-gate.sh`) unless `miri` is given, or `skip-miri` on the
+`scripts/landing_gate.py`) unless `miri` is given, or `skip-miri` on the
 owner's word.
 
 ## Guards on the firmware image
@@ -633,7 +633,8 @@ issues work", has the rules and the common setup, and
 
 Every check run goes through `scripts/landing-gate.sh`. It runs one check
 run at a time on the machine, under one lock that it waits for, and a
-waiting landing goes first. `scripts/landing-gate.sh --help` lists its
+waiting landing goes first. It keeps a record of every run in
+`~/.local/state/kiseki/gate-runs.jsonl`. `scripts/landing-gate.sh --help` lists its
 words, and [`docs/development.md`](../development.md), "Checks", explains
 each part. There are three kinds of run.
 
@@ -646,12 +647,14 @@ and `web` when the change touches what they build. `affected` limits the
 host tests to those selected by change: the crates the branch changed
 and their dependents, less the sweeps whose inputs did not change.
 
-The *landing gate* is the run with `land`, once, on the result rebased
-onto the current `main`. It runs `cargo test-gate` in place of
+The *landing gate* is the run with `land`, once, on the finished result;
+it rebases the branch onto the current `main` if needed. It runs `cargo test-gate` in place of
 `cargo test-quick`, then the serial step `cargo test-realtime` on its
 own, both on the tests selected by change (the serial step is skipped
 when the selection holds none of its tests; `full` runs every test),
-then the firmware, web and Miri checks its words name. When
+and the firmware, web and Miri checks its words name, side by side with
+the host tests. A change of comments only runs the static checks and the
+everyday tests instead. When
 everything has passed it advances `main` while still holding the lock.
 
 A *documentation landing* is the run with `docs-land` alone, for a branch

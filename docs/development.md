@@ -15,8 +15,8 @@ so the cost of the checks can be tracked:
 | `scripts/check-fw-config.sh` | `cargo fw plan ...` for every board, printer config device and build option, and the flash plans; builds no image |
 | `scripts/check-fw.sh [lint\|images\|tests...] [full] [--out DIR] [NAME...]` | the firmware workspace: fmt and the guards' self-tests (`lint`), the test configs of the normal set or of every variation (`images`, "Firmware checks: normal and full" below), the fw-support tests (`tests`); no stage word runs all three; `--out DIR` keeps each image in `DIR/<name>/`, `NAME` builds only those files |
 | `scripts/check-web.sh [lint\|tests]` | `npm ci`, check, lint (`lint`), test, build (`tests`) in `web/` |
-| `scripts/check-miri.sh` | the two Miri lines (landing gate only) |
-| `scripts/landing-gate.sh [WORD...]` | the gate runner: an agent's validation run, with `land` the landing gate, with `docs-land` the landing of a documentation-only branch; one run at a time ("The gate runner" below) |
+| `scripts/check-miri.sh [fw-support\|host]` | the Miri lines (landing gate only): the firmware workspace's, the host crates', or both |
+| `scripts/landing-gate.sh [WORD...]` | the gate runner: an agent's validation run, with `land` the landing gate, with `docs-land` the landing of a documentation-only branch; one run with checks at a time ("The gate runner" below) |
 
 Host workspace (repo root; `fw/` is a separate workspace and not
 included). These are what the check scripts run: run them through the gate
@@ -141,82 +141,135 @@ runner, whose lock keeps the machine to one heavy run at a time.
 ### The gate runner
 
 `scripts/landing-gate.sh [WORD...]` (`--help` lists the words), in the
-branch's workspace. It runs the parts `fw-config` (`check-fw-config.sh`)
-and `host` (`check-host.sh`) unless `no-fw-config` or `no-host` is given,
-and the sets the words name (`fw`, `fw-full`, `web`, `miri`), cheapest
-first (step 3 below). Without
-`land` it is a validation run (an agent's own checks; the branch need not
-be rebased); with `land` it is the landing gate. `docs-land`, a word that
-takes no other, lands a branch that changes documentation only: regular
-files (no symlink or other file type) named `*.md` anywhere, or `*.txt`
-outside `crates/`, `fw/`, `web/`, `data/` and `.config/` (test snapshots
-and files tests, builds or the test selection read). It runs no check and
-otherwise behaves as `land`. The tests selected by change use the same
-definition of documentation (one function, `is_doc` in
-`scripts/affected-filter.sh`): a branch changing `docs/tools/site.css`
-or `docs/user/examples/gui.kdl` lands with `land`, and every test runs.
+branch's workspace; the program is `scripts/landing_gate.py` (Python,
+standard library only). It runs the parts `fw-config`
+(`check-fw-config.sh`) and `host` (`check-host.sh`) unless `no-fw-config`
+or `no-host` is given, and the sets the words name (`fw`, `fw-full`,
+`web`, `miri`). Without `land` it is a validation run (an agent's own
+checks; the branch need not be on the current `main`); with `land` it is
+the landing gate. `docs-land`, a word that takes no other, lands a branch
+that changes documentation only: regular files (no symlink or other file
+type) named `*.md` anywhere, or `*.txt` outside `crates/`, `fw/`, `web/`,
+`data/` and `.config/` (test snapshots and files tests, builds or the test
+selection read). It runs no check. The tests selected by change use the
+same definition of documentation (one function, `is_doc` in
+`scripts/affected-filter.sh`): a branch changing `docs/tools/site.css` or
+`docs/user/examples/gui.kdl` lands with `land`, and every test runs.
 `fw/README.md` is part of the firmware source identity, so a
 documentation landing that changes it changes every image's source id;
 that is accepted (no image's behaviour changes).
 
-1. **The lock.** Every run, of any kind, holds one lock (`flock` on
-   `/tmp/kiseki-landing-gate-<uid>.lock`). A run that finds it held waits
-   in the script, printing the holder (from `<lock>.info`), and gives up
-   with exit 75 only after 90 minutes, so do not wrap the gate in
-   `timeout`. A waiting `land` or `docs-land` run goes first: it keeps a
-   marker `<lock>.land.<pid>` holding its process start time, and a run
-   that does not land does not try the lock while such a process lives.
-   The run holds the lock on a descriptor its parts do not get, so it is
-   released whenever the run exits or is killed, and a process a test
-   leaves behind cannot keep it. The serial step keeps its own lock as well
+1. **Before the wait.** What no wait would cure is refused at once: a
+   conflicted commit on the branch, and with `land` or `docs-land` nothing
+   to land or a working copy that is not empty (exit 3); with `land`, a
+   branch that touches what Miri covers without `miri` or `skip-miri`, and
+   the words `no-host` and `no-fw-config` (exit 2). `skip-miri` runs no
+   Miri and is only for a branch the user said to land without it.
+2. **The lock.** Every run with checks holds one lock (`flock` on
+   `/tmp/kiseki-landing-gate-<uid>.lock`). A run that finds it held waits,
+   printing the holder (from `<lock>.info`), and gives up with exit 75
+   only after 90 minutes, so do not wrap the gate in `timeout`. A waiting
+   `land` goes first: it keeps a marker `<lock>.land.<pid>` holding its
+   process start time, and a run that does not land does not try the lock
+   while such a process lives. A process a test leaves behind cannot keep
+   the lock. When a run is killed with SIGKILL, its watcher (a second,
+   small process that shares the lock) first ends the parts still running,
+   within about 10 s, and then lets go of it. A run
+   without a check (`no-host no-fw-config` alone, `docs-land`) does not
+   take it. The serial step keeps its own lock as well
    (`scripts/realtime-lock.sh`).
-2. **Preflight.** Any run refuses (exit 3) a conflicted commit on the
-   branch. With `land` it also refuses (exit 3) a working copy that does
-   not contain the current `main`, nothing to land, or a working copy that
-   is not empty; and (exit 2) a branch that touches what Miri covers
-   without `miri` or `skip-miri`, and the words `no-host` and
-   `no-fw-config`. `skip-miri` runs no Miri and is only for a branch the
-   user said to land without it. Except with `docs-land`, a run refuses
-   (exit 1) when the temporary directory has fewer than 50 000 free inodes.
-   What the branch changed is taken against its fork point with `main`
-   (`heads(::@ & ::main)`, or `main` if there are several). It notes `fw/`, `web/` or `kiseki-api` changes when
-   `fw`/`web` were not given, and, without `land`, a branch whose changes
-   are all documentation, where `no-host no-fw-config` would do.
-   `docs-land` has the preflight of `land`, then refuses (exit 3) any path
-   changed since `main` that is not documentation (both sides of a rename,
-   deletions too; a symlink or other non-regular file, and a path jj has to
-   escape, are not), listing them; such a branch lands with `land`. The
-   list comes from `scripts/affected-filter.sh --not-docs` (a `jj diff`
-   template with each side's path and file type); a failing `jj diff`
-   fails the run (exit 1).
-3. **The checks**, cheapest first, so that a run fails as early as it
-   can; the first failure ends the run. First every asked part's static
-   checks: `check-host.sh lint` (fmt, the selection's self-test, clippy,
-   the no_std build, always in full), `check-fw.sh lint` (fmt, the
-   guards' self-tests), `check-web.sh lint` (`npm ci`, check, lint). Then
-   `check-fw-config.sh`. Then the tests and builds from the shortest to
-   the longest: `check-web.sh tests`, `check-fw.sh tests` (fw-support),
-   `check-fw.sh images` (with `full` for `fw-full`), the host tests, the
-   serial step, `check-miri.sh`. The host tests: without `land`,
-   `check-host.sh tests` (or `tests affected`); with `land`,
-   `check-host.sh tests gate affected` (`cargo test-gate` on the tests
-   selected by change, the doc-tests in full), then `cargo test-realtime`
-   on its own, on the same selection; when the selection holds none of
-   the serial step's tests (`cargo nextest list --profile realtime -E
-   <selection>`), the step is skipped. With `full` (with or without
-   `land`): `check-host.sh tests gate` and the whole serial step, no
-   selection. With `docs-land`: none. At the end (also on a failure) it prints each
-   part's duration, the total, the mode, the parts left out, which tests
-   were selected and why (the filter's own lines), what the serial step
-   ran or why it was skipped, the notes and whether Miri ran.
-4. **Postflight.** It fails (exit 3) when the working copy changed during
-   the run, and with `land` or `docs-land` when `main` moved. With either
-   it then advances `main` to the tested commit (`@-`) while still holding
-   the lock. Nothing else moves `main`.
+3. **On the current `main`.** With the lock held, a `land` whose branch
+   does not contain the current `main` rebases it (`jj rebase -b @ -d
+   main`). That rebases everything stacked on the branch too; the run names
+   the other workspaces it touched, where `jj workspace update-stale` is
+   then needed. When the rebase leaves a conflict the run ends (exit 3)
+   with the branch on `main`, to be resolved there. Then the checks of step 1 run
+   again, and a run refuses (exit 1) when the temporary directory has fewer
+   than 50 000 free inodes. What the branch changed is taken against its
+   fork point with `main` (`heads(::@ & ::main)`, or `main` if there are
+   several).
+4. **The checks**, in three stages; the parts of a stage run side by side,
+   and the first failure stops the others and ends the run:
+   - the static checks of every part: `check-host.sh lint` (fmt, the
+     selection's self-test, clippy, the no_std build, always in full),
+     `check-fw.sh lint` (fmt, the guards' self-tests), `check-web.sh lint`
+     and then its `tests` (short, with time limits of their own, so not
+     next to the host tests), `check-fw-config.sh`, and the gate's own
+     tests (`scripts/test_landing_gate.py`) when `scripts/` changed;
+   - the host tests; `check-fw.sh tests` and then `images` (with `full`
+     for `fw-full`); the two halves of `check-miri.sh`. All but the host
+     tests run at a lower priority;
+   - the serial step, alone. Its tests have wall-clock bounds, and cargo
+     runs outside the gate take no lock, so it first waits, at most two
+     minutes, until less than 40 % of the CPU time is in use.
 
-On INT, TERM or HUP a run stops once the command in progress has ended (at
-once when the process group is signalled), exits 130 and has not moved
+   The host tests: without `land`, `check-host.sh tests` (or `tests
+   affected`), and no serial step; with `land`, `check-host.sh tests gate
+   affected` (`cargo test-gate` on the tests selected by change, the
+   doc-tests in full), then `cargo test-realtime` on the same selection,
+   skipped when the selection holds none of its tests. With `full` (with or
+   without `land`): `check-host.sh tests gate` and the whole serial step.
+5. **Comments only.** When every changed file is documentation or a `.rs`,
+   `.kdl`, `.slint` or `.toml` file whose code is the same with the
+   comments taken out (`scripts/comment_only.py`), a run does only the
+   static checks (the firmware's too when `fw/` changed), `fw-config` and
+   `cargo test-quick` on the tests selected by change, whatever `fw` and
+   `miri` say, and `land` needs no `miri`.
+   Rewording a doc comment counts as a comment; adding or removing one does
+   not. The everyday tests run because comments do reach programs:
+   `--help` texts and schemas are made from doc comments, and some tests
+   read sources. Not run is the firmware's clippy, which goes with the
+   images and has lints on doc comments: the nightly run finds those. `full` switches this off.
+6. **The working copy.** The run looks at it every few seconds and stops
+   (exit 3) when its content or its parent commit changed: leave the
+   workspace alone until the run ends. Only a new file that is
+   gone again within seconds does not count.
+7. **Moving `main`.** `land` and `docs-land` advance `main` to the tested
+   commit (`@-`) under a second lock, held for that moment only
+   (`/tmp/kiseki-landing-main-<uid>.lock`). With it held, a landing looks at
+   the working copy once more, and `main` only ever moves to a commit that
+   contains it. A `docs-land` takes only this
+   one, so documentation can land during a landing's checks: that landing
+   then puts its branch on top of the documentation, unless there is a
+   conflict, and lands it if it differs from what was checked by
+   documentation only. `docs-land` refuses code before it rebases.
+   `main` moved by anything else fails the landing (exit 3).
+   Nothing else moves `main`.
+
+Each part's output is printed when it ends. At the end (also on a failure)
+the run prints each part's duration, the total, the mode, which tests were
+selected and why (the filter's own lines), what the serial step ran or why
+it was skipped, the notes, whether Miri ran, and the names of failed tests.
+
+On INT, TERM or HUP a run finishes the `jj` command in progress, stops its
+parts, exits 130 and has not moved
 `main`; signals are ignored while a landing moves it.
+
+**The record.** Every run but a usage error adds one JSON line to
+`~/.local/state/kiseki/gate-runs.jsonl` (`$XDG_STATE_HOME` is honoured) and
+keeps the output of its parts in `gate-runs/<time>-<pid>/` beside it, for
+the last 50 runs. The fields:
+
+| field | meaning |
+|---|---|
+| `start`, `workspace`, `words`, `mode` | when, where and what was asked (`land`, `docs-land`, `validation`) |
+| `outcome`, `exit`, `reason` | `passed`, `failed`, `refused`, `changed` (the working copy), `interrupted`, `lock-timeout`; the message's first line |
+| `wait_s`, `total_s` | seconds waiting for the lock; seconds from then to the end |
+| `parts` | each part's `name`, `at_s` (start, from the lock), `s` (duration), `result` |
+| `failures` | the names of the failed tests and steps |
+| `change`, `commit`, `landed`, `rebased` | what was tested; what `main` was moved to; whether the run rebased the branch |
+| `comments_only`, `selection` | step 5; the filter of the tests selected by change |
+| `load_start`, `load_end`, `serial` | load averages; how long the serial step waited and the CPU use it began at |
+
+```sh
+cd ~/.local/state/kiseki
+# landings of a day: total, wait, result
+jq -r 'select(.mode=="land" and (.start|startswith("2026-12-22"))) | [.start,.workspace,.total_s,.wait_s,.outcome]|@tsv' gate-runs.jsonl
+# which tests fail most
+jq -r '.failures[]?' gate-runs.jsonl | sort | uniq -c | sort -rn
+# seconds by part
+jq -s '[.[].parts[]?] | group_by(.name) | map({name:.[0].name, runs:length, s:(map(.s)|add)})' gate-runs.jsonl
+```
 
 ### Firmware checks: normal and full
 
@@ -243,7 +296,10 @@ feature, I2C, SPI, accelerometer, socket modules, CAN bridge, timed steps,
 F1 USB, is in at least one built and linted image). For each file it runs
 `cargo fw plan --test-config <file>` (reading the `test:` and `elf:` lines), the
 build, `fw/check-tick-code.sh <elf>` at once when the header has
-`tick-code`, and `cargo fw clippy` when it has `clippy`. The stack frame check of
+`tick-code`, and `cargo fw clippy` when it has `clippy`. Each image's build
+and guards hold the lock `fw/target/.images.lock`, because a build of
+another image of the same target and profile replaces the ELF; a test that
+builds a real image takes it too. The stack frame check of
 the images with the stack below the statics (every STM32F103 image: no
 frame over the budget that keeps an overflow's first write in the
 reserved range below the SRAM, K-618) is part of `cargo fw` itself
@@ -440,8 +496,13 @@ Build settings for fast iteration (user decisions 2026-12-09):
 - **Niced everyday checks.** The check scripts run at `nice -n 10`, also
   in a validation run of the gate; a landing (`land`) runs them, and its
   serial step, at normal priority, so the run that advances `main` gets the CPU first
-  (`scripts/checks-lib.sh`, `KISEKI_CHECK_NICE`: an integer 0 (off) to 19;
-  without `nice` on the path the checks run un-niced with a warning).
+  (`scripts/checks-lib.sh` and the gate, `KISEKI_CHECK_NICE`: an integer 0
+  (off) to 19). In the gate the firmware and Miri parts run lower than the
+  host tests beside them.
+- **The longest tests first.** `[[profile.gate.overrides]]` in
+  `.config/nextest.toml` gives the two longest tests (over two minutes
+  each) a `priority`, so `cargo test-gate` ends with the others instead of
+  waiting for them. A new test of that length joins them.
 - **Tests selected by change.** `scripts/affected-filter.sh` maps what
   the branch changed (`jj diff --from 'heads(::@ & ::main)' --to @`, or
   `KISEKI_AFFECTED_REV` as the start) to a nextest filter: the crates

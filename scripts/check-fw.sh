@@ -132,20 +132,35 @@ if [ ${#names[@]} -eq 0 ] && stage lint; then
 fi
 cd "$ROOT"
 
+# A cargo build of another image of the same target and profile replaces the
+# ELF, so each image's build and guards hold this lock; the test of
+# kiseki-fwbuild that builds a real image takes it too (tests/remote.rs), as
+# the gate runs the host tests next to this script.
+if [ ${#files[@]} -gt 0 ]; then
+    build_ks_fw
+    mkdir -p "$ROOT/fw/target"
+    exec 8>"$ROOT/fw/target/.images.lock"
+fi
 for f in ${files[@]+"${files[@]}"}; do
     rel="${f#"$ROOT"/}"
     name="$(basename "$f" .kdl)"
-    capture cargo fw plan --test-config "$rel"
+    capture "$KS_FW" plan --test-config "$rel"
     checks="$(sed -n 's/^test: *//p' <<<"$CAPTURED")"
     elf="$(sed -n 's/^elf: *//p' <<<"$CAPTURED")"
     [ -n "$checks" ] || fail "$rel: no 'test:' line in \`plan\` (not a test config?)"
     [ -n "$elf" ] || fail "$rel: no 'elf:' line in \`print\`"
+    # The lock covers this directory only.
+    case "$elf" in
+    "$ROOT"/fw/target/*) ;;
+    *) fail "$rel: the image is not built in fw/target but at $elf" ;;
+    esac
+    flock 8
     if [ -n "$out" ]; then
         mkdir -p "$out/$name"
         printf '%s\n' "$CAPTURED" >"$out/$name/print.txt"
-        step cargo fw build --test-config "$rel" --out "$out/$name"
+        step "$KS_FW" build --test-config "$rel" --out "$out/$name"
     else
-        step cargo fw build --test-config "$rel"
+        step "$KS_FW" build --test-config "$rel"
     fi
     case " $checks " in *" tick-code "*) step fw/check-tick-code.sh "$elf" ;; esac
     # Every image: it checks the F103 ones, passes the others with a note.
@@ -156,7 +171,8 @@ for f in ${files[@]+"${files[@]}"}; do
     # Every image: it checks the RP2040 ones' SRAM placement (K-1024),
     # passes the others with a note.
     step fw/check-rp-ram.sh "$elf"
-    case " $checks " in *" clippy "*) step cargo fw clippy --test-config "$rel" ;; esac
+    case " $checks " in *" clippy "*) step "$KS_FW" clippy --test-config "$rel" ;; esac
+    flock -u 8
 done
 
 if [ "$full" = 1 ] && [ ${#names[@]} -eq 0 ] && stage images; then

@@ -4,14 +4,15 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 # The nextest filter of the host tests selected by change: `land` and
-# `affected` of scripts/landing-gate.sh (docs/development.md "Tests
+# `affected` of the gate, scripts/landing_gate.py (docs/development.md "Tests
 # selected by change"): the tests of the crates this branch changed and
 # of every crate that depends on them, less the sweeps none of whose
 # inputs changed.
 #
 # Usage: scripts/affected-filter.sh [--paths | --not-docs] [--stdin]
 #   Compares the working copy `@` with its fork point from `main` (or with
-#   the revision in KISEKI_AFFECTED_REV). Three outcomes on standard output:
+#   the revision in KISEKI_AFFECTED_REV; KISEKI_AFFECTED_TO names another end
+#   than `@`). Three outcomes on standard output:
 #     a filter   `rdeps(=a) | rdeps(=b)`, or
 #                `(rdeps(=a) | rdeps(=b)) & not (<sweeps left out>)`: run those
 #     nothing    run every test
@@ -59,6 +60,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 from="${KISEKI_AFFECTED_REV:-heads(::@ & ::main)}"
+to="${KISEKI_AFFECTED_TO:-@}"
 mode=filter stdin=0
 for arg in "$@"; do
     case "$arg" in
@@ -99,7 +101,7 @@ else
     # no name can split a line or a field), source type, target type (`:`
     # and the type, only `:` when that side is absent: `read` would merge
     # empty fields).
-    entries="$(jj diff --from "$from" --to @ -T 'source.path().display().escape_json() ++ "\t" ++ target.path().display().escape_json() ++ "\t:" ++ source.file_type() ++ "\t:" ++ target.file_type() ++ "\n"')" || {
+    entries="$(jj diff --from "$from" --to "$to" -T 'source.path().display().escape_json() ++ "\t" ++ target.path().display().escape_json() ++ "\t:" ++ source.file_type() ++ "\t:" ++ target.file_type() ++ "\n"')" || {
         [ "$mode" = filter ] || { echo "affected: jj diff failed" >&2; exit 1; }
         echo "affected: jj diff failed; running every test" >&2
         exit 0

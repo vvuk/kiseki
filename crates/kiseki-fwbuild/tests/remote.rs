@@ -678,9 +678,15 @@ fn a_custom_board_chain_travels_and_plans_to_the_same_key() {
 /// The real firmware build of a request (slow list): a board file outside
 /// `configs/` with a `based-on` base, requested by the checkout's ks-fw
 /// and built from the zip by real cargo; the image carries the request's
-/// build hash.
+/// build hash. It holds the lock of `scripts/check-fw.sh` on the images in
+/// `fw/target`: the gate runs both at once, and this build could replace the
+/// ELF that script is about to check.
 #[test]
 fn a_custom_board_file_travels_and_builds_with_its_build_hash() {
+    let target = repo().join("fw/target");
+    std::fs::create_dir_all(&target).unwrap();
+    let images = std::fs::File::create(target.join(".images.lock")).unwrap();
+    images.lock().unwrap();
     let d = custom_board_tree("real");
     let run = |v: &[&str]| {
         let out = Command::new(env!("CARGO_BIN_EXE_ks-fw"))

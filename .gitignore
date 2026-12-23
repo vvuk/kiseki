@@ -14,3 +14,4 @@
 /fw/target-*/
 # Builder handoff notes stay local (AGENTS.md workflow).
 /HANDOFF.md
+/scripts/__pycache__/

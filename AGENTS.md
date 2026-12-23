@@ -175,10 +175,16 @@ Everything you print stays in your context, and some source files are over
   `jj workspace add --name <n> -r main ../kiseki-ws-<n>`; keep the bookmark
   on the latest commit (`jj bookmark set <n> -r @-`). Commit after every
   finished large task; squash later fixes into it.
-- The path to `main`: build, independent review, one fix round, rebase onto
-  the latest `main` (no conflicted commit), then
+- The path to `main`: build, independent review, one fix round, then
   `scripts/landing-gate.sh ... land` (or `docs-land`) in the branch's
-  workspace. The gate alone advances `main`.
+  workspace. The gate rebases the branch onto the latest `main` itself
+  (resolve a conflict it reports, then run it again), and it alone
+  advances `main`.
+- **After a fix round go straight to `land`**, with no validation run
+  before it: a landing that fails leaves `main` alone and costs no more
+  than the validation would. Run the tests of the fixes first, narrowly.
+  Only when a delta review comes before landing does the fix round end with
+  a validation run (`affected`).
 - Once a branch has landed, clean up at once: delete its bookmark
   (`jj bookmark delete <n>`, and any other bookmark on commits now in
   `main`), `jj workspace forget <n>` and remove the directory.
@@ -212,8 +218,8 @@ told `no-fw-config` or `no-host`; add the other words when they apply:
 | `fw` | the change touches what `fw/` builds |
 | `fw-full` | a change to build options or board selection (instead of `fw`) |
 | `web` | `web/`, the telemetry format or `kiseki-api` changed |
-| `affected` | without `land`, for iterating and fix rounds: only the tests the change can affect |
-| `land` | once, on the reviewed and rebased result; advances `main` |
+| `affected` | without `land`, for iterating: only the tests the change can affect |
+| `land` | once, on the reviewed result; advances `main` |
 | `miri` | with `land` only: `fw/kiseki-fw-support`, `kiseki-fw-core`, `kiseki-proto`, `kiseki-motion-eval`, `kiseki-link`, `kiseki-stage` or `scripts/check-miri.sh` changed. `skip-miri` only on the user's word |
 | `full` | with `land`, when the selection by change would miss an effect (a test reading a file the filter maps to another crate, a behaviour change a crate's dependents do not show) |
 | `docs-land` | alone, instead of `land`: only regular `*.md` files changed, or `*.txt` outside `crates/`, `fw/`, `web/`, `data/`, `.config/` |
@@ -224,6 +230,13 @@ told `no-fw-config` or `no-host`; add the other words when they apply:
 - Never wrap the gate in `timeout` or a retry loop: it may wait 90 minutes
   for the lock, and each step has its own `timeout 600`. Exit 75 means the
   wait ran out: try later.
+- Leave the workspace alone during a run (no edit, no `jj` command that
+  changes `@`): the gate stops when the working copy changes.
+- A change of comments only needs no `fw` or `miri`: the gate sees it and
+  runs the static checks and the everyday tests.
+- Every run is recorded in `~/.local/state/kiseki/gate-runs.jsonl`, with its
+  whole output beside it (`docs/development.md` "The record"): read a
+  failure there instead of running again.
 - **Narrow iteration stays outside the gate:** one crate
   (`cargo test-quick -E 'package(x)'`), one test
   (`cargo nextest run -E 'test(=...)'`), one firmware image
