@@ -16,8 +16,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # several agents building at once, a landing, which runs at normal
 # priority, gets the CPU first. A check script re-executes itself once under
 # `nice -n $KISEKI_CHECK_NICE` (default 10); the environment marks it so
-# nested check scripts do not nice again. landing-gate.sh with `land` sets
-# KISEKI_CHECK_NICE=0 for itself and every check it runs.
+# nested check scripts do not nice again. The gate (landing_gate.py) sets
+# the priority of its parts itself and marks the environment the same way.
 _nice="${KISEKI_CHECK_NICE:-10}"
 case "$_nice" in
     0) ;;
@@ -86,6 +86,18 @@ step() {
     timeout "$STEP_TIMEOUT" "$@" || rc=$?
     record "$t" "$*"
     [ "$rc" -eq 0 ] || fail "$* (exit $rc)"
+}
+
+# build_ks_fw: builds the program behind `cargo fw` once; "$KS_FW" (from the
+# repository root) then runs it without a `cargo run`, which costs more than
+# the program itself. A copy: another cargo command of the same gate run may
+# replace the original at any moment. Not in target/ itself: with fw/ and
+# configs/ one directory up the program takes itself for the one of a release
+# package, and builds in the user's data directory.
+KS_FW=target/debug/ks-fw-for-checks
+build_ks_fw() {
+    step cargo build -q -p kiseki-fwbuild
+    cp --remove-destination "$ROOT/target/debug/ks-fw" "$ROOT/$KS_FW"
 }
 
 # expect_out PATTERN CMD...: CMD succeeds and its standard output contains

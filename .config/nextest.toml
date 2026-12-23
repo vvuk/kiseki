@@ -202,3 +202,14 @@ filter = """
   | (package(kiseki-cli) & binary(client_bin))
 """
 test-group = "realtime"
+
+# The longest tests start first (docs/development.md "Slow tests"): begun in
+# their turn, each ran on alone for a minute after everything else.
+[[profile.gate.overrides]]
+filter = """
+    (package(kiseki-machine) & binary(integration)
+          & test(=accel_live::the_times_hold_at_every_rate_and_rate_error))
+  | (package(kiseki-printer) & binary(integration)
+          & test(=capabilities::capabilities_agree_with_the_refusals_on_every_config))
+"""
+priority = 100
