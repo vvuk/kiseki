@@ -115,7 +115,17 @@ impl Proc {
 
     /// Wait until standard output holds `want` `count` times; its text.
     fn wait_for(&self, want: &str, count: usize) -> String {
-        let got = self.out.wait_timeout(WITHIN, |t| {
+        self.wait_in(&self.out, want, count)
+    }
+
+    /// As [`Proc::wait_for`], for standard error: its reader is another
+    /// thread, so a later line on standard output does not mean it is in.
+    fn wait_for_err(&self, want: &str, count: usize) -> String {
+        self.wait_in(&self.err, want, count)
+    }
+
+    fn wait_in(&self, text: &kiseki_time::Monitor<String>, want: &str, count: usize) -> String {
+        let got = text.wait_timeout(WITHIN, |t| {
             (t.matches(want).count() >= count).then(|| t.clone())
         });
         got.unwrap_or_else(|| {
@@ -851,14 +861,13 @@ fn an_unanswered_failure_report_is_sent_again() {
     ));
     let reports = srv.join().unwrap();
     // The stand-in is gone: the builder is idle.
-    b.wait_for("waiting for http://127.0.0.1:", 1);
-    let (out, err) = b.text();
+    let out = b.wait_for("waiting for http://127.0.0.1:", 1);
+    let err = b.wait_for_err("ended this session", 1);
     assert!(reports.iter().all(|r| r.0), "{reports:?}");
     assert_eq!(reports[0].1, reports[1].1, "{reports:?}");
     assert_eq!(err.matches("the build failed: ").count(), 2, "{out}\n{err}");
     assert_eq!(out.matches("reported the failure to ").count(), 1, "{out}");
     assert!(err.contains("could not be reported"), "{err}");
-    assert!(err.contains("ended this session"), "{err}");
     for wrong in ["daemon", "ssh -L", "8780"] {
         assert!(!err.contains(wrong), "{wrong}:\n{err}");
     }
