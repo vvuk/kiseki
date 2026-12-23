@@ -475,25 +475,16 @@ afterwards, also when the homing fails or is cancelled. The motors stay
 on throughout: the current, and for a SpreadCycle stepper the chopper,
 change while they hold still.
 
-**Z homing with an eddy probe** starts from any height. Z moves down
-continuously until the probe reads about 4 mm, then goes on in checked
-steps of 1 mm, and faults if the readings do not show the bed coming
-closer.
+**Z homing with a probe** needs the probe over the bed. Set `xy-position`
+in the Z axis's `homing` node, and `G28` moves there first. What else
+depends on the probe is on its page:
 
-* The probe must be calibrated first
-  ([Calibrating the eddy probe](09-calibration.md#calibrating-the-eddy-probe)).
-* The coil must be over the bed. Set `xy-position` in the Z axis's
-  `homing` node, and `G28` moves the coil there first. Without it, `G28 Z`
-  is refused when the coil is not over the bed; nothing moves, and the
-  message names a `G1` that fixes it. A bare `G28` then homes X and Y,
-  fails at Z, and leaves every axis unhomed. Home in three steps instead:
-  `G28 X Y`, a `G1` that puts the coil over the bed, then `G28 Z`.
-* A probe that never sees the bed, an unplugged coil for example, does
-  not stop Z before the end of its travel. On a new setup, check `ks eddy
-  status` first.
-* The move to `xy-position` is watched by the eddy travel guard, which
-  stops it if the bed comes too close under the coil
-  ([Calibration](09-calibration.md#the-eddy-travel-guard)).
+* An [eddy probe](19a-eddy-probe.md#homing-z) must be calibrated before
+  the first homing. Check `ks eddy status` on a new setup: a probe that
+  never sees the bed does not stop Z.
+* A [load cell](19b-load-cell.md#homing-z) and a
+  [switch probe](19c-endstops-and-switch-probes.md#a-switch-probe) touch
+  the bed. Clean the nozzle first when it is the probe.
 
 ## Real devices
 
@@ -1133,8 +1124,8 @@ a bare value below 10 is refused with a hint, and `speed 1.2%` means
 |---|---|
 | `mesh [show\|calibrate\|clear]` | Show, measure or clear the bed mesh ([Z tilt and bed mesh](09-calibration.md#z-tilt-and-bed-mesh)). |
 | `probe-at X Y` | Measure the bed with the nozzle at X, Y. |
-| `eddy status\|start\|accept\|abort` | The eddy probe and its calibration ([Calibrating the eddy probe](09-calibration.md#calibrating-the-eddy-probe)). |
-| `resonance check\|measure X\|Y`, `resonance last [X\|Y]`, `resonance apply X\|Y [SHAPER]` | Measure resonances and apply a shaper ([Measuring resonances](09-calibration.md#measuring-resonances)). |
+| `eddy status\|start\|accept\|abort` | The eddy probe and its calibration ([Calibrating the eddy probe](19a-eddy-probe.md#calibrating-the-eddy-probe)). |
+| `resonance check\|measure X\|Y`, `resonance last [X\|Y]`, `resonance apply X\|Y [SHAPER]` | Measure resonances and apply a shaper ([Measuring resonances](19e-accelerometer.md#measuring-resonances)). |
 | `accel record NAME [--rate HZ] [--range G] [--seconds S] [FILE]` | Record an accelerometer at rest; nothing moves. |
 
 **Stopping and recovering**

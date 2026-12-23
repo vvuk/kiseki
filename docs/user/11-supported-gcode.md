@@ -325,9 +325,8 @@ the first layer while it prints.
 
 These commands first wait for the queued moves to finish. Their settings
 are in the printer config. [Calibration](09-calibration.md) explains Z
-tilt and the bed mesh, and
-[Motion](03f-motion.md#sensorless-homing) explains sensorless
-homing.
+tilt and the bed mesh, and [Sensors](19-sensors.md) has a page for each
+kind of probe.
 
 | command | parameters | effect |
 |---|---|---|
@@ -349,6 +348,8 @@ of any file.
 `STALLGUARD_TUNE` needs `DISTANCE` when the axis is not homed; a
 negative distance moves the other way. `AXIS=Z` moves only Z. The axis is
 unhomed afterwards.
+[Sensorless homing](19d-sensorless-homing.md#finding-the-threshold)
+explains how to use it.
 
 ### Load cells
 
@@ -357,80 +358,17 @@ unhomed afterwards.
 | `LOAD_CELL_READ` | `SECONDS=<s>` (more than 0, at most 120, default 10), `LOAD_CELL=<name>` | Record a load cell's raw readings for that long and print a summary. |
 | `LOAD_CELL_CALIBRATE_DELAY` | `SAMPLES=<n>` (3 to 50, default 5) | Measure the load cell's sample delay by touching the bed at two speeds, and save it. |
 
-It waits for queued moves first; the printer stays free while it reads,
-so temperatures update and heater and fan commands from the console work
-(an emergency stop or an abort ends the read at once). It is refused
-from the console during a print. `LOAD_CELL` is needed only when the
-config has more than one `load-cell`. Keep the toolhead still unless you
-are measuring a press. The reply:
+`LOAD_CELL_READ` waits for queued moves first, and moves nothing. While
+it reads, heater and fan commands from the console still work, and an
+abort or an emergency stop ends it at once. `LOAD_CELL` is needed only
+when the config has more than one `load-cell`. It is refused from the
+console during a print.
 
-```
-load cell `nozzle`: 800 readings in 10.0 s, 80 SPS configured, 0 failed, 0 dropped
-interval of good readings: mean 12.501 ms, 80.0 readings/s, min 12.002 ms, max 13.001 ms
-raw: mean -200025.3, std dev 177.9, min -200300, max -199706, spread 594 counts
-drift: +12.4 counts/min
-failed: no-data-ready 0, dout-stuck-low 0, saturated-high 0, saturated-low 0, stuck 0
-```
+`LOAD_CELL_CALIBRATE_DELAY` needs X, Y and Z homed, with Z homed through
+the load cell. Z is no longer homed afterwards.
 
-* `interval of good readings`: the time between good readings, as the
-  device stamped them. Its mean is the chip's conversion period: 12.5 ms
-  at 80 readings per second, 100 ms at 10. It shows which rate the
-  board's RATE pin selects. A chip slower than the board says also gives
-  failed readings: the device reports a missing conversion each time three
-  configured periods pass without one, so a 10 SPS chip on an 80 SPS board
-  shows about 100 ms and 10 readings/s here and about two `no-data-ready`
-  per good reading.
-* `raw`: the good readings in counts. The standard deviation is about the
-  mean, so a drift during the read adds to it. To see which way a press
-  moves the reading, compare the mean at rest with one taken while the
-  nozzle is pressed.
-* `drift`: the slope of a straight line through the readings, counts per
-  minute. Over a short read it is mostly noise: read 30 s or more.
-* `failed`: readings the device marked failed, by kind: no conversion
-  ready (no chip, not powered, or slower than configured), DOUT stuck low
-  (nothing drives the line), saturated high or low (input out of range),
-  stuck (six equal readings in a row).
-* `dropped`: readings lost before they reached the summary, because the
-  device's or the host's buffer was full. A batch of readings lost on the
-  link is not counted; it shows only as a long interval.
-
-A read shorter than two conversions may see no reading; it is refused
-with a request to read for longer.
-
-`LOAD_CELL_CALIBRATE_DELAY` needs Z homing through the load cell
-(`endstop load-cell=`) and X, Y and Z homed. At the Z homing point it
-touches the bed `SAMPLES` times at half the load cell's `probe-speed` and
-as many times at `probe-speed`, alternating, each touch the fitted
-contact. A sample delay that is wrong puts every contact deeper or
-shallower in proportion to the speed, so the difference between the two
-mean contacts gives the error. The corrected `sample-delay` is saved with
-the config's saved data and used at once; the next start loads it. Z is
-then no longer homed: its reference was set with the old delay, so the
-next `G28` (or print start) sets it again. The reply:
-
-```
-load cell `nozzle` sample delay:
-at 1 mm/s: 5 touches, mean contact Z 0.0200, spread 0.0006 mm
-at 2 mm/s: 5 touches, mean contact Z 0.0011, spread 0.0013 mm
-delay error +18.90 +- 0.29 ms (+1.51 conversion periods): sample-delay 6.25 ms -> 25.15 ms, saved to clawcar.saved-data.kdl and in force
-Z is no longer homed: its reference was set with the old delay; home Z again
-```
-
-The `+-` is one standard error, from how much the touches scatter at
-each speed. Calibrate cold, on a clean nozzle and bed. Nothing is saved
-when the touches scatter so much that the standard error is more than a
-quarter of a conversion period (3.1 ms at 80 readings per second: more
-`SAMPLES` narrow it), when the delay lies outside 0 to 1 s, or when the
-config's speed check would refuse `probe-speed` with it (lower
-`probe-speed` first). The saved block depends on the load cell
-(`depends-on load-cell "<name>"`): after the cell is renamed or removed
-it is skipped with a warning.
-
-If the device image was built without the load-cell reader, the daemon
-warns at start-up and `LOAD_CELL_READ` refuses with the rebuild command.
-If the load cell cannot be configured again at `M999`, `M999` replies
-with the reason (from the API, the daemon logs it as a warning) and the
-printer runs without it.
+[Load cell](19b-load-cell.md) explains the summary, the calibration and
+what to do when a reading fails.
 
 ## Object labels and excluding an object
 

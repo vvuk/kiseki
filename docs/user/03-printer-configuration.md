@@ -24,7 +24,7 @@ Every node and value, with its limits, is in the reference,
 | [Devices and links](03e-devices-and-links.md) | `device`, `link`, device ids, jumpers, buses, `machine` |
 | [Motion](03f-motion.md) | `kinematics`, `stepper`, `extruder`, `axis`, endstops, homing, input shaping |
 | [Heaters, fans and lights](03g-heaters-fans-and-lights.md) | `heater`, `fan`, `temperature-sensor`, `led`, `neopixel` |
-| [Probes and bed levelling](03h-probes-and-bed-levelling.md) | `eddy-probe`, switch probes, `probing`, `bed-mesh`, `z-tilt` |
+| [Probes and bed levelling](03h-probes-and-bed-levelling.md) | kinds of probe, `probing`, `bed-mesh`, `z-tilt` |
 | [Other settings](03i-other-settings.md) | the G-code offset, excluded objects, macros, the accelerometer, plugins |
 | [A mainboard as the CAN adapter](03j-can-adapter.md) | `bridge`, and setting up the CAN interface on the host |
 

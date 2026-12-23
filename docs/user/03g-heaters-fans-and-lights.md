@@ -45,16 +45,10 @@ mains relay wants 1000.
 
 ### Sensor types
 
-`sensor-type` names the thermistor. It is a part name that Kiseki
-knows, such as `ntc-100k-3950` or `epcos-b57560g104f`, or a model with
-parameters: `"beta"`, `"steinhart-hart"` or `"points"`. A beta model is
-exact only near its reference temperatures, and the check warns about
-it. `"points"` takes three measured pairs of temperature and
-resistance. The resistance may fall with temperature, as in a
-thermistor, or rise with it, as in the RTD-like sensor of the Sovol
-Zero's hotend. Above the highest point the readings are extrapolated,
-and a `max-temp` above it gives a warning; check the readings up there
-against a reference thermometer.
+`sensor-type` names the thermistor: a part that Kiseki knows, such as
+`ntc-100k-3950` or `epcos-b57560g104f`, or a model with numbers of your
+own. The list is in
+[Temperature sensors](19f-temperature-sensors.md#sensor-types).
 
 ### Control
 
@@ -148,9 +142,9 @@ is `max-power`.
 temperature-sensor "bay" sensor="main:T2" { sensor-type "ntc-100k-3950"; }
 ```
 
-A `temperature-sensor` is a thermistor without a heater. It is shown
-with the heaters' temperatures, a fan's `cool` can follow it, and a
-macro can read it. `sensor-type` is written as for a heater.
+A `temperature-sensor` is a thermistor without a heater, for a chamber or
+an electronics bay; see
+[Temperature sensors](19f-temperature-sensors.md#a-sensor-of-its-own).
 
 ## Lights
 

@@ -1573,6 +1573,37 @@ on the command thread; a `job.start` meanwhile is refused at intake; the
 abort flag is cleared when it returns. Config:
 [config.md](config.md) "Accelerometer and resonance test".
 
+### Recording an accelerometer
+
+`ks accel record` streams one accelerometer with nothing moving, and its
+summary shows whether a measurement would be accepted.
+
+* **Sample timing.** The time of each sample comes from a fit of the
+  chip's real rate to the device's reads: lines over a few seconds each,
+  joined together, because a chip's rate can wander. The summary gives a
+  fit over the whole stream and, when the chip's FIFO overflowed, one over
+  each stretch between overflows; the whole-stream fit then says little.
+  `spread` is the longest a sample waited in the chip for the device to
+  look, about a sample period. `error` is how far a sample's time can be
+  off, normally 0.1 to 0.4 ms, and up to half a sample period plus 0.35 ms
+  for a chip within 0.2 % of its nominal rate.
+* **Clocks.** Each device's clock model uncertainty at the start, at the
+  end and at most, read every 50 ms, the accelerometer's device first.
+* **Alignment bound.** The sum of the worst sample's fit error, the
+  accelerometer device's clock uncertainty at that sample, and the largest
+  clock uncertainty among the devices whose motors move X or Y. It
+  includes 0.14 ms for the time between the device's count of the samples
+  and its first read, which nothing shows. A measurement computes the same
+  bound, refuses above 3 ms and names the larger term. The accelerometer
+  device's term can be lower than the most under "Clocks", because later
+  clock answers tell more about a moment than those before it.
+* **CSV.** `sample` rows carry the sample's index, its device tick from
+  the fit, and the raw words. `read` rows carry the index of the newest
+  sample in the chip when the device looked, the tick of the read, the
+  `residual` (ticks from that sample to the look) and `late` = 1 for a
+  read left out of the fit. `tick`, `residual` and `late` are empty in a
+  stretch without a fit.
+
 ## Input shaping and pressure advance
 
 Code: `crates/kiseki-machine/src/shaping.rs` (pure), used by `queue.rs`

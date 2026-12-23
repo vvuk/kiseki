@@ -184,7 +184,7 @@ A device's firmware opens an I2C or SPI bus only when the config
 declares it. Two nodes do that.
 
 `i2c-bus` declares an I2C bus, which an
-[eddy probe](03h-probes-and-bed-levelling.md#the-eddy-probe) needs. It
+[eddy probe](19a-eddy-probe.md) needs. It
 names the bus by its two pins, or takes a bus that the board file
 describes:
 
@@ -202,7 +202,7 @@ without pull-up resistors, and `internal-pull-ups`, which turns on the
 chip's weak pull-ups, are set at run time and need no new firmware.
 
 `spi-bus` declares an SPI bus, for TMC5160 stepper drivers or for an
-[accelerometer](03i-other-settings.md#accelerometer-and-resonance-test):
+[accelerometer](19e-accelerometer.md):
 
 ```kdl
 spi-bus "accel" from="tool:SPI2-BUS"

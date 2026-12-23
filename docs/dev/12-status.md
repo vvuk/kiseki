@@ -146,7 +146,7 @@ Image sizes and their budgets are in "Size" in
 | velocity limits, speed and flow factors | built | `docs/host-architecture.md` |
 | live G-code offset | tested | `docs/config.md` |
 | excluding an object | built | user guide, [Supported G-code](../user/11-supported-gcode.md) |
-| resonance measurement and shaper suggestion | built | user guide, [Calibration](../user/09-calibration.md) |
+| resonance measurement and shaper suggestion | built | user guide, [Accelerometer](../user/19e-accelerometer.md) |
 
 ## Homing and probing
 

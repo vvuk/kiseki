@@ -307,6 +307,10 @@ The steps are these.
    ks-fw flash
    ```
 
+   If the printer runs Klipper now,
+   [Migrating from Klipper](20-migrating-from-klipper.md) goes through
+   the whole move.
+
    Plain `ks-fw flash` reaches a board's bootloader only through a
    running Kiseki image. A board that still runs other firmware, such as
    Klipper or the maker's own, needs a different first flash.
@@ -370,7 +374,7 @@ The steps are these.
 
 7. **Calibrate, home and print.** If the printer homes Z with an eddy
    probe, calibrate it first
-   ([Calibration](09-calibration.md#calibrating-the-eddy-probe)). Then
+   ([Calibrating the eddy probe](19a-eddy-probe.md#calibrating-the-eddy-probe)). Then
    home ([Homing](06-running-kiseki.md#homing)), upload a file and print
    it ([Printing](06-running-kiseki.md#printing)). You can upload in the
    web interface, or with `ks upload part.gcode`. From another computer,

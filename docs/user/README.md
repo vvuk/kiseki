@@ -29,6 +29,7 @@ Questions, test reports and discussion go on the
 |---|---|---|
 | 1 | [Getting started](01-getting-started.md) | installing a release, a first session on the simulator, setting up a real printer |
 | 2 | [Safety and limits](02-safety-and-limits.md) | what the firmware protects against, and what it does not |
+| 20 | [Migrating from Klipper](20-migrating-from-klipper.md) | moving a printer from Klipper: the config, the boards, macros and calibration values, and the way back |
 
 **Setting up a printer**
 
@@ -42,11 +43,23 @@ Questions, test reports and discussion go on the
 | 3e | [Devices and links](03e-devices-and-links.md) | boards, links, device ids, jumpers, buses |
 | 3f | [Motion](03f-motion.md) | kinematics, steppers, the extruder, axes, homing, input shaping |
 | 3g | [Heaters, fans and lights](03g-heaters-fans-and-lights.md) | heaters, fans, temperature sensors, LEDs |
-| 3h | [Probes and bed levelling](03h-probes-and-bed-levelling.md) | the eddy probe, switch probes, bed mesh, Z tilt |
+| 3h | [Probes and bed levelling](03h-probes-and-bed-levelling.md) | how the bed is measured, bed mesh, Z tilt |
 | 3i | [Other settings](03i-other-settings.md) | the G-code offset, excluded objects, macros, the accelerometer |
 | 3j | [A mainboard as the CAN adapter](03j-can-adapter.md) | a mainboard that carries the CAN bus to the host |
 | 4 | [Building firmware](04-building-firmware.md) | making a firmware image for each board |
 | 5 | [Flashing](05-flashing.md) | writing an image to a board |
+
+**Sensors**
+
+| | chapter | what it covers |
+|---|---|---|
+| 19 | [Sensors](19-sensors.md) | which sensors there are, choosing what Z homes on |
+| 19a | [Eddy probe](19a-eddy-probe.md) | homing Z and measuring the bed without touching it |
+| 19b | [Load cell](19b-load-cell.md) | homing Z and measuring the bed with the nozzle |
+| 19c | [Endstops and switch probes](19c-endstops-and-switch-probes.md) | switches that home an axis or measure the bed |
+| 19d | [Sensorless homing](19d-sensorless-homing.md) | homing on a motor's stall |
+| 19e | [Accelerometer](19e-accelerometer.md) | measuring resonances for input shaping |
+| 19f | [Temperature sensors](19f-temperature-sensors.md) | sensor types, sensors without a heater |
 
 **Using the printer**
 
@@ -55,7 +68,7 @@ Questions, test reports and discussion go on the
 | 6 | [Running Kiseki](06-running-kiseki.md) | the daemon, the `ks` command, the console, printing, homing |
 | 7 | [The web interface](07-web-interface.md) | the pages the daemon serves to a browser |
 | 8 | [The terminal interface](08-terminal-interface.md) | `ks-tui`, the full-screen front end for a terminal |
-| 9 | [Calibration](09-calibration.md) | heaters, the eddy probe, Z tilt and bed mesh, resonances |
+| 9 | [Calibration](09-calibration.md) | what to calibrate and when; heaters, Z tilt, bed mesh |
 | 10 | [Other commands](10-other-commands.md) | running a file without the daemon, the monitor |
 
 **Reference**

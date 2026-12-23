@@ -112,11 +112,10 @@ write `group=#false` on the role: `z "z-left" "z-right" group=#false`.
 This holds for every role, and for the extruder's `stepper` line in the
 toolhead: two extruder motors with different gearing need it too.
 
-Only the `precise-ring` step output sends a group as one stream of steps,
-and `ks-fw` builds the group into that device's image. On every other
-step output the motors of a group run as independent motors, so nothing
-changes for them. `ks-printer check` notes a group that its device's step
-output does not use, and gives the step rates either way.
+`ks-fw` builds the group into the device's firmware, so build and flash
+the board again after you change a group. A group often allows a higher
+step rate than independent motors do. `ks-printer check` prints both
+rates when `group=#false` costs speed.
 
 ## The toolhead
 
@@ -237,22 +236,17 @@ kinematics' limits; the example's Z axis has `max-velocity 5`.
 
 ## Endstops
 
-An axis homes against one *endstop*, of one of three kinds:
+An axis homes against one *endstop*, written in the axis and not in a
+stepper. An axis with several motors homes all of them against it. There
+are four kinds, and each has a page that says how to set it up and check
+it:
 
 | endstop | homes against |
 |---|---|
-| `endstop "main:X-STOP" trigger="high"` | A switch on a board input. Any input the board breaks out will do: a named input, a header pin (`main:EXP1.8`) or a raw pin (`main:@PC14`). `pull="up"` or `"down"` sets the chip's pull resistor. |
-| `endstop stall="stepper-x" threshold=80` | The stall output of the stepper's TMC2209: [sensorless homing](#sensorless-homing). |
-| `endstop eddy-probe="eddy"` | An [eddy-current probe](03h-probes-and-bed-levelling.md#the-eddy-probe). Z only. |
-
-The endstop is written in the axis, not in a stepper. An axis with
-several motors homes all of them against its one endstop.
-
-`trigger` is the input level that means "pressed". Check it before the
-first homing: the console's `endstops` command shows `open` for a released
-switch and `TRIGGERED` for a pressed one. With the polarity the wrong way
-round, homing either refuses because the switch "stays triggered" or
-drives the axis into the far end of its travel.
+| `endstop "main:X-STOP" trigger="high"` | [A switch](19c-endstops-and-switch-probes.md) on a board input. |
+| `endstop stall="stepper-x" threshold=80` | The stall output of the stepper's TMC2209: [sensorless homing](19d-sensorless-homing.md). |
+| `endstop eddy-probe="eddy"` | An [eddy probe](19a-eddy-probe.md). Z only. |
+| `endstop load-cell="nozzle"` | A [load cell](19b-load-cell.md) at the nozzle. Z only. |
 
 ## Homing
 
@@ -276,59 +270,6 @@ and Y home and the toolhead travels to `xy-position`. When Z is homed the
 lift stops at `position-max`. When Z is not homed the lift is blind: a Z
 already at the top of its travel drives into its end for those 5 mm.
 
-## Sensorless homing
-
-Sensorless homing uses the TMC2209's stall detection as the endstop. The
-driver signals a stall when the carriage reaches the end of the axis.
-
-```kdl
-device "main" board="btt-octopus-v1.1-h723" { link "usb" id="..."; jumper "MOTOR0-DIAG" on; }
-axis "x" {
-    position-min 0
-    position-max 300
-    endstop stall="belt-a" threshold=80 current=0.4
-    homing { direction "max"; speed 50; retract 5; }
-}
-```
-
-A jumper that connects the driver's stall output to the board must be
-stated `on`. `threshold` is the stall sensitivity, 1 to 255; higher is
-more sensitive. It depends on the motor current, so tune it at the
-current you home with. `current=` lowers the current of every motor of
-the axis while it homes, both belt motors on a CoreXY printer, which also
-softens the knock at the end. It may not exceed the motors' `run-current`.
-Sensorless homing takes no `second-speed`.
-
-However homing ends, `run-current` is restored. If restoring it fails,
-the machine faults, and after `recover` it needs a `reload` before the
-motors can be enabled.
-
-Z can home this way too. The current and the driver's mode change with
-the motors kept on. Only when a driver write fails part way is that motor
-switched off at once, and the machine faults.
-
-### Finding a threshold
-
-`STALLGUARD_TUNE AXIS=X` moves the axis at the homing speed and current,
-reads the driver's stall value during the move, and prints the lowest,
-highest and mean readings with a suggested `threshold`, a quarter of the
-lowest reading. Home a few times at that value and adjust it. The axis
-is unhomed afterwards.
-
-`DISTANCE=` gives the length of the move as a signed distance in mm. On
-a homed axis it is optional, and the default is half the axis length,
-away from the homing end. On an unhomed axis it is required: Kiseki does
-not know where the carriage is, and only the configured `threshold` would
-stop the move at an end. If you lowered the threshold to get readings,
-the carriage can run into the end and grind there, and the readings mean
-nothing. Position the carriage by hand and give a short `DISTANCE` well
-inside the free travel.
-
-The command works for soldered drivers and for driver modules in
-sockets. Every motor of the axis must be on the same board as the
-driver's stall input. On a CoreXY printer, `AXIS=X` and `AXIS=Y` each
-read their own `stall=` stepper while both belt motors turn.
-
 ## Input shaping
 
 Input shaping reduces ringing on X and Y. It is set in the axis:
@@ -347,6 +288,6 @@ To find the frequency, print the ringing tower described in
 [Macros](12-macros.md#ringing-tower); its `RINGING_RESULT` command
 prints the `input-shaper` line for you. With an accelerometer you can
 measure it instead; see
-[Measuring resonances](09-calibration.md#measuring-resonances).
+[Measuring resonances](19e-accelerometer.md#measuring-resonances).
 `SET_INPUT_SHAPER` changes the shaper at run time. A change made inside a
 print job lasts until the job ends.

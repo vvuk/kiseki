@@ -1,0 +1,281 @@
+# 19e. Accelerometer
+
+An *accelerometer* measures how the toolhead or the bed shakes. Kiseki
+uses it to find the frequencies at which each axis rings, and suggests
+the [input shaper](03f-motion.md#input-shaping) that removes most of the
+ringing from your prints. It shakes one axis through a range of
+frequencies for about a minute and reads the sensor meanwhile.
+
+You need the sensor only for that measurement. Without one, print the
+[ringing tower](12-macros.md#ringing-tower) instead. The measurement has
+not yet been tested on a printer.
+
+## What you need
+
+* An ADXL345 or an ST LIS2DW12.
+* A place for it: on a board with an STM32G0 or STM32F103 chip, such as
+  the EBB36 or the toolheads of the Sovol Zero and SV06 ACE, or on the
+  SPI pins of the
+  [printer's own computer](03e-devices-and-links.md#a-sensor-on-the-printers-own-computer).
+  A board takes one accelerometer.
+* The sensor fixed firmly to the part that moves. On a printer whose bed
+  moves in Y, a sensor on the toolhead cannot measure Y: that takes one
+  on the bed. The SV06 ACE has both.
+
+## Setting it up
+
+```kdl
+spi-bus "accel" from="tool:SPI2-BUS"
+accelerometer "toolhead" from="tool:ADXL345" bus="accel"
+resonance-test {
+    accel "toolhead" axes="x y"
+    max-accel 6000
+}
+```
+
+| node | what it says |
+|---|---|
+| `spi-bus` | The [bus](03e-devices-and-links.md#buses) the sensor is on. |
+| `accelerometer` | The sensor, under a name you choose. `from=` names it as the board file does. |
+| `resonance-test` | Which sensor measures which axis, and the limits of the test. |
+
+You need not say how the sensor is turned: the measurement finds that out.
+
+These are the limits you can set in `resonance-test`:
+
+| setting | default | what it means |
+|---|---|---|
+| `max-accel` | the printer's `max-accel` | The hardest shake allowed, in mm/s². |
+| `frequency-range` | `5 130` | The range of the sweep, in Hz. |
+| `sample-rate` | 1600 | Readings per second: 800, 1600 or 3200. 3200 needs an ADXL345 on a hardware SPI bus: the LIS2DW12 has no such rate, and a bus that the board file marks `peripheral="none"` is too slow. |
+
+Build and flash the board's firmware again after you add the sensor. A
+sensor on the printer's own computer needs no firmware.
+`configs/printers/sovol-zero.kdl` and `configs/sim/corexy-accel-ebb36.kdl`
+are complete examples, and the
+[config reference](../config.md#accelerometer-and-resonance-test) has
+every detail.
+
+## Checking the sensor
+
+Record the sensor for a few seconds with the printer at rest. Nothing
+moves:
+
+```sh
+ks accel record toolhead --seconds 3
+```
+
+```text
+accelerometer `toolhead` (ADXL345, chip id 0xe5) on `tool`: 1600 Hz ±16 g, 3.00 s recorded of 3 s asked: stopped after the 3 s asked
+samples 4824 in 603 batches (ok 603); gaps 0 (lost 0, device dropped 0); overflows 0; refused batches 0
+X: mean +0.0000 g, rms 0.0041 g, raw -3 to 4, low zero bits 0
+Y: mean -0.0000 g, rms 0.0042 g, raw -4 to 4, low zero bits 0
+Z: mean +1.0000 g, rms 0.0041 g, raw 253 to 260, low zero bits 0
+...
+alignment bound (`resonance.measure` refuses at 3 ms): 0.965 ms = ...
+```
+
+Four things to look at:
+
+* The axis that points up or down reads about 1 g and the others about 0.
+  A sensor mounted at an angle spreads the 1 g over its axes.
+* `rms` is the noise. It should be small and similar on all three axes.
+  `low zero bits` only says how finely the sensor measures.
+* `lost`, `dropped` and `overflows` should be 0. If they are not, use a
+  lower `--rate`.
+* The alignment bound must stay below 3 ms, or a measurement will be
+  refused.
+
+## Measuring resonances
+
+Home the axis you want to measure, move the toolhead to the middle of the
+bed, and raise Z well clear of the bed. Only the measured axis has to be
+homed. Nothing checks Z for you.
+
+First ask what the measurement would do. This moves nothing:
+
+```sh
+ks resonance check x
+```
+
+```text
+X: sweep 5 to 130 Hz in 62.7 s at up to 6000 mm/s², accelerometer `toolhead` on `tool` at 1600 Hz (answered, chip id 0xe5)
+travel -5.01 to +0.00 mm from 150.00 and peak 30.5 mm/s (a stop at any moment included), 260 of 762 segments/s, smallest lobe 1.18 microsteps
+```
+
+A sensor that does not answer is refused here. The travel and the peak
+speed are the most the axis could reach, also if you stop it half way.
+`segments/s` is the load on the board and the most it can carry, and
+`smallest lobe` is the smallest shake, which must be above one microstep.
+
+Then measure:
+
+```sh
+ks resonance measure x
+ks resonance measure y
+```
+
+Each takes a little over a minute. The axis shakes and buzzes, rising in
+pitch, and ends where it began.
+
+| option | does |
+|---|---|
+| `--from HZ`, `--to HZ` | Narrow the frequency range. Keep the expected resonance inside it. |
+| `--max-accel MM/S2` | Lower the acceleration. |
+| `--accel NAME` | Use another sensor than the one `resonance-test` names for the axis. |
+
+The options can only narrow what the config allows. If the sweep is too
+gentle for the motors to follow, it is refused, and the message says
+which `max-accel` to set in `resonance-test`:
+
+```text
+X would move less than one microstep (0.0125 mm) above 40.8 Hz at resonance-test max-accel 500 mm/s²: set resonance-test max-accel to at least 5070 mm/s² to reach 130 Hz, or measure up to 40 Hz
+```
+
+`max-accel` in `resonance-test` may be higher than your printing limit. A
+motor can then skip steps without Kiseki noticing, so home again after
+the first run at a new value.
+
+On the web interface, the **Resonance** section of the **Calibrate** tab
+does the same with a button for each step
+([The resonance section](07-web-interface.md#the-resonance-section)).
+
+### Reading the result
+
+```text
+X: resonance 48.0 Hz, damping 0.081, peak gain 6.3
+type       Hz  damping  remaining  worst ±5%    length    corner
+zv       47.9     0.08       <1 %        7 %   10.5 ms  0.052 mm  <- suggested
+mzv      47.8     0.08       <1 %        4 %   15.7 ms  0.079 mm
+zvd      47.9     0.08       <1 %       <1 %   20.9 ms  0.105 mm
+40971 samples, 0 lost, 0 FIFO overflows, alignment within 1.6 ms, scale 1.00
+put this in the config (or `resonance apply` to try it until restart):
+axis "x" { input-shaper "zv" frequency=47.9 damping=0.08 }   // measured, remaining vibration under 1 %, at most 7 % if the resonances are up to 5 % off
+```
+
+This run is from the simulator, with `--from 20 --to 70`.
+
+| column or line | meaning |
+|---|---|
+| resonance | each ringing frequency found, with its damping |
+| remaining | the ringing predicted to remain after a corner, compared with no shaper |
+| worst ±5% | the same if the real frequency is up to 5 % off |
+| length, corner | how long the shaper is and how much it rounds a corner; shorter is better |
+| `<- suggested` | the shortest shaper whose remaining and worst figures are both 10 % or less |
+| "no shaper reaches the 10 % target" | none does; the one with the smallest worst case is suggested |
+| "(poorly resolved)" | a resonance the fit cannot pin down; if the prediction is then unknown the output says so, and a test print decides |
+
+The predicted vibration leaves out the ringing that comes from moving in
+whole microsteps, which no shaper removes. More microsteps make it
+smaller.
+
+### Keeping it
+
+Paste the `input-shaper` line into the `axis` node of your config, then
+`ks reload`. To try a shaper first without editing:
+
+```sh
+ks resonance apply x          # the suggested one
+ks resonance apply x mzv      # or another type
+```
+
+`apply` sets the shaper now, until the daemon restarts, the config is
+reloaded or the session reconnects. It never changes your config file,
+and it is refused during a print. It uses the latest measurement of the
+axis:
+
+* If that measurement gave no result, because it was stopped or refused,
+  `apply` is refused. It does not fall back to an older one; measure
+  again.
+* If the resonances were poorly resolved, no figure backs the suggestion
+  and `apply` is refused. Judge the line that `resonance last` shows, and
+  paste it yourself if you want it.
+* If no shaper reaches the 10 % target, `apply` sets the best one and says
+  that it is above the target, with its figures.
+
+`ks resonance last` shows the results again. A result belongs to the
+machine it was measured on, so the results are cleared when the config is
+reloaded with a change, when the session reconnects and when the daemon
+restarts. `last` and `apply` then say that the result was cleared.
+
+### Stopping it
+
+* `ks abort`, from a second terminal, stops the shaking within about a
+  second. The toolhead stays where the stop leaves it, up to about 5 mm
+  from the start on the default range, and the message says how far. The
+  axes stay homed, there is no fault, and there is no result. If the
+  sweep had already finished, the message says so and the toolhead is back
+  at its start. **Stop the measurement** on the web page does the same.
+* `ks estop` stops everything at once. Run `ks recover` afterwards.
+* Closing the client does not stop the measurement. It belongs to the
+  daemon, and a second client sees it too.
+
+Commands you send during a measurement wait and run afterwards, from
+wherever the measurement left the toolhead. `clear-queue` drops them, and
+`estop` cancels them. A print started during a measurement is refused;
+one sent before the measurement began runs after it.
+
+## Sample rates on CAN
+
+For a sensor on a CAN toolhead, use `sample-rate 1600` (the default) on a
+1 Mbit/s bus and 800 on a 500 kbit/s bus. Those are the rates known to
+fit. Above them, expect lost samples, or samples that arrive too late to
+be lined up with the motion, and a refused measurement. The message then
+names the rate that fits your bus, for example "set resonance-test
+sample-rate to 800 (the highest rate known to fit a 500 kbit/s bus)".
+
+## Recording to a file
+
+`ks accel record NAME FILE` also writes every reading to a CSV file, for
+your own analysis. A recording is refused during a print, and while it
+runs every move and every print is refused. `abort` ends it early and
+keeps what it has.
+
+| option | values | default |
+|---|---|---|
+| `--rate HZ` | 800, 1600 or 3200 (the LIS2DW12 has no 3200) | 1600 |
+| `--range G` | 2, 4, 8 or 16 | 16 |
+| `--seconds S` | above 0, at most 120 | 10 |
+
+The columns are `kind,index,tick,x,y,z,residual,late`. A row of kind
+`sample` holds one reading: its number, its time in ticks of the board's
+clock, and the three raw values. The summary gives the clock's rate. Rows
+of kind `read` are for judging the timing and can be ignored. A field is
+empty where there is no value.
+
+## Commands
+
+| command | what it does |
+|---|---|
+| `ks accel record NAME [--rate HZ] [--range G] [--seconds S] [FILE]` | Records the sensor at rest and prints a summary. |
+| `ks resonance check X\|Y` | Says what a measurement would do. Nothing moves. |
+| `ks resonance measure X\|Y` | Measures one axis and suggests a shaper. |
+| `ks resonance last [X\|Y]` | Shows the latest results again. |
+| `ks resonance apply X\|Y [SHAPER]` | Uses a measured shaper until the next restart. |
+| `SET_INPUT_SHAPER` | Sets a shaper by hand ([Motion tuning](11-supported-gcode.md#motion-tuning)). |
+
+In the console, type the `accel` and `resonance` commands without `ks`
+and in lower case. They are not G-code: a print file or a macro cannot
+start a measurement.
+
+## When something goes wrong
+
+| the message contains | do this |
+|---|---|
+| `not homed` | Home the axis. |
+| `towards its maximum first`, `towards its minimum first` | The sweep, a stop during it and a 1 mm margin do not fit there. Move by the amount the message names. |
+| `reaches … mm/s, above the velocity limit` | A stop early in the sweep is faster than the sweep itself (30.5 mm/s on the default range). Start higher, with the `--from` the message names; a lower `--max-accel` does not help. Or raise the axis's `max-velocity` if it is set very low. |
+| `axis is too short` | Start higher, with the `--from` the message names. If it names none, the axis cannot be measured over that range. |
+| `less than one microstep` | Raise `resonance-test max-accel`, or the `--max-accel` you gave, or lower `--to`, as the message says. |
+| `did not answer its configuration` | The sensor is missing, unplugged, or not in the board's firmware. |
+| `no accelerometer measures` | Name the sensor in `resonance-test`. |
+| `may only narrow`, `may only lower` | The option goes beyond the config; change the config instead. |
+| `above its max-accel` | Lower `resonance-test max-accel`. |
+| `this firmware image has no accelerometer` | Build the board's firmware with the accelerometer. |
+| `bus error`, `sent nothing for 500 ms` | Check the sensor's cable. |
+| `do not follow the motion`, `follows the motion at only` | Check that the sensor is fixed firmly to what moves, and check the wiring. |
+| `no resonance found between` | Widen the range. |
+| `no usable response above` | Check the mounting, and try a higher `max-accel`. |
+| `check the accelerometer's range setting` | If you narrowed the range, the resonance may simply lie above it: measure the full range. |
+| `too many lost samples`, `cannot be lined up with the motion` | See [Sample rates on CAN](#sample-rates-on-can). |
+| `an eddy probe calibration session is open` | Run `eddy accept` or `eddy abort` first. |

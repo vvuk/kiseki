@@ -17,7 +17,7 @@ Kiseki comes with configs for the printers it has been used on:
 | `configs/printers/ender3-skr-mini-test-fixture.kdl` | An Ender 3 style printer with an SKR Mini E3 V3.0 and an eddy probe wired to the SKR. No real printer is built this way; it is the config to try things on, and many of the snippets in this chapter come from it. |
 | `configs/printers/trident-manta-ebb36.kdl` | A real Voron Trident: a Manta M8P V2.0 on USB with three Z motors, an EBB36 toolhead on CAN with the Z probe, sensorless homing on X and Y. |
 | `configs/printers/trident-manta-ebb36-precise-ring.kdl` | The same Trident with the `precise-ring` step output on its mainboard, which drives the three Z motors as a motor group. |
-| `configs/printers/sovol-sv06-ace.kdl` | A Sovol SV06 ACE. There is no firmware for its boards yet, so it runs on the simulator only. |
+| `configs/printers/sovol-sv06-ace.kdl` | A Sovol SV06 ACE. The firmware for its boards has not yet run on them. |
 | `configs/printers/sovol-zero.kdl` | A real Sovol Zero. Its main board is on USB and is also the host's CAN interface; the toolhead board is on CAN with the hotend, the X endstop, an accelerometer and the eddy probe that homes Z. |
 
 The configs in `configs/sim/` describe machines that exist only on the
@@ -151,7 +151,8 @@ its values win. Each result records the settings it was measured with.
 When you change one of those settings in the config, the result is set
 aside with a warning, and you calibrate again.
 
-Only the eddy probe's calibration is saved this way so far. The
+The eddy probe's calibration and the load cell's delay are saved this
+way. The
 reference describes the file under "Saved data" in
 [`docs/config.md`](../config.md).
 

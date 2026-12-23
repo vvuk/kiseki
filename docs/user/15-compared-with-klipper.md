@@ -2,7 +2,9 @@
 
 This chapter is for readers who know Klipper or Kalico and want to know
 how Kiseki differs underneath. It compares design, not features; for
-what Kiseki can do today, see [Hardware status](14-hardware-status.md).
+what Kiseki can do today, see [Hardware status](14-hardware-status.md),
+and to move a printer over, see
+[Migrating from Klipper](20-migrating-from-klipper.md).
 
 Kiseki is written without reading Klipper's code or documentation. What
 this chapter says about Klipper is general knowledge, kept broad on

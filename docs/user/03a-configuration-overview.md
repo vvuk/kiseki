@@ -94,7 +94,7 @@ endstop and a `homing` block in each axis.
 |---|---|---|
 | `heater "name" output="..." sensor="..."` | A heater output joined to a thermistor: the sensor's type, the temperature limits, the control method and the runaway rules. | [Heaters](03g-heaters-fans-and-lights.md#heaters) |
 | `fan "name" output="..."` | A fan on a PWM output. Set by G-code, or bound to a heater, to the motors or to a temperature. | [Fans](03g-heaters-fans-and-lights.md#fans) |
-| `temperature-sensor "name" sensor="..."` | A thermistor without a heater, for a chamber or an electronics bay. | [Temperature sensors](03g-heaters-fans-and-lights.md#temperature-sensors) |
+| `temperature-sensor "name" sensor="..."` | A thermistor without a heater, for a chamber or an electronics bay. | [Temperature sensors](19f-temperature-sensors.md) |
 | `led "name" output="..."` | A single-colour light on a PWM output. | [Lights](03g-heaters-fans-and-lights.md#lights) |
 | `neopixel "name" output="..."` | A chain of addressable LEDs. | [Lights](03g-heaters-fans-and-lights.md#lights) |
 
@@ -102,14 +102,15 @@ endstop and a `homing` block in each axis.
 
 | node | what it does | described in |
 |---|---|---|
-| `eddy-probe "name" bus="..."` | An eddy-current probe, which measures the distance to the bed with a coil. The Z axis names it as its endstop. A printer has at most one. | [The eddy probe](03h-probes-and-bed-levelling.md#the-eddy-probe) |
+| `eddy-probe "name" bus="..."` | An eddy-current probe, which measures the distance to the bed with a coil. The Z axis names it as its endstop. A printer has at most one. | [Eddy probe](19a-eddy-probe.md) |
+| `load-cell "name" from="..."` | A load cell that feels the nozzle touch the bed. The Z axis names it as its endstop. A device has at most one. | [Load cell](19b-load-cell.md) |
 | `probing` | How the bed is measured at one point: travel speed and height, the number of readings, the travel guard. Shared by the bed mesh, Z tilt and `probe-at`. | [Probing](03h-probes-and-bed-levelling.md#probing) |
 | `bed-mesh` | The grid of points measured on the bed, and how the compensation fades with height. | [Bed mesh](03h-probes-and-bed-levelling.md#bed-mesh) |
-| `z-tilt` | Levelling a bed that rides on three or more Z motors: the position of each screw, the points to probe, the limits of a correction. | [Z tilt](03h-probes-and-bed-levelling.md#z-tilt) |
+| `z-tilt` | Levelling a bed that rides on several Z motors, or a gantry lifted by two: the position of each screw, the points to probe, the limits of a correction. | [Z tilt](03h-probes-and-bed-levelling.md#z-tilt) |
 
 A switch probe has no node of its own. It is the `endstop` of the Z
 axis, with a `probe-offset` beside it; see
-[A switch probe](03h-probes-and-bed-levelling.md#a-switch-probe).
+[A switch probe](19c-endstops-and-switch-probes.md#a-switch-probe).
 
 ### G-code, measurement and extensions
 
@@ -118,8 +119,8 @@ axis, with a `probe-offset` beside it; see
 | `gcode-offset` | The largest change one `SET_GCODE_OFFSET` may make. | [Live G-code offset](03i-other-settings.md#live-g-code-offset) |
 | `exclude-object` | How a print treats the filament around an object it skips. | [Excluding an object](03i-other-settings.md#excluding-an-object) |
 | `gcode-macro "NAME"` | A G-code command of your own. | [Macros](03i-other-settings.md#macros), and chapter 12, [Macros](12-macros.md) |
-| `accelerometer "name" bus="..."` | An accelerometer on a board, for measuring resonances. A device has at most one. | [Accelerometer and resonance test](03i-other-settings.md#accelerometer-and-resonance-test) |
-| `resonance-test` | Which accelerometer measures which axis, and the limits of the test's sweep. | [Accelerometer and resonance test](03i-other-settings.md#accelerometer-and-resonance-test) |
+| `accelerometer "name" bus="..."` | An accelerometer on a board, for measuring resonances. A device has at most one. | [Accelerometer](19e-accelerometer.md) |
+| `resonance-test` | Which accelerometer measures which axis, and the limits of the test's sweep. | [Accelerometer](19e-accelerometer.md) |
 | `stepper-mirror` | Copies the STEP and DIR signals of steppers to spare pins, for a logic analyser. | [Mirror pins for a logic analyser](03i-other-settings.md#mirror-pins-for-a-logic-analyser) |
 | `plugin "name" path="..."` | Declares a plugin and sets its options. | [Plugins](03i-other-settings.md#plugins) |
 
@@ -131,11 +132,11 @@ wrong place.
 | you want to set | it is in |
 |---|---|
 | an endstop, or how an axis homes | `endstop` and `homing` inside the [`axis`](03f-motion.md#axes), not in the stepper |
-| sensorless homing | `endstop stall="..."` inside the [`axis`](03f-motion.md#sensorless-homing) |
+| sensorless homing | `endstop stall="..."` inside the [`axis`](19d-sensorless-homing.md) |
 | input shaping | `input-shaper` inside [`axis "x"` and `axis "y"`](03f-motion.md#input-shaping) |
 | pressure advance, firmware retraction | inside the toolhead's [`extruder`](03f-motion.md#the-extruder) |
 | the driver module in a socket | `driver` inside the [`stepper`](03f-motion.md#driver-modules-in-sockets) |
-| the position of a switch probe | `probe-offset` inside [`axis "z"`](03h-probes-and-bed-levelling.md#a-switch-probe) |
+| the position of a switch probe | `probe-offset` inside [`axis "z"`](19c-endstops-and-switch-probes.md#a-switch-probe) |
 | a mainboard that carries the CAN bus | `bridge` inside the [`device`](03j-can-adapter.md) |
 | the step output, logging, the status LED pin | `firmware { }` inside the `device`; see [Firmware options](04-building-firmware.md#firmware-options) |
 | the time a board waits for the host before it stops | `host-loss-timeout` inside the [`device`](03e-devices-and-links.md#other-device-settings) |

@@ -11,6 +11,10 @@ the image as that chapter describes before it writes it.
 A flash resets the board, which turns its heaters off and releases its
 motors.
 
+> **Note:** A bootloader that you do not know may drive pins to states you
+> do not expect, which can for example turn on a heater. Be present while
+> you flash your printer.
+
 A board's flash memory holds two programs. The *bootloader* sits at the
 start and runs first after every reset. The *application*, the Kiseki
 image, follows it. To *flash* a board is to replace the application. The
@@ -765,10 +769,9 @@ Only the board with the UUID you give is asked; the tool never picks a
 Klipper board by itself. What a board without Katapult does after the
 request is not known: it may restart Klipper, or it may reboot into its
 chip's ROM bootloader, as a Klipper board over USB or a UART does (see
-the next section), where some boards switch on a heater. Either way the
-run fails with nothing written, and the message says to switch the
-board's power off now. A UUID that answers
-as a node already waiting in Katapult is flashed as usual.
+the next section). Either way the run fails with nothing written. Switch
+the board off and on, and it runs Klipper again. A UUID that answers as a
+node already waiting in Katapult is flashed as usual.
 
 Every `--katapult-uuid` run gives the board the CAN node id 128, which
 uses the CAN ids `0x200` and `0x201`. Traffic on those ids during the
@@ -825,7 +828,7 @@ What the tool refuses, and what it cannot detect:
 | another program has the port open without a lock | Not detected. The board is reset under that program. |
 | `ks-fw` run as root | The exclusive open of another program is not detected either. Do not run `ks-fw` under `sudo`; set up [access to the USB devices](#access-to-the-usb-devices) instead. |
 | the port belongs to a USB-to-UART adapter (`ttyUSB*`: FTDI, CH340, CP210x) | Refused. Katapult cannot appear behind an adapter, and the touch might reset whatever is behind it. |
-| the board runs Klipper but has no Katapult | Klipper reboots it into the chip's ROM bootloader instead (STM32: USB DFU; STM32F1 and F4: a HID or stm32duino bootloader; RP2040: USB boot). No Katapult appears, and the run fails with nothing written: at once when an STM32 DFU (`0483:df11`) or RP2040 boot (`2e8a:0003`) device appears on the board's USB port, otherwise when the wait runs out. The message (also when the wait is interrupted with Ctrl-C) says to switch the board's power off now, and names any such device that appeared on this computer's USB meanwhile. On some boards the ROM bootloader switches a heater on: **switch the board's power off at once**. After power-on it runs Klipper again. [Install Katapult](#installing-katapult) first. |
+| the board runs Klipper but has no Katapult | Klipper reboots it into the chip's ROM bootloader instead (STM32: USB DFU; STM32F1 and F4: a HID or stm32duino bootloader; RP2040: USB boot). No Katapult appears, and the run fails with nothing written: at once when an STM32 DFU (`0483:df11`) or RP2040 boot (`2e8a:0003`) device appears on the board's USB port, otherwise when the wait runs out. The message (also when the wait is interrupted with Ctrl-C) names any such device that appeared on this computer's USB meanwhile. Switch the board off and on, and it runs Klipper again. [Install Katapult](#installing-katapult) first. |
 | the board's firmware does not reset on the touch | No Katapult appears within the wait. The run fails with nothing written, with the same message, since the tool cannot tell this from a board in its ROM bootloader; switch it off and on, and it runs its firmware again. |
 
 The same touch is used for a board found by its Kiseki id whose image
@@ -872,13 +875,11 @@ writes the image and waits for it on the link.
 
 Klipper's description of its build does not say whether Katapult is
 installed. A Klipper board without Katapult reboots into its chip's ROM
-bootloader instead, and on some boards that powers a heater. Katapult
-then does not answer within 10 s, the run fails with nothing written,
-and the message says to switch the board's power off now (so does the
-failure when the port cannot be opened again after the request); it names an
-STM32 DFU (`0483:df11`) or RP2040 boot (`2e8a:0003`) device if the
-board's USB is connected to this computer and one appeared. After
-power-on the board runs Klipper again.
+bootloader instead. Katapult then does not answer within 10 s, and the
+run fails with nothing written. The message names an STM32 DFU
+(`0483:df11`) or RP2040 boot (`2e8a:0003`) device if the board's USB is
+connected to this computer and one appeared. Switch the board off and on,
+and it runs Klipper again.
 
 This has not yet been tested on a board.
 

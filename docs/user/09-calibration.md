@@ -15,7 +15,7 @@ skip the ones that do not apply:
 1. **Heaters**, if you want the model controller for a heater. Run
    [`heater calibrate`](#heaters) once per heater, with the heater cold.
 2. **The eddy probe**, if Z homes with one. The probe cannot home Z until
-   it is [calibrated](#calibrating-the-eddy-probe).
+   it is [calibrated](19a-eddy-probe.md#calibrating-the-eddy-probe).
 3. **Z tilt**, if the bed is carried by three or more Z motors, or the
    gantry by two. Run
    [`Z_TILT_ADJUST`](#z-tilt-and-bed-mesh) at the start of each print.
@@ -23,7 +23,7 @@ skip the ones that do not apply:
    [`BED_MESH_CALIBRATE`](#bed-mesh) at the start of a print, after Z
    tilt.
 5. **Input shaping**, with an accelerometer if the printer has one
-   ([Measuring resonances](#measuring-resonances)); otherwise with the
+   ([Accelerometer](19e-accelerometer.md#measuring-resonances)); otherwise with the
    ringing tower.
 6. **Pressure advance**, with the pressure-advance tower.
 
@@ -35,7 +35,8 @@ been tested on a printer so far.
 [Hardware status](14-hardware-status.md) records the others.
 
 The procedures differ in where their result goes. The eddy probe
-calibration is saved by the printer, in the config's *saved data*: a file
+calibration and the load cell's delay are saved by the printer, in the
+config's *saved data*: a file
 `<printer>.saved-data.kdl` beside the printer config, loaded after it, so
 that its values win. Under `--sim` the file is
 `$TMPDIR/kiseki-sim-<printer>.saved-data.kdl` instead. You never have to
@@ -108,75 +109,13 @@ describes the fit.
 
 ## Calibrating the eddy probe
 
-*What it is for.* An eddy probe measures the distance to the bed as a
-frequency. The calibration records the frequency at each height above the
-bed, so that the probe can home Z and measure the bed. It must be done
-before the first Z homing, and again whenever the probe's chip settings
-in the config change.
+An eddy probe cannot home Z until it has been calibrated. The probe's own
+page says when and how:
+[Calibrating the eddy probe](19a-eddy-probe.md#calibrating-the-eddy-probe).
 
-*What you need.* X and Y homed, and the nozzle clean: you will lower it
-until it just touches the bed.
-
-*The steps.* You mark Z = 0 by hand, and the printer does the rest.
-
-```sh
-ks home x y            # turns the motors on first if they are released
-ks eddy start          # moves the coil to the calibration X/Y; Z is not homed
-ks force-move z=-5     # move down ...
-ks force-move z=-0.6   # ... until the nozzle just touches the bed
-ks eddy accept         # this position is Z = 0: sweep, fit, save
-ks home z
-```
-
-`eddy start` moves the toolhead to the config's `calibration-xy` and opens
-a *calibration session*. `eddy accept` takes the present position as
-Z = 0. The printer then lifts Z to the top of the calibrated range (5 mm
-by default) and reads the probe at every 0.1 mm on the way down. It fits
-a curve to the readings and saves it.
-
-> **Warning:** `force-move` moves blind. Each move goes exactly as far as
-> you type, and nothing stops it at the bed. Use small steps near the bed.
-
-*Reading the result.*
-
-```text
-this position is Z = 0; up to the top, then sampling every height on the way down
-51 points 0.000..5.000 mm, 3005098..3062101 Hz, fit RMS 0.0009 mm (largest 0.0025 mm); written to /tmp/kiseki-sim-ender3-skr-mini-test-fixture.saved-data.kdl
-```
-
-The fit's RMS error should be a few thousandths of a millimetre. `ks eddy
-status` shows the calibration and a reading taken now.
-
-*Keeping it.* The calibration is written to the saved data. It records
-the chip settings it was made with. If you change `drive-current` or
-another chip setting, the probe counts as not calibrated until you
-calibrate again, and the config check warns. A file
-`<printer>.eddy-probe.kdl` from an older version is no longer read.
-
-The probe has no temperature compensation. What it reads at a given
-height drifts as the coil and the bed warm up, so a probe calibrated
-cold reads differently over a hot bed. Calibrate with the bed at the
-temperature you print at, and home Z at that temperature too.
-
-*What it refuses.* While a session is open, X and Y moves, homing and
-prints are refused. `ks eddy abort` ends the session without saving.
-Releasing the motors ends it too (`M84`, `ks disable`, a fault), and so
-does the printer config's `idle-timeout` when the session sits that long
-with nothing moving
-([Releasing an idle printer](03e-devices-and-links.md#releasing-an-idle-printer)).
-`eddy start` checks first that the saved data can be written, and refuses
-when it cannot.
-
-On the web page, the **Calibrate** tab guides you through the same steps,
-with buttons for the Z moves
-([The Calibrate tab](07-web-interface.md#the-calibrate-tab)). Its first
-step also has **Home X Y** and **Move to centre**, which moves X and Y to
-the middle of their limits (Z stays) so you can look at the head over the
-bed; it needs X and Y homed, the printer idle and the page's values live.
-Start then moves the coil to `calibration-xy` as `eddy start` does.
-
-[`docs/eddy-probe.md`](../eddy-probe.md), "Calibration", describes the
-fit and its checks.
+A load cell needs no calibration. An optional measurement of its delay
+makes it more exact; see
+[Calibrating the delay](19b-load-cell.md#calibrating-the-delay).
 
 ## Z tilt and bed mesh
 
@@ -186,7 +125,7 @@ each motor by the difference. That is *Z tilt*. A bed that is level but
 not flat is followed by a *bed mesh*: a grid of measured heights that
 later moves follow.
 
-Both need a Z probe, a switch or an eddy probe, and X, Y and Z homed. The
+Both need a Z probe, a switch, a load cell or an eddy probe, and X, Y and Z homed. The
 config's `z-tilt` and `bed-mesh` nodes say where to probe
 ([Probes and bed levelling](03h-probes-and-bed-levelling.md)).
 
@@ -270,7 +209,8 @@ If the bed moves differently from the prediction, the step is undone and
 the run stops with a message about the pivots; Z stays homed. The usual
 causes are pivots in the wrong order or the wrong place, and a motor that
 runs the wrong way. With the eddy probe, the travels after a coarse step
-run at 50 mm/s, so that a stop by the travel guard (below) keeps X and Y
+run at 50 mm/s, so that a stop by the
+[travel guard](19a-eddy-probe.md#the-eddy-travel-guard) keeps X and Y
 homed and the undo can run.
 
 A bed that needs more than the limits allow is refused before any Z motor
@@ -325,369 +265,21 @@ Three things to know:
   job, in a file without extruding moves, and after a `G92 X` or `G92 Y`
   that follows `G28`. The print never stops for this reason.
 
-### The eddy travel guard
-
-With an eddy probe, the low moves of probing and homing watch the bed
-under the coil. These are the move across to a point (`probe-at`,
-`Z_TILT_ADJUST`, `BED_MESH_CALIBRATE`), the move down to `scan-height`
-before it, and the move of Z homing to its `xy-position`. If the bed under
-the coil comes within the *guard height*, the motors stop at once and the
-command is refused:
-
-```text
-probing at X150 Y0 (eddy probe at X150 Y20): travel stopped by the eddy travel guard: the bed came within 1.00 mm of the nozzle's level under the coil at X150 Y42.906 (nozzle X150 Y22.906), 2.00 mm higher than at the homing point; stopped at X150 Y22.181 (3.7 ms after the trigger), reading 0.98 mm there; Z lifted to 6. Level the bed by hand first. X and Y stopped abruptly at 200 mm/s (more than 50 mm/s) and are no longer homed: home X Y.
-```
-
-The printer does not fault: the machine stays ready, and Z is lifted.
-What you do next depends on the message:
-
-* A stop at 50 mm/s or less keeps the axes homed. A faster stop may lose
-  steps, so the axes that stopped are no longer homed: home them again
-  (`G28 X Y`) before the next move. The Ender 3 probes at 50 mm/s.
-* A stop during Z homing fails the homing after it has moved, so X, Y and
-  Z are all unhomed. Level the bed, then home all axes with `G28`.
-* When the message says to raise Z first, do that before you home. Z
-  could not be lifted, and the nozzle may be only a fraction of a
-  millimetre above the bed. Homing X and Y is not watched by the guard.
-
-With Z unhomed, the guard lifts Z blind, without checking the top of its
-travel, at most once until Z homes again. After that a stop leaves Z where
-it stopped, and a Z homing whose coil already reads close to the bed is
-refused before it moves ("Z did not move"). Raise Z yourself then, with
-`FORCE_MOVE Z=<mm>` or by hand with the motors released, until the eddy
-probe reads well above the bed. This keeps repeated homing attempts from
-walking an unhomed Z into its top. The count is kept by the running
-daemon: a restart of `ks-printer`, or a new connection to the printer,
-allows one more blind lift.
-
-**What the guard cannot see.** It sees only the bed under the coil, not
-under the nozzle, and only metal: a clip or anything else that is not
-metal is invisible to it. On a tilted bed the bed under the nozzle can be
-higher than under the coil by the slope times the distance between them,
-whichever way the toolhead moves. The guard height therefore comes from
-two settings in the `probing` node: `guard-slope`, the bed slope it must
-cover (default 2.5 %), and `guard-height`, the closest the bed may come
-under the coil (default 1 mm, less when `scan-height` is low). The larger
-of the two counts. With the defaults:
-
-* **Ender 3 with the Eddy USB.** The coil is 40 mm left of the nozzle and
-  10 mm in front of it. A bed tilted by up to 2.5 % in any direction is
-  caught before the nozzle reaches it, on every guarded move. The guard
-  height is 1.15 mm, and 1.19 mm on the way down to `scan-height`. Above
-  2.5 % the nozzle can reach the bed first: level by hand, or raise
-  `guard-slope` (3 % needs `scan-height 2.65`).
-* **The simulated eddy Trident.** The coil is 20 mm behind the nozzle,
-  probing travels run at 200 mm/s and homing travels at 300 mm/s. The
-  guard covers up to 3.8 % in any direction.
-
-The guard can also stop a move that would have been safe. On the Ender 3
-a probing travel stops when the bed under the coil comes within 1.145 mm,
-only 0.355 mm closer than the 1.5 mm at which a measurement is still
-accepted. On a bed at the edge of what probing accepts, a bump, clip or
-screw head between two points that stands higher than that stops the
-travel, although both points would measure. Such a stop says that the bed
-came within 1.15 mm, about 1.36 mm higher than at the homing point. Level
-the bed better by hand, remove what is raised, or raise `scan-height`:
-each 0.1 mm adds 0.1 mm of margin. The
-[config reference](../config.md#probing), "False stops", has the detail.
-
-> **Warning:** `guard-height "off"` turns the guard off. None of these
-> moves is watched then, and a bed that has moved since homing (a screw
-> turned by hand, a bed knocked) can be driven into the nozzle. Keep the
-> guard on unless clips, screws or magnets under the sheet stop moves
-> falsely.
-
-Level the bed roughly by hand before the first probing. An eddy probe
-whose readings fail during a guarded move stops the move and faults the
-printer; fix the cause, then `ks recover`. The guard has not yet been
-tested on a printer.
+With an eddy probe, a travel between points can end with "travel stopped
+by the eddy travel guard"; see
+[The eddy travel guard](19a-eddy-probe.md#the-eddy-travel-guard).
 
 ## Measuring resonances
 
-*What it is for.* Input shaping needs the frequency at which each axis
-rings. With an accelerometer on the toolhead, Kiseki measures it: it
-shakes one axis through a range of frequencies for about a minute, reads
-the sensor, and suggests an `input-shaper` line for the config. Without a
-sensor, print the ringing tower instead ([Macros](12-macros.md)).
-
-### What you need
-
-* An ADXL345, or an ST LIS2DW12 at 800 or 1600 Hz, on a board with an
-  STM32G0 or STM32F103 chip. The EBB36's ADXL345 and the Sovol Zero
-  toolhead's LIS2DW12 on `SPI2-BUS` are two examples. Declare it in the
-  config:
-
-  ```kdl
-  spi-bus "accel" from="tool:SPI2-BUS"     // the bus the sensor is on
-  accelerometer "toolhead" from="tool:ADXL345" bus="accel"
-  resonance-test {
-      accel "toolhead" axes="x y"
-      max-accel 6000
-  }
-  ```
-
-  `configs/printers/sovol-zero.kdl` declares its toolhead's sensor, and
-  `configs/sim/corexy-accel-ebb36.kdl` is an example for the simulator.
-  The [config reference](../config.md#accelerometer-and-resonance-test)
-  lists every setting.
-* Firmware for that board built with the accelerometer
-  ([Building firmware](04-building-firmware.md)).
-* On a printer whose bed moves in Y, a sensor on the bed to measure Y. A
-  sensor on the toolhead does not move with the bed. The Sovol SV06 ACE has
-  one, wired to
-  [its own computer](03e-devices-and-links.md#a-sensor-on-the-printers-own-computer);
-  it needs no firmware. Its toolhead has a second one, for X, read by the
-  toolhead's firmware.
-
-### Check, then measure
-
-Home the axis you measure, move the toolhead to the middle of the bed,
-and raise Z well clear of the bed. Only the measured axis has to be
-homed. Nothing checks Z for you.
+Input shaping needs the frequency at which each axis rings. With an
+accelerometer Kiseki measures it in about a minute per axis and suggests
+an `input-shaper` line for the config:
 
 ```sh
-ks resonance check x
-```
-
-```text
-X: sweep 5 to 130 Hz in 62.7 s at up to 6000 mm/s², accelerometer `toolhead` on `tool` at 1600 Hz (answered, chip id 0xe5)
-travel -5.01 to +0.00 mm from 150.00 and peak 30.5 mm/s (a stop at any moment included), 260 of 762 segments/s, smallest lobe 1.18 microsteps
-```
-
-The segment figures are the most segments per second the sweep sends to
-one motor and what its board carries with 100 ms of motion queued (762
-on a current image, 384 on an STM32F103 board, less when the link is
-slower).
-
-`check` moves nothing. It configures the sensor, which takes one exchange
-with its board, so a missing or unplugged sensor is refused here. The
-travel and the speed it prints are the worst case if the measurement is
-stopped at any moment. A stop early in the sweep travels further than
-the sweep itself: 5 mm instead of 2.6 mm on the default range. Then:
-
-```sh
+ks resonance check x       # says what it would do; moves nothing
 ks resonance measure x
-ks resonance measure y
 ```
 
-Each takes a little over a minute. The axis shakes and buzzes, rising in
-pitch. The movement is small, up to a few millimetres at the start and
-then hardly visible, and the toolhead ends where it began.
-
-In the console, type the same words without `ks`. In upper case
-(`RESONANCE ...`) the line is G-code and is refused: a G-code file or a
-macro never starts a measurement.
-
-| option | does |
-|---|---|
-| `--from HZ`, `--to HZ` | narrow the frequency range; keep the expected resonance inside it |
-| `--max-accel MM/S2` | lower the acceleration |
-| `--accel NAME` | use another sensor than the one `resonance-test` names for the axis |
-
-The options can only narrow the range and lower the acceleration that the
-config's `resonance-test` node allows. The sweep may use more acceleration
-than your printing `max-accel`, but only if you raise `resonance-test
-max-accel` yourself. With a low value the sweep is too small for the
-motors and is refused, for example:
-
-```text
-X would move less than one microstep (0.0125 mm) above 40.8 Hz at resonance-test max-accel 500 mm/s²: set resonance-test max-accel to at least 5070 mm/s² to reach 130 Hz, or measure up to 40 Hz
-```
-
-High acceleration can make a motor skip steps without Kiseki noticing.
-Home again after the first run at a new value.
-
-### Reading the result
-
-```text
-X: resonance 48.0 Hz, damping 0.081, peak gain 6.3
-type       Hz  damping  remaining  worst ±5%    length    corner
-zv       47.9     0.08       <1 %        7 %   10.5 ms  0.052 mm  <- suggested
-mzv      47.8     0.08       <1 %        4 %   15.7 ms  0.079 mm
-zvd      47.9     0.08       <1 %       <1 %   20.9 ms  0.105 mm
-40971 samples, 0 lost, 0 FIFO overflows, alignment within 1.6 ms, scale 1.00
-put this in the config (or `resonance apply` to try it until restart):
-axis "x" { input-shaper "zv" frequency=47.9 damping=0.08 }   // measured, remaining vibration under 1 %, at most 7 % if the resonances are up to 5 % off
-```
-
-This run is from the simulator, with `--from 20 --to 70`.
-
-| column or line | meaning |
-|---|---|
-| resonance | each ringing frequency found, with its damping |
-| remaining | the ringing predicted to remain after a corner, compared with no shaper |
-| worst ±5% | the same if the real frequency is up to 5 % off |
-| length, corner | how long the shaper is and how much it rounds a corner; shorter is better |
-| `<- suggested` | the shortest shaper whose remaining and worst figures are both 10 % or less |
-| "no shaper reaches the 10 % target" | none does; the one with the smallest worst case is suggested |
-| "(poorly resolved)" | a resonance the fit cannot pin down; if the prediction is then unknown the output says so, and a test print decides |
-
-The predicted remaining vibration is for the commanded motion. It does
-not include the ringing that comes from moving in whole microsteps, which
-no shaper removes. On the simulator that floor was about 27 % of a small
-move's ringing at 16 microsteps, 7 % at 64 and 2 % at 256. Whether real
-motors show it is not yet known.
-
-### Keeping it
-
-Paste the `input-shaper` line into the `axis` node of your config, then
-`ks reload`. To try a shaper first without editing:
-
-```sh
-ks resonance apply x          # the suggested one
-ks resonance apply x mzv      # or another type
-```
-
-`apply` sets the shaper now, until the daemon restarts, the config is
-reloaded or the session reconnects. It never changes your config file,
-and it is refused during a print. It uses the latest measurement of the
-axis:
-
-* If that measurement gave no result, because it was stopped or refused,
-  `apply` is refused. It does not fall back to an older one; measure
-  again.
-* If the resonances were poorly resolved, no figure backs the suggestion
-  and `apply` is refused. Judge the line that `resonance last` shows, and
-  paste it yourself if you want it.
-* If no shaper reaches the 10 % target, `apply` sets the best one and says
-  that it is above the target, with its figures.
-
-`ks resonance last` shows the results again. A result belongs to the
-machine it was measured on, so the results are cleared when the config is
-reloaded with a change, when the session reconnects and when the daemon
-restarts. `last` and `apply` then say that the result was cleared.
-
-### On the web page
-
-The **Resonance** section of the **Calibrate** tab runs the same steps,
-with a **Check** and a **Measure** button for each axis and a result
-card that shows the table above and the config line.
-[The Calibrate tab](07-web-interface.md#the-calibrate-tab) describes
-it.
-
-### Stopping it
-
-* `ks abort`, from a second terminal, stops the shaking within about a
-  second: 0.75 s at most at the low end of the range, 0.31 s at 130 Hz.
-  The toolhead stays where the stop leaves it, up to about 5 mm from the
-  start on the default range, and the message says how far. The motors
-  stay homed, there is no fault, and there is no result. If the sweep had
-  already finished, the message says so and the toolhead is back at its
-  start. **Stop the measurement** on the web page does the same.
-* `ks estop` stops everything at once. Run `ks recover` afterwards.
-* Closing the client does not stop the measurement. It belongs to the
-  daemon, and a second client sees it too.
-
-Commands you send during a measurement wait and run afterwards, from
-wherever the measurement left the toolhead. `clear-queue` drops them, and
-`estop` cancels them. A print started during a measurement is refused;
-one sent before the measurement began runs after it.
-
-### If it refuses
-
-| the message contains | do this |
-|---|---|
-| `not homed` | Home the axis. |
-| `towards its maximum first`, `towards its minimum first` | The sweep, a stop during it and a 1 mm margin do not fit there. Move by the amount the message names. |
-| `reaches … mm/s, above the velocity limit` | A stop early in the sweep is faster than the sweep itself (30.5 mm/s on the default range). Start higher, with the `--from` the message names; a lower `--max-accel` does not help. Or raise the axis's `max-velocity` if it is set very low. |
-| `axis is too short` | Start higher, with the `--from` the message names. If it names none, the axis cannot be measured over that range. |
-| `less than one microstep` | Raise `resonance-test max-accel`, or the `--max-accel` you gave, or lower `--to`, as the message says. |
-| `did not answer its configuration` | The sensor is missing, unplugged, or not in the board's firmware. |
-| `no accelerometer measures` | Name the sensor in `resonance-test`. |
-| `may only narrow`, `may only lower` | The option goes beyond the config; change the config instead. |
-| `above its max-accel` | Lower `resonance-test max-accel`. |
-| `this firmware image has no accelerometer` | Build the board's firmware with the accelerometer. |
-| `bus error`, `sent nothing for 500 ms` | Check the sensor's cable. |
-| `do not follow the motion`, `follows the motion at only` | Check that the sensor is fixed firmly to what moves, and check the wiring. |
-| `no resonance found between` | Widen the range. |
-| `no usable response above` | Check the mounting, and try a higher `max-accel`. |
-| `check the accelerometer's range setting` | If you narrowed the range, the resonance may simply lie above it: measure the full range. |
-| `too many lost samples`, `cannot be lined up with the motion` | See "Sample rates on CAN" below. |
-| `an eddy probe calibration session is open` | Run `eddy accept` or `eddy abort` first. |
-
-### Sample rates on CAN
-
-For a sensor on a CAN toolhead, use `sample-rate 1600` (the default) on a
-1 Mbit/s bus and 800 on a 500 kbit/s bus. Those are the rates known to
-fit. Above them, expect lost samples, or samples that arrive too late to
-be lined up with the motion, and a refused measurement. The message then
-names the rate that fits your bus, for example "set resonance-test
-sample-rate to 800 (the highest rate known to fit a 500 kbit/s bus)".
-
-### Recording an accelerometer at rest
-
-`ks accel record` streams one accelerometer for a while and summarises
-what arrived. Nothing moves, and the motors may be released. Use it to
-check a sensor and its link before you measure.
-
-```sh
-ks accel record toolhead --rate 1600 --range 16 --seconds 60 rest.csv
-```
-
-| option | values | default |
-|---|---|---|
-| `NAME` | the accelerometer, named as in the config | |
-| `--rate HZ` | 800, 1600 or 3200 (the LIS2DW12 has no 3200) | 1600 |
-| `--range G` | 2, 4, 8 or 16 | 16 |
-| `--seconds S` | above 0, at most 120 | 10 |
-| `FILE` | write every sample and read to this CSV file | none |
-
-A rate or range the device refuses is reported as refused, with the
-device's reason: 3200 Hz on a LIS2DW12, a rate too fast for its CAN bus,
-a wrong chip. `abort` ends a recording early and keeps what it has. A
-recording is refused during a print, and while it runs every move, a
-measurement and a print are refused. If the answer is lost because the
-connection dropped, the recording is still kept: the API's `accel.data`
-with `id` 0 reads the latest one.
-
-The summary has these parts:
-
-* **Configuration**: the chip and its id, the rate and range, how long it
-  ran and how it ended.
-* **Counts**: samples; batches by status (`ok`, `overflow`, `bus error`
-  and so on); gaps in the sample indices, with the samples lost and how
-  many of them the device dropped itself; the chip's FIFO overflows; and
-  refused batches.
-* **Per axis**: the mean and the RMS about the mean in g, which is the
-  noise at rest; the lowest and highest raw word; and how many low bits
-  are zero in every raw word. A LIS2DW12 shows 2, because its 14-bit
-  words are left-justified.
-* **Sample timing**: a fit of sample time over the whole stream and, when
-  there were overflows, over each stretch between them. It is made of
-  lines over a few seconds each, joined together, because a chip's rate
-  can wander. For each fit it gives the mean of device ticks per
-  sample and of the real rate in Hz, the reads used and
-  those left out as late, the longest that a sample waited in the chip for
-  the device to look (`spread`, about a sample period), and how far a
-  sample's time can be off, in ticks and in milliseconds. That is 0.1 to
-  0.4 ms for most chips, and up to half a sample period and 0.35 ms for
-  one within 0.2 % of its nominal rate. With overflows, the fit over
-  the whole stream is one line through all of it and says little.
-* **Clocks**: each device's clock model uncertainty at the start, at the
-  end and at most, with the time of the most, the accelerometer's device
-  first. These are read every 50 ms during the recording.
-* **Alignment bound**: computed as a measurement computes it, so that it
-  can be compared with a refusal such as "bound 15.5 ms". It is the sum
-  of three terms, which the line prints in ms: the worst sample's fit
-  error, the accelerometer device's clock uncertainty at that sample,
-  and the largest clock uncertainty among the devices whose motors move
-  X or Y. A measurement refuses above 3 ms and names the larger term:
-  "the timing fit" (the chip's rate changes too fast, or its reads came
-  too irregularly) or "the clock model of device X". The motion devices'
-  term is that of the time when motion was sent. The accelerometer
-  device's can be lower than the most under "Clocks", because the clock
-  answers of the next seconds tell more about a moment than those before
-  it. The bound also has 0.14 ms for the time between the device's count
-  of the samples and its first read, which nothing shows.
-
-With a FILE, it also writes every sample, and every read that the fit
-uses, as CSV with the columns `kind,index,tick,x,y,z,residual,late`:
-
-| kind | index | tick | x, y, z | residual | late |
-|---|---|---|---|---|---|
-| `sample` | the sample's index from the start of the stream | device tick from its stretch's fit | raw words as the chip gave them | | |
-| `read` | the index of the newest sample in the chip when the device looked | device tick of the read | | ticks from that sample to the look | `1` if left out as late |
-
-A field is empty where there is no value: the `tick` of a sample, and the
-`residual` and `late` of a read, in a stretch without a fit. The device
-tick rate is in the summary, so ticks convert to seconds.
+[Accelerometer](19e-accelerometer.md#measuring-resonances) describes the
+sensor, the measurement and how to read its result. Without a sensor,
+print the [ringing tower](12-macros.md#ringing-tower) instead.

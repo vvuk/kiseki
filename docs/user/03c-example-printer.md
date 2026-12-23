@@ -327,9 +327,7 @@ bed and reads the height there, without descending.
 This config has no `bed-mesh` node, so the printer measures single
 points but does not compensate for an uneven bed.
 
-More: [The eddy probe](03h-probes-and-bed-levelling.md#the-eddy-probe),
-[A probe on its own board](03h-probes-and-bed-levelling.md#a-probe-on-its-own-board-the-btt-eddy-usb)
-and [Probing](03h-probes-and-bed-levelling.md#probing).
+More: [Eddy probe](19a-eddy-probe.md) and [Probing](03h-probes-and-bed-levelling.md#probing).
 
 ## The heaters
 
@@ -485,4 +483,4 @@ eddy-probe "probe" { offset x=-38 y=-12; }
 such a file works. The next steps are to build the firmware for each
 device ([Building firmware](04-building-firmware.md)), write it to the
 boards ([Flashing](05-flashing.md)) and calibrate the probe
-([Calibration](09-calibration.md)).
+([Calibrating the eddy probe](19a-eddy-probe.md#calibrating-the-eddy-probe)).

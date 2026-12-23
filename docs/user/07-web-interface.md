@@ -276,12 +276,12 @@ The Calibrate tab guides you through two procedures, one section each:
 * **Eddy probe**: the calibration that lets an eddy probe home Z, with
   buttons for the Z moves, and Home X Y and Move to centre (X and Y to
   the middle of their limits) before it starts. See
-  [Calibrating the eddy probe](09-calibration.md#calibrating-the-eddy-probe).
+  [Calibrating the eddy probe](19a-eddy-probe.md#calibrating-the-eddy-probe).
 * **Resonance**: measuring each axis's resonance for input shaping,
   described below. The address `#/calibrate?section=resonance` opens
   the tab at this section. The
   procedure itself is in
-  [Measuring resonances](09-calibration.md#measuring-resonances).
+  [Measuring resonances](19e-accelerometer.md#measuring-resonances).
 
 Z tilt and the bed mesh are run from the Bed mesh panel or the console
 ([Z tilt and bed mesh](09-calibration.md#z-tilt-and-bed-mesh)).

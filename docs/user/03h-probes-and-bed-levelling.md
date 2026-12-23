@@ -1,176 +1,23 @@
 # 3h. Probes and bed levelling
 
-This page describes how a printer measures its bed: the two kinds of
-probe, the `probing` node that says how one point is measured, and the
-two procedures built on it, `bed-mesh` and `z-tilt`. Read
-[Motion](03f-motion.md) first; a probe is the endstop of the Z axis.
-The snippets come from
+This page describes how a printer measures its bed: the `probing` node
+that says how one point is measured, and the two procedures built on it,
+`bed-mesh` and `z-tilt`. Read [Motion](03f-motion.md) first; a probe is
+the endstop of the Z axis. The snippets come from
 `configs/printers/ender3-skr-mini-test-fixture.kdl` unless the text says
 otherwise.
 
 ## Kinds of probe
 
-Kiseki knows two kinds of probe, and the Z axis homes against one of
-them.
+Z has one endstop, and a printer homes, meshes and levels with the one
+kind of probe that its Z axis names. Each kind has a page that says how
+to set it up:
 
-An *eddy-current probe* measures the distance to a metal bed with a
-coil, without touching it. It has a node of its own, `eddy-probe`, and
-the Z axis names it with `endstop eddy-probe="..."`.
-
-A *switch probe* is a switch that closes when it touches the bed, such
-as a nozzle that presses on a sensor or a probe pin on a lever. It is an
-ordinary endstop on a board input, and has no node of its own.
-
-Z has one endstop, so a printer homes, meshes and levels with the one
-kind of probe that its Z axis names.
-
-## The eddy probe
-
-Kiseki supports the LDC1612 sensor. In the test config the probe is
-wired to the SKR's `EXP1` header and is Z's endstop:
-
-```kdl
-axis "z" {
-    position-min 0
-    position-max 250
-    endstop eddy-probe="eddy"
-    max-velocity 5
-    max-accel 100
-    homing {
-        direction "min"
-        speed 5
-        retract 2
-        xy-position 117.5 117.5
-    }
-}
-
-i2c-bus "probe" scl="main:EXP1.4" sda="main:EXP1.5" {
-    speed-khz 400
-}
-
-eddy-probe "eddy" bus="probe" {
-    chip "ldc1612" address=0x2a channel=0
-    reference-clock "external" hz=12_000_000
-    fin-divider 2
-    fref-divider 1
-    drive-current 15
-    sample-rate 250
-    deglitch "10mhz"
-    offset x=0 y=0
-    home-trigger-height 2
-    far-flags "amplitude-high"
-    calibrate { height 5; step 0.1; speed 2; }
-}
-```
-
-`i2c-bus` declares the bus the sensor is on, by its two pins; see
-[Buses](03e-devices-and-links.md#buses).
-
-In the `eddy-probe` node, `chip` gives the sensor's I2C address and
-channel, and `reference-clock` the frequency of the clock on the coil
-board. `offset` is the position of the coil's centre relative to the
-nozzle. `home-trigger-height` is the height above the bed at which the
-probe stops the Z descent; Z then backs off by `retract`. `calibrate` sets the range and the steps of the
-calibration, which you run once before Z can home; see
-[Calibrating the eddy probe](09-calibration.md#calibrating-the-eddy-probe).
-The other values, and the reasoning behind them, are in
-[`docs/eddy-probe.md`](../eddy-probe.md).
-
-A printer has one `eddy-probe`.
-
-## A probe on its own board: the BTT Eddy USB
-
-The BTT Eddy USB is an eddy probe on a board of its own, an RP2040 with
-an LDC1612 sensor and a thermistor beside the coil, on its own USB
-cable. It runs Kiseki firmware as a second device that does nothing but
-probe. When Z homes, the host passes the probe's trigger on to the
-mainboard. From `configs/printers/ender3-skr-mini-eddy.kdl`:
-
-```kdl
-device "eddy" board="btt-eddy-usb" {
-    link "usb" id="eddy"
-    max-clock-uncertainty-us 350
-}
-
-axis "z" {
-    endstop eddy-probe="probe"
-    homing { direction "min"; speed 5; retract 2; xy-position 117.5 117.5; }
-    ...
-}
-
-i2c-bus "ldc-i2c" from="eddy:LDC-I2C-BUS"
-
-eddy-probe "probe" from="eddy:LDC" bus="ldc-i2c" {
-    fin-divider 2
-    fref-divider 1
-    drive-current 15
-    sample-rate 250
-    deglitch "10mhz"
-    offset x=-40 y=-10
-    home-trigger-height 2
-    calibration-xy 117.5 117.5
-    far-flags "amplitude-high"
-    calibrate { height 5; step 0.1; speed 2; }
-}
-
-temperature-sensor "coil" sensor="eddy:TH0" { sensor-type "ntc-100k-3950"; }
-```
-
-The board file already describes the probe, `LDC`, and its I2C bus,
-`LDC-I2C-BUS`. `from="eddy:LDC"` takes the probe's settings from there, and
-each child you write replaces the board's value. The bus must still be
-declared and named with `bus=`, because the device opens only a bus the
-config declares. To change the bus speed or the pull-ups, put them on
-that same `i2c-bus` node; do not add a second one:
-
-```kdl
-i2c-bus "ldc-i2c" from="eddy:LDC-I2C-BUS" { speed-khz 100; internal-pull-ups #true; }
-```
-
-Keep both dividers as shown. With this board's 12 MHz clock and a coil
-near 3.1 MHz, `fin-divider 1` is outside the sensor's limits, and the
-check does not warn about it. Copy `sample-rate`, `deglitch` and
-`far-flags` from the example too. [`docs/eddy-probe.md`](../eddy-probe.md)
-explains them.
-
-The thermistor beside the coil reads about 11 °C above room temperature
-for a reason not yet known; [Hardware status](14-hardware-status.md)
-advises against relying on it.
-
-To finish the device:
-
-* build and flash its firmware with `--device eddy`; see
-  [Building firmware](04-building-firmware.md) and
-  [Flashing](05-flashing.md#rp2040-rom-bootloader);
-* calibrate the probe; see
-  [Calibrating the eddy probe](09-calibration.md#calibrating-the-eddy-probe).
-
-## A switch probe
-
-A switch probe is written as the Z axis's endstop, on the board input
-its switch is wired to, with a `probe-offset` beside it. From
-`configs/printers/trident-manta-ebb36.kdl`, whose nozzle is the probe:
-
-```kdl
-axis "z" {
-    endstop "tool:ENDSTOP-PB6" trigger="high"
-    probe-offset x=0 y=0
-    homing {
-        direction "min"
-        position -0.2
-        speed 5
-        second-speed 2
-        retract 3
-        xy-position 150 100
-    }
-}
-```
-
-`probe-offset` is the position of the probe relative to the nozzle, in
-mm. The bed mesh and Z tilt need it, to know where on the bed each
-reading was taken. `position` is the Z position at the moment the switch
-closes. Here the switch closes 0.2 mm after the nozzle touches the bed,
-so the trigger is at −0.2 and Z 0 is the touch.
+| probe | in `axis "z"` | page |
+|---|---|---|
+| an eddy-current probe, which measures the distance to a metal bed without touching it | `endstop eddy-probe="..."` | [Eddy probe](19a-eddy-probe.md) |
+| a load cell, which feels the nozzle touch the bed | `endstop load-cell="..."` | [Load cell](19b-load-cell.md) |
+| a switch that the bed triggers | `endstop "main:..."` with a `probe-offset` | [Endstops and switch probes](19c-endstops-and-switch-probes.md#a-switch-probe) |
 
 ## Probing
 
@@ -197,29 +44,17 @@ and you write the setting for yours:
   travel and for the readings; nothing descends. The default is 3. With
   the default calibration height of 5 mm, `scan-height` must lie between
   1.5 and 4 mm, so that every reading falls inside the calibration.
-* A switch probe uses `lift`, the height it travels at and starts each
-  descent from. The default is 5.
+* A switch probe or a load cell uses `lift`, the height it travels at and
+  starts each descent from. The default is 5.
 
 Writing the other one, or both, is an error. Each procedure checks that
 its readings stay inside the calibration: the bed mesh and Z tilt when
 the config loads and again when they run, `probe-at` when it runs.
 
-### The travel guard
-
-With an eddy probe, the coil watches the bed while the toolhead travels
-between points. A travel stops, and the command is refused, when the bed
-comes closer to the nozzle than a *guard height*. Two `probing` settings
-shape it. `guard-slope` is the bed slope it must cover, in percent, 2.5
-by default. `guard-height` is the nearest the bed may come, in mm. Each
-move uses the larger of the two. The defaults need no line in the
-config.
-
-If your `scan-height` cannot cover the slope, the config is refused and
-the message says which `scan-height` would. For the Ender 3 with the
-Eddy USB, 2.5 % fits `scan-height 2.5`, and 3 % needs 2.65.
-`guard-height "off"` turns the guard off and leaves the nozzle
-unprotected against a bed that is out of level. Use it only when clips,
-screws or magnets under the sheet stop the travels falsely.
+With an eddy probe, the coil also watches the bed during the travels and
+stops one that would come too close. `guard-slope` and `guard-height`
+set how close; see
+[The eddy travel guard](19a-eddy-probe.md#the-eddy-travel-guard).
 
 ## Bed mesh
 
@@ -286,8 +121,8 @@ correction, and with an eddy probe refuses a slope steeper than
 `guard-slope` (2.5 % by default). How to run it:
 [Z tilt and bed mesh](09-calibration.md#z-tilt-and-bed-mesh).
 
-With a switch probe, the probe touches the bed at each point. With an
-eddy probe, it reads each point without touching, at `scan-height`, and
+With a switch probe or a load cell, the probe touches the bed at each
+point. With an eddy probe, it reads each point without touching, at `scan-height`, and
 the coil measures at the point plus the probe's `offset`. Z must then
 home at an `xy-position`.
 

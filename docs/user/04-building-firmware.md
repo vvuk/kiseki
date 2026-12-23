@@ -166,7 +166,7 @@ config, such as a speed, a current or a heater's limits, does not.
 
 The Trident config in `configs/printers/` declares no accelerometer, so
 its toolhead image cannot read one. Before
-[measuring resonances](09-calibration.md#measuring-resonances) on it,
+[measuring resonances](19e-accelerometer.md#measuring-resonances) on it,
 add these two lines to the config, then build and flash the toolhead
 again (`ks-fw flash ... --device tool`):
 

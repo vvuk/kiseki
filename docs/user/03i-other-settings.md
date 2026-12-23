@@ -59,9 +59,6 @@ A long body can live in a file of its own, with
 
 ## Accelerometer and resonance test
 
-An accelerometer on the toolhead lets Kiseki measure the frequencies
-that input shaping needs. Three nodes declare it:
-
 ```kdl
 spi-bus "accel" from="tool:SPI2-BUS"
 accelerometer "toolhead" from="tool:ADXL345" bus="accel"
@@ -71,22 +68,10 @@ resonance-test {
 }
 ```
 
-`accelerometer` takes a sensor that the board file describes, with
-`from=`, on an [SPI bus](03e-devices-and-links.md#buses) that the config
-declares. The sensor is an ADXL345 or a LIS2DW12, on a board with an
-STM32G0 or STM32F103 chip, or
-[on the printer's own computer](03e-devices-and-links.md#a-sensor-on-the-printers-own-computer).
-A device takes one accelerometer.
-
-`resonance-test` says which sensor measures which axis, and bounds the
-test: `max-accel` is the strongest shake it may use, `frequency-range`
-the band it sweeps (5 to 130 Hz by default), and `sample-rate` the
-sensor's rate (1600 Hz by default).
-
-The firmware of the sensor's board must be built with the accelerometer,
-which `ks-fw` does when the config has the node.
-[Measuring resonances](09-calibration.md#measuring-resonances) explains
-how to run the test and read its result.
+An accelerometer lets Kiseki measure the frequencies that input shaping
+needs. `accelerometer` names the sensor, and `resonance-test` says which
+sensor measures which axis and bounds the test. They are described in
+[Accelerometer](19e-accelerometer.md#setting-it-up).
 
 ## Mirror pins for a logic analyser
 

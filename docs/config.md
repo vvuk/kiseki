@@ -1196,7 +1196,7 @@ load-cell "nozzle" from="toolhead:HX711" {
 
 The daemon configures the load cell at bring-up and at every recover;
 until then the device reads nothing (PD_SCK stays low). `LOAD_CELL_READ`
-summarises its raw readings ([user/11-supported-gcode.md](user/11-supported-gcode.md#load-cells)).
+summarises its raw readings ([user/19b-load-cell.md](user/19b-load-cell.md)).
 The readings of reads and approaches are on the monitor feed and in
 recordings: the web's Load cell panel charts them
 ([monitor.md](monitor.md)). A sequence that holds the machine longer
@@ -1248,7 +1248,7 @@ axis "z" {
 ### Accelerometer and resonance test
 
 For `resonance.check` and `resonance.measure`
-([user/09-calibration.md](user/09-calibration.md#measuring-resonances),
+([user/19e-accelerometer.md](user/19e-accelerometer.md#measuring-resonances),
 [host-architecture.md](host-architecture.md) "Resonance excitation").
 
 ```kdl
@@ -1290,8 +1290,8 @@ resonance-test {
   is accepted with a warning that it is expected to lose samples
   (counted), and a queued move may then fault with "clock model too poor":
   use the lower rate.
-* Simulator example: `configs/sim/corexy-accel-ebb36.kdl`. The real
-  printer configs declare none yet.
+* Examples: `configs/sim/corexy-accel-ebb36.kdl` on the simulator, and
+  `configs/printers/sovol-zero.kdl`.
 
 ### Analyser mirror pins (`stepper-mirror`)
 
