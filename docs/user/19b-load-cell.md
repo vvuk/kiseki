@@ -7,8 +7,6 @@ the two first touched. There is no offset between probe and nozzle, and
 it works on any bed material.
 
 Kiseki reads load cells through the HX711 chip. A board has at most one.
-Homing and probing with a load cell have not yet been tested on a
-printer.
 
 ## What you need
 

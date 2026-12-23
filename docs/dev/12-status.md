@@ -19,16 +19,14 @@ time, as part of the test suite. The tables below do not repeat that.
 
 ## Printers
 
-Two printers print with Kiseki.
-
 The **Sovol Zero** is a CoreXY machine with two boards. Its main board is
 on USB and also serves as the CAN adapter for the toolhead board. Z homes
-on the toolhead's eddy probe. It has printed a number of objects, with
-both `burst` and `precise-dma` step output. Its config is
+on the toolhead's eddy probe. It prints with both `burst` and
+`precise-dma` step output. Its config is
 `configs/printers/sovol-zero.kdl`.
 
 The **Ender 3** has a BTT SKR Mini E3 V3.0 and a BTT Eddy USB probe,
-both on USB. It has printed simple test objects. Its config is
+both on USB. Its config is
 `configs/printers/ender3-skr-mini-eddy.kdl`.
 
 The **Voron Trident**, with a Manta M8P and two EBB36 toolhead boards, is
@@ -213,7 +211,7 @@ Image sizes and their budgets are in "Size" in
 | `ks-tui` | built: the shell, the emergency stop (Ctrl-\ twice, or the STOP chip clicked twice), every tab, layouts from 200 x 60 down to the compact view, light and dark themes, 24-bit, 256, 16 and no colour, ASCII, the mouse, the `tui.kdl` settings file, Sixel, kitty and iTerm2 pictures of the mesh and the zoomed charts (untested on a graphics terminal) | user guide, [The terminal interface](../user/08-terminal-interface.md) |
 | `ks-gui`, the touchscreen front end on the Linux framebuffer, built on Slint | tested: the session with reconnection, the glance (from 120 x 120), small, medium, large and strip layouts, the settings file's `layout` block with panel sizes measured and `--check-settings` against the display, rotation by quarter turns for the picture and the touches, a BGR channel order, the performance levels, Home, Heat with the number pad and presets, Move, the live tune, Files, the macros, More, Calibrate, the settings file `gui.kdl`, the questions, the two-tap emergency stop on its own thread and connection with a guard over the controls near it, the halt banner, dimming, touch input from an input event device, the release package with its licences and the service unit. Tested on a 480 x 272 panel with a touch panel: the framebuffer, touch input, rotation, the stop, dimming and the backlight, reconnection, the user unit. Not run on hardware: the BGR channel order, scrolling by finger, the system unit and the text console, the packaged aarch64 binary, frame times on a Raspberry Pi | `crates/kiseki-gui/README.md`, `docs/user/17-touchscreen-interface.md` |
 | `ks monitor` | built (on a terminal it starts `ks-tui`'s Monitor tab) | `docs/monitor.md` |
-| `ks-moonraker` | built; not yet tried with a real Fluidd or Mainsail | user guide, [Fluidd and Mainsail](../user/16-moonraker-shim.md) |
+| `ks-moonraker` | built | user guide, [Fluidd and Mainsail](../user/16-moonraker-shim.md) |
 | `ks-device` | tested, except `home`, `sync-toggle` and CAN | user guide, [Talking to a device](../user/13-talking-to-a-device.md) |
 
 ## Building and flashing

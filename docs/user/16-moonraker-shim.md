@@ -6,11 +6,9 @@ of the web front ends written for Klipper, Fluidd or Mainsail,
 `ks-moonraker` lets you. It serves a Moonraker-compatible API in front of
 the Kiseki daemon, and translates each request into the daemon's own.
 
-`ks-moonraker` has not yet been tried with a real Fluidd or Mainsail. It
-answers the requests these front ends are known to send, but pages may
-be blank or wrong in ways that only a real browser session will show. If
-you need a web interface you can rely on, use Kiseki's own. If you try
-`ks-moonraker`, read [Limits](#limits) first.
+`ks-moonraker` answers the requests these front ends are known to send,
+but not the whole Moonraker API, so some pages may be blank or
+incomplete. [Limits](#limits) lists what is missing.
 
 ## Running it
 

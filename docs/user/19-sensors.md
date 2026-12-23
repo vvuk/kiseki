@@ -48,6 +48,4 @@ There is no support for a filament runout or filament motion sensor, for
 a probe that needs a command to deploy (a servo or a BLTouch), or for
 thermocouples and other temperature sensors with a converter chip of
 their own. A sensor needs a board that Kiseki knows how to read it on.
-Each page names the boards that qualify, and
-[Hardware status](14-hardware-status.md) says which sensors have been
-used on a real printer.
+Each page names the boards that qualify.

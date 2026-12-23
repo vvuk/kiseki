@@ -5,8 +5,7 @@ moves until the carriage meets the end of its travel, and the stepper
 driver reports that the motor has stalled. Kiseki takes that report as
 the endstop.
 
-It works on X, Y and Z, but it cannot measure the bed. It has not yet
-been tested on a printer.
+It works on X, Y and Z, but it cannot measure the bed.
 
 ## What you need
 

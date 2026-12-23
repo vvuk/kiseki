@@ -138,8 +138,6 @@ the bed at each point. These settings of the
 To see how well a probe repeats, set `samples` to 5 and run `ks probe-at`
 a few times. It prints each measurement and their spread.
 
-Bed probing with a switch has not yet been tested on a printer.
-
 ## Commands
 
 | command | what it does |

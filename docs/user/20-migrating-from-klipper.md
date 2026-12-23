@@ -1,26 +1,22 @@
 # 20. Migrating from Klipper
 
-This chapter is for someone whose printer runs Klipper or Kalico today
-and who wants to run it with Kiseki. It says how to find out whether
-Kiseki can drive the printer, how to turn a `printer.cfg` into a Kiseki
-config, what becomes of your macros and calibration values, how to move
-the boards, and how to go back.
+This chapter covers moving a printer from Klipper or Kalico to Kiseki:
+which hardware is supported, how the sections of `printer.cfg` translate
+to a Kiseki config, which macros and calibration values carry over, how
+to flash the boards, and how to go back.
 
-The two programs are separate. Kiseki does not read `printer.cfg`, and
-there is no converter: you write the new config by hand with the old one
-beside you. What this chapter says about Klipper is general knowledge.
-Where a detail matters, check it in Klipper's own documentation.
-[Compared with Klipper](15-compared-with-klipper.md) explains how the two
-designs differ.
+Kiseki does not read `printer.cfg`, and there is no converter, so the
+config is written anew. [Compared with Klipper](15-compared-with-klipper.md)
+explains how the two designs differ.
 
-Kiseki is young, and two printers print with it so far. Read
-[Safety and limits](02-safety-and-limits.md) first, and keep the backup of
-your boards.
+> **Warning:** Kiseki is an early project. Read
+> [Safety and limits](02-safety-and-limits.md) first, and keep the backup
+> of your boards.
 
 ## Can Kiseki run your printer?
 
-Go through this list before you change anything. If your printer needs
-something from the right-hand column, stay with Klipper for now.
+A printer that needs something from the right-hand column cannot run
+Kiseki.
 
 | | supported | not supported |
 |---|---|---|
@@ -35,8 +31,8 @@ something from the right-hand column, stay with Klipper for now.
 | filament | | runout and motion sensors, `M600` |
 | heater control | on/off, PID, or a model of the heater | |
 
-Many of the supported features have not yet run on a real printer.
-[Hardware status](14-hardware-status.md#features) says which.
+[Hardware status](14-hardware-status.md#features) lists the state of each
+feature.
 
 ## The move, step by step
 
@@ -256,8 +252,7 @@ If you use the first row on a board that turns out not to have Katapult,
 the run fails with nothing written. Switch the board off and on, and it
 runs Klipper again.
 
-Moving a board from Klipper, its backup and its restore have not yet been
-tested on a real board, so keep a Klipper image at hand.
+Keep a Klipper image for each board at hand, besides the backup.
 
 If the mainboard is the CAN adapter, flash it first. Set up the CAN
 interface again ([A mainboard as the CAN adapter](03j-can-adapter.md)),
@@ -476,7 +471,7 @@ the same port, 7125, so stop Moonraker first. It also translates
 `PAUSE`, `RESUME`, `CANCEL_PRINT`, `M112`, `RESTART` and
 `FIRMWARE_RESTART` from the front end's buttons.
 [Fluidd and Mainsail](16-moonraker-shim.md) says how to run it and what
-does not work. It has not yet been tried with a real front end.
+does not work.
 
 Kiseki also has a [web interface](07-web-interface.md) and a
 [touchscreen interface](17-touchscreen-interface.md) of its own.

@@ -13,8 +13,7 @@ examples. It assumes you know the printer config
 ([Printer configuration](03-printer-configuration.md)) and the G-code
 commands ([Supported G-code](11-supported-gcode.md)).
 
-Macros have not yet been run on a real printer. Watch the first run of a
-new macro that moves the toolhead.
+Watch the first run of a new macro that moves the toolhead.
 
 ## A first macro
 
@@ -618,10 +617,6 @@ frequency of X and Y with a test print and a ruler. The result is the
 | `RINGING_TOWER` | Prints a tower with input shaping off, in bands of rising speed. |
 | `RINGING_RESULT` | Turns a count of ripples and a length into a frequency and a config line. |
 | `SHAPER_TOWER` | Prints the tower with shaping on and a different frequency in each band, to compare. |
-
-These towers have not yet been printed on a real printer. The simulator
-shows the planned moves but not the ripples, so how well the ripples can
-be read on a real print is not yet known.
 
 ### How it works
 

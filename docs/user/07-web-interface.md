@@ -783,8 +783,7 @@ too. When the daemon cannot flash a device, the button is disabled and
 says why.
 [Flashing from the Setup page](05-flashing.md#flashing-from-the-setup-page)
 has the rules, the outcomes and what happens when the daemon stops
-during a flash. Flashing from the page has not yet been run on a real
-board.
+during a flash.
 
 **How to flash** shows, for each method the board has, what it needs
 and the command for flashing that device by hand at the printer's

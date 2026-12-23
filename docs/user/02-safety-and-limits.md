@@ -4,13 +4,11 @@ This chapter says what Kiseki does to keep a printer safe, what it cannot
 protect against, and the limits of the firmware. Read it before you
 connect a motor or a heater to a board running Kiseki.
 
-Kiseki is young. The protections described here run on the simulator
-with every change to the code, but few of them have yet been provoked on
-a real board. In particular, no thermal fault has yet been triggered on
-real hardware; [Hardware status](14-hardware-status.md) says what has
-been tested. For now, stay near the printer while it runs. Printing
-unattended also needs a thermal fuse or another hardware cut-off on every
-heater, as with any firmware.
+Kiseki is an early project, so stay near the printer while it runs.
+Printing unattended also needs a thermal fuse or another hardware cut-off
+on every heater, as with any firmware.
+[Hardware status](14-hardware-status.md) lists the state of each board and
+feature.
 
 ## Faults
 

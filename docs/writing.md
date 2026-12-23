@@ -34,12 +34,14 @@ each problem's issue number.
 tests and its hardware-test issue. Do not write "component tests only" or
 "driven on the simulator with fake bootloaders" in a manual.
 
-**Say "not tested" once, plainly.** Everything that is built runs on the
-simulator, so that is never worth saying. Some of it has not yet run on a
-real printer. The status chapters record which. In another chapter,
-mention it only where the reader's safety or an hour of their time
-depends on it, in an ordinary sentence: "This has not yet been tested on
-a printer." No capitals, no bold, no repetition.
+**No maturity disclaimers.** Whether a feature has run on a real printer
+is recorded in the tables of the status chapters and nowhere else. Do not
+write "this has not yet been tested on a printer", how many printers use
+Kiseki, or where the author's knowledge comes from. Where the reader has
+to take care, say what to do: "Watch the first run of a new macro." That
+Kiseki is an early project is said in the introductions, in those words.
+The "Status" section of `README.md`, the owner's own list of printers, is
+exempt.
 
 **No promises.** Describe unbuilt things only in a proposal or in the
 status chapter's list of designs. Elsewhere, at most one sentence saying

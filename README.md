@@ -25,8 +25,8 @@ documentation is better than no documentation.
 
 ## Status
 
-Kiseki is young, and meant for people willing to test it. As of December 2026,
-a stock Sovol Zero and an Ender 3 with a BTT SKR Mini are printing with it. A
+Kiseki is an early project, meant for people willing to test it. As of
+December 2026, a stock Sovol Zero and an Ender 3 with a BTT SKR Mini are printing with it. A
 Trident with a BTT Manta main board and an EBB36 toolhead are coming next (working,
 actually, but I need to rebuild the toolhead for other reasons). I'll be looking
 at a SV08 next (so Voron 2.4-like), as well as a SV06 ACE (dual-Z bedslinger).

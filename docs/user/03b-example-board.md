@@ -395,8 +395,8 @@ boards:
 | `sovol-zero-toolhead` | the Sovol Zero's toolhead board |
 
 Board files also exist for the Octopus V1.1 with an F407, F429 or F446,
-and for the two boards of the Sovol SV06 ACE. [Hardware status](14-hardware-status.md) says which
-boards have run a printer.
+and for the two boards of the Sovol SV06 ACE.
+[Hardware status](14-hardware-status.md) lists the state of each board.
 
 [Where board files are found](03d-your-own-printers-file.md#where-board-files-are-found)
 gives the directories that the programs search.

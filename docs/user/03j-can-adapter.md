@@ -17,9 +17,7 @@ the same kind of interface a candleLight gives.
 
 This works on STM32H723 and STM32H750 mainboards whose board file has a
 CAN link: the BTT Manta M8P V2.0, the BTT Octopus V1.1 with the H723, and
-the Sovol Zero's main board. It has been used on the Sovol Zero. It has
-not yet been tested on the Manta or the Octopus; keep a USB CAN adapter
-at hand when you first try it there.
+the Sovol Zero's main board.
 
 From `configs/printers/sovol-zero.kdl`:
 
@@ -102,12 +100,9 @@ Then run `sudo systemctl enable --now systemd-networkd`. After a reset
 of the board, `ip -details link show can0` shows `UP`, `bitrate 1000000`
 and `qlen 128` without any step by hand.
 
-> **Note:** this setup, and the variants under
-> [Bridge details](#bridge-details), have not yet been tested on a
-> printer: neither the udev properties the `.link` file matches nor a
-> boot without a carrier. If the `.link` file does not take effect, match
-> on `Driver=gs_usb` instead of `Property=`; that form matches a
-> candleLight too.
+If the `.link` file does not take effect, match on `Driver=gs_usb`
+instead of `Property=`; that form matches a candleLight too.
+[Bridge details](#bridge-details) describes other variants of this setup.
 
 **While the interface is gone**, because the mainboard reset or its cable
 was pulled, the toolhead's link is lost. The machine faults with

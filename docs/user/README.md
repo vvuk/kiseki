@@ -10,11 +10,9 @@ You can try all of it without a printer. Kiseki includes a simulator
 that runs a complete printer on your computer, and
 [Getting started](01-getting-started.md) begins there.
 
-Kiseki is young. Two printers print with it, and some features have not
-yet been used on a real machine.
-[Hardware status](14-hardware-status.md) says which. Read
-[Safety and limits](02-safety-and-limits.md) before you connect motors
-or heaters.
+> **Warning:** Kiseki is an early project. Read
+> [Safety and limits](02-safety-and-limits.md) before you connect motors
+> or heaters.
 
 [![Discord](https://img.shields.io/badge/Discord-join%20the%20chat-5865F2?logo=discord&logoColor=white)](https://discord.gg/E65Nm6PwWa)
 
@@ -78,7 +76,7 @@ Questions, test reports and discussion go on the
 | 11 | [Supported G-code](11-supported-gcode.md) | every command Kiseki accepts |
 | 12 | [Macros](12-macros.md) | writing your own G-code commands |
 | 13 | [Talking to a device](13-talking-to-a-device.md) | `ks-device`, the tool for one board |
-| 14 | [Hardware status](14-hardware-status.md) | which boards and features have run on real printers |
+| 14 | [Hardware status](14-hardware-status.md) | the supported boards and features, and their state |
 | 15 | [Compared with Klipper](15-compared-with-klipper.md) | how Kiseki's design differs |
 | 16 | [Fluidd and Mainsail](16-moonraker-shim.md) | using the Klipper web front ends with Kiseki |
 | 17 | [The touchscreen interface](17-touchscreen-interface.md) | `ks-gui`, the front end for a display on the printer |

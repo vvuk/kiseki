@@ -30,10 +30,6 @@ skip the ones that do not apply:
 The ringing tower and the pressure-advance tower are test prints made by
 macros, and [Macros](12-macros.md) describes both.
 
-Of the procedures in this chapter, only the eddy probe calibration has
-been tested on a printer so far.
-[Hardware status](14-hardware-status.md) records the others.
-
 The procedures differ in where their result goes. The eddy probe
 calibration and the load cell's delay are saved by the printer, in the
 config's *saved data*: a file

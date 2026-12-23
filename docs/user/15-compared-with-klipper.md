@@ -6,11 +6,7 @@ what Kiseki can do today, see [Hardware status](14-hardware-status.md),
 and to move a printer over, see
 [Migrating from Klipper](20-migrating-from-klipper.md).
 
-Kiseki is written without reading Klipper's code or documentation. What
-this chapter says about Klipper is general knowledge, kept broad on
-purpose. Where a detail matters to you, check it in Klipper's own
-documentation. The Kiseki side is described in full in the
-[developer guide](../dev/README.md).
+The [developer guide](../dev/README.md) describes Kiseki's design in full.
 
 Both systems divide the work the same way. A Linux host reads G-code and
 does the kinematics and the planning. The boards carry out timed

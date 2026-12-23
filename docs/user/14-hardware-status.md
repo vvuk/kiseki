@@ -1,24 +1,21 @@
 # 14. Hardware status
 
-Kiseki is young, and not every part of it has been used on a real
-printer. This chapter says which parts have. Read it before you choose a
-board, and before you rely on a feature that you cannot easily watch.
+This chapter gives the state of the boards and features that Kiseki
+supports. Read it before you choose a board.
 
-Everything this guide describes is built and runs on the simulator. Here,
-*tested* means that it has also run on a real printer or board, and
-*not tested* means that it has not yet.
+Everything listed here is built and runs on the simulator. *Tested* means
+that it has also run on a printer or board.
 
 ## Printers
 
-Two printers print with Kiseki.
+The tested printers are:
 
 | printer | boards | config |
 |---|---|---|
 | Sovol Zero | its own main board on USB; its toolhead board on CAN, through the main board | `configs/printers/sovol-zero.kdl` |
 | Ender 3 | BTT SKR Mini E3 V3.0 and BTT Eddy USB, both on USB | `configs/printers/ender3-skr-mini-eddy.kdl` |
 
-The Sovol Zero has printed a number of objects. The Ender 3 has printed
-simple test objects. Both home Z with an eddy probe.
+Both home Z with an eddy probe.
 
 ## Boards
 
@@ -41,7 +38,7 @@ simple test objects. Both home Z with an eddy probe.
 | Mellow Fly SHT36 V3, Plus, Max | RP2040 | not tested; without the accelerometer and the MAX31865, and on CAN without the RGB chain |
 
 The firmware also builds for the STM32H743VI, for which there is no board
-file yet. It has not been tested.
+file yet.
 
 Seven notes on these boards:
 
@@ -63,14 +60,13 @@ Seven notes on these boards:
   printer refuses it as "not built for this config".
 * The SKR Pico has a board file and a printer config for the simulator.
   Its firmware drives the four motors and their drivers, the heaters,
-  fans, thermistors, endstops and the RGB LED. None of it has run on the
-  board yet. Flash it through the RP2040's ROM bootloader
+  fans, thermistors, endstops and the RGB LED. Flash it through the
+  RP2040's ROM bootloader
   ([Flashing](05-flashing.md#rp2040-rom-bootloader)); the board needs
   the jumper JP3 fitted to run from USB power alone.
 * The SV06 ACE has board files and a printer config for the simulator.
-  Both images build; neither has run on hardware. The toolhead
-  image is built for Katapult at 8 KiB and flashed through it over USB
-  with `cargo fw flash`; neither has run on hardware.
+  The toolhead image is built for Katapult at 8 KiB and flashed through
+  it over USB with `cargo fw flash`.
 * The Sovol SV08 boards and the Mellow Fly SHT36 V3 have board files,
   and no printer config. The SV08 toolhead's firmware builds, and
   its board file is not checked against the board: the heater's
@@ -151,12 +147,10 @@ Seven notes on these boards:
 | addressable LEDs | not tested |
 | thermal faults | not tested |
 
-About the last row: the firmware watches every
-heater and turns it off when a sensor fails, a temperature leaves its
-limits or the host goes silent
-([Safety and limits](02-safety-and-limits.md)). These reactions run on
-the simulator on every change to the code. Nobody has yet provoked one
-on a real board, so stay near the printer while it runs.
+Thermal faults are how the firmware protects a heater: it turns the
+heater off when a sensor fails, a temperature leaves its limits or the
+host goes silent ([Safety and limits](02-safety-and-limits.md)). Stay near
+the printer while it runs.
 
 ### Programs
 

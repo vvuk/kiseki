@@ -379,7 +379,7 @@ In the slicer, turn labels on:
 
 * OrcaSlicer: "Exclude objects", with the Klipper G-code flavour.
 * PrusaSlicer: "Label objects: Firmware-specific", with the Klipper
-  flavour. PrusaSlicer's output has not yet been checked against Kiseki.
+  flavour.
 
 Kiseki reads only this form of label. `; printing object` comments and
 Cura's `;MESH:` comments are ignored, and `M486` stops the print as an

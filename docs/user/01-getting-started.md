@@ -203,7 +203,7 @@ front ends.
 
 Read [Safety and limits](02-safety-and-limits.md) before you connect a
 real motor or heater. [Hardware status](14-hardware-status.md) lists the
-boards and features that have run on real printers.
+supported boards and features.
 
 Depending on your printer, you may need more than the release:
 
@@ -288,8 +288,7 @@ The steps are these.
      `ks-fw build req.zip --out images.zip` on the desktop, and
      `ks-fw import images.zip` on the printer.
 
-   Building on another machine has not yet been tested with a real
-   printer. [Building firmware](04-building-firmware.md) and
+   [Building firmware](04-building-firmware.md) and
    [Building on another machine](05-flashing.md#building-on-another-machine)
    have the details.
 

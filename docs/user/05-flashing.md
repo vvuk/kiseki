@@ -439,8 +439,7 @@ ks-fw flash --config configs/printers/sovol-sv06-ace.kdl --device main \
 ## Debug probe
 
 A debug probe writes the flash through the chip's debug port (SWD),
-without a bootloader. Flashing with a debug probe has not yet been tested
-on a board.
+without a bootloader.
 
 **What you need.** A board on USB, a probe that
 [`probe-rs`](https://probe.rs) supports, wired to the board's debug
@@ -567,11 +566,9 @@ while you plug the board in. The board appears as a USB drive named
 `RPI-RP2`. This state is called *BOOTSEL*.
 
 On the SKR Pico the schematic has the jumper JP1 for this instead: with
-JP1 fitted, plug the board in or press its reset button. The schematic
-is all this rests on; what is fitted on the JP1 footprint has not been
-checked on a board. Take JP1 off again once the drive appears: with JP1
-fitted, every reset, the one after the flash included, enters the
-bootloader again.
+JP1 fitted, plug the board in or press its reset button. Take JP1 off
+again once the drive appears: with JP1 fitted, every reset, the one after
+the flash included, enters the bootloader again.
 
 Find the board's USB port path:
 
@@ -613,7 +610,6 @@ Without `--device`, `flash` writes every device of the config that has
 firmware; devices on a simulated board or a `sim` link are skipped. An
 RP2040 board on CAN is skipped too, with a warning at the end: flash it by
 hand ([RP2040 ROM bootloader](#rp2040-rom-bootloader)).
-Flashing every board in one run has not yet been tested on a printer.
 The run has three stages and stops at the first failure:
 
 1. **Build every image.** Each image is saved as soon as it is built. In
@@ -726,9 +722,7 @@ alone, naming the waiting board:
    name you give: check it. The flash succeeds only when the board comes
    back under the config's device id.
 
-From then on, `ks-fw flash` alone updates every board. This way has been
-used on the Sovol Zero, for its main board over USB and its toolhead over
-CAN, each entered by hand from the stock firmware.
+From then on, `ks-fw flash` alone updates every board.
 
 ### A CAN board running Klipper
 
@@ -745,9 +739,8 @@ writes the board as one waiting in Katapult.
    its heaters off and releases its motors.
    `ks-fw` asks a board to reboot only when it answers Katapult's query,
    and it assumes that a board a Klipper host holds does not answer it.
-   That assumption has not yet been tested on a board. Your answer to the
-   run's question, or `--yes --accept-unknown-state` without a terminal,
-   confirms that no Klipper host runs for it.
+   Your answer to the run's question, or `--yes --accept-unknown-state`
+   without a terminal, confirms that no Klipper host runs for it.
 2. Find its UUID with a `ks-fw flash --device <name>` run. It fails, and
    lists every node that answers the query; the ones running Klipper are
    marked `another firmware`. The flash then waits for Katapult under
@@ -835,8 +828,6 @@ The same touch is used for a board found by its Kiseki id whose image
 no longer answers. There the tool asks on a terminal even with `--yes`,
 and without a terminal it needs `--port` as well.
 
-This has not yet been tested on a board.
-
 ### A UART board running Klipper
 
 A board wired to the printer's computer by a UART, such as the SV06 ACE
@@ -880,8 +871,6 @@ run fails with nothing written. The message names an STM32 DFU
 (`0483:df11`) or RP2040 boot (`2e8a:0003`) device if the board's USB is
 connected to this computer and one appeared. Switch the board off and on,
 and it runs Klipper again.
-
-This has not yet been tested on a board.
 
 ## Backing up a board's firmware
 
@@ -941,11 +930,11 @@ A read that ends early leaves the board's firmware as it was:
 |---|---|
 | Ctrl-C | The read stops between two blocks, COMPLETE is sent, and no file is written. |
 | no reply from Katapult for 10 s, or the link is lost | The blocks read so far go into `main.partial.bin` and `main.partial.backup.kdl`; the record says where the read stopped and why. COMPLETE is tried, and the run fails. |
-| the board file states more flash than the chip has | Katapult reads whatever address it is asked for, and an address the chip does not have hangs it. The read then gets no reply, as above. Power-cycle the board: its firmware starts again. This has not been seen on a board so far; the Sovol Zero's main board (STM32H750, its board file states 1024 KiB) is the one to watch. |
+| the board file states more flash than the chip has | Katapult reads whatever address it is asked for, and an address the chip does not have hangs it. The read then gets no reply, as above. Power-cycle the board: its firmware starts again. This can happen on the Sovol Zero's main board: its STM32H750 is specified with 128 KiB of flash, and the board file states 1024 KiB. |
 
 The read takes about one block per round trip: an estimated 8 to 16 s for
 the 504 KiB of an SKR Mini E3 V3 over USB and about 4 s for an EBB36 over
-CAN. These are estimates; it has not yet been run on a board.
+CAN.
 
 ### The backup before a flash
 
@@ -1320,8 +1309,6 @@ images. There are three ways:
   `ks-fw build --printer URL` on the desktop does everything.
 * **By hand**, with one zip file carried each way.
 
-None of the three has yet been used with a real printer.
-
 The desktop needs a `ks-fw` of the same release as the printer. Install
 that release there too, answering yes to Rust:
 `curl ... | KISEKI_VERSION=<tag> bash`, where `<tag>` is the `id` line of
@@ -1480,10 +1467,7 @@ script them with `curl`.
 ## Flashing from the Setup page
 
 The Setup page's Firmware tab can flash a device: the daemon runs
-`ks-fw flash` for it, as a job, and the page follows it. This has not
-yet been run on a real board: it has run only against a stand-in for
-`ks-fw` that touches no board. Until it has, flash by hand as the rest
-of this chapter describes.
+`ks-fw flash` for it, as a job, and the page follows it.
 
 The daemon drives only the methods `ks-fw` can run with no one at the
 board: [Katapult over USB](#katapult-over-usb),

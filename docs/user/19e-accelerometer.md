@@ -7,8 +7,7 @@ ringing from your prints. It shakes one axis through a range of
 frequencies for about a minute and reads the sensor meanwhile.
 
 You need the sensor only for that measurement. Without one, print the
-[ringing tower](12-macros.md#ringing-tower) instead. The measurement has
-not yet been tested on a printer.
+[ringing tower](12-macros.md#ringing-tower) instead.
 
 ## What you need
 

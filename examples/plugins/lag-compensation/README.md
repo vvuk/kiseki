@@ -4,7 +4,7 @@ An example plugin for Kiseki, complete and small, to start your own from.
 Each motor runs ahead of its commanded position by a fixed time: at the
 speed `v` it is `lag * v` further on, and at rest exactly where it was told
 to be. This makes up for a drive that follows its command late by that
-time. It has not been tested on a printer.
+time.
 
 The chapter
 [Writing a plugin](../../../docs/user/18-writing-a-plugin.md) of the user

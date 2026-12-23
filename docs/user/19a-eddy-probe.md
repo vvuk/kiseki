@@ -237,8 +237,7 @@ Kiseki uses whichever of the two asks for more distance. If your
 `scan-height` is too low for the slope, the config is refused and the
 message says which `scan-height` would do.
 
-Level the bed roughly by hand before the first probing. The guard has
-not yet been tested on a printer.
+Level the bed roughly by hand before the first probing.
 
 ### When it stops a safe move
 

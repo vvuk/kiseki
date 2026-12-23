@@ -55,8 +55,7 @@ about it. When the board is the only device on the bus, the adapter
 repeats a frame now and then while both send. `ip -details -statistics
 link show can0` then counts a few bus errors, and nothing is wrong. A
 count that keeps rising while the printer is idle is a wiring fault: check
-the termination and the two bus wires. This has not yet been tested on a
-printer.
+the termination and the two bus wires.
 
 A UART link needs `path=`: a UART cannot be searched for. `baud=` is its
 rate, 57600 to 12000000, default 250000. The firmware is built with that

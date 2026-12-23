@@ -31,9 +31,8 @@ The three *precise* outputs place each step at its proper instant inside
 the tick. `burst` places all of a tick's steps at the tick's start, so a
 step can be up to one motion tick early or late against its ideal time.
 `precise-ring` is an experimental option: its cost model is partly
-estimated, the firmware says so in its boot log, and it has not yet been
-tested on a printer. The state column uses the
-words of [chapter 12](12-status.md).
+estimated, and the firmware says so in its boot log. The state column uses
+the words of [chapter 12](12-status.md).
 
 The build refuses an output on a chip that does not have it, and a
 precise output on an image with no driven motor. The STM32G0 cannot have

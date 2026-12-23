@@ -8,10 +8,6 @@ printer. It draws on the Linux framebuffer, with no desktop, and runs
 only on Linux. Read [Running Kiseki](06-running-kiseki.md) first: the
 display talks to the daemon described there, on its socket.
 
-This has not yet been tested on a printer's display: the framebuffer,
-the touch panel, the backlight and the service unit have run only in
-`ks-gui`'s own preview so far.
-
 ![Home on an 800 x 480 display during a print: the job's progress, the heaters, and the live tune, with the STOP button at the top right](images/gui-medium-home.png)
 
 ## Setting it up
@@ -67,7 +63,6 @@ Where `ks-gui` is updated often, use the user unit
 instead: an update is `systemctl --user restart ks-gui` with no sudo,
 but it cannot take the text console off the display (its comments say
 what to do about that).
-The unit has not yet run on a display.
 
 To try it without a display, `ks-gui --preview 127.0.0.1:8090` serves
 the screen to a browser on that address, and mouse presses on the
