@@ -144,17 +144,18 @@ pub fn backup_dir(
 /// The automatic backup of `device` in `dir` that a restore takes: the
 /// newest `<device>-<YYYYMMDDTHHMMSSZ>.bin` that is a complete pair
 /// ([`kiseki_flash::restore::load`]) recorded as firmware other than
-/// Kiseki (Klipper or another). A newer one that is not is skipped, and
-/// said in the second part (its file and why): a damaged or half pair, one
-/// recorded as Kiseki, or one taken of a board already waiting in Katapult
-/// (what it held then may be the part of an image a failed flash wrote). A
-/// partial backup's name never matches.
+/// Kiseki (Klipper or another); without one, the newest complete pair of a
+/// board that was already waiting in Katapult (what it ran is not known).
+/// A newer damaged or half pair, or one recorded as Kiseki, is skipped, and said
+/// in the second part (its file and why). A partial backup's name never
+/// matches.
 pub fn newest_backup(
     dir: &std::path::Path,
     device: &str,
 ) -> (Option<std::path::PathBuf>, Vec<String>) {
     use kiseki_flash::backup::Ran;
     let mut skipped = Vec::new();
+    let mut waiting = None;
     let mut all = stamped_backups(dir, device);
     all.sort_unstable_by(|a, b| b.cmp(a));
     for (_, p) in all {
@@ -164,15 +165,19 @@ pub fn newest_backup(
                 Ran::Klipper { .. } | Ran::Other { .. } => return (Some(p), skipped),
                 Ran::Kiseki { .. } => "recorded as a Kiseki image".into(),
                 Ran::Unknown { .. } => {
-                    "taken of a board already waiting in Katapult: what it held may be part of an \
-                                        image a failed flash wrote"
-                        .into()
+                    waiting.get_or_insert((p, skipped.len()));
+                    continue;
                 }
             },
         };
         skipped.push(format!("{}: {why}", p.display()));
     }
-    (None, skipped)
+    // Only what is newer than the one taken was passed over.
+    let waiting = waiting.map(|(p, newer)| {
+        skipped.truncate(newer);
+        p
+    });
+    (waiting, skipped)
 }
 
 /// Every `<device>-<YYYYMMDDTHHMMSSZ>.bin` in `dir`, with its stamp.
@@ -269,9 +274,9 @@ mod tests {
     }
 
     /// The automatic backup a restore takes: the newest complete pair
-    /// recorded as other firmware. Newer ones are passed over, each named
-    /// with why: a half pair, one recorded as Kiseki, one taken of a board
-    /// waiting in Katapult. Another device's (a name that starts the same)
+    /// recorded as other firmware, else the newest taken of a board waiting
+    /// in Katapult. A half pair and one recorded as Kiseki are passed over,
+    /// each named with why. Another device's (a name that starts the same)
     /// and partial ones are not considered.
     #[test]
     fn the_newest_automatic_backup() {
@@ -312,14 +317,28 @@ mod tests {
         }
         let (got, passed) = super::newest_backup(&d, "tool");
         assert_eq!(got, Some(d.join("tool-20261220T080000Z.bin")));
-        assert_eq!(passed.len(), 3, "{passed:?}");
+        assert_eq!(passed.len(), 2, "{passed:?}");
         assert!(
             passed[0].contains("20261223T080000Z.bin") && passed[0].contains("partner"),
             "{passed:?}"
         );
         assert!(passed[1].contains("as a Kiseki image"), "{passed:?}");
-        assert!(passed[2].contains("waiting in Katapult"), "{passed:?}");
-        assert_eq!(super::newest_backup(&d, "eddy"), (None, Vec::new()));
+        for t in ["20261218T080000Z", "20261219T080000Z"] {
+            pair(
+                &d,
+                &format!("eddy-{t}"),
+                Ran::Unknown {
+                    evidence: "t".into(),
+                },
+            );
+        }
+        // An older half pair is not mentioned.
+        std::fs::write(d.join("eddy-20261217T080000Z.bin"), b"").unwrap_or_default();
+        assert_eq!(
+            super::newest_backup(&d, "eddy"),
+            (Some(d.join("eddy-20261219T080000Z.bin")), Vec::new())
+        );
+        assert_eq!(super::newest_backup(&d, "none"), (None, Vec::new()));
         let _ = std::fs::remove_dir_all(&d);
     }
 

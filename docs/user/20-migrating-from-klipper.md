@@ -492,14 +492,6 @@ Kiseki also has a [web interface](07-web-interface.md) and a
    ks-fw restore
    ```
 
-   The run leaves out a backup of a board that you had put into Katapult
-   by hand, such as a CAN adapter, and says so. Restore that one last, by
-   its file, from the directory `printer/backups/` beside your config:
-
-   ```sh
-   ks-fw restore <file>.backup.kdl --device main
-   ```
-
    [Restoring a backup](05-flashing.md#restoring-a-backup) has the
    details. A board without a backup is skipped: flash it with your own
    Klipper image.

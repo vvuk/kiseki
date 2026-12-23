@@ -1049,14 +1049,13 @@ directory writes each device's `DIR/<device>.bin` pair (a device with only
 one of the two files is refused, not skipped); without a file or
 directory it takes each device's newest automatic backup,
 `<device>-<UTC time>.bin`, from the directory `flash` writes them to
-(`--backup-dir DIR` names another). Only a complete pair of a board that
-ran Klipper or another firmware counts: a newer one that is damaged or
-half there, holds Kiseki, or was taken of a board already waiting in
-Katapult (it may hold part of an image a failed flash wrote) is passed
-over, and the tool says which and why. A backup taken with another
-printer config's file name gets a line saying so. A device without a
-pair is skipped. Every pair is read and checked before any board is
-touched.
+(`--backup-dir DIR` names another): the newest of a board that ran
+Klipper or another firmware or, when there is none, the newest taken of a
+board already waiting in Katapult. A newer one that is damaged or half
+there, or holds Kiseki, is passed over, and the tool says which and why.
+A backup taken with another printer config's file name gets a line saying
+so. A device without a pair is skipped. Every pair is read and checked
+before any board is touched.
 
 Both run as [Every device in one run](#every-device-in-one-run) does:
 every device is checked before the first one is touched, then each in
