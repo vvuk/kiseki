@@ -590,6 +590,9 @@ How-to and flags: `docs/user/04-building-firmware.md`,
   desktop polls it. No authentication for now: the LAN is trusted and the
   builder's address is printed. The daemon paths and `build --printer`
   stay.
+- The daemon refuses to build firmware while a print runs, once it can
+  build (user, 2026-12-22, K-1007). `ks-fw build` run by hand on the
+  printer's computer does not look at the print and stays so.
 - CLI colour goes through `anstyle` and `anstream` (`kiseki-term`); text
   for the API, daemon state, logs and `--print` is plain (user,
   2026-12-14, K-747).
@@ -764,13 +767,14 @@ How-to and flags: `docs/user/04-building-firmware.md`,
   2026-12-17).
 - Terminal front end `ks-tui` (`docs/user/08-terminal-interface.md`): a
   program of its own, which `ks tui` starts. Its emergency stop is Ctrl-\
-  pressed twice, from every screen, text fields and questions included. A
-  key acts on the machine only in the focused panel and only when the
-  footer shows it. Actions that ask (cancel, exclude, delete, all heaters
-  off, recover) use one question line, which ignores its answer for the
-  first 500 ms and is withdrawn after 10 s. The mouse is on by default,
-  with an off switch. Layouts are fixed by terminal size, with no editor.
-  Every graphic has a form in character cells (user, 2026-12-16).
+  pressed twice, from every screen, text fields and questions included, or
+  two clicks on the STOP chip (user, 2026-12-22, K-1356). A key acts on
+  the machine only in the focused panel and only when the footer shows it.
+  Actions that ask (cancel, exclude, delete, all heaters off, recover) use
+  one question line, which ignores its answer for the first 500 ms and is
+  withdrawn after 10 s. The mouse is on by default, with an off switch.
+  Layouts are fixed by terminal size, with no editor. Every graphic has a
+  form in character cells (user, 2026-12-16).
 
 ## Extensions and plugins
 
@@ -782,6 +786,9 @@ Not built yet: `docs/proposals/extensions-proposal.md` (Python),
   later (user, 2026-12-03).
 - The programming model is an async function with a `printer` object, not
   a generator of commands (user, 2026-12-03).
+- When a macro ends, `G90`/`G91` and `M82`/`M83` go back to what they were
+  when it started, unless it says `restore-modes=#false` (user,
+  2026-12-22).
 - Plain macros are extended G-code in the printer config (control lines
   and `{}` expressions), evaluated line by line; scripting beyond that is
   an extension; no embedded second scripting engine (user, 2026-12-03).

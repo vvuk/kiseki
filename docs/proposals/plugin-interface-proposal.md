@@ -123,9 +123,6 @@ sandbox.
 These work as described in the reference documents and wait for the user's
 word:
 
-* When a macro ends, `G90`/`G91` and `M82`/`M83` go back to what they were
-  when it started, unless it says `restore-modes=#false`. The alternative
-  is that the modes a macro sets stay, as those of a print file do.
 * A plugin command with the name of a macro, or of another plugin's
   command, is a load error. The alternative is that the macro wins, which
   would let a user wrap a plugin's command.

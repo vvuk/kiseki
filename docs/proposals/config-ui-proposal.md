@@ -26,9 +26,10 @@ is a saved image, which the existing flash then uses.
 * A build touches no device, so `setup.build.cancel` can end it at any
   time. A flash cannot be cancelled once its tool runs: a board whose
   write stops halfway stays in its bootloader.
-* Open: whether a build may run while a print does. It loads the machine
-  that feeds the printer, so refusing it, as a flash is refused, is the
-  safe choice.
+* A build is refused while a print runs, as a flash is: it loads the
+  computer that feeds the printer (user). Proposed, for the same reason: a
+  print is refused while a build runs, and cancelling the build frees the
+  printer.
 
 The page offers the build only when `setup.firmware.status` reports a
 toolchain. For that `ks-fw` gains `ks-fw toolchain --json`, which answers
