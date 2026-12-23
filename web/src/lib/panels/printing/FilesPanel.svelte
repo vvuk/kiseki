@@ -5,7 +5,7 @@
 -->
 
 <script lang="ts">
-  // Files (docs/proposals/web-ui-proposal.md section 6). The daemon's
+  // Files. The daemon's
   // G-code files: name and size, the running one marked; Print (idle
   // only, the reason as a line), Download, Delete (asks first unless the
   // settings say not to; never the running file), Upload with its

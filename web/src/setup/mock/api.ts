@@ -2,10 +2,10 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// An in-memory daemon for the Setup page: the section 10 methods over the
+// An in-memory daemon for the Setup page: the `setup.*` methods over the
 // repository's shipped printers and boards (dev builds only, `?mock=1`;
 // tests). Files, backups, hashes, conflicts and refusals behave as the
-// proposal says; the validation is `validate.ts`'s stand-in for the real
+// documentation says; the validation is `validate.ts`'s stand-in for the real
 // loader, the outline and edits `kdl.ts`'s.
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';

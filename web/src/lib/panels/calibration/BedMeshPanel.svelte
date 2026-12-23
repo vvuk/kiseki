@@ -5,7 +5,7 @@
 -->
 
 <script lang="ts">
-  // Bed mesh (docs/proposals/web-ui-proposal.md section 6). Basic: the
+  // Bed mesh. Basic: the
   // mesh held (`mesh` object) as a height map seen from above (min Y at
   // the bottom), coloured on a scale diverging around 0 mm (mesh-scale.ts),
   // each point's height on hover and keyboard focus (one tab stop, arrows

@@ -2,8 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The size classes and the arrangement of panels (proposal sections 6.1
-//! and 9.1), pure.
+//! The size classes and the arrangement of panels, pure.
 //!
 //! The class comes from the picture's size (after rotation): [`class`].
 //! `ui/app.slint` computes the same from the window's size; a test keeps
@@ -30,7 +29,7 @@ use std::path::PathBuf;
 
 use kiseki_kdl::Diagnostic;
 
-/// A size class (proposal section 6.1).
+/// A size class.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Class {
     /// Under 220 px on both sides: a status display with the stop along
@@ -922,7 +921,7 @@ mod tests {
         );
     }
 
-    /// The proposal's example (section 9.1) at 480 x 272, as written: the
+    /// An example block at 480 x 272: the
     /// job, the heaters and the live tune in two columns with the rail
     /// at the left; while a line or the halt banner shows, the job and the
     /// heaters.

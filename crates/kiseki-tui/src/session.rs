@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The reconnect loop (docs/proposals/tui-proposal.md section 10): open
+//! The reconnect loop: open
 //! the session connection; while it is up, the console runner drives the
 //! app; when it is lost (or there is no daemon), the app stays up, says
 //! so, and the connection is tried again every second. A line typed

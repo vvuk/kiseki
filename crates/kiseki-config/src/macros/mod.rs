@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! `gcode-macro` nodes: extended G-code macros declared in the printer config
-//! (`docs/proposals/extensions-proposal.md` section 4, `docs/config.md` "Macros").
+//! (`docs/config.md` "Macros").
 //!
 //! The node is parsed with the rest of the file; once the whole config is
 //! built, every body is compiled ([`compile`]): each line is lexed, its
@@ -978,7 +978,7 @@ impl Scope for Names<'_> {
     }
     fn state(&self, path: &[String]) -> Result<(Expr, Type), String> {
         let p: Vec<&str> = path.iter().map(String::as_str).collect();
-        // The old names of section 7.2 are consulted only when nothing
+        // The old names (`renamed`) are consulted only when nothing
         // else matched.
         resolve_state(self.cfg, &p).map_err(|e| match renamed(&p) {
             Some(new) => format!("`printer.{}` is now `{new}`", p.join(".")),
@@ -987,10 +987,10 @@ impl Scope for Names<'_> {
     }
 }
 
-/// Every object of the model a config gives (`docs/proposals/api-object-model-proposal.md`
-/// section 3.3), in the model's order: id and kind. The daemon's model
-/// has exactly these ids (a test in `ks-printer` checks it); a macro
-/// name starts with one of them.
+/// Every object of the model a config gives (`docs/dev/09-host.md`, "The
+/// object model"), in the model's order: id and kind. The daemon's model has
+/// exactly these ids (a test in `ks-printer` checks it); a macro name starts
+/// with one of them.
 pub fn object_ids(cfg: &PrinterConfig) -> Vec<(String, Kind)> {
     let mut v: Vec<(String, Kind)> = vec![
         ("daemon".into(), Kind::Daemon),
@@ -999,7 +999,7 @@ pub fn object_ids(cfg: &PrinterConfig) -> Vec<(String, Kind)> {
         ("machine".into(), Kind::Machine),
         ("motion".into(), Kind::Motion),
     ];
-    // Toolhead 0 on every printer (section 3.2), then every other
+    // Toolhead 0 on every printer, then every other
     // configured toolhead by tool number.
     v.push(("toolheads.t0".into(), Kind::Toolhead));
     v.extend(
@@ -1184,8 +1184,8 @@ fn job_objects(p: &[&str]) -> Option<Result<String, String>> {
     Some(Ok(path))
 }
 
-/// Resolve `printer.<p>` through the object model's schema (section 7.4
-/// of the proposal): the longest object id `p` starts with, then a leaf of
+/// Resolve `printer.<p>` through the object model's schema
+/// (`docs/dev/09-host.md`, "The object model"): the longest object id `p` starts with, then a leaf of
 /// its kind. `config.axes.*` and `config.kinematics.*` are folded to
 /// constants (the config is fixed for the macro's life).
 fn resolve_state(cfg: &PrinterConfig, p: &[&str]) -> Result<(Expr, Type), String> {
@@ -1413,7 +1413,7 @@ fn no_object(ids: &[(String, Kind)], p: &[&str], full: &str) -> String {
 }
 
 /// The new name of a macro state name renamed to the object model's path
-/// (`docs/proposals/api-object-model-proposal.md` section 7.2), for the load error;
+/// (`docs/dev/09-host.md`, "The object model"), for the load error;
 /// there are no aliases. Only the old leaves that were built map; `None`
 /// for anything else, which gets the "unknown printer name" error.
 fn renamed(p: &[&str]) -> Option<String> {
@@ -1616,7 +1616,7 @@ pub(crate) fn compile(raws: &[RawMacro], cfg: &PrinterConfig) -> Result<Macros, 
 /// The plugins' commands: their parameters compiled (as a macro's), and
 /// their names against the macros and each other. A macro and a plugin
 /// command, or two plugins' commands, with one name are a load error
-/// (the static form of `docs/proposals/extensions-proposal.md` 4.8: the
+/// (the
 /// manifests are read with the config, so neither shadows the other
 /// unseen).
 pub(crate) fn compile_plugins(

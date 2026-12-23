@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! `ks tui`: starts `ks-tui` (crate `kiseki-tui`), the full-screen front
-//! end, in place of `ks` (docs/proposals/tui-proposal.md section 3.5). It
+//! end, in place of `ks`. It
 //! is looked for next to `ks`, then on `PATH`; `--socket` is passed on
 //! when `ks` was given one, and `--http`, `--monitor-url`, `--token-file`
 //! when `ks tui` was. A `--token` is handed over in the child's

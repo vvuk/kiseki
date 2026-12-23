@@ -147,7 +147,7 @@ pub fn still_shown(
     }
 }
 
-/// The eddy probe session's step (proposal section 7.2, mock-up Guided),
+/// The eddy probe session's step,
 /// from the daemon's `eddy` object and the homing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EddyStep {

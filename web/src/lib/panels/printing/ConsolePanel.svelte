@@ -5,7 +5,7 @@
 -->
 
 <script lang="ts">
-  // Console (docs/proposals/web-ui-proposal.md section 6). The shared
+  // Console. The shared
   // console (every client's lines, kept by the app) with the daemon's
   // events merged in by time; toggles for commands, events and the
   // events' levels (the panel's options); a monospace log that follows

@@ -1,8 +1,12 @@
 # kiseki-gui: `ks-gui`
 
 `ks-gui` is the touchscreen front end: it draws on a Linux framebuffer
-(`/dev/fbN`) with no X11 or Wayland. The design is
-`docs/proposals/gui-proposal.md`.
+(`/dev/fbN`) with no X11 or Wayland. How to use it is in the user guide,
+chapter 17.
+
+It leaves out what needs a keyboard or a large screen: Setup, the
+Monitor's charts, typing text, uploads and layout editing. The web
+interface has them.
 
 ## Licence
 
@@ -141,13 +145,33 @@ actions ask; the commented example
 is a warning (on stderr and on More's `This display`), its default is
 used, and `ks-gui` still starts, with its stop: a device the file names
 that does not open is a warning too, and the default device is used.
-A flag given beats the file. Nothing
-in it can change the stop, and Recover always asks (proposal section
-9). The screen dims after
-2 minutes and goes off after 30, never while a job runs or a heater has
-a target, nor while the connection to the daemon is lost after it had
-answered; with it off the first touch only wakes it (proposal sections
-6.2, 8, 15.2 and 15.4); the settings file changes these times.
+A flag given beats the file. Nothing in it can change the stop, and
+Recover always asks. The screen dims after 2 minutes and goes off after
+30, never while a job runs or a heater has a target, nor while the
+connection to the daemon is lost after it had answered. With the screen
+off the first touch only wakes it. The settings file changes these times.
+
+## Rules for the screens
+
+**The stop is never covered.** Sheets, questions and lists never take the
+stop's place, and the window draws the stop after everything else.
+Its two taps are counted on the touch thread, so neither the screens nor
+the session can delay them.
+
+**A value that changes is drawn outside a layout.** When a `Text` inside
+a Slint layout changes, the layout is computed again, and the renderer
+redraws every item in it: one digit can redraw most of the screen. Every
+changing value therefore sits in a box that the layout sizes without
+looking at the text (`Value` and its relatives in `components.slint`).
+
+**No `unsafe` and no `ioctl` for the display.** The framebuffer's size,
+depth and stride come from sysfs, and the changed rows go out with
+positioned writes. That covers HDMI, DSI and the small SPI panels through
+the kernel's framebuffer emulation, so there is no DRM/KMS back end.
+
+**The preview cannot be driven by a web page.** It listens on loopback
+only, takes a touch only as a `POST` with its own header, and refuses a
+foreign `Host` or `Origin`.
 
 ## Layout of the crate
 

@@ -2,8 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The emergency stop of `ks-tui` (docs/proposals/tui-proposal.md
-//! section 4): Ctrl-\ pressed twice within [`StopKeys::WINDOW`] sends an
+//! The emergency stop of `ks-tui`: Ctrl-\ pressed twice within
+//! [`StopKeys::WINDOW`] sends an
 //! `estop` on a connection of its own ([`StopLine`]), from the input
 //! thread, so nothing the main thread does (a command line blocked in an
 //! upload, a hello that never comes, a frame being drawn) delays it.
@@ -57,7 +57,7 @@ impl Default for StopKeys {
 }
 
 impl StopKeys {
-    /// The window within which the next press fires (section 4.1).
+    /// The window within which the next press fires.
     pub const WINDOW: Duration = Duration::from_millis(1500);
 
     /// Disarmed, with [`StopKeys::WINDOW`].

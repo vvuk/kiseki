@@ -2,12 +2,12 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The screens for reviewers (docs/proposals/tui-proposal.md section 11):
+//! The screens for reviewers:
 //! the Dashboard in every fixture state and its extra screens (zoom, the
 //! question line, a number field, the `/` line with its popup, the key
 //! reference), the Tune, Files, Machine, Calibrate and Monitor tabs, and
-//! the Console tab of stage 0, at the sizes of the
-//! proposal, in colour and without, drawn exactly as `ks-tui` draws them,
+//! the Console tab, at the layouts'
+//! sizes, in colour and without, drawn exactly as `ks-tui` draws them,
 //! into `DIR` as `.ans` (ANSI, for `cat` in a terminal) and `.html`, with
 //! an `index.html` holding them all.
 //!

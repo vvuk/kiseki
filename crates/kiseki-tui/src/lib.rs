@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! `ks-tui`: the full-screen terminal front end of one running
-//! `ks-printer` (docs/proposals/tui-proposal.md). Stage 0: the shell on
+//! `ks-printer`: the shell on
 //! every screen (top bar with the stop, tabs, banner, footer), the
 //! Console tab (what `ks tui` was), the emergency stop on Ctrl-\ pressed
 //! twice on its own thread and connection, and a session that survives a

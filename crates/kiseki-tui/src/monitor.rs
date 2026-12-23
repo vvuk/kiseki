@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The Monitor tab (docs/proposals/tui-proposal.md section 6.1): the
+//! The Monitor tab: the
 //! monitor feed's history drawn as six panels, Queue health, Segment
 //! queues, Toolhead speed, Heaters, Links and clocks, Events, each with a
 //! basic and a zoomed form. The feed comes over its own connection

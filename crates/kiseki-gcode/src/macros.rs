@@ -2,9 +2,9 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Running extended G-code macros (`docs/proposals/extensions-proposal.md` section
-//! 4): a layer in front of the interpreter that yields ordinary G-code
-//! lines, one step at a time.
+//! Running extended G-code macros (`docs/config.md` "Macros"): a layer in
+//! front of the interpreter that yields ordinary G-code lines, one step at a
+//! time.
 //!
 //! A macro is compiled when the config loads (`kiseki_config::macros`).
 //! [`MacroRun`] walks its steps lazily: each [`MacroRun::next`] does one
@@ -94,7 +94,7 @@ pub struct StateView<'a> {
 }
 
 /// The objects a macro reads that this crate does not read itself
-/// (`docs/proposals/api-object-model-proposal.md` section 7.4): the daemon
+/// (`docs/dev/09-host.md`, "The object model"): the daemon
 /// (`ks-printer`) supplies them, built by the same functions as its
 /// published model. Machine-sourced objects are built from a live look at
 /// the machine; the daemon builds `daemon` and `job` freshly at
@@ -366,7 +366,7 @@ impl StateView<'_> {
         json_value(name, v)
     }
 
-    /// `printer.ext.<ext>.<key>`: resolved now (section 7.6), of the
+    /// `printer.ext.<ext>.<key>`: resolved now, of the
     /// manifest's type `ty`; a string field (or one no manifest types)
     /// takes a number or boolean as its text. An unknown extension or
     /// key, `null`, a structure or a value of another type is an error.

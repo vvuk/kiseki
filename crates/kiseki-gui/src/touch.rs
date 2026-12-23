@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The touch thread (proposal sections 3 and 8). Every touch comes here
+//! The touch thread. Every touch comes here
 //! first, from the input device ([`crate::evdev_in`]) or the preview, in
 //! a queue ([`Touches`]). The thread
 //! - wakes the backlight and takes the wake-up touch ([`crate::dim`]);

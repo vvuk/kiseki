@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The shell on every screen (docs/proposals/tui-proposal.md section 5):
+//! The shell on every screen:
 //! the top bar (the printer, the state pill, a chip per heater, the
 //! devices, the stop's hint or note, the STOP chip), the tab strip, the
 //! banner (halted, session down, a stop not sent), the tab's content and
@@ -310,8 +310,8 @@ impl Screen {
     }
 
     /// The state shown is not live: the session is not up, or it has
-    /// not sent its first state yet. It is drawn dimmed and marked
-    /// (section 10), and not trusted for the pill and the banner.
+    /// not sent its first state yet. It is drawn dimmed and marked,
+    /// and not trusted for the pill and the banner.
     pub fn stale(&self) -> bool {
         self.session != Session::Up || !self.state_fresh
     }
@@ -415,7 +415,7 @@ pub struct Drawn {
 }
 
 /// The shell (full) from this size; smaller terminals get the compact
-/// view (section 5.2: below 80x24).
+/// view.
 pub const FULL: (u16, u16) = (80, 24);
 
 /// Below this many columns nothing is drawn (the state pill and the STOP

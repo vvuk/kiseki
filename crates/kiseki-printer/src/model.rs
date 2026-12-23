@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The object model from the publisher's look
-//! (`docs/proposals/api-object-model-proposal.md` section 3.4): one builder per
+//! (`docs/dev/09-host.md`, "The object model"): one builder per
 //! kind, from the same look the state document comes from. The state
 //! document is then a view of the model ([`kiseki_api::objects::Model::state_doc`]).
 
@@ -787,7 +787,7 @@ pub(crate) fn build(s: &Statics, d: &DaemonPart, look: Option<&Look<'_>>) -> Vec
 }
 
 /// A machine-sourced object built now from a live look at `m`, for a
-/// macro (`docs/proposals/api-object-model-proposal.md` section 7.4): the same
+/// macro (`docs/dev/09-host.md`, "The object model"): the same
 /// builder the publisher calls, on a look taken now (`machine.age_s` 0).
 /// `None`: `id` is not machine-sourced (the daemon's own objects and
 /// `sim` come from the published model). `Some(None)`: no such object.
@@ -1115,8 +1115,8 @@ mod tests {
         assert!(live_object_static(&s, "toolheads.t1").is_none());
     }
 
-    /// The static facts of `docs/dev/09-host.md`, "The object model"
-    /// section 4 come from the config: what each axis homes against, what
+    /// The static facts of `docs/dev/09-host.md`, "The object model",
+    /// come from the config: what each axis homes against, what
     /// each heater heats, each stepper's driver, the toolhead's firmware
     /// retraction, the probes (a switch Z homes against is `probes.z`) and
     /// the accelerometers with their axes; `capabilities` is the config's.

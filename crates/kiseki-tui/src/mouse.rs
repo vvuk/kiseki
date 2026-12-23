@@ -2,9 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The mouse (docs/proposals/tui-proposal.md sections 4.3, 5 and 6.2):
-//! a click on a tab shows it, on a panel or its name in the strip
-//! focuses it (twice zooms it), on a footer key that changes only the
+//! The mouse: a click on a tab shows it, on a panel or its name in the
+//! strip focuses it (twice zooms it), on a footer key that changes only the
 //! view (Tab, `z`, Esc, `/`, `?`, ...) presses that key; the wheel
 //! scrolls the Console's log; two clicks on the STOP chip (each a press
 //! and release on it) within the stop's window send the stop, decided on
@@ -13,7 +12,7 @@
 //! never stops the machine.
 //!
 //! A click never presses a panel's machine key and never answers a
-//! question (section 6.2): a click anywhere withdraws an open question.
+//! question: a click anywhere withdraws an open question.
 //! Every click is resolved against the frame the user saw (the [`Hits`]
 //! of the last drawn frame) and is dropped when the target at that cell
 //! is no longer the same.

@@ -5,7 +5,7 @@
 -->
 
 <script lang="ts">
-  // Objects (docs/proposals/web-ui-proposal.md section 6): the running
+  // Objects: the running
   // job's labelled objects on the plate (`control/Objects.svelte`, the
   // model `control/exclude.svelte.ts`): the one printing now in the
   // extruder's colour with a thick outline, excluded ones dashed and

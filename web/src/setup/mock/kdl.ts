@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 // The mock's KDL v2 reader and editor. The page never parses KDL: the
-// daemon's `setup.outline` and `setup.edit` do (proposal section 4.3).
+// daemon's `setup.outline` and `setup.edit` do.
 // This file stands in for them in the mock only (dev builds, `?mock=1`),
 // close enough to drive the page: nodes, arguments, properties, children,
 // strings (quoted, raw, multi-line), numbers, keywords, comments,

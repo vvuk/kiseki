@@ -5,7 +5,7 @@
 -->
 
 <script lang="ts">
-  // Fans and outputs (docs/proposals/web-ui-proposal.md section 6). Every
+  // Fans and outputs. Every
   // fan: its duty; a slider when it is set by hand (`fan.set`, sent on
   // release, the touch lock applies); its config rule when one sets it
   // (no slider: the daemon refuses a hand setting); the heater it is

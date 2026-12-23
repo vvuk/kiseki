@@ -5,7 +5,7 @@
 -->
 
 <script lang="ts">
-  // Machine (docs/proposals/web-ui-proposal.md section 6). Basic: the
+  // Machine. Basic: the
   // daemon's summary and session in words, each device with its board
   // and link, the homed axes (and the motors' release after a fault), and
   // the actions grouped by intent, each with a line saying what it does:

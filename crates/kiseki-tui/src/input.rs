@@ -2,12 +2,11 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The input thread (docs/proposals/tui-proposal.md section 3.3 and
-//! 4.3): it reads the terminal, recognises the stop key itself and sends
-//! the stop on its own line ([`crate::stop`]); every other event goes to
-//! the main thread over a channel, together with what the stop did. The
-//! stop key never reaches the main thread, so no field, line or
-//! question sees it, and nothing the main thread does can delay a stop.
+//! The input thread: it reads the terminal, recognises the stop key itself
+//! and sends the stop on its own line ([`crate::stop`]); every other event
+//! goes to the main thread over a channel, together with what the stop did.
+//! The stop key never reaches the main thread, so no field, line or question
+//! sees it, and nothing the main thread does can delay a stop.
 
 use crate::mouse::{ChipSpot, Mouse, MouseKind, StopClick};
 use crate::stop::{StopKeys, StopLine, StopNote, StopStep};
@@ -54,7 +53,7 @@ pub fn classify(e: &Event) -> Option<InEvent> {
             }
             match convert(*k) {
                 // Raw mode makes Ctrl-\ the byte 0x1C, which crossterm
-                // reports as Ctrl-4 (section 4.2); a terminal with the kitty
+                // reports as Ctrl-4; a terminal with the kitty
                 // keyboard protocol would report Ctrl-\ itself.
                 Some(TermEvent::Key(Key::Ctrl('4' | '\\'))) => InEvent::StopKey,
                 // A key with modifiers the TUI has no binding for does
@@ -250,7 +249,7 @@ impl InputCore {
             Some(InEvent::Mouse(m)) if self.mouse => {
                 let wheel = matches!(m.kind, MouseKind::WheelUp | MouseKind::WheelDown);
                 if !wheel {
-                    // A click disarms the keys' chain (section 4.1), as
+                    // A click disarms the keys' chain, as
                     // before the mouse was on.
                     self.keys_other(&mut out);
                 }

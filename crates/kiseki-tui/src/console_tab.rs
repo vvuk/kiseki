@@ -288,7 +288,7 @@ fn printer_lines(m: &Model, th: &Theme, d: &StateDoc) -> Vec<Line<'static>> {
     v
 }
 
-/// The job bar: `█` / `░` with eighths at its edge (section 7).
+/// The job bar: `█` / `░` with eighths at its edge.
 pub fn bar(f: f64, width: usize) -> String {
     const EIGHTHS: [&str; 8] = ["", "▏", "▎", "▍", "▌", "▋", "▊", "▉"];
     let f = if f.is_finite() {

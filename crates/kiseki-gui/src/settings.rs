@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The settings file `gui.kdl` (proposal section 9):
+//! The settings file `gui.kdl`:
 //! `$XDG_CONFIG_HOME/kiseki/gui.kdl` (default `~/.config/kiseki/gui.kdl`)
 //! or the file `--settings` names, KDL v2 read through `kiseki-kdl`, read
 //! only. `docs/user/examples/gui.kdl` shows every key with its default
@@ -133,10 +133,10 @@ pub const OFF_PROPS: [&str; 2] = ["after-s", "while-printing"];
 /// `-`).
 const STOP_WORDS: [&str; 5] = ["stop", "estop", "e-stop", "emergency-stop", "emergency"];
 
-/// Said when a key or property names the stop (proposal section 8).
+/// Said when a key or property names the stop.
 pub const STOP_REFUSED: &str =
     "the emergency stop cannot be changed by settings: two taps, 3 s, its place";
-/// Said for `confirm recover=` (user decision U14).
+/// Said for `confirm recover=` (user decision).
 pub const RECOVER_REFUSED: &str = "Recover always asks (it cannot be turned off)";
 
 /// Where an effective value came from.
@@ -1244,12 +1244,12 @@ fn confirm(ctx: &mut Ctx<'_>, n: &KdlNode, s: &mut Settings) {
             s.from.insert(row, From::File);
         }
     }
-    // User decision U14: Recover always asks; nothing here can say
+    // User decision: Recover always asks; nothing here can say
     // otherwise (`recover=` is refused by `shape`, and the view asks
     // Recover's question whatever the choices say).
 }
 
-/// A `layout` block (proposal section 9.1): its problems reported, the
+/// A `layout` block: its problems reported, the
 /// block if its name is good and not taken by an earlier block. A
 /// screen's grid with a bad `columns=` or no panel is left out (its
 /// built-in arrangement holds); an unknown or repeated panel is left out.

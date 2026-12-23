@@ -757,7 +757,7 @@ impl Theme {
     }
 }
 
-/// The 16-colour form of each token (section 7 of the proposal: fault
+/// The 16-colour form of each token (fault
 /// red, warn yellow, ok green, accent blue, text the terminal's own,
 /// text-3 dark grey; the surfaces the terminal's own background).
 fn named16(name: &str) -> Color {
@@ -1060,7 +1060,7 @@ mod tests {
         m
     }
 
-    /// Section 7: the tokens are the web's dark palette, value for value.
+    /// The tokens are the web's dark palette, value for value.
     #[test]
     fn the_palette_is_the_webs_dark_scheme() {
         let css = css_block(":root[data-theme='dark'] {");

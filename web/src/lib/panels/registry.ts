@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// The panel types (docs/proposals/web-ui-proposal.md section 5), stage 2:
+// The panel types (web/README.md, "Panels and layouts"):
 // the printing and machine panels in `printing/` (Job, Temperatures, Live
 // tune, Toolhead in part A; Objects, Console, Files, Macros, Machine,
 // Fans and outputs in part B); Events is the old control page's part as

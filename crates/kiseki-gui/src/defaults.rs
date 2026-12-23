@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The screens' choices (proposal section 9): the presets, the steps,
+//! The screens' choices: the presets, the steps,
 //! which actions ask first, the screens on the rail and the macros on
 //! Home. [`Choices::default`] is what holds without a settings file;
 //! [`crate::settings`] builds another from `gui.kdl`.
@@ -19,7 +19,7 @@ pub struct Preset {
     pub bed: f64,
 }
 
-/// Which actions ask first (proposal section 7.4).
+/// Which actions ask first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Confirm {
     /// Cancel the job.

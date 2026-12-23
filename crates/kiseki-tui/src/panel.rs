@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The panel contract (docs/proposals/tui-proposal.md section 6.2): what
+//! The panel contract: what
 //! a panel declares (its title, the objects it reads, its basic and
 //! zoomed drawing, its keys with labels and enable rules) and what a key
 //! does ([`Effect`]). A panel's [`Panel::keys`] is the footer and the only
@@ -155,7 +155,7 @@ impl KeyId {
     }
 }
 
-/// The global keys of the shell (section 5.3), as panel keys: no panel
+/// The global keys of the shell, as panel keys: no panel
 /// may list one of them (a test checks every panel's table).
 pub fn global(k: KeyId) -> bool {
     matches!(k, KeyId::Char('1'..='7' | 'z' | '/' | '?' | 'q'))

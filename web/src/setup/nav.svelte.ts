@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// Setup's hash routes (proposal section 2): `#/` home, `#/file/<id>` the
+// Setup's hash routes: `#/` home, `#/file/<id>` the
 // editor of a printer config, include or template, `#/board/<id>` a board
 // file's editor, `#/boards`, `#/firmware`. A guard (an unsaved draft) can
 // hold a change of route: the address goes back and the guard decides.

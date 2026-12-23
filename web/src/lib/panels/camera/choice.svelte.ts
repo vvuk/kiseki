@@ -7,7 +7,7 @@
 // browser only, outside the layout document (`localStorage`
 // `kiseki.camera-plain`, a list of addresses), so no layout file, paste,
 // restore or copy can carry it: only the user's own click in this browser
-// sets it (proposal section 20, "The login cookie").
+// sets it (web/README.md, "Phone and camera").
 
 export const CHOICE_KEY = 'kiseki.camera-plain';
 /** The most addresses remembered (the oldest choice goes first). */

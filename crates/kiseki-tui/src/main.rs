@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! `ks-tui`: the full-screen terminal front end of a running
-//! `ks-printer` (docs/proposals/tui-proposal.md; `ks tui` starts it).
+//! `ks-printer` (`ks tui` starts it).
 //!
 //! ```text
 //! ks-tui [--socket SOCK] [--tab dashboard|tune|files|calibrate|monitor|console|machine]

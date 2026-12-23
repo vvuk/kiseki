@@ -5,7 +5,7 @@
 -->
 
 <script lang="ts">
-  // Job (docs/proposals/web-ui-proposal.md section 6). Basic: the file,
+  // Job. Basic: the file,
   // its state, a big percent and bar, elapsed, remaining, the clock time
   // it finishes, layer, height, the speed and flow factors, the current
   // object and how many are excluded; Pause, Resume, Cancel (Cancel asks

@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Sessions and extension hosts
-//! (`docs/proposals/extensions-proposal.md` sections 2, 5 and 6).
+//! (`docs/dev/09-host.md`, "Sessions and extension hosts").
 //!
 //! **A session** is the command thread lent to one client: its
 //! `session.call`s run there one at a time, answered when accepted

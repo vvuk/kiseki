@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! `ks-gui`: the touchscreen front end (docs/proposals/gui-proposal.md).
+//! `ks-gui`: the touchscreen front end.
 //!
 //! ```text
 //! ks-gui [--socket SOCK] [--fb DEVICE] [--touch DEVICE|auto|none]

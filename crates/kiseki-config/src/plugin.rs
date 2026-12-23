@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Plugins: the `plugin.kdl` manifest and the printer config's `plugin`
-//! node (`docs/proposals/plugin-interface-proposal.md` section 3, "As built: P1a").
+//! node (`docs/config.md` "Plugins").
 //!
 //! The manifest is read when the config is parsed, before any plugin code
 //! runs (nothing here starts a process or loads a library). Its commands
@@ -36,7 +36,7 @@ pub const STREAM_SOURCES: &[&str] = &["accel"];
 pub const STAGE_KINDS: &[&str] = &["motor-offset"];
 
 /// What a plugin may call (`needs`): anything else is refused when the
-/// extension host calls it. Not a sandbox (section 3).
+/// extension host calls it. Not a sandbox.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Need {
     /// `motion`: every method that changes the machine (sessions, G-code,

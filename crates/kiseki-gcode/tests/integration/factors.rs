@@ -2,11 +2,11 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The speed and flow factors as a shared cell (`MotionFactors`, K-685,
-//! `docs/proposals/explicit-actions-proposal.md` section 5) on the simulated Ender 3,
-//! in virtual time: a change from another thread applies from the next
-//! planned move and the next chord of a running arc; a later `M220`
-//! overrides it; a job resets both to 100 % at its start and at its end.
+//! The speed and flow factors as a shared cell (`MotionFactors`, K-685) on
+//! the simulated Ender 3, in virtual time: a change from another thread
+//! applies from the next planned move and the next chord of a running arc; a
+//! later `M220` overrides it; a job resets both to 100 % at its start and at
+//! its end.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
 use kiseki_config::{LoadOptions, PrinterConfig};

@@ -583,10 +583,9 @@ fn queued_off_all_runs_after_the_heater_changes_before_it() {
     assert_eq!(target(&c, "bed"), 40.0);
 }
 
-/// An action is not queued (K-683, section 6 of
-/// docs/proposals/explicit-actions-proposal.md): a raise sent before a
+/// An action is not queued (K-683): a raise sent before a
 /// `heater.off_all` was accepted and still waiting for the actions thread
-/// is dropped (`cancelled`, decision 5); one sent after it is applied at
+/// is dropped (`cancelled`); one sent after it is applied at
 /// once and turned off when the queued all-off runs (the stop came first
 /// and runs last).
 #[test]

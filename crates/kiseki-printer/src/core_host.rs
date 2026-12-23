@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Extension hosts as processes: `extension exec="..."` of a plugin
-//! (`docs/proposals/extensions-proposal.md` sections 5.2 and 5.4).
+//! (`docs/dev/09-host.md`, "Sessions and extension hosts").
 //!
 //! Each such plugin has a **supervisor**, a thread of the daemon's clock
 //! ([`supervise`]). It starts the process, runs the bridge to it

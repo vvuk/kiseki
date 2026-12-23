@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The settings file (docs/proposals/tui-proposal.md section 9):
+//! The settings file:
 //! `$XDG_CONFIG_HOME/kiseki/tui.kdl` (default `~/.config/kiseki/tui.kdl`),
 //! KDL v2 read through `kiseki-kdl`, read only (the TUI never writes it).
 //!

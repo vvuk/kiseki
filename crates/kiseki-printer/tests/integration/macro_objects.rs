@@ -2,18 +2,19 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The macro rule of `docs/proposals/api-object-model-proposal.md` section 7.8 (OM1b),
-//! generated from the types with no hand-kept table: on a simulated
-//! printer, idle after homing and one move, every leaf of every object of
-//! the model is a macro name (`printer.<id>.<leaf>`) that loads with the
-//! schema's type and, run from the console, gives what `objects.get`
-//! gives for the same leaf right after: the same value, or both no value
-//! (`null` in the API, a run-time error in the macro). Enum words are the
-//! schema's. `macro-only` leaves have a value in the macro and `null` in
-//! the API. `printer.toolhead.<leaf>` equals `printer.toolheads.t0.<leaf>`.
-//! The config's object ids are the model's. Two printers between them have
-//! every kind: the Trident with its simulator extras, a neopixel chain, a
-//! plugin with a motion stage and an input shaper, and the Ender fixture (the eddy probe's kinds).
+//! The macro rule of the object model (`docs/dev/09-host.md`, "The object
+//! model"), generated from the types with no hand-kept table: on a simulated
+//! printer, idle after homing and one move, every leaf of every object of the
+//! model is a macro name (`printer.<id>.<leaf>`) that loads with the schema's
+//! type and, run from the console, gives what `objects.get` gives for the
+//! same leaf right after: the same value, or both no value (`null` in the
+//! API, a run-time error in the macro). Enum words are the schema's.
+//! `macro-only` leaves have a value in the macro and `null` in the API.
+//! `printer.toolhead.<leaf>` equals `printer.toolheads.t0.<leaf>`. The
+//! config's object ids are the model's. Two printers between them have every
+//! kind: the Trident with its simulator extras, a neopixel chain, a plugin
+//! with a motion stage and an input shaper, and the Ender fixture (the eddy
+//! probe's kinds).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
 use kiseki_api::objects::{
@@ -269,7 +270,7 @@ fn compare_now(c: &LocalClient, leaves: &[Leaf]) -> Compare {
     compare_where(c, leaves, |_| true)
 }
 
-/// Section 7.8 item 5: `toolhead` is `toolheads.t0` (the active one).
+/// `toolhead` is `toolheads.t0` (the active one).
 fn toolhead_equals_t0(c: &Compare) -> Vec<String> {
     let mut failures = Vec::new();
     for ((id, path), got) in &c.by_name {

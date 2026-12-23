@@ -720,7 +720,7 @@ fn a_console_macro_yielding_heater_builtins_obeys_the_guard() {
     down(m, sim);
 }
 
-/// OM0 (`docs/proposals/api-object-model-proposal.md` section 7.2): a console macro
+/// A console macro
 /// reads the job's real state in the model's words, `running` while the
 /// job runs and `paused` during a pause, and the renamed names read live.
 #[test]

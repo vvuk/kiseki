@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The Dashboard's panels (docs/proposals/tui-proposal.md section 6.4):
+//! The Dashboard's panels:
 //! Job, Temperatures, Toolhead, Live tune, Console and Machine, each with
 //! its basic and zoomed form and its key table (the enable rules of
 //! [`crate::rules`]). What the daemon does not serve is said, not made up.
@@ -106,7 +106,7 @@ impl Panel for JobPanel {
                     Span::raw(" ".repeat(pad)),
                     Span::styled(j.state.clone(), st),
                 ]));
-                // U6: the bar and a plain percentage, no giant digits.
+                // The user's choice: the bar and a plain percentage, no giant digits.
                 let p = j.progress.unwrap_or(0.0).clamp(0.0, 1.0);
                 let pct = format!(" {:>3.0}%", (p * 100.0).floor());
                 let mut b = bar(th, p, w.saturating_sub(pct.len()), theme::ACCENT);

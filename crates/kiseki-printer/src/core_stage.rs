@@ -4,7 +4,7 @@
 //! Motion stages of plugins: their libraries, the `stage.*` calls of the
 //! plugin that owns them (and `stage.clear` of the printer's owner), and what
 //! the state says of them
-//! (`docs/proposals/plugin-interface-proposal.md` section 5). The machine
+//! (`docs/host-architecture.md`, "Motor-offset stages"). The machine
 //! has the stage itself (`kiseki_machine::offset`), `kiseki_stage` the
 //! library's side.
 //!

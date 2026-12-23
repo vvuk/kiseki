@@ -669,7 +669,7 @@ fn the_job_hint_and_the_step_row_fit_at_100_by_28() {
 
 /// A question open when the terminal shrinks below 100 columns: its text
 /// is not drawn on the Dashboard, but the footer still offers `y` (review
-/// e6; recorded in the proposal's as-built text).
+/// e6).
 #[test]
 fn a_question_after_a_resize_below_the_threshold() {
     let (mut a, clock, _) = app(DashFixture::Printing, (140, 42));

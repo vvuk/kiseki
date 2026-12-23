@@ -4,11 +4,10 @@
 
 // Preheat presets of the Temperatures panel: a few named sets of heater
 // targets, stored in this browser (`localStorage` `kiseki.presets`; a
-// daemon store is a later step, docs/proposals/web-ui-proposal.md
-// section 9). A preset names heaters by their config name; a target of 0
-// turns that heater off, a heater the preset does not name is left as it
-// is. Until the user saves their own, the shipped presets are made for
-// the heaters this printer has (each toolhead's heater, and the bed by
+// daemon store does not exist). A preset names heaters by their config name;
+// a target of 0 turns that heater off, a heater the preset does not name is
+// left as it is. Until the user saves their own, the shipped presets are made
+// for the heaters this printer has (each toolhead's heater, and the bed by
 // its name).
 import { heaterRole, type HeaterKinds } from '../../shell/status';
 

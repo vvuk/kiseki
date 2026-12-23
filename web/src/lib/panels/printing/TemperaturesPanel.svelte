@@ -5,7 +5,7 @@
 -->
 
 <script lang="ts">
-  // Temperatures (docs/proposals/web-ui-proposal.md section 6). Basic: a
+  // Temperatures. Basic: a
   // row per heater (its colour, now, power, a target field that sends on
   // Enter or its Set button, Off), the sensors read-only, the preheat
   // presets and All heaters off (idle only, the reason in its title).

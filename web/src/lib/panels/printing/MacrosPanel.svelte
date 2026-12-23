@@ -5,7 +5,7 @@
 -->
 
 <script lang="ts">
-  // Macros (docs/proposals/web-ui-proposal.md section 6). The config's
+  // Macros. The config's
   // visible macros (`macros.list`) as buttons by `group` (each group in
   // its colour); one without parameters runs on a click, one with
   // parameters opens its form: a field per parameter by type (numbers

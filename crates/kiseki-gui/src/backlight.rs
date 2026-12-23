@@ -43,7 +43,7 @@ pub struct Levels {
 }
 
 impl Default for Levels {
-    /// Full brightness, dimmed to 20 % (the proposal's example settings).
+    /// Full brightness, dimmed to 20 % (`docs/user/examples/gui.kdl`).
     fn default() -> Self {
         Levels { full: 100, dim: 20 }
     }

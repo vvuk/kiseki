@@ -5,8 +5,7 @@
 //! Screens for reviewers and tests: a drawn buffer as plain text (the
 //! snapshots), as ANSI (`.ans`, for `cat` in a terminal) and as HTML (one
 //! `<pre>` with inline colours), and the fixture screens the screens
-//! example and the snapshot tests draw (docs/proposals/tui-proposal.md
-//! section 11).
+//! example and the snapshot tests draw.
 
 use crate::shell::{Note, Screen, Session, StopView, Tab};
 use crate::theme::Theme;

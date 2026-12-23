@@ -9,8 +9,9 @@
 // it that lift 3 to 10 px off an edge (one each) or 40 px away (none). A
 // browser spends such a tap on stopping the fling: the stop gets
 // pointerdown and pointerup but no click. Every first tap must send
-// exactly one `estop` frame, the one lifted far away none (proposal
-// section 3, "The stop's press"; `src/lib/shell/stop-press.ts`). Part of
+// exactly one `estop` frame, the one lifted far away none
+// (web/README.md, "The emergency stop and overlays";
+// `src/lib/shell/stop-press.ts`). Part of
 // `estop-check.mjs`; also runs alone, e.g. against an older build:
 //   node scripts/fling-case.mjs http://127.0.0.1:8795/
 // (TOKEN for a daemon run with `--require-token`; CHROMIUM as in

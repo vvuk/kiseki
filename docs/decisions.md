@@ -390,7 +390,7 @@ representative and machine configs, `PROTOCOL_VERSION`).
   below it is refused while a job prints or any non-job command runs; a
   heater raise received before a later `machine.abort`, `job.cancel` or
   `heater.off_all` is dropped, never applied after the stop (user,
-  2026-12-12; `docs/proposals/explicit-actions-proposal.md`).
+  2026-12-12; `docs/dev/09-host.md` "Typed methods for the panels").
 
 ## Protocol and links
 
@@ -621,11 +621,12 @@ How-to and flags: `docs/user/04-building-firmware.md`,
 - State is an object model: typed objects named by collection and config
   name (`heaters.bed`), per-object subscriptions with field deltas, a
   schema derived from the Rust types and served at run time (user,
-  2026-12-06; `docs/proposals/api-object-model-proposal.md`).
+  2026-12-06; `docs/dev/09-host.md` "The object model").
 - One model for remote clients, extensions and macros: where macro name
   and object path are the same, the data is the same. A macro name differs
-  only for a stated reason, listed in the API object model proposal;
-  avoiding a rename is not one (user, 2026-12-06).
+  only for a stated reason, listed in `docs/dev/09-host.md` "The object
+  model"; avoiding a rename is not one (user, 2026-12-06). The short form
+  `printer.homed.<axis>` stays (user, 2026-12-12, K-711).
 - The model and the macro names are shaped for more than one toolhead
   (user, 2026-12-06).
 - No API stability promise while `api` is 0 (user, 2026-12-06).
@@ -635,9 +636,9 @@ How-to and flags: `docs/user/04-building-firmware.md`,
   order; a typed API call that sets an output or a live factor (fan,
   heater target, G-code offset, speed and flow) acts promptly outside
   every stream, idle or not (user, 2026-12-12;
-  `docs/proposals/explicit-actions-proposal.md`). The file is the print's
-  plan: stream targets already queued still apply when their time comes
-  (user, 2026-12-12, K-148 declined).
+  `docs/dev/09-host.md` "Typed methods for the panels"). The file is the
+  print's plan: stream targets already queued still apply when their time
+  comes (user, 2026-12-12, K-148 declined).
 - Fan and heater actions do not act during homing and probing: those
   operations (and `probe.at`, Z tilt, bed mesh, eddy sweep) hold the
   machine lock throughout, and actions wait until they end (user,
@@ -738,24 +739,34 @@ How-to and flags: `docs/user/04-building-firmware.md`,
   The old forms (`e` role, top-level `extruder`) are refused, with no
   compatibility period (user, 2026-12-19; `docs/config.md` "Toolhead").
 - Web front end: Svelte 5, TypeScript and Vite in one project (user,
-  2026-11-28).
-- Touchscreen front end `ks-gui`
-  (`docs/proposals/gui-proposal.md`): built on Slint under GPL-3.0. Its
-  source stays MPL-2.0 and its binary is GPL-3.0; no other crate may
-  depend on Slint or on `kiseki-gui`. Its emergency stop takes two
-  taps, one to arm and one to confirm, and stays armed for 3 s. The font
-  is compiled into the binary and rasterised at run time (U12), so the scale
-  setting can pick any size. Numbers are the only typing in
-  its first version. Its settings are a `gui.kdl` file. It ships in
-  the same release package as the other binaries, with the GPL-3.0
-  text. A
+  2026-11-28). Tabs of movable panels on gridstack.js; generic controls
+  from Bits UI, Tailwind 4 and shadcn-svelte, styled with our own tokens;
+  layouts live in the browser; file details, thumbnails and a camera
+  server stay outside the daemon (user, 2026-12-15).
+- Touchscreen front end `ks-gui` (`crates/kiseki-gui/README.md`): built on
+  Slint under GPL-3.0. Its source stays MPL-2.0 and its binary is GPL-3.0;
+  no other crate may depend on Slint or on `kiseki-gui`. Its emergency
+  stop takes two taps, one to arm and one to confirm, and stays armed for
+  3 s. Recover always asks first. The font is compiled into the binary and
+  rasterised at run time, so the scale setting can pick any size. Numbers
+  are the only typing in its first version. Its settings are a `gui.kdl` file. It ships in the same
+  release package as the other binaries, with the GPL-3.0 text. A
   microcontroller display is left out of the design for now (user,
   2026-12-17).
+- Terminal front end `ks-tui` (`docs/user/08-terminal-interface.md`): a
+  program of its own, which `ks tui` starts. Its emergency stop is Ctrl-\
+  pressed twice, from every screen, text fields and questions included. A
+  key acts on the machine only in the focused panel and only when the
+  footer shows it. Actions that ask (cancel, exclude, delete, all heaters
+  off, recover) use one question line, which ignores its answer for the
+  first 500 ms and is withdrawn after 10 s. The mouse is on by default,
+  with an off switch. Layouts are fixed by terminal size, with no editor.
+  Every graphic has a form in character cells (user, 2026-12-16).
 
 ## Extensions and plugins
 
-Design: `docs/proposals/extensions-proposal.md`,
-`docs/proposals/plugin-interface-proposal.md` (partly built).
+Not built yet: `docs/proposals/extensions-proposal.md` (Python),
+`docs/proposals/plugin-interface-proposal.md`.
 
 - Extensions run out of process (an extension host the daemon starts and
   supervises, over the daemon API), not in-process; in-process may come
@@ -816,7 +827,7 @@ comment.
 | `fw/rp-pio-can/src/driver.rs` | `Interrupt::enable` in `Can::new`; `InterruptHandler::on_interrupt` (embassy `Handler`) | no safe API unmasks an NVIC line, and the driver makes no critical section by masking one; embassy's `Handler` trait method is `unsafe fn`, its body is safe |
 | `fw/rp-pio-can-example/src/bin/bench.rs` | `unsafe impl Binding` and the call of the driver's handler from the image's own | the stopwatch around the handler, which `bind_interrupts!` has no place for; a bench image only |
 | `crates/kiseki-stage/src/export.rs` | the `extern "C"` functions that `export_motor_offset!` puts in a plugin's library: slices and an instance from the daemon's pointers, `Box` to and from a raw pointer, the `no_mangle` symbol (Miri-tested through the table) | the C ABI of a motion stage; runs in the plugin's library, with `catch_unwind` around the author's code |
-| `crates/kiseki-stage/src/load.rs` | `dlopen` and the symbol lookup, reading the library's table, the calls through it, `Send` and `Sync` of a library and an instance (the calls are Miri-tested on a table in the test binary; `dlopen` cannot run under Miri) | a stage is foreign code called at print time (`docs/proposals/plugin-interface-proposal.md` 5.4). The one host module that loads code; ABI number and size are checked before any call, nothing else about the library can be |
+| `crates/kiseki-stage/src/load.rs` | `dlopen` and the symbol lookup, reading the library's table, the calls through it, `Send` and `Sync` of a library and an instance (the calls are Miri-tested on a table in the test binary; `dlopen` cannot run under Miri) | a stage is foreign code called at print time (`docs/config.md` "Writing a motion stage"). The one host module that loads code; ABI number and size are checked before any call, nothing else about the library can be |
 | `crates/kiseki-gui` (module `ui`) | the Rust that slint-build generates from `ui/*.slint` expands Slint's `vtable` macros (`ItemTreeVTable_static!`), whose items allow and use unsafe code; none is written by hand. `forbid` on the crate fails to build (E0453, at those macros), so the crate is `deny(unsafe_code)`; every hand-written module of `src/` forbids it again, and the crate root, `build.rs`, the tests and the example are `deny` (none has any) | Slint's macros expand it; the toolkit is the user's choice |
 
 ## Open

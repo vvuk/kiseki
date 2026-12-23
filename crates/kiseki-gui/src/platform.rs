@@ -368,10 +368,9 @@ impl Gui {
         })
     }
 
-    /// Run at the performance level `level` (proposal section 6.4,
-    /// [`crate::perf`]); `slow` is set while values should come at most
-    /// once a second (the session reads it). `auto` times the frames
-    /// drawn from now on.
+    /// Run at the performance level `level` ([`crate::perf`]); `slow` is set
+    /// while values should come at most once a second (the session reads it).
+    /// `auto` times the frames drawn from now on.
     pub fn set_performance(&mut self, level: Level, slow: Arc<AtomicBool>) {
         self.perf = Auto::new(level);
         self.slow = Some(slow);

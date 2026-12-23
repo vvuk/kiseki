@@ -2,9 +2,9 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The Calibrate screen's side of the view (proposal sections 7.2 and
-//! 15.5): its properties from the daemon's state ([`crate::calib`]), its
-//! questions' subjects and answers, the eddy session's Z keys and Abort.
+//! The Calibrate screen's side of the view: its properties from the daemon's
+//! state ([`crate::calib`]), its questions' subjects and answers, the eddy
+//! session's Z keys and Abort.
 //!
 //! What runs and which eddy step is shown are what the daemon's state
 //! says, whoever started it; this display's own request only names a

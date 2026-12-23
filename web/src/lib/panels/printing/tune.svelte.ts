@@ -4,7 +4,7 @@
 
 // Live tune's lines through the console and what this page last set.
 // The pressure advance in force is not an object field (the daemon does
-// not serve it; docs/proposals/web-ui-proposal.md section 9, item 3), so
+// not serve it), so
 // the panel shows what was last set from this page, honestly labelled,
 // and the daemon's own answer to a bare `SET_PRESSURE_ADVANCE` when
 // asked.

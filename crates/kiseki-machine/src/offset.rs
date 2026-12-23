@@ -4,8 +4,7 @@
 
 //! `motor-offset` motion stages: a per-motor position offset added to the
 //! shaped trajectory of the print path, fitted into segments by the host
-//! (`docs/proposals/plugin-interface-proposal.md` 5.2 and 5.3;
-//! `docs/host-architecture.md`, "Motor-offset stages").
+//! (`docs/host-architecture.md`, "Motor-offset stages").
 //!
 //! ```text
 //! lookahead -> shaping (IS, PA) -> [motor-offset] -> greedy cubic fit -> WireSegment

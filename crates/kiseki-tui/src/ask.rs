@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The question line (docs/proposals/tui-proposal.md section 6.3; the
+//! The question line (the
 //! web page's `ask.svelte.ts` rule): an asking key only arms a question
 //! about the target captured then; only `y` acts, and sends to that
 //! captured target. `y` is ignored for the first [`GUARD`]; the arming
@@ -155,7 +155,7 @@ mod tests {
         }
     }
 
-    /// Section 6.3 on an injected clock: `y` at 499 ms is ignored, at
+    /// The question line on an injected clock: `y` at 499 ms is ignored, at
     /// 500 ms acts; the arming key again does nothing; any other key
     /// withdraws without acting; the question goes after 10 s.
     #[test]

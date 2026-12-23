@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The session (proposal sections 3.1 and 3.2): one connection to the
+//! The session: one connection to the
 //! daemon through `kiseki_cli` (`Conn`, the transports, the object
 //! mirror), on a thread of its own. It follows every object with
 //! `objects.subscribe` (every 0.25 s at most, every 1 s while the

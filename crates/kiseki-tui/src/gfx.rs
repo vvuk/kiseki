@@ -2,9 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Terminal graphics (docs/proposals/tui-proposal.md section 8): the bed
-//! mesh's heat map and the zoomed charts (temperatures, the resonance
-//! plot) as true-pixel images in Sixel, the kitty graphics protocol or
+//! Terminal graphics: the bed mesh's heat map and the zoomed charts
+//! (temperatures, the resonance plot) as true-pixel images in Sixel, the kitty graphics protocol or
 //! iTerm2's inline images, where the terminal says it has one. Every
 //! image has its cell form under it, which is what is drawn whenever
 //! graphics are off, not decided yet, not wanted there, or fail.

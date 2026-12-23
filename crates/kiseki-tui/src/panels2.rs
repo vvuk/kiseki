@@ -2,12 +2,11 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The panels of stage 2 (docs/proposals/tui-proposal.md sections 6.1 and
-//! 6.4): Files, Macros, Objects, Fans and outputs. The Machine panel's
-//! advanced form is in [`crate::panels`]. What the daemon does not serve
-//! is said, not made up. Daemon text (file, macro, object, fan names,
-//! descriptions) is drawn through [`crate::panel::clean`] and cut to its
-//! column by width; what is sent is the daemon's text as it came.
+//! The other printing panels: Files, Macros, Objects, Fans and outputs. The
+//! Machine panel's advanced form is in [`crate::panels`]. What the daemon
+//! does not serve is said, not made up. Daemon text (file, macro, object, fan
+//! names, descriptions) is drawn through [`crate::panel::clean`] and cut to
+//! its column by width; what is sent is the daemon's text as it came.
 
 use crate::ask::{Question, Target};
 use crate::field::{Field, FieldUse, PATH_MAX};

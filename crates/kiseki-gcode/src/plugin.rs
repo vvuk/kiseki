@@ -7,7 +7,7 @@
 //! host, or a client's `session.open`), run through the caller's
 //! [`Interpreter`] with accepted semantics: a move is answered once it is
 //! in the motion queue, so a series of moves is one lookahead run
-//! (`docs/proposals/extensions-proposal.md` section 2).
+//! (`docs/dev/09-host.md`, "Sessions and extension hosts").
 //!
 //! Who runs one: [`Interpreter::run_session`] outside a job, the job
 //! runner's own loop (`job.rs`) inside one, which serves pause, cancel and

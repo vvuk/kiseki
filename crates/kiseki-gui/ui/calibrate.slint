@@ -3,14 +3,13 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 // Calibrate: the bed mesh (a grid of heights), Z levelling, the eddy
-// probe's guided session, the input shaper and the heater models
-// (proposal section 7.2). Every start asks first; its question replaces
-// the line above the buttons and Keep takes the asking button's place.
-// While an operation runs (from this display or any other client) the
-// status line says so, and Abort, where it is offered, takes the status
-// line's right end: a place no other control ever takes, empty while
-// nothing runs. Abort never asks and never waits. What shows is what the
-// daemon's state says (src/calib.rs, src/view.rs).
+// probe's guided session, the input shaper and the heater models. Every start
+// asks first; its question replaces the line above the buttons and Keep takes
+// the asking button's place. While an operation runs (from this display or
+// any other client) the status line says so, and Abort, where it is offered,
+// takes the status line's right end: a place no other control ever takes,
+// empty while nothing runs. Abort never asks and never waits. What shows is
+// what the daemon's state says (src/calib.rs, src/view.rs).
 
 import { Palette } from "palette.slint";
 import { Button, ButtonKind, Caption, Fit, Panel, QuestionRow, Said, Value, WhyLine } from "components.slint";

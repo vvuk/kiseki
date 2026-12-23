@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// Save and Save-and-apply (proposal section 3.2), with every question in
+// Save and Save-and-apply, with every question in
 // order (tested in save.test.ts):
 //
 // 1. Apply while a session runs: "Applying ends the session: heaters turn

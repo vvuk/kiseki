@@ -17,7 +17,7 @@ kiseki-httpd.workspace = true
 kiseki-term.workspace = true
 kiseki-kdl.workspace = true
 # The session's client (Conn, the transports, the object mirror), as
-# ks-tui uses it (proposal U6).
+# ks-tui uses it.
 kiseki-cli = { path = "../kiseki-cli" }
 # The emergency stop's own connection (StopLine) and the helper thread
 # that connects without blocking (Background), shared with ks-tui.

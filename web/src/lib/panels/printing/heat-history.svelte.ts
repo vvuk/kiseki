@@ -2,8 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// The Temperatures chart's history (docs/proposals/web-ui-proposal.md
-// section 9, item 2). Two sources:
+// The Temperatures chart's history. Two sources:
 //
 // - the page's own record: every second from the moment the page opened,
 //   each heater's temperature and target and each sensor's temperature,

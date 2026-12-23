@@ -336,7 +336,7 @@ struct ClientEntry {
 }
 
 /// One connection's object subscription: what it selected and what it
-/// was last sent (`docs/proposals/api-object-model-proposal.md` section 4).
+/// was last sent (`docs/dev/09-host.md`, "The object model").
 struct ObjSub {
     select: Selection,
     /// At least [`STATE_INTERVAL`] between two deltas.
@@ -350,7 +350,7 @@ struct ObjSub {
 
 /// The object model of the last build. `values` (every object as JSON) is
 /// computed lazily: a pass with no object subscriber or reader never pays
-/// for it (`docs/proposals/api-object-model-proposal.md` note 11 / hwtest 307).
+/// for it (hwtest 307).
 struct Built {
     model: Model,
     values: OnceLock<BTreeMap<String, Value>>,
@@ -482,7 +482,7 @@ struct Inbox {
 
 /// Output actions (`fan.set`, `heater.set_target`) that may wait for the
 /// actions thread, the one it is applying included; one more is refused
-/// `busy` (`docs/proposals/explicit-actions-proposal.md` section 4).
+/// `busy` (`docs/dev/09-host.md`, "Typed methods for the panels").
 pub const ACTIONS_BOUND: usize = 16;
 
 /// Calls of [`read_intake`] that one client may have waiting.
@@ -639,7 +639,7 @@ struct Shared {
     /// recover, reconnect and reload, 0 at daemon start.
     gcode_offset: GcodeOffset,
     /// The speed and flow factors of the session
-    /// (`docs/proposals/explicit-actions-proposal.md` section 5): shared as the
+    /// (`docs/dev/09-host.md`, "Typed methods for the panels"): shared as the
     /// offset is, written by `M220`/`M221` lines and `factors.set`, 100 %
     /// at daemon start and at every job's start and end; kept across
     /// recover, reconnect and reload.
@@ -710,7 +710,7 @@ struct Shared {
     /// bump: what an action's stop check reads inside the machine lock.
     estop_gen: AtomicU64,
     /// Stops accepted so far that drop a heater raise recorded before them
-    /// (decision 5): `machine.abort` answered `signalled`, `job.cancel`
+    /// (`docs/dev/09-host.md`, "Typed methods for the panels"): `machine.abort` answered `signalled`, `job.cancel`
     /// accepted, `heater.off_all` accepted at intake. Each bumps it on the
     /// intake before it acts.
     stop_epoch: AtomicU64,
@@ -1350,7 +1350,7 @@ impl Shared {
     }
 
     /// Hand each object subscriber the changes of its selection in `b`
-    /// (`docs/proposals/api-object-model-proposal.md` section 4.2): nothing for
+    /// (`docs/dev/09-host.md`, "The object model"): nothing for
     /// diagnostic fields alone; at most one delta per its interval unless
     /// `force` (the connection the caller is about to answer: the answer
     /// must not precede the state it caused) or the change is urgent (a new
@@ -2286,9 +2286,8 @@ impl DaemonHandle {
 
     /// Test hook (feature `test-hooks`): while `on`, the actions thread
     /// holds the action it takes next between its intake and its set (the
-    /// stops and the calibration race of section 11 of
-    /// `docs/proposals/explicit-actions-proposal.md`). [`DaemonHandle::action_held`]
-    /// tells when it holds one.
+    /// stops and the calibration race of `tests/integration/actions.rs`).
+    /// [`DaemonHandle::action_held`] tells when it holds one.
     #[cfg(feature = "test-hooks")]
     #[doc(hidden)]
     pub fn hold_actions(&self, on: bool) {
@@ -3618,7 +3617,7 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
         }
         // An output action: to the actions thread in every state that has
         // a machine, never behind the queue or a job's lines
-        // (docs/proposals/explicit-actions-proposal.md sections 4, 6 and 8).
+        // (`docs/dev/09-host.md`, "Typed methods for the panels").
         call @ (Call::HeaterSetTarget(_) | Call::FanSet(_)) => {
             return action_intake(s, c, id, call);
         }
@@ -3853,7 +3852,7 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
                         Call::JobCancel => {
                             l.cancelling = true;
                             // A heater raise accepted before the cancel is
-                            // dropped (decision 5), before the cancel acts.
+                            // dropped, before the cancel acts.
                             s.stop_epoch.fetch_add(1, Ordering::SeqCst);
                             j.cancel();
                             Ok(())
@@ -4020,10 +4019,10 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
                     e.replacen("SET_GCODE_OFFSET", call.method(), 1),
                 )),
             };
-            // An action's console entry (section 8); no machine read.
+            // An action's console entry; no machine read.
             action_answer(s, c, id, line, r);
         }
-        // A cell action (explicit-actions section 5): written here in every
+        // A cell action (docs/dev/09-host.md, "Cells"): written here in every
         // state, read by the interpreter at its next planned move.
         Call::FactorsSet(ref p) => {
             let line = factors_line(p);
@@ -4115,7 +4114,7 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
                 if abortable {
                     q.aborted = true;
                     // Answered `signalled`: a heater raise accepted before
-                    // it is dropped (decision 5), before the abort acts.
+                    // it is dropped, before the abort acts.
                     s.stop_epoch.fetch_add(1, Ordering::SeqCst);
                     if !q.session_quiet
                         && let Some(m) = &machine
@@ -4310,7 +4309,7 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
                     }
                     if matches!(call, Call::HeaterOffAll) {
                         // Accepted: a heater raise accepted before it is
-                        // dropped (decision 5); the all-off runs later.
+                        // dropped; the all-off runs later.
                         s.stop_epoch.fetch_add(1, Ordering::SeqCst);
                     }
                     q.items.push_back(Queued {
@@ -4462,7 +4461,7 @@ fn list_or_none(names: &[&str]) -> String {
     }
 }
 
-/// The `console` topic line of an output action (section 8):
+/// The `console` topic line of an output action:
 /// `heater.set_target hotend 210`, `fan.set part 0.50`.
 fn action_line(call: &Call) -> String {
     match call {
@@ -4512,7 +4511,7 @@ fn action_answer(s: &Shared, c: ClientId, id: u64, line: String, r: Result<Value
     s.respond(c, Some(id), r);
 }
 
-/// `fan.set`, `heater.set_target` on the intake (section 8): refused from
+/// `fan.set`, `heater.set_target` on the intake: refused from
 /// the published state and `live` (never the machine lock, K-705), checked
 /// against the config, then handed to the actions thread with the stop
 /// counters as they are now.
@@ -4615,7 +4614,7 @@ fn action_queue(s: &Arc<Shared>, c: ClientId, id: u64, call: Call, line: String,
 }
 
 /// The `daemon-actions` thread: one output action at a time, each through
-/// the machine's conditional set (section 4). Holds no daemon lock while
+/// the machine's conditional set. Holds no daemon lock while
 /// it waits for the machine lock (the lock order on [`intake`]).
 fn actions_loop(s: &Arc<Shared>) {
     loop {
@@ -4672,7 +4671,7 @@ fn actions_loop(s: &Arc<Shared>) {
     }
 }
 
-/// What runs for the extrusion-minimum crossing rule (decision 3): a job
+/// What runs for the extrusion-minimum crossing rule: a job
 /// printing (running or pausing) or a queued command other than a job
 /// that has not been answered yet; `None` idle or paused. The text is the
 /// refusal's tail with the way out: `machine.abort` is refused during a
@@ -4698,7 +4697,7 @@ fn crossing_context(s: &Shared) -> Option<String> {
 }
 
 /// One output action on the actions thread: the machine's conditional set
-/// with the stop check on atomics (section 6), an `info` event when it
+/// with the stop check on atomics, an `info` event when it
 /// changed something, the state published before the answer.
 fn apply_action(s: &Arc<Shared>, a: &Action) -> Result<Value, ApiError> {
     if matches!(a.call, Call::MotionPosition) {
@@ -5078,7 +5077,7 @@ fn batch_answer(s: &Shared, client: ClientId, id: u64, r: BatchResult) {
 }
 
 /// The daemon's [`ObjectSource`] for macros
-/// (`docs/proposals/api-object-model-proposal.md` section 7.4): every object field
+/// (`docs/dev/09-host.md`, "The object model"): every object field
 /// `kiseki-gcode` does not read itself. Machine-sourced objects are built
 /// by the publisher's builders from a live look at the machine (taken now,
 /// on the thread that runs the macro, under the machine lock every macro

@@ -5,7 +5,7 @@
 -->
 
 <script lang="ts">
-  // Input shaper (docs/proposals/web-ui-proposal.md section 6), read
+  // Input shaper, read
   // only. Basic: the shaper in force per axis (`shaper` object), the last
   // measurement of one axis (`resonance.last`): when, its response plot
   // (ResonancePlot), the suggested shaper; an X/Y switch when both axes

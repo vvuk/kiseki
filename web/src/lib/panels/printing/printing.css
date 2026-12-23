@@ -3,7 +3,7 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 /* The printing panels' shared look (Job, Temperatures, Live tune,
-   Toolhead; docs/proposals/web-ui-proposal.md sections 6 and 16): labelled
+   Toolhead): labelled
    readouts in mono tabular numbers, small uppercase labels, controls of
    one height, one colour per heater, state colours. Everything under
    `.pp`, so the older panels (`.cp`) are not touched. */

@@ -5,7 +5,7 @@
 //! Wire types of the Setup guidance: `setup.schema` (the vocabulary of
 //! printer configs and board files, from the schema files beside their
 //! parsers) and `setup.board_resources` (what a printer config can name
-//! on one board). See `docs/proposals/config-ui-proposal.md` section 10.
+//! on one board). See `docs/config.md` "The schema".
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

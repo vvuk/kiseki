@@ -2,16 +2,15 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The Calibrate tab (TUI stage 3, docs/proposals/tui-proposal.md section
-//! 6.4): Bed mesh (a half-block heat map with a cursor; zoomed, the points
-//! table; measure, level Z, clear, home), Input shaper (the shapers in
-//! force, the last resonance result as a braille plot with its candidates;
-//! check, measure, apply), Probe (the eddy probe's calibration session:
-//! start, accept, abort) and Heater models (each heater's control;
-//! calibrate one). Starting anything that moves, heats or shakes asks
-//! first; a long operation shows its progress in its panel and can be
-//! aborted (`x`, or Ctrl-C from any tab). What the daemon does not serve is
-//! offered and left to the daemon, whose refusal is shown.
+//! The Calibrate tab: Bed mesh (a half-block heat map with a cursor; zoomed,
+//! the points table; measure, level Z, clear, home), Input shaper (the
+//! shapers in force, the last resonance result as a braille plot with its
+//! candidates; check, measure, apply), Probe (the eddy probe's calibration
+//! session: start, accept, abort) and Heater models (each heater's control;
+//! calibrate one). Starting anything that moves, heats or shakes asks first;
+//! a long operation shows its progress in its panel and can be aborted (`x`,
+//! or Ctrl-C from any tab). What the daemon does not serve is offered and
+//! left to the daemon, whose refusal is shown.
 
 use crate::ask::{Question, Target};
 use crate::field::{Field, FieldUse};

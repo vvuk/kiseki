@@ -1737,8 +1737,7 @@ gets a warning that it is no longer read; calibrate again.
 
 ## Macros
 
-User guide: [user/12-macros.md](user/12-macros.md); design:
-[extensions-proposal.md](proposals/extensions-proposal.md) section 4.
+User guide: [user/12-macros.md](user/12-macros.md).
 
 ```kdl
 gcode-macro "PA_TOWER" {
@@ -1761,15 +1760,28 @@ gcode-macro "PA_TOWER" {
 The whole config is built first; then every body is compiled against it
 (`crates/kiseki-config/src/macros/`): expressions parsed and
 type-checked, `printer.` names resolved against the object model's
-schema and the objects this config gives (every field of every object;
-`docs/proposals/api-object-model-proposal.md` section 9), blocks matched, command words checked
-(built-in, harmless or a macro), the parameters of a call checked, the
-call graph searched for recursion, locals checked to be set on every
-path before they are read, a `*` outside `{}` in a command line refused.
+schema and the objects this config gives
+([dev/09-host.md](dev/09-host.md) "The object model"), blocks matched,
+command words checked (built-in, harmless or a macro), the parameters of a
+call checked, the call graph searched for recursion, locals checked to be
+set on every path before they are read, a `*` outside `{}` in a command
+line refused.
 Every problem is a config error with the body's file, real line and
 column. A macro named like a one-word `ks` console command
 (`PAUSE`) loads with a warning. `file=` is resolved against the config
 file's directory; an absolute path or `..` is accepted.
+
+`{}` and control lines exist in macro bodies only. A print file, a batch
+and the console may call a macro, and `{` there is ordinary text, so no
+existing file changes its meaning.
+
+One lexer (`crates/kiseki-config/src/macros/line.rs`) reads every line,
+from a body, a file or the console. In a body, the arguments of a call
+(`KEY=VALUE`) are evaluated and handed over as values. They are never
+written out as text and read again, so a string keeps its spaces and
+quotes. A classic line (`G1 X{x}`, `M117 {msg}`) is a text template: its
+values are filled in and the text is parsed as usual. A substituted value
+with a control character in it is refused in both.
 
 Evaluation is incremental with live state: each line's expressions are
 evaluated when that line runs.
@@ -2415,8 +2427,8 @@ same commit, or these tests fail.
 
 ## Not built
 
-Conditionals and configuring through the API are design only
-([extensions-proposal.md](proposals/extensions-proposal.md) section 4.9).
+Conditionals are not built
+([extensions-proposal.md](proposals/extensions-proposal.md) section 5).
 Saved data holds only the eddy probe calibration so far; the other
 calibrations (heater model fit, input shaper, probe offsets) are later
 slices of K-422.

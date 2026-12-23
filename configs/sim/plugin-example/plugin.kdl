@@ -1,5 +1,5 @@
 // TEST FIXTURE, simulator only: a small plugin manifest
-// (docs/proposals/plugin-interface-proposal.md section 3). Nothing here runs: no
+// (docs/config.md "Plugins"). Nothing here runs: no
 // program serves it, so its commands fail "plugin example is not
 // running". `configs/sim/ender3-plugin.kdl` names it.
 plugin "example" version="0.1.0" api=0 license="MPL-2.0"

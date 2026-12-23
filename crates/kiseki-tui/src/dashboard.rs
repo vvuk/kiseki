@@ -2,13 +2,12 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The Dashboard tab (docs/proposals/tui-proposal.md sections 5.2, 5.3
-//! and 6): its panels in three columns from 140 x 32, two from 100 x 28
-//! (smaller terminals keep stage 0's behaviour until stage 5), focus with
-//! Tab and Shift-Tab, `z` zooms the focused panel to its advanced form
-//! and Esc goes back. A key goes to the focused panel only when that
-//! panel's table lists it ([`press`]); the question line and the number
-//! field are drawn on the focused panel's last rows.
+//! The Dashboard tab: its panels in three columns from 140 x 32, two from
+//! 100 x 28, one at a time from 80 x 24 (smaller terminals get the shell's
+//! compact view), focus with Tab and Shift-Tab, `z` zooms the focused panel
+//! to its advanced form and Esc goes back. A key goes to the focused panel only when that panel's
+//! table lists it ([`press`]); the question line and the number field are
+//! drawn on the focused panel's last rows.
 
 use crate::ask::Question;
 use crate::field::{Field, FieldKind};

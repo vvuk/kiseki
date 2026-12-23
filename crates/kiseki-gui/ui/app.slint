@@ -127,7 +127,7 @@ component HaltBanner inherits Rectangle {
         padding-top: small ? 4px : 10px;
         padding-bottom: small ? 4px : 10px;
         spacing: 8px;
-        // Recover asks first (U14). The question keeps Recover's place
+        // Recover asks first. The question keeps Recover's place
         // for Keep, the same size, so a second tap there never answers;
         // the answer is at the banner's other end, where only the reason
         // was, away from the stop and its near-miss zone. Recover and the
@@ -834,7 +834,7 @@ component StripShell inherits Rectangle {
 
 export component App inherits Window {
     in-out property <int> screen: 0;
-    // The size class (proposal section 6.1, src/layout.rs `class`):
+    // The size class (src/layout.rs `class`):
     // 0 glance (under 220 px both ways), 4 strip (three times as wide as
     // high, at least 300 high), 3 large (960 x 540), 2 medium
     // (640 x 400), else 1 small.

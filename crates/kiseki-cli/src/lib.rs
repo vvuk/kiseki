@@ -8,7 +8,7 @@
 //! `console`, the line editor `editor`, the terminal pieces `term`).
 //!
 //! The library target exists so that both binaries use one console
-//! runner (docs/proposals/tui-proposal.md section 3.1); `ks` itself is
+//! runner; `ks` itself is
 //! unchanged by it.
 #![forbid(unsafe_code)]
 // Output goes through `writeln!` on a stream (kiseki-term): `println!` panics

@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The Dashboard's key dispatch on the app itself, over the captured
-//! fixtures (docs/proposals/tui-proposal.md sections 5.3 and 5.4): a key
+//! fixtures: a key
 //! acts only in the focused panel and only when the footer shows it
 //! enabled; a question takes only `y`, after its guard; a number field
 //! refuses a bad number and sends nothing. The daemon is not needed: what

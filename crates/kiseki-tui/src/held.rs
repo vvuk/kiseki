@@ -2,9 +2,9 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Held keys (docs/proposals/tui-proposal.md section 6.3, "Held keys"):
-//! a terminal cannot tell key repeat from presses, so a key that moves or
-//! adjusts (jog, Z offset, speed, flow, part fan) is taken by runs. The
+//! Held keys: a terminal cannot tell key repeat from presses, so a key
+//! that moves or adjusts (jog, Z offset, speed, flow, part fan) is taken
+//! by runs. The
 //! first event of a run acts; every further event of the same key closer
 //! than [`RUN`] to the previous event of that key (acted or dropped)
 //! belongs to the run and is dropped; a run ends after [`RUN`] without

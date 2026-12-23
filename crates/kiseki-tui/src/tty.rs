@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The terminal's input bytes, read by `ks-tui` itself and decoded into
-//! crossterm's [`Event`]s (docs/proposals/tui-proposal.md section 4.2).
+//! crossterm's [`Event`]s.
 //!
 //! crossterm's own reader keeps an escape sequence that never ends (an
 //! `ESC [ <` with no final byte, pasted, replayed or cut by a slow link)
@@ -1351,7 +1351,7 @@ mod tests {
             .count()
     }
 
-    /// Every form of Ctrl-\ the stop takes (section 4.2) is the stop key:
+    /// Every form of Ctrl-\ the stop takes is the stop key:
     /// 0x1C, ESC 0x1C (Alt-Ctrl-\), the CSI-u forms of Ctrl-\ and Ctrl-4,
     /// a CSI-u repeat, xterm's modifyOtherKeys forms with any modifiers
     /// that hold Ctrl; a CSI-u release is nothing at all.

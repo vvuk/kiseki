@@ -550,7 +550,7 @@ PA_TOWER (printer.kdl:251): G1 X137.5 Y97.5 E0.598 F2400: (the reason)
 ```
 
 The complete rules for quoting and substitution are in
-[`docs/proposals/extensions-proposal.md`](../proposals/extensions-proposal.md).
+[`docs/config.md`](../config.md#macros).
 
 ## Pressure-advance tower
 

@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The two taps of the emergency stop (proposal section 8): which touch
+//! The two taps of the emergency stop: which touch
 //! arms the stop, which one fires it, and when it disarms. Pure: the
 //! caller gives every touch and the instant, and acts on what comes
 //! back (the touch thread, [`crate::touch`]).
@@ -37,7 +37,8 @@ use std::time::{Duration, Instant};
 
 use crate::platform::Input;
 
-/// How long the stop stays armed after a tap (decided by the user, U10).
+/// How long the stop stays armed after a tap (decided by the user,
+/// `docs/decisions.md`).
 pub const ARMED_FOR: Duration = Duration::from_secs(3);
 
 /// A rectangle in display pixels.

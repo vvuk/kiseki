@@ -1243,7 +1243,7 @@ fn the_stop_withdraws_an_open_question() {
     });
 }
 
-/// Recover asks first (U14): the banner's Recover sends nothing; a tap
+/// Recover asks first: the banner's Recover sends nothing; a tap
 /// that misses the stop and lands on the question's answer while the
 /// guard is on does not answer it; after the guard the answer recovers.
 #[test]
@@ -1283,7 +1283,7 @@ fn recover_sends_nothing_until_answered_and_a_near_miss_cannot_answer() {
 
 /// Two "to be sure" taps on Recover, 0.6 s apart, after the guard: the
 /// first asks, the second lands on Keep, which takes Recover's whole
-/// place: the machine stays halted (U14). Across Recover's width.
+/// place: the machine stays halted. Across Recover's width.
 #[test]
 fn two_taps_on_recover_leave_the_machine_halted() {
     let mut rig = Rig::up(34);

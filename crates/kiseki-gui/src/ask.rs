@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The questions (proposal section 7.4), pure over the instants given:
+//! The questions, pure over the instants given:
 //! an asking action's button only arms its question; the question's own
 //! answer button sends. The answer is ignored for [`IGNORE`] after the
 //! question appears (a double tap does not answer it), and the question

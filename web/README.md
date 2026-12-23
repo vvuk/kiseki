@@ -5,8 +5,7 @@ components from shadcn-svelte for the generic controls; Lucide icons;
 Inter and JetBrains Mono bundled (`@fontsource-variable/*`: nothing is
 fetched at run time, the printer may be offline).
 
-**The shell** (`src/lib/shell/`, `docs/proposals/web-ui-proposal.md`
-section 3) frames every tab:
+**The shell** (`src/lib/shell/`) frames every tab:
 
 - the top bar (`TopBar.svelte`): the printer's name (the hello; below
   900 px at the start of the heaters' row), the **state pill** (the
@@ -160,10 +159,9 @@ restores its size and x and puts each pushed panel back where it was
 unless the user moved it since (`withView` in `layout.ts`, through
 `setPanel`; a size set while advanced is not kept).
 
-**The printing panels** (`src/lib/panels/printing/`, stage 2 part A;
-`docs/proposals/web-ui-proposal.md` section 16), each with a basic and
-an advanced view, styled by `printing.css` (`.pp`: labelled readouts in
-mono tabular numbers, small uppercase labels, buttons of one height,
+**The printing panels** (`src/lib/panels/printing/`), each with a basic
+and an advanced view, styled by `printing.css` (`.pp`: labelled readouts
+in mono tabular numbers, small uppercase labels, buttons of one height,
 the accent for the main action, the heater colours):
 
 - `JobPanel.svelte`: file, state, a big percent and bar, elapsed,
@@ -220,10 +218,10 @@ Every disabled control says why, visibly: a lock line in the panel
 point at it (`aria-describedby`); a field's refusal is a line under it.
 Disabled controls are drawn in the third text tone on a dashed border
 (legible, about 4.8:1), not faded. `reasons()` in `control/controls.ts`
-is the one table; `stateWhy()` there gates every panel (the stage 1
-ones too) on a live state: while the shell says Updating or State
-unknown, controls that act on the state are disabled with "State not
-live" (the emergency stop is not gated).
+is the one table; `stateWhy()` there gates every panel on a live state:
+while the shell says Updating or State unknown, controls that act on the
+state are disabled with "State not live" (the emergency stop is not
+gated).
 
 Every number field of these panels goes through `control/numbers.ts`
 (`parseNum`): plain decimal only (digits, one `.`, a `-` only where a
@@ -250,8 +248,7 @@ The sliders (Live tune's speed, flow and part fan, the Fans panel's)
 are not typed; Macros' number parameters are (`macroSpec`: signed, the
 macro's own min/max, "any number" without).
 
-**Stage 2 part B** (section 17 of the proposal) rebuilt the other types
-in the same style, in `src/lib/panels/printing/`:
+The other panels there have the same style:
 
 - `ConsolePanel.svelte`: the shared console (every client's lines) and
   the events, merged by time in one monospace log (sent lines, output,
@@ -378,11 +375,11 @@ the others last). Import refuses a file over 512 kB. A path that names no
 tab shows the first tab with a line saying so (`missingTab` in
 `routes.ts`).
 
-**The monitor panels** (`src/lib/monitor/panels/`, stage 3; section 18
-of the proposal): eleven types in group Diagnostics, each loaded on
-demand: Monitor controls (the feed, the job, the time toolbar), Health
-strip, Queue health, Toolhead trace, Segment queues, Motors, Motion,
-Thermal, Links and clocks, Telemetry events, Host cost. Shared look in
+**The monitor panels** (`src/lib/monitor/panels/`): eleven types in group
+Diagnostics, each loaded on demand: Monitor controls (the feed, the job,
+the time toolbar), Health strip, Queue health, Toolhead trace, Segment
+queues, Motors, Motion, Thermal, Links and clocks, Telemetry events, Host
+cost. Shared look in
 `monitor.css` (scoped under `.mon`, header lines under `.mon-aside`;
 imported by `bits.svelte.ts`, which every one of them uses; the old
 page's window breakpoints are container queries on the panel body).
@@ -437,7 +434,7 @@ shipped Calibrate tab is it alone with fit rows, 8);
 `#/calibration?section=resonance` opens that section, and a later
 `hashchange` is followed.
 
-### Tabs, edit mode and layout files (stage 4)
+### Tabs, edit mode and layout files
 
 Tabs are the user's: the pure operations on the document are in
 `src/lib/panels/doc-ops.ts` (each returns `{ ok, doc }` or `{ ok:
@@ -560,10 +557,10 @@ dialog, sheet):
 - a touch or pen press on the stop acts on a `pointerup` and swallows
   the one `click` that may follow it, because a browser spends a tap
   that stops a momentum scroll and sends that tap no `click`
-  (`shell/stop-press.ts`, the `stopPress` action; proposal section 3, "The stop's
-  press"). Each contact that went down on the stop is kept by pointer
-  id with the stop's rectangle at that down; its up (seen on the
-  window, wherever it is delivered) sends when it is within 16 px
+  (`shell/stop-press.ts`, the `stopPress` action). Each contact that
+  went down on the stop is kept by pointer id with the stop's rectangle
+  at that down; its up (seen on the window, wherever it is delivered)
+  sends when it is within 16 px
   (`SLOP_PX`) of that rectangle or of the stop's rectangle at the up;
   farther away, on `pointercancel`, or an up without a down on the stop
   sends nothing. Several contacts on the stop are one press: the first
@@ -720,9 +717,7 @@ works on the daemon's port (`ks-printer replay FILE` answers the same
 paths over a recording). After a lost feed the page asks `/monitor/history`
 for an empty range and shows why (`src/lib/monitor/feed.ts` `probeFeed`:
 `404` telemetry off, `503` busy or the feed failed, with the daemon's
-message). `npm run dev` proxies `/api/` and `/monitor/` to the daemon. A configuration front end is
-meant to grow here as a further route (proposed instead as a second
-entry, `/setup/`: `docs/proposals/config-ui-proposal.md`).
+message). `npm run dev` proxies `/api/` and `/monitor/` to the daemon.
 
 ## Styling and themes
 
@@ -778,7 +773,7 @@ CLI would rewrite `app.css`). Icons: `import XIcon from
 bundled.
 
 The panels and the calibration page read the daemon's object model
-(`docs/proposals/api-object-model-proposal.md`) through the app's one store,
+(`docs/dev/09-host.md`, "The object model") through the app's one store,
 `src/lib/api/objects.ts`: each part of a page says which objects it wants
 (`store.want(owner, {daemon: null, 'heaters.*': null, ...})`; `null` is
 every field, `collection.*` every member); the store lists the objects
@@ -807,14 +802,15 @@ as a `gcode.run` line built by `macroLine`) and a download link per file
 
 A second page, its own entry (`setup/index.html`, `src/setup/main.ts`,
 built to `dist/setup/`), edits the config files
-(`docs/proposals/config-ui-proposal.md`; user guide chapter 7, "Setup").
+(`docs/config.md` "Editing the config over the API"; user guide
+chapter 7, "Setup").
 It shares the login (`src/lib/auth.svelte.ts`), the theme and the API
 client with the printer page, and keeps everything else under
 `src/setup/`. The printer page links to it from the top bar and from the
 config-error banner.
 
-- **The API** (`api.ts`, types in `types.ts`): the `setup.*` methods of
-  the proposal's section 10 over one `ApiClient`, behind the `SetupApi`
+- **The API** (`api.ts`, types in `types.ts`): the `setup.*` methods
+  over one `ApiClient`, behind the `SetupApi`
   interface. `SetupError` carries the code and the error's `data` (a
   conflict's `{text, hash}`, a refused write's `{diagnostics}`);
   `ApiFailure` carries `data` for this. A daemon that answers
@@ -1068,7 +1064,7 @@ record over an open API link (no Recording, one click one `estop`).
 re-ask from another tab, on showing and by the poll. Under vitest the Tailwind plugin
 is off (the tests need no styles).
 
-### Phone and camera (stage 5)
+### Phone and camera
 
 Below 900 px (`Grid.svelte` one column, `PanelFrame.svelte` with
 `phone`): reading order, a type's phone height (`PanelDef.phone`,
@@ -1087,9 +1083,9 @@ origin loads with `crossorigin="anonymous"` (no cookie, also after a
 redirect); a plain load only by the user's choice, kept in this browser
 (`panels/camera/choice.svelte.ts`, `kiseki.camera-plain`), never in
 the layout; the settings form's box belongs to the address in the field
-(a changed address shows its own choice, so a tick never carries over). A danger button is `--danger-text` on `--danger-bg` with a
-`--fault` border (`styles/theme.css`); only an emergency stop wears
-`--estop` filled. The proposal's section 20 has the details.
+(a changed address shows its own choice, so a tick never carries over). A
+danger button is `--danger-text` on `--danger-bg` with a `--fault` border
+(`styles/theme.css`); only an emergency stop wears `--estop` filled.
 
 Code the first paint does not need is loaded on demand: a panel type
 with `load` in `registry.ts`, and the shell's parts in

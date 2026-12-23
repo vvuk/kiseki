@@ -5,7 +5,7 @@
 -->
 
 <!-- A range slider that sends on release only (user rule: never while
-     dragging; docs/proposals/explicit-actions-proposal.md section 10). Used by the
+     dragging). Used by the
      speed and flow factors and the fan sliders.
      - While the user holds the slider, and until the request it made is
        answered (or the slider loses focus untouched), the thumb shows the

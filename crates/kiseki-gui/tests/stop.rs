@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The stop is never covered (proposal section 8): at every size of the
+//! The stop is never covered: at every size of the
 //! medium and small classes, on every screen, with the halt banner and
 //! every kind of line under the top bar, armed or not, the stop's
 //! rectangle is drawn the same. The rectangle the touch thread is handed

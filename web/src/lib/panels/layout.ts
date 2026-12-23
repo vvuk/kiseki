@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// The layout document (docs/proposals/web-ui-proposal.md section 4): the
+// The layout document (web/README.md, "Panels and layouts"): the
 // tabs a user arranges, each a grid of panels. Pure functions: parse and
 // validate a stored or imported text, migrate an older version, the
 // shipped default, and the text written back. Nothing here touches

@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 // The `setup.*` API's types as the Setup page reads them: the contract of
-// docs/proposals/config-ui-proposal.md section 10, field names as on the
+// docs/config.md "Editing the config over the API", field names as on the
 // wire. When `kiseki-api` carries them, these become re-exports of
 // `$lib/api/types` (the page codes against this file only).
 import type { ReloadResult, Summary } from '../lib/api/types';
@@ -98,8 +98,8 @@ export interface SetupState {
   why_not: string | null;
   user_board_dir: string;
   fw_tool: boolean;
-  /** The default password opens the daemon's network port (section 9's
-   *  warning). Absent: a daemon before it; no warning. */
+  /** The default password opens the daemon's network port (the
+   *  page warns). Absent: a daemon before it; no warning. */
   default_password?: boolean;
 }
 
@@ -323,7 +323,7 @@ export interface BoardResources {
   headers: { name: string; label: string | null; pins: { number: number; kind: string; label: string | null; pin: string | null }[] }[];
 }
 
-/** `config.reload`'s result, with section 10's diagnostics (absent from
+/** `config.reload`'s result, with the config's diagnostics (absent from
  *  a daemon before S1a). */
 export type Reload = ReloadResult & { diagnostics?: Diagnostic[] };
 

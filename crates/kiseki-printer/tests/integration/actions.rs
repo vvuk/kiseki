@@ -3,8 +3,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Output actions (`fan.set`, `heater.set_target`) on the `daemon-actions`
-//! thread, apart from every G-code stream (K-683,
-//! `docs/proposals/explicit-actions-proposal.md` section 11), on the simulated
+//! thread, apart from every G-code stream (K-683;
+//! `docs/dev/09-host.md`, "Typed methods for the panels"), on the simulated
 //! Ender 3 config in virtual time.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
@@ -288,7 +288,7 @@ fn fan_set_acts_during_a_consoles_motion() {
     answer(&c, mv, 60).unwrap();
 }
 
-/// The extrusion-minimum crossing rule (decision 3): refused only from at
+/// The extrusion-minimum crossing rule: refused only from at
 /// or above 170 °C to below while a command runs or a job prints; never
 /// idle or paused. A console `M104 S100` during a print keeps the
 /// runner's own rule.
@@ -529,7 +529,7 @@ fn intake_stays_free_during_a_homing() {
     assert_eq!(fan_duty(&c, "part"), 0.0);
 }
 
-/// Outputs wait for a whole homing (decision 7): answered only when it
+/// Outputs wait for a whole homing: answered only when it
 /// ends, then applied.
 #[test]
 fn outputs_wait_for_a_whole_homing() {
@@ -550,7 +550,7 @@ fn outputs_wait_for_a_whole_homing() {
     assert!((fan_duty(&c, "part") - 0.5).abs() < 0.01);
 }
 
-/// Decision 5: a raise taken before an accepted `machine.abort` is dropped
+/// A raise taken before an accepted `machine.abort` is dropped
 /// (`cancelled`, heaters stay 0); an abort answered `nothing` drops
 /// nothing.
 #[test]
@@ -781,7 +781,7 @@ fn ring(layers: u32) -> String {
     })
 }
 
-/// Decision 5: a raise held across an accepted `job.cancel` is dropped
+/// A raise held across an accepted `job.cancel` is dropped
 /// (`cancelled`); the cancel's heaters-off stands.
 #[test]
 fn raise_overtaken_by_job_cancel_is_dropped() {
@@ -859,7 +859,7 @@ fn factors_set_during_a_console_batch_applies_to_later_moves() {
     assert_eq!(factors(&c), (100.0, 100.0));
 }
 
-/// Decision 6 and the job: a console setting does not reach a job (100 %
+/// The factors and the job: a console setting does not reach a job (100 %
 /// at its start), `factors.set` and an injected console `M221` act while
 /// it prints, and its end puts both back to 100 % (K-685).
 #[test]

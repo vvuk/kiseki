@@ -7186,9 +7186,8 @@ impl Machine {
         })
     }
 
-    /// An output action's heater target (`heater.set_target`,
-    /// `docs/proposals/explicit-actions-proposal.md` section 6): under one hold of
-    /// the machine lock, checked in order, then set at once as
+    /// An output action's heater target (`heater.set_target`): under one hold
+    /// of the machine lock, checked in order, then set at once as
     /// [`Machine::set_temperature`]:
     /// 1. the name and the target's limits;
     /// 2. `check.stop`, given whether this raises the heater's target: a

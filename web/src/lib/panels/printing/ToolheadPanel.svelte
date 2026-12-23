@@ -5,7 +5,7 @@
 -->
 
 <script lang="ts">
-  // Toolhead (docs/proposals/web-ui-proposal.md section 6). Basic: X, Y,
+  // Toolhead. Basic: X, Y,
   // Z with their homed marks, the jog pad (X/Y cross with home all in its
   // centre, the Z column with the bed's direction, the step), extrude and
   // retract. Moves are idle only: during a job, or otherwise blocked, the

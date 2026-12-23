@@ -948,7 +948,7 @@ fn configured(src: &str, doc: StateDoc, w: u32, h: u32) -> Gui {
     g
 }
 
-/// The proposal's `layout` example at 480 x 272: the job, the heaters
+/// A `layout` example at 480 x 272: the job, the heaters
 /// and the live tune in their compact forms; with the halt banner, the
 /// job and the heaters.
 #[test]

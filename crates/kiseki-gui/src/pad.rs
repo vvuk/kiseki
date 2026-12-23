@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The number pad's entry, pure: digits typed one at a time (whole
-//! numbers only: no point and no sign, proposal U3), and the check of a
+//! numbers only: no point and no sign), and the check of a
 //! value against the limits the daemon serves. A value out of range is
 //! refused here, with the limit in the words shown; nothing is sent.
 #![forbid(unsafe_code)]

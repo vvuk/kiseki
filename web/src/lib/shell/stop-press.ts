@@ -2,7 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// When the emergency stop acts (proposal section 3, "The stop's press").
+// When the emergency stop acts (web/README.md, "The emergency stop
+// and overlays").
 //
 // A browser may spend a tap on stopping a momentum scroll (a fling): the
 // button then gets `pointerdown` and `pointerup` but no `click`. A stop

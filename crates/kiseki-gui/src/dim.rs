@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Dimming (proposal section 6.2): after a time without a touch the
+//! Dimming: after a time without a touch the
 //! backlight dims, and later it goes off. Pure: the touch thread gives
 //! every touch and the instant, and sets the backlight to what comes
 //! back.
@@ -81,7 +81,7 @@ pub struct DimTimes {
 
 impl Default for DimTimes {
     /// Dim after 2 minutes, off after 30, not off while busy (the
-    /// proposal's example settings).
+    /// `docs/user/examples/gui.kdl`).
     fn default() -> Self {
         DimTimes {
             dim_after: Some(Duration::from_secs(120)),

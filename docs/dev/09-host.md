@@ -469,10 +469,10 @@ waited out and touches nothing else.
 ### Sessions and extension hosts
 
 Code: `core_ext.rs`, `core_host.rs` and `core_stage.rs` in `kiseki-printer`, `plugin.rs` in `kiseki-gcode`,
-the wire types in `kiseki_api::ext`. The design is in
-[`docs/proposals/extensions-proposal.md`](../proposals/extensions-proposal.md)
-and
-[`docs/proposals/plugin-interface-proposal.md`](../proposals/plugin-interface-proposal.md).
+the wire types in `kiseki_api::ext`. What a plugin cannot do yet is in
+[`docs/proposals/plugin-interface-proposal.md`](../proposals/plugin-interface-proposal.md),
+and extensions in Python in
+[`docs/proposals/extensions-proposal.md`](../proposals/extensions-proposal.md).
 
 A *session* lends the command thread to one client. `session.open` waits
 in the queue as any command does. From its turn until its end, the thread
@@ -894,8 +894,12 @@ changes modal state or waits is refused.
 ### Typed methods for the panels
 
 A few methods exist for the web app's panels, and for `ks`, and act
-outside every G-code stream. The design is in
-[`docs/proposals/explicit-actions-proposal.md`](../proposals/explicit-actions-proposal.md).
+outside every G-code stream. What decides is how a request arrives. A
+G-code line, from the console, a batch, a macro or a file, stays in its
+stream in order, so `SET_FAN` after `M109` waits for the heater. A typed
+call acts at once, whatever the streams do. A target that a stream has
+already queued still applies when its print time comes, also after an
+action.
 
 **Output actions.** `heater.set_target` and `fan.set` are refused at the
 intake by state, from the published state alone, never the machine lock:
@@ -909,11 +913,40 @@ Under one hold of the machine lock, these check, in order:
 1. the limits;
 2. that no stop or recover has come since the intake took the action;
 3. the machine's thermal state;
-4. that no calibration drives the heater.
+4. that no calibration drives the heater or records with the fan;
+5. while a job prints or another command runs, that the target does not
+   go from at or above the heater's extrusion minimum to below it.
 
-Only then do they set the output. An action overtaken by an emergency
-stop is answered as dropped. While something runs, a target may not be
-taken from at or above the heater's extrusion minimum to below it.
+Only then do they set the output. An emergency stop, `machine.recover`,
+`session.reconnect`, `config.reload`, the start of a flash and the
+daemon's shutdown drop every action taken before them. `machine.abort`,
+`job.cancel` and `heater.off_all` drop only those that raise a heater.
+The check for a stop comes first among the state checks so that an
+overtaken action is answered as dropped (`cancelled`), whatever state the
+stop left.
+
+Each of these three advances its counter on the intake before it acts.
+Where it turns the heaters off, it does so later and under the machine
+lock, so a raise that still saw the old counter came before that and is
+turned off by it. `job.cancel` always turns them off, and
+`heater.off_all` does when its turn in the queue comes. `machine.abort`
+does so only when it ends a heat wait or faults the machine. A heater
+calibration that it ends leaves its own heater off. After any other abort
+the heaters keep their targets, and so does a raise that was applied just
+before it: a session with only moves queued, a dwell, a resonance
+measurement, an accelerometer recording, a load cell reading.
+
+An action waits while an operation holds the machine lock. Homing,
+probing, Z tilt, a bed mesh and the eddy sweeps hold it from start to
+end. Heat waits, dwells, printing, heater calibration and resonance
+measurements let go of it in between. At most 16 actions wait; one more
+is refused `busy`.
+
+The intake takes the machine lock only for `estop`, whose halt ends the
+operation that holds it and goes ahead of every other caller. No thread
+waits for the machine lock while it holds one of the daemon's own locks.
+Otherwise an emergency stop could wait behind a homing (`intake` in
+`core.rs` has the rule in full).
 
 Each action writes a `console` entry (`fan.set part 0.50`) and, when it
 changed something, an `info` event.
@@ -921,7 +954,11 @@ changed something, an `info` event.
 **Cells.** `factors.set` (speed and flow, percent, 1 to 1000) and
 `gcode_offset.set` and `gcode_offset.adjust` write the session's shared
 cells directly on the intake, in every state. The interpreter of the
-console or the job reads them at its next planned move.
+console or the job reads them at its next planned move. Moves already
+planned keep the old value. An arc takes a new factor from its next chord,
+but keeps the offset it started with, since a change of offset would bend
+it. A job sets both factors to 100 % at its start and its end; the offset
+stays.
 
 **`machine.jog`** is queued. On the command thread it adds the distances
 to the queued pose and makes one `Machine::queue_move`, which refuses an
@@ -948,8 +985,7 @@ singletons (`daemon`, `machine`, `motion`, `toolhead`, `job`, `factors`,
 ...). Each object is of a *kind* with a fixed set of fields. The kinds are
 structs in `kiseki_api::objects`; the publisher builds the model from its
 look at the machine with one builder per kind (`kiseki-printer`,
-`model.rs`). The design is in
-[`docs/proposals/api-object-model-proposal.md`](../proposals/api-object-model-proposal.md).
+`model.rs`).
 
 * `objects.get` reads any subset by id and field path.
 * `objects.subscribe` sends the full values once, then per connection
@@ -961,7 +997,42 @@ look at the machine with one builder per kind (`kiseki-printer`,
   (`Model::state_doc`).
 
 Each field has a class (`FieldClass`). A `diagnostic` field never causes
-a delta by itself; it travels when something else changed.
+a delta by itself; it travels when something else changed. A `macro-only`
+field, such as `toolhead.position`, needs the running interpreter, which
+the publisher cannot read. It is `null` in the API and has its value in a
+macro.
+
+**Names.** An id is the collection and the config name joined by one `.`.
+Collections are plural, singletons a bare word, so the first word of a
+name decides how the rest is read. A config name may therefore not contain
+a `.`, a `"` or a control character, nor `:` and `@`, which references in
+the config use (`name_arg` in `kiseki-kdl`). Axes are named members (`.x`),
+never array positions. An object refers to another by its id and never
+contains it. A plugin's object is `ext.<plugin>`.
+
+Macros read the same model: `printer.<id>.<field>` is the field of that
+name, with the same meaning and type. Every single value of every object
+can be read, but not a list or a whole structure. A field that is `null`
+is an error in a macro. The macro compiler checks names against the same
+schema, and the values come from the same builders.
+
+There is one exception. `printer.homed.<axis>` is short for
+`printer.toolhead.homed.<axis>`, and `all`, `xy`, `xz` and `yz` beside the
+axes are computed for macros only (`homed_derived` in `kiseki-config`). A
+new exception needs a reason other than avoiding a rename, and belongs in
+this section.
+
+**Subscriptions.** A connection has one selection, and a new
+`objects.subscribe` replaces it. An unknown id or field is refused, so a
+typing error is never a silent empty subscription. `"*"` selects every
+object. A connection gets a delta at most every 250 ms, or its own longer
+`min_interval_s`, except that a change of the daemon's summary, the
+machine's state or the job's state goes out at once. Every delta has a
+larger `seq` than the one before. After a lost connection the client
+subscribes again and gets full values; there is no resuming. The
+`generation` changes when the set of objects does, which only a config
+reload can cause, and the delta then lists what was `added` and
+`removed`.
 
 The web app (`web/src/lib/api/objects.ts`) and `ks`
 (`kiseki_api::objects::Mirror`) keep a copy from the subscribe answer and
@@ -1294,9 +1365,21 @@ pipe, the line editor for a terminal, or `ks-tui`'s screen.
 TUI's `App` as the front end and reconnects every second when the daemon
 is gone (`session.rs`). Its input thread reads the terminal. Ctrl-\
 pressed twice sends an `estop` from the input thread on a connection of
-its own (`stop.rs`), so nothing the main thread does can delay it. The
-design and the tabs still to come are in
-[`docs/proposals/tui-proposal.md`](../proposals/tui-proposal.md).
+its own (`stop.rs`), so nothing the main thread does can delay it: not an
+upload, not a daemon that does not answer. For the same reason `ks-tui`
+decodes the terminal's bytes itself (`tty.rs`), since the usual reader can
+swallow the stop key in an unfinished escape sequence. A panel's key table
+(`Panel::keys`, `panel.rs`) is both what the footer shows and the only way
+a key reaches the panel, so no key acts that is not shown.
+`ks-tui` never writes its settings file, and an error in it never keeps
+the program, and with it the stop, from starting.
+
+**`ks-gui`** (`crates/kiseki-gui`) is the touchscreen front end, on the
+Linux framebuffer. Its session uses the client of `kiseki_cli` and its
+stop the `StopLine` of `kiseki-tui`, each on a connection of its own. Its
+touch thread sees every touch first and sends the stop itself, so nothing
+the session does can delay it. See
+[`crates/kiseki-gui/README.md`](../../crates/kiseki-gui/README.md).
 
 **The web app** (`web/`, Svelte and TypeScript) is served by the daemon
 on its TCP port. It talks to `/api/ws`, keeps a copy of the object model

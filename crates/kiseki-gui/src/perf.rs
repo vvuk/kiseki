@@ -2,8 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The performance levels (`performance`, `--performance`; proposal
-//! section 6.4), and how `auto` chooses one, pure.
+//! The performance levels (`performance`, `--performance`), and how `auto`
+//! chooses one, pure.
 //!
 //! | level | what it changes |
 //! |---|---|
@@ -15,7 +15,7 @@
 //! which knows nothing of levels, and its button is drawn the same at
 //! every level. No level changes what a value shown says, only how often
 //! it is renewed. There is no temperature chart yet, so the chart's pace
-//! of the proposal's table has nothing to act on.
+//! of the user guide's table has nothing to act on.
 //!
 //! `auto` starts at `normal` and times the frames the loop draws, each
 //! whole: drawing it, turning it (`rotate`) and writing it to the

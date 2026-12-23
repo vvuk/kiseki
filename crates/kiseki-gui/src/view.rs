@@ -73,7 +73,7 @@ use crate::taps::Area;
 use crate::touch::Touches;
 use crate::ui;
 
-/// The text of a stop that was not sent (proposal section 8).
+/// The text of a stop that was not sent.
 pub const NOT_SENT: &str = "Emergency stop NOT sent. The printer was NOT stopped.";
 /// The text when the touch thread has ended.
 pub const STOP_DEAD: &str = "The emergency stop on this screen is NOT working.";
@@ -1402,7 +1402,7 @@ impl St {
         let asks = match topic {
             Topic::Cancel => confirm.cancel,
             Topic::AllOff => confirm.all_off,
-            // Recover always asks (U14).
+            // Recover always asks (user decision).
             Topic::Recover => true,
             Topic::Print => confirm.print,
             Topic::Delete => confirm.delete,

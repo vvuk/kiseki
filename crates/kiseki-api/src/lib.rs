@@ -299,7 +299,8 @@ pub enum Class {
     /// Acts now, never waits for the queue.
     Immediate,
     /// Sets a machine output or a live value apart from every G-code
-    /// stream (`docs/proposals/explicit-actions-proposal.md`): never waits for the
+    /// stream (`docs/dev/09-host.md`, "Typed methods
+    /// for the panels"): never waits for the
     /// queue or a running command; answered when applied (an output waits
     /// only while an operation holds the machine, such as a homing).
     Action,

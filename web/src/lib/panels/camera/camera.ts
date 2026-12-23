@@ -4,7 +4,7 @@
 
 // The Camera panel's rules (stage 5): the address the user gives, what
 // kind of picture it is, the options, and what an exported layout keeps.
-// The daemon serves no camera (proposal section 9): the browser loads the
+// The daemon serves no camera: the browser loads the
 // address itself, without a referrer, and without cookies
 // (`crossorigin="anonymous"`) unless the user chose a plain load of this
 // address in this browser (`loadRule`, `choice.svelte.ts`).

@@ -5,7 +5,7 @@
 -->
 
 <script lang="ts">
-  // Live tune (docs/proposals/web-ui-proposal.md section 6): what is
+  // Live tune: what is
   // changed while a print runs. Basic: the Z offset by 0.01, 0.05, 0.10
   // or 0.25 mm down (first row) or up (`gcode_offset.adjust`, one step in
   // flight at a time), the speed and flow factors (`factors.set`,

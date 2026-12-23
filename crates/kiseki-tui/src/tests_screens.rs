@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The shell drawn from the fixtures (state documents captured from the
-//! simulator, `tests/fixtures/`) at the sizes of the proposal, against
+//! simulator, `tests/fixtures/`) at the layouts' sizes, against
 //! the text snapshots in `tests/snapshots/` (colours are checked by the
 //! style tests below, not by the snapshots). `KISEKI_UPDATE_SNAPSHOTS=1`
 //! rewrites them.
@@ -102,7 +102,7 @@ fn the_stop_and_halted_styles() {
     assert_eq!(b[(x, y)].fg, theme::FAULT.color());
 }
 
-/// The top bar drops what does not fit in the proposal's order and never
+/// The top bar drops what does not fit in a fixed order and never
 /// the pill or the STOP chip.
 #[test]
 fn the_top_bar_drops_in_order() {

@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The object model of the API (`docs/proposals/api-object-model-proposal.md`):
+//! The object model of the API (`docs/dev/09-host.md`, "The object model"):
 //! every published thing as a named object of a kind with a fixed set of
 //! fields, readable by id and field path (`objects.get`), followed with
 //! change-only deltas (`objects.subscribe`, topic `objects`), and described
@@ -189,7 +189,7 @@ pub const COLLECTIONS: [&str; 10] = [
 /// The id of the active-toolhead view.
 pub const TOOLHEAD_VIEW: &str = "toolhead";
 
-/// The class of a field (section 3.3 of the proposal).
+/// The class of a field (`docs/dev/09-host.md`, "The object model").
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum FieldClass {
@@ -1229,8 +1229,8 @@ impl Model {
         })
     }
 
-    /// The state document as a view of the model (`docs/proposals/api-object-model-proposal.md`
-    /// section 3.4): collections back into arrays, the active toolhead back
+    /// The state document as a view of the model (`docs/dev/09-host.md`, "The
+    /// object model"): collections back into arrays, the active toolhead back
     /// into `machine.position` and `machine.homed`, axes back into arrays.
     /// `t_s` is the daemon's clock now.
     pub fn state_doc(&self, t_s: f64) -> StateDoc {

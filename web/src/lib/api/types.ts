@@ -987,7 +987,7 @@ export interface JobStartResult {
   total_lines: N;
 }
 
-// The object model (docs/proposals/api-object-model-proposal.md). Per-kind types,
+// The object model (docs/dev/09-host.md, "The object model"). Per-kind types,
 // checked against one full instance of each kind in fixture.json.
 
 export interface Axes3 {

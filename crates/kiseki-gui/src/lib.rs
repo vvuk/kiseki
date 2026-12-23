@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! `ks-gui`: the touchscreen front end (docs/proposals/gui-proposal.md).
+//! `ks-gui`: the touchscreen front end.
 //!
 //! The screens are Slint files (`ui/`), drawn by Slint's software
 //! renderer behind a platform of our own ([`platform`]) into a frame in
