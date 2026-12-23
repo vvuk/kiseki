@@ -13,7 +13,12 @@ use kiseki_board::model::ResourceKind;
 use kiseki_kdl::kdl::KdlNode;
 use kiseki_kdl::*;
 
-const RT_CHILDREN: &str = "accel, max-accel, frequency-range, sample-rate";
+const RT_CHILDREN: &str = "accel, max-accel, accel-per-hz, frequency-range, sample-rate";
+
+/// `resonance-test accel-per-hz` without the node, mm/s² per Hz.
+pub const RESONANCE_ACCEL_PER_HZ: f64 = 75.0;
+/// Its bounds, for the config and for a run.
+pub const RESONANCE_ACCEL_PER_HZ_RANGE: (f64, f64) = (10.0, 500.0);
 
 /// Lowest frequency the sweep may start at, Hz (3.5: the orientation fit
 /// needs 5-8 Hz).
@@ -114,6 +119,9 @@ pub struct ResonanceTestConfig {
     /// The excitation's acceleration cap, mm/s² (decision 3: the only way
     /// above the kinematics `max-accel`, which is the default).
     pub max_accel: f64,
+    /// How hard the sweep shakes: its acceleration at a frequency is this
+    /// times the frequency, mm/s² per Hz, up to `max_accel`.
+    pub accel_per_hz: f64,
     /// Sweep band, Hz: `5 <= min < max <= min(150, sample-rate / 4)`.
     pub frequency_range: (f64, f64),
     /// 800, 1600 or 3200 Hz (3200 only when no LIS2DW12 is measured).
@@ -133,6 +141,7 @@ pub(crate) struct RawAccelerometer {
 pub(crate) struct RawResonanceTest {
     accels: Vec<(String, Vec<Axis>, Origin)>,
     max_accel: Option<f64>,
+    accel_per_hz: Option<f64>,
     range: Option<(f64, f64)>,
     rate: Option<u16>,
     origin: Origin,
@@ -172,6 +181,7 @@ pub(crate) fn resonance_test(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawRes
     let mut r = RawResonanceTest {
         accels: Vec::new(),
         max_accel: None,
+        accel_per_hz: None,
         range: None,
         rate: None,
         origin: ctx.origin(node.span().offset()),
@@ -237,6 +247,25 @@ pub(crate) fn resonance_test(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawRes
                         off,
                         format!(
                             "`max-accel` {v} is outside 0 (exclusive)..={RESONANCE_MAX_ACCEL_LIMIT} mm/s²"
+                        ),
+                    );
+                    ok = false;
+                }
+                None => ok = false,
+            },
+            "accel-per-hz" => match child_f64(ctx, c) {
+                Some(v)
+                    if (RESONANCE_ACCEL_PER_HZ_RANGE.0..=RESONANCE_ACCEL_PER_HZ_RANGE.1)
+                        .contains(&v) =>
+                {
+                    r.accel_per_hz = Some(v)
+                }
+                Some(v) => {
+                    ctx.err(
+                        off,
+                        format!(
+                            "`accel-per-hz` {v} is outside {}..={} mm/s² per Hz",
+                            RESONANCE_ACCEL_PER_HZ_RANGE.0, RESONANCE_ACCEL_PER_HZ_RANGE.1
                         ),
                     );
                     ok = false;
@@ -503,6 +532,7 @@ fn resolve_test(
     let mut rt = ResonanceTestConfig {
         accels: Vec::new(),
         max_accel: kin_max_accel,
+        accel_per_hz: RESONANCE_ACCEL_PER_HZ,
         frequency_range: RESONANCE_RANGE_DEFAULT,
         sample_rate: SAMPLE_RATE_DEFAULT,
     };
@@ -535,6 +565,7 @@ fn resolve_test(
     }
     rt.sample_rate = r.rate.unwrap_or(SAMPLE_RATE_DEFAULT);
     rt.max_accel = r.max_accel.unwrap_or(kin_max_accel);
+    rt.accel_per_hz = r.accel_per_hz.unwrap_or(RESONANCE_ACCEL_PER_HZ);
     let top = RESONANCE_F_MAX.min(f64::from(rt.sample_rate) / 4.0);
     match r.range {
         Some((a, b)) if a >= RESONANCE_F_MIN && a < b && b <= top => rt.frequency_range = (a, b),

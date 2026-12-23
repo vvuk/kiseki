@@ -699,6 +699,7 @@ export interface ResonanceParams {
   f_min?: number;
   f_max?: number;
   max_accel?: number;
+  accel_per_hz?: number;
 }
 
 /** The pre-flight's figures (nothing moved). */
@@ -709,6 +710,8 @@ export interface ResonanceCheckResult {
   sample_rate: number;
   band: [number, number];
   max_accel: number;
+  /** Absent from an older daemon. */
+  accel_per_hz?: number;
   peak_velocity: number;
   travel: [number, number];
   start: number;

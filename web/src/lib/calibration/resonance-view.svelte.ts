@@ -107,11 +107,16 @@ export const BUSY_NOTE = 'The daemon is busy, so nothing was started. Wait for i
  *  (`RESONANCE_F_MIN` and `RESONANCE_F_MAX` of kiseki-config). */
 export const SWEEP_HZ = [5, 150] as const;
 
+/** How hard a sweep can shake, mm/s² per Hz (`RESONANCE_ACCEL_PER_HZ_RANGE`
+ *  of kiseki-config). */
+export const PER_HZ = [10, 500] as const;
+
 /** The sweep's parameters as typed (empty: the config's value). */
 export interface SweepInput {
   from: string;
   to: string;
   maxAccel: string;
+  perHz: string;
 }
 
 /** A field's number, `undefined` for an empty field, or why it is not one.
@@ -132,13 +137,16 @@ export function sweepParams(axis: Axis, s: SweepInput, cap: number | null, band:
   const f = fieldNumber(s.from, 'From');
   const t = fieldNumber(s.to, 'To');
   const a = fieldNumber(s.maxAccel, 'Acceleration');
-  for (const v of [f, t, a]) if (typeof v === 'string') return v;
+  const k = fieldNumber(s.perHz, 'Strength');
+  for (const v of [f, t, a, k]) if (typeof v === 'string') return v;
   if (typeof f === 'number') p.f_min = f;
   if (typeof t === 'number') p.f_max = t;
   if (typeof a === 'number') p.max_accel = a;
+  if (typeof k === 'number') p.accel_per_hz = k;
   for (const [what, v] of [['From', p.f_min], ['To', p.f_max]] as const) {
     if (v !== undefined && (v < SWEEP_HZ[0] || v > SWEEP_HZ[1])) return `${what}: a sweep can go from ${SWEEP_HZ[0]} to ${SWEEP_HZ[1]} Hz`;
   }
+  if (p.accel_per_hz !== undefined && (p.accel_per_hz < PER_HZ[0] || p.accel_per_hz > PER_HZ[1])) return `Strength: from ${PER_HZ[0]} to ${PER_HZ[1]} mm/s² per Hz`;
   // An empty field is the config's end of the range (once a check told it).
   const [lo, hi] = [p.f_min ?? band?.[0], p.f_max ?? band?.[1]];
   if (lo !== undefined && hi !== undefined && lo >= hi) return `From must be below To (${lo} to ${hi} Hz)`;
@@ -150,7 +158,7 @@ export function sweepParams(axis: Axis, s: SweepInput, cap: number | null, band:
 
 /** Same request: a check stands for a measurement with these parameters. */
 export function sameParams(a: ResonanceParams, b: ResonanceParams): boolean {
-  return a.axis === b.axis && a.f_min === b.f_min && a.f_max === b.f_max && a.max_accel === b.max_accel && a.accel === b.accel;
+  return a.axis === b.axis && a.f_min === b.f_min && a.f_max === b.f_max && a.max_accel === b.max_accel && a.accel_per_hz === b.accel_per_hz && a.accel === b.accel;
 }
 
 /** One check's outcome, per axis. */
@@ -266,7 +274,7 @@ export class ResonanceView {
   state = $state.raw<Seen | null>(null);
   store: ObjectStore;
   last = $state.raw<ResonanceLastResult | null>(null);
-  input = $state<SweepInput>({ from: '', to: '', maxAccel: '' });
+  input = $state<SweepInput>({ from: '', to: '', maxAccel: '', perHz: '' });
   /** The config's acceleration cap, from a check sent without a lower value. */
   cap = $state<number | null>(null);
   /** The config's band, from a check sent without a range. */
@@ -727,7 +735,7 @@ export class ResonanceView {
     this.applied = { ...this.applied, [axis]: null };
     this.differs = { ...this.differs, [axis]: null };
     try {
-      const r = await this.client.call('resonance.measure', { axis, f_min: ok.band[0], f_max: ok.band[1], max_accel: ok.max_accel });
+      const r = await this.client.call('resonance.measure', { axis, f_min: ok.band[0], f_max: ok.band[1], max_accel: ok.max_accel, ...(ok.accel_per_hz === undefined ? {} : { accel_per_hz: ok.accel_per_hz }) });
       this.noteDifferences(axis, ok, r.check);
     } catch (e) {
       const m = this.fail(e);

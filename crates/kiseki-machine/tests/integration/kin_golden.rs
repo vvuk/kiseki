@@ -511,14 +511,14 @@ fn trident_bind(perturb: Option<u64>) -> Rec {
 /// unchanged. See the module docs before changing a line.
 ///
 /// Re-recorded for K-1392 (`corexy_accel` events only): the measurement's
-/// report has its timing's terms and moments.
+/// report has its timing's terms and moments; for K-1397: and `accel_per_hz`.
 const GOLDEN: &[(&str, &str, usize, u64, &str)] = &[
     (
         "corexy_accel",
         "events",
         6,
-        0xf347e98e8c3cabc8,
-        "f8b1c02ad11b578e5365abc8",
+        0x4529389d5b25da09,
+        "f8b1c02ad11b578ee364da09",
     ),
     (
         "corexy_accel",

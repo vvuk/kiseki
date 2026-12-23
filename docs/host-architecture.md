@@ -1597,7 +1597,11 @@ A clipping sensor and a mode above the range show in the phase only, and in
 `unresolved`, and `resonance.apply` refuses it. From 20 ms on
 (`ALIGN_LIMIT_MS`) `|H|` is not trusted either and there is no result. The
 stream runs on for 2 s after the sweep, because the clock answers after a
-moment tell most about it. What a sweep measured does not depend on the analysis: the samples
+moment tell most about it. Below the lowest mode a linear axis follows
+the motors at least fully. A response that stays under 0.6 of its
+low-frequency gain over 6 Hz, with no overshoot below it, means that
+friction holds the head (`Refusal::Friction`); the run then says how to shake harder.
+What a sweep measured does not depend on the analysis: the samples
 (`resonance.data`) and the response (`resonance.last`) are kept when it
 refuses.
 

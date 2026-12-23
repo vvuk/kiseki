@@ -20,6 +20,7 @@ use crate::machine::{Inner, STEP_MARGIN, step_cap};
 use crate::queue::ExciteSource;
 use crate::resonance::{self, AxisResult, Options, Plot, Recording};
 use crate::{Machine, MachineError, State};
+use kiseki_config::accelerometer::{RESONANCE_ACCEL_PER_HZ_RANGE, RESONANCE_MAX_ACCEL_LIMIT};
 use kiseki_config::{Axis, Transport};
 use kiseki_host::accel::{AccelEnd, AccelStream, Nominal, raw_to_g};
 use kiseki_host::clock::ClockModel;
@@ -86,6 +87,8 @@ pub struct MeasureRequest {
     pub f_max: Option<f64>,
     /// Acceleration cap, mm/s² (at most `resonance-test max-accel`).
     pub max_accel: Option<f64>,
+    /// Acceleration per frequency, mm/s² per Hz (default: the config's).
+    pub accel_per_hz: Option<f64>,
     /// TEST HOOK: shift every sample time by this, s (the alignment test).
     #[doc(hidden)]
     pub test_time_shift: f64,
@@ -107,6 +110,8 @@ pub struct MeasureCheck {
     pub band: (f64, f64),
     /// Acceleration cap of this run, mm/s².
     pub max_accel: f64,
+    /// Acceleration per frequency, mm/s² per Hz.
+    pub accel_per_hz: f64,
     /// Peak velocity, mm/s.
     pub peak_velocity: f64,
     /// Travel from the start position: lowest, highest, mm.
@@ -369,6 +374,13 @@ impl Inner {
                 )));
             }
         };
+        let slope = req.accel_per_hz.unwrap_or(rt.accel_per_hz);
+        let (lo, hi) = RESONANCE_ACCEL_PER_HZ_RANGE;
+        if !(lo..=hi).contains(&slope) {
+            return Err(MachineError::Refused(format!(
+                "accel_per_hz {slope}: from {lo} to {hi} mm/s² per Hz"
+            )));
+        }
         let bus = |d: usize| match &cfg.devices[d].link.transport {
             Transport::Can { interface, .. } => Some(interface.clone()),
             _ => None,
@@ -411,6 +423,7 @@ impl Inner {
             axis: if axis == Axis::X { "X" } else { "Y" },
             band: (f0, f1),
             a_cap,
+            slope,
             a_cap_from: a_from,
             config_cap: req.max_accel.map(|_| rt.max_accel),
             position,
@@ -435,6 +448,7 @@ impl Inner {
             sample_rate: rt.sample_rate,
             band: (f0, f1),
             max_accel: a_cap,
+            accel_per_hz: slope,
             peak_velocity: checked.peak_velocity,
             travel: checked.extent,
             start: position,
@@ -445,6 +459,53 @@ impl Inner {
             chip_id: None,
         };
         Ok((check, checked, acc))
+    }
+
+    /// What to do after a run whose shaking was too weak, least where the head
+    /// followed least (`stuck.0`, Hz) and up to `stuck.1`.
+    fn shake_harder(
+        &mut self,
+        req: &MeasureRequest,
+        run: &MeasureCheck,
+        stuck: (f64, f64),
+    ) -> String {
+        let plain = MeasureRequest {
+            max_accel: None,
+            ..req.clone()
+        };
+        // Twice as much, or what the limits of speed and travel leave of it.
+        // Not when the machine now refuses the same run too (a fault since):
+        // that says nothing about the strength.
+        let now = run.accel_per_hz;
+        let mut next = Ok((2.0 * now).min(RESONANCE_ACCEL_PER_HZ_RANGE.1));
+        if self.resonance_plan(&plain).is_ok() {
+            let mut plan = |k: f64| {
+                let harder = MeasureRequest {
+                    accel_per_hz: Some(k),
+                    ..plain.clone()
+                };
+                self.resonance_plan(&harder).map(|_| k)
+            };
+            if let Ok(k) = next {
+                next = plan(k)
+                    .or_else(|e| plan((1.5 * now).floor()).map_err(|_| e))
+                    .or_else(|e| plan((1.25 * now).floor()).map_err(|_| e))
+                    .map_err(|e| e.to_string());
+            }
+        }
+        let cap = self.cfg.resonance_test.max_accel;
+        // The highest cap to suggest: never above the printer's own limit, a
+        // stepper's or the config's.
+        let ai = run.axis.index();
+        let limit = (0..self.motors.len())
+            .filter(|&i| self.motor_map(i).c[ai] != 0.0)
+            .filter_map(|i| {
+                let a = self.cfg.steppers.get(i)?.max_accel?;
+                Some(a / self.kin.worst_axis_share(i, run.axis))
+            })
+            .fold(self.cfg.kinematics.max_accel, f64::min)
+            .min(RESONANCE_MAX_ACCEL_LIMIT);
+        shake_harder_text(req, run, stuck, (cap, limit), next)
     }
 
     /// Whether the stream of accelerometer `acc` at `rate` Hz is within the
@@ -520,6 +581,63 @@ impl Inner {
             ))),
         }
     }
+}
+
+/// What to do after a run whose shaking was too weak at `at` and up to `top`
+/// Hz: the command for the strength `next`, with the `max-accel` that lets it
+/// through (`cap`: the config's; none above `limit` is suggested), or why it
+/// cannot be more (`next` an error: what the pre-flight says); then what to
+/// look at when it does not help.
+fn shake_harder_text(
+    req: &MeasureRequest,
+    run: &MeasureCheck,
+    (at, top): (f64, f64),
+    (cap, limit): (f64, f64),
+    next: Result<f64, String>,
+) -> String {
+    let now = run.accel_per_hz;
+    let what = match next {
+        Err(why) => format!("Stronger shaking is not possible here: {why}"),
+        Ok(next) if next <= now => {
+            format!("This was the strongest shaking there is ({now} mm/s² per Hz)")
+        }
+        Ok(next) => {
+            let need = ((next * top / 500.0).ceil() * 500.0).min(limit.floor());
+            if need <= cap && cap <= run.max_accel && cap <= now * at {
+                format!(
+                    "The shaking had already reached max-accel in resonance-test ({cap} mm/s²). You can set that above the printer's own max-accel, but a motor may then lose steps: home again after the run"
+                )
+            } else {
+                let mut command = format!(
+                    "ks resonance measure {} --accel-per-hz {next}",
+                    run.axis.name()
+                );
+                for (name, v) in [("from", req.f_min), ("to", req.f_max)] {
+                    if let Some(v) = v {
+                        command.push_str(&format!(" --{name} {v}"));
+                    }
+                }
+                if let Some(a) = &req.accel {
+                    let safe = |c: char| c.is_ascii_alphanumeric() || "-_.".contains(c);
+                    if a.chars().all(safe) {
+                        command.push_str(&format!(" --accel {a}"));
+                    } else {
+                        let quoted = a.replace('\'', r"'\''");
+                        command.push_str(&format!(" --accel '{quoted}'"));
+                    }
+                }
+                let first = if cap < need {
+                    format!("Set max-accel in resonance-test to {need} (now {cap}), then measure")
+                } else {
+                    "Measure".into()
+                };
+                format!("{first} again with stronger shaking: `{command}` (this run used {now})")
+            }
+        }
+    };
+    format!(
+        "{what}. If this message stays, check that the head starts moving without a firm push (a dry or tight rail holds it) and that the belts are tight"
+    )
 }
 
 /// Ends the measurement's hold on the machine on every exit.
@@ -987,7 +1105,13 @@ impl Machine {
         if let Some(plot) = response {
             progress(MeasureProgress::Response(plot));
         }
-        let result = result.map_err(|r| with_hint(r.to_string()))?;
+        let result = result.map_err(|r| match r {
+            resonance::Refusal::Friction { at, top, .. } => {
+                let next = self.inner.lock().shake_harder(req, &check, (at, top));
+                MachineError::Resonance(format!("{r}. {next}"))
+            }
+            r => with_hint(r.to_string()),
+        })?;
         Ok(MeasureResult {
             check,
             samples: rec.0.len(),
@@ -1467,5 +1591,82 @@ mod align_tests {
         assert_eq!(t, "the clock model of device `tool` is too poor");
         let t = bound(0.0, 0.0, 0.0).dominant("tool");
         assert_eq!(t, "the clock model of device `tool` is too poor");
+    }
+}
+
+#[cfg(test)]
+mod shake_tests {
+    use super::*;
+
+    fn text(req: MeasureRequest, per_hz: f64, run_cap: f64, cap: f64, limit: f64) -> String {
+        let run = MeasureCheck {
+            axis: Axis::X,
+            accel: "a".into(),
+            device: "d".into(),
+            sample_rate: 1600,
+            band: (5.0, 150.0),
+            max_accel: run_cap,
+            accel_per_hz: per_hz,
+            peak_velocity: 0.0,
+            travel: (0.0, 0.0),
+            start: 0.0,
+            duration: 0.0,
+            segment_rate: (0.0, 0.0),
+            min_lobe_usteps: 1.0,
+            stream_seconds: 1,
+            chip_id: None,
+        };
+        let t = shake_harder_text(
+            &req,
+            &run,
+            (45.0, 90.0),
+            (cap, limit),
+            Ok((2.0 * per_hz).min(500.0)),
+        );
+        assert!(t.contains("firm push"), "{t}");
+        t
+    }
+
+    /// The next step after a run that was too weak: only what can help.
+    #[test]
+    fn says_how_to_shake_harder() {
+        let d = MeasureRequest::default;
+        // The cap has room.
+        let t = text(d(), 75.0, 20_000.0, 20_000.0, 25_000.0);
+        assert!(t.starts_with("Measure again with stronger shaking: `ks resonance measure x --accel-per-hz 150` (this run used 75)"), "{t}");
+        // It has not: first the config's; the run's range stays.
+        let q = MeasureRequest {
+            f_max: Some(120.0),
+            ..d()
+        };
+        let t = text(q, 75.0, 10_000.0, 10_000.0, 25_000.0);
+        assert!(
+            t.starts_with(
+                "Set max-accel in resonance-test to 13500 (now 10000), then measure again"
+            ),
+            "{t}"
+        );
+        assert!(t.contains("--accel-per-hz 150 --to 120`"), "{t}");
+        // Never above the machine's own limit.
+        let t = text(d(), 150.0, 13_500.0, 13_500.0, 25_000.0);
+        assert!(t.contains("to 25000 (now 13500)"), "{t}");
+        // Only the run's own cap held it back.
+        let t = text(d(), 75.0, 3000.0, 5000.0, 5000.0);
+        assert!(t.starts_with("Measure again"), "{t}");
+        // Nothing left.
+        let t = text(d(), 150.0, 5000.0, 5000.0, 5000.0);
+        assert!(t.contains("already reached max-accel"), "{t}");
+        assert!(t.contains("lose steps"), "{t}");
+        // At the cap only at the top of where it stuck: there is room below.
+        let t = text(d(), 75.0, 5000.0, 5000.0, 5000.0);
+        assert!(t.starts_with("Measure again"), "{t}");
+        let q = MeasureRequest {
+            accel: Some("my sensor".into()),
+            ..d()
+        };
+        let t = text(q, 75.0, 20_000.0, 20_000.0, 25_000.0);
+        assert!(t.contains("--accel 'my sensor'`"), "{t}");
+        let t = text(d(), 500.0, 50_000.0, 50_000.0, 50_000.0);
+        assert!(t.contains("strongest shaking there is"), "{t}");
     }
 }

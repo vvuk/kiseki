@@ -202,13 +202,15 @@ describe('resonance section', () => {
     type('from', '20');
     type('to', '70');
     type('accel', '4000');
+    type('per-hz', '150');
     flushSync();
     p.b('check-y')!.click();
-    expect(p.s.last('resonance.check').params).toEqual({ axis: 'y', f_min: 20, f_max: 70, max_accel: 4000 });
+    expect(p.s.last('resonance.check').params).toEqual({ axis: 'y', f_min: 20, f_max: 70, max_accel: 4000, accel_per_hz: 150 });
     replay(p.s, 'resonance.check', 'check-narrow');
     await tick();
     p.axis('x');
     type('accel', '');
+    type('per-hz', '');
     flushSync();
     p.b('check-x')!.click();
     expect(p.s.last('resonance.check').params).toEqual({ axis: 'x', f_min: 20, f_max: 70 });
@@ -379,6 +381,14 @@ describe('resonance section', () => {
     expect(p.q('applied-x')!.textContent).toContain('above the 10 % target');
     expect(p.q('applied-x')!.textContent).toContain('in force now and saved to');
     expect(p.q('config-x')).toBeNull();
+  });
+
+  it('too weak to overcome friction: leads to the strength', async () => {
+    const p = await page(await rig(state(), lastWith({ error: 'the shaking was too weak to overcome friction: at 45 Hz ...' })));
+    expect(p.q('stuck-x')!.textContent).toContain('Range and strength');
+    p.b('again-x')!.click();
+    flushSync();
+    expect((p.q('range') as HTMLDetailsElement).open).toBe(true);
   });
 
   it('by magnitude: why it is not applied, and the config text to paste', async () => {

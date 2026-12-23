@@ -388,9 +388,10 @@ says how far that axis is.
    well clear of the bed. **Move to the middle** asks first and says how
    high the nozzle is, if Z is homed. Below 5 mm the page also offers
    **Raise Z to 10 mm**. **Check** asks the daemon what the measurement
-   would do; nothing moves. Under **Range and acceleration** you can
+   would do; nothing moves. Under **Range and strength** you can
    set another frequency range than the config's `resonance-test`, wider
-   or narrower, from 5 to 150 Hz. The acceleration can only be lowered,
+   or narrower, from 5 to 150 Hz, and a strength: how hard it shakes,
+   for a head that sticks. The acceleration limit can only be lowered,
    never raised above the config's (without a `max-accel` there, the
    printer's). Write numbers with digits
    and a decimal point.

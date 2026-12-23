@@ -949,6 +949,7 @@ fn fixture() -> Value {
             f_min: Some(20.0),
             f_max: Some(70.0),
             max_accel: Some(4000.0),
+            accel_per_hz: Some(150.0),
         }),
         Call::ResonanceMeasure(ResonanceParams {
             axis: "y".into(),
@@ -956,6 +957,7 @@ fn fixture() -> Value {
             f_min: Some(5.0),
             f_max: Some(130.0),
             max_accel: Some(6000.0),
+            accel_per_hz: Some(150.0),
         }),
         Call::ResonanceLast,
         Call::ResonanceData(ResonanceDataParams {
@@ -1772,6 +1774,7 @@ fn res_check() -> ResonanceCheckResult {
         sample_rate: 1600,
         band: [5.0, 130.0],
         max_accel: 6000.0,
+        accel_per_hz: Some(150.0),
         peak_velocity: 25.0,
         travel: [-0.9, 1.6],
         start: 150.0,

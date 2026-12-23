@@ -1758,3 +1758,130 @@ fn no_resonance_says_what_the_response_looks_like() {
     };
     assert!(why.text(150.0).contains("goes no higher"));
 }
+
+/// A mode at `f` whose mass is held by friction: a spring of `1.6 k` that
+/// slips at `fc` (mm/s² of the mass), as the head on its rail. The commanded
+/// acceleration is `gain` times the default sweep's.
+fn record_with_friction(f: f64, zeta: f64, fc: f64, gain: f64) -> Rec {
+    const OVER: usize = 16;
+    let chirp = Chirp::default_sweep();
+    let count = ((chirp.end() + 0.5) * FS) as usize;
+    let w = std::f64::consts::TAU * f;
+    let (k, c, h) = (w * w, 2.0 * zeta * w, 1.0 / (FS * OVER as f64));
+    let slip = fc / (1.6 * k);
+    let (mut xm, mut vm, mut x, mut v, mut q) = (0.0, 0.0, 0.0, 0.0, 0.0f64);
+    let mut y = Vec::with_capacity(count);
+    for i in 0..count {
+        let mut a = 0.0;
+        for j in 0..OVER {
+            let u = gain * chirp.at((i as f64 + j as f64 / OVER as f64) / FS);
+            xm += vm * h + u * h * h / 2.0;
+            vm += u * h;
+            a = k * (xm - x) + c * (vm - v) - 1.6 * k * q;
+            v += a * h;
+            x += v * h;
+            q = (q + v * h).clamp(-slip, slip);
+        }
+        y.push(a);
+    }
+    let times: Vec<f64> = (0..count).map(|i| i as f64 / FS).collect();
+    Rec {
+        accel: sense(&y, &Sensor::default()),
+        commanded: times.iter().map(|t| gain * chirp.at(*t)).collect(),
+        times,
+    }
+}
+
+/// An axis held by friction is not called stiff, nor is a mode read from it:
+/// the reason is the friction, with and without the phase. Shaken harder, the
+/// same axis gives its mode.
+#[test]
+fn friction_is_told_from_a_stiff_axis() {
+    for o in [opts(), opts().by_magnitude()] {
+        let mut plot = None;
+        let r = record_with_friction(100.0, 0.08, 9000.0, 1.0);
+        let e = analyse_keeping(Axis::X, &r.rec(), &o, &mut plot).unwrap_err();
+        println!("{e} {e:?}");
+        let Refusal::Friction { at, part, top } = e else {
+            panic!("{e}");
+        };
+        assert!(at < 100.0 && part < FRICTION_GAIN && top >= at, "{e:?}");
+        assert!(!plot.unwrap().gain.is_empty());
+    }
+    let r = record_with_friction(100.0, 0.08, 9000.0, 6.0);
+    let a = analyse(Axis::X, &r.rec(), &opts()).unwrap();
+    show(&a);
+    assert!(rel(a.modes[0].frequency, 100.0) < 0.05);
+}
+
+/// A damped low mode under the main one, and one damped mode alone: the dip
+/// or fall above them is not friction.
+#[test]
+fn a_fall_above_a_damped_mode_is_not_friction() {
+    let wide = Options::new(5.0, 150.0);
+    let chirp = Chirp::new(5.0, 150.0, 2.0, 10_000.0);
+    for low in [(9.0, 0.3, 0.3), (12.0, 0.2, 0.3), (25.0, 0.3, 0.5)] {
+        let plant = Plant::modal(&[low, (100.0, 0.05, 1.0 - low.2)]);
+        let r = record(plant, &chirp, &Sensor::default());
+        let a = analyse(Axis::X, &r.rec(), &wide).unwrap();
+        show(&a);
+        assert!(rel(a.modes[0].frequency, 100.0) < 0.01 && !a.unresolved);
+    }
+    for (f, zeta) in [(20.0, 0.5), (40.0, 0.6), (60.0, 0.5)] {
+        let r = record(Plant::Single { f, zeta }, &chirp, &Sensor::default());
+        let e = analyse(Axis::X, &r.rec(), &wide).err();
+        println!("{f} Hz: {e:?}");
+        assert!(!matches!(e, Some(Refusal::Friction { .. })));
+    }
+}
+
+/// The shape of a measured axis: it sticks from 25 to 90 Hz with a bump at
+/// 57, follows again to a weak peak at 110 and falls above it. The friction
+/// ends at 90. No friction: a short dip (a zero between modes), and a fall
+/// in a band that starts high.
+#[test]
+fn friction_ends_where_the_head_follows_again() {
+    let of = |gain: &dyn Fn(usize) -> f64, from: usize| {
+        let used: Vec<Point> = (from..=150)
+            .map(|k| Point {
+                k,
+                f: k as f64,
+                gain: gain(k),
+                h: Complex::default(),
+            })
+            .collect();
+        friction(&used, &Options::new(from as f64, 150.0), 0.9)
+    };
+    let shape = |k: usize| match k {
+        45 => 0.35,
+        57 => 0.6,
+        25..=90 => 0.45,
+        91..=110 => 1.2,
+        140.. => 0.3,
+        _ => 0.9,
+    };
+    let Some(Refusal::Friction { at, part, top }) = of(&shape, 5) else {
+        panic!()
+    };
+    assert_eq!((at, top), (45.0, 90.0));
+    assert!(rel(part, 0.35 / 0.9) < 1e-9);
+    assert_eq!(
+        of(&|k| if (40..46).contains(&k) { 0.1 } else { 1.0 }, 5),
+        None
+    );
+    assert_eq!(of(&shape, 11), None);
+    // Nor above a good peak.
+    assert_eq!(
+        of(
+            &|k| if k == 50 {
+                6.0
+            } else if k > 60 {
+                0.2
+            } else {
+                1.0
+            },
+            5
+        ),
+        None
+    );
+}

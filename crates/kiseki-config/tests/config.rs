@@ -5960,6 +5960,15 @@ accelerometer "t" from="tool:ADXL345" bus="accel""#,
     assert_eq!(c.resonance_test.max_accel, c.kinematics.max_accel);
     assert_eq!(c.resonance_test.sample_rate, 1600);
     assert_eq!(c.resonance_test.frequency_range, (5.0, 130.0));
+    assert_eq!(c.resonance_test.accel_per_hz, 75.0);
+    let c150 = accel_cfg(
+        "rt_per_hz",
+        r#"spi-bus "accel" from="tool:SPI2-BUS"
+accelerometer "t" from="tool:ADXL345" bus="accel"
+resonance-test { accel-per-hz 150; }"#,
+    )
+    .unwrap();
+    assert_eq!(c150.resonance_test.accel_per_hz, 150.0);
     assert!(c.resonance_test.accels.is_empty());
     let c = accel_cfg(
         "rt_800",
@@ -6031,6 +6040,14 @@ accelerometer "t" from="tool:ADXL345" bus="accel""#
         (
             format!("{a}\nresonance-test {{ max-accel 60000; }}"),
             "outside 0 (exclusive)",
+        ),
+        (
+            format!("{a}\nresonance-test {{ accel-per-hz 501; }}"),
+            "outside 10..=500",
+        ),
+        (
+            format!("{a}\nresonance-test {{ accel-per-hz 9; }}"),
+            "outside 10..=500",
         ),
         (
             format!("{a}\nresonance-test {{ frequency-range 4 100; }}"),

@@ -430,6 +430,9 @@ pub struct Sweep {
     /// Acceleration limit, mm/s².
     #[arg(long = "max-accel", value_name = "MM/S2", value_parser = finite)]
     pub max_accel: Option<f64>,
+    /// How hard to shake: acceleration per frequency, mm/s² per Hz, 10 to 500.
+    #[arg(long = "accel-per-hz", value_name = "N", value_parser = finite)]
+    pub accel_per_hz: Option<f64>,
     /// The accelerometer (default: the one `resonance-test` names for the axis).
     #[arg(long, value_name = "NAME")]
     pub accel: Option<String>,

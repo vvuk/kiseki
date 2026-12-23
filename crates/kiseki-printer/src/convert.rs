@@ -583,6 +583,7 @@ pub(crate) fn resonance_check(
         sample_rate: c.sample_rate,
         band: [c.band.0, c.band.1],
         max_accel: c.max_accel,
+        accel_per_hz: Some(c.accel_per_hz),
         peak_velocity: c.peak_velocity,
         travel: [c.travel.0, c.travel.1],
         start: c.start,
@@ -769,10 +770,11 @@ pub(crate) fn resonance_data(
 ) -> kiseki_api::ResonanceDataResult {
     let c = &r.check;
     let mut notes = vec![format!(
-        "resonance sweep of {}: {} to {} Hz, up to {} mm/s², `{}` on `{}` at {} Hz",
+        "resonance sweep of {}: {} to {} Hz, {} mm/s² per Hz up to {} mm/s², `{}` on `{}` at {} Hz",
         axis_name(c.axis).to_uppercase(),
         c.band.0,
         c.band.1,
+        c.accel_per_hz,
         c.max_accel,
         c.accel,
         c.device,

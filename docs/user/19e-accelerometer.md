@@ -45,6 +45,7 @@ These are the limits you can set in `resonance-test`:
 | setting | default | what it means |
 |---|---|---|
 | `max-accel` | the printer's `max-accel` | The hardest shake allowed, in mm/s². |
+| `accel-per-hz` | 75 | How hard the sweep shakes, from 10 to 500: at each frequency the acceleration is this times the frequency, in mm/s², up to `max-accel`. With 75 it is 7500 mm/s² at 100 Hz. |
 | `frequency-range` | `5 130` | The range of the sweep, in Hz: anything from 5 to 150. A run can use another range. |
 | `sample-rate` | 1600 | Readings per second: 800, 1600 or 3200. 3200 needs an ADXL345 on a hardware SPI bus: the LIS2DW12 has no such rate, and a bus that the board file marks `peripheral="none"` is too slow. |
 
@@ -120,7 +121,8 @@ pitch, and ends where it began.
 | option | does |
 |---|---|
 | `--from HZ`, `--to HZ` | Sweep another range than the config's, from 5 to 150 Hz. Keep the expected resonance inside it. |
-| `--max-accel MM/S2` | Lower the acceleration. |
+| `--accel-per-hz N` | Shake harder or softer than the config's `accel-per-hz`. |
+| `--max-accel MM/S2` | Lower the acceleration limit. |
 | `--accel NAME` | Use another sensor than the one `resonance-test` names for the axis. |
 
 `--max-accel` can only lower what the config allows. If the sweep is too
@@ -285,10 +287,10 @@ start a measurement.
 | the message contains | do this |
 |---|---|
 | `not homed` | Home the axis. |
-| `towards its maximum first`, `towards its minimum first` | The sweep, a stop during it and a 1 mm margin do not fit there. Move by the amount the message names. |
-| `reaches … mm/s, above the velocity limit` | A stop early in the sweep is faster than the sweep itself (30.5 mm/s on the default range). Start higher, with the `--from` the message names; a lower `--max-accel` does not help. Or raise the axis's `max-velocity` if it is set very low. |
+| `towards its maximum first`, `towards its minimum first` | The sweep, a stop during it and a margin (1 mm, more for a stronger shake) do not fit there. Move by the amount the message names. |
+| `reaches … mm/s, above the velocity limit` | A stop early in the sweep is faster than the sweep itself (30.5 mm/s on the default range). Start higher, with the `--from` the message names; a lower `--max-accel` does not help. If you raised `accel-per-hz`, lower it. Or raise the axis's `max-velocity` if it is set very low. |
 | `axis is too short` | Start higher, with the `--from` the message names. If it names none, the axis cannot be measured over that range. |
-| `less than one microstep` | Raise `resonance-test max-accel`, or the `--max-accel` you gave, or lower `--to`, as the message says. |
+| `less than one microstep` | Raise `resonance-test max-accel`, the `--max-accel` you gave or `accel-per-hz`, or lower `--to`, as the message says. |
 | `did not answer its configuration` | The sensor is missing, unplugged, or not in the board's firmware. |
 | `no accelerometer measures` | Name the sensor in `resonance-test`. |
 | `a sweep can go from` | Give `--from` and `--to` within the range the message names. |
@@ -298,6 +300,7 @@ start a measurement.
 | `bus error`, `sent nothing for 500 ms` | Check the sensor's cable. |
 | `do not follow the motion`, `follows the motion at only` | Check that the sensor is fixed firmly to what moves, and check the wiring. |
 | `no resonance found`, `still rising at` | The axis resonates above the range. Widen it, at most to 150 Hz. |
+| `the shaking was too weak to overcome friction` | The head stuck instead of moving with the motors, so nothing is known about its resonance. Measure again with the `--accel-per-hz` the message gives, and raise `max-accel` first if it says so. If it stays, check that the head starts moving without a firm push (grease the rail) and that the belts are tight. |
 | `no resonance found`, `only a weak peak` | The axis hardly rings, so an input shaper would change little. |
 | `no resonance found`, `does not have the shape of a resonance` | Look at the response. Check for loose parts, and that the sensor is fixed firmly. |
 | `no resonance found`, `the response is flat` | The axis is stiff over this range. Widen it if it can be wider. |

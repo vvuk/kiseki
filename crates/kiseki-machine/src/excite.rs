@@ -39,8 +39,6 @@ use kiseki_motion_eval::RawPosition;
 
 /// Chirp rate, Hz per second (5 to 130 Hz: 62.5 s).
 pub const SWEEP_RATE: f64 = 2.0;
-/// Slope of the acceleration law, mm/s² per Hz.
-pub const ACCEL_SLOPE: f64 = 75.0;
 /// Floor of the acceleration law, mm/s² (never above the cap).
 pub const ACCEL_LO: f64 = 1000.0;
 /// Half periods over which the amplitude ramps from and to 0 (3 periods;
@@ -51,10 +49,11 @@ pub const PIECE_MAX: f64 = 0.020;
 /// Shortest closing or stopping piece, s.
 const CLOSE_MIN: f64 = 0.025;
 
-/// The acceleration law `a(f) = min(max(k f, min(a_lo, a_cap)), a_cap)`
-/// (review F8): defined for every `a_cap > 0`.
-pub fn accel_law(f: f64, a_cap: f64) -> f64 {
-    (ACCEL_SLOPE * f).max(ACCEL_LO.min(a_cap)).min(a_cap)
+/// The acceleration law `a(f) = min(max(k f, min(a_lo, a_cap)), a_cap)`,
+/// `k` the slope (`accel-per-hz`), mm/s² per Hz (review F8): defined for
+/// every `a_cap > 0`.
+pub fn accel_law(f: f64, a_cap: f64, slope: f64) -> f64 {
+    (slope * f).max(ACCEL_LO.min(a_cap)).min(a_cap)
 }
 
 /// One knot: the acceleration's value at `t` and the state reached there.
@@ -107,15 +106,17 @@ pub fn close_pieces(v: f64, p: f64, t: f64) -> (f64, f64) {
 }
 
 impl Schedule {
-    /// The sweep from `band.0` to `band.1` at cap `a_cap`, closed at rest at
+    /// The sweep from `band.0` to `band.1` with `slope` mm/s² per Hz up to
+    /// `a_cap`, closed at rest at
     /// its start. The caller checks the band and the cap first
     /// ([`preflight`]); here only what makes the arithmetic fail is refused.
-    pub fn sweep(band: (f64, f64), a_cap: f64) -> Result<Schedule, String> {
+    pub fn sweep(band: (f64, f64), a_cap: f64, slope: f64) -> Result<Schedule, String> {
         let (f0, f1) = band;
         let ok = f0.is_finite() && f1.is_finite() && f0 > 0.0 && f1 > f0;
-        if !ok || !(a_cap.is_finite() && a_cap > 0.0) {
+        let positive = |v: f64| v.is_finite() && v > 0.0;
+        if !ok || !positive(a_cap) || !positive(slope) {
             return Err(format!(
-                "excitation: band {f0} to {f1} Hz or acceleration {a_cap} mm/s² not usable"
+                "excitation: band {f0} to {f1} Hz or acceleration {a_cap} mm/s², {slope} mm/s² per Hz not usable"
             ));
         }
         let r = SWEEP_RATE;
@@ -144,7 +145,7 @@ impl Schedule {
             } else {
                 1.0
             };
-            env * accel_law(f0 + r * ts[k], a_cap)
+            env * accel_law(f0 + r * ts[k], a_cap, slope)
         };
         let mut knots = Vec::with_capacity(n + 6);
         for k in 0..=n {
@@ -556,7 +557,9 @@ pub struct Plan {
     pub band: (f64, f64),
     /// The acceleration cap in force for this run, mm/s².
     pub a_cap: f64,
-    /// Where it was set (for the message).
+    /// Acceleration per frequency, mm/s² per Hz.
+    pub slope: f64,
+    /// Where the cap was set (for the message).
     pub a_cap_from: String,
     /// The config's `resonance-test max-accel` when the run set its own
     /// lower cap (`a_cap`), for the message that says what to raise.
@@ -608,8 +611,10 @@ pub struct Checked {
 /// microstep nearest its end, at most half of one), but the toolhead moves
 /// relative to them by up to the commanded lobe times the mode's
 /// amplification `1 / (2ζ)` (at 48 Hz, 3600 mm/s² and ζ 0.03: 0.04 mm × 17
-/// = 0.7 mm).
-pub const TRAVEL_MARGIN: f64 = 1.0;
+/// = 0.7 mm). So it grows with the slope above the default one: 1 mm there.
+pub fn travel_margin(slope: f64) -> f64 {
+    (slope / kiseki_config::accelerometer::RESONANCE_ACCEL_PER_HZ).max(1.0)
+}
 
 /// The lowest whole starting frequency above the band's own at which the
 /// sweep and a stop from any of its knots satisfy `fits`: what to tell a
@@ -618,7 +623,8 @@ pub const TRAVEL_MARGIN: f64 = 1.0;
 /// it).
 fn lowest_start(p: &Plan, fits: impl Fn(&Schedule, &StopBounds) -> bool) -> Option<u32> {
     (p.band.0.floor() as u32 + 1..p.band.1.ceil() as u32).find(|&f| {
-        Schedule::sweep((f64::from(f), p.band.1), p.a_cap).is_ok_and(|s| fits(&s, &s.stop_bounds()))
+        Schedule::sweep((f64::from(f), p.band.1), p.a_cap, p.slope)
+            .is_ok_and(|s| fits(&s, &s.stop_bounds()))
     })
 }
 
@@ -648,7 +654,7 @@ pub fn preflight(p: &Plan) -> Result<Checked, String> {
         .iter()
         .map(|m| 1.0 / m.c.abs())
         .fold(0.0f64, f64::max);
-    let lobe = |f: f64| accel_law(f, p.a_cap) / (24.0 * f * f);
+    let lobe = |f: f64| accel_law(f, p.a_cap, p.slope) / (24.0 * f * f);
     if lobe(f1) < ustep {
         // Highest frequency still at one microstep (bisection on the
         // decreasing lobe).
@@ -667,14 +673,25 @@ pub fn preflight(p: &Plan) -> Result<Checked, String> {
         let need = (ustep * 24.0 * f1 * f1 - 1e-6).ceil();
         // What to raise: the run's own cap when it set one (up to the
         // config's), else the config's.
+        let per_hz = (need / f1).ceil();
+        let slope_too = if p.slope * f1 < need {
+            format!(" and accel-per-hz to at least {per_hz:.0}")
+        } else {
+            String::new()
+        };
         let raise = match p.config_cap {
+            // The cap allows it: the slope is what keeps it lower.
+            _ if p.a_cap >= need => format!(
+                "raise accel-per-hz ({} mm/s² per Hz) to at least {per_hz:.0}",
+                p.slope
+            ),
             Some(cfg) if need <= cfg => format!(
-                "raise the run's max_accel to at least {need:.0} mm/s² (resonance-test max-accel allows up to {cfg:.0}) or leave it out"
+                "raise the run's max_accel to at least {need:.0} mm/s² (resonance-test max-accel allows up to {cfg:.0}) or leave it out{slope_too}"
             ),
             Some(cfg) => format!(
-                "the run's max_accel and resonance-test max-accel ({cfg:.0} mm/s²) must both be at least {need:.0} mm/s²"
+                "the run's max_accel and resonance-test max-accel ({cfg:.0} mm/s²) must both be at least {need:.0} mm/s²{slope_too}"
             ),
-            None => format!("set resonance-test max-accel to at least {need:.0} mm/s²"),
+            None => format!("set resonance-test max-accel to at least {need:.0} mm/s²{slope_too}"),
         };
         return Err(format!(
             "{} would move less than one microstep ({:.4} mm) above {:.1} Hz at {} {:.0} mm/s²: {raise} to reach {f1} Hz, or measure up to {:.0} Hz",
@@ -686,7 +703,7 @@ pub fn preflight(p: &Plan) -> Result<Checked, String> {
             lo.floor()
         ));
     }
-    let s = Schedule::sweep(p.band, p.a_cap)?;
+    let s = Schedule::sweep(p.band, p.a_cap, p.slope)?;
     let stop = s.stop_bounds();
     let peak_a = s.peak_accel().max(stop.peak_accel);
     if peak_a > p.a_cap * (1.0 + 1e-12) {
@@ -697,6 +714,11 @@ pub fn preflight(p: &Plan) -> Result<Checked, String> {
     }
     let v = s.peak_velocity().max(stop.peak_velocity);
     if v > p.max_velocity {
+        let softer = if p.slope > kiseki_config::accelerometer::RESONANCE_ACCEL_PER_HZ {
+            format!("shake less (accel-per-hz below {}), or ", p.slope)
+        } else {
+            String::new()
+        };
         let how = match lowest_start(p, |s, stop| {
             s.peak_velocity().max(stop.peak_velocity) <= p.max_velocity
         }) {
@@ -709,7 +731,7 @@ pub fn preflight(p: &Plan) -> Result<Checked, String> {
             ),
         };
         return Err(format!(
-            "{}: the sweep, or a stop during it, reaches {v:.1} mm/s, above the velocity limit {:.1} mm/s: {how}",
+            "{}: the sweep, or a stop during it, reaches {v:.1} mm/s, above the velocity limit {:.1} mm/s: {softer}{how}",
             p.axis, p.max_velocity
         ));
     }
@@ -737,14 +759,15 @@ pub fn preflight(p: &Plan) -> Result<Checked, String> {
         sweep_extent.0.min(stop.extent.0),
         sweep_extent.1.max(stop.extent.1),
     );
-    let need_lo = p.position + lo - TRAVEL_MARGIN;
-    let need_hi = p.position + hi + TRAVEL_MARGIN;
+    let margin = travel_margin(p.slope);
+    let need_lo = p.position + lo - margin;
+    let need_hi = p.position + hi + margin;
     if need_lo < p.min || need_hi > p.max {
         // The figures named are rounded away from the limit, so that
         // going exactly there passes.
         let up = |x: f64| (x * 100.0 - 1e-6).ceil() / 100.0;
         let down = |x: f64| (x * 100.0 + 1e-6).floor() / 100.0;
-        let room = p.max - p.min - 2.0 * TRAVEL_MARGIN;
+        let room = p.max - p.min - 2.0 * margin;
         let how = if hi - lo > room {
             let from = lowest_start(p, |s, stop| {
                 let e = s.extent();
@@ -756,18 +779,18 @@ pub fn preflight(p: &Plan) -> Result<Checked, String> {
                 ),
                 None => format!(
                     "the axis is too short for this measurement: {f0} to {f1} Hz needs {:.2} mm of travel, margins included",
-                    up(hi - lo + 2.0 * TRAVEL_MARGIN)
+                    up(hi - lo + 2.0 * margin)
                 ),
             }
         } else if need_lo < p.min {
-            let to = up(p.min - lo + TRAVEL_MARGIN);
+            let to = up(p.min - lo + margin);
             format!(
                 "move {} at least {:.2} mm towards its maximum first (to {to:.2} or above)",
                 p.axis,
                 up(to - p.position)
             )
         } else {
-            let to = down(p.max - hi - TRAVEL_MARGIN);
+            let to = down(p.max - hi - margin);
             format!(
                 "move {} at least {:.2} mm towards its minimum first (to {to:.2} or below)",
                 p.axis,
@@ -775,7 +798,7 @@ pub fn preflight(p: &Plan) -> Result<Checked, String> {
             )
         };
         return Err(format!(
-            "{}: the sweep, or a stop during it, moves {:.2} to {:.2} mm from {:.2} (with {TRAVEL_MARGIN} mm margin), outside the axis limits {} to {}: {how}",
+            "{}: the sweep, or a stop during it, moves {:.2} to {:.2} mm from {:.2} (with {margin:.1} mm margin), outside the axis limits {} to {}: {how}",
             p.axis, lo, hi, p.position, p.min, p.max
         ));
     }

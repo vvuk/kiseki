@@ -4646,6 +4646,21 @@
           "unit": "mm/s^2"
         },
         {
+          "count": 1,
+          "default": 75,
+          "help": "How hard the sweep shakes: its acceleration at a frequency is this times the frequency, up to max-accel. Raise it when the head sticks.",
+          "many": false,
+          "name": "accel-per-hz",
+          "range": [
+            10.0,
+            500.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "mm/s^2/Hz"
+        },
+        {
           "count": 2,
           "help": "Sweep band, min max: 5 <= min < max <= min(150, sample-rate / 4) (default 5 130)",
           "many": false,

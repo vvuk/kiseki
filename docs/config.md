@@ -1281,6 +1281,7 @@ accelerometer "toolhead" from="tool:ADXL345" bus="accel"   // a board accelerome
 resonance-test {
     accel "toolhead" axes="x y"   // which sensor measures which axis; repeatable
     max-accel 6000                // mm/s^2, > 0 and <= 50000; default the kinematics max-accel
+    accel-per-hz 75               // mm/s^2 per Hz, 10 to 500; default 75: acceleration at a frequency = this x frequency, up to max-accel
     frequency-range 5 130         // Hz: 5 <= min < max <= min(150, sample-rate / 4); default 5 130
     sample-rate 1600              // 800, 1600 (default) or 3200 (not with a LIS2DW12 or a bit-banged bus)
 }
@@ -1301,7 +1302,8 @@ resonance-test {
   No axis mapping: the measurement fits the orientation.
 * What a run may change: `accel` any configured sensor; `max-accel` (the
   sweep's cap, replacing the kinematics' for the sweep; a stepper's still
-  applies) only lower; `frequency-range` anything within its bounds
+  applies) only lower; `accel-per-hz` anything from 10 to 500;
+  `frequency-range` anything within its bounds
   above; `sample-rate` not.
   Out of range is refused, not clipped; so is a sweep under one microstep
   at the top of the band (an Ender-like 500 mm/s^2 at 80 steps/mm needs

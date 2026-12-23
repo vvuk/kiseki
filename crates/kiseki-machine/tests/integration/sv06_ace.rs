@@ -62,6 +62,7 @@ fn sv06_ace_measures_y_with_the_beds_accelerometer() {
         f_min: None,
         f_max: None,
         max_accel: None,
+        accel_per_hz: None,
         test_time_shift: 0.0,
     })
     .unwrap();

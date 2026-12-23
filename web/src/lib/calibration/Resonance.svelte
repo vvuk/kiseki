@@ -58,6 +58,8 @@
   const c = $derived(view.checks[a]);
   const ok = $derived(view.passedCheck(a));
   const v = $derived(lastView(view.last?.[a]));
+  /** The latest run failed because the shaking was too weak. */
+  const stuck = $derived(v.kind === 'failed' && /too weak to overcome friction/.test(v.error));
   const ap = $derived(view.applied[a]);
   /** The run shown is the selected axis's (or the daemon does not say whose). */
   const runHere = $derived(running && (view.runAxis ?? a) === a);
@@ -162,15 +164,16 @@
       <AskLine text={middleText} yes="Move" no="Cancel" danger={false} onyes={middle} onno={() => ask.withdraw()} testid="middle-ask" />
     {/if}
     <details bind:open={rangeOpen} data-testid="range">
-      <summary>Range and acceleration</summary>
+      <summary>Range and strength</summary>
       <div class="stack">
         <div class="form">
           <!-- Text inputs: a number input rewrites or hides what it cannot read. -->
           <label>From, Hz <input class="field" type="text" inputmode="decimal" autocomplete="off" data-testid="from" placeholder={view.band ? `config: ${view.band[0]}` : "config's"} bind:value={view.input.from} /></label>
           <label>To, Hz <input class="field" type="text" inputmode="decimal" autocomplete="off" data-testid="to" placeholder={view.band ? `config: ${view.band[1]}` : "config's"} bind:value={view.input.to} /></label>
-          <label>Acceleration, mm/s² <input class="field" type="text" inputmode="decimal" autocomplete="off" data-testid="accel" placeholder={view.cap ? `config: ${view.cap}` : "config's"} bind:value={view.input.maxAccel} /></label>
+          <label>Strength, mm/s² per Hz <input class="field" type="text" inputmode="decimal" autocomplete="off" data-testid="per-hz" placeholder="config's" bind:value={view.input.perHz} /></label>
+          <label>Acceleration limit, mm/s² <input class="field" type="text" inputmode="decimal" autocomplete="off" data-testid="accel" placeholder={view.cap ? `config: ${view.cap}` : "config's"} bind:value={view.input.maxAccel} /></label>
         </div>
-        <p class="muted" data-testid="cap">An empty field takes the config's value{view.band ? ` (${view.band[0]} to ${view.band[1]} Hz)` : ''}. The range can be anything from {SWEEP_HZ[0]} to {SWEEP_HZ[1]} Hz. The acceleration can only be lowered{view.cap !== null ? `: at most ${view.cap} mm/s²` : ''}.</p>
+        <p class="muted" data-testid="cap">An empty field takes the config's value{view.band ? ` (${view.band[0]} to ${view.band[1]} Hz)` : ''}. The range can be anything from {SWEEP_HZ[0]} to {SWEEP_HZ[1]} Hz. The strength is how hard it shakes: the acceleration at a frequency is this times the frequency, up to the limit. Raise it when the head sticks. The limit can only be lowered{view.cap !== null ? `: at most ${view.cap} mm/s²` : ''}.</p>
       </div>
     </details>
   {:else if step === 3 && runHere}
@@ -203,7 +206,7 @@
       <dl class="facts" data-testid={`check-result-${a}`}>
         <div><dt>Sensor</dt><dd>accelerometer <code>{ok.accel}</code> on <code>{ok.device}</code> at {ok.sample_rate} Hz {#if ok.chip_id != null}(answered, chip id {hex(ok.chip_id)}){/if}</dd></div>
         <div><dt>Sweep</dt><dd class="num">{ok.band[0]} to {ok.band[1]} Hz in {fmt(ok.duration_s, 1, 's')}</dd></div>
-        <div><dt>Acceleration</dt><dd class="num">up to {ok.max_accel} mm/s²</dd></div>
+        <div><dt>Acceleration</dt><dd class="num">{ok.accel_per_hz === undefined ? '' : `${ok.accel_per_hz} mm/s² per Hz, `}up to {ok.max_accel} mm/s²</dd></div>
         <div><dt>Travel</dt><dd class="num">{fmt(ok.travel[0], 2)} to {ok.travel[1] >= 0 ? '+' : ''}{fmt(ok.travel[1], 2)} mm from {fmt(ok.start, 2)} (a stop at any moment included)</dd></div>
         <div><dt>Peak speed</dt><dd class="num">{fmt(ok.peak_velocity, 1, 'mm/s')} (a stop at any moment included)</dd></div>
         <div><dt>Segments</dt><dd class="num">{fmt(ok.segment_rate, 0)} of {fmt(ok.segment_capacity, 0)} per second; smallest lobe {fmt(ok.min_lobe_usteps, 2)} microsteps</dd></div>
@@ -213,6 +216,7 @@
     <div class="stack" data-testid={`result-${a}`}>
       {#if v.kind === 'failed'}
         <p class="banner warn" role="status" data-testid={`failed-${a}`}>{U(a)}: the latest run gave no result: {v.error}</p>
+        {#if stuck}<p data-testid={`stuck-${a}`}>On this page: press <strong>Measure again</strong> and give a higher <strong>Strength</strong> under <strong>Range and strength</strong>.</p>{/if}
       {/if}
       {#if response && responsePlot}
         <div data-testid={`response-${a}`}>
@@ -259,9 +263,9 @@
       <div class="row">
         {#if r && best && !old && !r.unresolved}
           <button class="btn primary big" data-testid={`apply-${a}-${best.shaper}`} disabled={!free || blocked !== null} aria-describedby={`${uid}-apply`} onclick={() => view.apply(a, best.shaper)}>Apply {best.shaper} to {U(a)}</button>
-          <button class="btn" data-testid={`again-${a}`} onclick={() => (again[a] = true)}>Measure again</button>
+          <button class="btn" data-testid={`again-${a}`} onclick={() => { again[a] = true; if (stuck) rangeOpen = true; }}>Measure again</button>
         {:else}
-          <button class="btn primary big" data-testid={`again-${a}`} onclick={() => (again[a] = true)}>Measure again</button>
+          <button class="btn primary big" data-testid={`again-${a}`} onclick={() => { again[a] = true; if (stuck) rangeOpen = true; }}>Measure again</button>
         {/if}
       </div>
       {#if r && best && !old && !r.unresolved}<p class="muted" id={`${uid}-apply`}>Apply uses it from now on and saves it in the printer's saved data.</p>{/if}

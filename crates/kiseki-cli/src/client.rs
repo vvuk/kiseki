@@ -32,7 +32,7 @@
 //!   heater calibrate H T [FAN|--pid]  measure a heater's model or PID gains, save
 //!                                them and use them (progress shown live)
 //!   heater apply H [--aggressive]  save and use the last PID calibration's gains
-//!   resonance check|measure X|Y [--from HZ] [--to HZ] [--max-accel MM/S2] [--accel NAME]
+//!   resonance check|measure X|Y [--from HZ] [--to HZ] [--max-accel MM/S2] [--accel-per-hz N] [--accel NAME]
 //!                                pre-flight (moves nothing) or measure one axis's
 //!                                resonances with the accelerometer (progress shown live)
 //!   resonance last [X|Y] | resonance apply X|Y [zv|mzv|zvd]
@@ -987,6 +987,7 @@ fn resonance(c: &mut Conn, what: &ResonanceCmd, out: &mut dyn Write) -> Res<()> 
                 f_min: w.from,
                 f_max: w.to,
                 max_accel: w.max_accel,
+                accel_per_hz: w.accel_per_hz,
                 accel: w.accel.clone(),
             };
             if matches!(what, ResonanceCmd::Check(_)) {

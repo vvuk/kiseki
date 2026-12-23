@@ -960,6 +960,7 @@ pub fn fixture_resonance(axis: &str, t_s: f64) -> kiseki_api::ResonanceResult {
         sample_rate: 3200,
         band: [5.0, 134.0],
         max_accel: 5000.0,
+        accel_per_hz: None,
         peak_velocity: 80.0,
         travel: [-2.5, 2.5],
         start: 110.0,

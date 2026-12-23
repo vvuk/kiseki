@@ -728,6 +728,10 @@ pub struct ResonanceParams {
     /// Acceleration cap, mm/s² (at most `resonance-test max-accel`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_accel: Option<f64>,
+    /// How hard to shake: acceleration per frequency, mm/s² per Hz (10 to
+    /// 500; default: the config's), up to the cap.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accel_per_hz: Option<f64>,
 }
 
 /// `accel.record` parameters: record a named accelerometer at rest (K-635).
@@ -2099,6 +2103,10 @@ pub struct ResonanceCheckResult {
     pub band: [f64; 2],
     /// The run's acceleration cap, mm/s².
     pub max_accel: f64,
+    /// The run's acceleration per frequency, mm/s² per Hz; absent from an
+    /// older daemon (which has 75).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accel_per_hz: Option<f64>,
     /// Peak velocity, mm/s, a stop at any moment of the sweep included.
     pub peak_velocity: f64,
     /// Travel from the start: lowest, highest, mm, a stop at any moment of
@@ -3731,6 +3739,7 @@ mod tests {
                 f_min: Some(20.0),
                 f_max: Some(70.0),
                 max_accel: Some(4000.0),
+                accel_per_hz: Some(150.0),
             }),
             Call::ResonanceLast,
             Call::ResonanceData(ResonanceDataParams {

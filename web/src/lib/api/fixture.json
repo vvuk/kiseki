@@ -1143,6 +1143,7 @@
       "method": "resonance.check",
       "params": {
         "accel": "toolhead",
+        "accel_per_hz": 150.0,
         "axis": "x",
         "f_max": 70.0,
         "f_min": 20.0,
@@ -1168,6 +1169,7 @@
       "method": "resonance.measure",
       "params": {
         "accel": "toolhead",
+        "accel_per_hz": 150.0,
         "axis": "y",
         "f_max": 130.0,
         "f_min": 5.0,
@@ -6368,6 +6370,7 @@
     },
     "resonance.check": {
       "accel": "toolhead",
+      "accel_per_hz": 150.0,
       "axis": "x",
       "band": [
         5.0,
@@ -6464,6 +6467,7 @@
           ],
           "check": {
             "accel": "toolhead",
+            "accel_per_hz": 150.0,
             "axis": "x",
             "band": [
               5.0,
@@ -6595,6 +6599,7 @@
           ],
           "check": {
             "accel": "toolhead",
+            "accel_per_hz": 150.0,
             "axis": "x",
             "band": [
               5.0,
@@ -6691,6 +6696,7 @@
       ],
       "check": {
         "accel": "toolhead",
+        "accel_per_hz": 150.0,
         "axis": "x",
         "band": [
           5.0,

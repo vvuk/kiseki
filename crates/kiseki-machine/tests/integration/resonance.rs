@@ -802,6 +802,27 @@ fn measure_low_damping() {
     assert!(m0.damping <= 0.05 && m0.damping >= 0.02, "{m0:?}");
 }
 
+/// A run's `accel_per_hz` changes how hard it shakes (twice as hard: twice
+/// the velocity), within the bounds of the config's.
+#[test]
+fn a_run_sets_how_hard_it_shakes() {
+    let r = rig();
+    let with = |k: Option<f64>| {
+        r.m.resonance_check(&MeasureRequest {
+            accel_per_hz: k,
+            ..req(Axis::X, (30.0, 40.0))
+        })
+    };
+    let (a, b) = (with(None).unwrap(), with(Some(150.0)).unwrap());
+    assert_eq!((a.accel_per_hz, b.accel_per_hz), (75.0, 150.0));
+    let ratio = b.peak_velocity / a.peak_velocity;
+    assert!((1.9..2.1).contains(&ratio), "{ratio}");
+    for k in [9.0, 501.0, f64::NAN] {
+        let e = with(Some(k)).unwrap_err().to_string();
+        assert!(e.contains("from 10 to 500"), "{e}");
+    }
+}
+
 /// Section 5's `measure_low_mode`: 25 Hz, ζ 0.1, the full default sweep:
 /// found within 2 %; the attachment and scale checks pass (a result at
 /// all), g1 within 0.95 to 1.05.

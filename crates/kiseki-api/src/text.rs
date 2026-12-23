@@ -558,11 +558,13 @@ pub fn resonance_gain_lines(p: &crate::ResonancePlot) -> Vec<String> {
 pub fn resonance_check_lines(c: &crate::ResonanceCheckResult) -> Vec<String> {
     vec![
         format!(
-            "{}: sweep {:.0} to {:.0} Hz in {:.1} s at up to {:.0} mm/s², accelerometer `{}` on `{}` at {} Hz{}",
+            "{}: sweep {:.0} to {:.0} Hz in {:.1} s at {}up to {:.0} mm/s², accelerometer `{}` on `{}` at {} Hz{}",
             c.axis.to_uppercase(),
             c.band[0],
             c.band[1],
             c.duration_s,
+            c.accel_per_hz
+                .map_or(String::new(), |k| format!("{k} mm/s² per Hz, ")),
             c.max_accel,
             c.accel,
             c.device,

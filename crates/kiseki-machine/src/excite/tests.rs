@@ -7,21 +7,24 @@ use super::*;
 use crate::trajectory::{DeviceGen, MotorGen, MotorMap, raw_f64};
 use kiseki_motion_eval::{ONE, Segment, end_state, state_after};
 
+/// The default `accel-per-hz`.
+const SLOPE: f64 = kiseki_config::accelerometer::RESONANCE_ACCEL_PER_HZ;
+
 #[test]
 fn the_acceleration_law_is_defined_for_every_cap() {
-    assert_eq!(accel_law(5.0, 6000.0), 1000.0);
-    assert_eq!(accel_law(40.0, 6000.0), 3000.0);
-    assert_eq!(accel_law(130.0, 6000.0), 6000.0);
+    assert_eq!(accel_law(5.0, 6000.0, SLOPE), 1000.0);
+    assert_eq!(accel_law(40.0, 6000.0, SLOPE), 3000.0);
+    assert_eq!(accel_law(130.0, 6000.0, SLOPE), 6000.0);
     // Cap below the floor (the Ender's default 500): the cap everywhere.
-    assert_eq!(accel_law(5.0, 500.0), 500.0);
-    assert_eq!(accel_law(130.0, 500.0), 500.0);
+    assert_eq!(accel_law(5.0, 500.0, SLOPE), 500.0);
+    assert_eq!(accel_law(130.0, 500.0, SLOPE), 500.0);
 }
 
 /// Exact integration: the knots' state against a fine numerical one, and
 /// the sweep at rest at its start at the end.
 #[test]
 fn the_sweep_is_continuous_and_ends_at_rest_at_its_start() {
-    let s = Schedule::sweep((5.0, 130.0), 6000.0).unwrap();
+    let s = Schedule::sweep((5.0, 130.0), 6000.0, SLOPE).unwrap();
     let last = s.knots.last().unwrap();
     assert_eq!((last.a, last.v, last.p), (0.0, 0.0, 0.0));
     assert_eq!(s.knots[0].a, 0.0);
@@ -54,7 +57,7 @@ fn the_sweep_is_continuous_and_ends_at_rest_at_its_start() {
 /// `1/(2f)` of the chirp.
 #[test]
 fn steady_lobes_have_the_designed_size() {
-    let s = Schedule::sweep((5.0, 130.0), 6000.0).unwrap();
+    let s = Schedule::sweep((5.0, 130.0), 6000.0, SLOPE).unwrap();
     for f in [10.0, 40.0, 100.0, 130.0 - 1.0] {
         let t = (f - 5.0) / SWEEP_RATE;
         let k = s.piece_at(t);
@@ -62,7 +65,7 @@ fn steady_lobes_have_the_designed_size() {
         let tau = k1.t - k0.t;
         let fl = (k0.f + k1.f) / 2.0;
         assert!((tau * 2.0 * fl - 1.0).abs() < 2e-3, "f {f}: tau {tau}");
-        let m = accel_law(fl, 6000.0);
+        let m = accel_law(fl, 6000.0, SLOPE);
         // Travel of the half period.
         let lobe = (k1.p - k0.p).abs();
         assert!((lobe / (m * tau * tau / 6.0) - 1.0).abs() < 0.02, "f {f}");
@@ -81,14 +84,14 @@ fn steady_lobes_have_the_designed_size() {
 
 #[test]
 fn segment_rate_is_max_2f_50() {
-    let s = Schedule::sweep((5.0, 130.0), 6000.0).unwrap();
+    let s = Schedule::sweep((5.0, 130.0), 6000.0, SLOPE).unwrap();
     let r = s.segment_rate();
     assert!((250.0..=270.0).contains(&r), "{r}");
     // Pieces of at most 20 ms: at most 2f + 50 per second at every f.
-    let s = Schedule::sweep((5.0, 20.0), 6000.0).unwrap();
+    let s = Schedule::sweep((5.0, 20.0), 6000.0, SLOPE).unwrap();
     let r = s.segment_rate();
     assert!((50.0..=90.0).contains(&r), "{r}");
-    let s = Schedule::sweep((5.0, 150.0), 6000.0).unwrap();
+    let s = Schedule::sweep((5.0, 150.0), 6000.0, SLOPE).unwrap();
     assert!(s.segment_rate() <= 310.0);
 }
 
@@ -97,7 +100,7 @@ fn segment_rate_is_max_2f_50() {
 /// most one period plus the zeroing (`stop_tail`).
 #[test]
 fn a_stop_ramps_down_and_ends_at_rest() {
-    let s = Schedule::sweep((5.0, 130.0), 6000.0).unwrap();
+    let s = Schedule::sweep((5.0, 130.0), 6000.0, SLOPE).unwrap();
     for t in [0.05, 0.3, 2.5, 20.0, 50.0, 62.0] {
         let k = s.piece_at(t) + 1;
         let st = s.stop_after(k);
@@ -130,7 +133,7 @@ fn a_stop_ramps_down_and_ends_at_rest() {
 /// target, and never exceed the step cap; a standing motor merges.
 #[test]
 fn emitted_segments_follow_the_ideal_within_the_rounding_bound() {
-    let s = Schedule::sweep((20.0, 50.0), 6000.0).unwrap();
+    let s = Schedule::sweep((20.0, 50.0), 6000.0, SLOPE).unwrap();
     let map = MotorMap {
         c: [80.0, 80.0, 0.0, 0.0],
         base: 0.5,
@@ -210,6 +213,7 @@ fn plan(c: f64, a_cap: f64, band: (f64, f64)) -> Plan {
         axis: "X",
         band,
         a_cap,
+        slope: SLOPE,
         a_cap_from: "resonance-test max-accel".into(),
         config_cap: None,
         position: 117.5,
@@ -420,7 +424,7 @@ fn every_stop_stays_inside_the_preflight_figures() {
 #[test]
 fn a_stop_needs_no_more_segments_than_checked() {
     for band in [(5.0, 130.0), (5.0, 20.0), (5.0, 150.0)] {
-        let s = Schedule::sweep(band, 6000.0).unwrap();
+        let s = Schedule::sweep(band, 6000.0, SLOPE).unwrap();
         let b = s.stop_bounds();
         let all = s.segment_rate().max(b.segment_rate);
         for k in (0..s.sweep_end).step_by(97) {
@@ -604,7 +608,7 @@ fn emit_all(s: &Schedule, c: &[f64], start: RawPosition) -> Result<Vec<Vec<Segme
 fn the_extremes_fit_the_wire_and_the_mirror_is_bit_exact() {
     let band = (5.0, 150.0);
     let cap = 50_000.0;
-    let s = Schedule::sweep(band, cap).unwrap();
+    let s = Schedule::sweep(band, cap, SLOPE).unwrap();
     // The stop that travels furthest (from the ramp-up).
     let worst_k = (0..60)
         .min_by(|&a, &b| {

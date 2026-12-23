@@ -153,6 +153,17 @@ pub(crate) const COVERAGE_GAP: f64 = 0.1;
 /// A response that stays below this gain has no peak at all.
 const WEAK_MIN: f64 = 1.1;
 
+/// See [`friction`]. A measured axis that followed too little had 0.38 at
+/// 45 Hz and stayed under 0.6 from 25 to 90 Hz; one with a good peak 0.74.
+const FRICTION_GAIN: f64 = 0.6;
+/// Hz: a zero between two modes is narrower.
+const FRICTION_WIDTH: f64 = 6.0;
+/// The gain before the stretch: at most 0.98 on that axis and 1.01 with a
+/// friction model, 1.2 and more with a damped mode there.
+const FRICTION_RISE: f64 = 1.15;
+/// Hz.
+const FRICTION_F_MIN: f64 = 10.0;
+
 /// The highest gain within this many bins of the last usable one: the
 /// response is still rising there.
 const TOP_BINS: usize = 4;
@@ -330,6 +341,20 @@ pub enum Refusal {
         /// Highest usable frequency, Hz.
         above: f64,
     },
+    /// The head follows the motors much less than it must below any
+    /// resonance: friction holds it.
+    #[error(
+        "the shaking was too weak to overcome friction: at {at:.0} Hz the head moved only {:.0} % as far as the motors",
+        .part * 100.0
+    )]
+    Friction {
+        /// Where it followed least, Hz.
+        at: f64,
+        /// The gain there against the one at the bottom of the band.
+        part: f64,
+        /// Up to where it followed too little, Hz.
+        top: f64,
+    },
     /// A clean response without a mode.
     #[error("no resonance found between {f_min} and {f_max} Hz: {}", .why.text(*.f_max))]
     NoResonance {
@@ -394,6 +419,38 @@ pub enum NoMode {
         /// |H|.
         gain: f64,
     },
+}
+
+/// Below its lowest mode a linear axis follows the motors at least fully. A
+/// stretch of [`FRICTION_WIDTH`] or more that stays under [`FRICTION_GAIN`] of
+/// the gain `g0` at the bottom of the band (so that a scale error does not
+/// matter) shows friction, unless a mode lies below it: the head overshoots
+/// at a mode, however damped, and never by friction ([`FRICTION_RISE`]). Only
+/// for a band from [`FRICTION_F_MIN`] or lower: one that starts above a mode
+/// falls without friction too.
+fn friction(used: &[Point], opts: &Options, g0: f64) -> Option<Refusal> {
+    if opts.f_min > FRICTION_F_MIN {
+        return None;
+    }
+    let low = |p: &Point| p.gain < FRICTION_GAIN * g0;
+    let long = |r: &&[Point]| match r {
+        [a, .., b] => low(a) && b.f - a.f >= FRICTION_WIDTH,
+        _ => false,
+    };
+    let start = used.chunk_by(|a, b| low(a) == low(b)).find(long)?[0].k;
+    let (below, stuck) = used.split_at(used.iter().position(|p| p.k == start)?);
+    if below.iter().any(|p| p.gain > FRICTION_RISE) {
+        return None;
+    }
+    // Up to where the head follows again: a fall above that is no friction.
+    let end = stuck.iter().position(|p| p.gain >= g0);
+    let stuck = &stuck[..end.unwrap_or(stuck.len())];
+    let least = stuck.iter().min_by(|a, b| a.gain.total_cmp(&b.gain))?;
+    Some(Refusal::Friction {
+        at: least.f,
+        part: least.gain / g0,
+        top: stuck.iter().rfind(|p| low(p))?.f,
+    })
 }
 
 impl NoMode {
@@ -888,6 +945,9 @@ pub fn analyse_keeping(
     }
 
     // Step 5: modes.
+    if let Some(r) = friction(&used, opts, g0) {
+        return Err(r);
+    }
     let found = find_modes(&used, opts, o_hi);
     let modes = found.modes;
     let (s_lo, s_hi) = opts.scale_range;
