@@ -22,6 +22,7 @@ mod accel_live;
 mod accel_record;
 mod accel_share;
 mod advance_live;
+mod bed_scan;
 mod bridge;
 mod bringup;
 mod clock_frame;

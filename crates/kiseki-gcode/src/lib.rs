@@ -43,7 +43,7 @@
 //! | `SET_TMC_FIELD STEPPER=<name> FIELD=toff VALUE=<0..15>` | one field of a stepper's TMC2209/TMC5160 (only `toff`, `CHOPCONF.TOFF`; 0: bridges off, the motor unpowered while its steps still run) after queued motion; homing kept, except that TOFF from 0 back to non-zero unhomes the stepper's axes | `set_tmc_field` |
 //! | `FORCE_MOVE [X=<mm>] [Y=<mm>] [Z=<mm>] [SPEED=<mm/s>]` | relative move (default 5 mm/s, capped by the axis limits) of the named axes, homed or not, no limit checks; every moved axis becomes unhomed (its offset resets); flushes the queue | `force_move` |
 //! | `Z_TILT_ADJUST` | level the Z motors from probed heights (`z-tilt` in the config), then home Z again; flushes the queue; resets the Z offset | `z_tilt_adjust` |
-//! | `BED_MESH_CALIBRATE`, `G29` | measure the bed mesh (`bed-mesh` in the config) and apply it to later moves; flushes the queue; prints the mesh. `BED_MESH_CALIBRATE MESH_MIN=x,y MESH_MAX=x,y`: only that area; `ADAPTIVE=1 [ADAPTIVE_MARGIN=mm]`: only the running job's print area, grown by the margin or by 10 % ([`extents`]) | `bed_mesh_calibrate_area` |
+//! | `BED_MESH_CALIBRATE`, `G29` | measure the bed mesh (`bed-mesh` in the config) and apply it to later moves; flushes the queue; prints the mesh. `BED_MESH_CALIBRATE MESH_MIN=x,y MESH_MAX=x,y`: only that area; `ADAPTIVE=1 [ADAPTIVE_MARGIN=mm]`: only the running job's print area, grown by the margin or by 10 % ([`extents`]); `METHOD=scan` or `static` on any of them: how it is measured (default the config's `method`) | `bed_mesh_calibrate_with` |
 //! | `BED_MESH_CLEAR` | stop compensating (drop the mesh); flushes the queue | `bed_mesh_clear` |
 //! | `SET_PRESSURE_ADVANCE [ADVANCE=<s>] [SMOOTH_TIME=<s>]`, `M900 K<s>` | pressure advance for moves queued after it (0: off); inside a run without a stop when the run can take it, else waits for queued motion to end; no parameters: report | `set_pressure_advance` |
 //! | `SET_VELOCITY_LIMIT [VELOCITY=<mm/s>] [ACCEL=<mm/s^2>] [SQUARE_CORNER_VELOCITY=<mm/s>]` | toolhead limits for moves queued after it (capped at the config's, one note; `MINIMUM_CRUISE_RATIO`, `ACCEL_TO_DECEL` ignored with one note each); reset at job start and end; no parameters: report | `set_toolhead_limits` |
@@ -264,7 +264,12 @@ pub enum Command {
         samples: usize,
     },
     /// BED_MESH_CALIBRATE, G29: over what.
-    BedMeshCalibrate(MeshRequest),
+    BedMeshCalibrate {
+        /// What to measure.
+        area: MeshRequest,
+        /// `METHOD=`; `None`: the config's `bed-mesh { method }`.
+        method: Option<kiseki_machine::MeshMethod>,
+    },
     /// BED_MESH_CLEAR.
     BedMeshClear,
     /// SET_PRESSURE_ADVANCE / M900 (absent values are kept; none: report).
@@ -352,8 +357,9 @@ pub const MAX_ADAPTIVE_MARGIN: f64 = 100.0;
 
 fn parse_bed_mesh_calibrate(args: &[Arg]) -> Result<Command, String> {
     const CMD: &str = "BED_MESH_CALIBRATE";
-    const USAGE: &str = "BED_MESH_CALIBRATE [MESH_MIN=<x>,<y> MESH_MAX=<x>,<y> | ADAPTIVE=1 [ADAPTIVE_MARGIN=<mm>]]; its other settings are the config's `bed-mesh`";
+    const USAGE: &str = "BED_MESH_CALIBRATE [MESH_MIN=<x>,<y> MESH_MAX=<x>,<y> | ADAPTIVE=1 [ADAPTIVE_MARGIN=<mm>]] [METHOD=scan|static]; its other settings are the config's `bed-mesh`";
     let (mut lo, mut hi, mut adaptive, mut margin) = (None, None, None, None);
+    let mut method = None;
     let point = |k: &str, v: &str| -> Result<(f64, f64), String> {
         let bad = || format!("{CMD}: {k} must be <x>,<y> in mm, got `{v}`");
         let (x, y) = v.split_once(',').ok_or_else(bad)?;
@@ -397,6 +403,14 @@ fn parse_bed_mesh_calibrate(args: &[Arg]) -> Result<Command, String> {
                 }
                 margin = Some(m);
             }
+            "METHOD" => {
+                slot_twice(method.is_some())?;
+                method = Some(match v.trim().to_ascii_lowercase().as_str() {
+                    "static" => kiseki_machine::MeshMethod::Static,
+                    "scan" => kiseki_machine::MeshMethod::Scan,
+                    _ => return Err(format!("{CMD}: METHOD must be scan or static, got `{v}`")),
+                });
+            }
             _ => return Err(format!("{CMD}: unexpected `{k}={v}` ({USAGE})")),
         }
     }
@@ -424,7 +438,7 @@ fn parse_bed_mesh_calibrate(args: &[Arg]) -> Result<Command, String> {
     if margin.is_some() && !matches!(req, MeshRequest::Adaptive { .. }) {
         return Err(format!("{CMD}: ADAPTIVE_MARGIN needs ADAPTIVE=1"));
     }
-    Ok(Command::BedMeshCalibrate(req))
+    Ok(Command::BedMeshCalibrate { area: req, method })
 }
 
 /// One line of Z tilt progress.
@@ -1804,7 +1818,10 @@ fn parse_classic(body: &str) -> Result<Option<Command>, String> {
                 "G29: takes no parameters (found `{args}`); its settings are the config's `bed-mesh` (a region: BED_MESH_CALIBRATE MESH_MIN= MESH_MAX= or ADAPTIVE=1)"
             ));
         }
-        return Ok(Some(Command::BedMeshCalibrate(MeshRequest::Full)));
+        return Ok(Some(Command::BedMeshCalibrate {
+            area: MeshRequest::Full,
+            method: None,
+        }));
     }
     let w = words(body)?;
     let rest = &w[1..];
@@ -2614,7 +2631,7 @@ impl Interpreter {
                 out.push(format_ztilt_report(&r));
                 return Ok(Some(out.join("\n")));
             }
-            Command::BedMeshCalibrate(req) => {
+            Command::BedMeshCalibrate { area: req, method } => {
                 m.wait_idle()?;
                 // Probing moves Z: the z-hop is gone.
                 self.hop = 0.0;
@@ -2628,7 +2645,7 @@ impl Interpreter {
                     }
                     out.push(l);
                 }
-                let mesh = m.bed_mesh_calibrate_area(area, &mut |ev| {
+                let mesh = m.bed_mesh_calibrate_with(area, method, &mut |ev| {
                     let l = format_mesh_event(ev);
                     if let Some(p) = &sink {
                         (p.0)("bed-mesh", &l);

@@ -300,7 +300,7 @@ pub fn guard_problem(
         };
         return Some((
             format!(
-                "probing guard-slope {} %{default} cannot be covered at scan-height {scan}: with the nozzle {:.1} mm from the coil (eddy-probe `offset`), the X/Y travel at probing speed {} mm/s, Z homing's move to its xy-position at {} mm/s (its `xy-speed`) and the Z descent at {} mm/s, the travel guard must stop at {worst:.2} mm, above the {} mm (scan-height - {depth_name} - {GUARD_MARGIN}) at which it would already stop over a bed this procedure accepts",
+                "probing guard-slope {} %{default} cannot be covered at scan-height {scan}: with the nozzle {:.1} mm from the coil (eddy-probe `offset`), the X/Y travel at {} mm/s, Z homing's move to its xy-position at {} mm/s (its `xy-speed`) and the Z descent at {} mm/s, the travel guard must stop at {worst:.2} mm, above the {} mm (scan-height - {depth_name} - {GUARD_MARGIN}) at which it would already stop over a bed this procedure accepts",
                 g.slope_pct,
                 offset.0.hypot(offset.1),
                 speeds.travel,

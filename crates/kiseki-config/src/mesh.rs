@@ -16,9 +16,31 @@ use kiseki_kdl::kdl::KdlNode;
 use kiseki_kdl::*;
 
 const MESH_CHILDREN: &str =
-    "min, max, count, max-range, fade-start, fade-end, tolerance, below-min";
+    "min, max, count, max-range, fade-start, fade-end, tolerance, below-min, method, scan-speed";
 
 pub use crate::probing::EDDY_MIN_CLEARANCE;
+
+/// How the grid is measured (`method`, `BED_MESH_CALIBRATE METHOD=`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum MeshMethod {
+    /// The toolhead stops at every grid point.
+    #[default]
+    Static,
+    /// Eddy probe only: one move per row, read while moving
+    /// (`docs/eddy-probe.md`, "Bed mesh by scanning").
+    Scan,
+}
+
+/// `scan-speed` when not set, mm/s. PROPOSED.
+pub const DEFAULT_SCAN_SPEED: f64 = 50.0;
+
+/// Largest distance along the row from a grid point to a sample its value
+/// is fitted from, mm (half the X spacing where that is less).
+pub const SCAN_HALF_WINDOW: f64 = 5.0;
+
+/// Samples a grid point at a row end, whose window has one side only, must
+/// have at least at full `scan-speed` for the config to load.
+pub const SCAN_WINDOW_SAMPLES: f64 = 10.0;
 
 /// Raw `bed-mesh` as parsed.
 #[derive(Clone, Debug)]
@@ -31,6 +53,8 @@ pub(crate) struct RawMesh {
     fade_end: f64,
     tolerance: f64,
     below_min: Option<f64>,
+    method: Option<MeshMethod>,
+    scan_speed: Option<f64>,
     origin: Origin,
     /// Where each value was written (checks after the parse report there).
     spots: Spots,
@@ -61,8 +85,71 @@ pub struct BedMeshConfig {
     /// spot, mm (default `max-range`). A measured mesh that would need
     /// more at the lowest logical Z is refused when it is applied.
     pub below_min: f64,
+    /// How `BED_MESH_CALIBRATE` without `METHOD=` and `G29` measure
+    /// (default static).
+    pub method: MeshMethod,
+    /// Speed along a scanned row, mm/s (default [`DEFAULT_SCAN_SPEED`]).
+    pub scan_speed: f64,
     /// Where it is defined.
     pub origin: Origin,
+}
+
+impl BedMeshConfig {
+    /// Distance between grid points along X, mm.
+    pub fn x_spacing(&self) -> f64 {
+        (self.max.0 - self.min.0) / (self.count.0 - 1) as f64
+    }
+
+    /// Half the window along the row a scanned grid point is fitted over,
+    /// mm.
+    pub fn scan_half_window(&self) -> f64 {
+        (self.x_spacing() / 2.0).min(SCAN_HALF_WINDOW)
+    }
+}
+
+/// Why this mesh cannot be scanned with eddy probe `probe` (message, help),
+/// `None` when it can: the travel guard is off, `scan-speed` leaves too few
+/// samples in a window, or the travel guard's rule does not hold at
+/// `scan-speed` (`speeds`: the machine's other guarded moves). Checked at
+/// load for a config that asks for scanning and before every scan.
+pub fn scan_problem(
+    m: &BedMeshConfig,
+    probing: &ProbingConfig,
+    probe: &crate::eddy_probe::EddyProbeConfig,
+    speeds: crate::probing::GuardSpeeds,
+) -> Option<(String, String)> {
+    let v = m.scan_speed;
+    if probing.guard.off {
+        return Some((
+            "a scan needs the eddy travel guard, and `probing { guard-height \"off\" }` turns it off".into(),
+            "remove `guard-height \"off\"`, or measure with `method \"static\"`".into(),
+        ));
+    }
+    let (w, rate) = (m.scan_half_window(), probe.stream_rate());
+    let n = w / v * rate;
+    if n < SCAN_WINDOW_SAMPLES - 1e-9 {
+        return Some((
+            format!(
+                "scan-speed {v} mm/s gives a grid point at a row end only {n:.1} samples (within {w:.2} mm of it, at {rate:.0} samples/s); it needs {SCAN_WINDOW_SAMPLES}"
+            ),
+            format!(
+                "lower `scan-speed` to at most {} mm/s, or take fewer points along X",
+                (w * rate / SCAN_WINDOW_SAMPLES * 10.0).floor() / 10.0
+            ),
+        ));
+    }
+    let speeds = crate::probing::GuardSpeeds {
+        travel: v,
+        ..speeds
+    };
+    crate::probing::guard_problem(
+        probing,
+        probe.offset,
+        speeds,
+        (m.max_range, &format!("max-range {}", m.max_range)),
+        probe.calibrate.height,
+    )
+    .map(|(why, help)| (format!("scan-speed {v}: {why}"), help))
 }
 
 fn pair(ctx: &mut Ctx<'_>, c: &KdlNode, what: &str) -> Option<(f64, f64)> {
@@ -84,6 +171,8 @@ pub(crate) fn bed_mesh(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawMesh> {
         fade_end: 10.0,
         tolerance: 0.005,
         below_min: None,
+        method: None,
+        scan_speed: None,
         origin: ctx.origin(off),
         spots: Spots::new(ctx, node),
     };
@@ -117,6 +206,16 @@ pub(crate) fn bed_mesh(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawMesh> {
                 "fade-end" => m.fade_end = ranged_nonzero(ctx, c, 0.0, 200.0)?,
                 "tolerance" => m.tolerance = ranged_nonzero(ctx, c, 0.0, 0.1)?,
                 "below-min" => m.below_min = Some(ranged(ctx, c, 0.0, 10.0)?),
+                "method" => {
+                    shape(ctx, c, 1, &[], false);
+                    let e = arg(ctx, c, 0, "the measuring method")?;
+                    m.method = Some(v_enum(
+                        ctx,
+                        e,
+                        &[("static", MeshMethod::Static), ("scan", MeshMethod::Scan)],
+                    )?);
+                }
+                "scan-speed" => m.scan_speed = Some(ranged_nonzero(ctx, c, 0.0, 10_000.0)?),
                 _ => {
                     unknown_child(ctx, "bed-mesh", c, MESH_CHILDREN);
                     return None;
@@ -283,7 +382,7 @@ pub(crate) fn resolve(
     if e.0.len() > before {
         return None;
     }
-    Some(BedMeshConfig {
+    let cfg = BedMeshConfig {
         min,
         max,
         count: (r.count.0 as usize, r.count.1 as usize),
@@ -292,6 +391,30 @@ pub(crate) fn resolve(
         fade_end: r.fade_end,
         tolerance: r.tolerance,
         below_min: r.below_min.unwrap_or(r.max_range),
-        origin: r.origin,
-    })
+        method: r.method.unwrap_or_default(),
+        scan_speed: r.scan_speed.unwrap_or(DEFAULT_SCAN_SPEED),
+        origin: r.origin.clone(),
+    };
+    // Scanning is checked only when the config asks for it: a printer that
+    // measures by static readings loads whatever a scan would need (the
+    // machine checks again before a `METHOD=scan`).
+    if (cfg.method == MeshMethod::Scan || r.scan_speed.is_some())
+        && let Some(z) = &axes[2]
+    {
+        let at = sp.at(&["scan-speed", "method"]);
+        match probe.filter(|_| z.eddy_probe.is_some()) {
+            None => e.at(
+                at,
+                "bed-mesh: `method \"scan\"` and `scan-speed` need the eddy probe as the Z endstop (`endstop eddy-probe=`): no other probe reads the bed while moving",
+                Some("remove `scan-speed` and use `method \"static\"`".into()),
+            ),
+            Some(p) => {
+                let speeds = crate::probing::GuardSpeeds::of(probing, z, kin_max_velocity);
+                if let Some((m, help)) = scan_problem(&cfg, probing, p, speeds) {
+                    e.at(at, format!("bed-mesh: {m}"), Some(help));
+                }
+            }
+        }
+    }
+    (e.0.len() == before).then_some(cfg)
 }

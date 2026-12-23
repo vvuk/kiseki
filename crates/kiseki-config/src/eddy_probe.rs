@@ -244,6 +244,21 @@ impl EddyProbeConfig {
     pub fn conversion_s(&self) -> f64 {
         (f64::from(self.rcount()) * 16.0 + 4.0) / self.f_ref()
     }
+    /// Every how many conversions the host streams one: the device sends at
+    /// most one batch of `EDDY_PROBE_BATCH_LEN` samples per
+    /// `EDDY_PROBE_BATCH_MIN_MS` (266 samples/s); faster conversion rates
+    /// are decimated evenly, so no sample is dropped by that bound.
+    pub fn stream_decimate(&self) -> u16 {
+        let cap = kiseki_proto::EDDY_PROBE_BATCH_LEN as f64 * 1000.0
+            / f64::from(kiseki_proto::EDDY_PROBE_BATCH_MIN_MS);
+        ((1.0 / self.conversion_s()) / cap)
+            .ceil()
+            .clamp(1.0, 1000.0) as u16
+    }
+    /// Samples per second of the stream at [`Self::stream_decimate`].
+    pub fn stream_rate(&self) -> f64 {
+        1.0 / (self.conversion_s() * f64::from(self.stream_decimate()))
+    }
     /// Sensor frequency of a 28-bit DATA value (Eq. 6, OFFSET 0), Hz.
     pub fn freq_of_data(&self, data: u32) -> f64 {
         f64::from(self.fin_divider) * self.f_ref() * f64::from(data & 0x0FFF_FFFF)

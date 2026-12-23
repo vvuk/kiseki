@@ -2187,7 +2187,7 @@ impl PrinterConfig {
         if let Some(m) = &self.bed_mesh {
             let _ = writeln!(
                 s,
-                "bed-mesh: {} x {} points over X{}..{} Y{}..{}, max-range {} mm, fade {}..{} mm, tolerance {} mm",
+                "bed-mesh: {} x {} points over X{}..{} Y{}..{}, max-range {} mm, fade {}..{} mm, tolerance {} mm{}",
                 m.count.0,
                 m.count.1,
                 m.min.0,
@@ -2197,7 +2197,11 @@ impl PrinterConfig {
                 m.max_range,
                 m.fade_start,
                 m.fade_end,
-                m.tolerance
+                m.tolerance,
+                match m.method {
+                    mesh::MeshMethod::Static => String::new(),
+                    mesh::MeshMethod::Scan => format!(", scanned at {} mm/s", m.scan_speed),
+                }
             );
         }
         s.push_str(&thermal::summary(self));

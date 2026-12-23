@@ -163,6 +163,7 @@ Image sizes and their budgets are in "Size" in
 | switch probe, `probe-at` | built | `docs/triggered-stops.md` |
 | Z tilt, with a switch or eddy probe, with coarse steps, with two or more Z motors | built | `docs/host-architecture.md` |
 | bed mesh, whole bed or the print's region | built | `docs/host-architecture.md` |
+| bed mesh scanned while moving, with the eddy probe | built | `docs/eddy-probe.md` |
 | `force-move` | tested | `docs/host-architecture.md` |
 
 ## Thermal

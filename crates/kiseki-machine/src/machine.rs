@@ -3917,7 +3917,8 @@ impl Machine {
     /// Measure the bed mesh (`bed-mesh` in the config, G-code
     /// `BED_MESH_CALIBRATE` / `G29`) and put it in force: every grid point
     /// with the Z probe (switch: probe-at-point descents; eddy: averaged
-    /// static readings at the probing scan height), serpentine order,
+    /// static readings at the probing scan height, or `method "scan"`),
+    /// serpentine order,
     /// with compensation off. X, Y and Z homed; refused while motion is
     /// queued; [`Machine::abort`] stops it (the fault path). On any failure
     /// no mesh is applied and the one in force before (if any) stays.
@@ -3940,6 +3941,19 @@ impl Machine {
         area: Option<crate::MeshArea>,
         progress: &mut dyn FnMut(&crate::MeshEvent),
     ) -> Result<crate::BedMesh, MachineError> {
+        self.bed_mesh_calibrate_with(area, None, progress)
+    }
+
+    /// [`Machine::bed_mesh_calibrate_area`] measured with `method`
+    /// (`None`: the config's). [`crate::MeshMethod::Scan`] reads each row
+    /// in one move, with the eddy probe only; `progress` then sees a row's
+    /// points when the row is done.
+    pub fn bed_mesh_calibrate_with(
+        &self,
+        area: Option<crate::MeshArea>,
+        method: Option<crate::MeshMethod>,
+        progress: &mut dyn FnMut(&crate::MeshEvent),
+    ) -> Result<crate::BedMesh, MachineError> {
         // Busy by itself (the idle timeout): it may run with the machine
         // lock free, and a caller need not hold the machine busy.
         let _busy = self.hold_busy();
@@ -3952,7 +3966,7 @@ impl Machine {
         self.forget_tail();
         g.last_dir = None;
         g.seg_budget.reset();
-        g.mesh_calibrate(area, progress)
+        g.mesh_calibrate(area, method, progress)
     }
 
     /// The grid [`Machine::bed_mesh_calibrate_area`] would measure for

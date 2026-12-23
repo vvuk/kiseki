@@ -193,6 +193,10 @@ With an eddy probe, [Z tilt](09-calibration.md#z-tilt),
 each point at `scan-height` and read there without coming down. All
 three need an `xy-position` in the Z axis's `homing`.
 
+The bed mesh can also be read while the toolhead moves, one row at a time:
+[Scanning the bed](09-calibration.md#scanning-the-bed). A scan needs the
+travel guard below.
+
 ## The eddy travel guard
 
 While the toolhead travels low over the bed to probe or to home Z, the
@@ -261,7 +265,7 @@ that has moved since homing.
 | `G28 Z`, `ks home z` | Homes Z on the probe. |
 | `ks probe-at X Y` | Measures the bed at one point. |
 | `Z_TILT_ADJUST` | Levels the bed with the Z motors. |
-| `BED_MESH_CALIBRATE` | Measures the bed mesh. |
+| `BED_MESH_CALIBRATE` | Measures the bed mesh; with `METHOD=scan`, while moving. |
 
 ## When something goes wrong
 

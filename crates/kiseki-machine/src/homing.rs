@@ -44,6 +44,18 @@ use kiseki_host::trigger::{MotorMove, Outcome, TriggerSource, TriggeredMove, Tri
 use kiseki_motion_eval::ONE;
 use kiseki_proto::{GroupRef, TriggerCondition};
 
+/// Something read from the devices while a triggered move runs, polled on
+/// every pass of its wait (the rules of
+/// [`kiseki_host::trigger::IdleHook`] apply: do not block).
+pub(crate) trait MoveSampler {
+    /// One pass at host time `now`.
+    fn poll(
+        &mut self,
+        devs: &mut [kiseki_host::trigger::Device<kiseki_host::relay::HubLink>],
+        now: std::time::Instant,
+    );
+}
+
 /// Why a triggered approach did not run.
 pub(crate) enum TrigErr {
     /// Refused before anything was armed or sent.
@@ -1097,7 +1109,7 @@ impl Inner {
         sensor: usize,
         cond: TriggerCondition,
         min_us: f64,
-        sampler: Option<&mut crate::stall::SgSampler>,
+        sampler: Option<&mut dyn MoveSampler>,
     ) -> Result<(TriggeredReport, Vec<usize>), TrigErr> {
         let (motors, members) = self
             .plan_triggered(axis, d, speed, accel)
@@ -1118,7 +1130,7 @@ impl Inner {
         sensor: usize,
         cond: TriggerCondition,
         min_us: f64,
-        sampler: Option<&mut crate::stall::SgSampler>,
+        sampler: Option<&mut dyn MoveSampler>,
     ) -> Result<(TriggeredReport, Vec<usize>), TrigErr> {
         if !matches!(cond, TriggerCondition::EddyProbe { .. }) {
             return self.run_triggered_now(motors, members, sensor, cond, min_us, sampler);
@@ -1136,7 +1148,7 @@ impl Inner {
         sensor: usize,
         cond: TriggerCondition,
         min_us: f64,
-        sampler: Option<&mut crate::stall::SgSampler>,
+        sampler: Option<&mut dyn MoveSampler>,
     ) -> Result<(TriggeredReport, Vec<usize>), TrigErr> {
         // A joined group is one stream, its leader's, and a stop group
         // names the leader only (the device refuses a follower there):
@@ -1201,7 +1213,7 @@ impl Inner {
         sensor: usize,
         cond: TriggerCondition,
         min_us: f64,
-        mut sampler: Option<&mut crate::stall::SgSampler>,
+        mut sampler: Option<&mut dyn MoveSampler>,
     ) -> Result<(TriggeredReport, Vec<usize>), TrigErr> {
         let cond = match cond {
             TriggerCondition::Digital { input, level, .. } => {

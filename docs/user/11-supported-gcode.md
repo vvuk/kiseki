@@ -349,6 +349,7 @@ kind of probe.
 | `BED_MESH_CALIBRATE`, `G29` | | Probe the whole region of the config's `bed-mesh` block and apply the mesh. |
 | `BED_MESH_CALIBRATE` | `MESH_MIN=<x>,<y> MESH_MAX=<x>,<y>` (mm) | Probe only that rectangle. |
 | `BED_MESH_CALIBRATE` | `ADAPTIVE=1`, `ADAPTIVE_MARGIN=<mm>` (0 to 100) | Probe only the area the running print extrudes in, grown on every side by the margin. Without `ADAPTIVE_MARGIN`, by 10 % of the area's width in X and of its depth in Y. |
+| `BED_MESH_CALIBRATE` | `METHOD=scan` or `METHOD=static`, alone or with the parameters above | Read each row in one move (eddy probe only), or stop at every point. Without it, and for `G29`, the config's `method` applies. |
 | `BED_MESH_CLEAR` | | Drop the mesh. |
 | `STALLGUARD_TUNE` | `AXIS=X\|Y\|Z`, `DISTANCE=<mm>` | Move one axis, record its StallGuard readings, and suggest a sensorless homing threshold. |
 

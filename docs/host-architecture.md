@@ -949,7 +949,7 @@ Tests: `crates/kiseki-machine/tests/integration/ztilt.rs`, `ztilt_eddy.rs`,
 `crates/kiseki-machine/src/mesh.rs`; config [config.md](config.md) "Bed
 mesh" and "Probing". `Machine::bed_mesh_calibrate(progress)`
 (`BED_MESH_CALIBRATE`, `G29`), `bed_mesh_calibrate_area` ("Region of a
-run"), `bed_mesh_clear` (`BED_MESH_CLEAR`), `bed_mesh` (API `mesh.get`,
+run"), `bed_mesh_calibrate_with` (the measuring method), `bed_mesh_clear` (`BED_MESH_CLEAR`), `bed_mesh` (API `mesh.get`,
 `ks mesh`).
 
 **Frames.** *Logical* coordinates are what G-code asks for and M114 and
@@ -967,6 +967,13 @@ a point" measurement with the nozzle at `point - offset`, depth
 run; after the last point the range must be at most `max-range`. Any
 failure applies nothing (the previous mesh stays). The result carries min,
 max, range, mean and RMS from the least-squares plane.
+
+**Scanning.** With the eddy probe a run may read each row in one guarded
+move instead (`METHOD=scan`, `bed-mesh { method }`;
+[eddy-probe.md](eddy-probe.md) "Bed mesh by scanning"). Everything else in
+this section is the same for both methods and shared in the code. The run
+measures in steps of one row, so `MeshEvent::Point` comes for each of a
+row's points when the row is done.
 
 **The mesh's zero.** The grid is shifted so the mesh is exactly 0 at the
 nozzle's Z homing X/Y (eddy: `xy-position - offset`). Homing makes Z right
@@ -997,7 +1004,9 @@ G-code (`kiseki-gcode` `MeshRequest`): `BED_MESH_CALIBRATE MESH_MIN=x,y
 MESH_MAX=x,y` measures that rectangle; `ADAPTIVE=1 [ADAPTIVE_MARGIN=mm]`
 (0 to 100) the running job's print area grown on every side by the margin,
 or without one by 10 % of its size along that axis;
-`ADAPTIVE=0`, no parameters and `G29` the whole region. `ADAPTIVE=1` with
+`ADAPTIVE=0`, no parameters and `G29` the whole region.
+`METHOD=scan|static` goes with any of them; without it, and for `G29`, the
+config's `method` applies. `ADAPTIVE=1` with
 no print area known (outside a job, a stream or macro job, a file without
 an extruding move) falls back to the whole region with a line saying why.
 
@@ -1053,7 +1062,7 @@ toolhead stands. Telemetry reports the motor-frame toolhead.
 (the mesh is relative to the Z reference it was measured against). Held
 but not applied while any axis is unhomed. Not saved.
 
-Tests: `crates/kiseki-machine/tests/integration/mesh.rs`,
+Tests: `crates/kiseki-machine/tests/integration/{mesh,bed_scan}.rs`,
 `crates/kiseki-gcode/tests/integration/mesh.rs`.
 
 ### Motor groups

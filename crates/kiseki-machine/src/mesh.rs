@@ -97,6 +97,7 @@
 use crate::MachineError;
 use crate::machine::Inner;
 use kiseki_config::Axis;
+use kiseki_config::mesh::MeshMethod;
 
 /// Shortest piece a move is split into, mm of path.
 pub const MIN_PIECE: f64 = 0.01;
@@ -596,7 +597,8 @@ pub enum MeshEvent {
         bed: (f64, f64),
         /// Bed height there (before the zero shift), mm.
         z: f64,
-        /// Spread of the point's samples, mm.
+        /// Spread of the point's samples, mm (a scanned point: the width
+        /// its value is uncertain by, `docs/eddy-probe.md`).
         spread: f64,
     },
     /// The extra reading at the nozzle's homing point (the mesh's zero):
@@ -775,11 +777,12 @@ impl Inner {
     }
 
     /// Measure the mesh and put it in force (see the module docs).
-    /// Requires X, Y, Z homed. Nothing changes on failure: the mesh in
-    /// force before (if any) stays.
+    /// Requires X, Y, Z homed. `method`: `None` is the config's. Nothing
+    /// changes on failure: the mesh in force before (if any) stays.
     pub(crate) fn mesh_calibrate(
         &mut self,
         area: Option<MeshArea>,
+        method: Option<MeshMethod>,
         progress: &mut dyn FnMut(&MeshEvent),
     ) -> Result<BedMesh, MachineError> {
         // The config's rule, the one the API's `capabilities.bed_mesh`
@@ -802,6 +805,12 @@ impl Inner {
             .clone()
             .ok_or_else(|| Self::mesh_err("the Z axis has no homing"))?;
         let eddy = zc.eddy_probe.is_some();
+        let scan = method.unwrap_or(mc.method) == MeshMethod::Scan;
+        if scan && !eddy {
+            return Err(MachineError::Refused(
+                "bed-mesh: METHOD=scan needs the eddy probe as the Z endstop: this printer's probe has to touch down at every point (use METHOD=static); nothing moved".into(),
+            ));
+        }
         let off = self.cfg.probe_xy_offset();
         let Some(hxy) = h.xy else {
             return Err(Self::mesh_err("Z homing has no `xy-position`"));
@@ -821,6 +830,21 @@ impl Inner {
                 MachineError::Probe(m) => Self::mesh_err(m),
                 e => e,
             })?;
+        // What a scan needs beyond the static readings (load checks it
+        // only for a config that asks for scanning).
+        if scan
+            && let Some(p) = &self.eddy_probe
+            && let Some((why, help)) = kiseki_config::mesh::scan_problem(
+                &mc,
+                &self.cfg.probing,
+                &p.cfg,
+                self.guard_speeds(),
+            )
+        {
+            return Err(MachineError::Refused(format!(
+                "bed-mesh: METHOD=scan: {why}: {help}; nothing moved"
+            )));
+        }
         let (xa, ya) = (
             self.cfg.axis(Axis::X).clone(),
             self.cfg.axis(Axis::Y).clone(),
@@ -835,30 +859,52 @@ impl Inner {
         let order = serpentine(n);
         let total = order.len();
         let mut measured = vec![f64::NAN; total];
-        for (k, &(i, j)) in order.iter().enumerate() {
-            let bed = grid_xy(region.min, region.max, n, i, j);
-            let (nx, ny) = (bed.0 - off.0, bed.1 - off.1);
-            if !reachable(bed) {
-                return Err(Self::mesh_err(format!(
-                    "point X{} Y{} needs the nozzle at X{nx} Y{ny}, outside the X/Y limits (bug: the config check)",
-                    bed.0, bed.1
-                )));
+        // Measured in steps of one point, a scan in steps of one row.
+        let step = if scan { n.0 } else { 1 };
+        for (s, part) in order.chunks(step).enumerate() {
+            let beds: Vec<(f64, f64)> = part
+                .iter()
+                .map(|&(i, j)| grid_xy(region.min, region.max, n, i, j))
+                .collect();
+            for &bed in &beds {
+                if !reachable(bed) {
+                    return Err(Self::mesh_err(format!(
+                        "point X{} Y{} needs the nozzle at X{} Y{}, outside the X/Y limits (bug: the config check)",
+                        bed.0,
+                        bed.1,
+                        bed.0 - off.0,
+                        bed.1 - off.1
+                    )));
+                }
             }
-            let (z, spread) = self.mesh_point(&bp, nx, ny, mc.max_range)?;
-            if z.abs() > mc.max_range {
-                return Err(Self::mesh_err(format!(
-                    "the bed at X{} Y{} is {z:+.4} mm from the homing reference, more than max-range {} mm: a bed this uneven (or a wrong probe offset, a loose sheet) is refused; no mesh applied",
-                    bed.0, bed.1, mc.max_range
-                )));
+            let values = if scan {
+                self.scan_row(&bp, "bed-mesh", &beds, &mc)
+                    .map_err(Self::no_mesh)?
+            } else {
+                let mut v = Vec::with_capacity(beds.len());
+                for bed in &beds {
+                    v.push(self.mesh_point(&bp, bed.0 - off.0, bed.1 - off.1, mc.max_range)?);
+                }
+                v
+            };
+            for (p, ((&(i, j), &bed), &(z, spread))) in
+                part.iter().zip(&beds).zip(&values).enumerate()
+            {
+                if z.abs() > mc.max_range {
+                    return Err(Self::mesh_err(format!(
+                        "the bed at X{} Y{} is {z:+.4} mm from the homing reference, more than max-range {} mm: a bed this uneven (or a wrong probe offset, a loose sheet) is refused; no mesh applied",
+                        bed.0, bed.1, mc.max_range
+                    )));
+                }
+                measured[j * n.0 + i] = z;
+                progress(&MeshEvent::Point {
+                    n: s * step + p + 1,
+                    total,
+                    bed,
+                    z,
+                    spread,
+                });
             }
-            measured[j * n.0 + i] = z;
-            progress(&MeshEvent::Point {
-                n: k + 1,
-                total,
-                bed,
-                z,
-                spread,
-            });
             self.mesh_abort_point()?;
         }
         // The eddy probe's reference bed point (under the nozzle at its
@@ -976,14 +1022,18 @@ impl Inner {
         ny: f64,
         depth: f64,
     ) -> Result<(f64, f64), MachineError> {
-        match self.measure_bed(bp, "bed-mesh", (nx, ny), depth) {
-            Ok(p) => Ok((p.z, p.spread)),
-            Err(MachineError::Faulted(m)) => {
-                Err(MachineError::Faulted(format!("{m}; no mesh applied")))
-            }
-            Err(e @ MachineError::NotHomed { .. }) => Err(e),
-            Err(MachineError::Probe(m)) => Err(Self::mesh_err(format!("{m}; no mesh applied"))),
-            Err(e) => Err(Self::mesh_err(format!("{e}; no mesh applied"))),
+        self.measure_bed(bp, "bed-mesh", (nx, ny), depth)
+            .map(|p| (p.z, p.spread))
+            .map_err(Self::no_mesh)
+    }
+
+    /// A failed measurement as the mesh run reports it.
+    fn no_mesh(e: MachineError) -> MachineError {
+        match e {
+            MachineError::Faulted(m) => MachineError::Faulted(format!("{m}; no mesh applied")),
+            e @ MachineError::NotHomed { .. } => e,
+            MachineError::Probe(m) => Self::mesh_err(format!("{m}; no mesh applied")),
+            e => Self::mesh_err(format!("{e}; no mesh applied")),
         }
     }
 }
@@ -1107,6 +1157,8 @@ mod tests {
             fade_end: 10.0,
             tolerance: 0.005,
             below_min: 1.0,
+            method: MeshMethod::Static,
+            scan_speed: 50.0,
             origin: kiseki_config::Origin::default(),
         }
     }

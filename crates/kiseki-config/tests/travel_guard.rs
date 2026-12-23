@@ -941,3 +941,100 @@ fn the_correction_bound_matches_a_brute_force_over_the_tilts() {
         off,
     );
 }
+
+// ------------------------------------------------- scanning the bed mesh
+
+fn scan_text(mesh: &str) -> String {
+    format!(
+        "probing {{ speed 50; scan-height 2.5; }}\nbed-mesh {{ min 20 20; max 170 180; count 5 5; max-range 1; {mesh} }}"
+    )
+}
+
+#[test]
+fn scan_settings_load_with_their_defaults() {
+    use kiseki_config::mesh::MeshMethod;
+    let mesh = |t: &str, m: &str| {
+        load_with(t, ENDER, &scan_text(m))
+            .unwrap()
+            .bed_mesh
+            .unwrap()
+    };
+    let m = mesh("scan-default", "");
+    assert_eq!((m.method, m.scan_speed), (MeshMethod::Static, 50.0));
+    let m = mesh("scan-on", "method \"scan\"; scan-speed 80");
+    assert_eq!((m.method, m.scan_speed), (MeshMethod::Scan, 80.0));
+    // A window reaches half way to the next point, at most 5 mm.
+    assert_eq!(m.scan_half_window(), 5.0);
+    let m = mesh(
+        "scan-fine",
+        "method \"scan\"; scan-speed 40; tolerance 0.01",
+    );
+    assert_eq!(m.x_spacing(), 37.5);
+}
+
+#[test]
+fn a_scan_the_printer_cannot_do_is_refused_at_load() {
+    // 5 mm at 250 samples/s: ten samples at up to 125 mm/s.
+    let e = err_text(load_with(
+        "scan-fast",
+        ENDER,
+        &scan_text("method \"scan\"; scan-speed 130"),
+    ));
+    assert!(e.contains("bed-mesh: scan-speed 130 mm/s gives"), "{e}");
+    assert!(
+        e.contains("lower `scan-speed` to at most 124.9 mm/s") || e.contains("at most 125"),
+        "{e}"
+    );
+    // The speed alone is checked too; without either key nothing is.
+    let e = err_text(load_with("scan-fast2", ENDER, &scan_text("scan-speed 130")));
+    assert!(e.contains("scan-speed 130"), "{e}");
+    let off = |m: &str| {
+        scan_text(m).replace("scan-height 2.5;", "scan-height 2.5; guard-height \"off\";")
+    };
+    let e = err_text(load_with("scan-off", ENDER, &off("method \"scan\"")));
+    assert!(e.contains("a scan needs the eddy travel guard"), "{e}");
+    load_with("scan-off2", ENDER, &off("")).unwrap();
+    // The guard's rule at the scan speed, with a Z descent slow enough
+    // that the row needs the most: 2.72 % x (41.23 + v x 11 ms) + 0.1 is
+    // 1.236 mm at 50 mm/s and 1.257 at 120, the limit 1.25.
+    let mut c = load_with("scan-steep", ENDER, &scan_text("method \"scan\"")).unwrap();
+    c.probing.guard.slope_pct = 2.72;
+    let p = c.eddy_probe.as_ref().unwrap();
+    let speeds = GuardSpeeds {
+        travel: 10.0,
+        descent: 1.0,
+        homing: 10.0,
+    };
+    let mut m = c.bed_mesh.clone().unwrap();
+    let problem = |m: &_| kiseki_config::mesh::scan_problem(m, &c.probing, p, speeds);
+    assert_eq!(problem(&m), None);
+    m.scan_speed = 120.0;
+    let (e, _) = problem(&m).unwrap();
+    assert!(
+        e.contains("scan-speed 120: probing guard-slope 2.72 %")
+            && e.contains("the X/Y travel at 120 mm/s"),
+        "{e}"
+    );
+    // Not with a switch probe.
+    for m in ["method \"scan\"", "scan-speed 50"] {
+        let e = err_text(load_with(
+            "scan-switch",
+            TRIDENT,
+            &format!("bed-mesh {{ min 10 40; max 290 240; {m}; }}"),
+        ));
+        assert!(e.contains("need the eddy probe as the Z endstop"), "{e}");
+    }
+    let e = err_text(load_with("scan-word", ENDER, &scan_text("method \"fast\"")));
+    assert!(e.contains("static") && e.contains("scan"), "{e}");
+}
+
+#[test]
+fn the_stream_is_decimated_below_its_rate_bound() {
+    let c = load_with("rate", ENDER, &scan_text("")).unwrap();
+    let mut p = c.eddy_probe.unwrap();
+    for (rate, dec) in [(250.0, 1), (500.0, 2), (1000.0, 4)] {
+        p.sample_rate = rate;
+        assert_eq!(p.stream_decimate(), dec, "{rate}");
+        assert!((p.stream_rate() - 250.0).abs() < 1.0, "{}", p.stream_rate());
+    }
+}

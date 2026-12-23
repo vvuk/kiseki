@@ -271,12 +271,12 @@ fn mm(v: f64) -> String {
 }
 
 /// What the travel planned before arming.
-struct Planned {
+pub(crate) struct Planned {
     from: [f64; 3],
     to: [f64; 3],
     prof: Profile,
-    motors: Vec<MotorMove>,
-    members: Vec<usize>,
+    pub(crate) motors: Vec<MotorMove>,
+    pub(crate) members: Vec<usize>,
 }
 
 impl Inner {
@@ -342,6 +342,26 @@ impl Inner {
         g: f64,
         lift: GuardLift,
     ) -> Result<(), MachineError> {
+        self.guarded_travel_scanned(op, kind, to, speed, accel, offset, g, lift, None)
+    }
+
+    /// [`Inner::guarded_travel`] that also reads the bed on the way when
+    /// `scan` is given (`crate::scan`): on `Ok` it holds the readings of
+    /// the whole travel, each with the toolhead position it was taken at.
+    /// The eddy stream is idle again when this returns, whatever happened.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn guarded_travel_scanned(
+        &mut self,
+        op: &str,
+        kind: GuardedTravel,
+        to: [f64; 3],
+        speed: f64,
+        accel: Option<f64>,
+        offset: (f64, f64),
+        g: f64,
+        lift: GuardLift,
+        mut scan: Option<&mut crate::scan::RowScan>,
+    ) -> Result<(), MachineError> {
         let p = self
             .eddy_probe
             .as_ref()
@@ -385,14 +405,18 @@ impl Inner {
         }
         let mut retries = 0;
         let (rep, members) = loop {
-            match self.run_triggered(
-                plan.motors.clone(),
-                plan.members.clone(),
-                sensor,
-                cond,
-                0.0,
-                None,
-            ) {
+            let run = match scan.as_deref_mut() {
+                Some(s) => self.run_scanned(&plan, sensor, cond, s),
+                None => self.run_triggered(
+                    plan.motors.clone(),
+                    plan.members.clone(),
+                    sensor,
+                    cond,
+                    0.0,
+                    None,
+                ),
+            };
+            match run {
                 Ok(r) => break r,
                 Err(TrigErr::Refused(e)) => return Err(probe_err(format!("guarded travel: {e}"))),
                 Err(TrigErr::Host(HostError::ClockQuality {
@@ -454,7 +478,12 @@ impl Inner {
             {
                 true
             }
-            Outcome::NotTriggered if !Self::ended_early(&rep) => return Ok(()),
+            Outcome::NotTriggered if !Self::ended_early(&rep) => {
+                return match scan {
+                    Some(s) => self.place_samples(&plan, &rep, s),
+                    None => Ok(()),
+                };
+            }
             Outcome::NotTriggered => {
                 return Err(self.halted_approach(&format!("{op}: guarded travel"), &rep));
             }

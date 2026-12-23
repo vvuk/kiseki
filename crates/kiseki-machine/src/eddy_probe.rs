@@ -312,15 +312,6 @@ pub fn plausible_start(m: &EddyProbeMeasurement, map: &FreqMap) -> Result<(), St
 pub fn homed_approach_floor(trigger: f64) -> f64 {
     (trigger - HOMED_APPROACH_BELOW).max(HOMED_APPROACH_FLOOR)
 }
-/// Stream rate the host asks for at most, samples/s: one batch of
-/// `EDDY_PROBE_BATCH_LEN` per `EDDY_PROBE_BATCH_MIN_MS` (266/s); faster conversion
-/// rates are decimated evenly, so no sample is dropped by the rate bound.
-fn stream_decimate(conversion_s: f64) -> u16 {
-    let cap = kiseki_proto::EDDY_PROBE_BATCH_LEN as f64 * 1000.0
-        / f64::from(kiseki_proto::EDDY_PROBE_BATCH_MIN_MS);
-    ((1.0 / conversion_s) / cap).ceil().clamp(1.0, 1000.0) as u16
-}
-
 /// The eddy probe at run time.
 #[derive(Debug, Clone)]
 pub(crate) struct EddyProbeRt {
@@ -696,7 +687,7 @@ impl Inner {
 
     /// The eddy stream's decimation between measurements: a hold's while
     /// one is open, else off.
-    fn eddy_stream_idle(&self) -> u16 {
+    pub(crate) fn eddy_stream_idle(&self) -> u16 {
         match &self.eddy_probe {
             Some(p) if p.shares_dma && p.held > 0 => HOLD_DECIMATE,
             _ => 0,
@@ -748,7 +739,7 @@ impl Inner {
         let t_c = p.cfg.conversion_s();
         let rate = f64::from(self.devs[d].info.caps.tick_rate_hz.max(1));
         let _ = self.devs[d].client.take_eddy_probe();
-        let dec = stream_decimate(t_c);
+        let dec = p.cfg.stream_decimate();
         self.devs[d]
             .client
             .eddy_probe_stream(0, dec)
@@ -2094,13 +2085,6 @@ mod tests {
         assert_eq!(rearm_lift(Some(248.5), 250.0, 2.0, 2.0), Ok(1.5));
         assert!(rearm_lift(Some(249.95), 250.0, 2.0, 2.0).is_err());
         assert!(rearm_lift(Some(250.0), 250.0, 2.0, 2.0).is_err());
-    }
-
-    #[test]
-    fn decimation_keeps_the_stream_under_its_rate_bound() {
-        assert_eq!(stream_decimate(1.0 / 250.0), 1);
-        assert_eq!(stream_decimate(1.0 / 500.0), 2);
-        assert_eq!(stream_decimate(1.0 / 1000.0), 4);
     }
 }
 

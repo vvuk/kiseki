@@ -135,6 +135,7 @@ Seven notes on these boards:
 | Z homing and probing with a load cell | not tested |
 | Z tilt | not tested |
 | bed mesh | not tested |
+| bed mesh scanned while moving (eddy probe) | not tested |
 
 ### Heating
 

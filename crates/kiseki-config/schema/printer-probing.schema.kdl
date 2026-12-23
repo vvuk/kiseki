@@ -229,6 +229,8 @@ node "bed-mesh" parent="" {
     value "fade-end" type="f64" unit="mm" default=10 range="0..200" help="No compensation at and above this logical Z (not 0)"
     value "tolerance" type="f64" unit="mm" default=0.005 range="0..0.1" help="Long moves follow the mesh within this (not 0)"
     value "below-min" type="f64" unit="mm" range="0..10" help="How far the Z motors may go below Z position-min over a low spot (default max-range)"
+    value "method" type="enum" enum="static scan" default="static" help="static stops at every point; scan reads each row in one move (eddy probe only)"
+    value "scan-speed" type="f64" unit="mm/s" default=50 range="0..10000" help="Speed along a scanned row; also bounded by the samples a point needs (eddy probe only, not 0)"
     example #"""
         bed-mesh {
             min 30 30

@@ -75,7 +75,9 @@ where the probe reads. `min` and `max` are two opposite corners of the
 grid, and `count` the number of points along X and Y. `max-range`
 refuses a mesh whose highest and lowest points differ by more. Between
 `fade-start` and `fade-end` the compensation fades out, so that the
-upper layers of a print are flat.
+upper layers of a print are flat. With an eddy probe, `method "scan"`
+reads each row in one move ([Scanning the
+bed](09-calibration.md#scanning-the-bed)).
 
 A bed mesh needs Z to home on the probe at an `xy-position`. The mesh is
 zero at that point. How to run it:

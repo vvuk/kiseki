@@ -1140,6 +1140,8 @@ bed-mesh {
     fade-end 10        // none at and above (default 10)
     tolerance 0.005    // long moves follow the mesh within this, mm (default 0.005, at most 0.1)
     below-min 1        // the Z motors may go this far below Z position-min over a low spot, mm (default max-range, 0..10)
+    method "static"    // "static" stops at every point, "scan" reads each row in one move (default "static")
+    scan-speed 50      // speed along a scanned row, mm/s (default 50)
 }
 ```
 
@@ -1154,6 +1156,15 @@ bed-mesh {
   1` above the trigger position; a descent goes at most to `position -
   max-range - 0.5`.
 * **Eddy probe**: the reading window with `D = max-range`.
+* **Scanning** (`method "scan"`, `scan-speed`): eddy probe as the Z
+  endstop only. What `BED_MESH_CALIBRATE METHOD=` does not name comes from
+  `method`. Refused at load, when either key is set: `guard-height "off"`;
+  a `scan-speed` at which a grid point at a row's end gets fewer than 10
+  samples (at most `w x rate / 10`, `w` half the X spacing up to 5 mm,
+  `rate` the probe's samples per second up to 266: 125 mm/s at 250); a
+  guard height that the travel guard's rule does not allow at that speed.
+  The same is checked before every scan
+  ([eddy-probe.md](eddy-probe.md) "Bed mesh by scanning").
 * A run over part of the region (`MESH_MIN`/`MESH_MAX`, `ADAPTIVE=1`) uses
   this spacing inside this region ([host-architecture.md](host-architecture.md)
   "Region of a run").

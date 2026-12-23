@@ -4,8 +4,9 @@ The reference for the LDC1612 eddy probe: chip facts, wire, device and
 firmware behaviour, calibration, Z homing and its safety bounds. Scope
 (user decision 2026-11-27): Z homing by a frequency threshold, a
 calibration that records the frequency to height map, and static readings
-for bed measurements; no tap detection, rapid scanning or temperature
-compensation. The user procedure is in
+for bed measurements; no tap detection or temperature compensation. The
+bed mesh can also be scanned while the toolhead moves (user decision
+2026-12-22). The user procedure is in
 [user/06-running-kiseki.md](user/06-running-kiseki.md) "Calibrating the
 eddy probe", the config keys in [config.md](config.md) "Eddy-current
 probe". The probe runs on an I2C bus of any device: a header of the
@@ -609,6 +610,89 @@ The eddy-specific parts:
 - Readings drift with temperature as homing does: measure at printing
   temperature.
 
+## Bed mesh by scanning
+
+`BED_MESH_CALIBRATE METHOD=scan`, or `bed-mesh { method "scan" }`, reads
+each row of the grid in one move instead of stopping at its points
+(`kiseki-machine/src/scan.rs`). The bed mesh's grid, its order, its zero,
+its range checks and its applying are the static mesh's: only the way a
+row's values come about differs.
+
+**The move.** A row is one straight guarded travel at `scan-height` from
+its first to its last point, at `scan-speed`, from rest to rest. The
+travel to the row's first point is the static mesh's, guarded, at the
+`probing` speed. The travel guard is armed on every one of these moves; on
+a row its height is the one `scan-speed` needs. A scan with `guard-height
+"off"` is refused. The moves use no mesh compensation and no input
+shaping.
+
+**Collecting.** The host turns the stream on before the row and takes the
+batches while it waits for the move. The device sends full batches only,
+so afterwards the host keeps receiving until a sample from after the row's
+end has come, for at most 200 ms. The stream is idle again before the host
+acts on the outcome, whatever it was. A device already locked out by its
+own fault is the exception: it refuses the request.
+
+**Placing.** A sample carries the tick of the middle of its conversion on
+the probe's device. The clock models turn it into a tick of each motor's
+device (the same tick when the probe is on that device), and the mirror of
+the motor's stream gives the motor's position there. The toolhead position
+is the kinematics of those. The speed, the acceleration and the time a
+sample took to arrive do not enter.
+
+**Values.** Each sample gives a bed height, `toolhead Z - calibrated
+height`, at the coil's X. The value of a grid point is the least-squares
+line through the samples within `w` of it, evaluated at the point:
+
+- `w` is half the grid's X spacing, at most 5 mm.
+- At a row's ends the window has one side only. A mean there would be off
+  by the bed's slope times half the window. The line is not.
+- On a curved bed, `z = a x^2`, the line is off by `a w^2 / 3` inside a row
+  and by `a w^2 / 6` at its ends: 0.2 µm for a bowl of 0.3 mm over 117 mm.
+- A conversion averages the height over `scan-speed x t_C` of travel, 0.2
+  mm at 50 mm/s, which a line does not notice.
+
+**Refused**, with the place in the message and no mesh applied:
+
+- any far or erroring sample, or a height outside the calibrated range,
+  anywhere in the row. An erroring sample normally stops the move on the
+  device first, which faults the machine as in every guarded travel;
+- any sample lost in the row: counted by the device, by the host's queue,
+  or by nobody (a gap of more than 2.5 sample periods). Nothing is fitted
+  over a hole;
+- fewer than 8 samples in a window;
+- a motor device that ran late by more than a conversion;
+- noise. Four standard errors of the value, from the residuals about the
+  line, must not exceed `sample-tolerance`; the progress lines report this
+  figure as the spread. The residuals' RMS may not exceed 5 x
+  `sample-tolerance`. The rule assumes independent samples, and a slow
+  movement is not detected: a simulated 0.03 mm oscillation at 5 to 10 Hz
+  was accepted at a row's end with an error of up to 0.040 mm. The daemon's
+  stderr has each row's worst spread and worst residual RMS.
+
+**A fast chip clock.** The stream's decimation assumes the nominal chip
+clock. With `reference-clock "internal"` the chip can sample faster than
+that, and faster than the device can send (266 samples/s); a scan is then
+refused for dropped samples: lower `sample-rate` or use `METHOD=static`.
+
+**Limits of `scan-speed`.** A row-end window must hold at least 10 samples
+at full speed: `w / scan-speed x stream rate >= 10`, 125 mm/s for 250
+samples/s and points at least 10 mm apart. The travel guard's rule must
+hold at `scan-speed`. Both are checked when the config loads if it sets
+`method "scan"` or `scan-speed`, and before every scan.
+
+**Time.** A row takes its length over `scan-speed`, plus about half a
+second to arm and to travel to it. A static point takes its readings, plus
+about half a second to settle, arm and travel. So a scan gains most with
+many points in a row. With few points far apart and fast travels, a scan
+at a low `scan-speed` takes longer than static readings.
+
+**Assumed.** Readings taken while moving equal stationary ones: the
+frame's vibration, eddy currents induced by the motion and the motors'
+fields do not shift them. `sample_offset_ticks` is right to about a
+millisecond (1 ms at 50 mm/s is 0.05 mm along the row, 0.15 µm of height
+on a bed sloping 0.3 %).
+
 ## Simulator
 
 `kiseki_sim::SimEddyProbe`: frequency `3.0 MHz + 0.3 MHz exp(-(h +
@@ -623,7 +707,10 @@ a Z tilt correction moves what the coil reads) and records the nozzle's
 gap and its minimum (`SimPrinter::nozzle_gap`, `min_nozzle_gap`: the
 crash check of the guard tests). `sim::model_calibration` builds a
 calibration from the model for tests and `--sim`. Tests:
-`kiseki-machine/tests/integration/{probe,eddy_probe,eddy_guard}.rs`.
+`kiseki-machine/tests/integration/{probe,eddy_probe,eddy_guard,bed_scan}.rs`.
+The simulated chip averages the height over a window that ends when it
+delivers a sample, half a poll after the conversion ends, so a scan on it
+reads the bed 0.5 ms late.
 
 ## Limits
 

@@ -431,6 +431,7 @@ bound and has a recorded failure under parallel load.
 | `kiseki-machine` `periph`: `cooling_fan_holds_the_sensor_and_never_faults_when_it_cannot` | fans bound to a sensor or to the motors, temperature sensors without a heater |
 | `kiseki-machine` `accel_share`: `the_hotend_holds_through_a_120_s_stream_that_outruns_the_can_path`, `supervision_of_the_streaming_toolheads_hotend_reacts_in_its_normal_time` | the accelerometer stream on CAN and what it shares the device's transmit queue with (`kiseki-fw-core::accel`, `Outbox::grant_stream`, the simulator's CAN drain model), heater supervision on a streaming device |
 | `kiseki-machine` `eddy_probe`: `reading_frozen_just_above_the_trigger_stops_above_half_the_trigger_height` | the eddy probe, probe homing, the probe trigger in fw-core |
+| `kiseki-machine` `bed_scan`: `a_bump_in_a_row_stops_the_scan`, `a_shared_dma_probe_is_held_and_given_back` | the bed mesh by scanning, the eddy travel guard on a travel, the eddy probe's stream |
 | `kiseki-machine` `ztilt`: `noise_near_the_tolerance_never_reads_as_divergence` | Z tilt, probing at a point |
 | `kiseki-machine` `probe`: `switch_probe_at_a_nonzero_homing_position` | probing at a point, Z tilt, bed mesh (the switch probe's reference) |
 | `kiseki-gui` `e2e`: `apply_sets_only_the_result_shown_across_another_clients_runs` (three resonance measurements on the simulated CoreXY) | ks-gui's Calibrate input shaper page, Apply, the session's read before an apply |

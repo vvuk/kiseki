@@ -4346,6 +4346,35 @@
           "required": false,
           "type": "f64",
           "unit": "mm"
+        },
+        {
+          "count": 1,
+          "default": "static",
+          "enum": [
+            "static",
+            "scan"
+          ],
+          "help": "static stops at every point; scan reads each row in one move (eddy probe only)",
+          "many": false,
+          "name": "method",
+          "repeat": "single",
+          "required": false,
+          "type": "enum"
+        },
+        {
+          "count": 1,
+          "default": 50,
+          "help": "Speed along a scanned row; also bounded by the samples a point needs (eddy probe only, not 0)",
+          "many": false,
+          "name": "scan-speed",
+          "range": [
+            0.0,
+            10000.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "mm/s"
         }
       ]
     },

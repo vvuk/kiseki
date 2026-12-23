@@ -292,6 +292,35 @@ On the web page, the **Bed mesh** panel draws the mesh and has buttons for
 **Measure mesh** and **Level Z**
 ([The Dashboard](07-web-interface.md#the-dashboard)).
 
+### Scanning the bed
+
+With an [eddy probe](19a-eddy-probe.md), `BED_MESH_CALIBRATE METHOD=scan`
+measures without stopping: the toolhead runs along each row of the grid in
+one move and reads the bed on the way. This saves the most time on a grid
+with many points in a row. It works together with `MESH_MIN` and
+`MESH_MAX`, and with `ADAPTIVE=1`.
+
+To scan every time, also with `G29` and the buttons of the web page, set
+it in the config:
+
+```kdl
+bed-mesh {
+    // min, max, count and the rest as before
+    method "scan"
+    scan-speed 50     // mm/s along a row
+}
+```
+
+`METHOD=static` then stops at every point for one run. A faster
+`scan-speed` leaves fewer readings for each point, and Kiseki refuses one
+that leaves too few. The points of a row are reported together when the row
+is done.
+
+The scan is as strict as the static mesh. When a reading is missing, too
+noisy, or does not see the bed, the run stops, says where, and keeps the
+mesh held before it. Before you rely on it, measure the same bed with both
+methods and compare them with `ks mesh`.
+
 ### Probing only where the print goes
 
 Put `BED_MESH_CALIBRATE ADAPTIVE=1` in the slicer's start G-code, after

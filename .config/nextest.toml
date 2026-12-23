@@ -68,7 +68,9 @@ default-filter = """
           | test(=motor_groups::ztilt_split_refused_nothing_moved)
           | test(/^motor_offset::matrix_/)
           | test(=thermal::fault_injection_ends_with_heaters_off)
-          | test(=thermal::range_wait_for_a_heater_to_cool_with_zero_target)))
+          | test(=thermal::range_wait_for_a_heater_to_cool_with_zero_target)
+          | test(=bed_scan::a_bump_in_a_row_stops_the_scan)
+          | test(=bed_scan::a_shared_dma_probe_is_held_and_given_back)))
     | (package(kiseki-gcode) & binary(integration) & (
             test(=safety::motion_thread_panic_faults_and_turns_heaters_off)
           | test(=safety::service_thread_panic_faults_and_turns_heaters_off)

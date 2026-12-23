@@ -603,7 +603,9 @@ How-to and flags: `docs/user/04-building-firmware.md`,
   is `eddy-probe` / `eddy_probe`; the chip driver is `ldc1612` (user,
   2026-12-01).
 - Eddy probe scope: Z homing by threshold, calibration, static-reading bed
-  mesh. No temperature compensation: not wanted (user, 2026-12-01).
+  mesh. No temperature compensation: not wanted (user, 2026-12-01). The bed
+  mesh may also be scanned, one guarded move per row; static readings stay
+  the default until the scan's hardware tests pass (user, 2026-12-22).
 - Probe Z homing works from any height and may run the whole Z travel; a
   probe that never sees the bed, or a wrong Z direction, is not stopped by
   distance (trade-off accepted). Z homing never moves X/Y unless

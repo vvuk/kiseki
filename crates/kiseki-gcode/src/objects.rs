@@ -777,7 +777,7 @@ impl Interpreter {
                 | Command::Home(_)
                 | Command::ForceMove(..)
                 | Command::ZTiltAdjust
-                | Command::BedMeshCalibrate(_)
+                | Command::BedMeshCalibrate { .. }
                 | Command::BedMeshClear
                 | Command::Disable
                 | Command::Enable
@@ -864,7 +864,7 @@ impl Interpreter {
             Command::Home(_)
             | Command::ForceMove(..)
             | Command::ZTiltAdjust
-            | Command::BedMeshCalibrate(_)
+            | Command::BedMeshCalibrate { .. }
             | Command::BedMeshClear
             | Command::Enable => self.rejoin(m, None, Leave::Travel),
             _ => Ok(Gate::Run),

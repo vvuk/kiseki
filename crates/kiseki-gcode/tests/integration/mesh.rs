@@ -41,6 +41,11 @@ fn load(name: &str) -> PrinterConfig {
     )
 }
 
+/// `BED_MESH_CALIBRATE` without a `METHOD=`.
+fn measure(area: MeshRequest) -> Command {
+    Command::BedMeshCalibrate { area, method: None }
+}
+
 fn bed(c: f64, r: f64) -> BedSurface {
     BedSurface {
         centre: (c, c),
@@ -177,13 +182,10 @@ fn ender_home_mesh_and_a_heated_print() {
 
 #[test]
 fn mesh_commands_parse() {
-    assert_eq!(
-        parse_line("G29").unwrap(),
-        Some(Command::BedMeshCalibrate(kiseki_gcode::MeshRequest::Full))
-    );
+    assert_eq!(parse_line("G29").unwrap(), Some(measure(MeshRequest::Full)));
     assert_eq!(
         parse_line("bed_mesh_calibrate ; go").unwrap(),
-        Some(Command::BedMeshCalibrate(kiseki_gcode::MeshRequest::Full))
+        Some(measure(MeshRequest::Full))
     );
     assert_eq!(
         parse_line("BED_MESH_CLEAR").unwrap(),
@@ -606,32 +608,23 @@ fn region_parameters_parse() {
     let p = |l: &str| parse_line(l);
     assert_eq!(
         p("BED_MESH_CALIBRATE MESH_MIN=10,20 MESH_MAX=110.5,120").unwrap(),
-        Some(Command::BedMeshCalibrate(MeshRequest::Area((
-            (10.0, 20.0),
-            (110.5, 120.0)
-        ))))
+        Some(measure(MeshRequest::Area(((10.0, 20.0), (110.5, 120.0)))))
     );
     assert_eq!(
         p("BED_MESH_CALIBRATE ADAPTIVE=1").unwrap(),
-        Some(Command::BedMeshCalibrate(MeshRequest::Adaptive {
-            margin: None
-        }))
+        Some(measure(MeshRequest::Adaptive { margin: None }))
     );
     assert_eq!(
         p("BED_MESH_CALIBRATE ADAPTIVE=1 ADAPTIVE_MARGIN=0").unwrap(),
-        Some(Command::BedMeshCalibrate(MeshRequest::Adaptive {
-            margin: Some(0.0)
-        }))
+        Some(measure(MeshRequest::Adaptive { margin: Some(0.0) }))
     );
     assert_eq!(
         p("bed_mesh_calibrate adaptive=1 adaptive_margin=7.5").unwrap(),
-        Some(Command::BedMeshCalibrate(MeshRequest::Adaptive {
-            margin: Some(7.5)
-        }))
+        Some(measure(MeshRequest::Adaptive { margin: Some(7.5) }))
     );
     assert_eq!(
         p("BED_MESH_CALIBRATE ADAPTIVE=0").unwrap(),
-        Some(Command::BedMeshCalibrate(MeshRequest::Full))
+        Some(measure(MeshRequest::Full))
     );
     for bad in [
         "BED_MESH_CALIBRATE MESH_MIN=10,20",
@@ -646,8 +639,78 @@ fn region_parameters_parse() {
         "BED_MESH_CALIBRATE ADAPTIVE=1 MESH_MIN=1,1 MESH_MAX=2,2",
         "BED_MESH_CALIBRATE ADAPTIVE=1 ADAPTIVE=1",
         "BED_MESH_CALIBRATE MESH_MIN=\"1,1\" MESH_MAX=2,2",
+        "BED_MESH_CALIBRATE METHOD=rapid",
+        "BED_MESH_CALIBRATE METHOD=scan METHOD=scan",
         "G29 ADAPTIVE=1",
+        "G29 METHOD=scan",
     ] {
         assert!(p(bad).is_err(), "{bad}");
     }
+}
+
+#[test]
+fn method_parses_alone_and_with_a_region() {
+    use kiseki_machine::MeshMethod::{Scan, Static};
+    for (line, area, method) in [
+        ("BED_MESH_CALIBRATE METHOD=scan", MeshRequest::Full, Scan),
+        (
+            "bed_mesh_calibrate method=STATIC",
+            MeshRequest::Full,
+            Static,
+        ),
+        (
+            "BED_MESH_CALIBRATE MESH_MIN=1,2 METHOD=scan MESH_MAX=30,40",
+            MeshRequest::Area(((1.0, 2.0), (30.0, 40.0))),
+            Scan,
+        ),
+        (
+            "BED_MESH_CALIBRATE METHOD=scan ADAPTIVE=1 ADAPTIVE_MARGIN=5",
+            MeshRequest::Adaptive { margin: Some(5.0) },
+            Scan,
+        ),
+    ] {
+        assert_eq!(
+            parse_line(line).unwrap(),
+            Some(Command::BedMeshCalibrate {
+                area,
+                method: Some(method)
+            }),
+            "{line}"
+        );
+    }
+}
+
+/// `ADAPTIVE=1 METHOD=scan` in a job on the eddy Trident: only the print
+/// area's rows, the `point n/N` lines as ever, and the bed's shape.
+#[test]
+fn adaptive_scan_in_a_job() {
+    let mut cfg = load("trident-eddy.kdl");
+    cfg.extruder_mut().unwrap().allow_cold = true;
+    let so = SimOptions {
+        clock: Some(kiseki_time::World::new(12)),
+        start: Some([150.0, 150.0, 30.0]),
+        bed_tilt: [0.0, 0.0004, -0.0003],
+        bed_surface: bed(150.0, 150.0),
+        ..SimOptions::default()
+    };
+    let (sim, links) = SimPrinter::spawn(&cfg, &so).unwrap();
+    let m = Machine::start(cfg.clone(), links, MachineOptions::default()).unwrap();
+    m.enable().unwrap();
+    let r = job(&format!(
+        "G28\nBED_MESH_CALIBRATE ADAPTIVE=1 METHOD=scan\n{PRINT}"
+    ))
+    .run(&m, |_| {});
+    let out = r.output.join("\n");
+    println!("{out}");
+    assert_eq!(r.status.state, JobState::Done, "{:?}", r.status.state);
+    let n = probed(&r.output).len();
+    assert!(
+        n < 25 && out.contains(&format!("bed-mesh: point {n}/{n}")),
+        "{out}"
+    );
+    let (mesh, on) = m.bed_mesh().unwrap();
+    assert!(on && mesh.count.0 * mesh.count.1 == n);
+    let e = shape_error(&mesh, &so);
+    assert!(e <= 0.01, "{e}");
+    down(m, sim);
 }

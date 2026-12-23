@@ -818,24 +818,12 @@ impl Inner {
                 return Err(bad("the probe reported errors"));
             }
             if m.far > 0 {
-                return Err(bad(
-                    "the probe reads far (amplitude-high): no bed seen under the coil",
-                ));
+                return Err(bad(READS_FAR));
             }
             match m.height {
                 Some(MapHeight::Height(v)) => samples.push(z - v),
-                Some(MapHeight::BelowRange) => {
-                    return Err(bad(&format!(
-                        "the bed is very close: the bed there is more than {:.2} mm higher than at the homing point, {OUT_OF_WINDOW}: level it by hand first",
-                        z - h_lo
-                    )));
-                }
-                Some(MapHeight::AboveRange) => {
-                    return Err(bad(&format!(
-                        "no bed in reach, or the bed there is more than {:.2} mm lower than at the homing point, {OUT_OF_WINDOW}: level it by hand first",
-                        h_hi - z
-                    )));
-                }
+                Some(MapHeight::BelowRange) => return Err(bad(&bed_too_high(z, h_lo))),
+                Some(MapHeight::AboveRange) => return Err(bad(&bed_too_low(z, h_hi))),
                 None => return Err(bad("not calibrated")),
             }
             self.probe_abort_point(op)?;
@@ -845,6 +833,28 @@ impl Inner {
         }
         Ok(samples)
     }
+}
+
+/// An eddy reading that is not a height: the coil sees no bed.
+pub(crate) const READS_FAR: &str =
+    "the probe reads far (amplitude-high): no bed seen under the coil";
+
+/// An eddy reading at toolhead height `z` closer than the lowest
+/// calibrated height `h_lo`.
+pub(crate) fn bed_too_high(z: f64, h_lo: f64) -> String {
+    format!(
+        "the bed is very close: the bed there is more than {:.2} mm higher than at the homing point, {OUT_OF_WINDOW}: level it by hand first",
+        z - h_lo
+    )
+}
+
+/// An eddy reading at toolhead height `z` farther than the highest
+/// calibrated height `h_hi`.
+pub(crate) fn bed_too_low(z: f64, h_hi: f64) -> String {
+    format!(
+        "no bed in reach, or the bed there is more than {:.2} mm lower than at the homing point, {OUT_OF_WINDOW}: level it by hand first",
+        h_hi - z
+    )
 }
 
 #[cfg(test)]

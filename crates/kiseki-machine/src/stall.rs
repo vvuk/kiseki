@@ -588,14 +588,16 @@ impl SgSampler {
             err: None,
         }
     }
+}
 
+impl crate::homing::MoveSampler for SgSampler {
     /// Take one sample if [`SG_SAMPLE_EVERY`] has passed: TSTEP, then
     /// (at speed, and only if the TSTEP read took at most
     /// [`SG_READ_SLOW`]) SG_RESULT. Blocking register reads of a round
     /// trip each: the caller arms the trigger on the device that drives
     /// every motor of the move, so the stop is local and no host relay or
     /// keepalive of the move waits on this.
-    pub(crate) fn poll(
+    fn poll(
         &mut self,
         devs: &mut [kiseki_host::trigger::Device<kiseki_host::relay::HubLink>],
         now: std::time::Instant,
