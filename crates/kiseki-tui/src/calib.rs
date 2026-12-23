@@ -1282,6 +1282,22 @@ pub fn last_result<'a>(cx: &'a Cx, axis: &str) -> Option<&'a ResonanceResult> {
     }
 }
 
+/// The axis's latest run gave no result: an earlier one cannot be applied.
+fn latest_failed(cx: &Cx, axis: &str) -> bool {
+    let Some(Ok(l)) = cx.extra.resonance.as_ref() else {
+        return false;
+    };
+    let a = if axis == "x" { &l.x } else { &l.y };
+    a.error.is_some()
+}
+
+/// The response of the axis's latest run when that gave no result.
+fn failed_response<'a>(cx: &'a Cx, axis: &str) -> Option<&'a kiseki_api::ResonanceResponse> {
+    let l = cx.extra.resonance.as_ref()?.as_ref().ok()?;
+    let a = if axis == "x" { &l.x } else { &l.y };
+    a.error.as_ref().and(a.response.as_ref())
+}
+
 /// Input shaper: the shapers in force, the last result's plot and
 /// candidates; check, measure, apply.
 #[derive(Debug)]
@@ -1408,23 +1424,32 @@ impl ShaperPanel {
         }
     }
 
-    /// The resonance plot; `image`: also asked for as an image (zoomed).
-    fn plot(&self, buf: &mut Buffer, area: Rect, cx: &Cx, r: &ResonanceResult, image: bool) {
+    /// The resonance plot, of a run without a result (`r` `None`) the measured
+    /// response alone; `image`: also asked for as an image (zoomed).
+    fn plot(
+        &self,
+        buf: &mut Buffer,
+        area: Rect,
+        cx: &Cx,
+        plot: &kiseki_api::ResonancePlot,
+        r: Option<&ResonanceResult>,
+        image: bool,
+    ) {
         let th = cx.th;
-        let meas = series(&r.plot.frequency, &r.plot.gain);
+        let meas = series(&plot.frequency, &plot.gain);
         if meas.len() < 2 || area.height < 3 || area.width < 12 {
             Paragraph::new(Line::styled("no plot data", th.dim())).render(area, buf);
             return;
         }
-        let idx = self
-            .sel
-            .idx(&Self::names(Some(r)))
-            .unwrap_or(r.suggested.min(r.candidates.len().saturating_sub(1)));
         let shaped = r
-            .plot
-            .shaped
-            .get(idx)
-            .map(|s| series(&r.plot.frequency, s))
+            .and_then(|r| {
+                let idx = self
+                    .sel
+                    .idx(&Self::names(Some(r)))
+                    .unwrap_or(r.suggested.min(r.candidates.len().saturating_sub(1)));
+                plot.shaped.get(idx)
+            })
+            .map(|s| series(&plot.frequency, s))
             .unwrap_or_default();
         let (mut f0, mut f1) = (f64::INFINITY, f64::NEG_INFINITY);
         let mut top: f64 = 0.0;
@@ -1439,8 +1464,7 @@ impl ShaperPanel {
         let top = if top > 0.0 { top * 1.05 } else { 1.0 };
         // The strongest resonance, marked by a dotted line.
         let peak: Vec<(f64, f64)> = r
-            .modes
-            .first()
+            .and_then(|r| r.modes.first())
             .map(|m| m.frequency)
             .filter(|f| f.is_finite() && *f >= f0 && *f <= f1)
             .map(|f| (0..24).map(|k| (f, top * k as f64 / 23.0)).collect())
@@ -1557,7 +1581,7 @@ impl ShaperPanel {
         if r.candidates.is_empty() {
             v.push(Line::styled("  no candidates in this result", th.dim()));
         }
-        if r.flagged {
+        if r.flagged && !r.unresolved {
             v.push(Line::styled(
                 fit(
                     "  nothing passes the 10 % target: the least bad is suggested",
@@ -1635,8 +1659,14 @@ impl Panel for ShaperPanel {
                 Span::raw("  "),
                 Span::styled(format!("Y {}", Self::in_force(cx, "y")), strong(th)),
             ]),
-            Line::styled(fit(&self.state_line(cx), w), th.fg(theme::TEXT_2)),
         ]);
+        let response = failed_response(cx, &self.axis);
+        if response.is_none() {
+            top.push(Line::styled(
+                fit(&self.state_line(cx), w),
+                th.fg(theme::TEXT_2),
+            ));
+        }
         if let Some((a, c)) = &cx.extra.check
             && *a == self.axis
         {
@@ -1669,6 +1699,29 @@ impl Panel for ShaperPanel {
             height: area.height.saturating_sub(th_rows),
             ..area
         };
+        if let Some(p) = response {
+            // The reason in full, then the gain that was measured.
+            let why = self.state_line(cx);
+            let rows = (why.chars().count().div_ceil(w.max(1)) as u16 + 1).min(rest.height);
+            Paragraph::new(Line::styled(why, th.fg(theme::WARN)))
+                .wrap(Wrap { trim: true })
+                .render(
+                    Rect {
+                        height: rows,
+                        ..rest
+                    },
+                    buf,
+                );
+            let plot = Rect {
+                y: rest.y + rows,
+                height: rest.height - rows,
+                ..rest
+            };
+            if plot.height > 0 {
+                self.plot(buf, plot, cx, &p.plot, None, view == View::Zoomed);
+            }
+            return;
+        }
         let Some(r) = last_result(cx, &self.axis) else {
             Paragraph::new(vec![
                 Line::raw(""),
@@ -1711,7 +1764,8 @@ impl Panel for ShaperPanel {
                 buf,
                 Rect::new(rest.x, rest.y + 1, rest.width, plot_h),
                 cx,
-                r,
+                &r.plot,
+                Some(r),
                 view == View::Zoomed,
             );
         }
@@ -1767,6 +1821,12 @@ impl Panel for ShaperPanel {
                 "No result for {}: measure it first",
                 self.axis.to_uppercase()
             )),
+            Some(_) if latest_failed(cx, &self.axis) => {
+                Some("The latest run gave no result: measure again".into())
+            }
+            Some(r) if r.unresolved => {
+                Some("No figure backs a shaper: check with a test print".into())
+            }
             Some(_) if names.is_empty() => Some("The result has no candidates".into()),
             Some(_) if self.sel.idx(&names).is_none() => Some(format!(
                 "{} is not a candidate of this result: pick one (↑↓)",

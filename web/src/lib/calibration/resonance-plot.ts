@@ -4,7 +4,7 @@
 
 // The resonance plot's data: the arrays the result carries, as they are.
 // Nothing is computed here but the column layout uPlot wants.
-import type { ResonanceResult } from '../api/types';
+import type { ResonanceResponse, ResonanceResult } from '../api/types';
 
 export interface PlotSeries {
   label: string;
@@ -42,7 +42,7 @@ export function hasMissing(r: ResonanceResult): boolean {
 
 /** The plot for one result: the measured response, the coherence, the
  *  predicted response after each candidate shaper, the fitted modes. */
-export function plotModel(r: ResonanceResult): PlotModel {
+export function plotModel(r: Pick<ResonanceResult, 'plot' | 'candidates' | 'suggested' | 'modes'>): PlotModel {
   const p = r.plot;
   // A point without a frequency has no place on the axis: left out.
   const at = p.frequency.map((_, i) => i).filter((i) => Number.isFinite(p.frequency[i]));
@@ -71,6 +71,12 @@ export function plotModel(r: ResonanceResult): PlotModel {
     unused: p.used.filter((u) => !u).length,
     unusedAt: ranges(p.frequency, p.used),
   };
+}
+
+/** The plot for a sweep without a result: the measured response and the
+ *  coherence. */
+export function responseModel(r: ResonanceResponse): PlotModel {
+  return plotModel({ plot: r.plot, candidates: [], suggested: 0, modes: [] });
 }
 
 /** The runs of unused bins as "5.0 to 7.0 Hz, 12.0 Hz". */

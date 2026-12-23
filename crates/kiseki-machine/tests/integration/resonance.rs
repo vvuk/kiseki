@@ -657,12 +657,8 @@ const REMEDY: &str =
 ///
 /// * the sensor at its nominal rate: samples are lost, the excitation stops
 ///   at rest once they pass 1 % of the sweep;
-/// * the sensor 8 % slow: nothing is lost, but the toolhead's clock model
-///   degrades while the excitation runs (4.6 ms against the 350 µs the
-///   queue asks of a run's start), so the samples cannot be lined up with
-///   the motion: refused by the alignment bound (`ALIGN_MAX_MS`), never
-///   judged. The sweep is long: a short one ends before the model is so
-///   poor that the answers after it do not make it good;
+/// * the sensor 8.5 % slow: the toolhead's clock model degrades and the phase
+///   is not used ([`doubtful_sample_times_leave_the_phase_out`]);
 /// * a machine fault during such a stream (here the emergency stop) carries
 ///   the remedy too.
 ///
@@ -671,21 +667,16 @@ const REMEDY: &str =
 /// degrades, and the queue checks the model when a run starts.
 #[test]
 fn a_rate_that_fills_the_can_path_ends_with_the_remedy() {
-    for (re, to, want) in [
-        (0.0, 60.0, "too many lost samples"),
-        (-0.08, 130.0, "cannot be lined up"),
-    ] {
-        let r = can_rig(3200, re);
-        let e =
-            r.m.resonance_measure(&req(Axis::X, (20.0, to)), &mut |_| {})
-                .unwrap_err()
-                .to_string();
-        assert!(
-            e.contains(want) && e.contains("3200 Hz") && e.contains(REMEDY),
-            "{e}"
-        );
-        assert_eq!(r.m.state(), State::Ready);
-    }
+    let r = can_rig(3200, 0.0);
+    let e =
+        r.m.resonance_measure(&req(Axis::X, (20.0, 60.0)), &mut |_| {})
+            .unwrap_err()
+            .to_string();
+    assert!(
+        e.contains("too many lost samples") && e.contains("3200 Hz") && e.contains(REMEDY),
+        "{e}"
+    );
+    assert_eq!(r.m.state(), State::Ready);
     let r = can_rig(3200, -0.08);
     let (res, _) = measure_with(
         &r,
@@ -701,26 +692,75 @@ fn a_rate_that_fills_the_can_path_ends_with_the_remedy() {
     assert!(e.to_string().contains(REMEDY), "{e}");
 }
 
-/// K-642: the alignment refusal names the larger term and gives all
-/// three. A sensor 8 % slow on a full CAN path degrades the toolhead's
-/// clock model (K-635 above), so the clock term is the larger one.
+/// Sample times in doubt do not end a measurement: a sensor 8.5 % slow on a
+/// full CAN path degrades the toolhead's clock model (above; real error up
+/// to 2.3 ms), and the mode is still right, from the magnitudes alone. The
+/// lines say so with the larger term, all three terms, when it was, and the
+/// remedy. The samples and the response come with the progress.
 #[test]
-fn the_alignment_refusal_names_the_larger_term() {
-    let r = can_rig(3200, -0.08);
-    let e =
-        r.m.resonance_measure(&req(Axis::X, (20.0, 130.0)), &mut |_| {})
-            .unwrap_err()
-            .to_string();
-    eprintln!("{e}");
-    assert!(
-        e.contains("cannot be lined up")
-            && e.contains("the clock model of device `tool` is too poor")
-            && e.contains("fit ")
-            && e.contains("motion devices")
-            && e.contains(REMEDY),
-        "{e}"
-    );
-    assert!(!e.contains("bend away from one line"), "{e}");
+fn doubtful_sample_times_leave_the_phase_out() {
+    let r = can_rig(3200, -0.085);
+    let (mut rec, mut plot) = (None, None);
+    let res =
+        r.m.resonance_measure(&req(Axis::X, (20.0, 130.0)), &mut |p| match p {
+            MeasureProgress::Recorded(r) => rec = Some(r),
+            MeasureProgress::Response(p) => plot = Some(p),
+            _ => {}
+        })
+        .unwrap();
+    let lines = res.timing.lines().join("\n");
+    eprintln!("{lines}\n{:?}", res.result.modes);
+    assert!(res.alignment_ms >= kiseki_machine::ALIGN_MAX_MS);
+    assert!(res.result.by_magnitude && res.result.unresolved);
+    let m = res.result.modes[0];
+    assert!((m.frequency / 48.0 - 1.0).abs() < 0.03, "{m:?}");
+    for want in [
+        "the clock model of device `tool` is too poor",
+        "timing fit ",
+        "motion devices ",
+        "at its worst as the sweep ran",
+        REMEDY,
+    ] {
+        assert!(lines.contains(want), "{want}: {lines}");
+    }
+    let rec = rec.unwrap();
+    assert_eq!(rec.samples.len(), res.samples);
+    assert_eq!(rec.timing, res.timing);
+    assert!(rec.samples.windows(2).all(|w| w[0].t < w[1].t));
+    let clock = rec.samples.iter().map(|s| s.clock_ms).fold(0.0, f64::max);
+    assert!(clock > 1.0, "{clock}");
+    assert_eq!(plot.unwrap().gain, res.result.plot.gain);
+}
+
+/// An abort or a stop in the 2 s that the stream runs on after the sweep only
+/// ends them early: the sweep is whole, so there is a result, and the machine
+/// is as the stop leaves it.
+#[test]
+fn a_stop_after_the_sweep_keeps_the_result() {
+    type Act = fn(&Rig);
+    let acts: [Act; 2] = [|r| r.m.abort(), |r| r.m.halt("emergency stop")];
+    for (i, act) in acts.into_iter().enumerate() {
+        let r = rig();
+        let clk = r.sim.clock().clone();
+        let q = req(Axis::X, (30.0, 60.0));
+        let (res, after) = measure_timed(&r, &q, Duration::from_secs(3), |r| {
+            for _ in 0..4000 {
+                if r.m.queue_health().idle {
+                    break;
+                }
+                clk.sleep(Duration::from_millis(10));
+            }
+            clk.sleep(Duration::from_millis(500));
+            assert!(r.m.resonance_running());
+            assert!(r.m.move_to([Some(140.0), None, None], 50.0).is_err());
+            act(r);
+        });
+        let m = res.unwrap();
+        assert!((m.result.modes[0].frequency / 48.0 - 1.0).abs() < 0.03);
+        assert!(after < 0.5, "{after}");
+        assert!(!r.m.resonance_running());
+        assert_eq!(matches!(r.m.state(), State::Ready), i == 0);
+    }
 }
 
 /// The rate known to fit (1600 Hz on 1 Mbit/s CAN, the sensor 0.7 % fast)
@@ -1287,21 +1327,20 @@ fn time_errors(r: &Rig) -> Vec<(f64, f64)> {
 ///   varies by under 0.07 ms across the sweep (asserted below 0.2 ms); the
 ///   result stands. The computed bound (0.62, 1.01 ms) is about twice the
 ///   true error, and never below it (asserted).
-/// * A rate that fills the path (3200 Hz on 1 Mbit/s, the sensor 8 % slow,
+/// * A rate that fills the path (3200 Hz on 1 Mbit/s, the sensor 8.5 % slow,
 ///   the case that completes its sweep): the error grows from 0.2 to
 ///   2.3 ms across the sweep as the toolhead's clock model degrades, while
 ///   the bound, from the clock model's own uncertainty, reaches 4.0 ms:
-///   `ALIGN_MAX_MS` (3 ms) refuses it. So the 3 ms limit applies to the bound the host can vouch for,
-///   not to a measured error: it refuses a run whose clock model cannot
-///   vouch for its timing, before the drift itself (here 2 ms, 53° at
-///   70 Hz) would bias the fit.
+///   from `ALIGN_MAX_MS` (3 ms) on the phase is not used. So the 3 ms apply
+///   to the bound the host can vouch for, not to a measured error, before
+///   the drift itself (here 2 ms, 53° at 70 Hz) would bias the fit.
 #[test]
 fn the_alignment_error_is_a_delay_at_the_rates_that_fit() {
     const FIT_DRIFT_MS: f64 = 0.2;
     for (rate, bitrate, re, fits) in [
         (1600u16, 1_000_000u32, 0.007, true),
         (800, 500_000, 0.007, true),
-        (3200, 1_000_000, -0.08, false),
+        (3200, 1_000_000, -0.085, false),
     ] {
         let r = can_rig_at(rate, re, bitrate);
         let res =
@@ -1336,7 +1375,7 @@ fn the_alignment_error_is_a_delay_at_the_rates_that_fit() {
                 "{rate}: spread {} ms",
                 hi - lo
             );
-            assert!(res.unwrap_err().to_string().contains("cannot be lined up"));
+            assert!(res.unwrap().result.by_magnitude);
         }
     }
 }

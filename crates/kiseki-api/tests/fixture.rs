@@ -958,6 +958,11 @@ fn fixture() -> Value {
             max_accel: Some(6000.0),
         }),
         Call::ResonanceLast,
+        Call::ResonanceData(ResonanceDataParams {
+            axis: "x".into(),
+            from: 0,
+            count: 4096,
+        }),
         Call::ResonanceApply(ResonanceApplyParams {
             axis: "x".into(),
             shaper: Some("zv".into()),
@@ -1374,13 +1379,34 @@ fn fixture() -> Value {
                 x: ResonanceAxisLast {
                     result: Some(res_result()),
                     error: Some("resonance measurement: aborted".into()),
+                    response: Some(ResonanceResponse {
+                        band: [5.0, 130.0],
+                        plot: res_result().plot,
+                        output: vec!["measured gain, highest per 10 Hz: 1.41 at 89 Hz".into()],
+                    }),
+                    samples: 100_000,
                     cleared: false,
                 },
                 y: ResonanceAxisLast {
                     result: Some(res_result()),
                     error: Some("resonance measurement: aborted".into()),
+                    response: Some(ResonanceResponse {
+                        band: [5.0, 130.0],
+                        plot: res_result().plot,
+                        output: vec!["measured gain, highest per 10 Hz: 1.41 at 89 Hz".into()],
+                    }),
+                    samples: 100_000,
                     cleared: false,
                 },
+            }),
+            Call::ResonanceData(_) => serde_json::to_value(ResonanceDataResult {
+                axis: "x".into(),
+                t_s: 812.5,
+                notes: vec!["resonance sweep of X: 5 to 130 Hz".into()],
+                columns: vec!["time_s".into(), "commanded_mm_s2".into()],
+                total: 100_000,
+                from: 0,
+                rows: vec![vec![0.0, 12.5]],
             }),
             Call::ResonanceApply(_) => serde_json::to_value(ResonanceApplyResult {
                 axis: "x".into(),
@@ -1786,8 +1812,8 @@ fn res_result() -> ResonanceResult {
         }],
         candidates: vec![res_candidate()],
         suggested: 0,
-        flagged: false,
-        unresolved: false,
+        flagged: true,
+        unresolved: true,
         tolerance: 0.05,
         config_text: "axis \"x\" { input-shaper \"zv\" frequency=47.9 damping=0.08 }".into(),
         direction: [0.87, -0.5, 0.0],
@@ -1797,6 +1823,7 @@ fn res_result() -> ResonanceResult {
         lost: 0,
         overflows: 0,
         alignment_ms: 1.45,
+        by_magnitude: true,
         plot: ResonancePlot {
             frequency: vec![47.0, 47.8],
             gain: vec![6.0, 6.3],

@@ -37,6 +37,10 @@
 //!    of each mode's isolated response is the cross-check; a poor joint
 //!    fit, a mode failing the cross-check, or a merged peak the model
 //!    does not explain make the result `unresolved`.
+//!    When the sample times are in doubt, or that fit is poor, the model
+//!    is fitted to `|H|` alone, which the times hardly touch; such a result
+//!    is always `unresolved`, since only the phase shows a sensor that clips
+//!    or a mode above the range.
 //! 6. **Scale**: `g1 = g0 / g_model`, `g_model` the same rms gain of the
 //!    fitted model at unit scale over the same band; refused outside 0.8
 //!    to 1.25.
@@ -108,6 +112,8 @@ pub struct Options {
     suggest_limit: f64,
     /// Most modes reported.
     max_modes: usize,
+    /// Fit the modes to the complex response; else to its magnitude.
+    phase: bool,
 }
 
 impl Options {
@@ -127,7 +133,15 @@ impl Options {
             lost_max: 0.01,
             suggest_limit: 0.10,
             max_modes: 4,
+            phase: true,
         }
+    }
+
+    /// Fit by magnitude: for a recording whose sample times cannot be
+    /// trusted ([`modal`]).
+    pub fn by_magnitude(mut self) -> Self {
+        self.phase = false;
+        self
     }
 }
 
@@ -135,6 +149,13 @@ impl Options {
 /// below `f_max` give "no usable response above f" rather than "no
 /// resonance found".
 pub(crate) const COVERAGE_GAP: f64 = 0.1;
+
+/// A response that stays below this gain has no peak at all.
+const WEAK_MIN: f64 = 1.1;
+
+/// The highest gain within this many bins of the last usable one: the
+/// response is still rising there.
+const TOP_BINS: usize = 4;
 
 /// Fewest Welch segments the analysis accepts.
 pub(crate) const MIN_SEGMENTS: usize = 4;
@@ -148,6 +169,25 @@ pub(crate) const DAMPING_RESOLUTION: f64 = 0.02;
 /// the data's rms there. Fits of the test plants with 4 mg noise stay
 /// under 0.03; the poorly fitted cases of the review were over 0.1.
 pub(crate) const MISFIT_MAX: f64 = 0.06;
+
+/// The same for a fit to `|H|` alone, which leaves less to be off: on the
+/// test plants under 0.02 with sample times that wander by 3 ms, 0.039 for a
+/// clipped sensor.
+const MISFIT_MAX_MAGNITUDE: f64 = 0.035;
+
+fn misfit_max(phase: bool) -> f64 {
+    if phase {
+        MISFIT_MAX
+    } else {
+        MISFIT_MAX_MAGNITUDE
+    }
+}
+
+/// A poor fit to the complex response gives way to the one by magnitude only
+/// if that leaves at most this part of the misfit: then the phase was what did
+/// not fit (at most 0.21 on the test plants with wandering times; 0.44 for a
+/// clipped sensor, whose magnitudes do not fit either).
+const PHASE_TO_BLAME: f64 = 0.3;
 
 /// A mode starts from its single-mode fit only when that lies within
 /// this fraction of the peak's frequency, plus `ζ²` of the fit (a
@@ -291,14 +331,14 @@ pub enum Refusal {
         above: f64,
     },
     /// A clean response without a mode.
-    #[error(
-        "no resonance found between {f_min} and {f_max} Hz: the axis may resonate outside the range; measure a wider range"
-    )]
+    #[error("no resonance found between {f_min} and {f_max} Hz: {}", .why.text(*.f_max))]
     NoResonance {
         /// Lowest frequency, Hz.
         f_min: f64,
         /// Highest frequency, Hz.
         f_max: f64,
+        /// What the response looks like.
+        why: NoMode,
     },
     /// The low-frequency gain disagrees with the fitted mode.
     #[error(
@@ -312,6 +352,113 @@ pub enum Refusal {
         /// Highest accepted.
         max: f64,
     },
+}
+
+/// What a response without a mode looks like: the highest gain and where, Hz.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum NoMode {
+    /// It is highest at the top of the range.
+    Rising {
+        /// Hz.
+        at: f64,
+        /// |H|.
+        gain: f64,
+        /// The data above `at` are unusable: the top of the usable ones.
+        cut: bool,
+    },
+    /// It is highest at the bottom of the range.
+    Falling {
+        /// Hz.
+        at: f64,
+        /// |H|.
+        gain: f64,
+    },
+    /// A peak too low to count as a resonance.
+    Weak {
+        /// Hz.
+        at: f64,
+        /// |H|.
+        gain: f64,
+    },
+    /// A peak high enough, which no resonance fits.
+    NoFit {
+        /// Hz.
+        at: f64,
+        /// |H|.
+        gain: f64,
+        /// The sample times were in doubt, which can cause it.
+        late: bool,
+    },
+    /// No peak.
+    Flat {
+        /// |H|.
+        gain: f64,
+    },
+}
+
+impl NoMode {
+    fn of(used: &[Point], opts: &Options, f_max: f64) -> Self {
+        let Some(p) = used.iter().max_by(|a, b| a.gain.total_cmp(&b.gain)) else {
+            return Self::Flat { gain: 0.0 };
+        };
+        let (at, gain) = (p.f, p.gain);
+        let (first, last) = (used.first().unwrap_or(p), used.last().unwrap_or(p));
+        if gain < WEAK_MIN {
+            Self::Flat { gain }
+        } else if p.k + TOP_BINS > last.k {
+            let bin = last.f / last.k.max(1) as f64;
+            let cut = last.f + TOP_BINS as f64 * bin < f_max;
+            Self::Rising { at, gain, cut }
+        } else if p.k < first.k + TOP_BINS {
+            Self::Falling { at, gain }
+        } else if gain > opts.peak_min {
+            Self::NoFit {
+                at,
+                gain,
+                late: !opts.phase,
+            }
+        } else {
+            Self::Weak { at, gain }
+        }
+    }
+
+    fn text(&self, f_max: f64) -> String {
+        let top = kiseki_config::accelerometer::RESONANCE_F_MAX;
+        let widen = if f_max < top {
+            format!("widen the range, at most to {top} Hz")
+        } else {
+            "a sweep goes no higher".into()
+        };
+        match self {
+            Self::Rising {
+                at,
+                gain,
+                cut: true,
+            } => format!(
+                "the response is still rising at {at:.0} Hz (gain {gain:.1}) and the data above that are unusable, so the axis resonates there or higher; check the sensor's mounting and measure again"
+            ),
+            Self::Falling { at, gain } => format!(
+                "the response is highest at the bottom of the range, {at:.0} Hz (gain {gain:.1}), so the axis resonates there or lower; check that the machine stands firm and its belts are tight"
+            ),
+            Self::Rising { at, gain, .. } => format!(
+                "the response is still rising at {at:.0} Hz (gain {gain:.1}), so the axis resonates above the range; {widen}"
+            ),
+            Self::Weak { at, gain } => format!(
+                "only a weak peak, gain {gain:.2} at {at:.0} Hz (a resonance counts from 1.5); an input shaper would change little"
+            ),
+            Self::NoFit { at, gain, late } => format!(
+                "the peak at {at:.0} Hz (gain {gain:.1}) does not have the shape of a resonance; {}look at the response, and check for loose parts and the sensor's mounting",
+                if *late {
+                    "the sample times, which were in doubt, may have caused that: measure again; if it stays, "
+                } else {
+                    ""
+                }
+            ),
+            Self::Flat { gain } => format!(
+                "the response is flat (gain at most {gain:.2}), so the axis is stiff over this range; {widen}"
+            ),
+        }
+    }
 }
 
 /// Orientation and scale (steps 3 and 6).
@@ -431,6 +578,10 @@ pub struct AxisResult {
     /// is not explained by the model: the remaining vibration is not
     /// known (the config text says so instead of giving a number).
     pub unresolved: bool,
+    /// The modes were fitted to `|H|` alone: the sample times were in doubt,
+    /// or the phase did not fit. Then `unresolved` is set too: a sensor that
+    /// clips, or a mode above the range, would go unnoticed.
+    pub by_magnitude: bool,
     /// Plot data.
     pub plot: Plot,
 }
@@ -450,7 +601,9 @@ impl AxisResult {
     pub fn config_text(&self, note: Option<&str>) -> String {
         let c = &self.suggestion;
         let when = note.map(|n| format!(" {n}")).unwrap_or_default();
-        let what = if self.unresolved {
+        let what = if self.by_magnitude {
+            "; found from the height of the response alone, the remaining vibration is not certain: check with a test print".to_string()
+        } else if self.unresolved {
             "; the resonances are poorly resolved, the remaining vibration is not known: check with a test print".to_string()
         } else {
             let above = if self.flagged {
@@ -506,6 +659,17 @@ pub(crate) fn at_most(a: f64, b: f64) -> bool {
 /// Analyse one axis' sweep. Never panics; every unusable input gives a
 /// [`Refusal`].
 pub fn analyse(axis: Axis, rec: &Recording<'_>, opts: &Options) -> Result<AxisResult, Refusal> {
+    analyse_keeping(axis, rec, opts, &mut None)
+}
+
+/// [`analyse`], leaving the measured response (no shaped curves) in `response`
+/// as soon as there is one: a refusal after that still has it to show.
+pub fn analyse_keeping(
+    axis: Axis,
+    rec: &Recording<'_>,
+    opts: &Options,
+    response: &mut Option<Plot>,
+) -> Result<AxisResult, Refusal> {
     if axis == Axis::Z {
         return Err(Refusal::Axis("Z"));
     }
@@ -717,6 +881,7 @@ pub fn analyse(axis: Axis, rec: &Recording<'_>, opts: &Options) -> Result<AxisRe
             });
         }
     }
+    *response = Some(plot.clone());
     if !used.iter().any(|u| u.f > o_hi + 1e-9) {
         let above = used.iter().map(|u| u.f).fold(f_min, f64::max);
         return Err(Refusal::NoUsableResponse { above });
@@ -741,7 +906,11 @@ pub fn analyse(axis: Axis, rec: &Recording<'_>, opts: &Options) -> Result<AxisRe
         } else if above < f_max - COVERAGE_GAP * (f_max - f_min) {
             Refusal::NoUsableResponse { above }
         } else {
-            Refusal::NoResonance { f_min, f_max }
+            Refusal::NoResonance {
+                f_min,
+                f_max,
+                why: NoMode::of(&used, opts, f_max),
+            }
         });
     };
 
@@ -784,10 +953,16 @@ pub fn analyse(axis: Axis, rec: &Recording<'_>, opts: &Options) -> Result<AxisRe
         .map(|c| (c.remaining, c.worst, c.length))
         .collect();
     let (suggested, above_target) = suggest(&vs, opts.suggest_limit).unwrap_or((0, true));
-    let unresolved = found.unresolved;
+    // `|H|` alone cannot tell a sensor that clips or saturates, or a mode
+    // above the range, from a clean damped mode: only the phase shows them.
+    let unresolved = found.unresolved || !joint.phase;
     let flagged = above_target || unresolved;
     let Some(suggestion) = candidates.get(suggested).copied() else {
-        return Err(Refusal::NoResonance { f_min, f_max });
+        return Err(Refusal::NoResonance {
+            f_min,
+            f_max,
+            why: NoMode::of(&used, opts, f_max),
+        });
     };
     plot.shaped = candidates
         .iter()
@@ -822,6 +997,7 @@ pub fn analyse(axis: Axis, rec: &Recording<'_>, opts: &Options) -> Result<AxisRe
         tolerance: score::TOLERANCE,
         flagged,
         unresolved,
+        by_magnitude: !joint.phase,
         plot,
     })
 }
@@ -890,6 +1066,8 @@ pub(crate) struct Found {
     /// A mode poorly resolved, the joint fit poor, two modes collapsed
     /// onto one, or a merged peak not explained by the model.
     pub unresolved: bool,
+    /// The joint fit is poor, or there is none.
+    pub poor_fit: bool,
 }
 
 /// Local maxima of `|H|` above the threshold (each the highest usable bin
@@ -898,7 +1076,7 @@ pub(crate) struct Found {
 /// from. Each accepted peak starts from the single-mode fit over its
 /// ±30 % window; then all are fitted jointly ([`attempt`]). A skipped
 /// peak the model does not explain is tried as an added mode.
-pub(crate) fn find_modes(used: &[Point], opts: &Options, low: f64) -> Found {
+fn find_modes_by(used: &[Point], opts: &Options, low: f64, phase: bool) -> Found {
     let mut peaks: Vec<usize> = (0..used.len())
         .filter(|&i| {
             let p = used[i];
@@ -950,7 +1128,12 @@ pub(crate) fn find_modes(used: &[Point], opts: &Options, low: f64) -> Found {
             });
         (i, modal::Init { f, zeta, lo, hi })
     };
-    let mut fitted = attempt(used, low, accepted.iter().map(|i| start(*i)).collect());
+    let mut fitted = attempt(
+        used,
+        low,
+        phase,
+        accepted.iter().map(|i| start(*i)).collect(),
+    );
     // A merged peak that the model does not explain is a mode it lacks:
     // each is tried once as an added mode, kept if the fit keeps it and
     // improves.
@@ -971,7 +1154,7 @@ pub(crate) fn find_modes(used: &[Point], opts: &Options, low: f64) -> Found {
         tried[t] = true;
         let mut next = cur.inits.clone();
         next.push(start(skipped[t]));
-        if let Some(n) = attempt(used, low, next)
+        if let Some(n) = attempt(used, low, phase, next)
             && n.inits.len() > cur.inits.len()
             && n.joint.misfit < cur.joint.misfit
         {
@@ -988,9 +1171,10 @@ pub(crate) fn find_modes(used: &[Point], opts: &Options, low: f64) -> Found {
             modes: Vec::new(),
             joint: None,
             unresolved: false,
+            poor_fit: true,
         };
     };
-    let poor_fit = !at_most(j.misfit, MISFIT_MAX);
+    let poor_fit = !at_most(j.misfit, misfit_max(phase));
     let modes: Vec<Mode> = j
         .modes
         .iter()
@@ -1029,6 +1213,32 @@ pub(crate) fn find_modes(used: &[Point], opts: &Options, low: f64) -> Found {
         modes,
         joint: Some(j),
         unresolved,
+        poor_fit,
+    }
+}
+
+/// The modes ([`find_modes_by`]): by the complex response, unless the options
+/// say by magnitude. Where the complex fit is poor or finds nothing, the
+/// sample times may have wandered by a fraction of a period during the
+/// sweep, which bends the phase only: then the fit by magnitude is taken, if
+/// it is a good one and the phase is to blame ([`PHASE_TO_BLAME`]).
+pub(crate) fn find_modes(used: &[Point], opts: &Options, low: f64) -> Found {
+    if !opts.phase {
+        return find_modes_by(used, opts, low, false);
+    }
+    let found = find_modes_by(used, opts, low, true);
+    if !found.poor_fit {
+        return found;
+    }
+    let misfit = |f: &Found| f.joint.as_ref().map_or(f64::INFINITY, |j| j.misfit);
+    let other = find_modes_by(used, opts, low, false);
+    if !other.modes.is_empty()
+        && !other.unresolved
+        && misfit(&other) <= PHASE_TO_BLAME * misfit(&found)
+    {
+        other
+    } else {
+        found
     }
 }
 
@@ -1036,9 +1246,9 @@ pub(crate) fn find_modes(used: &[Point], opts: &Options, low: f64) -> Found {
 /// same frequencies and from the peaks' (the windows' centres), each with
 /// every damping at 0.03, 0.1 and 0.3: at most seven starts against a
 /// local minimum; the lowest misfit wins.
-fn fit_starts(pts: &[(f64, Complex)], ini: &[modal::Init]) -> Option<modal::Joint> {
-    let mut best = modal::fit(pts, ini);
-    if best.as_ref().is_some_and(|j| j.misfit <= MISFIT_MAX) {
+fn fit_starts(pts: &[(f64, Complex)], ini: &[modal::Init], phase: bool) -> Option<modal::Joint> {
+    let mut best = modal::fit(pts, ini, phase);
+    if best.as_ref().is_some_and(|j| j.misfit <= misfit_max(phase)) {
         return best;
     }
     for at_peak in [false, true] {
@@ -1051,7 +1261,7 @@ fn fit_starts(pts: &[(f64, Complex)], ini: &[modal::Init]) -> Option<modal::Join
                     ..*m
                 })
                 .collect();
-            if let Some(j) = modal::fit(pts, &alt)
+            if let Some(j) = modal::fit(pts, &alt, phase)
                 && best.as_ref().is_none_or(|b| j.misfit < b.misfit)
             {
                 best = Some(j);
@@ -1076,7 +1286,12 @@ struct Attempt {
 /// mode of the family there) is dropped, as is the weaker of two modes
 /// whose half-power bands overlap (collapsed onto one: review finding
 /// 6), and the rest refitted; each pass removes one mode, so it ends.
-fn attempt(used: &[Point], low: f64, mut inits: Vec<(usize, modal::Init)>) -> Option<Attempt> {
+fn attempt(
+    used: &[Point],
+    low: f64,
+    phase: bool,
+    mut inits: Vec<(usize, modal::Init)>,
+) -> Option<Attempt> {
     // strongest first, so the weakest offender goes
     inits.sort_by(|a, b| used[b.0].gain.total_cmp(&used[a.0].gain));
     let mut collapsed = false;
@@ -1090,7 +1305,7 @@ fn attempt(used: &[Point], low: f64, mut inits: Vec<(usize, modal::Init)>) -> Op
             .map(|u| (u.f, u.h))
             .collect();
         let ini: Vec<modal::Init> = inits.iter().map(|(_, m)| *m).collect();
-        let Some(j) = fit_starts(&pts, &ini) else {
+        let Some(j) = fit_starts(&pts, &ini, phase) else {
             inits.pop();
             continue;
         };

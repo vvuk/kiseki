@@ -521,6 +521,39 @@ pub fn batch_failure_line(f: &BatchFailure) -> String {
     )
 }
 
+/// A measured response in short: the highest gain per 10 Hz.
+pub fn resonance_gain_lines(p: &crate::ResonancePlot) -> Vec<String> {
+    let mut v: Vec<(i64, f64, f64)> = Vec::new();
+    for (f, g) in p.frequency.iter().zip(&p.gain) {
+        let k = (f / 10.0).floor() as i64;
+        match v.last_mut() {
+            Some(l) if l.0 == k => {
+                if *g > l.2 {
+                    (l.1, l.2) = (*f, *g);
+                }
+            }
+            _ => v.push((k, *f, *g)),
+        }
+    }
+    let text = |c: &[(i64, f64, f64)]| {
+        c.iter()
+            .map(|(_, f, g)| format!("{g:.2} at {f:.0}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    v.chunks(8)
+        .enumerate()
+        .map(|(i, c)| {
+            let head = if i == 0 {
+                "measured gain, highest per 10 Hz: "
+            } else {
+                "  "
+            };
+            format!("{head}{} Hz", text(c))
+        })
+        .collect()
+}
+
 /// `resonance.check`'s figures as lines for people.
 pub fn resonance_check_lines(c: &crate::ResonanceCheckResult) -> Vec<String> {
     vec![
@@ -642,7 +675,7 @@ pub fn accel_record_lines(r: &crate::AccelRecordResult) -> Vec<String> {
             None => format!("{:.3} ms", a.motion_ms),
         };
         out.push(format!(
-            "alignment bound (`resonance.measure` refuses at {} ms): {:.3} ms = timing fit {:.3} ms + clock model `{}` {:.3} ms + motion devices' clock models {motion}{which}",
+            "alignment bound (`resonance.measure` leaves the phase out from {} ms): {:.3} ms = timing fit {:.3} ms + clock model `{}` {:.3} ms + motion devices' clock models {motion}{which}",
             a.limit_ms, a.bound_ms, a.fit_ms, r.device, a.clock_ms
         ));
     }

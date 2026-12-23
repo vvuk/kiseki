@@ -1302,7 +1302,7 @@ fn assert_modes(r: &AxisResult, plant: Plant, f_tol: f64, z_tol: f64) {
         assert!((m.damping - t.1).abs() < z_tol, "{m:?} vs {t:?}");
         assert!(!m.poorly_resolved, "{m:?}");
     }
-    assert!(!r.unresolved);
+    assert_eq!(r.unresolved, r.by_magnitude);
 }
 
 /// The suggestion's real ringing after a corner (review finding 9):
@@ -1521,7 +1521,13 @@ fn collapsed_modes_are_merged() {
         )
     };
     let peak = (48.0 / df) as usize - 7;
-    let a = attempt(&used, 8.0, vec![init(peak, 47.0), init(peak + 3, 50.0)]).unwrap();
+    let a = attempt(
+        &used,
+        8.0,
+        true,
+        vec![init(peak, 47.0), init(peak + 3, 50.0)],
+    )
+    .unwrap();
     println!("{:?}", a.joint);
     assert_eq!(a.joint.modes.len(), 1);
     assert!(a.collapsed);
@@ -1586,4 +1592,169 @@ fn lost_batches_name_the_losses() {
             other => panic!("{frac}: {other:?}"),
         }
     }
+}
+
+/// A chirp's recording whose sample times are off by `late(t)` against the
+/// motion.
+fn record_late(plant: Plant, late: &dyn Fn(f64) -> f64) -> Rec {
+    let chirp = Chirp::default_sweep();
+    let mut r = record(plant, &chirp, &Sensor::default());
+    for (c, t) in r.commanded.iter_mut().zip(&r.times) {
+        *c = chirp.at(t + late(*t));
+    }
+    r
+}
+
+/// Sample times that wander by up to 3 ms while the sweep runs through the
+/// mode leave the fit by magnitude as good as with perfect times (`f_n`
+/// within 1 %, ζ within 0.01), for one mode and for two. A
+/// smaller wander within a sweep whose times are trusted ends there by
+/// itself, the phase not fitting; but not next to a peak so sharp that the
+/// segments' length blurs it, whose magnitudes do not fit much better: that
+/// stays poorly resolved.
+#[test]
+fn wandering_sample_times_leave_the_magnitude_fit() {
+    use std::f64::consts::TAU;
+    let wander = |ms: f64| move |t: f64| ms * 1e-3 * (TAU * t / 20.0).sin();
+    for (plant, cases) in [
+        (
+            Plant::Single {
+                f: 48.0,
+                zeta: 0.08,
+            },
+            4,
+        ),
+        (Plant::Single { f: 95.0, zeta: 0.1 }, 4),
+        (Plant::Single { f: 95.0, zeta: 0.3 }, 4),
+        (Plant::modal(&[(80.0, 0.08, 0.3), (110.0, 0.08, 0.3)]), 4),
+        (Plant::modal(&[(40.0, 0.06, 0.6), (60.0, 0.05, 0.4)]), 4),
+        (Plant::modal(&[(40.0, 0.05, 1.3), (60.0, 0.05, -0.3)]), 2),
+    ] {
+        for (ms, opts) in [
+            (0.0, opts().by_magnitude()),
+            (3.0, opts().by_magnitude()),
+            (0.5, opts()),
+            (1.0, opts()),
+        ]
+        .into_iter()
+        .take(cases)
+        {
+            let r = analyse(Axis::X, &record_late(plant, &wander(ms)).rec(), &opts).unwrap();
+            println!("{ms} ms, by magnitude {}:", r.by_magnitude);
+            show(&r);
+            assert!(r.by_magnitude && r.unresolved && r.flagged);
+            assert_modes(&r, plant, 0.01, 0.01);
+        }
+    }
+}
+
+/// Data that `|H|` alone passes as a clean damped mode are never given as
+/// resolved, with perfect sample times, whether the phase is used or not: a
+/// sensor that clips or saturates, and a second mode above the range.
+#[test]
+fn what_only_the_phase_shows_is_not_resolved() {
+    let bad = |what: &str, r: &Rec| {
+        for o in [opts(), opts().by_magnitude()] {
+            match analyse(Axis::X, &r.rec(), &o) {
+                Ok(a) => {
+                    println!("{what}: by magnitude {}", a.by_magnitude);
+                    show(&a);
+                    assert!(a.unresolved && a.flagged, "{what}");
+                }
+                Err(e) => println!("{what}: {e}"),
+            }
+        }
+    };
+    let clip = |to: f64| move |x: f64| x.clamp(-to, to);
+    let soft = |x: f64| (1.5 * x).tanh() / 1.5;
+    type Bend<'a> = &'a dyn Fn(f64) -> f64;
+    let cases: [(f64, f64, Bend); 6] = [
+        (48.0, 0.15, &clip(0.5)),
+        (70.0, 0.08, &clip(0.4)),
+        (95.0, 0.2, &clip(0.4)),
+        (95.0, 0.2, &clip(0.5)),
+        (48.0, 0.08, &soft),
+        (48.0, 0.15, &soft),
+    ];
+    for (f, zeta, bend) in cases {
+        let plant = Plant::Single { f, zeta };
+        let mut r = record(plant, &Chirp::default_sweep(), &Sensor::default());
+        let peak = r.accel.iter().map(|a| a[0].abs()).fold(0.0, f64::max);
+        for a in &mut r.accel {
+            a[0] = peak * bend(a[0] / peak);
+        }
+        bad(&format!("{f} Hz, {zeta}"), &r);
+    }
+    for modes in [
+        [(100.0, 0.08, 0.6), (150.0, 0.05, 0.4)],
+        [(95.0, 0.1, 0.5), (160.0, 0.06, 0.5)],
+    ] {
+        let r = record(
+            Plant::modal(&modes),
+            &Chirp::default_sweep(),
+            &Sensor::default(),
+        );
+        bad(&format!("{modes:?}"), &r);
+    }
+}
+
+/// Why there is no resonance: the four shapes, and the response is left for
+/// the caller to show.
+#[test]
+fn no_resonance_says_what_the_response_looks_like() {
+    for (plant, want) in [
+        (
+            Plant::Single {
+                f: 150.0,
+                zeta: 0.1,
+            },
+            "still rising at 130 Hz",
+        ),
+        (
+            Plant::modal(&[(95.0, 0.1, 0.15)]),
+            "only a weak peak, gain 1.4",
+        ),
+        (Plant::Rigid, "the response is flat"),
+    ] {
+        let rec = record(plant, &Chirp::default_sweep(), &Sensor::default());
+        let mut plot = None;
+        let e = analyse_keeping(Axis::X, &rec.rec(), &opts(), &mut plot).unwrap_err();
+        println!("{e}");
+        assert!(e.to_string().contains(want), "{e}");
+        let plot = plot.unwrap();
+        assert!(plot.gain.len() > 100 && plot.gain.len() == plot.frequency.len());
+        assert!(plot.shaped.is_empty());
+    }
+    for late in [false, true] {
+        let text = NoMode::NoFit {
+            at: 91.0,
+            gain: 2.3,
+            late,
+        }
+        .text(150.0);
+        assert!(text.contains("shape of a resonance"));
+        assert_eq!(text.contains("sample times"), late);
+    }
+    // The highest usable bin, by where it is and where the data end.
+    let of = |peak: usize, last: usize| {
+        let used: Vec<Point> = (5..=last)
+            .map(|k| Point {
+                k,
+                f: k as f64,
+                gain: if k == peak { 5.6 } else { 1.0 },
+                h: Complex::default(),
+            })
+            .collect();
+        NoMode::of(&used, &opts(), 130.0).text(130.0)
+    };
+    assert!(of(130, 130).contains("above the range; widen"));
+    assert!(of(120, 120).contains("the data above that are unusable"));
+    assert!(of(5, 130).contains("highest at the bottom of the range, 5 Hz"));
+    assert!(of(60, 130).contains("shape of a resonance"));
+    let why = NoMode::Rising {
+        at: 149.0,
+        gain: 2.3,
+        cut: false,
+    };
+    assert!(why.text(150.0).contains("goes no higher"));
 }

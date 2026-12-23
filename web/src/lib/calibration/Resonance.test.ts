@@ -381,6 +381,15 @@ describe('resonance section', () => {
     expect(p.q('config-x')).toBeNull();
   });
 
+  it('by magnitude: why it is not applied, and the config text to paste', async () => {
+    const r = { ...unresolved(), by_magnitude: true };
+    const p = await page(await rig(state(), lastWith({ result: r })));
+    expect(p.q('unresolved-x')!.textContent).toContain('height of the response alone');
+    const shown = [...document.querySelectorAll('input, textarea')].map((e) => (e as HTMLInputElement).value);
+    expect(shown).toContain(r.config_text);
+    expect(p.q(`apply-x-${r.candidates[r.suggested].shaper}`)).toBeNull();
+  });
+
   it('unresolved: no figure claimed, no apply', async () => {
     const p = await page(await rig(state(), lastWith({ result: unresolved() })));
     expect(p.q('unresolved-x')!.textContent).toContain('poorly resolved: the remaining vibration is not known, so no shaper is offered');
@@ -390,6 +399,42 @@ describe('resonance section', () => {
     expect(p.target.querySelector('[data-testid^="apply-x-"]')).toBeNull();
     expect(p.q('suggested-x')).toBeNull();
     expect(p.b('again-x')).not.toBeNull();
+  });
+
+  it('the latest run gave no result but a response: plotted, its samples saved whole', async () => {
+    const plot = { ...result<ResonanceResult>('measure-x').plot, shaped: [] };
+    const response = { band: [5, 130] as [number, number], plot, output: ['measured gain, highest per 10 Hz: 1.41 at 89 Hz'] };
+    const p = await page(await rig(state(), lastWith({ error: 'only a weak peak', response, samples: 3 })));
+    expect(p.q('failed-x')!.textContent).toContain('only a weak peak');
+    expect(p.q('response-x')).not.toBeNull();
+    expect(p.text()).toContain('1.41 at 89 Hz');
+    expect(p.q('older-x')).toBeNull();
+    const texts: Blob[] = [];
+    const url = vi.spyOn(URL, 'createObjectURL').mockImplementation((b) => (texts.push(b as Blob), 'blob:x'));
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    const page1 = { axis: 'x', t_s: 9, notes: ['a sweep'], columns: ['time_s', 'x'], total: 3, from: 0, rows: [[0, 1], [1, 2]] };
+    p.b('save-samples-x')!.click();
+    await tick();
+    expect(p.s.last('resonance.data').params).toEqual({ axis: 'x', from: 0, count: 4096 });
+    p.s.answer('resonance.data', page1);
+    await new Promise((r) => setTimeout(r));
+    expect(p.s.last('resonance.data').params).toEqual({ axis: 'x', from: 2, count: 4096 });
+    p.s.answer('resonance.data', { ...page1, from: 2, rows: [[2, 3]] });
+    await new Promise((r) => setTimeout(r));
+    expect(click).toHaveBeenCalledOnce();
+    expect(await new Promise((done) => { const f = new FileReader(); f.onload = () => done(f.result); f.readAsText(texts[0]); })).toBe('# a sweep\ntime_s,x\n0,1\n1,2\n2,3\n');
+    // Another sweep in between: nothing is saved, and it says so.
+    p.b('save-samples-x')!.click();
+    await tick();
+    p.s.answer('resonance.data', page1);
+    await new Promise((r) => setTimeout(r));
+    p.s.answer('resonance.data', { ...page1, t_s: 10, from: 2, rows: [[2, 3]] });
+    await new Promise((r) => setTimeout(r));
+    flushSync();
+    expect(p.q('save-error-x')!.textContent).toContain('another sweep');
+    expect(click).toHaveBeenCalledOnce();
+    url.mockRestore();
+    click.mockRestore();
   });
 
   it('the latest run gave no result: its message first, the earlier result labelled, no apply (review 5)', async () => {

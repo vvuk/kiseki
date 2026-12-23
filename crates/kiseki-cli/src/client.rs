@@ -1042,8 +1042,24 @@ fn resonance(c: &mut Conn, what: &ResonanceCmd, out: &mut dyn Write) -> Res<()> 
                         "{}: the latest run gave no result: {e}",
                         name.to_uppercase()
                     )?;
+                    for l in a.response.iter().flat_map(|r| &r.output) {
+                        writeln!(out, "{l}")?;
+                    }
+                }
+                if a.samples > 0 {
+                    writeln!(
+                        out,
+                        "{} samples of the latest run: `resonance save {name} FILE` writes them",
+                        a.samples
+                    )?;
                 }
             }
+        }
+        ResonanceCmd::Save { axis, file } => {
+            let (csv, n) = resonance_csv(c, axis.name())?;
+            std::fs::write(crate::editor::expand_tilde(file), csv)
+                .map_err(|e| Fail::failed(format!("{file}: {e}")))?;
+            writeln!(out, "wrote {n} samples to {file}")?;
         }
         ResonanceCmd::Apply { axis, shaper } => {
             let r: kiseki_api::ResonanceApplyResult = c.call(
@@ -1059,6 +1075,45 @@ fn resonance(c: &mut Conn, what: &ResonanceCmd, out: &mut dyn Write) -> Res<()> 
         }
     }
     Ok(())
+}
+
+/// The samples of the latest sweep of `axis` as CSV, and how many: the notes
+/// as `#` lines, the columns, one line per sample.
+fn resonance_csv(c: &mut Conn, axis: &str) -> Res<(String, u64)> {
+    let mut s = String::new();
+    let mut from = 0u64;
+    let mut t_s = None;
+    loop {
+        let d: kiseki_api::ResonanceDataResult = c.call(
+            &Call::ResonanceData(kiseki_api::ResonanceDataParams {
+                axis: axis.into(),
+                from,
+                count: kiseki_api::RESONANCE_DATA_MAX,
+            }),
+            |_| {},
+        )?;
+        if *t_s.get_or_insert(d.t_s) != d.t_s {
+            return Err(Fail::failed(
+                "another sweep replaced the samples meanwhile: save again",
+            ));
+        }
+        if from == 0 {
+            for n in &d.notes {
+                s.push_str(&format!("# {n}\n"));
+            }
+            s.push_str(&d.columns.join(","));
+            s.push('\n');
+        }
+        for r in &d.rows {
+            let v: Vec<String> = r.iter().map(f64::to_string).collect();
+            s.push_str(&v.join(","));
+            s.push('\n');
+        }
+        from += d.rows.len() as u64;
+        if d.rows.is_empty() || from >= d.total {
+            return Ok((s, from));
+        }
+    }
 }
 
 /// `accel record ...`: a raw recording of an accelerometer at rest

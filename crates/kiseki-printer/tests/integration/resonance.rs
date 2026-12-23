@@ -387,6 +387,56 @@ fn a_disconnecting_client_does_not_stop_it() {
     assert!((x.modes[0].frequency / 48.0 - 1.0).abs() < 0.03, "{x:?}");
 }
 
+/// A sweep that ends below the mode gives no result, but what it measured:
+/// why (still rising), the response in `resonance.last` and the samples by
+/// `resonance.data`, whole over two pages. The next run of the axis takes
+/// both away, here one that is aborted.
+#[test]
+fn a_run_without_a_result_keeps_its_response_and_samples() {
+    let r = Rig::new(58);
+    let c = r.ready();
+    let data = |axis: &str, from: u64| {
+        c.call(Call::ResonanceData(kiseki_api::ResonanceDataParams {
+            axis: axis.into(),
+            from,
+            count: 1_000_000,
+        }))
+        .map(|v| serde_json::from_value::<kiseki_api::ResonanceDataResult>(v).unwrap())
+    };
+    assert!(data("x", 0).is_err() && last(&c).x.samples == 0);
+    let e = c
+        .call(Call::ResonanceMeasure(params("x", Some((15.0, 40.0)))))
+        .unwrap_err();
+    assert!(e.message.contains("still rising at"), "{e:?}");
+    let l = last(&c);
+    let p = l.x.response.expect("the response");
+    println!("{}", p.output.join("\n"));
+    assert_eq!(p.band, [15.0, 40.0]);
+    assert!(p.plot.gain.len() > 20 && p.plot.gain.len() == p.plot.frequency.len());
+    assert!(p.output[0].starts_with("measured gain"), "{:?}", p.output);
+    assert!(
+        p.output
+            .iter()
+            .any(|l| l.starts_with("sample times within"))
+    );
+    let (a, b) = (data("x", 0).unwrap(), data("x", 4096).unwrap());
+    assert_eq!((a.total, a.rows.len()), (l.x.samples, 4096));
+    assert_eq!((b.t_s, b.from), (a.t_s, 4096));
+    assert!(b.rows[0][0] > a.rows[4095][0], "times go on");
+    assert!(a.rows.iter().all(|r| r.len() == a.columns.len()));
+    assert!(data("x", a.total).unwrap().rows.is_empty());
+    assert!(data("y", 0).is_err());
+
+    subscribe_events(&c);
+    let id = c.send(Call::ResonanceMeasure(params("x", Some((20.0, 70.0)))));
+    wait_progress(&c, "X: 30 Hz");
+    c.call(Call::MachineAbort).unwrap();
+    let _ = c.wait(Some(id), Duration::from_secs(5)).unwrap();
+    let l = last(&c);
+    assert!(l.x.error.unwrap().contains("aborted"));
+    assert!(l.x.response.is_none() && l.x.samples == 0 && data("x", 0).is_err());
+}
+
 /// `machine.abort` mid-measurement stops the excitation at rest, no fault,
 /// the error kept in `resonance.last` (the earlier result kept too);
 /// `estop` halts the machine (faulted), and the measurement ends.

@@ -49,7 +49,8 @@ mod references;
 pub use accel_record::{AccelRecordRequest, AccelRecording};
 pub use kiseki_thermal::pid::PidGains;
 pub use measure::{
-    ALIGN_MAX_MS, AlignBound, MeasureCheck, MeasureProgress, MeasureRequest, MeasureResult,
+    ALIGN_LIMIT_MS, ALIGN_MAX_MS, AlignBound, ClockWorst, MeasureCheck, MeasureProgress,
+    MeasureRequest, MeasureResult, SweepRecording, SweepSample, SweepTiming,
 };
 pub use motor_groups::{JOIN_BUSY_TRIES, JOIN_BUSY_WAIT};
 pub use move_log::{Cruise, MotorCruise, MoveTimes};

@@ -763,6 +763,21 @@ pub struct AccelDataParams {
     pub count: u32,
 }
 
+/// Rows of an axis's last sweep at most per `resonance.data` call.
+pub const RESONANCE_DATA_MAX: u32 = 4096;
+
+/// `resonance.data` parameters: rows of the axis's latest sweep.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResonanceDataParams {
+    /// `x` or `y`.
+    pub axis: String,
+    /// First row.
+    pub from: u64,
+    /// Rows, at most [`RESONANCE_DATA_MAX`].
+    pub count: u32,
+}
+
 /// `resonance.apply` parameters: use one shaper of the axis's last result
 /// from now on, saved in the saved data.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -1027,6 +1042,10 @@ pub enum Call {
     /// `resonance.last` -> [`ResonanceLastResult`]: the last measurement of
     /// each axis on the machine now up.
     ResonanceLast,
+    /// `resonance.data` -> [`ResonanceDataResult`]: samples of the latest
+    /// sweep of an axis that ran to its end, whether it gave a result or
+    /// not.
+    ResonanceData(ResonanceDataParams),
     /// `resonance.apply` -> [`ResonanceApplyResult`]: use a shaper of the
     /// axis's last result from now on and save it in the saved data.
     /// Refused while a job prints or is paused.
@@ -1105,7 +1124,7 @@ pub enum Call {
 
 /// Every method of this API version with its class (the `hello` lists the
 /// names).
-pub const METHODS: [(&str, Class); 69] = [
+pub const METHODS: [(&str, Class); 70] = [
     ("state.get", Class::Read),
     ("subscribe", Class::Read),
     ("unsubscribe", Class::Read),
@@ -1153,6 +1172,7 @@ pub const METHODS: [(&str, Class); 69] = [
     ("resonance.check", Class::Queued),
     ("resonance.measure", Class::Queued),
     ("resonance.last", Class::Read),
+    ("resonance.data", Class::Read),
     ("resonance.apply", Class::Queued),
     ("machine.jog", Class::Queued),
     ("heater.set_target", Class::Action),
@@ -1281,6 +1301,7 @@ impl Call {
             Self::ResonanceCheck(_) => "resonance.check",
             Self::ResonanceMeasure(_) => "resonance.measure",
             Self::ResonanceLast => "resonance.last",
+            Self::ResonanceData(_) => "resonance.data",
             Self::ResonanceApply(_) => "resonance.apply",
             Self::MachineJog(_) => "machine.jog",
             Self::HeaterSetTarget(_) => "heater.set_target",
@@ -1339,6 +1360,7 @@ impl Call {
             Self::ObjectsSubscribe(p) => serde_json::to_value(p),
             Self::ResonanceCheck(p) | Self::ResonanceMeasure(p) => serde_json::to_value(p),
             Self::ResonanceApply(p) => serde_json::to_value(p),
+            Self::ResonanceData(p) => serde_json::to_value(p),
             Self::MachineJog(p) => serde_json::to_value(p),
             Self::HeaterSetTarget(p) => serde_json::to_value(p),
             Self::FanSet(p) => serde_json::to_value(p),
@@ -1423,6 +1445,7 @@ impl Call {
             "resonance.check" => Self::ResonanceCheck(p(method, params)?),
             "resonance.measure" => Self::ResonanceMeasure(p(method, params)?),
             "resonance.last" => Self::ResonanceLast,
+            "resonance.data" => Self::ResonanceData(p(method, params)?),
             "resonance.apply" => Self::ResonanceApply(p(method, params)?),
             "machine.jog" => Self::MachineJog(p(method, params)?),
             "heater.set_target" => Self::HeaterSetTarget(p(method, params)?),
@@ -2192,10 +2215,46 @@ pub struct ResonanceResult {
     pub overflows: u64,
     /// Bound on the alignment of the samples with the motion, ms.
     pub alignment_ms: f64,
+    /// The resonances were fitted to the height of the response alone, not
+    /// to its phase: the sample times were in doubt, or the phase did not fit. Then
+    /// `unresolved` is set too.
+    #[serde(default)]
+    pub by_magnitude: bool,
     /// Plot data.
     pub plot: ResonancePlot,
     /// For people.
     pub output: Vec<String>,
+}
+
+/// The measured response of a sweep that gave no result.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ResonanceResponse {
+    /// The band swept, Hz.
+    pub band: [f64; 2],
+    /// Plot data, without `shaped`.
+    pub plot: ResonancePlot,
+    /// For people: the gains in short and the sample timing.
+    pub output: Vec<String>,
+}
+
+/// Result of `resonance.data`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ResonanceDataResult {
+    /// `x` or `y`.
+    pub axis: String,
+    /// When the sweep ended: daemon time, s. Another sweep has another: rows
+    /// of the two do not belong together.
+    pub t_s: f64,
+    /// What the sweep was, for the head of a file.
+    pub notes: Vec<String>,
+    /// The columns' names, with their units.
+    pub columns: Vec<String>,
+    /// Rows in all.
+    pub total: u64,
+    /// The first row given.
+    pub from: u64,
+    /// One value per column.
+    pub rows: Vec<Vec<f64>>,
 }
 
 /// One axis in `resonance.last`.
@@ -2206,6 +2265,13 @@ pub struct ResonanceAxisLast {
     /// Why the latest run of this axis gave no result (`null` when it
     /// gave the one in `result`).
     pub error: Option<String>,
+    /// The response the latest run measured when it gave no result; absent
+    /// when it ended before there was one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response: Option<ResonanceResponse>,
+    /// Samples of the latest run that `resonance.data` gives (0: none).
+    #[serde(default)]
+    pub samples: u64,
     /// This axis was measured, and that was cleared with its machine (a
     /// config reload that changed the config, a reconnect): measure again.
     #[serde(default)]
@@ -3667,6 +3733,11 @@ mod tests {
                 max_accel: Some(4000.0),
             }),
             Call::ResonanceLast,
+            Call::ResonanceData(ResonanceDataParams {
+                axis: "x".into(),
+                from: 4096,
+                count: 4096,
+            }),
             Call::ResonanceApply(ResonanceApplyParams {
                 axis: "x".into(),
                 shaper: Some("mzv".into()),

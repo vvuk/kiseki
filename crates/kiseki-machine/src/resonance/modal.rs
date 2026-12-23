@@ -27,6 +27,12 @@
 //! delay within ±10 ms) and capped at [`MAX_ITER`] iterations. Every
 //! step is accepted only if it lowers the cost, so the result is never
 //! worse than the start (the single-mode fits).
+//!
+//! **By magnitude** (`phase` false): the same model on `|H|` alone, for a
+//! recording whose sample times cannot be trusted. An error of the times
+//! that changes during the sweep bends the phase and hardly touches `|H|`.
+//! The model then has no delay, and `a0, c_i` are fitted with the rest
+//! (`|H|` is not linear in them).
 
 use super::above;
 use super::fft::Complex;
@@ -73,8 +79,10 @@ pub(crate) struct Joint {
     pub modes: Vec<Fitted>,
     /// The constant term (the sensor's scale).
     pub a0: f64,
-    /// The delay, s.
+    /// The delay, s (0 in a fit by magnitude).
     pub tau: f64,
+    /// Fitted to the complex H1; else to its magnitude.
+    pub phase: bool,
     /// rms of the residual over rms of the data, over the fitted points.
     pub misfit: f64,
     /// The same for the starting point (the single-mode fits, with the
@@ -96,22 +104,34 @@ impl Joint {
 
     /// `|a0 + Σ c_i g_i|`: the fitted `|H|` (the delay does not change it).
     pub fn model(&self, f: f64) -> f64 {
+        self.response(f).abs()
+    }
+
+    /// `a0 + Σ c_i g_i`.
+    fn response(&self, f: f64) -> Complex {
         let mut h = Complex::new(self.a0, 0.0);
         for m in &self.modes {
             h = h + g(f, m.f, m.zeta).scale(m.c);
         }
-        h.abs()
+        h
     }
 
     /// The data at `f` with the delay removed, the other modes and the
     /// constant subtracted and divided by mode `i`'s participation, plus
-    /// 1: mode `i`'s own transmissibility, as the data show it.
+    /// 1: mode `i`'s own transmissibility, as the data show it. In a fit by
+    /// magnitude the data's phase is the model's.
     pub fn isolated(&self, i: usize, f: f64, h: Complex) -> Option<Complex> {
         let m = self.modes.get(i)?;
         if m.c == 0.0 || !m.c.is_finite() {
             return None;
         }
-        let mut d = h * rot(f, self.tau) - Complex::new(self.a0, 0.0);
+        let h = if self.phase {
+            h * rot(f, self.tau)
+        } else {
+            let r = self.response(f);
+            r.scale(h.abs() / r.abs().max(f64::MIN_POSITIVE))
+        };
+        let mut d = h - Complex::new(self.a0, 0.0);
         for (j, o) in self.modes.iter().enumerate() {
             if j != i {
                 d = d - g(f, o.f, o.zeta).scale(o.c);
@@ -165,16 +185,29 @@ pub(crate) fn solve(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Option<Vec<f64>> {
     x.iter().all(|v| v.is_finite()).then_some(x)
 }
 
-/// The nonlinear parameters: `[f_1, ln ζ_1, ..., f_m, ln ζ_m, τ]`.
+/// The nonlinear parameters: `[f_1, ln ζ_1, ..., f_m, ln ζ_m, τ]`, or by
+/// magnitude `[f_1, ln ζ_1, ..., f_m, ln ζ_m, a0, c_1, ..., c_m]`.
 struct Problem<'a> {
     points: &'a [(f64, Complex)],
+    phase: bool,
     lo: Vec<f64>,
     hi: Vec<f64>,
 }
 
 impl Problem<'_> {
     fn modes(&self) -> usize {
-        (self.lo.len() - 1) / 2
+        (self.lo.len() - 1) / if self.phase { 2 } else { 3 }
+    }
+
+    /// The finite difference of parameter `k` at the value `v`.
+    fn step(&self, k: usize, v: f64) -> f64 {
+        if k >= 2 * self.modes() {
+            1e-6
+        } else if k.is_multiple_of(2) {
+            1e-5 * v.abs().max(1.0)
+        } else {
+            1e-4
+        }
     }
 
     fn clamp(&self, p: &mut [f64]) {
@@ -187,10 +220,25 @@ impl Problem<'_> {
         }
     }
 
-    /// The linear coefficients `[a0, c_1, ..]` and the residual vector
-    /// (re and im of each point).
+    /// The coefficients `[a0, c_1, ..]` and the residual vector (re and im
+    /// of each point, or by magnitude one value).
     fn residual(&self, p: &[f64]) -> Option<(Vec<f64>, Vec<f64>)> {
         let m = self.modes();
+        if !self.phase {
+            let x = &p[2 * m..];
+            let r: Vec<f64> = self
+                .points
+                .iter()
+                .map(|&(f, h)| {
+                    let mut e = Complex::new(x[0], 0.0);
+                    for i in 0..m {
+                        e = e + g(f, p[2 * i], p[2 * i + 1].exp()).scale(x[i + 1]);
+                    }
+                    e.abs() - h.abs()
+                })
+                .collect();
+            return r.iter().all(|v| v.is_finite()).then(|| (x.to_vec(), r));
+        }
         let tau = p[2 * m];
         let basis = |f: f64| -> Vec<Complex> {
             let mut b = Vec::with_capacity(m + 1);
@@ -230,16 +278,85 @@ impl Problem<'_> {
         self.residual(p)
             .map_or(f64::INFINITY, |(_, r)| r.iter().map(|v| v * v).sum())
     }
+
+    /// Levenberg-Marquardt from `p`: where it ends and the cost there,
+    /// never above the start's.
+    fn descend(&self, mut p: Vec<f64>) -> (Vec<f64>, f64) {
+        let mut cost = self.cost(&p);
+        let np = p.len();
+        let mut lambda = 1e-3;
+        for _ in 0..MAX_ITER {
+            let Some((_, r0)) = self.residual(&p) else {
+                break;
+            };
+            // Jacobian by forward differences (backward at an upper bound).
+            let mut jac = vec![vec![0.0; r0.len()]; np];
+            for (k, col) in jac.iter_mut().enumerate() {
+                let step = self.step(k, p[k]);
+                let h = if p[k] + step > self.hi[k] {
+                    -step
+                } else {
+                    step
+                };
+                let mut q = p.clone();
+                q[k] += h;
+                if let Some((_, r1)) = self.residual(&q) {
+                    for (c, (a, b)) in col.iter_mut().zip(r1.iter().zip(&r0)) {
+                        *c = (a - b) / h;
+                    }
+                }
+            }
+            let mut jtj = vec![vec![0.0; np]; np];
+            let mut jtr = vec![0.0; np];
+            for a in 0..np {
+                for b in 0..np {
+                    jtj[a][b] = jac[a].iter().zip(&jac[b]).map(|(x, y)| x * y).sum();
+                }
+                jtr[a] = jac[a].iter().zip(&r0).map(|(x, y)| x * y).sum();
+            }
+            let mut improved = false;
+            for _ in 0..12 {
+                let mut aa = jtj.clone();
+                for (k, row) in aa.iter_mut().enumerate() {
+                    row[k] += lambda * jtj[k][k].max(1e-30);
+                }
+                let rhs: Vec<f64> = jtr.iter().map(|v| -v).collect();
+                let Some(delta) = solve(aa, rhs) else {
+                    lambda *= 4.0;
+                    continue;
+                };
+                let mut q: Vec<f64> = p.iter().zip(&delta).map(|(a, b)| a + b).collect();
+                self.clamp(&mut q);
+                let c = self.cost(&q);
+                if c < cost {
+                    let gain = cost - c;
+                    p = q;
+                    cost = c;
+                    lambda = (lambda / 3.0).max(1e-12);
+                    improved = gain > 1e-12 * cost;
+                    break;
+                }
+                lambda *= 4.0;
+            }
+            if !improved {
+                break;
+            }
+        }
+        (p, cost)
+    }
 }
 
 /// Fit the composite model to `points` (`(f, H1)`, the usable bins of the
-/// union of the modes' windows) from `inits`. `None` with too few points
-/// for the parameters, or when no finite fit exists.
-pub(crate) fn fit(points: &[(f64, Complex)], inits: &[Init]) -> Option<Joint> {
+/// union of the modes' windows) from `inits`; `phase` false: to `|H|` alone.
+/// `None` with too few points for the parameters, or when no finite fit
+/// exists.
+pub(crate) fn fit(points: &[(f64, Complex)], inits: &[Init], phase: bool) -> Option<Joint> {
     let m = inits.len();
     // two real equations per point; 3 nonlinear and 1 linear per mode,
     // plus the delay and a0
-    if m == 0 || 2 * points.len() < 4 * m + 2 + 4 {
+    // (by magnitude one equation, and no delay)
+    let equations = if phase { 2 } else { 1 } * points.len();
+    if m == 0 || equations < 4 * m + 2 + 4 {
         return None;
     }
     let energy: f64 = points.iter().map(|(_, h)| h.norm_sqr()).sum();
@@ -261,7 +378,12 @@ pub(crate) fn fit(points: &[(f64, Complex)], inits: &[Init]) -> Option<Joint> {
     lo.push(-TAU_MAX);
     hi.push(TAU_MAX);
     p.push(0.0);
-    let pr = Problem { points, lo, hi };
+    let mut pr = Problem {
+        points,
+        phase: true,
+        lo,
+        hi,
+    };
     pr.clamp(&mut p);
     // The delay first, on a grid with the single-mode fits held.
     let steps = 400;
@@ -275,69 +397,45 @@ pub(crate) fn fit(points: &[(f64, Complex)], inits: &[Init]) -> Option<Joint> {
         }
     }
     p[2 * m] = best.1;
-    let start = pr.cost(&p);
-    let mut cost = start;
-    let np = p.len();
-    let mut lambda = 1e-3;
-    for _ in 0..MAX_ITER {
-        let Some((_, r0)) = pr.residual(&p) else {
-            break;
-        };
-        // Jacobian by forward differences (backward at an upper bound).
-        let mut jac = vec![vec![0.0; r0.len()]; np];
-        for (k, col) in jac.iter_mut().enumerate() {
-            let step = if k == np - 1 {
-                1e-6
-            } else if k % 2 == 0 {
-                1e-5 * p[k].abs().max(1.0)
-            } else {
-                1e-4
-            };
-            let h = if p[k] + step > pr.hi[k] { -step } else { step };
-            let mut q = p.clone();
-            q[k] += h;
-            if let Some((_, r1)) = pr.residual(&q) {
-                for (c, (a, b)) in col.iter_mut().zip(r1.iter().zip(&r0)) {
-                    *c = (a - b) / h;
+    let (p, start, cost) = if phase {
+        let start = pr.cost(&p);
+        let (p, cost) = pr.descend(p);
+        (p, start, cost)
+    } else {
+        // From the coefficients that the phase gives, though it is not
+        // trusted, from modes that share the motion evenly, and from one of
+        // several against the others.
+        let by_phase = pr.residual(&p).map(|(x, _)| x);
+        let mut even = vec![1.0 / m as f64; m + 1];
+        even[0] = 1.0;
+        let against = (0..if m > 1 { m } else { 0 }).map(|i| {
+            let mut x = vec![1.3 / (m - 1) as f64; m + 1];
+            x[0] = 1.0;
+            x[i + 1] = -0.3;
+            x
+        });
+        pr.phase = false;
+        pr.lo.truncate(2 * m);
+        pr.hi.truncate(2 * m);
+        pr.lo.resize(3 * m + 1, f64::NEG_INFINITY);
+        pr.hi.resize(3 * m + 1, f64::INFINITY);
+        by_phase
+            .into_iter()
+            .chain([even])
+            .chain(against)
+            .map(|x| {
+                let mut q = p[..2 * m].to_vec();
+                q.extend(x);
+                let start = pr.cost(&q);
+                let (mut q, cost) = pr.descend(q);
+                // |H| does not tell a model from its negative.
+                if q[2 * m] < 0.0 {
+                    q[2 * m..].iter_mut().for_each(|v| *v = -*v);
                 }
-            }
-        }
-        let mut jtj = vec![vec![0.0; np]; np];
-        let mut jtr = vec![0.0; np];
-        for a in 0..np {
-            for b in 0..np {
-                jtj[a][b] = jac[a].iter().zip(&jac[b]).map(|(x, y)| x * y).sum();
-            }
-            jtr[a] = jac[a].iter().zip(&r0).map(|(x, y)| x * y).sum();
-        }
-        let mut improved = false;
-        for _ in 0..12 {
-            let mut aa = jtj.clone();
-            for (k, row) in aa.iter_mut().enumerate() {
-                row[k] += lambda * jtj[k][k].max(1e-30);
-            }
-            let rhs: Vec<f64> = jtr.iter().map(|v| -v).collect();
-            let Some(delta) = solve(aa, rhs) else {
-                lambda *= 4.0;
-                continue;
-            };
-            let mut q: Vec<f64> = p.iter().zip(&delta).map(|(a, b)| a + b).collect();
-            pr.clamp(&mut q);
-            let c = pr.cost(&q);
-            if c < cost {
-                let gain = cost - c;
-                p = q;
-                cost = c;
-                lambda = (lambda / 3.0).max(1e-12);
-                improved = gain > 1e-12 * cost;
-                break;
-            }
-            lambda *= 4.0;
-        }
-        if !improved {
-            break;
-        }
-    }
+                (q, start, cost)
+            })
+            .min_by(|a, b| a.2.total_cmp(&b.2))?
+    };
     let (x, _) = pr.residual(&p)?;
     let on =
         |v: f64, l: f64, h: f64| (v - l).abs() <= 1e-6 * h.abs() || (h - v).abs() <= 1e-6 * h.abs();
@@ -353,7 +451,8 @@ pub(crate) fn fit(points: &[(f64, Complex)], inits: &[Init]) -> Option<Joint> {
     Some(Joint {
         modes,
         a0: x[0],
-        tau: p[2 * m],
+        tau: if phase { p[2 * m] } else { 0.0 },
+        phase,
         misfit: (cost / energy).sqrt(),
         misfit_start: (start / energy).sqrt(),
     })
@@ -393,7 +492,7 @@ mod tests {
     fn recovers_an_exact_composite() {
         let truth = [(40.0, 0.06, 0.6), (60.0, 0.05, 0.4)];
         let d = data(&truth, 1.1, 0.002);
-        let j = fit(&d, &[init(41.6, 0.084), init(58.0, 0.03)]).unwrap();
+        let j = fit(&d, &[init(41.6, 0.084), init(58.0, 0.03)], true).unwrap();
         println!("{j:?}");
         assert!(j.misfit < 1e-6, "{}", j.misfit);
         assert!(j.misfit <= j.misfit_start);
@@ -410,28 +509,55 @@ mod tests {
         assert!((iso - exact).abs() < 1e-4, "{iso:?} {exact:?}");
     }
 
+    /// By magnitude: the same truth from the same starts, whatever the
+    /// phase is (here it runs backwards), and its sign (an antiresonance).
+    #[test]
+    fn magnitudes_alone_recover_the_composite() {
+        for truth in [
+            [(40.0, 0.06, 0.6), (60.0, 0.05, 0.4)],
+            [(40.0, 0.05, 1.3), (60.0, 0.05, -0.3)],
+        ] {
+            let mut d = data(&truth, 1.1, 0.002);
+            for (_, h) in &mut d {
+                *h = h.conj();
+            }
+            let j = fit(&d, &[init(41.6, 0.084), init(58.0, 0.03)], false).unwrap();
+            println!("{j:?}");
+            assert!(j.misfit < 1e-5 && !j.phase && j.tau == 0.0);
+            for (m, t) in j.modes.iter().zip(&truth) {
+                assert!((m.f / t.0 - 1.0).abs() < 1e-4, "{m:?}");
+                assert!((m.zeta / t.1 - 1.0).abs() < 1e-3, "{m:?}");
+                assert!((m.c / t.2 - 1.0).abs() < 1e-3, "{m:?}");
+            }
+            let (f, h) = d[50];
+            let iso = j.isolated(1, f, h).unwrap();
+            let exact = super::super::fit::model(f, 60.0, 0.05);
+            assert!((iso - exact).abs() < 1e-3, "{iso:?} {exact:?}");
+        }
+    }
+
     /// Never a panic or a NaN: empty, short, zero, NaN and infinite data,
     /// and inits with bad bounds give `None` or finite numbers.
     #[test]
     fn bad_input_gives_none_or_finite() {
         let d = data(&[(48.0, 0.08, 1.0)], 1.0, 0.0);
-        assert!(fit(&[], &[init(48.0, 0.1)]).is_none());
-        assert!(fit(&d[..3], &[init(48.0, 0.1)]).is_none());
-        assert!(fit(&d, &[]).is_none());
+        assert!(fit(&[], &[init(48.0, 0.1)], true).is_none());
+        assert!(fit(&d[..3], &[init(48.0, 0.1)], true).is_none());
+        assert!(fit(&d, &[], true).is_none());
         let zero: Vec<(f64, Complex)> = d.iter().map(|(f, _)| (*f, Complex::default())).collect();
-        assert!(fit(&zero, &[init(48.0, 0.1)]).is_none());
+        assert!(fit(&zero, &[init(48.0, 0.1)], true).is_none());
         let mut nan = d.clone();
         nan[5].1 = Complex::new(f64::NAN, 0.0);
-        assert!(fit(&nan, &[init(48.0, 0.1)]).is_none());
+        assert!(fit(&nan, &[init(48.0, 0.1)], true).is_none());
         let bad = Init {
             f: 48.0,
             zeta: 0.1,
             lo: f64::NAN,
             hi: 60.0,
         };
-        assert!(fit(&d, &[bad]).is_none());
+        assert!(fit(&d, &[bad], true).is_none());
         // two inits on one mode: finite, whatever it makes of them
-        if let Some(j) = fit(&d, &[init(48.0, 0.1), init(52.0, 0.1)]) {
+        if let Some(j) = fit(&d, &[init(48.0, 0.1), init(52.0, 0.1)], true) {
             assert!(j.misfit.is_finite() && j.modes.iter().all(|m| m.f.is_finite()));
         }
         assert!(solve(vec![vec![1.0, 2.0], vec![2.0, 4.0]], vec![1.0, 2.0]).is_none());

@@ -17,7 +17,7 @@
   // was measured on is up, never saved.
   import { untrack } from 'svelte';
   import ResonancePlot from '../../calibration/ResonancePlot.svelte';
-  import { plotModel } from '../../calibration/resonance-plot';
+  import { plotModel, responseModel } from '../../calibration/resonance-plot';
   import { lastView, pctText, type Axis, type LastView } from '../../calibration/resonance-view.svelte';
   import { capabilityWhy } from '../../control/capabilities';
   import { clock, dash, fmt } from '../../monitor/format';
@@ -83,10 +83,14 @@
   /** The result to plot per axis: the latest, or an earlier one the
    *  daemon still holds after a failed run. */
   const resultOf = (v: LastView): ResonanceResult | null => (v.kind === 'result' ? v.result : v.kind === 'failed' ? v.older : null);
-  const withResult = $derived(AX.filter((a) => resultOf(views[a])));
+  const responseOf = (v: LastView) => (v.kind === 'failed' ? v.response : null);
+  const withResult = $derived(AX.filter((a) => resultOf(views[a]) || responseOf(views[a])));
   const axis = $derived<Axis>(withResult.includes(options.axis as Axis) ? (options.axis as Axis) : (withResult[0] ?? 'x'));
   const shown = $derived(resultOf(views[axis]));
-  const model = $derived(shown ? plotModel(shown) : null);
+  /** What the latest run measured, when it gave no result, before an
+   *  earlier run's result. */
+  const response = $derived(responseOf(views[axis]));
+  const model = $derived(response ? responseModel(response) : shown ? plotModel(shown) : null);
   // The plot's room: what the panel leaves after the rest of its view.
   // In basic, a panel too short for the plot with its axis shows none
   // (Advanced, or a taller panel, has it), never a squashed one.
@@ -112,8 +116,8 @@
       <span class="hint m">{pctText(c.remaining)} left · {c.passes ? 'passes' : 'does not pass'} · {fmt(c.length_ms, 1, 'ms')}</span>
     </p>
   {/if}
-  {#if r.flagged}<p class="hint warn">Nothing passes the 10 % target: the least bad is suggested.</p>{/if}
-  {#if r.unresolved}<p class="hint warn">The resonances are poorly resolved: the remaining vibration is uncertain.</p>{/if}
+  {#if r.unresolved}<p class="hint warn">{r.by_magnitude ? 'Found from the height of the response alone' : 'The resonances are poorly resolved'}: the remaining vibration is uncertain.</p>
+  {:else if r.flagged}<p class="hint warn">Nothing passes the 10 % target: the least bad is suggested.</p>{/if}
 {/snippet}
 
 {#snippet axisState(a: Axis)}
@@ -168,15 +172,15 @@
     {#each AX as a (a)}{@render axisState(a)}{/each}
   {/if}
 
-  {#if shown && model}
+  {#if model}
     {#if plotFits}
       <div class="plotbox" data-testid="shaper-plot">
-        <ResonancePlot {model} label={`${U(axis)} response: measured gain and the predicted gain after each candidate shaper`} height={plotH} />
+        <ResonancePlot {model} label={response ? `${U(axis)} response: measured gain of the latest run` : `${U(axis)} response: measured gain and the predicted gain after each candidate shaper`} height={plotH} />
       </div>
     {:else}
       <p class="hint" data-testid="shaper-noplot">The plot needs a taller panel (or Advanced).</p>
     {/if}
-    {#if view === 'basic'}{@render candidateLine(shown, axis)}{/if}
+    {#if view === 'basic' && shown && !response}{@render candidateLine(shown, axis)}{/if}
   {/if}
 
   {#if view === 'advanced'}
@@ -184,7 +188,7 @@
       {@const r = resultOf(views[a])}
       {#if r}
         <div class="sect" data-testid={`cands-${a}`}>
-          <span class="lbl">{U(a)} candidates</span>
+          <span class="lbl">{U(a)} candidates{views[a].kind === 'failed' ? ' of an earlier run' : ''}</span>
           {@render candidateLine(r, a)}
           <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
           <div class="scroll-cue" role="region" tabindex="0" aria-label={`${U(a)} candidates`}>

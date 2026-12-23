@@ -397,6 +397,14 @@ pub enum ResonanceCmd {
         #[arg(value_enum, ignore_case = true)]
         axis: Option<Axis>,
     },
+    /// Write the samples of an axis's latest sweep to a file, as CSV.
+    Save {
+        /// The axis.
+        #[arg(value_enum, ignore_case = true)]
+        axis: Axis,
+        /// The file.
+        file: String,
+    },
     /// Use a shaper of the last result from now on, and save it.
     Apply {
         /// The axis.

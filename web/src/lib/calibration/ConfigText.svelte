@@ -4,7 +4,8 @@
   file, You can obtain one at https://mozilla.org/MPL/2.0/.
 -->
 
-<!-- A result as config text, offered only when it could not be saved. -->
+<!-- A result as config text, offered when it could not be saved or cannot be
+     applied. -->
 <script lang="ts">
   let { text, id, what }: { text: string; /** For the test ids. */ id: string; what: string } = $props();
   const uid = $props.id();

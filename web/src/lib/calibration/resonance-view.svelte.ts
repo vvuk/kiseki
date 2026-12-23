@@ -32,6 +32,7 @@ import type {
   ResonanceCheckResult,
   ResonanceLastResult,
   ResonanceParams,
+  ResonanceResponse,
   ResonanceResult,
   Session,
   ShaperObj,
@@ -198,12 +199,12 @@ export type LastView =
   | { kind: 'cleared' }
   /** The latest run gave no result: its message, and the result of an
    *  earlier run if the daemon still holds one (never applied). */
-  | { kind: 'failed'; error: string; older: ResonanceResult | null }
+  | { kind: 'failed'; error: string; older: ResonanceResult | null; response: ResonanceResponse | null }
   | { kind: 'result'; result: ResonanceResult };
 
 export function lastView(a: ResonanceAxisLast | null | undefined): LastView {
   if (!a) return { kind: 'unknown' };
-  if (a.error !== null) return { kind: 'failed', error: a.error, older: a.result };
+  if (a.error !== null) return { kind: 'failed', error: a.error, older: a.result, response: a.response ?? null };
   if (a.result) return { kind: 'result', result: a.result };
   return a.cleared ? { kind: 'cleared' } : { kind: 'none' };
 }
@@ -227,6 +228,33 @@ function moved(a: NonNullable<Seen['machine']>, b: NonNullable<Seen['machine']>)
 function describe(e: unknown): string {
   if (e instanceof ApiFailure) return e.message;
   return e instanceof Error ? e.message : String(e);
+}
+
+/** Every sample of the axis's latest sweep as CSV: the notes as `#` lines,
+ *  the columns, one line per sample. */
+export async function sweepCsv(client: Pick<ApiClient, 'call'>, axis: Axis): Promise<string> {
+  const lines: string[] = [];
+  let from = 0;
+  let t: number | null = null;
+  for (;;) {
+    const d = await client.call('resonance.data', { axis, from, count: 4096 });
+    if (t !== null && d.t_s !== t) throw new Error('another sweep replaced the samples meanwhile: save again');
+    if (t === null) lines.push(...d.notes.map((n) => `# ${n}`), d.columns.join(','));
+    t = d.t_s;
+    for (const r of d.rows) lines.push(r.join(','));
+    from += d.rows.length;
+    if (d.rows.length === 0 || from >= d.total) return `${lines.join('\n')}\n`;
+  }
+}
+
+function download(name: string, text: string): void {
+  const url = URL.createObjectURL(new Blob([text], { type: 'text/csv' }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  a.click();
+  // Not at once: some browsers have not begun to read it yet.
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
 export class ResonanceView {
@@ -257,6 +285,10 @@ export class ResonanceView {
   measureError = $state.raw<Record<Axis, string | null>>({ x: null, y: null });
   /** The answer to this page's last apply, per axis. */
   applied = $state.raw<Record<Axis, { ok: ResonanceApplyResult | null; error: string | null } | null>>({ x: null, y: null });
+  /** Samples are being fetched to save them. */
+  saving = $state(false);
+  /** Why they could not be saved, per axis. */
+  saveError = $state.raw<Record<Axis, string | null>>({ x: null, y: null });
   /** A request is in flight: every start button waits. */
   pending = $state<string | null>(null);
   /** This page's measurement in flight (axis). */
@@ -556,6 +588,21 @@ export class ResonanceView {
     if (was && AXES.some((a) => l[a].cleared && !was[a].cleared)) {
       this.drop('the daemon cleared its results');
       this.forget();
+    }
+  }
+
+  /** Save the samples of the axis's latest sweep as a CSV file, as
+   *  `ks resonance save` writes it. */
+  async saveSamples(a: Axis): Promise<void> {
+    if (this.saving) return;
+    this.saving = true;
+    this.saveError = { ...this.saveError, [a]: null };
+    try {
+      download(`resonance-${a}.csv`, await sweepCsv(this.client, a));
+    } catch (e) {
+      this.saveError = { ...this.saveError, [a]: describe(e) };
+    } finally {
+      this.saving = false;
     }
   }
 

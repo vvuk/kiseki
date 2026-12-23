@@ -766,13 +766,45 @@ export interface ResonanceResult {
   lost: number;
   overflows: number;
   alignment_ms: number;
+  /** Fitted to the height of the response alone; absent from an older daemon. */
+  by_magnitude?: boolean;
   plot: ResonancePlot;
   output: string[];
+}
+
+/** The measured response of a sweep that gave no result. */
+export interface ResonanceResponse {
+  band: [number, number];
+  plot: ResonancePlot;
+  output: string[];
+}
+
+export interface ResonanceDataParams {
+  axis: string;
+  from: number;
+  /** At most 4096. */
+  count: number;
+}
+
+/** Samples of an axis's latest sweep, one value per column. */
+export interface ResonanceDataResult {
+  axis: string;
+  /** Names the sweep: rows of another do not belong with these. */
+  t_s: number;
+  notes: string[];
+  columns: string[];
+  total: number;
+  from: number;
+  rows: number[][];
 }
 
 export interface ResonanceAxisLast {
   result: ResonanceResult | null;
   error: string | null;
+  /** What the latest run measured when it gave no result. */
+  response?: ResonanceResponse;
+  /** Samples of the latest run that `resonance.data` gives; absent from an older daemon. */
+  samples?: number;
   /** Measured, then cleared by a config reload or reconnect. */
   cleared: boolean;
 }
@@ -1460,6 +1492,7 @@ export interface Methods {
   /** About a minute; progress as `progress` events; machine.abort stops it at rest; refused during a job. */
   'resonance.measure': { params: ResonanceParams; result: ResonanceResult };
   'resonance.last': { params: Empty; result: ResonanceLastResult };
+  'resonance.data': { params: ResonanceDataParams; result: ResonanceDataResult };
   /** Use a shaper of the axis's last result from now on and save it; refused during a job. */
   'resonance.apply': { params: { axis: string; shaper?: string }; result: ResonanceApplyResult };
   /** Relative move in machine coordinates (mm; E filament mm), homed axes only, inside the limits; refused during a job. */

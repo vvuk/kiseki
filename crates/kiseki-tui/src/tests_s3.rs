@@ -60,6 +60,8 @@ fn last_x(r: kiseki_api::ResonanceResult) -> kiseki_api::ResonanceLastResult {
         x: kiseki_api::ResonanceAxisLast {
             result: Some(r),
             error: None,
+            response: None,
+            samples: 0,
             cleared: false,
         },
         ..Default::default()
@@ -195,6 +197,55 @@ fn odd_meshes_draw_without_panic() {
             for cur in [None, Some((0, 0)), Some((gr.nx, gr.ny)), Some((99, 99))] {
                 calib::heat(&mut b, Rect::new(0, 0, 50, 20), &gr, cur, &a.screen.theme);
                 calib::heat(&mut b, Rect::new(0, 0, 0, 0), &gr, cur, &a.screen.theme);
+            }
+        }
+    }
+}
+
+/// The latest run gave no result but a response: the reason in full and the
+/// measured gain are drawn, at any size, not an earlier run's result.
+#[test]
+fn a_run_without_a_result_shows_why_and_its_response() {
+    let old = dump::fixture_resonance("x", 10.0);
+    let response = kiseki_api::ResonanceResponse {
+        band: [5.0, 130.0],
+        plot: kiseki_api::ResonancePlot {
+            shaped: Vec::new(),
+            ..old.plot.clone()
+        },
+        output: Vec::new(),
+    };
+    let mut l = last_x(old);
+    l.x.error = Some(format!(
+        "no resonance found between 5 and 130 Hz: {} the end of it",
+        "a long reason ".repeat(8)
+    ));
+    l.x.response = Some(response);
+    let (mut a, clock) = app(DashFixture::Idle, (140, 42));
+    calibrating(&mut a, false, false);
+    a.screen.extra.resonance = Some(Ok(l));
+    let cx = a.screen.cx(clock.now());
+    let mut p = ShaperPanel::default();
+    p.sync(&cx, View::Basic);
+    let hint = p
+        .keys(&cx, View::Basic)
+        .into_iter()
+        .find(|k| k.label == "apply…");
+    assert!(
+        hint.unwrap()
+            .enabled
+            .unwrap_err()
+            .contains("latest run gave no result")
+    );
+    for (w, h) in [(0, 0), (2, 2), (12, 4), (40, 12), (70, 30), (138, 38)] {
+        for view in [View::Basic, View::Zoomed] {
+            let mut b = Buffer::empty(Rect::new(0, 0, w.max(1), h.max(1)));
+            p.draw(&mut b, Rect::new(0, 0, w, h), &cx, view);
+            let text: String = b.content().iter().map(|c| c.symbol()).collect();
+            if h >= 30 {
+                assert!(text.contains("the end of it"), "{text}");
+                assert!(text.contains("134 Hz") && !text.contains("with the picked shaper"));
+                assert!(text.chars().any(|c| ('\u{2801}'..='\u{28ff}').contains(&c)));
             }
         }
     }

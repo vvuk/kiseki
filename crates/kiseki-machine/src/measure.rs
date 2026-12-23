@@ -18,12 +18,13 @@ use crate::excite::{self, Checked, MotorShare, Plan};
 use crate::kinematics::KinematicsModel;
 use crate::machine::{Inner, STEP_MARGIN, step_cap};
 use crate::queue::ExciteSource;
-use crate::resonance::{self, AxisResult, Options, Recording};
+use crate::resonance::{self, AxisResult, Options, Plot, Recording};
 use crate::{Machine, MachineError, State};
 use kiseki_config::{Axis, Transport};
 use kiseki_host::accel::{AccelEnd, AccelStream, Nominal, raw_to_g};
 use kiseki_host::clock::ClockModel;
 use kiseki_proto::{AccelConfig, AccelKind, AccelRange, AccelRate, AccelStatus};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -40,6 +41,12 @@ pub const SETTLE: Duration = Duration::from_millis(1000);
 /// device ends it on its own after the whole, should the stop request not
 /// arrive; at most `ACCEL_STREAM_MAX_S`).
 pub const STREAM_MARGIN_S: f64 = 5.0;
+/// The stream runs on this long after a whole sweep. The answers of the clock
+/// after a moment tell most about it ([`ClockTrack::look_back`]): without
+/// this the end of the sweep would be the worst known part of it.
+const AFTER: Duration = Duration::from_millis(2000);
+/// After a stop: the batches on their way.
+const DRAIN: Duration = Duration::from_millis(100);
 /// How often the run takes the batches and checks the stream, ms.
 const POLL: Duration = Duration::from_millis(50);
 /// A stream that sends nothing for this long during the excitation has
@@ -48,14 +55,18 @@ pub const STREAM_SILENT: Duration = Duration::from_millis(500);
 /// Lost samples beyond this fraction of the whole sweep make the analysis
 /// refuse anyway: the excitation stops as soon as they are reached.
 const LOST_STOP: f64 = 0.01;
-/// The samples must line up with the commanded motion within this, ms
-/// (the stream fit plus the clock models' uncertainty): a shift of 3 ms
-/// either way leaves the mode within 3 % (`the_result_is_insensitive_to_the_alignment_bound`).
-/// Beyond it the timing is not trusted and the result is refused: a stream
-/// that fills its CAN path spoils its device's clock model while the
-/// excitation runs (decision 11), and the analysis would otherwise judge
-/// misaligned samples.
+/// How well the samples must line up with the commanded motion, ms (the
+/// stream fit plus the clock models' uncertainty), for the phase of the
+/// response to be used. The bound is one of high confidence, mostly far above
+/// the real error. A constant shift of this much changes nothing (the fit has
+/// a delay), one that changes during the sweep bends the phase. So from here
+/// on the modes are fitted to the magnitudes alone
+/// ([`crate::resonance::Options::by_magnitude`]), which it hardly touches.
 pub const ALIGN_MAX_MS: f64 = 3.0;
+/// From this bound on, ms, there is no result: the magnitudes suffer too once
+/// the samples of a segment (1.28 s at 1600 Hz) belong to motion clearly
+/// outside it.
+pub const ALIGN_LIMIT_MS: f64 = 20.0;
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -132,6 +143,127 @@ pub enum MeasureProgress {
         /// Samples lost.
         lost: u64,
     },
+    /// The sweep's samples with their times, before the analysis.
+    Recorded(Arc<SweepRecording>),
+    /// The measured response (no shaped curves), also when the analysis then
+    /// gives no result.
+    Response(Plot),
+}
+
+/// One sample of a sweep.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SweepSample {
+    /// Time since the sweep began, s.
+    pub t: f64,
+    /// The commanded acceleration of the axis then, mm/s².
+    pub commanded: f64,
+    /// Measured, sensor's frame, mm/s².
+    pub accel: [f64; 3],
+    /// How far `t` can be off by the stream's timing fit, ms.
+    pub fit_ms: f64,
+    /// The same by the clock model of the accelerometer's device, ms.
+    pub clock_ms: f64,
+}
+
+/// The samples of a sweep that ran to its end.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SweepRecording {
+    /// The pre-flight's figures.
+    pub check: MeasureCheck,
+    /// In time order.
+    pub samples: Vec<SweepSample>,
+    /// How well their times are known.
+    pub timing: SweepTiming,
+}
+
+/// How well the sample times of a sweep are known.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SweepTiming {
+    /// The bound with its terms.
+    pub align: AlignBound,
+    /// The accelerometer's device.
+    pub device: String,
+    /// The sample that had the bound: time in the sweep, s, and the sweep's
+    /// frequency then, Hz.
+    pub worst: Option<(f64, f64)>,
+    /// The clock model of the accelerometer's device when it was at its
+    /// worst as the sweep ran, with that time and frequency.
+    pub clock: Option<(ClockWorst, f64, f64)>,
+    /// The same for the motion devices' largest uncertainty.
+    pub motion: Option<(f64, f64)>,
+    /// What to do about a bound of [`ALIGN_MAX_MS`] or more, if known.
+    pub remedy: Option<String>,
+}
+
+impl SweepTiming {
+    /// Whether the phase of the response can be used.
+    pub fn trusted(&self) -> bool {
+        // NaN is not.
+        self.align.bound_ms < ALIGN_MAX_MS
+    }
+
+    /// For people: the bound with its terms and when it was reached, and the
+    /// clock model at its worst.
+    pub fn lines(&self) -> Vec<String> {
+        let a = &self.align;
+        let when = |w: Option<(f64, f64)>| {
+            w.map_or(String::new(), |(t, f)| {
+                if f > 0.0 {
+                    format!(" at {t:.1} s ({f:.0} Hz)")
+                } else {
+                    // Before the sweep's first or after its last period.
+                    format!(" at {t:.1} s")
+                }
+            })
+        };
+        let mut v = vec![format!(
+            "sample times within {:.1} ms{}: timing fit {:.1} ms, clock model of `{}` {:.1} ms, motion devices {:.1} ms{}{}",
+            a.bound_ms,
+            when(self.worst),
+            a.fit_ms,
+            self.device,
+            a.clock_ms,
+            a.motion_ms,
+            a.motion_device
+                .as_ref()
+                .map_or(String::new(), |d| format!(" (`{d}`)")),
+            when(self.motion),
+        )];
+        if let Some((c, t, f)) = &self.clock {
+            v.push(format!(
+                "clock model of `{}` at its worst as the sweep ran: {:.1} ms{}, {} exchanges in its window, round trip {:.1} ms{}",
+                self.device,
+                c.uncertainty_s * 1e3,
+                when(Some((*t, *f))),
+                c.exchanges,
+                c.rtt_s * 1e3,
+                if c.suspect { ", widened after a break" } else { "" },
+            ));
+        }
+        if !self.trusted() {
+            v.push(format!(
+                "the sample times are in doubt ({}): the resonances are fitted to the height of the response alone{}",
+                a.dominant(&self.device),
+                self.remedy
+                    .as_ref()
+                    .map_or(String::new(), |r| format!("; {r}")),
+            ));
+        }
+        v
+    }
+}
+
+/// A clock model when its uncertainty was largest.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ClockWorst {
+    /// Its uncertainty, s.
+    pub uncertainty_s: f64,
+    /// Exchanges in its window.
+    pub exchanges: usize,
+    /// The latest round trips (their median), s.
+    pub rtt_s: f64,
+    /// Widened after a break in its window ([`ClockModel::suspect`]).
+    pub suspect: bool,
 }
 
 /// A finished measurement.
@@ -151,6 +283,8 @@ pub struct MeasureResult {
     /// Bound on the alignment of the samples with the commanded motion,
     /// ms (the stream fit, the clock models; section 15).
     pub alignment_ms: f64,
+    /// The same with its terms and when it was reached.
+    pub timing: SweepTiming,
 }
 
 impl Inner {
@@ -570,7 +704,7 @@ impl Machine {
         // Take the batches into the assembler; stop the excitation (once)
         // with a reason when the stream ends or loses too much.
         let mut clocks = ClockTrack::new(dev);
-        clocks.mark(&self.inner.lock(), clock.now());
+        clocks.mark(&self.inner.lock(), clock.now(), false);
         let mut take = |g: &mut Inner, stream: &mut AccelStream, moving: bool| -> Option<String> {
             let got = g.devs[dev].client.take_accel();
             if !got.is_empty() {
@@ -579,7 +713,7 @@ impl Machine {
             for b in got {
                 let _ = stream.push(&b);
             }
-            clocks.mark(g, clock.now());
+            clocks.mark(g, clock.now(), moving);
             if let Some(e) = stream.ended() {
                 return Some(stream_end_text(e));
             }
@@ -725,12 +859,22 @@ impl Machine {
                 "the excitation did not end in time (a bug)".into(),
             ));
         };
-        // The stream's last batches, then the stop.
-        clock.sleep(Duration::from_millis(100));
-        {
+        // The stream's last batches and the clock's answers after them, then
+        // the stop. The motion is over: whatever happens now only ends this
+        // early.
+        let whole = end.stop.is_none() && stopped.is_none();
+        let until = clock.now() + if whole { AFTER } else { DRAIN };
+        loop {
+            clock.sleep(POLL);
             let mut g = self.inner.lock();
             let _ = take(&mut g, &mut stream, false);
-            clocks.look_back(&g.devs[dev].clock);
+            if clock.now() >= until
+                || !matches!(g.state, State::Ready)
+                || g.abort.load(Ordering::SeqCst)
+            {
+                clocks.look_back(&g.devs[dev].clock);
+                break;
+            }
         }
         drop(hold);
         if let Some(why) = end.stop.as_ref().or(stopped.as_ref()) {
@@ -785,13 +929,44 @@ impl Machine {
             ));
             // The motion devices' clock models add their uncertainty (the
             // commanded motion's own time base).
-            align_bound(&g, dev, timed, clocks.motion.clone())
+            align_bound(&g, dev, timed.iter().copied(), clocks.motion.clone())
         };
-        // NaN refuses too.
         let align_ms = align.bound_ms;
-        if align_ms.partial_cmp(&ALIGN_MAX_MS) != Some(std::cmp::Ordering::Less) {
+        let at = |t: f64| (t, checked.schedule.frequency_at(t));
+        let at_instant = |i: Instant| at(pt(end.epoch, i));
+        let mut timing = SweepTiming {
+            device: check.device.clone(),
+            worst: align.worst.and_then(|i| rec.0.get(i)).map(|t| at(*t)),
+            clock: clocks.worst.map(|(when, c)| {
+                let (t, f) = at_instant(when);
+                (c, t, f)
+            }),
+            motion: clocks.motion_at.map(at_instant),
+            remedy: None,
+            align,
+        };
+        if !timing.trusted() {
+            timing.remedy = self.inner.lock().can_rate_hint(acc);
+        }
+        let samples = (0..rec.0.len())
+            .map(|i| SweepSample {
+                t: rec.0[i],
+                commanded: rec.2[i],
+                accel: rec.1[i],
+                fit_ms: timed[i].1 / tick_rate * 1e3,
+                clock_ms: timed[i].2 * 1e3,
+            })
+            .collect();
+        progress(MeasureProgress::Recorded(Arc::new(SweepRecording {
+            check: check.clone(),
+            samples,
+            timing: timing.clone(),
+        })));
+        // NaN refuses too.
+        if align_ms.partial_cmp(&ALIGN_LIMIT_MS) != Some(std::cmp::Ordering::Less) {
+            let align = &timing.align;
             return Err(with_hint(format!(
-                "the accelerometer's samples cannot be lined up with the motion within {ALIGN_MAX_MS} ms (bound {align_ms:.1} ms: {}; fit {:.1} ms, clock model {:.1} ms, motion devices {:.1} ms); no result",
+                "the accelerometer's samples cannot be lined up with the motion within {ALIGN_LIMIT_MS} ms (bound {align_ms:.1} ms: {}; fit {:.1} ms, clock model {:.1} ms, motion devices {:.1} ms); no result",
                 align.dominant(&check.device),
                 align.fit_ms,
                 align.clock_ms,
@@ -803,15 +978,23 @@ impl Machine {
             accel: &rec.1,
             commanded: &rec.2,
         };
-        let opts = Options::new(check.band.0, check.band.1);
-        let result = resonance::analyse(check.axis, &rec_ref, &opts)
-            .map_err(|r| with_hint(r.to_string()))?;
+        let mut opts = Options::new(check.band.0, check.band.1);
+        if !timing.trusted() {
+            opts = opts.by_magnitude();
+        }
+        let mut response = None;
+        let result = resonance::analyse_keeping(check.axis, &rec_ref, &opts, &mut response);
+        if let Some(plot) = response {
+            progress(MeasureProgress::Response(plot));
+        }
+        let result = result.map_err(|r| with_hint(r.to_string()))?;
         Ok(MeasureResult {
             check,
             samples: rec.0.len(),
             lost,
             overflows: stream.overflows().len(),
             alignment_ms: align_ms,
+            timing,
             result,
         })
     }
@@ -927,6 +1110,8 @@ pub struct AlignBound {
     /// First sample index of the stretch that held the worst sample
     /// (`None`: no sample).
     pub stretch_from: Option<u64>,
+    /// Which of the samples was the worst, by its place among them.
+    pub worst: Option<usize>,
 }
 
 impl AlignBound {
@@ -985,6 +1170,10 @@ pub(crate) struct ClockTrack {
     /// The largest clock uncertainty so far of a device that moves X or Y, s
     /// (a sweep moves nothing else, whatever the extruder's device is).
     pub motion: (f64, Option<String>),
+    /// When that was.
+    motion_at: Option<Instant>,
+    /// The accelerometer device's model at its worst, before any look back.
+    worst: Option<(Instant, ClockWorst)>,
 }
 
 impl ClockTrack {
@@ -993,19 +1182,37 @@ impl ClockTrack {
             dev,
             marks: Vec::new(),
             motion: (0.0, None),
+            motion_at: None,
+            worst: None,
         }
     }
 
     /// Note the models at `now`. Before the first sample, and then every few
-    /// ten ms to after the last.
-    pub fn mark(&mut self, g: &Inner, now: Instant) {
-        self.note(&g.devs[self.dev].clock, now);
+    /// ten ms to after the last. `moving`: motion is being committed, so that
+    /// the models as they are now count for it.
+    pub fn mark(&mut self, g: &Inner, now: Instant, moving: bool) {
+        let c = &g.devs[self.dev].clock;
+        self.note(c, now);
+        if !moving {
+            return;
+        }
+        let u = c.uncertainty(now).as_secs_f64();
+        if self.worst.is_none_or(|w| w.1.uncertainty_s < u) {
+            let w = ClockWorst {
+                uncertainty_s: u,
+                exchanges: c.len(),
+                rtt_s: c.recent_rtt().unwrap_or_default().as_secs_f64(),
+                suspect: c.suspect(),
+            };
+            self.worst = Some((now, w));
+        }
         // What is committed now moves up to a horizon later.
         let m = motion_clock(g, self.dev, now + g.opts.queue.horizon, |c| {
             c[0] != 0.0 || c[1] != 0.0
         });
         if m.0 > self.motion.0 {
             self.motion = m;
+            self.motion_at = Some(now);
         }
     }
 
@@ -1100,13 +1307,15 @@ pub(crate) fn align_bound(
     let mut worst = 0.0f64;
     let (mut fit_s, mut clock_s) = (0.0f64, 0.0f64);
     let mut stretch_from = None;
-    for (from, err_ticks, clock) in samples {
+    let mut at = None;
+    for (i, (from, err_ticks, clock)) in samples.into_iter().enumerate() {
         let f = err_ticks / tick_rate + COUNT_TO_READ_S;
         let c = clock + one_way;
         // As `f64::max`: a NaN never becomes the worst.
         if f + c > worst {
             (worst, fit_s, clock_s) = (f + c, f, c);
             stretch_from = Some(from);
+            at = Some(i);
         } else if stretch_from.is_none() && !(f + c).is_nan() {
             stretch_from = Some(from);
         }
@@ -1118,6 +1327,7 @@ pub(crate) fn align_bound(
         motion_ms: motion_s * 1e3,
         motion_device,
         stretch_from,
+        worst: at,
     }
 }
 
@@ -1141,6 +1351,7 @@ mod align_tests {
             motion_ms: motion,
             motion_device: Some("mcu".into()),
             stretch_from: Some(0),
+            worst: Some(0),
         }
     }
 

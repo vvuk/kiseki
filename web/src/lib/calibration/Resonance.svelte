@@ -15,7 +15,7 @@
   import { LOW_Z, RAISED_Z, sidewaysText } from '../control/homing';
   import ConfigText from './ConfigText.svelte';
   import ResonancePlot from './ResonancePlot.svelte';
-  import { hasMissing, plotModel } from './resonance-plot';
+  import { hasMissing, plotModel, responseModel } from './resonance-plot';
   import { AXES, CHECK_TTL_MS, SWEEP_HZ, lastView, pctText, type Axis, type ResonanceView } from './resonance-view.svelte';
   import Steps, { type Done } from './Steps.svelte';
 
@@ -70,6 +70,10 @@
   const best = $derived<ResonanceCandidate | null>(r?.candidates[r.suggested] ?? null);
   /** The plot is rebuilt only for a new result. */
   const model = $derived(r ? plotModel(r) : null);
+  /** What the latest run measured when it gave no result. */
+  const response = $derived(v.kind === 'failed' ? v.response : null);
+  const responsePlot = $derived(response ? responseModel(response) : null);
+  const samples = $derived(view.last?.[a].samples ?? 0);
   const inForce = $derived(d?.shaper[a] ?? null);
 
   const measureWhy = $derived(!free ? 'A request is in flight' : (blockedMeasure ?? view.unavailableWhy(a)));
@@ -210,11 +214,24 @@
       {#if v.kind === 'failed'}
         <p class="banner warn" role="status" data-testid={`failed-${a}`}>{U(a)}: the latest run gave no result: {v.error}</p>
       {/if}
+      {#if response && responsePlot}
+        <div data-testid={`response-${a}`}>
+          <ResonancePlot model={responsePlot} label={`Measured frequency response of ${U(a)} in the latest run, ${response.band[0]} to ${response.band[1]} Hz`} />
+        </div>
+        <details>
+          <summary>The figures of this run</summary>
+          <ul>{#each response.output as l, i (i)}<li>{l}</li>{/each}</ul>
+        </details>
+      {/if}
+      {#if samples > 0}
+        <div class="row"><button class="btn" data-testid={`save-samples-${a}`} disabled={view.saving || !view.linked} onclick={() => void view.saveSamples(a)}>{view.saving ? 'Fetching the samples…' : 'Save the samples (CSV)'}</button></div>
+        {#if view.saveError[a]}<p class="banner warn" role="status" data-testid={`save-error-${a}`}>The samples were not saved: {view.saveError[a]}</p>{/if}
+      {/if}
       {#if r}
         {#if old}<p class="muted" data-testid={`older-${a}`}>Below is an earlier run of {U(a)}, measured at {fmt(r.t_s, 0)} s. It cannot be applied: measure again.</p>{/if}
         {#if hasMissing(r)}<p class="banner warn" role="status" data-testid={`missing-${a}`}>Some values in the daemon's result are not numbers: they show as – and their points are left out of the plot.</p>{/if}
         {#if r.unresolved}
-          <p class="banner warn" role="status" data-testid={`unresolved-${a}`}>The resonances are poorly resolved: the remaining vibration is not known, so no shaper is offered. Check the accelerometer's mounting and measure again.</p>
+          <p class="banner warn" role="status" data-testid={`unresolved-${a}`}>{#if r.by_magnitude}The resonances were found from the height of the response alone, because the sample times or the phase could not be used. That cannot show a sensor that clips or a resonance above the range, so no shaper is offered to apply. Measure again, or put the config text below in your config and check with a test print.{:else}The resonances are poorly resolved: the remaining vibration is not known, so no shaper is offered. Check the accelerometer's mounting and measure again.{/if}</p>
         {:else if r.flagged}
           <p class="banner warn" role="status" data-testid={`flagged-${a}`}>No shaper reaches the 10 % target: the one with the least worst case is suggested. It is the best available, not a good one.</p>
         {/if}
@@ -236,7 +253,7 @@
         <p class="banner warn" role="status" data-testid={`apply-error-${a}`}>Apply refused: {ap.error}</p>
       {/if}
       <p class="muted" data-testid={`in-force-${a}`}>{inForce ? `In force on ${U(a)} now: ${inForce.type}${inForce.frequency !== null ? ` at ${fmt(inForce.frequency, 1)} Hz` : ''}.` : `No shaper is in force on ${U(a)}.`}</p>
-      {#if r && best && !old && !r.unresolved && ((ap?.ok && !ap.ok.saved) || ap?.error)}
+      {#if r && best && !old && (r.by_magnitude || (!r.unresolved && ((ap?.ok && !ap.ok.saved) || ap?.error)))}
         <ConfigText text={r.config_text} id={a} what={`The suggested shaper as config text, for the axis "${a}" block:`} />
       {/if}
       <div class="row">

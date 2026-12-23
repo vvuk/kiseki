@@ -669,10 +669,13 @@ pub(crate) fn resonance_result(
         ));
     }
     if a.unresolved {
-        output.push(
+        output.push(if a.by_magnitude {
+            "found from the height of the response alone, which cannot show a sensor that clips or a resonance above the range: the remaining vibration is not certain; check with a test print"
+                .into()
+        } else {
             "the resonances are poorly resolved: the remaining vibration is not known; check with a test print"
-                .into(),
-        );
+                .into()
+        });
     } else if a.flagged {
         output.push(
             "no shaper reaches the 10 % target: the one with the least worst case is suggested"
@@ -683,6 +686,13 @@ pub(crate) fn resonance_result(
         "{} samples, {} lost, {} FIFO overflows, alignment within {:.1} ms, scale {:.2}",
         r.samples, r.lost, r.overflows, r.alignment_ms, a.orientation.scale
     ));
+    output.extend(r.timing.lines());
+    if a.by_magnitude && r.timing.trusted() {
+        output.push(
+            "the phase of the response did not fit (sample times that wander do that, and so does a sensor that clips): the resonances are fitted to its height alone"
+                .into(),
+        );
+    }
     output.push(
         if a.unresolved {
             "not in force; as config text:".into()
@@ -720,14 +730,90 @@ pub(crate) fn resonance_result(
         lost: r.lost,
         overflows: r.overflows as u64,
         alignment_ms: r.alignment_ms,
-        plot: kiseki_api::ResonancePlot {
-            frequency: a.plot.frequency.clone(),
-            gain: a.plot.gain.clone(),
-            coherence: a.plot.coherence.clone(),
-            used: a.plot.used.clone(),
-            shaped: a.plot.shaped.clone(),
-        },
+        by_magnitude: a.by_magnitude,
+        plot: resonance_plot(&a.plot),
         output,
+    }
+}
+
+fn resonance_plot(p: &kiseki_machine::resonance::Plot) -> kiseki_api::ResonancePlot {
+    kiseki_api::ResonancePlot {
+        frequency: p.frequency.clone(),
+        gain: p.gain.clone(),
+        coherence: p.coherence.clone(),
+        used: p.used.clone(),
+        shaped: p.shaped.clone(),
+    }
+}
+
+/// The response of a sweep without a result.
+pub(crate) fn resonance_response(
+    p: &kiseki_machine::resonance::Plot,
+    r: &kiseki_machine::SweepRecording,
+) -> kiseki_api::ResonanceResponse {
+    let plot = resonance_plot(p);
+    let mut output = kiseki_api::text::resonance_gain_lines(&plot);
+    output.extend(r.timing.lines());
+    kiseki_api::ResonanceResponse {
+        band: [r.check.band.0, r.check.band.1],
+        plot,
+        output,
+    }
+}
+
+/// `resonance.data`: rows of a sweep that ended at `t_s`.
+pub(crate) fn resonance_data(
+    t_s: f64,
+    r: &kiseki_machine::SweepRecording,
+    p: &kiseki_api::ResonanceDataParams,
+) -> kiseki_api::ResonanceDataResult {
+    let c = &r.check;
+    let mut notes = vec![format!(
+        "resonance sweep of {}: {} to {} Hz, up to {} mm/s², `{}` on `{}` at {} Hz",
+        axis_name(c.axis).to_uppercase(),
+        c.band.0,
+        c.band.1,
+        c.max_accel,
+        c.accel,
+        c.device,
+        c.sample_rate
+    )];
+    notes.extend(r.timing.lines());
+    let round = |v: f64, k: f64| (v * k).round() / k;
+    kiseki_api::ResonanceDataResult {
+        axis: axis_name(c.axis),
+        t_s,
+        notes,
+        columns: [
+            "time_s",
+            "commanded_mm_s2",
+            "x_mm_s2",
+            "y_mm_s2",
+            "z_mm_s2",
+            "fit_error_ms",
+            "clock_error_ms",
+        ]
+        .map(String::from)
+        .to_vec(),
+        total: r.samples.len() as u64,
+        from: p.from,
+        rows: r
+            .samples
+            .iter()
+            .skip(usize::try_from(p.from).unwrap_or(usize::MAX))
+            .take(p.count.min(kiseki_api::RESONANCE_DATA_MAX) as usize)
+            .map(|s| {
+                vec![
+                    round(s.t, 1e7),
+                    round(s.commanded, 1e2),
+                    round(s.accel[0], 1e2),
+                    round(s.accel[1], 1e2),
+                    round(s.accel[2], 1e2),
+                    round(s.fit_ms, 1e4),
+                    round(s.clock_ms, 1e4),
+                ]
+            })
+            .collect(),
     }
 }
 

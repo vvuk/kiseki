@@ -638,6 +638,9 @@ struct Published {
     idle_released_at: Option<std::time::Instant>,
 }
 
+/// A sweep's samples and when it ended, daemon time, s.
+type KeptSweep = (f64, Arc<kiseki_machine::SweepRecording>);
+
 struct Shared {
     clock: Clock,
     /// The live G-code offset of the session:
@@ -737,6 +740,9 @@ struct Shared {
     /// The last resonance measurement per axis (`resonance.last`): kept in
     /// memory from the daemon's start; never held across a machine call.
     resonance: Mutex<kiseki_api::ResonanceLastResult>,
+    /// The samples of the latest sweep of X and Y that ran to its end, and
+    /// when it did (`resonance.data`).
+    sweeps: Mutex<[Option<KeptSweep>; 2]>,
     /// The last calibration per heater (`heater.last`), kept as
     /// `resonance` is.
     heaters: Mutex<kiseki_api::HeaterLastResult>,
@@ -1800,6 +1806,7 @@ impl Daemon {
             }),
             eddy: Mutex::new(EddyLive::default()),
             resonance: Mutex::new(kiseki_api::ResonanceLastResult::default()),
+            sweeps: Mutex::new([None, None]),
             heaters: Mutex::default(),
             accel_last: Mutex::new(None),
             accel_next: AtomicU64::new(1),
@@ -3821,6 +3828,21 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
         Call::ResonanceLast => {
             let r = lock(&s.resonance).clone();
             s.respond_ok(c, id, &r);
+        }
+        Call::ResonanceData(p) => {
+            let r = parse_axis(&p.axis, "resonance.data").and_then(|axis| {
+                match lock(&s.sweeps).get(axis.index()).cloned().flatten() {
+                    Some((t_s, rec)) => to_value(&convert::resonance_data(t_s, &rec, &p)),
+                    None => Err(ApiError::new(
+                        ErrorCode::Refused,
+                        format!(
+                            "resonance.data: no samples of {}: its latest run did not get to the end of the sweep, or there was none on this machine",
+                            axis.name().to_uppercase()
+                        ),
+                    )),
+                }
+            });
+            s.respond(c, Some(id), r);
         }
         Call::AccelData(p) => {
             let last = lock(&s.accel_last).clone();
@@ -6938,9 +6960,21 @@ impl CommandThread {
                 "resonance.measure: aborted (machine.abort) before it started",
             ));
         }
+        fn slot(
+            l: &mut kiseki_api::ResonanceLastResult,
+            axis: Option<kiseki_config::Axis>,
+        ) -> Option<&mut kiseki_api::ResonanceAxisLast> {
+            match axis {
+                Some(kiseki_config::Axis::X) => Some(&mut l.x),
+                Some(kiseki_config::Axis::Y) => Some(&mut l.y),
+                _ => None,
+            }
+        }
         let axis = p.axis.to_ascii_uppercase();
         let mut started = false;
         let mut step = -1.0f64;
+        let mut sweep: Option<Arc<kiseki_machine::SweepRecording>> = None;
+        let mut response = None;
         let r = m.resonance_measure(&q, &mut |pr| {
             if s.queue.lock().aborted || s.estopped_since(estop_seq) {
                 m.abort();
@@ -6948,6 +6982,14 @@ impl CommandThread {
             match pr {
                 kiseki_machine::MeasureProgress::Started(c) => {
                     started = true;
+                    // What is kept of a run without a result is the latest's.
+                    if let Some(k) = lock(&s.sweeps).get_mut(c.axis.index()) {
+                        *k = None;
+                    }
+                    if let Some(a) = slot(&mut lock(&s.resonance), q.axis) {
+                        a.response = None;
+                        a.samples = 0;
+                    }
                     let lines =
                         kiseki_api::text::resonance_check_lines(&convert::resonance_check(&c));
                     s.progress_event("resonance", &lines.join("; "));
@@ -6966,18 +7008,21 @@ impl CommandThread {
                         &format!("{axis}: analysing {samples} samples ({lost} lost)"),
                     );
                 }
+                kiseki_machine::MeasureProgress::Recorded(r) => {
+                    for l in r.timing.lines() {
+                        s.progress_event("resonance", &format!("{axis}: {l}"));
+                    }
+                    if let Some(k) = lock(&s.sweeps).get_mut(r.check.axis.index()) {
+                        *k = Some((s.t_s(), r.clone()));
+                    }
+                    if let Some(a) = slot(&mut lock(&s.resonance), q.axis) {
+                        a.samples = r.samples.len() as u64;
+                    }
+                    sweep = Some(r);
+                }
+                kiseki_machine::MeasureProgress::Response(p) => response = Some(p),
             }
         });
-        fn slot(
-            l: &mut kiseki_api::ResonanceLastResult,
-            axis: Option<kiseki_config::Axis>,
-        ) -> Option<&mut kiseki_api::ResonanceAxisLast> {
-            match axis {
-                Some(kiseki_config::Axis::X) => Some(&mut l.x),
-                Some(kiseki_config::Axis::Y) => Some(&mut l.y),
-                _ => None,
-            }
-        }
         match r {
             Ok(res) => {
                 let scv = m.config().kinematics.square_corner_velocity;
@@ -6998,6 +7043,10 @@ impl CommandThread {
                     s.progress_event("resonance", &format!("ended: {e}"));
                     if let Some(a) = slot(&mut lock(&s.resonance), q.axis) {
                         a.error = Some(e.to_string());
+                        a.response = response
+                            .as_ref()
+                            .zip(sweep.as_ref())
+                            .map(|(p, r)| convert::resonance_response(p, r));
                         a.cleared = false;
                     }
                 }
@@ -7105,7 +7154,12 @@ impl CommandThread {
             return Err(ApiError::new(
                 ErrorCode::Refused,
                 format!(
-                    "resonance.apply: the resonances of {name} were poorly resolved, so no figure backs a shaper; the config line is still shown by `resonance last {}` for you to judge and paste by hand",
+                    "resonance.apply: the resonances of {name} were {}, so no figure backs a shaper; the config line is still shown by `resonance last {}` for you to judge and paste by hand",
+                    if r.by_magnitude {
+                        "found from the height of the response alone"
+                    } else {
+                        "poorly resolved"
+                    },
                     p.axis.to_lowercase()
                 ),
             ));
@@ -7556,6 +7610,7 @@ fn clear_results(s: &Shared) {
             ..Default::default()
         };
     }
+    *lock(&s.sweeps) = [None, None];
     let mut l = lock(&s.resonance);
     let l = &mut *l;
     for a in [&mut l.x, &mut l.y] {

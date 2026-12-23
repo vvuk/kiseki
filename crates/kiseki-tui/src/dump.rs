@@ -998,6 +998,7 @@ pub fn fixture_resonance(axis: &str, t_s: f64) -> kiseki_api::ResonanceResult {
         lost: 0,
         overflows: 0,
         alignment_ms: 0.4,
+        by_magnitude: false,
         plot: kiseki_api::ResonancePlot {
             frequency: f.clone(),
             gain: g.clone(),
@@ -1091,6 +1092,8 @@ pub fn stage3_variants(
             x: kiseki_api::ResonanceAxisLast {
                 result: Some(fixture_resonance("x", 734.0)),
                 error: None,
+                response: None,
+                samples: 0,
                 cleared: false,
             },
             ..Default::default()

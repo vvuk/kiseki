@@ -1304,6 +1304,7 @@ const ACCESS: [(&str, &str); METHODS.len()] = [
     ("resonance.check", FREE),
     ("resonance.measure", "excite"),
     ("resonance.last", FREE),
+    ("resonance.data", "stream:accel"),
     ("resonance.apply", "motion"),
     ("machine.jog", "motion"),
     ("heater.set_target", "motion"),

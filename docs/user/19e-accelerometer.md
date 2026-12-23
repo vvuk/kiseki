@@ -71,7 +71,7 @@ X: mean +0.0000 g, rms 0.0041 g, raw -3 to 4, low zero bits 0
 Y: mean -0.0000 g, rms 0.0042 g, raw -4 to 4, low zero bits 0
 Z: mean +1.0000 g, rms 0.0041 g, raw 253 to 260, low zero bits 0
 ...
-alignment bound (`resonance.measure` refuses at 3 ms): 0.965 ms = ...
+alignment bound (`resonance.measure` leaves the phase out from 3 ms): 0.965 ms = ...
 ```
 
 Four things to look at:
@@ -82,8 +82,8 @@ Four things to look at:
   `low zero bits` only says how finely the sensor measures.
 * `lost`, `dropped` and `overflows` should be 0. If they are not, use a
   lower `--rate`.
-* The alignment bound must stay below 3 ms, or a measurement will be
-  refused.
+* The alignment bound should stay below 3 ms. Above it a measurement uses
+  only the height of the response, and at 20 ms it is refused.
 
 ## Measuring resonances
 
@@ -162,6 +162,8 @@ This run is from the simulator, with `--from 20 --to 70`.
 | length, corner | how long the shaper is and how much it rounds a corner; shorter is better |
 | `<- suggested` | the shortest shaper whose remaining and worst figures are both 10 % or less |
 | "no shaper reaches the 10 % target" | none does; the one with the smallest worst case is suggested |
+| `sample times within` | how far the time of a sample can be off at worst, what it is made of and when in the sweep that was |
+| `the sample times are in doubt`, `the phase of the response did not fit` | the resonances were found from the height of the response alone. The frequencies are usually right, but a sensor that clips or a resonance above the range would not show, so `apply` is refused: measure again, or judge the line yourself with a test print |
 | "(poorly resolved)" | a resonance the fit cannot pin down; if the prediction is then unknown the output says so, and a test print decides |
 
 The predicted vibration leaves out the ringing that comes from moving in
@@ -185,7 +187,8 @@ refused during a print. It uses the latest measurement of the axis:
 * If that measurement gave no result, because it was stopped or refused,
   `apply` is refused. It does not fall back to an older one; measure
   again.
-* If the resonances were poorly resolved, no figure backs the suggestion
+* If the resonances were poorly resolved, or found from the height of the
+  response alone, no figure backs the suggestion
   and `apply` is refused. Judge the line that `resonance last` shows, and
   write it into your config yourself if you want it.
 * If no shaper reaches the 10 % target, `apply` sets the best one and says
@@ -202,8 +205,9 @@ restarts. `last` and `apply` then say that the result was cleared.
   second. The toolhead stays where the stop leaves it, up to about 5 mm
   from the start on the default range, and the message says how far. The
   axes stay homed, there is no fault, and there is no result. If the
-  sweep had already finished, the message says so and the toolhead is back
-  at its start. **Stop the measurement** on the web page does the same.
+  sweep had already finished, the toolhead is back at its start; the
+  recording runs on for 2 s after that, and an abort then only ends it
+  early, so you still get the result. **Stop the measurement** on the web page does the same.
 * `ks estop` stops everything at once. Run `ks recover` afterwards.
 * Closing the client does not stop the measurement. It belongs to the
   daemon, and a second client sees it too.
@@ -213,12 +217,31 @@ wherever the measurement left the toolhead. `clear-queue` drops them, and
 `estop` cancels them. A print started during a measurement is refused;
 one sent before the measurement began runs after it.
 
+### A measurement without a result
+
+When the sweep ran to its end but gave no result, the measured response is
+kept. `ks resonance last` prints the highest gain in each 10 Hz, and the web
+interface and `ks-tui` plot it. A gain of 1 means the toolhead follows the
+motors exactly; a resonance is a peak clearly above that.
+
+The samples of the latest sweep of each axis are kept too, with or without
+a result. `ks resonance save x FILE` writes them to a CSV file, and so does
+**Save the samples (CSV)** on the web page. The first lines, which start
+with `#`, say what the sweep was and how well its sample times are known.
+The columns are the time in the sweep, the commanded acceleration, the three
+measured ones, and how far the time can be off by the sensor's own timing
+and by the board's clock. The next run of the axis replaces them, and they
+are cleared together with the results.
+
 ## Sample rates on CAN
 
 For a sensor on a CAN toolhead, use `sample-rate 1600` (the default) on a
 1 Mbit/s bus and 800 on a 500 kbit/s bus. Those are the rates known to
 fit. Above them, expect lost samples, or samples that arrive too late to
-be lined up with the motion, and a refused measurement. The message then
+be lined up well with the motion. Too many lost samples end the
+measurement. With samples that are only late it goes on from the height of
+the response alone, as `the sample times are in doubt` in the output says,
+and is refused only when they are off by 20 ms or more. The message then
 names the rate that fits your bus, for example "set resonance-test
 sample-rate to 800 (the highest rate known to fit a 500 kbit/s bus)".
 
@@ -249,6 +272,7 @@ empty where there is no value.
 | `ks resonance check X\|Y` | Says what a measurement would do. Nothing moves. |
 | `ks resonance measure X\|Y` | Measures one axis and suggests a shaper. |
 | `ks resonance last [X\|Y]` | Shows the latest results again. |
+| `ks resonance save X\|Y FILE` | Writes the samples of the axis's latest sweep to a CSV file. |
 | `ks resonance apply X\|Y [SHAPER]` | Uses a measured shaper from now on and saves it. |
 | `SET_INPUT_SHAPER` | Sets a shaper by hand ([Motion tuning](11-supported-gcode.md#motion-tuning)). |
 
@@ -273,7 +297,10 @@ start a measurement.
 | `this firmware image has no accelerometer` | Build the board's firmware with the accelerometer. |
 | `bus error`, `sent nothing for 500 ms` | Check the sensor's cable. |
 | `do not follow the motion`, `follows the motion at only` | Check that the sensor is fixed firmly to what moves, and check the wiring. |
-| `no resonance found between` | Widen the range, with `--from` and `--to`. |
+| `no resonance found`, `still rising at` | The axis resonates above the range. Widen it, at most to 150 Hz. |
+| `no resonance found`, `only a weak peak` | The axis hardly rings, so an input shaper would change little. |
+| `no resonance found`, `does not have the shape of a resonance` | Look at the response. Check for loose parts, and that the sensor is fixed firmly. |
+| `no resonance found`, `the response is flat` | The axis is stiff over this range. Widen it if it can be wider. |
 | `no usable response above` | Check the mounting, and try a higher `max-accel`. |
 | `check the accelerometer's range setting` | If you narrowed the range, the resonance may simply lie above it: measure the full range. |
 | `too many lost samples`, `cannot be lined up with the motion` | See [Sample rates on CAN](#sample-rates-on-can). |

@@ -1128,7 +1128,7 @@ a bare value below 10 is refused with a hint, and `speed 1.2%` means
 | `mesh [show\|calibrate\|clear]` | Show, measure or clear the bed mesh ([Z tilt and bed mesh](09-calibration.md#z-tilt-and-bed-mesh)). |
 | `probe-at X Y` | Measure the bed with the nozzle at X, Y. |
 | `eddy status\|start\|accept\|abort` | The eddy probe and its calibration ([Calibrating the eddy probe](19a-eddy-probe.md#calibrating-the-eddy-probe)). |
-| `resonance check\|measure X\|Y`, `resonance last [X\|Y]`, `resonance apply X\|Y [SHAPER]` | Measure resonances and apply a shaper ([Measuring resonances](19e-accelerometer.md#measuring-resonances)). |
+| `resonance check\|measure X\|Y`, `resonance last [X\|Y]`, `resonance save X\|Y FILE`, `resonance apply X\|Y [SHAPER]` | Measure resonances and apply a shaper ([Measuring resonances](19e-accelerometer.md#measuring-resonances)). |
 | `accel record NAME [--rate HZ] [--range G] [--seconds S] [FILE]` | Record an accelerometer at rest; nothing moves. |
 
 **Stopping and recovering**

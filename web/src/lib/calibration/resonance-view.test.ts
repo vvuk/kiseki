@@ -138,7 +138,7 @@ describe('measure', () => {
     await m;
     expect(r.view.measureError.y).toBe(refusal('measure-y-stopped').message);
     expect(r.view.measureError.y).toMatch(/aborted; the excitation stopped at 48 Hz and is at rest -?[\d.]+ mm from where it started \(position kept, no result\)/);
-    expect(lastView(r.view.last?.y)).toEqual({ kind: 'failed', error: refusal('measure-y-stopped').message, older: null });
+    expect(lastView(r.view.last?.y)).toEqual({ kind: 'failed', error: refusal('measure-y-stopped').message, older: null, response: null });
     r.view.stop();
   });
 
@@ -148,7 +148,7 @@ describe('measure', () => {
     expect(l.x.result).not.toBeNull();
     expect(l.x.error).toMatch(/measured scale is/);
     // ...and the page gets both, as `ks resonance last` prints them.
-    expect(lastView(l.x)).toEqual({ kind: 'failed', error: l.x.error, older: l.x.result });
+    expect(lastView(l.x)).toEqual({ kind: 'failed', error: l.x.error, older: l.x.result, response: null });
   });
 
   it('cleared and never measured are told apart', () => {

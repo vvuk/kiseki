@@ -922,7 +922,9 @@ action.
 **Calibration results.** `heater.calibrate` saves its result in the saved
 data and puts it in force; `resonance.measure` only measures.
 `heater.last` and `resonance.last` return the latest run per heater or
-axis; the daemon keeps them until the machine goes away. `heater.apply`
+axis, `resonance.last` with the measured response when that run gave no
+result, and `resonance.data` the samples of an axis's latest sweep; the
+daemon keeps them until the machine goes away. `heater.apply`
 (the standard or the aggressive PID gains) and `resonance.apply` (a shaper
 of the result) save and use what they are given. Both refuse when the
 latest run gave no result and while a job prints or is paused, and

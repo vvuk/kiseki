@@ -1585,6 +1585,22 @@ on the command thread; a `job.start` meanwhile is refused at intake; the
 abort flag is cleared when it returns. Config:
 [config.md](config.md) "Accelerometer and resonance test".
 
+**Analysis** (`resonance/`). The modes are fitted to the complex response
+`H` of the measured to the commanded acceleration, with a constant delay.
+Sample times that are off by a changing amount during the sweep bend the
+phase of `H` and hardly touch `|H|`. So the fit uses `|H|` alone
+(`Options::by_magnitude`) when the alignment bound (below) is 3 ms or more
+(`ALIGN_MAX_MS`), and also when the complex fit is poor and the one by
+magnitude is good with a much smaller misfit: then the phase was to blame.
+A clipping sensor and a mode above the range show in the phase only, and in
+`|H|` pass for a clean damped mode. So a result by magnitude is always
+`unresolved`, and `resonance.apply` refuses it. From 20 ms on
+(`ALIGN_LIMIT_MS`) `|H|` is not trusted either and there is no result. The
+stream runs on for 2 s after the sweep, because the clock answers after a
+moment tell most about it. What a sweep measured does not depend on the analysis: the samples
+(`resonance.data`) and the response (`resonance.last`) are kept when it
+refuses.
+
 ### Recording an accelerometer
 
 `ks accel record` streams one accelerometer with nothing moving, and its
@@ -1606,7 +1622,8 @@ summary shows whether a measurement would be accepted.
   clock uncertainty among the devices whose motors move X or Y. It
   includes 0.14 ms for the time between the device's count of the samples
   and its first read, which nothing shows. A measurement computes the same
-  bound, refuses above 3 ms and names the larger term. The accelerometer
+  bound and says when in the sweep it was reached (`SweepTiming`). It is a
+  worst case, mostly far above the real error. The accelerometer
   device's term can be lower than the most under "Clocks", because later
   clock answers tell more about a moment than those before it.
 * **CSV.** `sample` rows carry the sample's index, its device tick from

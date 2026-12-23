@@ -620,7 +620,7 @@ impl Machine {
         };
         let mut sample_clocks = |g: &Inner, clocks: &mut Vec<ClockSpan>| {
             let now = clock.now();
-            track.mark(g, now);
+            track.mark(g, now, true);
             let mut order: Vec<usize> = vec![dev];
             order.extend((0..g.devs.len()).filter(|&d| d != dev));
             for (i, d) in order.into_iter().enumerate() {

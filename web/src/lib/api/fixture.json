@@ -151,6 +151,7 @@
       "resonance.check",
       "resonance.measure",
       "resonance.last",
+      "resonance.data",
       "resonance.apply",
       "machine.jog",
       "heater.set_target",
@@ -755,7 +756,7 @@
   },
   "requests": {
     "accel.data": {
-      "id": 54,
+      "id": 55,
       "method": "accel.data",
       "params": {
         "count": 4096,
@@ -765,7 +766,7 @@
       }
     },
     "accel.record": {
-      "id": 53,
+      "id": 54,
       "method": "accel.record",
       "params": {
         "accel": "toolhead",
@@ -780,7 +781,7 @@
       "params": {}
     },
     "driver.reg.read": {
-      "id": 60,
+      "id": 61,
       "method": "driver.reg.read",
       "params": {
         "motor": "stepper-x",
@@ -788,7 +789,7 @@
       }
     },
     "driver.reg.write": {
-      "id": 61,
+      "id": 62,
       "method": "driver.reg.write",
       "params": {
         "motor": "stepper-x",
@@ -824,19 +825,19 @@
       "params": {}
     },
     "ext.data_dir": {
-      "id": 68,
+      "id": 69,
       "method": "ext.data_dir",
       "params": {}
     },
     "ext.restart": {
-      "id": 59,
+      "id": 60,
       "method": "ext.restart",
       "params": {
         "plugin": "tune"
       }
     },
     "ext.state.set": {
-      "id": 69,
+      "id": 70,
       "method": "ext.state.set",
       "params": {
         "values": {
@@ -1061,7 +1062,7 @@
       "params": {}
     },
     "motion.moves": {
-      "id": 65,
+      "id": 66,
       "method": "motion.moves",
       "params": {
         "moves": [
@@ -1070,7 +1071,7 @@
       }
     },
     "motion.position": {
-      "id": 58,
+      "id": 59,
       "method": "motion.position",
       "params": {}
     },
@@ -1130,7 +1131,7 @@
       "params": {}
     },
     "resonance.apply": {
-      "id": 52,
+      "id": 53,
       "method": "resonance.apply",
       "params": {
         "axis": "x",
@@ -1146,6 +1147,15 @@
         "f_max": 70.0,
         "f_min": 20.0,
         "max_accel": 4000.0
+      }
+    },
+    "resonance.data": {
+      "id": 52,
+      "method": "resonance.data",
+      "params": {
+        "axis": "x",
+        "count": 4096,
+        "from": 0
       }
     },
     "resonance.last": {
@@ -1165,7 +1175,7 @@
       }
     },
     "session.call": {
-      "id": 56,
+      "id": 57,
       "method": "session.call",
       "params": {
         "gcode": "G1 X10 F6000",
@@ -1190,14 +1200,14 @@
       }
     },
     "session.close": {
-      "id": 57,
+      "id": 58,
       "method": "session.close",
       "params": {
         "session": 1
       }
     },
     "session.open": {
-      "id": 55,
+      "id": 56,
       "method": "session.open",
       "params": {}
     },
@@ -1207,7 +1217,7 @@
       "params": {}
     },
     "stage.clear": {
-      "id": 63,
+      "id": 64,
       "method": "stage.clear",
       "params": {
         "motor": "stepper-x",
@@ -1216,7 +1226,7 @@
       }
     },
     "stage.configure": {
-      "id": 62,
+      "id": 63,
       "method": "stage.configure",
       "params": {
         "controls": {
@@ -1230,7 +1240,7 @@
       }
     },
     "stage.set": {
-      "id": 64,
+      "id": 65,
       "method": "stage.set",
       "params": {
         "controls": {
@@ -1246,14 +1256,14 @@
       "params": {}
     },
     "stream.close": {
-      "id": 67,
+      "id": 68,
       "method": "stream.close",
       "params": {
         "stream": 1
       }
     },
     "stream.open": {
-      "id": 66,
+      "id": 67,
       "method": "stream.open",
       "params": {
         "range": 16,
@@ -6379,13 +6389,66 @@
         1.6
       ]
     },
+    "resonance.data": {
+      "axis": "x",
+      "columns": [
+        "time_s",
+        "commanded_mm_s2"
+      ],
+      "from": 0,
+      "notes": [
+        "resonance sweep of X: 5 to 130 Hz"
+      ],
+      "rows": [
+        [
+          0.0,
+          12.5
+        ]
+      ],
+      "t_s": 812.5,
+      "total": 100000
+    },
     "resonance.last": {
       "x": {
         "cleared": false,
         "error": "resonance measurement: aborted",
+        "response": {
+          "band": [
+            5.0,
+            130.0
+          ],
+          "output": [
+            "measured gain, highest per 10 Hz: 1.41 at 89 Hz"
+          ],
+          "plot": {
+            "coherence": [
+              0.99,
+              0.99
+            ],
+            "frequency": [
+              47.0,
+              47.8
+            ],
+            "gain": [
+              6.0,
+              6.3
+            ],
+            "shaped": [
+              [
+                0.1,
+                0.05
+              ]
+            ],
+            "used": [
+              true,
+              true
+            ]
+          }
+        },
         "result": {
           "alignment_ms": 1.45,
           "axis": "x",
+          "by_magnitude": true,
           "candidates": [
             {
               "config_line": "input-shaper \"zv\" frequency=47.9 damping=0.08",
@@ -6428,7 +6491,7 @@
             -0.5,
             0.0
           ],
-          "flagged": false,
+          "flagged": true,
           "gain": 1.02,
           "lost": 0,
           "modes": [
@@ -6473,15 +6536,50 @@
           "suggested": 0,
           "t_s": 812.5,
           "tolerance": 0.05,
-          "unresolved": false
-        }
+          "unresolved": true
+        },
+        "samples": 100000
       },
       "y": {
         "cleared": false,
         "error": "resonance measurement: aborted",
+        "response": {
+          "band": [
+            5.0,
+            130.0
+          ],
+          "output": [
+            "measured gain, highest per 10 Hz: 1.41 at 89 Hz"
+          ],
+          "plot": {
+            "coherence": [
+              0.99,
+              0.99
+            ],
+            "frequency": [
+              47.0,
+              47.8
+            ],
+            "gain": [
+              6.0,
+              6.3
+            ],
+            "shaped": [
+              [
+                0.1,
+                0.05
+              ]
+            ],
+            "used": [
+              true,
+              true
+            ]
+          }
+        },
         "result": {
           "alignment_ms": 1.45,
           "axis": "x",
+          "by_magnitude": true,
           "candidates": [
             {
               "config_line": "input-shaper \"zv\" frequency=47.9 damping=0.08",
@@ -6524,7 +6622,7 @@
             -0.5,
             0.0
           ],
-          "flagged": false,
+          "flagged": true,
           "gain": 1.02,
           "lost": 0,
           "modes": [
@@ -6569,13 +6667,15 @@
           "suggested": 0,
           "t_s": 812.5,
           "tolerance": 0.05,
-          "unresolved": false
-        }
+          "unresolved": true
+        },
+        "samples": 100000
       }
     },
     "resonance.measure": {
       "alignment_ms": 1.45,
       "axis": "x",
+      "by_magnitude": true,
       "candidates": [
         {
           "config_line": "input-shaper \"zv\" frequency=47.9 damping=0.08",
@@ -6618,7 +6718,7 @@
         -0.5,
         0.0
       ],
-      "flagged": false,
+      "flagged": true,
       "gain": 1.02,
       "lost": 0,
       "modes": [
@@ -6663,7 +6763,7 @@
       "suggested": 0,
       "t_s": 812.5,
       "tolerance": 0.05,
-      "unresolved": false
+      "unresolved": true
     },
     "session.call": {
       "machine": "ready (motors enabled)",
