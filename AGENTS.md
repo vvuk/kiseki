@@ -261,9 +261,9 @@ told `no-fw-config` or `no-host`; add the other words when they apply:
   delta review only for safety-critical code (anything that can keep a
   heater or motor energised). A fix round squashes into the commits it
   corrects.
-- Reviewers are read-only, try to break the claims, write numbered
-  findings to a file, and report a short summary (verdict, counts, checks,
-  file path).
+- Reviewers are read-only, try to break the claims, and report a verdict
+  with numbered findings: in the reply when there is no blocker or major
+  and about five findings or fewer, otherwise in a file.
 - Every hardware-dependent claim gets an hwtest issue (`hwtest NNN: ...`,
   next free number, label `hwtest`, module `hardware-test`, a step in the
   printer's "Hardware tests: ..." plan, naming the implementation issue;
@@ -296,7 +296,15 @@ Roles are in `.claude/agents/`.
   the code it will touch. A brief for a bench build says "bench build",
   names the images and binaries to hand over, and asks for no gate run.
   Start a fresh agent once a builder's context passes about 200k tokens,
-  with a short handoff note and the review file.
+  with a short handoff note and the review findings (the file, or pasted).
+- Name a report file in a brief only when another agent will work from it
+  (a build to be reviewed, a fix round, a handoff). A review brief gives a
+  path for the case that the findings need a file; a bench brief always
+  names its results file, the record of the measurement. Pass the path on
+  without reading the file: decide from the reply. Read it only when you do
+  that work yourself or the reply is not enough to decide. Findings that
+  came in a reply go into the fixer's or delta reviewer's brief verbatim,
+  with their evidence.
 - Pass the check durations from reports on to the user.
 - **Physical bench work that the user watches is never a sub-agent's.**
   Anything where the user must be at the machine (enabling a driver,
@@ -328,14 +336,17 @@ Roles are in `.claude/agents/`.
   ends your turn early, so keep each call under about 150 s (compile
   first). Use the background otherwise only for a process something must
   talk to (a daemon under test), and stop it yourself.
-- Reports: the full report goes in the file your brief names; the reply is
-  a short summary (what the brief asks, exact check results with their
-  durations, commit ids, the file path), saying plainly what was not done
-  or not verified. Handoff and review notes go in
+- Reports: your reply is the report: what the brief asks, exact check
+  results with their durations, commit ids, and plainly what was not done
+  or not verified. Write a file only when the brief or your role file calls
+  for one; a path given for a case (a review whose findings need a file) is
+  used only in that case. The detail then goes in the file, and the reply
+  keeps the result, the commit ids, the check results with their durations,
+  what was not done or not verified, what needs a decision, and the path.
+  Handoff and review notes go in
   `~/proj/kiseki-docs/handoff/` outside the repo, never under `docs/`.
-  `explore` and `scout` write no file unless the brief asks for one: their
-  reply is the report. Send exactly one final message, as your last action,
-  with nothing of yours still running.
+  Send exactly one final message, as your last action, with nothing of
+  yours still running.
 
 <!-- lific:begin -->
 ## Issue tracking: Lific

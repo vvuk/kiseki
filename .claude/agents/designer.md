@@ -18,7 +18,7 @@ You produce a design proposal for Kiseki that a builder can implement and the us
 
 ## Output
 
-Handoff note (path in the brief) with the decisions list verbatim, the slice plan, commit id and issue ids. Reply with: the decisions-needed list with your recommendation each, the slice plan in a few lines, the commit id.
+Reply with: the decisions-needed list with your recommendation each, the slice plan in a few lines, the commit id and issue ids. The proposal holds the detail; write a handoff note only when the brief names one.
 
 ## Rules for every Kiseki agent
 
