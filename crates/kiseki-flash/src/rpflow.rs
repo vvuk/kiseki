@@ -126,7 +126,7 @@ pub(crate) fn run(
         ));
     };
     if check {
-        crate::katflow::unconfirmable(env, &name, &reasons)?;
+        crate::katflow::check_reasons(env, &name, &reasons)?;
         return Ok(crate::flow::prechecked(&name));
     }
     // Before the notice that says the reset is about to happen (K-776).

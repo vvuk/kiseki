@@ -40,8 +40,7 @@
 //! named by `--katapult-uuid`, and only when that UUID answers the query
 //! as another firmware's node (assumed, not verified: then no Klipper host
 //! holds it); its state is unknown and its identity unchecked, both
-//! confirmed, and the confirmation names that no Klipper host may run for
-//! the board; queried once more right before, then that firmware's reboot
+//! confirmed; queried once more right before, then that firmware's reboot
 //! request `[0x02, uuid]` and the flow of a board waiting in Katapult. A
 //! node that does not answer (perhaps a Klipper host gave it an id) is
 //! never asked to reboot. Traffic on node 128's ids during the first query
@@ -500,7 +499,7 @@ fn running(
         ));
     }
     if check {
-        crate::katflow::unconfirmable(env, name, &reasons)?;
+        crate::katflow::check_reasons(env, name, &reasons)?;
         return Ok(crate::flow::prechecked(name));
     }
     // Before the notice that says the reset is about to happen (K-776).
@@ -1372,8 +1371,7 @@ fn already_in(
 /// The node named by `--katapult-uuid` runs another firmware (Klipper)
 /// and answers the query, which is assumed (not verified, hardware test
 /// 419) to mean no host of its own holds it (K-925): its state is
-/// unknown, the confirmation names that no Klipper host may run for it,
-/// and its identity is unchecked (both confirmed as
+/// unknown and its identity is unchecked (both confirmed as
 /// elsewhere: a terminal, or `--katapult-uuid ... --yes
 /// --accept-unknown-state`); right before the request the query must still
 /// show it so; then `[0x02, uuid]`, the wait for Katapult under that UUID,
@@ -1390,11 +1388,9 @@ fn from_other_firmware(
     let naming = format!("--katapult-uuid {hex}");
     env.gap();
     env.notice(&format!(
-        "UUID {hex} answers on {iface} as another firmware (Klipper): it is asked to reboot into Katapult, then {}. \
-         Make sure no Klipper host runs for this board: rebooting it ends what it is doing (that such a board does not \
-         answer the query is assumed, not verified)",
-        if p.request.backup.is_some() { "read" } else { "written" }
+        "UUID {hex} answers on {iface} as another firmware (Klipper)"
     ));
+    env.notice(&format!("UUID {hex} will be asked to reboot into Katapult"));
     crate::backup::before_reset(p, env)?;
     let req = &p.request;
     if !env.interactive() && !(req.yes && req.accept_unknown_state) {
@@ -1413,16 +1409,11 @@ fn from_other_firmware(
         p,
         env,
         name,
-        &Known::Unknown(
-            "it runs another firmware (Klipper), whose state this tool cannot read; make sure no Klipper host runs for \
-             this board: rebooting it ends what it is doing"
-                .into(),
-        ),
+        &Known::Unknown("it runs another firmware (Klipper)".into()),
     )?;
     let identity = confirm::decide(env, req.yes, true, &naming, name, UNCHECKED_UUID)?;
     crate::flow::stop_if_interrupted(env, name)?;
     if !reasons.is_empty() || identity == confirm::Unchecked::Ask {
-        env.gap();
         for c in &reasons {
             env.notice(c);
         }

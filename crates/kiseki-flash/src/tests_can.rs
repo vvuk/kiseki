@@ -1767,15 +1767,34 @@ fn klipper_board_confirmation() {
     e.answer = false;
     let named = Request {
         katapult_uuid: Some(uuid()),
+        no_backup: true,
         ..Request::default()
     };
     let f = run_req(&mut e, "vcan-test96", named.clone()).unwrap_err();
     assert_eq!(f.kind, ExitKind::Refused);
     assert_eq!(e.asked, 1, "one question for both");
     assert!(
-        e.said("State unknown: it runs another firmware"),
+        e.said("the state of 'tool' is unknown: it runs another firmware (Klipper)"),
         "{:#?}",
         e.log
+    );
+    // The whole text before the question (user, K-1399).
+    let hex = uuid_hex(&uuid());
+    let at = e
+        .log
+        .iter()
+        .rposition(|l| l.contains("as another firmware (Klipper)"))
+        .unwrap();
+    let said: Vec<&str> = e.log[at..].iter().map(String::as_str).collect();
+    assert_eq!(
+        said,
+        [
+            format!("UUID {hex} answers on vcan-test96 as another firmware (Klipper)").as_str(),
+            format!("UUID {hex} will be asked to reboot into Katapult").as_str(),
+            "No backup of its firmware is taken before the write (--no-backup)",
+            "the state of 'tool' is unknown: it runs another firmware (Klipper)",
+            "? Continue?",
+        ]
     );
     assert!(o.lock().unwrap().reboot_requests.is_empty());
     assert!(e.b.node.lock().unwrap().dev.commands.is_empty());
@@ -1945,13 +1964,10 @@ fn klipper_board_one_flag_on_a_terminal_asks_once() {
         let f = run_req(&mut e, "vcan-test104", r).unwrap_err();
         assert_eq!(f.kind, ExitKind::Refused, "{}", f.message);
         assert_eq!(e.asked, 1, "yes={yes} accept={accept}: {:#?}", e.log);
-        assert!(e.said("State unknown: it runs another firmware"));
+        let state = "the state of 'tool' is unknown: it runs another firmware (Klipper)";
+        let n = e.log.iter().filter(|l| l.contains(state)).count();
+        assert_eq!(n, 1, "said once: {:#?}", e.log);
         assert_eq!(e.said("--accept-unknown-state: continuing"), accept);
-        assert!(
-            e.said("no Klipper host runs for this board"),
-            "{:#?}",
-            e.log
-        );
         assert!(o.lock().unwrap().reboot_requests.is_empty());
     }
 }

@@ -161,14 +161,28 @@ const UNCHECKED_TOUCHED: &str =
     "only Katapult's chip family and application start are checked, after the touch and CONNECT";
 
 /// The refusal of [`confirm_reset`] when something must be confirmed and
-/// there is no terminal to ask (a pre-check's too, `flow::precheck`).
-pub(crate) fn unconfirmable(env: &dyn Env, name: &str, reasons: &[String]) -> Result<(), Failure> {
+/// there is no terminal to ask (a pre-check's too, [`check_reasons`]).
+fn unconfirmable(env: &dyn Env, name: &str, reasons: &[String]) -> Result<(), Failure> {
     if !reasons.is_empty() && !env.interactive() {
         return Err(Failure::refused(
             Message::error(format!("{name}: not confirmed and no terminal to ask"))
                 .help("run it on a terminal, or with --accept-unknown-state")
                 .list("To confirm", reasons.to_vec()),
         ));
+    }
+    Ok(())
+}
+
+/// A pre-check's end: [`unconfirmable`], and on a terminal what the run
+/// itself will ask about.
+pub(crate) fn check_reasons(
+    env: &mut dyn Env,
+    name: &str,
+    reasons: &[String],
+) -> Result<(), Failure> {
+    unconfirmable(env, name, reasons)?;
+    for c in reasons {
+        env.notice(c);
     }
     Ok(())
 }
@@ -283,7 +297,7 @@ pub(crate) fn run(
         serial.as_deref(),
     )?;
     if check {
-        unconfirmable(env, &name, &reasons)?;
+        check_reasons(env, &name, &reasons)?;
     } else {
         // Before the notice that says the reset is about to happen (K-776).
         crate::flow::stop_if_interrupted(env, &name)?;

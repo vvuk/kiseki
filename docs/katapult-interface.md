@@ -626,14 +626,15 @@ matched by chip suffix; only when that UUID answers the query as the other
 firmware (assumed, not verified: then no host of its own holds it),
 queried again right before the request; with the board's state unknown
 and its identity unchecked, both confirmed (a terminal, or `--yes
---accept-unknown-state`), the confirmation naming that no Klipper host
-may run for the board. A node that does not answer is never sent the
-request. Every `--katapult-uuid` run watches `0x200`/`0x201` during its
-first query and one more query wait, and refuses with nothing sent but the
-query if a frame appears there. A silent UUID (a Katapult node still
-holding an id, or a node another firmware's host holds) still gets the
-set-id and GET_CANBUS_ID on `0x200`, never `[0x02, ...]`; that this is
-harmless to the other firmware rests on the two assumptions above.
+--accept-unknown-state`). That no Klipper host may run for the board is
+in the user guide, not in the question. A node that does not answer is
+never sent the request. Every `--katapult-uuid` run watches
+`0x200`/`0x201` during its first query and one more query wait, and
+refuses with nothing sent but the query if a frame appears there. A
+silent UUID (a Katapult node still holding an id, or a node another
+firmware's host holds) still gets the set-id and GET_CANBUS_ID on
+`0x200`, never `[0x02, ...]`; that this is harmless to the other
+firmware rests on the two assumptions above.
 
 ### fasthash64 and the CAN UUID: user-provided description (2026-12-02)
 

@@ -1654,7 +1654,7 @@ fn a_board_that_runs_other_firmware_is_reset_by_the_touch_and_written() {
     assert!(pos("identify") < pos("touch /dev/ttyACM0"));
     assert!(pos("touch /dev/ttyACM0") < pos("open katapult /dev/ttyACM1"));
     for want in [
-        "State unknown: /dev/ttyACM0 does not answer Identify",
+        "is unknown: /dev/ttyACM0 does not answer Identify",
         "/dev/ttyACM0 does not answer Identify and is not in Katapult",
         "Which board is on /dev/ttyACM0 is not checked",
         "No other host (Klipper or another) may be using this board",

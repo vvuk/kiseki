@@ -1260,6 +1260,10 @@ fn a_klipper_uart_board_needs_the_confirmation() {
             e.message.to_string().contains("--accept-unknown-state"),
             "{e}"
         );
+        assert!(
+            e.message.to_string().contains("no Klipper host may run"),
+            "{e}"
+        );
         assert!(!f.klipper.borrow().rebooted);
         assert_only_identify(&f);
     }

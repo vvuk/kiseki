@@ -45,7 +45,7 @@ use crate::flow::{
     stop_if_interrupted,
 };
 use crate::katapult::client::{Client, KError, Port, Retry};
-use crate::katflow::{confirm_reset, in_bootloader, layout_note, unconfirmable, write_session};
+use crate::katflow::{check_reasons, confirm_reset, in_bootloader, layout_note, write_session};
 use crate::{Failure, Finding, FlashPlan, Method, Request, Target};
 use kiseki_link::owner::{self, Claim};
 use kiseki_proto::SCHEMA_HASH;
@@ -667,7 +667,7 @@ fn running(
         None,
     )?;
     if check {
-        unconfirmable(env, name, &reasons)?;
+        check_reasons(env, name, &reasons)?;
         return Ok(prechecked(name));
     }
     // Before the notice that says the reset is about to happen (K-776).
@@ -717,23 +717,7 @@ fn from_klipper(
     check: bool,
 ) -> Result<String, Failure> {
     let req = &p.request;
-    let (reasons, _) = check_known(
-        p,
-        env,
-        name,
-        &Known::Unknown(
-            "it runs Klipper, whose state this tool cannot read; make sure no Klipper host runs for this board: the \
-             request resets it whatever it is doing"
-                .into(),
-        ),
-    )?;
-    if check {
-        unconfirmable(env, name, &reasons)?;
-        // The backup's directory, as before the request below.
-        crate::backup::check_dir(p)?;
-        return Ok(prechecked(name));
-    }
-    if !env.interactive() && !(req.yes && req.accept_unknown_state) {
+    if !env.interactive() && !((req.yes || check) && req.accept_unknown_state) {
         return Err(Failure::refused(
             Message::error(format!(
                 "{name}: {path} runs Klipper, so its state is unknown, no Klipper host may run for it, Katapult must be \
@@ -745,6 +729,13 @@ fn from_klipper(
                  supported, with --yes --accept-unknown-state",
             ),
         ));
+    }
+    let (reasons, _) = check_known(p, env, name, &Known::Unknown("it runs Klipper".into()))?;
+    if check {
+        check_reasons(env, name, &reasons)?;
+        // The backup's directory, as before the request below.
+        crate::backup::check_dir(p)?;
+        return Ok(prechecked(name));
     }
     stop_if_interrupted(env, name)?;
     env.gap();

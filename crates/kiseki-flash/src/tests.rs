@@ -960,7 +960,7 @@ fn unknown_state_non_interactive_refuses_interactive_asks() {
     assert_eq!(
         f.log()
             .iter()
-            .filter(|l| l.contains("the state of mcu is unknown"))
+            .filter(|l| l.contains("the state of 'mcu' is unknown"))
             .count(),
         1,
         "{:?}",

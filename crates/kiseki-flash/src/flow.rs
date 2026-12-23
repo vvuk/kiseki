@@ -622,8 +622,11 @@ pub(crate) fn check_known(
         }
         Known::Unknown(why) => {
             unknown_state = true;
-            env.notice(&format!("State unknown: {why}"));
+            // Said once: here when a flag accepts it, else with the question
+            // (or in the refusal).
+            let unknown = format!("the state of '{name}' is unknown: {why}");
             if req.accept_unknown_state {
+                env.notice(&unknown);
                 env.notice("--accept-unknown-state: continuing");
             } else if !env.interactive() {
                 // Refused before the probe is touched at all. With the
@@ -652,7 +655,7 @@ pub(crate) fn check_known(
                     )),
                 ));
             } else {
-                confirm.push(format!("the state of {name} is unknown ({why})"));
+                confirm.push(unknown);
             }
         }
     }
@@ -854,6 +857,8 @@ fn probe_rest(
         t.probe_chip()
     );
     env.line(&l);
+    // The probe's question below is asked by the run only.
+    let state_reasons = confirm.len();
     match &identity {
         Ok(_) => env.line(&format!("Identity checked: the chip behind it is {name}")),
         Err(why) => {
@@ -894,6 +899,9 @@ fn probe_rest(
         ));
     }
     if check {
+        for c in &confirm[..state_reasons] {
+            env.notice(c);
+        }
         return Ok(prechecked(&name));
     }
     if !confirm.is_empty() {
