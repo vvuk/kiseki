@@ -31,12 +31,13 @@ pub fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// The fixture Ender with three plugins: `tune` (needs motion), `regs`
-/// (motion and driver-registers) and `reader` (nothing).
+/// The fixture Ender with four plugins: `tune` (needs motion), `regs`
+/// (motion and driver-registers), `writer` (motion and driver-write) and
+/// `reader` (nothing).
 pub fn config(tag: &str, keep: u32) -> PrinterConfig {
     let dir = std::env::temp_dir().join(format!("kiseki-ext-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    for d in ["tune", "regs", "reader"] {
+    for d in ["tune", "regs", "writer", "reader"] {
         std::fs::create_dir_all(dir.join(d)).unwrap();
     }
     std::fs::write(
@@ -74,6 +75,15 @@ command "REGS"
     )
     .unwrap();
     std::fs::write(
+        dir.join("writer/plugin.kdl"),
+        r#"plugin "writer" version="1.0" api=0 license="MPL-2.0"
+extension exec="writer"
+needs "motion" "driver-write"
+command "WRITE"
+"#,
+    )
+    .unwrap();
+    std::fs::write(
         dir.join("top.kdl"),
         format!(
             r#"format-version 1
@@ -82,6 +92,7 @@ plugin "tune" path="tune" {{
     keep {keep}
 }}
 plugin "regs" path="regs"
+plugin "writer" path="writer"
 plugin "reader" path="reader"
 gcode-macro "AROUND" {{
     gcode """
@@ -89,6 +100,9 @@ gcode-macro "AROUND" {{
         TUNE N=2 MODE=macro
         ECHO after
         """
+}}
+gcode-macro "TOFF" {{
+    gcode "SET_TMC_FIELD STEPPER=stepper-x FIELD=toff VALUE=3"
 }}
 gcode-macro "PARK" {{
     gcode """
@@ -1570,7 +1584,7 @@ fn a_line_that_does_what_another_word_names_is_refused() {
         for (l, w) in [
             (
                 "SET_TMC_FIELD STEPPER=stepper-x FIELD=toff VALUE=3",
-                "driver-registers",
+                "driver-write",
             ),
             ("M999", "not open to plugins"),
         ] {

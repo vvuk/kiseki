@@ -574,8 +574,9 @@ run or hold current, and Kiseki does not check its contents:
   a restart of the daemon. Only the loss of the driver's supply brings the
   default wave back.
 
-That the word `driver-registers` alone lets a plugin do this is PROPOSED,
-pending the user.
+A plugin therefore needs a word of its own to write, `driver-write`; the
+word to read, `driver-registers`, does not allow it
+([config.md](config.md#plugins)). Other clients need no word.
 
 ### Homing
 

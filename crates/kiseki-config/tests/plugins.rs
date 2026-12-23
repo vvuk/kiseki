@@ -142,6 +142,27 @@ fn the_example_sim_config_loads_with_its_plugin() {
     );
 }
 
+/// What `ks-printer check` shows of the two driver words.
+#[test]
+fn reading_and_writing_driver_registers_are_two_needs() {
+    let summary = |tag: &str, word: &str| {
+        let m = format!("plugin \"tune\" version=\"1\" api=0 license=\"MIT\"\nneeds \"{word}\"");
+        let c = load(tag, "plugin \"tune\" path=\"p\"", &[("p/plugin.kdl", &m)]).unwrap();
+        assert_eq!(c.plugins[0].manifest.needs[0].word(), word);
+        c.summary()
+    };
+    let s = summary("needs-read", "driver-registers");
+    assert!(s.contains("needs: reads stepper driver registers"), "{s}");
+    assert!(!s.contains("writes stepper"), "{s}");
+    let s = summary("needs-write", "driver-write");
+    assert!(
+        s.contains("needs: writes stepper driver registers (a microstep table can heat a motor")
+            && s.contains("until the motor supply is off)")
+            && !s.contains("reads stepper"),
+        "{s}"
+    );
+}
+
 #[test]
 fn options_are_checked_against_the_manifest() {
     let c = with_tune("opts-ok", "label \"a\"\nkeep 20", "").unwrap();

@@ -9,7 +9,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
 use crate::ext::{Rig, close, in_session, line, open, root, run};
-use crate::standin::{idle, move_x};
+use crate::standin::{self, idle, move_x};
 use kiseki_api::driver::{
     DriverRegReadParams, DriverRegResult, DriverRegWriteParams, MotorChange, MotorsEvent,
 };
@@ -20,7 +20,7 @@ use kiseki_api::{
 };
 use kiseki_config::{LoadOptions, PrinterConfig};
 use kiseki_machine::sim::SimOptions;
-use kiseki_printer::{Daemon, DaemonOptions, LocalClient};
+use kiseki_printer::{Daemon, DaemonOptions, HostLimits, LocalClient};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -196,18 +196,71 @@ fn in_a_job_only_the_jobs_own_command_reads() {
     result(c.call(read("stepper-x")));
 }
 
+const SET_TOFF: &str = "SET_TMC_FIELD STEPPER=stepper-x FIELD=toff VALUE=3";
+const SG_TUNE: &str = "STALLGUARD_TUNE AXIS=x";
+
+fn names_the_word(r: Result<Value, ApiError>, word: &str) {
+    let e = r.unwrap_err();
+    assert_eq!(e.code, ErrorCode::Forbidden, "{}", e.message);
+    let says = format!("does not say needs \"{word}\"");
+    assert!(e.message.contains(&says), "{}", e.message);
+}
+
+/// A write that got as far as the machine: this driver has no table.
+fn reached_the_machine(r: Result<Value, ApiError>) {
+    let e = r.unwrap_err();
+    assert_eq!(e.code, ErrorCode::Refused, "{}", e.message);
+    assert!(e.message.contains("not open to writes"), "{}", e.message);
+}
+
+/// Reading and writing are words of their own, and neither includes the
+/// other.
 #[test]
 fn a_plugin_needs_the_word_for_it() {
     let (r, c) = Rig::up(73, "regs-needs", &[]);
     r.host("reader", |h, _| {
-        for call in [read("stepper-x"), write("stepper-x", 0x60, 0)] {
-            let e = h.call(call).unwrap_err();
-            assert_eq!(e.code, ErrorCode::Forbidden);
-            assert!(e.message.contains("driver-registers"), "{}", e.message);
+        names_the_word(h.call(read("stepper-x")), "driver-registers");
+        names_the_word(h.call(write("stepper-x", 0x60, 0)), "driver-write");
+        Ok(vec!["ok".into()])
+    });
+    r.host("regs", |h, _| {
+        result(h.call(read("stepper-x")));
+        names_the_word(h.call(write("stepper-x", 0x60, 0)), "driver-write");
+        names_the_word(h.call(line(SET_TOFF)), "driver-write");
+        names_the_word(h.gcode(SET_TOFF).map(|_| Value::Null), "driver-write");
+        if let Err(e) = h.gcode(SG_TUNE) {
+            assert_ne!(e.code, ErrorCode::Forbidden, "{}", e.message);
         }
         Ok(vec!["ok".into()])
     });
-    assert_eq!(run(&c, "PEEK").unwrap(), ["ok"]);
+    r.host("writer", |h, _| {
+        names_the_word(h.call(read("stepper-x")), "driver-registers");
+        names_the_word(h.gcode(SG_TUNE).map(|_| Value::Null), "driver-registers");
+        reached_the_machine(h.call(write("stepper-x", 0x60, 0)));
+        h.gcode(SET_TOFF).map_err(|e| e.message)?;
+        Ok(vec!["ok".into()])
+    });
+    for command in ["PEEK", "REGS", "WRITE"] {
+        assert_eq!(run(&c, command).unwrap(), ["ok"], "{command}");
+    }
+    drop(r);
+}
+
+/// The words are for plugins: a client needs none, and a macro is the
+/// printer owner's, whoever calls it.
+#[test]
+fn clients_and_macros_need_no_word_to_write() {
+    let (r, c) = Rig::up(76, "regs-no-word", &[]);
+    reached_the_machine(c.call(write("stepper-x", 0x60, 0)));
+    run(&c, SET_TOFF).unwrap();
+    run(&c, "TOFF").unwrap();
+    // `tune` has `motion` alone.
+    r.host("tune", |h, _| {
+        names_the_word(h.gcode(SET_TOFF).map(|_| Value::Null), "driver-write");
+        h.gcode("TOFF").map_err(|e| e.message)?;
+        Ok(vec!["ok".into()])
+    });
+    assert_eq!(run(&c, "TUNE").unwrap(), ["ok"]);
     drop(r);
 }
 
@@ -298,20 +351,51 @@ fn a_client_sees_every_lost_reference() {
     assert!(epoch(&c) > e[0].motors[0].reference_epoch);
 }
 
-/// The microstep table of a TMC5160, with the motors released.
-#[test]
-fn a_microstep_table_is_written_through_the_daemon() {
-    let clock = kiseki_time::World::new(75);
+/// The simulated Sovol Zero, up with its motors released, with the plugins
+/// `writer` (needs driver-write alone) and `regs` (driver-registers alone).
+struct Zero {
+    clock: kiseki_time::Clock,
+    daemon: Daemon,
+    client: LocalClient,
+    /// A stepper with a TMC5160.
+    name: String,
+    dir: std::path::PathBuf,
+}
+
+fn zero(seed: u64, tag: &str) -> Zero {
+    let dir = std::env::temp_dir().join(format!("kiseki-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut top = String::from("format-version 1\ninclude \"sovol-zero-sim.kdl\"\n");
+    for (plugin, command, word) in [
+        ("writer", "WRITE", "driver-write"),
+        ("regs", "REGS", "driver-registers"),
+    ] {
+        std::fs::create_dir_all(dir.join(plugin)).unwrap();
+        std::fs::write(
+            dir.join(plugin).join("plugin.kdl"),
+            format!(
+                r#"plugin "{plugin}" version="1.0" api=0 license="MPL-2.0"
+extension exec="{plugin}"
+needs "{word}"
+command "{command}"
+"#
+            ),
+        )
+        .unwrap();
+        top += &format!("plugin \"{plugin}\" path=\"{plugin}\"\n");
+    }
+    std::fs::write(dir.join("top.kdl"), top).unwrap();
+    let clock = kiseki_time::World::new(seed);
     let (source, _sim) = kiseki_printer::sim_source(SimOptions {
         clock: Some(clock.clone()),
-        seed: 75,
+        seed,
         ..SimOptions::default()
     });
     let cfg = PrinterConfig::load(
-        root().join("configs/sim/sovol-zero-sim.kdl"),
+        dir.join("top.kdl"),
         &LoadOptions {
             board_dirs: vec![root().join("configs/boards"), root().join("configs/sim")],
-            include_dirs: vec![root().join("configs/printers")],
+            include_dirs: vec![root().join("configs/sim"), root().join("configs/printers")],
             ..Default::default()
         },
     )
@@ -328,14 +412,27 @@ fn a_microstep_table_is_written_through_the_daemon() {
         .unwrap()
         .name
         .clone();
-    let dir = std::env::temp_dir().join(format!("kiseki-regs-table-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
     let daemon = Daemon::spawn(&clock, DaemonOptions::new("regs", Ok(cfg), source, &dir)).unwrap();
-    let c = daemon.handle().client();
-    c.wait_state(Duration::from_secs(30), |d| d.summary == Summary::Idle)
+    let client = daemon.handle().client();
+    client
+        .wait_state(Duration::from_secs(30), |d| d.summary == Summary::Idle)
         .expect("idle");
-    assert_eq!(stepper(&c, &name)["driver"], json!("tmc5160"));
-    let r = result(c.call(write(&name, 0x69, 0x00F7_0000)));
+    assert_eq!(stepper(&client, &name)["driver"], json!("tmc5160"));
+    Zero {
+        clock,
+        daemon,
+        client,
+        name,
+        dir,
+    }
+}
+
+/// The microstep table of a TMC5160, with the motors released.
+#[test]
+fn a_microstep_table_is_written_through_the_daemon() {
+    let z = zero(75, "regs-table");
+    let (c, name) = (&z.client, &z.name);
+    let r = result(c.call(write(name, 0x69, 0x00F7_0000)));
     assert_eq!(r.value, 0x00F7_0000);
     // Write-only: it cannot be read back.
     let back = Call::DriverRegRead(DriverRegReadParams {
@@ -344,9 +441,49 @@ fn a_microstep_table_is_written_through_the_daemon() {
     });
     assert_eq!(c.call(back).unwrap_err().code, ErrorCode::Refused);
     c.call(Call::MachineEnable).unwrap();
-    let e = c.call(write(&name, 0x69, 0)).unwrap_err();
+    let e = c.call(write(name, 0x69, 0)).unwrap_err();
     assert!(e.message.contains("release them first"), "{}", e.message);
     assert_eq!(c.state().unwrap().summary, Summary::Idle);
-    daemon.shutdown();
-    let _ = std::fs::remove_dir_all(&dir);
+    z.daemon.shutdown();
+    let _ = std::fs::remove_dir_all(&z.dir);
+}
+
+/// `driver-write` is enough for a plugin to write a table, and
+/// `driver-registers` is not.
+#[test]
+fn a_plugin_with_driver_write_writes_a_microstep_table() {
+    let z = zero(77, "regs-plugin-table");
+    let limits = || HostLimits {
+        in_session: Duration::from_secs(5),
+        idle: Duration::from_secs(5),
+    };
+    let motor = z.name.clone();
+    let writer = standin::start(
+        &z.daemon.handle(),
+        "writer",
+        limits(),
+        Box::new(move |h, _| {
+            let r = result(h.call(write(&motor, 0x69, 0x00F7_0000)));
+            assert_eq!(r.value, 0x00F7_0000);
+            Ok(vec!["ok".into()])
+        }),
+    );
+    let motor = z.name.clone();
+    let regs = standin::start(
+        &z.daemon.handle(),
+        "regs",
+        limits(),
+        Box::new(move |h, _| {
+            names_the_word(h.call(write(&motor, 0x69, 0x00F7_0000)), "driver-write");
+            Ok(vec!["ok".into()])
+        }),
+    );
+    z.clock.sleep(Duration::from_millis(50));
+    for command in ["WRITE", "REGS"] {
+        assert_eq!(run(&z.client, command).unwrap(), ["ok"], "{command}");
+    }
+    z.daemon.shutdown();
+    writer.check();
+    regs.check();
+    let _ = std::fs::remove_dir_all(&z.dir);
 }

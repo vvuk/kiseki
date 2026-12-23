@@ -804,6 +804,11 @@ Not built yet: `docs/proposals/extensions-proposal.md` (Python),
   plugins outside this repo; the daemon stays MPL-2.0 and ships no plugin
   code. A plugin's process may render images the daemon serves as artifacts
   (user, 2026-12-14).
+- Writing stepper driver registers needs a permission of its own,
+  `driver-write`, separate from the one to read them, `driver-registers`:
+  a microstep table can heat a motor more than the sine wave of its run
+  current and stays in the chip until the motor supply is off (user,
+  2026-12-22).
 
 ## `unsafe` register
 

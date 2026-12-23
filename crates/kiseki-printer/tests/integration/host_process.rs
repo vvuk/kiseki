@@ -34,7 +34,7 @@ fn config(dir: &Path, start: &str, program: &Path) -> PrinterConfig {
         dir.join("tune/plugin.kdl"),
         r#"plugin "tune" version="1.0" api=0 license="MPL-2.0"
 extension exec="bin/tune"
-needs "motion" "driver-registers"
+needs "motion" "driver-registers" "driver-write"
 command "TUNE" {
     param "N" type="number" default=3 min=0 max=1000
     param "MODE" type="string" default="moves"

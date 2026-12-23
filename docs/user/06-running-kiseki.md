@@ -1004,6 +1004,9 @@ stepper's TMC2209 or TMC5160, for example its microstep counter `MSCNT`
 | `driver.reg.read` | `motor`: the stepper's name; `reg`: the register's address | Reads a register that can be read. |
 | `driver.reg.write` | the same and `value` | Writes the microstep table of a TMC5160 (`reg` 96 to 105) while the motors are released. Every other register is refused: Kiseki sets it itself, or it is not safe to change. |
 
+A plugin needs the word `driver-registers` in its `needs` to read, and
+`driver-write` to write.
+
 Both answer with the `value`, and with `usteps` and `reference_epoch` of
 the stepper at the same moment. They are refused while anything moves or
 is queued. During a job only a plugin command that the job itself runs may

@@ -49,8 +49,12 @@ pub enum Need {
     Stream(String),
     /// `files`: a data directory and published artifacts.
     Files,
-    /// `driver-registers`: `driver.reg.read` and `.write` at standstill.
+    /// `driver-registers`: `driver.reg.read` at standstill, and
+    /// `STALLGUARD_TUNE`.
     DriverRegisters,
+    /// `driver-write`: `driver.reg.write` with the motors released, and
+    /// `SET_TMC_FIELD`. Does not include reading.
+    DriverWrite,
     /// `stage`: installs a motion stage.
     Stage,
     /// `overlay`: writes calibration results to its overlay file.
@@ -65,7 +69,13 @@ fn need_words() -> String {
         .map(|s| format!("stream:{s}"))
         .collect();
     w.extend(streams.iter().map(String::as_str));
-    w.extend(["files", "driver-registers", "stage", "overlay"]);
+    w.extend([
+        "files",
+        "driver-registers",
+        "driver-write",
+        "stage",
+        "overlay",
+    ]);
     w.join(", ")
 }
 
@@ -77,6 +87,7 @@ impl Need {
             "excite" => Need::Excite,
             "files" => Need::Files,
             "driver-registers" => Need::DriverRegisters,
+            "driver-write" => Need::DriverWrite,
             "stage" => Need::Stage,
             "overlay" => Need::Overlay,
             _ => {
@@ -97,6 +108,7 @@ impl Need {
             Need::Stream(s) => format!("stream:{s}"),
             Need::Files => "files".into(),
             Need::DriverRegisters => "driver-registers".into(),
+            Need::DriverWrite => "driver-write".into(),
             Need::Stage => "stage".into(),
             Need::Overlay => "overlay".into(),
         }
@@ -110,7 +122,11 @@ impl Need {
             Need::Stream(s) if s == "accel" => "reads the accelerometer".into(),
             Need::Stream(s) => format!("reads the {s} stream"),
             Need::Files => "writes files and publishes them".into(),
-            Need::DriverRegisters => "reads and writes stepper driver registers".into(),
+            Need::DriverRegisters => "reads stepper driver registers".into(),
+            Need::DriverWrite => "writes stepper driver registers (a microstep table \
+                can heat a motor more than the sine wave of its run-current and \
+                stays in the driver until the motor supply is off)"
+                .into(),
             Need::Stage => "installs a motion stage".into(),
             Need::Overlay => "writes calibration results".into(),
         }

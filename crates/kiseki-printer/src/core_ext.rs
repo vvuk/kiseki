@@ -1315,7 +1315,7 @@ const ACCESS: [(&str, &str); METHODS.len()] = [
     ("motion.position", FREE),
     ("ext.restart", NEVER),
     ("driver.reg.read", "driver-registers"),
-    ("driver.reg.write", "driver-registers"),
+    ("driver.reg.write", "driver-write"),
     ("stage.configure", "stage"),
     ("stage.clear", "stage"),
     ("stage.set", "stage"),
@@ -1340,9 +1340,8 @@ fn access(call: &Call) -> Access {
 /// later. A macro of the printer config is its owner's: not looked into.
 fn line_access(line: &str) -> Access {
     match kiseki_gcode::parse_line(line) {
-        Ok(Some(Command::SetTmcField { .. } | Command::StallGuardTune { .. })) => {
-            Access::Needs(Need::DriverRegisters)
-        }
+        Ok(Some(Command::SetTmcField { .. })) => Access::Needs(Need::DriverWrite),
+        Ok(Some(Command::StallGuardTune { .. })) => Access::Needs(Need::DriverRegisters),
         // Saves its result for the printer.
         Ok(Some(Command::LoadCellCalibrateDelay { .. })) => Access::Needs(Need::Overlay),
         // `machine.recover`.
@@ -2154,12 +2153,14 @@ mod tests {
         for l in ["G1 X1", "M104 S200", "M114", "", "nonsense ("] {
             assert_eq!(needs(l), Access::Free, "{l}");
         }
-        for l in [
-            "SET_TMC_FIELD STEPPER=stepper-x FIELD=toff VALUE=3",
-            "STALLGUARD_TUNE AXIS=x",
-        ] {
-            assert_eq!(needs(l), Access::Needs(Need::DriverRegisters), "{l}");
-        }
+        assert_eq!(
+            needs("SET_TMC_FIELD STEPPER=stepper-x FIELD=toff VALUE=3"),
+            Access::Needs(Need::DriverWrite)
+        );
+        assert_eq!(
+            needs("STALLGUARD_TUNE AXIS=x"),
+            Access::Needs(Need::DriverRegisters)
+        );
         assert_eq!(
             needs("LOAD_CELL_CALIBRATE_DELAY"),
             Access::Needs(Need::Overlay)

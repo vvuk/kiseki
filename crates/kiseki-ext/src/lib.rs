@@ -713,9 +713,12 @@ impl Printer {
         self.call(&Call::DriverRegRead(DriverRegReadParams { motor, reg }))
     }
 
-    /// Write the register `reg` of stepper `motor`'s driver, with the
-    /// motors released: only the microstep table of a TMC5160 (0x60 to
-    /// 0x69) is open to writes.
+    /// Write the register `reg` of stepper `motor`'s driver (`needs
+    /// "driver-write"`, which does not include reading), with the motors
+    /// released: only the microstep table of a TMC5160 (0x60 to 0x69) is
+    /// open to writes. A table can heat a motor more than the sine wave of
+    /// its `run-current` does, and stays in the driver until the motor
+    /// supply is off.
     pub fn write_driver_register(
         &mut self,
         motor: &str,

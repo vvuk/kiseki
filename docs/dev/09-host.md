@@ -532,7 +532,10 @@ daemon decides whose turn it is (`driver::turn`):
 - in a job, only the client whose plugin command the job runs, and nobody
   while the job is paused;
 - with a session open, only its owner, once it has no call left to run;
-- otherwise anybody. A plugin needs `driver-registers`.
+- otherwise anybody.
+
+A plugin needs `driver-registers` to read and `driver-write` to write;
+neither includes the other.
 
 The publisher takes the machine's motor events with each look at the
 machine and sends them on the `event` topic with the field `motors`, after
