@@ -324,7 +324,10 @@ pub fn serve_websocket(
         }
         // Answer pings, notice a close.
         match ws.read() {
-            Ok(Message::Close(_)) => return Ok(()),
+            Ok(Message::Close(_)) => {
+                kiseki_httpd::answer_close(&mut ws);
+                return Ok(());
+            }
             Ok(_) => {}
             Err(tungstenite::Error::Io(e))
                 if matches!(

@@ -1471,6 +1471,11 @@ fn what_the_shim_refuses() {
             let mut ws = Ws::open(addr);
             let answer = ws.call("server.nonsense", json!({}), 10);
             assert_eq!(answer["error"]["code"], json!(-32601), "{answer}");
+            // A close is answered, not the connection dropped.
+            let mut other = Ws::open(addr);
+            other.ws.close(None).unwrap();
+            let closed = (0..100).any(|_| matches!(other.ws.read(), Ok(Message::Close(_))));
+            assert!(closed, "no answer to the close");
             // Directories: refused with a reason.
             let (code, body) = post(
                 addr,

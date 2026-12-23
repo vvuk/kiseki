@@ -405,6 +405,16 @@ pub fn accept_websocket(
         .map_err(|e| std::io::Error::other(e.to_string()))
 }
 
+/// Send the reply to a close frame just read from `ws`: tungstenite only
+/// queues it, and a connection dropped without it is an abnormal close
+/// (1006) to the client, which Firefox counts as a failed connection.
+/// Bounded by the connection's write timeout.
+pub fn answer_close(ws: &mut WebSocket) {
+    // `ConnectionClosed` is the success here; nothing is left to do about
+    // any other error.
+    let _ = ws.flush();
+}
+
 /// Longest request head [`consume_request`] reads before giving up, bytes.
 /// A browser `GET`/`HEAD` head (method line + headers) fits in well under
 /// this; beyond it the rest is dropped anyway (no body is read here).

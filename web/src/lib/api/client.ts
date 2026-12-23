@@ -111,7 +111,7 @@ export class ApiClient {
   constructor(
     private handlers: Handlers,
     url: string = apiUrl(),
-    make: (url: string) => SocketLike = (u) => new WebSocket(u) as unknown as SocketLike,
+    make?: (url: string) => SocketLike,
   ) {
     this.sock = new ReconnectingSocket(
       {

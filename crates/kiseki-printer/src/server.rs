@@ -1592,7 +1592,10 @@ fn ws_loop(
             // Longer than MAX_REQUEST never gets here: the read fails on
             // the frame header (`accept_websocket`'s limit).
             Ok(Message::Text(t)) => h.submit_text(id, t.as_str().to_string()),
-            Ok(Message::Close(_)) => return Ok(()),
+            Ok(Message::Close(_)) => {
+                kiseki_httpd::answer_close(ws);
+                return Ok(());
+            }
             Ok(_) => {}
             Err(tungstenite::Error::Io(e))
                 if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}

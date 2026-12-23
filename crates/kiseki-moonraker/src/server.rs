@@ -903,7 +903,10 @@ fn ws_loop(
                     ws.flush().map_err(std::io::Error::other)?;
                 }
             }
-            Ok(Message::Close(_)) => return Ok(()),
+            Ok(Message::Close(_)) => {
+                kiseki_httpd::answer_close(ws);
+                return Ok(());
+            }
             Ok(_) => {}
             Err(tungstenite::Error::Io(e))
                 if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}

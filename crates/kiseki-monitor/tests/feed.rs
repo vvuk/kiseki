@@ -198,6 +198,16 @@ fn monitor_status_comes_first_and_on_change() {
     };
     let v: serde_json::Value = serde_json::from_str(&t).unwrap();
     assert_eq!(v["ended"], true);
+    // A close is answered, not the connection dropped.
+    ws.close(None).unwrap();
+    let r = loop {
+        match ws.read() {
+            Ok(Message::Close(_)) => break Ok(()),
+            Ok(_) => {}
+            Err(e) => break Err(e),
+        }
+    };
+    assert!(r.is_ok(), "{r:?}");
 }
 
 /// The blocker of the first review: a second print with an identical

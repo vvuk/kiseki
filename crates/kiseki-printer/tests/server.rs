@@ -265,7 +265,10 @@ fn websocket_checks_the_origin() {
         ws.send(tungstenite::Message::text("{")).unwrap();
         let r: Value = serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap();
         assert_eq!(r["error"]["code"], "bad-request");
-        let _ = ws.close(None);
+        ws.close(None).unwrap();
+        // The close is answered, not the connection dropped.
+        let r = ws.read();
+        assert!(matches!(r, Ok(tungstenite::Message::Close(_))), "{r:?}");
     }
     // Anything else on the port is the web app (here: the placeholder).
     let mut s = TcpStream::connect(addr).unwrap();

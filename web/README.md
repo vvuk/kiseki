@@ -35,7 +35,14 @@ fetched at run time, the printer may be offline).
   proxy whose daemon restarts, a `5xx`, a network error) decides
   nothing: the last known status stands, the problem is shown, and it
   is asked again with the socket's backoff for as long as it fails; the
-  API socket keeps running (`shell/follow.svelte.ts`). One `/api/auth`
+  API socket keeps running (`shell/follow.svelte.ts`). Before a socket
+  reconnects (never before its first connection) the page asks for
+  `/favicon.svg`, and opens no socket while that fails on the network:
+  Firefox delays every further WebSocket by a time that grows with each
+  failed one, also after a reload. Any HTTP answer (an error or a
+  redirect too), or none within 5 s, still opens the socket: the
+  emergency stop goes over it. A connection attempt
+  is given up after 10 s (`lib/socket.ts`). One `/api/auth`
   request at a time, given up after 10 s (`AUTH_TIMEOUT_MS`: a hung one
   must not hold the browser's few connections to the host); while a
   login is needed it is asked again every 30 s, when the page comes back
