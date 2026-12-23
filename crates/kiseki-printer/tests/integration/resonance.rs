@@ -316,8 +316,15 @@ fn check_and_refusals() {
     assert_eq!(ck.max_accel, 6000.0);
     assert_eq!(ck.sample_rate, 1600);
     assert_eq!(run(&c, "M114"), before, "the check moves nothing");
+    // A run may go beyond the config's range (5 to 130 Hz).
+    let wide = c.call(Call::ResonanceCheck(params("x", Some((5.0, 135.0)))));
+    let wide: ResonanceCheckResult = serde_json::from_value(wide.unwrap()).unwrap();
+    assert_eq!(wide.band, [5.0, 135.0]);
     for (p, want) in [
-        (params("x", Some((2.0, 100.0))), "may only narrow"),
+        (
+            params("x", Some((2.0, 100.0))),
+            "a sweep can go from 5 to 150 Hz",
+        ),
         (
             ResonanceParams {
                 max_accel: Some(9000.0),

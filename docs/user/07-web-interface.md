@@ -389,8 +389,10 @@ says how far that axis is.
    high the nozzle is, if Z is homed. Below 5 mm the page also offers
    **Raise Z to 10 mm**. **Check** asks the daemon what the measurement
    would do; nothing moves. Under **Range and acceleration** you can
-   narrow the frequency range and lower the acceleration of the config's
-   `resonance-test`, never widen or raise them. Write numbers with digits
+   set another frequency range than the config's `resonance-test`, wider
+   or narrower, from 5 to 150 Hz. The acceleration can only be lowered,
+   never raised above the config's (without a `max-accel` there, the
+   printer's). Write numbers with digits
    and a decimal point.
 3. **Measure.** The page says how long the axis will shake, how hard and
    how far, and asks before it starts. A check is good for 60 s, and is dropped sooner when anything

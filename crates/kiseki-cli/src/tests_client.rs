@@ -523,7 +523,7 @@ fn resonance_commands() {
     assert_eq!(e.code, EXIT_FAILED, "{out}");
     assert!(
         e.msg
-            .contains("a run may only narrow the config's frequency-range 5 to 130 Hz"),
+            .contains("frequency range 2 to 130 Hz: a sweep can go from 5 to 150 Hz"),
         "{e:?}"
     );
     let (res, out) = r.run(&mut c, &["resonance", "measure", "z"]);

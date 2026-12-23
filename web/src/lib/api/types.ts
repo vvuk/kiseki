@@ -692,7 +692,7 @@ export interface HeaterPid {
   period: number;
   swing: number;
 }
-/** `resonance.check` / `resonance.measure` parameters: values that only narrow the config's `resonance-test`. */
+/** `resonance.check` / `resonance.measure` parameters, used instead of the config's `resonance-test`: the range within 5 to 150 Hz, the acceleration only lower. */
 export interface ResonanceParams {
   axis: string;
   accel?: string;

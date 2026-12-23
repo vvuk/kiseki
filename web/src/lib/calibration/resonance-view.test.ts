@@ -14,13 +14,14 @@ import { appliedAbove, checked, configured, daemonText, delta, events, fixture, 
 const empty = { from: '', to: '', maxAccel: '' };
 
 describe('the sweep form', () => {
-  it('sends only what the user narrowed', () => {
+  it('sends only what the user typed', () => {
     expect(sweepParams('x', empty, null)).toEqual({ axis: 'x' });
     expect(sweepParams('y', { from: '20', to: '70', maxAccel: '3000' }, 6000)).toEqual({ axis: 'y', f_min: 20, f_max: 70, max_accel: 3000 });
   });
   it('refuses what is not a number, a reversed band and an acceleration above the known cap', () => {
     expect(sweepParams('x', { ...empty, from: 'abc' }, null)).toMatch(/From: "abc" is not a positive number/);
-    expect(sweepParams('x', { ...empty, from: '70', to: '20' }, null)).toBe('From must be below To');
+    expect(sweepParams('x', { ...empty, from: '70', to: '20' }, null)).toBe('From must be below To (70 to 20 Hz)');
+    expect(sweepParams('x', { ...empty, from: '140' }, null, [5, 130])).toBe('From must be below To (140 to 130 Hz)');
     expect(sweepParams('x', { ...empty, maxAccel: '9000' }, 6000)).toMatch(/at most the config's resonance-test max-accel, 6000 mm\/s²/);
     // Before the cap is known the daemon decides (and refuses: see below).
     expect(sweepParams('x', { ...empty, maxAccel: '9000' }, null)).toEqual({ axis: 'x', max_accel: 9000 });
@@ -34,10 +35,10 @@ describe('the sweep form', () => {
     }
     expect(sweepParams('x', { from: ' 20.5 ', to: '  ', maxAccel: '.5' }, null)).toEqual({ axis: 'x', f_min: 20.5, max_accel: 0.5 });
   });
-  it('keeps the range within the one a check reported', () => {
-    expect(sweepParams('x', { ...empty, from: '2' }, 6000, [5, 130])).toMatch(/^From: within the config's range, 5 to 130 Hz/);
-    expect(sweepParams('x', { ...empty, to: '200' }, 6000, [5, 130])).toMatch(/^To: within/);
-    expect(sweepParams('x', { from: '5', to: '130', maxAccel: '6000' }, 6000, [5, 130])).toEqual({ axis: 'x', f_min: 5, f_max: 130, max_accel: 6000 });
+  it('takes a range wider than that of the config, within what the daemon sweeps', () => {
+    expect(sweepParams('x', { ...empty, from: '2' }, 6000)).toBe('From: a sweep can go from 5 to 150 Hz');
+    expect(sweepParams('x', { ...empty, to: '200' }, 6000)).toBe('To: a sweep can go from 5 to 150 Hz');
+    expect(sweepParams('x', { from: '5', to: '150', maxAccel: '6000' }, 6000)).toEqual({ axis: 'x', f_min: 5, f_max: 150, max_accel: 6000 });
   });
 });
 
@@ -61,9 +62,8 @@ describe('check', () => {
   });
 
   it('a refusal is kept in full, as the daemon wrote it', async () => {
-    for (const name of ['check-refused-widen', 'check-refused-raise', 'check-no-accel', 'check-not-ready']) {
+    for (const name of ['check-refused-raise', 'check-no-accel', 'check-not-ready']) {
       const r = await rig();
-      r.view.input.from = name === 'check-refused-widen' ? '2' : '';
       r.view.input.maxAccel = name === 'check-refused-raise' ? '9000' : '';
       const c = r.view.check('x');
       expect(r.s.last('resonance.check').params).toEqual(params(name));

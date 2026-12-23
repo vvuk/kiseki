@@ -629,10 +629,10 @@ fn lowest_start(p: &Plan, fits: impl Fn(&Schedule, &StopBounds) -> bool) -> Opti
 pub fn preflight(p: &Plan) -> Result<Checked, String> {
     let (f0, f1) = p.band;
     let top = kiseki_config::accelerometer::RESONANCE_F_MAX.min(p.sample_rate / 4.0);
-    if !(f0 >= kiseki_config::accelerometer::RESONANCE_F_MIN && f0 < f1 && f1 <= top) {
+    let bottom = kiseki_config::accelerometer::RESONANCE_F_MIN;
+    if !(f0 >= bottom && f0 < f1 && f1 <= top) {
         return Err(format!(
-            "frequency range {f0} to {f1} Hz is outside 5 Hz <= f_min < f_max <= {top} Hz (150 Hz, and a quarter of the {} Hz sample rate)",
-            p.sample_rate
+            "frequency range {f0} to {f1} Hz: a sweep can go from {bottom} to {top} Hz, the lower frequency first"
         ));
     }
     if !(p.a_cap.is_finite() && p.a_cap > 0.0) {

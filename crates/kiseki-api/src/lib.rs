@@ -706,8 +706,10 @@ pub enum HeaterGains {
 }
 
 /// `resonance.check` / `resonance.measure` parameters
-///: the axis, and values that
-/// may only narrow the config's `resonance-test` (anything else is refused).
+///: the axis, and values used
+/// instead of the config's `resonance-test`. The range may be wider or
+/// narrower than the config's, within 5 to 150 Hz; the acceleration only
+/// lower. Anything else is refused.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ResonanceParams {
@@ -717,10 +719,10 @@ pub struct ResonanceParams {
     /// names for the axis).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accel: Option<String>,
-    /// Lowest frequency, Hz (at least the config's).
+    /// Lowest frequency, Hz (at least 5; default: the config's).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub f_min: Option<f64>,
-    /// Highest frequency, Hz (at most the config's).
+    /// Highest frequency, Hz (at most 150; default: the config's).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub f_max: Option<f64>,
     /// Acceleration cap, mm/s² (at most `resonance-test max-accel`).

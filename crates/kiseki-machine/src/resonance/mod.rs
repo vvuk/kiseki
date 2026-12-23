@@ -292,7 +292,7 @@ pub enum Refusal {
     },
     /// A clean response without a mode.
     #[error(
-        "no resonance found between {f_min} and {f_max} Hz: the axis may resonate outside the range; widen frequency-range"
+        "no resonance found between {f_min} and {f_max} Hz: the axis may resonate outside the range; measure a wider range"
     )]
     NoResonance {
         /// Lowest frequency, Hz.

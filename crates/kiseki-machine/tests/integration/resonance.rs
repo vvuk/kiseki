@@ -391,8 +391,9 @@ fn excitation_limits_checked_before_moving() {
         },
         "may only lower",
     );
-    refuse(req(Axis::X, (5.0, 140.0)), "may only narrow");
-    refuse(req(Axis::X, (2.0, 100.0)), "may only narrow");
+    for band in [(2.0, 100.0), (5.0, 151.0), (60.0, 40.0), (5.0, f64::NAN)] {
+        refuse(req(Axis::X, band), "a sweep can go from 5 to 150 Hz");
+    }
     refuse(
         MeasureRequest {
             axis: Some(Axis::Z),

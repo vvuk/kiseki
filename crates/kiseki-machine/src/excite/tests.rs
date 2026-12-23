@@ -265,7 +265,7 @@ fn every_bound_refuses_before_moving() {
     }
     let mut p = plan(80.0, 6000.0, (5.0, 130.0));
     p.sample_rate = 400.0;
-    assert!(preflight(&p).unwrap_err().contains("quarter"));
+    assert!(preflight(&p).unwrap_err().contains("from 5 to 100 Hz"));
     // Too close to a limit for the 5 Hz lobe (1.67 mm) plus the margin.
     let mut p = plan(80.0, 6000.0, (5.0, 130.0));
     p.position = 1.0;

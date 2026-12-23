@@ -45,7 +45,7 @@ These are the limits you can set in `resonance-test`:
 | setting | default | what it means |
 |---|---|---|
 | `max-accel` | the printer's `max-accel` | The hardest shake allowed, in mm/s². |
-| `frequency-range` | `5 130` | The range of the sweep, in Hz. |
+| `frequency-range` | `5 130` | The range of the sweep, in Hz: anything from 5 to 150. A run can use another range. |
 | `sample-rate` | 1600 | Readings per second: 800, 1600 or 3200. 3200 needs an ADXL345 on a hardware SPI bus: the LIS2DW12 has no such rate, and a bus that the board file marks `peripheral="none"` is too slow. |
 
 Build and flash the board's firmware again after you add the sensor. A
@@ -119,11 +119,11 @@ pitch, and ends where it began.
 
 | option | does |
 |---|---|
-| `--from HZ`, `--to HZ` | Narrow the frequency range. Keep the expected resonance inside it. |
+| `--from HZ`, `--to HZ` | Sweep another range than the config's, from 5 to 150 Hz. Keep the expected resonance inside it. |
 | `--max-accel MM/S2` | Lower the acceleration. |
 | `--accel NAME` | Use another sensor than the one `resonance-test` names for the axis. |
 
-The options can only narrow what the config allows. If the sweep is too
+`--max-accel` can only lower what the config allows. If the sweep is too
 gentle for the motors to follow, it is refused, and the message says
 which `max-accel` to set in `resonance-test`:
 
@@ -267,12 +267,13 @@ start a measurement.
 | `less than one microstep` | Raise `resonance-test max-accel`, or the `--max-accel` you gave, or lower `--to`, as the message says. |
 | `did not answer its configuration` | The sensor is missing, unplugged, or not in the board's firmware. |
 | `no accelerometer measures` | Name the sensor in `resonance-test`. |
-| `may only narrow`, `may only lower` | The option goes beyond the config; change the config instead. |
+| `a sweep can go from` | Give `--from` and `--to` within the range the message names. |
+| `may only lower` | `--max-accel` is above the config's; change the config instead. |
 | `above its max-accel` | Lower `resonance-test max-accel`. |
 | `this firmware image has no accelerometer` | Build the board's firmware with the accelerometer. |
 | `bus error`, `sent nothing for 500 ms` | Check the sensor's cable. |
 | `do not follow the motion`, `follows the motion at only` | Check that the sensor is fixed firmly to what moves, and check the wiring. |
-| `no resonance found between` | Widen the range. |
+| `no resonance found between` | Widen the range, with `--from` and `--to`. |
 | `no usable response above` | Check the mounting, and try a higher `max-accel`. |
 | `check the accelerometer's range setting` | If you narrowed the range, the resonance may simply lie above it: measure the full range. |
 | `too many lost samples`, `cannot be lined up with the motion` | See [Sample rates on CAN](#sample-rates-on-can). |

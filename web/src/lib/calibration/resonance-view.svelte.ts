@@ -102,6 +102,10 @@ const HARMLESS = ['resonance.check', 'eddy.status'];
 /** Said when the daemon answers `busy`. */
 export const BUSY_NOTE = 'The daemon is busy, so nothing was started. Wait for it to finish and press again.';
 
+/** The lowest and highest frequency the daemon sweeps, Hz
+ *  (`RESONANCE_F_MIN` and `RESONANCE_F_MAX` of kiseki-config). */
+export const SWEEP_HZ = [5, 150] as const;
+
 /** The sweep's parameters as typed (empty: the config's value). */
 export interface SweepInput {
   from: string;
@@ -120,7 +124,7 @@ function fieldNumber(v: string, what: string): number | string | undefined {
 }
 
 /** The parameters for a request, or the reason they cannot be sent. Only
- *  the form is checked here (numbers, order, within a known cap and range);
+ *  the form is checked here (numbers, order, the sweep's bounds, a known cap);
  *  the daemon checks everything else and its refusal is shown as it comes. */
 export function sweepParams(axis: Axis, s: SweepInput, cap: number | null, band: [number, number] | null = null): ResonanceParams | string {
   const p: ResonanceParams = { axis };
@@ -131,12 +135,12 @@ export function sweepParams(axis: Axis, s: SweepInput, cap: number | null, band:
   if (typeof f === 'number') p.f_min = f;
   if (typeof t === 'number') p.f_max = t;
   if (typeof a === 'number') p.max_accel = a;
-  if (p.f_min !== undefined && p.f_max !== undefined && p.f_min >= p.f_max) return 'From must be below To';
-  if (band !== null) {
-    for (const [what, v] of [['From', p.f_min], ['To', p.f_max]] as const) {
-      if (v !== undefined && (v < band[0] || v > band[1])) return `${what}: within the config's range, ${band[0]} to ${band[1]} Hz; it can only be narrowed here`;
-    }
+  for (const [what, v] of [['From', p.f_min], ['To', p.f_max]] as const) {
+    if (v !== undefined && (v < SWEEP_HZ[0] || v > SWEEP_HZ[1])) return `${what}: a sweep can go from ${SWEEP_HZ[0]} to ${SWEEP_HZ[1]} Hz`;
   }
+  // An empty field is the config's end of the range (once a check told it).
+  const [lo, hi] = [p.f_min ?? band?.[0], p.f_max ?? band?.[1]];
+  if (lo !== undefined && hi !== undefined && lo >= hi) return `From must be below To (${lo} to ${hi} Hz)`;
   if (p.max_accel !== undefined && cap !== null && p.max_accel > cap) {
     return `Acceleration: at most the config's resonance-test max-accel, ${cap} mm/s²; it can only be lowered here`;
   }
@@ -237,7 +241,7 @@ export class ResonanceView {
   input = $state<SweepInput>({ from: '', to: '', maxAccel: '' });
   /** The config's acceleration cap, from a check sent without a lower value. */
   cap = $state<number | null>(null);
-  /** The config's band, from a check sent without a narrower one. */
+  /** The config's band, from a check sent without a range. */
   band = $state.raw<[number, number] | null>(null);
   checks = $state.raw<Record<Axis, CheckOutcome | null>>({ x: null, y: null });
   /** Why a passed check of an axis was dropped, until the next check. */

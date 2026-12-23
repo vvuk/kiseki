@@ -16,7 +16,7 @@
   import ConfigText from './ConfigText.svelte';
   import ResonancePlot from './ResonancePlot.svelte';
   import { hasMissing, plotModel } from './resonance-plot';
-  import { AXES, CHECK_TTL_MS, lastView, pctText, type Axis, type ResonanceView } from './resonance-view.svelte';
+  import { AXES, CHECK_TTL_MS, SWEEP_HZ, lastView, pctText, type Axis, type ResonanceView } from './resonance-view.svelte';
   import Steps, { type Done } from './Steps.svelte';
 
   let { view }: { view: ResonanceView } = $props();
@@ -49,6 +49,12 @@
   });
 
   const p = $derived(view.params(a));
+  // The range and acceleration fields: the user's to fold, opened when a
+  // value in them is wrong.
+  let rangeOpen = $state(false);
+  $effect(() => {
+    if (typeof p === 'string') rangeOpen = true;
+  });
   const c = $derived(view.checks[a]);
   const ok = $derived(view.passedCheck(a));
   const v = $derived(lastView(view.last?.[a]));
@@ -151,7 +157,7 @@
     {#if ask.is('middle')}
       <AskLine text={middleText} yes="Move" no="Cancel" danger={false} onyes={middle} onno={() => ask.withdraw()} testid="middle-ask" />
     {/if}
-    <details open={typeof p === 'string' || undefined}>
+    <details bind:open={rangeOpen} data-testid="range">
       <summary>Range and acceleration</summary>
       <div class="stack">
         <div class="form">
@@ -160,7 +166,7 @@
           <label>To, Hz <input class="field" type="text" inputmode="decimal" autocomplete="off" data-testid="to" placeholder={view.band ? `config: ${view.band[1]}` : "config's"} bind:value={view.input.to} /></label>
           <label>Acceleration, mm/s² <input class="field" type="text" inputmode="decimal" autocomplete="off" data-testid="accel" placeholder={view.cap ? `config: ${view.cap}` : "config's"} bind:value={view.input.maxAccel} /></label>
         </div>
-        <p class="muted" data-testid="cap">An empty field takes the config's value{view.cap !== null ? ` (at most ${view.cap} mm/s²${view.band ? `, ${view.band[0]} to ${view.band[1]} Hz` : ''})` : ''}. The range can only be narrowed here and the acceleration only lowered.</p>
+        <p class="muted" data-testid="cap">An empty field takes the config's value{view.band ? ` (${view.band[0]} to ${view.band[1]} Hz)` : ''}. The range can be anything from {SWEEP_HZ[0]} to {SWEEP_HZ[1]} Hz. The acceleration can only be lowered{view.cap !== null ? `: at most ${view.cap} mm/s²` : ''}.</p>
       </div>
     </details>
   {:else if step === 3 && runHere}

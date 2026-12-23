@@ -83,7 +83,6 @@ await a.call('machine.home', { axes: ['x', 'y', 'z'] });
 await a.call('gcode.run', { line: 'G1 X150 Y150 Z30 F6000' });
 await a.keep('check-pass', 'resonance.check', { axis: 'x' });
 await a.keep('check-narrow', 'resonance.check', { axis: 'x', f_min: 20, f_max: 70 });
-await a.keep('check-refused-widen', 'resonance.check', { axis: 'x', f_min: 2 });
 await a.keep('check-refused-raise', 'resonance.check', { axis: 'x', max_accel: 9000 });
 await a.keep('apply-none', 'resonance.apply', { axis: 'x' });
 const mx = a.keep('measure-x', 'resonance.measure', { axis: 'x', f_min: 20, f_max: 70 });

@@ -60,7 +60,7 @@ pub const ALIGN_MAX_MS: f64 = 3.0;
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 /// What a measurement is asked for (`resonance.measure`): the axis, and
-/// values that may only narrow the config's `resonance-test`.
+/// values used instead of the config's `resonance-test`.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct MeasureRequest {
     /// X or Y.
@@ -68,9 +68,10 @@ pub struct MeasureRequest {
     /// The accelerometer's config name (default: the one `resonance-test`
     /// names for the axis).
     pub accel: Option<String>,
-    /// Lowest frequency, Hz (at least the config's).
+    /// Lowest frequency, Hz (default: the config's; [`excite::preflight`] has
+    /// the bounds).
     pub f_min: Option<f64>,
-    /// Highest frequency, Hz (at most the config's).
+    /// Highest frequency, Hz (default: the config's).
     pub f_max: Option<f64>,
     /// Acceleration cap, mm/s² (at most `resonance-test max-accel`).
     pub max_accel: Option<f64>,
@@ -222,12 +223,6 @@ impl Inner {
         let (cf0, cf1) = rt.frequency_range;
         let f0 = req.f_min.unwrap_or(cf0);
         let f1 = req.f_max.unwrap_or(cf1);
-        let narrow = |v: f64| v.is_finite() && v >= cf0 && v <= cf1;
-        if !(narrow(f0) && narrow(f1) && f0 < f1) {
-            return Err(MachineError::Refused(format!(
-                "frequency range {f0} to {f1} Hz: a run may only narrow the config's frequency-range {cf0} to {cf1} Hz"
-            )));
-        }
         let (a_cap, a_from) = match req.max_accel {
             None => (rt.max_accel, "resonance-test max-accel".to_string()),
             Some(a) if a.is_finite() && a > 0.0 && a <= rt.max_accel => {

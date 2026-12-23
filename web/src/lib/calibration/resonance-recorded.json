@@ -95,20 +95,6 @@
     }
    }
   },
-  "check-refused-widen": {
-   "method": "resonance.check",
-   "params": {
-    "axis": "x",
-    "f_min": 2
-   },
-   "response": {
-    "error": {
-     "code": "refused",
-     "message": "frequency range 2 to 130 Hz: a run may only narrow the config's frequency-range 5 to 130 Hz",
-     "summary": null
-    }
-   }
-  },
   "check-refused-raise": {
    "method": "resonance.check",
    "params": {

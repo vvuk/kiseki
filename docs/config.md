@@ -1301,7 +1301,8 @@ resonance-test {
   No axis mapping: the measurement fits the orientation.
 * What a run may change: `accel` any configured sensor; `max-accel` (the
   sweep's cap, replacing the kinematics' for the sweep; a stepper's still
-  applies) only lower; `frequency-range` only narrow; `sample-rate` not.
+  applies) only lower; `frequency-range` anything within its bounds
+  above; `sample-rate` not.
   Out of range is refused, not clipped; so is a sweep under one microstep
   at the top of the band (an Ender-like 500 mm/s^2 at 80 steps/mm needs
   5070 for 130 Hz).

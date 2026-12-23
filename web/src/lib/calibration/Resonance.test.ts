@@ -214,6 +214,32 @@ describe('resonance section', () => {
     expect(p.s.last('resonance.check').params).toEqual({ axis: 'x', f_min: 20, f_max: 70 });
   });
 
+  it('typing in the range fields leaves their foldout open', async () => {
+    const p = await page(await rig());
+    const range = () => p.target.querySelector<HTMLDetailsElement>('[data-testid="range"]')!;
+    const from = p.target.querySelector<HTMLInputElement>('[data-testid="from"]')!;
+    const type = async (v: string) => {
+      from.value = v;
+      from.dispatchEvent(new Event('input', { bubbles: true }));
+      flushSync();
+      await tick();
+    };
+    expect(range().open).toBe(false);
+    range().open = true;
+    await tick(); // the toggle event
+    for (const v of ['5', '2', '20', '6', '']) {
+      await type(v);
+      expect(range().open, `after "${v}"`).toBe(true);
+    }
+    // Folded by the user: a good value leaves it so, a wrong one opens it.
+    range().open = false;
+    await tick();
+    await type('6');
+    expect(range().open).toBe(false);
+    await type('2');
+    expect(range().open).toBe(true);
+  });
+
   it('a refused check: the message in full; no accelerometer adds where to declare one', async () => {
     const p = await page(await rig());
     const c = p.view.check('x');

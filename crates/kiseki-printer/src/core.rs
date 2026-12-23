@@ -7579,7 +7579,7 @@ fn parse_axis(a: &str, method: &str) -> Result<kiseki_config::Axis, ApiError> {
 }
 
 /// `resonance.*` parameters as the machine's request; numbers must be
-/// finite (the machine refuses what does not narrow the config).
+/// finite (the machine refuses what is out of bounds).
 fn resonance_request(
     p: &kiseki_api::ResonanceParams,
 ) -> Result<kiseki_machine::MeasureRequest, ApiError> {
