@@ -377,9 +377,7 @@ serial step holds:
 * `kiseki-printer` `tests/real_device.rs`;
 * two tests of `kiseki-host` `tests/triggered_links.rs`,
   `pty_to_pty_clean_trigger` and
-  `pty_stalled_motor_link_does_not_delay_the_healthy_one`;
-* the `kiseki-host` unit test
-  `relay::tests::a_blocked_link_does_not_delay_the_stop_to_another`.
+  `pty_stalled_motor_link_does_not_delay_the_healthy_one`.
 
 `triggered_links.rs` also has `#[ignore]`d real-time variants of logic
 that is covered in virtual time. One of them,

@@ -1438,6 +1438,7 @@ fn copy_out(buf: &mut [u8], m: &[u8]) -> Result<Option<usize>, String> {
 mod tests {
     use super::*;
     use kiseki_link::mem::{MemError, MemLink, MemRx, link_pair};
+    use kiseki_link::vlink::{VirtualLink, VirtualRx, VirtualTx};
 
     /// Writes taking `delay` each, or blocking while `gate` is closed.
     struct Slow {
@@ -1606,29 +1607,117 @@ mod tests {
         assert_eq!(hub.link_tx_timeouts(0), None);
     }
 
-    // This test's name is listed in .config/nextest.toml (serial step): rename it there too.
+    /// A virtual-time link whose writes block while `gate` is closed.
+    struct Gated {
+        link: VirtualLink,
+        gate: Arc<Monitor<bool>>,
+    }
+    struct GatedTx {
+        tx: VirtualTx,
+        gate: Arc<Monitor<bool>>,
+    }
+    impl LinkTx for GatedTx {
+        type Error = MemError;
+        fn send(&mut self, m: &[u8]) -> Result<(), MemError> {
+            // Bounded, so that a failing test still joins this writer.
+            self.gate
+                .wait_timeout(Duration::from_secs(10), |closed| (!*closed).then_some(()));
+            self.tx.send(m)
+        }
+    }
+    impl Link for Gated {
+        type Error = MemError;
+        fn mtu(&self) -> usize {
+            self.link.mtu()
+        }
+        fn send(&mut self, m: &[u8]) -> Result<(), MemError> {
+            self.link.send(m)
+        }
+        fn try_recv(&mut self, b: &mut [u8]) -> Result<Option<usize>, MemError> {
+            self.link.try_recv(b)
+        }
+    }
+    impl BlockingLink for Gated {
+        fn clock(&self) -> Clock {
+            self.link.clock()
+        }
+        fn recv_timeout(&mut self, b: &mut [u8], t: Duration) -> Result<Option<usize>, MemError> {
+            self.link.recv_timeout(b, t)
+        }
+    }
+    impl SplitLink for Gated {
+        type Tx = GatedTx;
+        type Rx = VirtualRx;
+        fn split(self) -> (GatedTx, VirtualRx) {
+            let (tx, rx) = self.link.split();
+            let gate = self.gate;
+            (GatedTx { tx, gate }, rx)
+        }
+    }
+
+    /// In virtual time, so the latency is what the relay itself waits for,
+    /// never what the machine's load adds.
     #[test]
     fn a_blocked_link_does_not_delay_the_stop_to_another() {
+        let clock = kiseki_time::World::new(1);
         let mut hub = Hub::new();
-        let (_l0, _d0, _, log0) = fake(&mut hub, Duration::ZERO);
-        let (_l1, _d1, gate1, log1) = fake(&mut hub, Duration::ZERO);
-        let (_l2, mut d2, _, _) = fake(&mut hub, Duration::ZERO);
+        let mut attach = |seed| {
+            let (link, dev) = kiseki_link::vlink::link_pair(&clock, 255, seed);
+            let gate = Arc::new(Monitor::new(&clock, false));
+            let l = hub
+                .attach(Gated {
+                    link,
+                    gate: gate.clone(),
+                })
+                .unwrap();
+            (l, dev, gate)
+        };
+        let (_l0, mut d0, _) = attach(1);
+        let (_l1, mut d1, gate1) = attach(2);
+        let (_l2, mut d2, _) = attach(3);
         let g = GroupRef { group: 1, seq: 1 };
         // Target 1 listed first: a sequential relay would wait on it.
         hub.install(Route::new(2, g, vec![1, 0]).unwrap());
-        gate1.store(true, Ordering::Relaxed);
-        let t = trigger(&mut d2, g);
-        let s0 = first_stop(&log0, Duration::from_secs(1)).expect("no stop on link 0");
-        let lat = s0.duration_since(t);
+        *gate1.lock() = true;
+
+        let mut buf = [0u8; 64];
+        let n = encode(
+            &mut buf,
+            TriggeredTopic::TOPIC_ID,
+            0,
+            &Triggered { group: g, tick: 1 },
+        )
+        .unwrap();
+        let t = clock.now();
+        d2.send(&buf[..n]).unwrap();
+        let n = d0
+            .recv_timeout(&mut buf, Duration::from_secs(1))
+            .unwrap()
+            .expect("no stop on link 0 while link 1 is blocked");
+        let lat = clock.elapsed(t);
+        assert!(is_stop(&buf[..n]));
+        // Below STOP_RESEND: the first stop itself, not a resend after it.
         assert!(
-            lat < Duration::from_millis(5),
+            lat < Duration::from_millis(1),
             "healthy link waited {lat:?}"
         );
-        assert!(first_stop(&log1, Duration::from_millis(50)).is_none());
-        gate1.store(false, Ordering::Relaxed);
-        assert!(first_stop(&log1, Duration::from_secs(1)).is_some());
+        // Link 1 is still blocked, and only its release lets its stop out.
+        let blocked = d1.recv_timeout(&mut buf, Duration::from_millis(50));
+        assert_eq!(blocked.unwrap(), None);
+        let released = clock.now();
+        *gate1.lock() = false;
+        gate1.notify_all();
+        let n = d1
+            .recv_timeout(&mut buf, Duration::from_secs(1))
+            .unwrap()
+            .expect("no stop on link 1 after its release");
+        assert!(is_stop(&buf[..n]));
+        // The writer records the write after it; let it finish.
+        clock.sleep(Duration::from_millis(1));
+        // `written` is in the order of the route's targets: link 1, link 0.
         let rec = &hub.relay_log()[0];
-        assert!(rec.written[1].is_some_and(|w| w >= s0));
+        assert!(rec.written[0].is_some_and(|w| w >= released), "{rec:?}");
+        assert!(rec.written[1].is_some_and(|w| w < released), "{rec:?}");
         assert!(hub.link_stats(1).unwrap().prio_max_wait >= Duration::from_millis(50));
     }
 

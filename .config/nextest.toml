@@ -102,8 +102,6 @@ default-filter = """
     | (package(kiseki-host) & binary(triggered_links) & (
             test(=pty_to_pty_clean_trigger)
           | test(=pty_stalled_motor_link_does_not_delay_the_healthy_one)))
-    | (package(kiseki-host) & kind(lib)
-          & test(=relay::tests::a_blocked_link_does_not_delay_the_stop_to_another))
     | (package(kiseki-gui) & kind(lib)
           & test(=touch::tests::stop_latency_over_a_real_socket))
     | (package(kiseki-gui) & binary(e2e)
@@ -124,8 +122,6 @@ default-filter = """
       (package(kiseki-host) & binary(triggered_links) & (
             test(=pty_to_pty_clean_trigger)
           | test(=pty_stalled_motor_link_does_not_delay_the_healthy_one)))
-    | (package(kiseki-host) & kind(lib)
-          & test(=relay::tests::a_blocked_link_does_not_delay_the_stop_to_another))
     | (package(kiseki-gui) & kind(lib)
           & test(=touch::tests::stop_latency_over_a_real_socket))
     | (package(kiseki-machine) & binary(realtime))
@@ -142,8 +138,6 @@ default-filter = """
       (package(kiseki-host) & binary(triggered_links) & (
             test(=pty_to_pty_clean_trigger)
           | test(=pty_stalled_motor_link_does_not_delay_the_healthy_one)))
-    | (package(kiseki-host) & kind(lib)
-          & test(=relay::tests::a_blocked_link_does_not_delay_the_stop_to_another))
     | (package(kiseki-gui) & kind(lib)
           & test(=touch::tests::stop_latency_over_a_real_socket))
     | (package(kiseki-machine) & binary(realtime))
