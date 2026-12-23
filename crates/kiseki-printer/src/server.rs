@@ -1128,7 +1128,8 @@ pub const REFUSAL_EVERY: Duration = Duration::from_secs(1);
 /// Connections at most waiting for their slowed-down `401`; one more
 /// credential while they wait is answered `429` without being checked, so
 /// the waits hold few connection places and the guessing rate stays at
-/// about one per [`REFUSAL_EVERY`].
+/// about one per [`REFUSAL_EVERY`]. A `429` to a request whose body is
+/// unread keeps its own place a little longer ([`end_refusal`]).
 pub const MAX_REFUSED_WAITING: usize = 8;
 
 /// The throttle of refused credentials (review K-920 finding 1: a
@@ -1231,16 +1232,43 @@ enum Verdict {
 /// The body of a `429` of the [`Throttle`].
 const BUSY_BODY: &[u8] = br#"{"code":"busy","message":"too many wrong tokens or passwords were tried: wait a few seconds and try again","summary":null}"#;
 
-/// `429` for a credential the [`Throttle`] did not check, after reading
-/// at most the request head.
-fn throttled(mut s: TcpStream, method: &str, left: Duration) -> std::io::Result<()> {
-    let within = set_head_timeout(&s, left);
-    kiseki_httpd::consume_request(&mut s, within);
-    reply_busy(&mut s, method)
+/// Whether a request with these headers has a body.
+fn has_body(content_length: Option<&str>, transfer_encoding: Option<&str>) -> bool {
+    transfer_encoding.is_some() || content_length.is_some_and(|v| v != "0")
 }
 
-/// The `429` of the [`Throttle`], then the write side shut.
-fn reply_busy(s: &mut TcpStream, method: &str) -> std::io::Result<()> {
+/// Whether a refused request may still send something: it declares a body,
+/// or its head is not complete.
+fn may_send_more(head: &kiseki_httpd::PeekedHead) -> bool {
+    !head.complete || has_body(head.get("content-length"), head.get("transfer-encoding"))
+}
+
+/// End a connection after a refusal. With `unread` input to come it is
+/// read and dropped first, which holds the connection's place for up to
+/// [`kiseki_httpd::DRAIN_WITHIN`] when the client does not close; without,
+/// the place is free at once.
+fn end_refusal(s: &mut TcpStream, unread: bool) {
+    if unread {
+        kiseki_httpd::end_refused(s);
+    } else {
+        let _ = s.shutdown(std::net::Shutdown::Write);
+    }
+}
+
+/// `429` for a credential the [`Throttle`] did not check, after reading
+/// at most the request head.
+fn throttled(
+    mut s: TcpStream,
+    head: &kiseki_httpd::PeekedHead,
+    left: Duration,
+) -> std::io::Result<()> {
+    let within = set_head_timeout(&s, left);
+    kiseki_httpd::consume_request(&mut s, within);
+    reply_busy(&mut s, &head.request.method, may_send_more(head))
+}
+
+/// The `429` of the [`Throttle`], then the connection's end.
+fn reply_busy(s: &mut TcpStream, method: &str, unread: bool) -> std::io::Result<()> {
     let r = kiseki_httpd::reply_with(
         s,
         method,
@@ -1250,7 +1278,7 @@ fn reply_busy(s: &mut TcpStream, method: &str) -> std::io::Result<()> {
         &[("Retry-After", "2")],
         BUSY_BODY,
     );
-    let _ = s.shutdown(std::net::Shutdown::Write);
+    end_refusal(s, unread);
     r
 }
 
@@ -1290,19 +1318,23 @@ fn set_head_timeout(s: &TcpStream, left: Duration) -> Duration {
 }
 
 /// `401`, after reading at most the request head (no body).
-fn unauthorized(mut s: TcpStream, method: &str, left: Duration) -> std::io::Result<()> {
+fn unauthorized(
+    mut s: TcpStream,
+    head: &kiseki_httpd::PeekedHead,
+    left: Duration,
+) -> std::io::Result<()> {
     let within = set_head_timeout(&s, left);
     kiseki_httpd::consume_request(&mut s, within);
     let r = kiseki_httpd::reply_with(
         &mut s,
-        method,
+        &head.request.method,
         "401 Unauthorized",
         "application/json",
         kiseki_httpd::NO_STORE,
         &[("WWW-Authenticate", "Bearer realm=\"kiseki\"")],
         UNAUTHORIZED_BODY,
     );
-    let _ = s.shutdown(std::net::Shutdown::Write);
+    end_refusal(&mut s, may_send_more(head));
     r
 }
 
@@ -1377,7 +1409,9 @@ fn http_conn(
     let head = kiseki_httpd::PeekedHead::peek(&s, HEAD_WAIT)?;
     // One deadline for the whole head read: what the peek used is taken
     // off what the rest of the head may wait for, so a refused or
-    // incomplete request frees its connection place within the head wait.
+    // incomplete request is answered within the head wait. It frees its
+    // connection place then, or up to `DRAIN_WITHIN` later when more of
+    // the request may come.
     let left = HEAD_WAIT.saturating_sub(t0.elapsed());
     let req = &head.request;
     // The page this daemon serves has the origin of the address the
@@ -1411,12 +1445,12 @@ fn http_conn(
                     s.peer_addr().ok(),
                     "a request while wrong credentials are slowed down",
                 );
-                return throttled(s, &req.method, left);
+                return throttled(s, &head, left);
             }
             Verdict::Absent | Verdict::Refused => {
                 auth.refusals
                     .note(h, s.peer_addr().ok(), "a request without a valid API token");
-                return unauthorized(s, &req.method, left);
+                return unauthorized(s, &head, left);
             }
         }
     }
@@ -1427,7 +1461,7 @@ fn http_conn(
         .clone()
         .map(|n| ctl.register_named(closer_tcp(&s, None), Some(n)));
     if name.is_some() && auth.name(&head) != name {
-        return unauthorized(s, &req.method, left);
+        return unauthorized(s, &head, left);
     }
     if req.path == FIRMWARE_REQUEST_PATH || req.path == FIRMWARE_IMAGES_PATH {
         // A valid token on a port that needs none still names the sender.
@@ -1684,7 +1718,7 @@ fn auth_status(
                 s.peer_addr().ok(),
                 "a request while wrong credentials are slowed down",
             );
-            return reply_busy(&mut s, method);
+            return reply_busy(&mut s, method, may_send_more(head));
         }
     };
     let st = kiseki_api::AuthStatus {
@@ -1745,7 +1779,8 @@ fn login(
         Ok(t) => t,
         Err(e) => {
             let r = reply_error(&mut s, &head.method, &e);
-            let _ = s.shutdown(std::net::Shutdown::Write);
+            let body = has_body(head.get("content-length"), head.get("transfer-encoding"));
+            end_refusal(&mut s, body);
             return r;
         }
     };
@@ -1754,7 +1789,8 @@ fn login(
     if let Verdict::Busy = verdict {
         auth.refusals
             .note(h, peer, "a login while wrong credentials are slowed down");
-        return reply_busy(&mut s, "POST");
+        // The body was read in full.
+        return reply_busy(&mut s, "POST", false);
     }
     let Verdict::Valid(name) = verdict else {
         auth.refusals.note(h, peer, "a login with an unknown token");
@@ -1765,7 +1801,7 @@ fn login(
             "application/json",
             UNAUTHORIZED_BODY,
         );
-        let _ = s.shutdown(std::net::Shutdown::Write);
+        end_refusal(&mut s, false);
         return r;
     };
     let from = peer.map_or_else(|| "?".to_string(), |p| p.ip().to_string());
@@ -1900,7 +1936,11 @@ fn upload(h: &DaemonHandle, mut s: TcpStream, allowed: &[String]) -> std::io::Re
     let mut r = BufReader::new(s.try_clone()?);
     let head = match read_head(&mut r) {
         Ok(hd) => hd,
-        Err(e) => return reply_error(&mut s, "PUT", &e),
+        Err(e) => {
+            let r = reply_error(&mut s, "PUT", &e);
+            kiseki_httpd::end_refused(&mut s);
+            return r;
+        }
     };
     let method = head.method.clone();
     let result = (|| {
@@ -1972,9 +2012,9 @@ fn upload(h: &DaemonHandle, mut s: TcpStream, allowed: &[String]) -> std::io::Re
         }
         Err(e) => {
             let r = reply_error(&mut s, &method, &e);
-            // The unread body: end the sending side so the client sees the
-            // answer rather than a reset.
-            let _ = s.shutdown(std::net::Shutdown::Write);
+            // An unread body: a reset could cost the client the answer.
+            let body = has_body(head.get("content-length"), head.get("transfer-encoding"));
+            end_refusal(&mut s, body);
             r
         }
     }
@@ -1998,26 +2038,32 @@ fn firmware(
     let mut r = BufReader::new(s.try_clone()?);
     let head = match read_head(&mut r) {
         Ok(hd) => hd,
-        Err(e) => return reply_error(&mut s, "GET", &e),
+        Err(e) => {
+            let r = reply_error(&mut s, "GET", &e);
+            kiseki_httpd::end_refused(&mut s);
+            return r;
+        }
     };
     let method = head.method.clone();
     let peer = s.peer_addr().ok();
+    let unread = has_body(head.get("content-length"), head.get("transfer-encoding"));
     let fail = |s: &mut TcpStream, f: &Failure| {
         let r = kiseki_httpd::reply(s, &method, f.status, "application/json", &f.body);
-        // An unread body: end the sending side so the client sees the
-        // answer rather than a reset.
-        let _ = s.shutdown(std::net::Shutdown::Write);
+        // An unread body: a reset could cost the client the answer.
+        end_refusal(s, unread);
         r
     };
     let Some(fw) = fw else {
         return fail(&mut s, &Failure::unavailable());
     };
     if !origin_allowed(head.get("origin"), allowed) {
-        return reply_error(
+        let r = reply_error(
             &mut s,
             &method,
             &ApiError::new(ErrorCode::Refused, "origin not allowed"),
         );
+        end_refusal(&mut s, unread);
+        return r;
     }
     if head.path == FIRMWARE_REQUEST_PATH {
         if method != "GET" && method != "HEAD" {
@@ -2104,7 +2150,7 @@ fn firmware(
     let who = token.map_or_else(|| "no token".to_string(), |t| format!("token {t}"));
     // Not while a flash job holds the devices: the image it flashes is the
     // one its plan named (held until the import has ended).
-    let _gate = match h.images_gate() {
+    let gate = match h.images_gate() {
         Ok(g) => g,
         Err(e) => {
             drop(up);
@@ -2112,7 +2158,11 @@ fn firmware(
         }
     };
     let result = up.import(&origin);
-    // The staged file goes now, before the answer.
+    // The gate and the staged file go now, before the answer: a client slow
+    // to close must not hold them. The gate first: `up` is the upload slot,
+    // and once it is free the next upload can set the gate, which dropping
+    // this one afterwards would clear under that upload's import.
+    drop(gate);
     drop(up);
     match result {
         Ok(imp) => {

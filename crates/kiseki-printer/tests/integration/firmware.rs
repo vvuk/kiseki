@@ -541,6 +541,66 @@ fn the_token_rule_applies() {
     rig.done();
 }
 
+/// A refused upload is read and dropped before the connection closes, so
+/// the client can send all of it and then reads the answer. Closing at once
+/// would reset the connection: the body is far more than the sockets
+/// buffer, so writing it would fail, and the answer could be lost.
+#[test]
+fn a_refused_upload_ends_without_a_reset() {
+    let b = base("refused");
+    let file = auth::token_file(&b.join("data"));
+    let token = auth::add(&file, "desk").unwrap();
+    let rig = Rig::on(
+        b,
+        "0.0.0.0:0",
+        Some(Tokens::open(&file)),
+        STORED_ONE,
+        firmware::TOOL_TIME_LIMIT,
+        true,
+    );
+    // The origin rule holds on a port without a token.
+    let open = Rig::new(
+        "refused-open",
+        "127.0.0.1:0",
+        None,
+        STORED_ONE,
+        firmware::TOOL_TIME_LIMIT,
+        true,
+    );
+    let body = vec![0u8; 16 << 20];
+    let good = format!("Authorization: Bearer {token}\r\n");
+    let other_site = "Origin: http://evil.example\r\n";
+    for (rig, request, extra, want) in [
+        (&rig, "PUT /api/files/a.gcode", "", 401),
+        (&rig, "PUT /api/firmware/images", "", 401),
+        (&rig, "PUT /api/files/a.txt", good.as_str(), 400),
+        (&open, "PUT /api/files/a.gcode", other_site, 403),
+        (&rig, "PUT /api/firmware/images", good.as_str(), 413),
+        (&open, "PUT /api/firmware/images", other_site, 403),
+        (&rig, "POST /api/login", "", 413),
+    ] {
+        let mut s = TcpStream::connect(rig.addr()).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let head = format!(
+            "{request} HTTP/1.1\r\nContent-Length: {}\r\n{extra}\r\n",
+            body.len()
+        );
+        s.write_all(head.as_bytes()).unwrap();
+        s.write_all(&body)
+            .unwrap_or_else(|e| panic!("{request} ({want}): the body was not read: {e}"));
+        s.shutdown(std::net::Shutdown::Write).unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out)
+            .unwrap_or_else(|e| panic!("{request} ({want}): {e}"));
+        assert!(
+            out.starts_with(&format!("HTTP/1.1 {want} ")),
+            "{request} ({want}): {out}"
+        );
+    }
+    rig.done();
+    open.done();
+}
+
 /// Outside a release package (no ks-fw found): 404 `unavailable`.
 #[test]
 fn without_a_package_the_paths_are_unavailable() {

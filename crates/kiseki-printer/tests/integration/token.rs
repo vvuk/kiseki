@@ -664,47 +664,69 @@ fn the_password_is_one_more_token() {
     std::fs::remove_dir_all(&b).unwrap();
 }
 
-/// Review finding 2: a refused request whose head is cut short frees its
-/// connection place within the head wait (2 s), not the socket's 5 s read
-/// timeout; a silent connection is judged the same way.
+/// A refused request frees its connection place although the client stays
+/// connected: at once when its complete head declares no body, else within
+/// the head wait (2 s, not the socket's 5 s read timeout) and the drain
+/// after the answer. A silent connection is judged the same way.
 #[test]
 fn a_refused_request_frees_its_place_within_the_head_wait() {
+    const HEAD_WAIT: Duration = Duration::from_secs(2);
     let b = base("headwait");
     let d = daemon(&b);
     let file = auth::token_file(&b);
     auth::add(&file, "phone").unwrap();
     let srv = start(&d, &b, "127.0.0.1:0", Some(Tokens::open(&file)), true).unwrap();
     let addr = srv.tcp_addr().unwrap();
-    for (what, req, want_401) in [
-        (
-            "a cut-short head",
-            "GET /api/ws HTTP/1.1\r\nHost: x\r\n",
-            true,
-        ),
-        (
-            "a login with a cut-short head",
-            "POST /api/login HTTP/1.1\r\n",
-            false,
-        ),
-        ("a silent connection", "", false),
-    ] {
-        let t0 = Instant::now();
+    let ask = |what: &str, req: &str, want: &str| {
         let mut s = TcpStream::connect(addr).unwrap();
         s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
         s.write_all(req.as_bytes()).unwrap();
-        let mut out = Vec::new();
-        let _ = s.read_to_end(&mut out);
-        let took = t0.elapsed();
-        let text = String::from_utf8_lossy(&out);
-        assert!(text.starts_with("HTTP/1.1 "), "{what}: {text}");
-        if want_401 {
-            assert!(text.starts_with("HTTP/1.1 401 "), "{what}: {text}");
+        (s, what.to_string(), want.to_string())
+    };
+    // The answers end before the connections do: every client stays open.
+    let freed = |clients: Vec<(TcpStream, String, String)>, t0: Instant, within: Duration| {
+        let mut open = Vec::new();
+        for (mut s, what, want) in clients {
+            let mut out = Vec::new();
+            let _ = s.read_to_end(&mut out);
+            let text = String::from_utf8_lossy(&out);
+            assert!(text.starts_with(&want), "{what}: {text}");
+            open.push((s, what));
         }
-        assert!(
-            took < Duration::from_secs(4),
-            "{what}: held its place {took:?}"
-        );
-    }
+        while srv.connections() > 0 && t0.elapsed() < within {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let (n, took) = (srv.connections(), t0.elapsed());
+        assert_eq!(n, 0, "places held after {took:?}, of {open:?}");
+    };
+    let t0 = Instant::now();
+    let c = ask(
+        "a complete head without a body",
+        "GET /api/ws HTTP/1.1\r\nHost: x\r\n\r\n",
+        "HTTP/1.1 401 ",
+    );
+    freed(vec![c], t0, kiseki_httpd::DRAIN_WITHIN);
+    let t0 = Instant::now();
+    let clients = vec![
+        ask(
+            "a cut-short head",
+            "GET /api/ws HTTP/1.1\r\nHost: x\r\n",
+            "HTTP/1.1 401 ",
+        ),
+        ask(
+            "a login with a cut-short head",
+            "POST /api/login HTTP/1.1\r\n",
+            "HTTP/1.1 ",
+        ),
+        ask(
+            "a login whose body never comes",
+            "POST /api/login HTTP/1.1\r\nContent-Length: 20\r\n\r\n",
+            "HTTP/1.1 ",
+        ),
+        ask("a silent connection", "", "HTTP/1.1 "),
+    ];
+    let within = HEAD_WAIT + kiseki_httpd::DRAIN_WITHIN + Duration::from_millis(1500);
+    freed(clients, t0, within);
     drop(srv);
     d.shutdown();
     std::fs::remove_dir_all(&b).unwrap();

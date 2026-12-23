@@ -1266,6 +1266,14 @@ file as an attachment, streamed from the opened handle; the daemon checks
 that it is a regular file, not a symbolic link, and the same inode it
 listed.
 
+A refused upload (here, on the firmware paths, or for a missing or wrong
+token) is answered before its body is read. The server then shuts its
+sending side and drops what the client still sends, for at most 2 s and
+64 MiB in all (`kiseki_httpd::end_refused`): closing with unread data
+resets the connection, and the client can lose the answer. A client that
+is still sending at that limit can lose it all the same. A request that
+declares no body is closed at once.
+
 **Firmware.** A daemon that runs from a release package also serves
 `GET /api/firmware/request` and `PUT /api/firmware/images`, for images
 built on another machine. It runs the package's own `ks-fw` as a child

@@ -1078,8 +1078,9 @@ mod tests {
             )
             .unwrap();
             s.write_all(b).unwrap();
-            let _ = s.shutdown(std::net::Shutdown::Write);
-            // dropped with the upload unread
+            // As the daemon: the upload is read and dropped, or closing
+            // would reset the connection and could lose the answer.
+            kiseki_httpd::end_refused(&mut s);
         });
         let body = vec![0u8; 32 << 20];
         let e = upload_images(&p, Some("t"), &body, None).unwrap_err();

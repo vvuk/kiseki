@@ -446,6 +446,46 @@ pub fn consume_request(s: &mut impl Read, budget: Duration) {
     }
 }
 
+/// Longest time [`end_refused`] reads on after an answer.
+pub const DRAIN_WITHIN: Duration = Duration::from_secs(2);
+/// Most bytes [`end_refused`] reads after an answer.
+pub const DRAIN_MAX: u64 = 64 << 20;
+
+/// End a connection that was answered before its request was read in full
+/// (a refused upload): shut the sending side, then read and drop what the
+/// client still sends, until it closes and for at most [`DRAIN_WITHIN`]
+/// and [`DRAIN_MAX`] bytes in all. Closing a socket with unread data sends
+/// a reset, which can overtake or discard the answer at the client. A
+/// client still sending at the limit can lose the answer all the same. Call
+/// it with nothing held that another request waits for.
+pub fn end_refused(s: &mut TcpStream) {
+    let _ = s.shutdown(std::net::Shutdown::Write);
+    drain(s, DRAIN_MAX, DRAIN_WITHIN);
+}
+
+/// Read and drop until the peer closes, `max` bytes or `within`; the bytes
+/// read. One deadline for all the reads, so a client that trickles its
+/// body holds the caller no longer than a silent one.
+fn drain(s: &mut TcpStream, max: u64, within: Duration) -> u64 {
+    let end = std::time::Instant::now() + within;
+    let mut buf = [0u8; 16 * 1024];
+    let mut total = 0;
+    while total < max {
+        let left = end.saturating_duration_since(std::time::Instant::now());
+        // A zero timeout is an error (it would mean none).
+        if left.is_zero() || s.set_read_timeout(Some(left)).is_err() {
+            break;
+        }
+        match s.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => total += n as u64,
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+            Err(_) => break,
+        }
+    }
+    total
+}
+
 /// Cache policy: never stored.
 pub const NO_STORE: &str = "no-store";
 /// Cache policy: revalidate every time (index.html, unhashed files).
@@ -632,6 +672,40 @@ mod tests {
         consume_request(&mut c, REQUEST_TIMEOUT);
         let read = c.position() as usize;
         assert!(read <= MAX_HEAD + 4096, "bounded: read {read} bytes");
+    }
+
+    /// A connected pair on loopback.
+    fn tcp_pair() -> (TcpStream, TcpStream) {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let c = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        (l.accept().unwrap().0, c)
+    }
+
+    #[test]
+    fn draining_ends_at_the_byte_limit() {
+        let (mut s, mut c) = tcp_pair();
+        c.write_all(&[0u8; 64 * 1024]).unwrap();
+        // The client stays connected: only the limit ends this.
+        let n = drain(&mut s, 20_000, Duration::from_secs(600));
+        assert!((20_000..20_000 + 16 * 1024).contains(&n), "{n}");
+    }
+
+    /// Each byte comes well inside the time limit; the limit still holds
+    /// for all of them together, whatever the client does.
+    #[test]
+    fn draining_a_trickling_client_ends_at_the_deadline() {
+        let (mut s, mut c) = tcp_pair();
+        // Ends with a write error once this side is dropped, else after
+        // 20 s with all its bytes sent.
+        let j = std::thread::spawn(move || {
+            (0..2000).all(|_| {
+                std::thread::sleep(Duration::from_millis(10));
+                c.write_all(b"x").is_ok()
+            })
+        });
+        drain(&mut s, u64::MAX, Duration::from_millis(200));
+        drop(s);
+        assert!(!j.join().unwrap(), "read until the client was done");
     }
 
     /// One byte per read, each read `pause` long: a head split everywhere,
