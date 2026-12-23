@@ -323,11 +323,14 @@ fn adaptive_mesh_in_a_job_probes_only_the_print_area() {
     assert_eq!(r.status.state, JobState::Done, "{:?}", r.status.state);
     let out = r.output.join("\n");
     assert!(
-        out.contains("bed-mesh: print area X200.0..240.0 Y140.0..195.0"),
+        out.contains(
+            "bed-mesh: print area X196.0..244.0 Y134.5..200.5 (the file's extruding moves, margin 10 %)"
+        ),
         "{out}"
     );
-    // X: 40 mm, one cell of 70 centred on 220; Y: 55 mm (the arc), two
-    // cells of 50 centred on 167.5.
+    // 40 x 55 mm (the arc) grown by 10 % of its size on each side. X:
+    // 48 mm, one cell of 70 centred on 220; Y: 66 mm, two cells of 50
+    // centred on 167.5.
     let (mesh, active) = m.bed_mesh().unwrap();
     assert!(active);
     assert_eq!(mesh.count, (2, 3));
@@ -400,6 +403,31 @@ fn adaptive_falls_back_to_the_whole_region() {
     let out = r.output.join("\n");
     assert!(out.contains("print area is unknown"), "{out}");
     assert!(out.contains("bed-mesh: point 25/25"), "{out}");
+    down(m, sim);
+}
+
+/// The note about moves outside the configured region (X10..290) is about
+/// the print, not about the margin around it.
+#[test]
+fn only_a_print_outside_the_region_is_noted_not_its_margin() {
+    let (_cfg, _o, m, sim) = trident_up(14);
+    for (x0, x1, grown, noted) in [
+        (20, 280, "X-6.0..306.0", false),
+        (5, 105, "X-5.0..115.0", true),
+    ] {
+        let r = job(&format!(
+            "G28\nBED_MESH_CALIBRATE ADAPTIVE=1\nM83\nG0 X{x0} Y100 Z0.3 F6000\nG1 X{x1} Y110 E5 F6000\n"
+        ))
+        .run(&m, |_| {});
+        assert_eq!(r.status.state, JobState::Done, "{:?}", r.status.state);
+        let out = r.output.join("\n");
+        assert!(out.contains(&format!("print area {grown}")), "{out}");
+        assert_eq!(
+            out.contains("outside the configured region"),
+            noted,
+            "{out}"
+        );
+    }
     down(m, sim);
 }
 
@@ -500,7 +528,12 @@ fn a_start_macro_passes_the_region_through() {
     let r = job(&format!("START M=5\n{PRINT}")).run(&m, |_| {});
     assert_eq!(r.status.state, JobState::Done, "{:?}", r.status.state);
     let out = r.output.join("\n");
-    assert!(out.contains("margin 5 mm"), "{out}");
+    assert!(
+        out.contains(
+            "print area X195.0..245.0 Y135.0..200.0 (the file's extruding moves, margin 5 mm)"
+        ),
+        "{out}"
+    );
     // 50 x 65 mm: one cell by two.
     assert_eq!(m.bed_mesh().unwrap().0.count, (2, 3), "{out}");
     let r = job("AREA X=120\n").run(&m, |_| {});
@@ -581,13 +614,19 @@ fn region_parameters_parse() {
     assert_eq!(
         p("BED_MESH_CALIBRATE ADAPTIVE=1").unwrap(),
         Some(Command::BedMeshCalibrate(MeshRequest::Adaptive {
-            margin: 0.0
+            margin: None
+        }))
+    );
+    assert_eq!(
+        p("BED_MESH_CALIBRATE ADAPTIVE=1 ADAPTIVE_MARGIN=0").unwrap(),
+        Some(Command::BedMeshCalibrate(MeshRequest::Adaptive {
+            margin: Some(0.0)
         }))
     );
     assert_eq!(
         p("bed_mesh_calibrate adaptive=1 adaptive_margin=7.5").unwrap(),
         Some(Command::BedMeshCalibrate(MeshRequest::Adaptive {
-            margin: 7.5
+            margin: Some(7.5)
         }))
     );
     assert_eq!(

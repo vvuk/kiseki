@@ -995,7 +995,8 @@ corners and counts.
 
 G-code (`kiseki-gcode` `MeshRequest`): `BED_MESH_CALIBRATE MESH_MIN=x,y
 MESH_MAX=x,y` measures that rectangle; `ADAPTIVE=1 [ADAPTIVE_MARGIN=mm]`
-(0 to 100, default 0) the running job's print area grown by the margin;
+(0 to 100) the running job's print area grown on every side by the margin,
+or without one by 10 % of its size along that axis;
 `ADAPTIVE=0`, no parameters and `G29` the whole region. `ADAPTIVE=1` with
 no print area known (outside a job, a stream or macro job, a file without
 an extruding move) falls back to the whole region with a line saying why.

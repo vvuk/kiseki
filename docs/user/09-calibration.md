@@ -281,11 +281,13 @@ On the web page, the **Bed mesh** panel draws the mesh and has buttons for
 Put `BED_MESH_CALIBRATE ADAPTIVE=1` in the slicer's start G-code, after
 `G28`. Before the job starts, Kiseki reads the whole file and finds the
 box around every extruding move. The mesh then covers only that box, at
-the spacing of the configured grid. `ADAPTIVE_MARGIN=5` grows the box by
-5 mm on every side.
+the spacing of the configured grid. The box is first grown on every side by
+10 % of its size: 4 mm on the left and right of a print 40 mm wide.
+`ADAPTIVE_MARGIN=5` grows it by 5 mm on every side instead, and
+`ADAPTIVE_MARGIN=0` not at all.
 
 ```text
-bed-mesh: print area X200.0..240.0 Y140.0..195.0 (the file's extruding moves, margin 0 mm)
+bed-mesh: print area X196.0..244.0 Y134.5..200.5 (the file's extruding moves, margin 10 %)
 bed-mesh: measuring X185.0..255.0 Y117.5..217.5, 2 x 3 points (configured 5 x 5 over X10..290 Y40..240)
 ```
 

@@ -42,7 +42,7 @@
 //! | `SET_TMC_FIELD STEPPER=<name> FIELD=toff VALUE=<0..15>` | one field of a stepper's TMC2209/TMC5160 (only `toff`, `CHOPCONF.TOFF`; 0: bridges off, the motor unpowered while its steps still run) after queued motion; homing kept, except that TOFF from 0 back to non-zero unhomes the stepper's axes | `set_tmc_field` |
 //! | `FORCE_MOVE [X=<mm>] [Y=<mm>] [Z=<mm>] [SPEED=<mm/s>]` | relative move (default 5 mm/s, capped by the axis limits) of the named axes, homed or not, no limit checks; every moved axis becomes unhomed (its offset resets); flushes the queue | `force_move` |
 //! | `Z_TILT_ADJUST` | level the Z motors from probed heights (`z-tilt` in the config), then home Z again; flushes the queue; resets the Z offset | `z_tilt_adjust` |
-//! | `BED_MESH_CALIBRATE`, `G29` | measure the bed mesh (`bed-mesh` in the config) and apply it to later moves; flushes the queue; prints the mesh. `BED_MESH_CALIBRATE MESH_MIN=x,y MESH_MAX=x,y`: only that area; `ADAPTIVE=1 [ADAPTIVE_MARGIN=mm]`: only the running job's print area ([`extents`]) | `bed_mesh_calibrate_area` |
+//! | `BED_MESH_CALIBRATE`, `G29` | measure the bed mesh (`bed-mesh` in the config) and apply it to later moves; flushes the queue; prints the mesh. `BED_MESH_CALIBRATE MESH_MIN=x,y MESH_MAX=x,y`: only that area; `ADAPTIVE=1 [ADAPTIVE_MARGIN=mm]`: only the running job's print area, grown by the margin or by 10 % ([`extents`]) | `bed_mesh_calibrate_area` |
 //! | `BED_MESH_CLEAR` | stop compensating (drop the mesh); flushes the queue | `bed_mesh_clear` |
 //! | `SET_PRESSURE_ADVANCE [ADVANCE=<s>] [SMOOTH_TIME=<s>]`, `M900 K<s>` | pressure advance for moves queued after it (0: off); inside a run without a stop when the run can take it, else waits for queued motion to end; no parameters: report | `set_pressure_advance` |
 //! | `SET_VELOCITY_LIMIT [VELOCITY=<mm/s>] [ACCEL=<mm/s^2>] [SQUARE_CORNER_VELOCITY=<mm/s>]` | toolhead limits for moves queued after it (capped at the config's, one note; `MINIMUM_CRUISE_RATIO`, `ACCEL_TO_DECEL` ignored with one note each); reset at job start and end; no parameters: report | `set_toolhead_limits` |
@@ -334,10 +334,15 @@ pub enum MeshRequest {
     /// `ADAPTIVE=1 [ADAPTIVE_MARGIN=mm]`: the running job's print area
     /// grown by the margin.
     Adaptive {
-        /// `ADAPTIVE_MARGIN=`, mm (default 0).
-        margin: f64,
+        /// `ADAPTIVE_MARGIN=`, mm on every side (`None`:
+        /// [`ADAPTIVE_MARGIN_SHARE`] of the area's size).
+        margin: Option<f64>,
     },
 }
+
+/// The margin of `ADAPTIVE=1` without `ADAPTIVE_MARGIN`, on each side, as
+/// a share of the print area's size along that axis.
+pub const ADAPTIVE_MARGIN_SHARE: f64 = 0.1;
 
 /// Largest `ADAPTIVE_MARGIN`, mm. PROPOSED.
 pub const MAX_ADAPTIVE_MARGIN: f64 = 100.0;
@@ -393,9 +398,7 @@ fn parse_bed_mesh_calibrate(args: &[Arg]) -> Result<Command, String> {
         }
     }
     let req = match (lo, hi, adaptive) {
-        (None, None, Some(true)) => MeshRequest::Adaptive {
-            margin: margin.unwrap_or(0.0),
-        },
+        (None, None, Some(true)) => MeshRequest::Adaptive { margin },
         (Some(_), Some(_), Some(true)) => {
             return Err(format!(
                 "{CMD}: MESH_MIN/MESH_MAX and ADAPTIVE=1 exclude each other"
@@ -2949,23 +2952,32 @@ impl Interpreter {
     ) -> (Option<kiseki_machine::MeshArea>, Vec<String>) {
         use extents::PrintArea;
         let mut notes = Vec::new();
-        let area = match req {
+        // The area to measure, and the part of it that moves are known to
+        // use (without the margin).
+        let (area, used) = match req {
             MeshRequest::Full => return (None, notes),
-            MeshRequest::Area(a) => a,
+            MeshRequest::Area(a) => (a, a),
             MeshRequest::Adaptive { margin } => {
                 let why = match self.print_area {
                     PrintArea::Area(a) => {
                         // Machine X/Y of the file plus the live offset.
                         let u = self.gcode_offset.get();
+                        let share = |size: f64| margin.unwrap_or(size * ADAPTIVE_MARGIN_SHARE);
+                        let (mx, my) = (share(a.1.0 - a.0.0), share(a.1.1 - a.0.1));
+                        let print = ((a.0.0 + u[0], a.0.1 + u[1]), (a.1.0 + u[0], a.1.1 + u[1]));
                         let a = (
-                            (a.0.0 + u[0] - margin, a.0.1 + u[1] - margin),
-                            (a.1.0 + u[0] + margin, a.1.1 + u[1] + margin),
+                            (print.0.0 - mx, print.0.1 - my),
+                            (print.1.0 + mx, print.1.1 + my),
                         );
+                        let margin = match margin {
+                            Some(mm) => format!("{mm} mm"),
+                            None => format!("{:.0} %", ADAPTIVE_MARGIN_SHARE * 100.0),
+                        };
                         notes.push(format!(
-                            "bed-mesh: print area X{:.1}..{:.1} Y{:.1}..{:.1} (the file's extruding moves, margin {margin} mm)",
+                            "bed-mesh: print area X{:.1}..{:.1} Y{:.1}..{:.1} (the file's extruding moves, margin {margin})",
                             a.0.0, a.1.0, a.0.1, a.1.1
                         ));
-                        Ok(a)
+                        Ok((a, print))
                     }
                     PrintArea::NoJob => Err("outside a print job"),
                     PrintArea::NotScanned => {
@@ -3012,7 +3024,7 @@ impl Interpreter {
                     mc.max.1
                 ));
             }
-            if r.clipped {
+            if m.bed_mesh_region(used).is_some_and(|r| r.clipped) {
                 notes.push(format!(
                     "bed-mesh: part of the area lies outside the configured region X{}..{} Y{}..{}: moves there get the mesh's edge values",
                     mc.min.0, mc.max.0, mc.min.1, mc.max.1
