@@ -7096,8 +7096,8 @@ fn the_saved_sample_delay_is_what_the_speed_check_uses() {
 
 #[test]
 fn load_cell_approach_starts_must_leave_the_free_travel() {
-    // At 2 mm/s and 50 mm/s^2 the SV06 needs 0.04 + 4 x 0.025 = 0.14 mm,
-    // 0.175 with the spare: its own values (retract 2, lift 5,
+    // At 2 mm/s and 50 mm/s^2 the SV06 needs 0.04 + 6 x 0.025 = 0.19 mm,
+    // 0.2375 with the spare: its own values (retract 2, lift 5,
     // sample-retract 2) load.
     sv06_edited("lc-free-ok", to_load_cell, None).unwrap();
     for (test, from, to, says) in [
@@ -7117,7 +7117,7 @@ fn load_cell_approach_starts_must_leave_the_free_travel() {
         (
             "lc-free-lift",
             "    lift 5 ",
-            "    lift 0.15 ",
+            "    lift 0.23 ",
             "`probing { lift }`",
         ),
     ] {

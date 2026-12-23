@@ -222,8 +222,7 @@ fn a_wrong_sample_delay_is_an_offset_proportional_to_speed() {
     // The simulated chip averages over four periods (it stands for the
     // force two periods before the conversion ends, and rounds the knee
     // over four periods of travel); the host assumes half a period. The
-    // fitted contact lies too deep by an amount proportional to the probe
-    // speed: an effective delay error.
+    // fitted contact lies too deep by the delay error times the speed.
     let spec = SimLoadCellSpec {
         filter_periods: 4,
         ..SimLoadCellSpec::default()
@@ -238,10 +237,10 @@ fn a_wrong_sample_delay_is_an_offset_proportional_to_speed() {
         slow.err_um,
         fast.err_um
     );
-    // Two speeds measure the delay error (the hardware test does this):
-    // between half a period and the 1.5 periods of the pure delay.
+    // Two speeds measure the delay error (the hardware test does this).
     let e = delay_error_from_two_speeds(slow.err_um * 1e-3, 3.0, fast.err_um * 1e-3, 6.0).unwrap();
-    assert!(e > 0.5 * period && e < 1.6 * period, "delay error {e} s");
+    println!("delay error {} periods", e / period);
+    assert!((e - 1.5 * period).abs() < 0.1 * period, "delay error {e} s");
     // With the measured delay the fit is right at both speeds.
     let delay = assumed_sample_delay_s(spec.rate_sps) + e;
     for v in [3.0, 6.0] {

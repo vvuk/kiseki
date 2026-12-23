@@ -410,9 +410,9 @@ next `G28` (or print start) sets it again. The reply:
 
 ```
 load cell `nozzle` sample delay:
-at 1 mm/s: 5 touches, mean contact Z 0.0160, spread 0.0008 mm
-at 2 mm/s: 5 touches, mean contact Z -0.0002, spread 0.0068 mm
-delay error +16.20 +- 1.30 ms (+1.30 conversion periods): sample-delay 6.25 ms -> 22.45 ms, saved to clawcar.saved-data.kdl and in force
+at 1 mm/s: 5 touches, mean contact Z 0.0200, spread 0.0006 mm
+at 2 mm/s: 5 touches, mean contact Z 0.0011, spread 0.0013 mm
+delay error +18.90 +- 0.29 ms (+1.51 conversion periods): sample-delay 6.25 ms -> 25.15 ms, saved to clawcar.saved-data.kdl and in force
 Z is no longer homed: its reference was set with the old delay; home Z again
 ```
 

@@ -347,11 +347,26 @@ about 0.2 mm past the contact with `count` 2). The position at the
 trigger tick is therefore not used as the result.
 
 Force against travel is flat in free air and rises roughly linearly once
-the nozzle touches. The fit is a continuous two-piece line (a hinge),
-`f = a + b p + k max(0, p - c)`, by least squares: linear in `a`, `b`,
-`k` for a fixed knee `c`; `c` is searched over the sample positions and
-refined by golden section between the best one's neighbours, on travel
-scaled to 0..1 so the unit does not matter. The knee is the contact.
+the nozzle touches. The chip's filter rounds the knee between the two
+over the travel of its length. The fit is a continuous two-piece line (a
+hinge) with a rounded knee, `f = a + b p + k r(p - c, w)`, by least
+squares: `r(x, w)` is `max(0, x)` averaged over the travel `w`, a parabola
+between the two lines. It is linear in `a`, `b`, `k` for a fixed knee `c`
+and rounding `w`; for each `w` from 0 to 4 sample steps in half steps
+(the chip settles in four conversions, so its filter is no longer), `c`
+is searched over the sample positions and refined by golden section
+between the best one's neighbours, on travel scaled to 0..1 so the unit
+does not matter. The best pair is taken; its knee, where the two lines
+meet, is the contact.
+
+A sharp knee fitted to a rounded one lies too shallow, by more the fewer
+samples lie past the rounding: more on a stiff cell and at a higher
+speed, and by an amount that depends on where the samples fall. In a
+model of a four-conversion average that is 4 µm at 2 mm/s and 340 000
+counts per mm, and 5 µm at 1 mm/s and 3 million counts per mm. The
+rounding is fitted, not configured, because the datasheet gives no
+filter response; an average serves for other symmetric filters too (the
+unit test tries several).
 
 Only samples taken while the axis moved at speed count:
 
@@ -370,7 +385,8 @@ Only samples taken while the axis moved at speed count:
 
 It refuses rather than return a doubtful number (`FitLimits::for_threshold`
 defaults): a position or force that is not finite, no finite fit at any
-knee, fewer than 4 points before the knee or 3 after it, the deepest
+knee, fewer than 4 points before the knee's rounding or 3 after its
+start (the points on the rounding carry force), the deepest
 point less than 1.5 median sample steps past the knee, a rise from the
 knee to the deepest point below half the threshold, a residual RMS above
 10 % of the rise, or a free-air baseline that changes by more than 25 %
@@ -381,10 +397,9 @@ of the rise over the approach (drift, a dragging cable, an early touch).
 A sample's position is the travel at its tick, the read tick minus the
 sample delay. If the delay is wrong by `e`, every force is put at a
 position `v e` off, at probe speed `v`, and the fitted contact moves by
-the same amount: deeper if the true delay is longer. A filter longer
-than a period also rounds the knee over its length of travel, which
-moves the fitted contact in proportion to the speed as well; both act as
-one effective delay.
+the same amount: deeper if the true delay is longer. The delay of a
+symmetric filter is half its length; the rounding it gives the knee does
+not move the contact, because the fit follows it.
 
 At one probe speed this error is a constant offset: the Z offset
 calibration, made at that speed, absorbs it, and it cancels between the
@@ -437,8 +452,9 @@ bed mesh, the delay calibration). Each **approach**
    with `FitLimits::for_threshold`. A contact more than two readings of
    travel past the trigger is refused too, and so is one that lies closer
    to the start of the approach than the travel to reach the speed (at
-   `probe-accel` within the Z limits) plus the fit's 4 free-air readings
-   at that speed (`Inner::lc_min_free_travel`).
+   `probe-accel` within the Z limits) plus six readings at that
+   speed: the fit's 4 in free air, and the 2 that the longest rounding
+   takes before the contact (`Inner::lc_min_free_travel`).
 6. The stream off on every exit.
 
 Any refusal ends the approach as an error and gives no height: a tare
@@ -474,7 +490,7 @@ checks it with the config's limits for homing's second approach
 homing `position`) and the samples after the first (`sample-retract`,
 with `samples` above 1); `validate_load_cell_homing` checks `retract`
 again before anything moves. At the SV06's 2 mm/s and 50 mm/s² that is
-0.14 mm, 0.175 mm with the spare.
+0.19 mm, 0.24 mm with the spare.
 
 The refusal of a contact too near the start says which case it is: a
 contact within two readings of the start is a nozzle that started on the
@@ -491,8 +507,8 @@ cover it:
   from the start of the approach and has no free air before it; the
   readings of the acceleration crowd near the start, and a chip whose
   filter lags the configured delay can make them look flat, with a knee
-  further on. Asking for the acceleration and four readings at full speed
-  before the contact refuses that unless the delay is wrong by four
+  further on. Asking for the acceleration and six readings at full speed
+  before the contact refuses that unless the delay is wrong by six
   conversion periods (a delay error is a fraction of a period).
 - The free-air tare above. Once one approach has passed since the start,
   a tare the threshold or more away from it is refused before anything

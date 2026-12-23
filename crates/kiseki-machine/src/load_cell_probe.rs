@@ -761,7 +761,7 @@ impl Inner {
         // for free air with a knee further on.
         let need = self.lc_min_free_travel(c, speed);
         if contact.position < need {
-            let free = FitLimits::for_threshold(f64::from(c.threshold)).min_free;
+            let readings = kiseki_config::load_cell::READINGS_BEFORE_CONTACT;
             // Within two readings of the start: pressed from the start.
             // Further on: the bed met during the acceleration.
             let why = if contact.position <= 2.0 * step {
@@ -772,7 +772,7 @@ impl Inner {
                 )
             };
             return Err(probe_err(format!(
-                "load cell `{}`: the fitted contact lies {:.3} mm from the start of the approach, less than the {need:.3} mm the axis needs to reach {speed} mm/s and read {free} readings in free air: refused; {why}",
+                "load cell `{}`: the fitted contact lies {:.3} mm from the start of the approach, less than the {need:.3} mm the axis needs to reach {speed} mm/s and take {readings} readings before the contact: refused; {why}",
                 c.name, contact.position
             )));
         }
@@ -801,8 +801,8 @@ impl Inner {
 impl Inner {
     /// The least travel from the start of an approach of load cell `c` at
     /// `speed` to its contact, mm: the acceleration to the speed (at
-    /// `probe-accel` within the Z limits) plus the fit's free-air readings
-    /// at that speed.
+    /// `probe-accel` within the Z limits) plus the readings at
+    /// that speed the fit needs before the contact.
     pub(crate) fn lc_min_free_travel(
         &self,
         c: &kiseki_config::load_cell::LoadCellConfig,
@@ -854,7 +854,7 @@ impl Inner {
             let want = kiseki_config::load_cell::FREE_TRAVEL_SPARE * need;
             if h.retract < want {
                 return Err(refuse(format!(
-                    "the second approach starts `retract` {} mm above the bed, less than the {want:.3} mm load cell `{name}` needs ({need:.3} mm to reach probe-speed at probe-accel and read its free-air readings, a quarter to spare): raise `retract` or `probe-accel`",
+                    "the second approach starts `retract` {} mm above the bed, less than the {want:.3} mm load cell `{name}` needs ({need:.3} mm to reach probe-speed at probe-accel and take the readings the fit needs before the contact, a quarter to spare): raise `retract` or `probe-accel`",
                     h.retract
                 )));
             }
@@ -1204,6 +1204,10 @@ mod tests {
         assert_eq!(
             FitLimits::for_threshold(1000.0).min_free,
             kiseki_config::load_cell::FIT_MIN_FREE as usize
+        );
+        assert_eq!(
+            kiseki_host::load_cell::MAX_ROUNDING_STEPS,
+            kiseki_config::load_cell::FIT_MAX_ROUNDING as usize
         );
     }
 

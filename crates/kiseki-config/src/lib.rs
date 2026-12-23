@@ -5578,7 +5578,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         &mut e,
     );
     // Load-cell Z: every approach's start must leave the free travel the
-    // contact fit needs (the acceleration and four readings at speed),
+    // contact fit needs (the acceleration and six readings at speed),
     // with a quarter to spare: homing's second approach (`retract`), the
     // probe descents (`lift` above the homing position) and the samples
     // after the first (`sample-retract`). Checked again at run time.
@@ -5597,10 +5597,10 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         let want = load_cell::FREE_TRAVEL_SPARE * need;
         let help = || {
             Some(format!(
-                "at probe-speed {} mm/s and probe-accel {} mm/s^2 the axis needs {need:.3} mm to reach speed and read {} readings in free air before the contact, which the fit needs to tell a contact from a nozzle already on the bed; this asks {want:.3} mm (a quarter to spare): raise the value, or raise `probe-accel`",
+                "at probe-speed {} mm/s and probe-accel {} mm/s^2 the axis needs {need:.3} mm to reach speed and take {} readings before the contact, which the fit needs to tell a contact from a nozzle already on the bed; this asks {want:.3} mm (a quarter to spare): raise the value, or raise `probe-accel`",
                 l.probe_speed,
                 l.probe_accel,
-                load_cell::FIT_MIN_FREE
+                load_cell::READINGS_BEFORE_CONTACT
             ))
         };
         let short = |what: &str, v: f64| {

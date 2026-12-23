@@ -163,13 +163,13 @@ pub struct Contact {
     pub position: f64,
     /// Force rise per unit of travel once pressed, counts.
     pub stiffness: f64,
-    /// Force rise from the knee to the deepest point, counts.
+    /// Rise of the pressed line from the knee to the deepest point, counts.
     pub rise: f64,
     /// Residual RMS, counts.
     pub rms: f64,
-    /// Points before the knee.
+    /// Points before the knee and its rounding.
     pub free: usize,
-    /// Points after it.
+    /// Points after that, the ones on the rounding included.
     pub pressed: usize,
 }
 
@@ -181,9 +181,9 @@ pub enum FitError {
     /// No knee gives a finite fit (the positions do not span any travel,
     /// or the forces overflow).
     Degenerate,
-    /// Too few points in free air before the knee.
+    /// Too few points in free air before the knee and its rounding.
     TooFewFree(usize),
-    /// Too few points pressed after it.
+    /// Too few points pressed after that.
     TooFewPressed(usize),
     /// The pressed points span too little travel past the knee.
     ShortPress {
@@ -219,9 +219,9 @@ pub enum FitError {
 /// Least-squares limits of [`fit_contact`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FitLimits {
-    /// Free-air points needed before the knee.
+    /// Free-air points needed before the knee and its rounding.
     pub min_free: usize,
-    /// Pressed points needed after it.
+    /// Pressed points needed after that.
     pub min_pressed: usize,
     /// Travel needed from the knee to the deepest point, in median sample
     /// steps (the points must press over real travel, not sit at one
@@ -254,15 +254,31 @@ impl FitLimits {
     }
 }
 
-/// Least squares of `f = a + b p + k max(0, p - c)` for a fixed knee `c`:
-/// (a, b, k, sum of squared residuals).
-fn hinge(points: &[(f64, f64)], c: f64) -> Option<(f64, f64, f64, f64)> {
+/// Longest rounding of the knee [`fit_contact`] looks for, in sample steps:
+/// the chip's output settles in four conversions (HX711 datasheet p. 3:
+/// 50 ms at 80 SPS, 400 ms at 10 SPS), so its filter is no longer.
+pub const MAX_ROUNDING_STEPS: usize = 4;
+
+/// The pressed line's travel `x` past a knee rounded over the length `w`
+/// centred on it: `max(0, x)` averaged over `w` (a parabola between the two
+/// lines), as a filter that averages the readings over that travel shows it.
+fn ramp(x: f64, w: f64) -> f64 {
+    if x.abs() < w / 2.0 {
+        (x + w / 2.0).powi(2) / (2.0 * w)
+    } else {
+        x.max(0.0)
+    }
+}
+
+/// Least squares of `f = a + b p + k ramp(p - c, w)` for a fixed knee `c`
+/// and rounding `w`: (a, b, k, sum of squared residuals).
+fn hinge(points: &[(f64, f64)], c: f64, w: f64) -> Option<(f64, f64, f64, f64)> {
     // Normal equations of the three regressors, centred on `c` for
     // conditioning.
     let mut m = [[0.0f64; 3]; 3];
     let mut r = [0.0f64; 3];
     for &(p, f) in points {
-        let x = [1.0, p - c, (p - c).max(0.0)];
+        let x = [1.0, p - c, ramp(p - c, w)];
         for i in 0..3 {
             for j in 0..3 {
                 m[i][j] += x[i] * x[j];
@@ -274,7 +290,7 @@ fn hinge(points: &[(f64, f64)], c: f64) -> Option<(f64, f64, f64, f64)> {
     let sse = points
         .iter()
         .map(|&(p, f)| {
-            let e = f - (s[0] + s[1] * (p - c) + s[2] * (p - c).max(0.0));
+            let e = f - (s[0] + s[1] * (p - c) + s[2] * ramp(p - c, w));
             e * e
         })
         .sum();
@@ -383,46 +399,19 @@ fn advancing(points: &[(f64, f64)]) -> (Vec<(f64, f64)>, f64) {
     (kept, median)
 }
 
-/// The contact point from an approach's `points` in time order (travel
-/// towards the bed at the sample's tick, force in the pressing direction
-/// relative to the tare, counts), by the hinge fit: a free-air line and a
-/// pressed line meeting at the knee. Only the points taken while the axis
-/// advanced count (samples at rest after the stop are dropped). Refused
-/// rather than returning a doubtful number: input that is not finite, too
-/// few points on either side, pressed points over too little travel, too
-/// little rise, too much scatter or a moving baseline. Never panics.
-pub fn fit_contact(points: &[(f64, f64)], lim: &FitLimits) -> Result<Contact, FitError> {
-    if points.iter().any(|p| !p.0.is_finite() || !p.1.is_finite()) {
-        return Err(FitError::BadInput);
+/// The knee that fits `pts` (travel strictly increasing) best at the
+/// rounding `w`, with its sum of squared residuals: coarse over the inner
+/// points, then golden-section refinement between the best one's
+/// neighbours. `None` when no knee can be fitted.
+fn best_knee(pts: &[(f64, f64)], w: f64) -> Option<(f64, f64)> {
+    let sse = |c: f64| hinge(pts, c, w).map_or(f64::INFINITY, |h| h.3);
+    let (mut lo, mut hi, best) = pts
+        .windows(3)
+        .map(|p| (p[0].0, p[2].0, sse(p[1].0)))
+        .min_by(|a, b| a.2.total_cmp(&b.2))?;
+    if !best.is_finite() {
+        return None;
     }
-    let (kept, step) = advancing(points);
-    if kept.len() < 3 {
-        return Err(FitError::TooFewFree(kept.len()));
-    }
-    // Normalised travel (0 to 1 over the approach) for conditioning
-    // whatever the unit; only `position` and `stiffness` are scaled back.
-    let p0 = kept.first().map_or(0.0, |p| p.0);
-    let span = kept.last().map_or(0.0, |p| p.0) - p0;
-    if !span.is_finite() || span <= 0.0 {
-        return Err(FitError::Degenerate);
-    }
-    let pts: Vec<(f64, f64)> = kept.iter().map(|&(p, f)| ((p - p0) / span, f)).collect();
-    // Strictly increasing by construction.
-    let ps: Vec<f64> = pts.iter().map(|p| p.0).collect();
-    // Coarse: every knee at an inner sample; then golden-section
-    // refinement between the best one's neighbours.
-    let sse = |c: f64| hinge(&pts, c).map_or(f64::INFINITY, |h| h.3);
-    let mut best = (f64::INFINITY, 0usize);
-    for i in 1..ps.len() - 1 {
-        let s = sse(ps[i]);
-        if s < best.0 {
-            best = (s, i);
-        }
-    }
-    if !best.0.is_finite() || best.1 == 0 {
-        return Err(FitError::Degenerate);
-    }
-    let (mut lo, mut hi) = (ps[best.1 - 1], ps[best.1 + 1]);
     let g = (5f64.sqrt() - 1.0) / 2.0;
     let (mut x1, mut x2) = (hi - g * (hi - lo), lo + g * (hi - lo));
     let (mut f1, mut f2) = (sse(x1), sse(x2));
@@ -442,11 +431,58 @@ pub fn fit_contact(points: &[(f64, f64)], lim: &FitLimits) -> Result<Contact, Fi
         }
     }
     let c = (lo + hi) / 2.0;
-    let Some((_, b, k, sse_c)) = hinge(&pts, c) else {
+    Some((c, sse(c)))
+}
+
+/// The contact point from an approach's `points` in time order (travel
+/// towards the bed at the sample's tick, force in the pressing direction
+/// relative to the tare, counts), by the hinge fit: a free-air line and a
+/// pressed line meeting at the knee, which the chip's filter rounds over up
+/// to [`MAX_ROUNDING_STEPS`] (fitted too: a sharp knee fitted to a rounded
+/// one lies too shallow, by more at a higher speed). Only the points taken
+/// while the axis advanced count (samples at rest after the stop are
+/// dropped). Refused rather than returning a doubtful number: input that is
+/// not finite, too few points on either side, pressed points over too little
+/// travel, too little rise, too much scatter or a moving baseline. Never
+/// panics.
+pub fn fit_contact(points: &[(f64, f64)], lim: &FitLimits) -> Result<Contact, FitError> {
+    if points.iter().any(|p| !p.0.is_finite() || !p.1.is_finite()) {
+        return Err(FitError::BadInput);
+    }
+    let (kept, step) = advancing(points);
+    if kept.len() < 3 {
+        return Err(FitError::TooFewFree(kept.len()));
+    }
+    // Normalised travel (0 to 1 over the approach) for conditioning
+    // whatever the unit; only `position` and `stiffness` are scaled back.
+    let p0 = kept.first().map_or(0.0, |p| p.0);
+    let span = kept.last().map_or(0.0, |p| p.0) - p0;
+    if !span.is_finite() || span <= 0.0 {
+        return Err(FitError::Degenerate);
+    }
+    let pts: Vec<(f64, f64)> = kept.iter().map(|&(p, f)| ((p - p0) / span, f)).collect();
+    // Strictly increasing by construction.
+    let ps: Vec<f64> = pts.iter().map(|p| p.0).collect();
+    // The best knee for each rounding, in half sample steps.
+    let mut best = None::<(f64, f64, f64)>;
+    for j in 0..=2 * MAX_ROUNDING_STEPS {
+        let w = j as f64 / 2.0 * step / span;
+        if let Some((c, sse)) = best_knee(&pts, w)
+            && best.is_none_or(|b| sse < b.2)
+        {
+            best = Some((c, w, sse));
+        }
+    }
+    let Some((c, w, _)) = best else {
         return Err(FitError::Degenerate);
     };
-    let free = ps.iter().filter(|&&p| p < c).count();
-    let pressed = ps.iter().filter(|&&p| p > c).count();
+    let Some((_, b, k, sse_c)) = hinge(&pts, c, w) else {
+        return Err(FitError::Degenerate);
+    };
+    // The points on the rounding carry force: pressed, not free.
+    let touch = c - w / 2.0;
+    let free = ps.iter().filter(|&&p| p < touch).count();
+    let pressed = ps.iter().filter(|&&p| p > touch).count();
     if free < lim.min_free {
         return Err(FitError::TooFewFree(free));
     }
@@ -648,6 +684,43 @@ mod tests {
         let f = fit_contact(&pts, &FitLimits::for_threshold(34_000.0)).unwrap();
         assert!((f.position - 1.013).abs() < 0.002, "{f:?}");
         assert!((f.stiffness - 340_000.0).abs() < 5_000.0, "{f:?}");
+    }
+
+    #[test]
+    fn a_knee_rounded_by_the_chips_filter_does_not_move_the_contact() {
+        // The filter as moving averages over these numbers of conversions,
+        // one after the other, each centred: none delays the readings, so
+        // the contact is the true one wherever the samples fall.
+        let filters: [&[f64]; 6] = [&[], &[1.0], &[2.0], &[4.0], &[2.0, 2.0], &[1.0; 4]];
+        fn force(x: f64, filter: &[f64]) -> f64 {
+            match filter.split_first() {
+                None => x.max(0.0),
+                Some((l, rest)) => {
+                    let n = 16;
+                    (0..n)
+                        .map(|i| force(x + l * ((f64::from(i) + 0.5) / f64::from(n) - 0.5), rest))
+                        .sum::<f64>()
+                        / f64::from(n)
+                }
+            }
+        }
+        // Few pressed samples (a stiff cell) and more (a soft one).
+        for pressed in [4, 7] {
+            for filter in filters {
+                for phase in 0..8 {
+                    let c = 40.0 + f64::from(phase) / 8.0;
+                    let pts: Vec<(f64, f64)> = (0..=40 + pressed)
+                        .map(|i| (f64::from(i), 40_000.0 * force(f64::from(i) - c, filter)))
+                        .collect();
+                    let r = fit_contact(&pts, &FitLimits::for_threshold(34_000.0)).unwrap();
+                    assert!(
+                        (r.position - c).abs() < 0.1,
+                        "{filter:?}, {pressed} pressed: {} for {c}",
+                        r.position
+                    );
+                }
+            }
+        }
     }
 
     #[test]

@@ -1233,7 +1233,7 @@ axis "z" {
   `position + retract`, it first rises there.
 * Every approach's start must leave the free air the contact fit needs:
   the travel to reach `probe-speed` at `probe-accel` (within the Z and
-  kinematics limits) plus four readings at that speed, with a quarter to
+  kinematics limits) plus six readings at that speed, with a quarter to
   spare. The loader checks `retract` (with two approaches),
   `probing { lift }` above the homing `position`, and
   `probing { sample-retract }` (with `samples` above 1).

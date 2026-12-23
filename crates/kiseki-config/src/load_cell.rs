@@ -291,6 +291,15 @@ pub(crate) fn load_cell(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Opti
 /// host's `FitLimits::for_threshold` `min_free`).
 pub const FIT_MIN_FREE: u32 = 4;
 
+/// Longest rounding of the knee the contact fit allows for, in readings
+/// (the host's `load_cell::MAX_ROUNDING_STEPS`).
+pub const FIT_MAX_ROUNDING: u32 = 4;
+
+/// Readings at speed an approach needs before the contact: the free ones,
+/// and the half of the rounding before the contact, which carries force
+/// already.
+pub const READINGS_BEFORE_CONTACT: u32 = FIT_MIN_FREE + FIT_MAX_ROUNDING / 2;
+
 /// How much more than [`min_free_travel`] a load-cell approach's start
 /// must leave between it and the expected contact: a quarter to spare for
 /// the contact's scatter and the bed's height under the start.
@@ -298,13 +307,13 @@ pub const FREE_TRAVEL_SPARE: f64 = 1.25;
 
 /// The least travel from the start of a load-cell approach of `c` to its
 /// contact, mm: the acceleration to `speed` (both within the limits
-/// `max_velocity` and `max_accel` of the move) plus [`FIT_MIN_FREE`]
-/// readings at that speed. Closer, the fit refuses the contact
-/// (`docs/load-cell.md` "Homing and probing").
+/// `max_velocity` and `max_accel` of the move) plus
+/// [`READINGS_BEFORE_CONTACT`] readings at that speed. Closer, the fit
+/// refuses the contact (`docs/load-cell.md` "Homing and probing").
 pub fn min_free_travel(c: &LoadCellConfig, speed: f64, max_velocity: f64, max_accel: f64) -> f64 {
     let v = speed.min(max_velocity);
     let a = c.probe_accel.min(max_accel).max(1e-9);
-    v * v / (2.0 * a) + f64::from(FIT_MIN_FREE) * v / f64::from(c.rate_sps.max(1))
+    v * v / (2.0 * a) + f64::from(READINGS_BEFORE_CONTACT) * v / f64::from(c.rate_sps.max(1))
 }
 
 /// The saved data block of a measured `sample-delay` for load cell `name`

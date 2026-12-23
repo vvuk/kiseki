@@ -25,6 +25,10 @@ use kiseki_sim::{RequestFate, SimLoadCellFault, SimLoadCellSpec};
 /// sample).
 const CONTACT_TOL: f64 = 0.005;
 
+/// The error allowed on a calibrated sample delay, s: a tenth of a
+/// conversion period, 2.5 µm of Z at 2 mm/s.
+const DELAY_TOL: f64 = 0.00125;
+
 /// Z homing's move to its `xy-position` at the kinematics' 300 mm/s (the
 /// default is the X/Y homing speed): the timing these scenarios were
 /// recorded with. The sample phase at the contact depends on it.
@@ -345,7 +349,7 @@ fn the_delay_calibration_measures_saves_and_applies_the_delay() {
     assert_eq!(r.speeds, (1.0, 2.0));
     assert!((r.old_delay_s - 0.00625).abs() < 1e-12);
     assert!(
-        (r.new_delay_s - 0.025).abs() < 0.004,
+        (r.new_delay_s - 0.025).abs() < DELAY_TOL,
         "measured {} s",
         r.new_delay_s
     );
@@ -372,6 +376,34 @@ fn the_delay_calibration_measures_saves_and_applies_the_delay() {
     assert!((again.load_cells[0].sample_delay_s - r.new_delay_s).abs() < 1e-6);
     drop(m);
     sim.stop();
+}
+
+#[test]
+fn the_delay_calibration_holds_at_other_sample_phases() {
+    // As above, with the readings falling elsewhere on the knee, which the
+    // four-conversion average rounds over 50 ms: a fit that takes it for
+    // sharp measures 20 to 22 ms at these.
+    for start_ms in [3, 23] {
+        let cfg = lc_with(&format!("lc-delay-{start_ms}"), XY_FAST);
+        let spec = SimLoadCellSpec {
+            filter_periods: 4,
+            ..Default::default()
+        };
+        let (m, sim) = bring_up(&cfg, &so(spec));
+        m.home(&[Axis::X, Axis::Y]).unwrap();
+        sim.clock()
+            .sleep(std::time::Duration::from_millis(start_ms));
+        m.home(&[Axis::Z]).unwrap();
+        let r = m.load_cell_calibrate_delay(5).unwrap();
+        println!("{start_ms} ms: {r:?}");
+        assert!(
+            (r.new_delay_s - 0.025).abs() < DELAY_TOL,
+            "start {start_ms} ms: measured {} s",
+            r.new_delay_s
+        );
+        drop(m);
+        sim.stop();
+    }
 }
 
 #[test]
@@ -481,11 +513,34 @@ fn single_approach_from(v: f64, a: f64, fp: u32, z: f64) -> Result<f64, String> 
 }
 
 #[test]
+fn a_contact_at_the_least_free_travel_is_fitted() {
+    // The longest filter the fit allows for, a fast start (few readings
+    // of the acceleration) and the contact 2 % past the least travel: the
+    // readings on the rounding do not leave too few in free air.
+    let (v, a) = (2.0, 1000.0);
+    let need =
+        v * v / (2.0 * a) + f64::from(kiseki_config::load_cell::READINGS_BEFORE_CONTACT) * v / 80.0;
+    let g = homes_from(
+        "lc-least-travel",
+        &format!(
+            "load-cell \"nozzle\" {{ probe-speed {v}; probe-accel {a}; sample-delay 0.025; }}\naxis \"z\" {{ max-accel {a}; homing {{ second-approach #false; xy-speed 300; }} }}"
+        ),
+        SimLoadCellSpec {
+            filter_periods: 4,
+            ..Default::default()
+        },
+        1.02 * need,
+    )
+    .unwrap();
+    assert!(g.abs() <= CONTACT_TOL, "gap at Z0 {g}");
+}
+
+#[test]
 fn a_start_pressed_into_the_bed_is_refused_by_the_free_travel() {
     // Started pressed, the force rises from the start; slow acceleration
     // and a lagging chip filter made the ramp's readings look like free
     // air, and a contact 32 um deep passed. The contact must lie the
-    // acceleration and four readings at speed from the start.
+    // acceleration and six readings at speed from the start.
     for (v, a, fp, z) in [(0.5, 0.5, 4, -0.03), (1.0, 1.0, 4, -0.02)] {
         let e = single_approach_from(v, a, fp, z).unwrap_err();
         println!("v{v} a{a} filter {fp} from Z{z}: {e}");
