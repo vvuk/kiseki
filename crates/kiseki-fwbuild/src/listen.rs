@@ -279,9 +279,10 @@ fn handle(sh: &Shared, mut s: TcpStream) -> std::io::Result<()> {
     s.read_exact(&mut skip)?;
     let path = head.request.path.as_str();
     let refuse = |s: &mut TcpStream, status: &str, code: ErrorCode, m: String| {
-        let r = api_error(s, &method, status, code, &m);
-        sh.push(Event::Refused(peer, m));
-        r
+        // Before the answer: with it the client may send its last request,
+        // whose event would end the program without this one.
+        sh.push(Event::Refused(peer, m.clone()));
+        api_error(s, &method, status, code, &m)
     };
     if sh.over.load(Ordering::SeqCst) {
         return api_error(
@@ -473,15 +474,15 @@ fn upload(
         Ok(b) => b,
         Err(e) => {
             let m = format!("{peer}: the upload was cut short ({e}); still waiting");
-            let r = api_error(
+            // Before the answer, as in `handle`.
+            sh.push(Event::Refused(peer, m));
+            return api_error(
                 s,
                 "PUT",
                 "400 Bad Request",
                 ErrorCode::BadRequest,
                 &format!("the upload ended early: {e}"),
             );
-            sh.push(Event::Refused(peer, m));
-            return r;
         }
     };
     if sh.over.swap(true, Ordering::SeqCst) {
