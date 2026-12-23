@@ -402,7 +402,8 @@ pub struct ApiError {
     #[serde(default)]
     pub summary: Option<Summary>,
     /// More about the error, by code (a `conflict`:
-    /// [`setup::ConflictData`]); absent for most.
+    /// [`setup::ConflictData`]; a `refused` that leaves the nozzle on the
+    /// bed: [`ApiError::mark_nozzle_on_bed`]); absent for most.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data: Option<Value>,
 }
@@ -438,6 +439,17 @@ impl ApiError {
     /// command again.
     pub fn nozzle_on_bed(&self) -> bool {
         self.code == ErrorCode::Refused && nozzle_on_bed(&self.message)
+    }
+
+    /// This error with `data: {"nozzle_on_bed": true}` when it is such a
+    /// refusal ([`Self::nozzle_on_bed`]): the daemon sends every machine
+    /// error this way, so a client need not know the words.
+    #[must_use]
+    pub fn mark_nozzle_on_bed(mut self) -> Self {
+        if self.data.is_none() && self.nozzle_on_bed() {
+            self.data = Some(serde_json::json!({ "nozzle_on_bed": true }));
+        }
+        self
     }
 
     /// An error without a summary.
@@ -3300,6 +3312,10 @@ pub struct Event {
     /// released, homed, ...); `null` for any other event.
     #[serde(default)]
     pub motors: Option<driver::MotorsEvent>,
+    /// An `error` event that says that the nozzle may rest on the bed (a
+    /// job that failed on such a refusal; see [`NOZZLE_ON_BED`]).
+    #[serde(default)]
+    pub nozzle_on_bed: bool,
 }
 
 /// One console line with its outcome (topic `console`).
@@ -3747,6 +3763,7 @@ mod tests {
             message: "x".into(),
             progress: None,
             motors: None,
+            nozzle_on_bed: false,
         }));
         let line = n.to_line();
         assert!(line.starts_with(r#"{"topic":"event","data":{"#), "{line}");

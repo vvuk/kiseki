@@ -235,13 +235,18 @@ fn diagnostic() -> setup::Diagnostic {
     }
 }
 
+/// A refusal that leaves the nozzle on the bed, as the daemon sends it:
+/// the client recognises it by `data`.
 fn error() -> ApiError {
-    ApiError {
-        code: ErrorCode::State,
-        message: "printing".into(),
-        summary: Some(Summary::Printing),
+    let e = ApiError {
+        code: ErrorCode::Refused,
+        message: "homing z: the nozzle may be resting on the bed".into(),
+        summary: Some(Summary::Idle),
         data: None,
     }
+    .mark_nozzle_on_bed();
+    assert!(e.data.is_some());
+    e
 }
 
 /// Every variant of every enum that crosses the wire as a string. The
@@ -1132,6 +1137,7 @@ fn fixture() -> Value {
                     message: "state: connecting -> idle".into(),
                     progress: Some("z-tilt".into()),
                     motors: Some(motors()),
+                    nozzle_on_bed: true,
                 }],
                 more: true,
                 first_seq: 1,
@@ -1455,8 +1461,8 @@ fn fixture() -> Value {
                 }],
                 failed: Some(BatchFailure {
                     line: 3,
-                    text: "G1 X9999".into(),
-                    error: ApiError::state(Summary::Idle, "outside the X travel"),
+                    text: "G28 Z".into(),
+                    error: error(),
                 }),
                 stats: Some(BatchStats {
                     machine_s: 12.5,
@@ -1547,6 +1553,7 @@ fn fixture() -> Value {
                 message: "machine faulted: emergency stop (api)".into(),
                 progress: Some("bed-mesh".into()),
                 motors: Some(motors()),
+                nozzle_on_bed: true,
             })),
             "console": note(Notification::Console(ConsoleEntry {
                 seq: 4,
@@ -1642,11 +1649,13 @@ fn status_text_has_sensors_and_leds() {
         message: "m".into(),
         progress: None,
         motors: None,
+        nozzle_on_bed: true,
     };
     assert_eq!(text::event_line(&e), "[warn] m");
     let e = Event {
         progress: Some("bed-mesh".into()),
         motors: None,
+        nozzle_on_bed: true,
         ..e
     };
     assert_eq!(text::event_line(&e), "[bed-mesh] m");

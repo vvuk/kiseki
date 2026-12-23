@@ -78,6 +78,7 @@ fn progress(seq: u64, name: &str, line: &str) -> kiseki_api::Event {
         message: format!("{name}: {line}"),
         progress: Some(name.into()),
         motors: None,
+        nozzle_on_bed: false,
     }
 }
 

@@ -1068,6 +1068,7 @@ impl Shared {
         progress: Option<String>,
         motors: Option<kiseki_api::driver::MotorsEvent>,
     ) {
+        let nozzle_on_bed = level == Level::Error && kiseki_api::nozzle_on_bed(&message);
         if let (cut, true) = bounded_str(&message, EVENT_TEXT_KEPT) {
             message = cut + " (truncated)";
         }
@@ -1081,6 +1082,7 @@ impl Shared {
                 message,
                 progress,
                 motors,
+                nozzle_on_bed,
             };
             p.event_bytes += event_size(&ev);
             p.events.push_back(ev.clone());
@@ -6525,6 +6527,7 @@ impl CommandThread {
         if ended && !matches!(m.state(), State::Faulted(_)) && self.s.queue.lock().aborted {
             let mut a = gcode_error(m, e);
             a.code = ErrorCode::Cancelled;
+            a.data = None;
             return a;
         }
         gcode_error(m, e)
@@ -7609,11 +7612,11 @@ fn machine_error(m: &Machine, e: &MachineError) -> ApiError {
     } else {
         ErrorCode::Refused
     };
-    ApiError::new(code, e.to_string())
+    ApiError::new(code, e.to_string()).mark_nozzle_on_bed()
 }
 
 fn gcode_error(m: &Machine, e: &GcodeError) -> ApiError {
-    match e {
+    let a = match e {
         GcodeError::Macro {
             msg,
             source: Some(source),
@@ -7627,7 +7630,8 @@ fn gcode_error(m: &Machine, e: &GcodeError) -> ApiError {
         GcodeError::Machine { source, .. } => machine_error(m, source),
         GcodeError::Parse { msg, .. } => ApiError::new(ErrorCode::Refused, msg.clone()),
         GcodeError::Io(e) => ApiError::new(ErrorCode::Io, e.to_string()),
-    }
+    };
+    a.mark_nozzle_on_bed()
 }
 
 #[cfg(test)]

@@ -660,6 +660,7 @@ fn the_events_follow_the_pages() {
         message: format!("e{seq}"),
         progress: None,
         motors: None,
+        nozzle_on_bed: false,
     };
     let mut r = rig();
     r.sent(true);

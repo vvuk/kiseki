@@ -1011,6 +1011,7 @@ mod tests {
             message: "old".into(),
             progress: None,
             motors: None,
+            nozzle_on_bed: false,
         });
         assert!(c.take().is_empty(), "replayed events are dropped");
         shim.event(&Event {
@@ -1020,6 +1021,7 @@ mod tests {
             message: "new".into(),
             progress: None,
             motors: None,
+            nozzle_on_bed: false,
         });
         let lines = c.take();
         assert_eq!(lines.len(), 1);

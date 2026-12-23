@@ -427,7 +427,8 @@ bed mesh, the delay calibration). Each **approach**
    really drifted that far is not locked out: the next approach runs as
    the first after the start. A client recognises this refusal, and the
    others that ask for Z to be raised, with `ApiError::nozzle_on_bed`
-   (`kiseki-api`), and should offer to lift Z rather than to try again.
+   (`kiseki-api`) or by the error's `data.nozzle_on_bed`, and should offer
+   to lift Z rather than to try again.
 3. `TriggerCondition::LoadCell` armed with the config's direction,
    threshold, limit and count, and the approach planned at `probe-speed`
    and `probe-accel` and run as a triggered move (the stop relayed through

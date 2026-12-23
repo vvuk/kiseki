@@ -660,9 +660,12 @@
       "data": {
         "client": 2,
         "error": {
-          "code": "state",
-          "message": "printing",
-          "summary": "printing"
+          "code": "refused",
+          "data": {
+            "nozzle_on_bed": true
+          },
+          "message": "homing z: the nozzle may be resting on the bed",
+          "summary": "idle"
         },
         "line": "M114",
         "output": [
@@ -689,6 +692,7 @@
             }
           ]
         },
+        "nozzle_on_bed": true,
         "progress": "bed-mesh",
         "seq": 3,
         "t_s": 12.5
@@ -1282,9 +1286,12 @@
   },
   "response": {
     "error": {
-      "code": "state",
-      "message": "printing",
-      "summary": "printing"
+      "code": "refused",
+      "data": {
+        "nozzle_on_bed": true
+      },
+      "message": "homing z: the nozzle may be resting on the bed",
+      "summary": "idle"
     },
     "id": 7,
     "result": {
@@ -1593,12 +1600,15 @@
     "gcode.batch": {
       "failed": {
         "error": {
-          "code": "state",
-          "message": "outside the X travel",
+          "code": "refused",
+          "data": {
+            "nozzle_on_bed": true
+          },
+          "message": "homing z: the nozzle may be resting on the bed",
           "summary": "idle"
         },
         "line": 3,
-        "text": "G1 X9999"
+        "text": "G28 Z"
       },
       "lines": 2,
       "machine": "ready (motors enabled)",
@@ -1870,6 +1880,7 @@
               }
             ]
           },
+          "nozzle_on_bed": true,
           "progress": "z-tilt",
           "seq": 3,
           "t_s": 12.5

@@ -115,6 +115,10 @@ export interface ApiError {
   code: ErrorCode;
   message: string;
   summary: Summary | null;
+  /** `nozzle_on_bed`: the refusal says that the nozzle may rest on the bed.
+   *  Absent for most errors; a `conflict` has other content
+   *  (`ApiFailure.data` is untyped). */
+  data?: { nozzle_on_bed: boolean };
 }
 
 export interface Response {
@@ -438,6 +442,8 @@ export interface Event {
   progress: S;
   /** Motors whose position reference changed; null for any other event. */
   motors: MotorsEvent | null;
+  /** An error that says that the nozzle may rest on the bed (a job's end). */
+  nozzle_on_bed: boolean;
 }
 export interface MotorsEvent {
   change: 'enabled' | 'disabled' | 'homed' | 'unhomed' | 'faulted' | 'recovered' | 'driver-setup';

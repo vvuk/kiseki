@@ -41,6 +41,7 @@ mod macro_objects;
 mod macros;
 mod monitor_feed;
 mod objects;
+mod on_bed;
 mod oneshot;
 mod outside_wake;
 mod panic_hook;

@@ -793,6 +793,7 @@ mod tests {
             message: "ok \u{1b}[2J\nnext".into(),
             progress: None,
             motors: None,
+            nozzle_on_bed: false,
         };
         let l = event_line(&e);
         assert!(!l.contains('\u{1b}'), "{l:?}");

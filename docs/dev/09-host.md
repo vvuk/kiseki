@@ -388,7 +388,13 @@ how the daemon serves it (`kiseki_api::Class`):
 Notifications come on four topics: `event`, `console`, `job` and
 `objects`. A new subscriber to `event` or `console` first receives the
 kept log of that topic. Error codes are a closed set
-(`kiseki_api::ErrorCode`) that clients branch on.
+(`kiseki_api::ErrorCode`) that clients branch on. Two errors say more in
+`data`: a `conflict` has the file as it is now, and a `refused` that
+leaves the nozzle pressed on the bed has `{"nozzle_on_bed":true}`, whether
+the API, a typed line or a macro homed or probed. The same error is in the
+`console` entry of the line, and the `event` of a job that failed on it
+has `nozzle_on_bed`. A client should then offer to lift Z: the daemon may
+refuse only once.
 
 ### Threads
 

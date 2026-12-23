@@ -791,6 +791,7 @@ mod tests {
             message: m.into(),
             progress: None,
             motors: None,
+            nozzle_on_bed: false,
         }))
     }
 

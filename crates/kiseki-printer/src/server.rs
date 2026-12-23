@@ -2441,6 +2441,7 @@ mod tests {
             message: "x".repeat(1000),
             progress: None,
             motors: None,
+            nozzle_on_bed: false,
         })));
         for _ in 0..2000 {
             out.send(&ev);
