@@ -868,6 +868,8 @@ fn an_unanswered_failure_report_is_sent_again() {
     assert_eq!(err.matches("the build failed: ").count(), 2, "{out}\n{err}");
     assert_eq!(out.matches("reported the failure to ").count(), 1, "{out}");
     assert!(err.contains("could not be reported"), "{err}");
+    // Without the stand-in's own address: its port may contain 8780.
+    let err = err.replace(&target, "TARGET");
     for wrong in ["daemon", "ssh -L", "8780"] {
         assert!(!err.contains(wrong), "{wrong}:\n{err}");
     }
