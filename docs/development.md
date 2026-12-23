@@ -75,8 +75,8 @@ running takes the lock (`cargo nextest list` does not; `default` and
   share it.
 - A wait prints `realtime-lock: HH:MM:SS waiting for ...` and `... got the
   lock` (shown for a passing test only with `--no-capture`) and counts as
-  the test's time. After 240 s the wrapper gives up, prints `gave up after
-  240 s ...; the test did not run` and fails the test (exit 75). `flock` is
+  the test's time. After 200 s the wrapper gives up, prints `gave up after
+  200 s ...; the test did not run` and fails the test (exit 75). `flock` is
   not first-come-first-served: with three or more steps queued a test can
   run out of the wait; rerun when fewer are queued.
 - The holder is the `flock` process whose child is the test; the test runs

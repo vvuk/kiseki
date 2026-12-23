@@ -146,7 +146,7 @@ default-filter = """
 test-threads = 1
 # slow-timeout is the default profile's (60 s, killed after 300 s), and it
 # includes the time a test waits for the machine-wide lock below; the
-# wrapper gives up waiting after 240 s with a message saying so.
+# wrapper gives up waiting after 200 s with a message saying so.
 slow-timeout = { period = "60s", terminate-after = 5 }
 
 # Every test of the serial step runs under scripts/realtime-lock.sh, which

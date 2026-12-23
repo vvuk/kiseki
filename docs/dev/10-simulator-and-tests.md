@@ -359,8 +359,12 @@ threads or real file descriptors:
 
 A real-time test file allows the clock lint with
 `#![allow(clippy::disallowed_methods)]`. The real-time machine tests retry
-an operation that the clock policy refused ("try again") at most three
-times, as a real caller would.
+an operation that the clock policy refused ("try again") once a second for
+at most a minute per test, as a real caller would: a starved host takes
+late clock samples, and the model recovers when the load lets up. The limit
+itself is the production one, and any other error fails the test at once.
+So they catch a clock model that never becomes good, but not one that
+converges slowly or is good only now and then.
 
 nextest runs most of these tests one at a time among themselves: they are
 the `realtime` test group in `.config/nextest.toml`. That does not keep

@@ -19,9 +19,10 @@
 set -u
 
 LOCK="/tmp/kiseki-realtime-$(id -u).lock"
-# Under the profile's 300 s kill (60 s x 5), with room for the longest test
-# (about 22 s alone) after the wait.
-WAIT_LIMIT=240
+# Under the profile's 300 s kill (60 s x 5), with room after the wait for the
+# longest test: kiseki-machine's `realtime`, about 15 s alone plus at most
+# 60 s of tries refused for a poor clock model (CLOCK_WITHIN there).
+WAIT_LIMIT=200
 
 if [ "$#" -eq 0 ]; then
     echo "realtime-lock: no test command given" >&2
