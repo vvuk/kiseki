@@ -24,6 +24,7 @@
 pub mod ask;
 pub mod backend;
 pub mod backlight;
+pub mod cal_text;
 pub mod calib;
 pub mod controls;
 pub mod defaults;

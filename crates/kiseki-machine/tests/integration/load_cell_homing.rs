@@ -556,6 +556,22 @@ fn a_start_pressed_into_the_bed_is_refused_by_the_free_travel() {
     assert!((g + 0.0094).abs() <= CONTACT_TOL, "gap at Z0 {g}");
 }
 
+/// The clients offer to lift Z for this error (`ks-gui`'s Calibrate): a
+/// message that changes must keep one of `kiseki_api::NOZZLE_ON_BED`.
+fn clients_offer_a_lift(e: &MachineError) -> bool {
+    kiseki_api::ApiError::new(kiseki_api::ErrorCode::Refused, e.to_string()).nozzle_on_bed()
+}
+
+/// Each of the texts clients look for is still one of the messages (the
+/// fit's "started on the bed" is not reached in the simulation).
+#[test]
+fn the_texts_clients_look_for_are_in_the_messages() {
+    let src = include_str!("../../src/load_cell_probe.rs");
+    for t in kiseki_api::NOZZLE_ON_BED {
+        assert!(src.contains(t), "{t:?} is in no message");
+    }
+}
+
 #[test]
 fn a_nozzle_resting_on_the_bed_is_refused_before_it_is_pressed_further() {
     // Homed (a free-air tare kept), then the nozzle lowered 0.3 mm into
@@ -575,6 +591,7 @@ fn a_nozzle_resting_on_the_bed_is_refused_before_it_is_pressed_further() {
     let e = m.home(&[Axis::Z]).unwrap_err();
     println!("{e}");
     assert!(e.to_string().contains("last tare taken in free air"), "{e}");
+    assert!(clients_offer_a_lift(&e), "{e}");
     assert!(!m.homed()[2]);
     let pen = cell.lock().unwrap().max_penetration;
     assert!(
@@ -670,6 +687,7 @@ fn an_approach_stopped_by_a_fault_refuses_the_next_until_z_is_back_up() {
     let e = m.home(&[Axis::Z]).unwrap_err();
     println!("{e}");
     assert!(e.to_string().contains("ended pressed into the bed"), "{e}");
+    assert!(clients_offer_a_lift(&e), "{e}");
     assert!(cell.lock().unwrap().max_penetration <= pen + 0.002);
     // Up by a little: still refused.
     m.force_move([None, None, Some(0.05)], Some(1.0)).unwrap();
@@ -691,6 +709,7 @@ fn an_approach_stopped_by_a_fault_refuses_the_next_until_z_is_back_up() {
     let e = m.home(&[Axis::Z]).unwrap_err();
     println!("{e}");
     assert!(!e.to_string().contains("ended pressed into the bed"), "{e}");
+    assert!(!clients_offer_a_lift(&e), "{e}");
     let pen2 = cell.lock().unwrap().max_penetration;
     // Within a reading's travel (25 um at 2 mm/s): the stop's timing.
     assert!(pen2 <= pen + 0.025, "pressed {pen2}, first {pen}");

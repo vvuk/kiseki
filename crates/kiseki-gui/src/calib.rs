@@ -40,6 +40,11 @@ pub struct Running {
     pub abortable: bool,
 }
 
+/// This display's names for its own load cell commands.
+pub const CELL_READ: &str = "load-cell-read";
+/// The delay's measurement.
+pub const CELL_DELAY: &str = "load-cell-delay";
+
 /// What the daemon runs now, from its state and the operation name of
 /// the progress events seen while it runs (`op`, kept by the view only
 /// while the daemon's running method stays the same). An operation name
@@ -69,10 +74,14 @@ pub fn running(doc: &StateDoc, op: Option<&str>) -> Option<Running> {
     Some(match (method, op) {
         // The daemon ends a fit or a measurement by its own stop (the
         // heater off, the excitation ended): nothing halts.
-        ("heater.calibrate", _) => run("Fitting a heater model", false, m, true),
+        ("heater.calibrate", _) => run("Calibrating a heater", false, m, true),
         ("resonance.measure", _) => run("Measuring resonances", false, m, true),
         ("gcode.run", Some("bed-mesh")) => run("Measuring the bed mesh", true, m, true),
         ("gcode.run", Some("z-tilt")) => run("Levelling Z", true, m, true),
+        // Named by this display's own request: the daemon sends no
+        // progress for these.
+        ("gcode.run", Some(CELL_READ)) => run("Reading the load cell", false, m, true),
+        ("gcode.run", Some(CELL_DELAY)) => run("Measuring the delay", true, m, true),
         ("machine.home", _) => run("Homing", true, m, true),
         ("eddy.start", _) => run("Starting the eddy probe session", true, m, true),
         ("gcode.run", _) => run("A G-code command is running", true, m, false),
@@ -197,8 +206,10 @@ pub struct CalWhy {
     pub resonance: [Option<String>; 2],
     /// Apply a shaper (a result).
     pub apply: [Option<String>; 2],
-    /// Fit the hotend's and the bed's model (cold).
-    pub fit: [Option<String>; 2],
+    /// Calibrate the heater chosen, or change its gains (it is off).
+    pub heat: Option<String>,
+    /// Home, read the load cell: nothing else runs.
+    pub idle: Option<String>,
     /// The eddy session's own controls.
     pub eddy: Option<String>,
     /// Abort.
@@ -207,16 +218,15 @@ pub struct CalWhy {
 
 /// The reasons. `up`: connected; `run`: what runs ([`running`]);
 /// `results`: why there is no resonance result to apply on X, Y (`None`:
-/// there is one, [`suggestion`]); `heaters`: the hotend's and bed's config
-/// names, if any; `targets`: their fits' targets (0: none).
+/// there is one, [`suggestion`]); `heater`: the heater chosen, if any, and
+/// its target (0: it takes none).
 pub fn why(
     doc: Option<&StateDoc>,
     extra: &Extra,
     up: bool,
     run: Option<&Running>,
     results: [Option<String>; 2],
-    heaters: [Option<&str>; 2],
-    targets: [f64; 2],
+    heater: Option<(&str, f64)>,
 ) -> CalWhy {
     let s = |x: &str| Some(x.to_string());
     let Some(doc) = doc.filter(|_| up) else {
@@ -226,7 +236,8 @@ pub fn why(
             clear: w.clone(),
             resonance: [w.clone(), w.clone()],
             apply: [w.clone(), w.clone()],
-            fit: [w.clone(), w.clone()],
+            heat: w.clone(),
+            idle: w.clone(),
             eddy: w.clone(),
             abort: w,
         };
@@ -240,9 +251,9 @@ pub fn why(
     }
     .or_else(|| run.map(|r| format!("{}: one at a time.", r.label)));
     let homed = doc.machine.as_ref().map_or([false; 3], |m| m.homed);
-    let probe = base.clone().or_else(|| {
-        (!homed.iter().all(|h| *h)).then(|| "Home X, Y and Z first (Move).".to_string())
-    });
+    let probe = base
+        .clone()
+        .or_else(|| (!homed.iter().all(|h| *h)).then(|| "Home X, Y and Z first.".to_string()));
     let clear = base
         .clone()
         .or_else(|| extra.mesh.is_none().then(|| "No mesh is held.".to_string()));
@@ -253,26 +264,20 @@ pub fn why(
     .map(|cap| {
         // The config's reason first, as the daemon and ks-tui say it.
         cap.or_else(|| base.clone())
-            .or_else(|| (!(homed[0] && homed[1])).then(|| "Home X and Y first (Move).".to_string()))
+            .or_else(|| (!(homed[0] && homed[1])).then(|| "Home X and Y first.".to_string()))
     });
     let [rx, ry] = results;
     let apply = [rx, ry].map(|r| base.clone().or(r));
-    let fit = [0, 1].map(|i| {
-        let role = ["hotend", "bed"][i];
-        base.clone().or_else(|| match heaters[i] {
-            None => Some(format!("No {role} heater.")),
-            Some(_) if targets[i].is_nan() || targets[i] <= 0.0 => Some(format!(
-                "No temperature for the {role} fit: set a preset (gui.kdl)."
-            )),
-            // The fit starts from cold: the machine waits for a steady
-            // reading itself (docs/thermal.md "Calibration").
-            Some(h) => doc
-                .heaters
-                .iter()
-                .find(|x| x.name == h)
-                .filter(|x| x.target > 0.0)
-                .map(|_| format!("{h} is on: turn it off first.")),
-        })
+    let heat = base.clone().or_else(|| match heater {
+        None => Some("No heater.".to_string()),
+        Some((h, t)) if t.is_nan() || t <= 0.0 => Some(format!("{h} takes no target.")),
+        // The daemon refuses a heater that is on.
+        Some((h, _)) => doc
+            .heaters
+            .iter()
+            .find(|x| x.name == h)
+            .filter(|x| x.target > 0.0)
+            .map(|_| format!("{h} is on: turn it off first.")),
     });
     // The eddy session's own steps: with its session open nothing else
     // runs, and the session is what they act on.
@@ -294,11 +299,16 @@ pub fn why(
         clear,
         resonance,
         apply,
-        fit,
+        heat,
+        idle: base,
         eddy,
         abort,
     }
 }
+
+/// How far Z is lifted off the bed after a refusal that says the nozzle
+/// may rest on it, mm: what the daemon's own message advises.
+pub const LIFT_Z: f64 = 2.0;
 
 /// One cell of the mesh grid: its height as text and its colour.
 #[derive(Debug, Clone, PartialEq)]
@@ -549,7 +559,7 @@ mod tests {
             }),
             ..Extra::default()
         };
-        let w = why(Some(&d), &x, true, None, [None, None], [None; 2], [0.0; 2]);
+        let w = why(Some(&d), &x, true, None, [None, None], None);
         assert_eq!(w.resonance[0].as_deref(), Some("Not during a job."));
         assert_eq!(
             w.resonance[1].as_deref(),
@@ -565,21 +575,12 @@ mod tests {
         let x = Extra::default();
         let none = || [None, None];
         let no = |n: &str| Some(format!("No {n} result to apply."));
-        let t = [215.0, 60.0];
-        let w = why(
-            Some(&d),
-            &x,
-            true,
-            None,
-            [None, no("Y")],
-            [Some("hotend"), None],
-            t,
-        );
+        let w = why(Some(&d), &x, true, None, [None, no("Y")], None);
         assert_eq!(w.probe, None);
         assert_eq!(w.clear.as_deref(), Some("No mesh is held."));
         assert_eq!(w.apply[0], None);
         assert_eq!(w.apply[1], no("Y"));
-        assert_eq!(w.fit[1].as_deref(), Some("No bed heater."));
+        assert_eq!(w.heat.as_deref(), Some("No heater."));
         assert_eq!(w.abort.as_deref(), Some("Nothing is running."));
         // Every axis must be homed to probe; X and Y to shake.
         for h in [
@@ -588,34 +589,18 @@ mod tests {
             [true, true, false],
         ] {
             homed(&mut d, h);
-            let w = why(Some(&d), &x, true, None, none(), [None; 2], t);
-            assert_eq!(
-                w.probe.as_deref(),
-                Some("Home X, Y and Z first (Move)."),
-                "{h:?}"
-            );
+            let w = why(Some(&d), &x, true, None, none(), None);
+            assert_eq!(w.probe.as_deref(), Some("Home X, Y and Z first."), "{h:?}");
             assert_eq!(w.resonance[0].is_some(), !(h[0] && h[1]), "{h:?}");
             assert_eq!(w.resonance[1].is_some(), !(h[0] && h[1]), "{h:?}");
         }
         homed(&mut d, [true, true, false]);
-        let w = why(Some(&d), &x, true, None, none(), [None; 2], t);
-        assert_eq!(w.probe.as_deref(), Some("Home X, Y and Z first (Move)."));
+        let w = why(Some(&d), &x, true, None, none(), None);
+        assert_eq!(w.probe.as_deref(), Some("Home X, Y and Z first."));
         assert_eq!(w.resonance, [None, None]);
-        // A fit with no temperature to send is disabled, with why.
-        let w = why(
-            Some(&d),
-            &x,
-            true,
-            None,
-            none(),
-            [Some("hotend"), Some("bed")],
-            [0.0, 60.0],
-        );
-        assert_eq!(
-            w.fit[0].as_deref(),
-            Some("No temperature for the hotend fit: set a preset (gui.kdl).")
-        );
-        assert_eq!(w.fit[1], None);
+        // A heater that takes no target is refused, with why.
+        let w = why(Some(&d), &x, true, None, none(), Some(("hotend", 0.0)));
+        assert_eq!(w.heat.as_deref(), Some("hotend takes no target."));
         let r = running(
             &{
                 let mut d = d.clone();
@@ -624,7 +609,7 @@ mod tests {
             },
             None,
         );
-        let w = why(Some(&d), &x, true, r.as_ref(), none(), [None; 2], t);
+        let w = why(Some(&d), &x, true, r.as_ref(), none(), None);
         assert!(w.probe.unwrap().contains("one at a time"));
         assert_eq!(w.abort, None);
         // Another client's jog: no Abort here.
@@ -636,28 +621,28 @@ mod tests {
             },
             None,
         );
-        let w = why(Some(&d), &x, true, r.as_ref(), none(), [None; 2], t);
+        let w = why(Some(&d), &x, true, r.as_ref(), none(), None);
         assert!(w.abort.is_some());
         d.summary = Summary::Printing;
-        let w = why(Some(&d), &x, true, None, none(), [None; 2], t);
+        let w = why(Some(&d), &x, true, None, none(), None);
         assert_eq!(w.probe.as_deref(), Some("Not during a job."));
         assert_eq!(w.clear.as_deref(), Some("Not during a job."));
         assert_eq!(w.eddy.as_deref(), Some("Not during a job."));
         assert!(w.abort.unwrap().starts_with("Not during a job"));
         d.summary = Summary::Faulted;
-        let w = why(Some(&d), &x, true, None, none(), [None; 2], t);
+        let w = why(Some(&d), &x, true, None, none(), None);
         assert_eq!(
             w.clear.as_deref(),
             Some("The machine is halted: Recover first.")
         );
-        let w = why(Some(&d), &x, false, None, none(), [None; 2], t);
-        assert_eq!(w.fit[0].as_deref(), Some("Not connected to ks-printer."));
-        // A hot heater cannot be fitted.
+        let w = why(Some(&d), &x, false, None, none(), None);
+        assert_eq!(w.heat.as_deref(), Some("Not connected to ks-printer."));
+        // A heater that is on cannot be calibrated.
         let mut d = doc();
         d.heaters[0].target = 200.0;
         let h = d.heaters[0].name.clone();
-        let w = why(Some(&d), &x, true, None, none(), [Some(&h), None], t);
-        assert_eq!(w.fit[0], Some(format!("{h} is on: turn it off first.")));
+        let w = why(Some(&d), &x, true, None, none(), Some((&h, 215.0)));
+        assert_eq!(w.heat, Some(format!("{h} is on: turn it off first.")));
     }
 
     #[test]

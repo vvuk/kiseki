@@ -407,7 +407,27 @@ pub struct ApiError {
     pub data: Option<Value>,
 }
 
+/// What a refusal says when a load-cell approach did not run, or gave no
+/// height, because the nozzle may already press on the bed: Z must be
+/// lifted before the next one. It has no code of its own
+/// ([`ErrorCode::Refused`]), so [`ApiError::nozzle_on_bed`] looks for one
+/// of these; the machine's load-cell homing tests hold its messages to
+/// them.
+pub const NOZZLE_ON_BED: [&str; 3] = [
+    "the nozzle may be resting on the bed",
+    "the nozzle started on the bed",
+    "the last approach ended pressed into the bed",
+];
+
 impl ApiError {
+    /// The refusal says that the nozzle may rest on the bed
+    /// ([`NOZZLE_ON_BED`]), whichever command homed or probed. The daemon
+    /// may refuse this only once: a client offers to lift Z, not the same
+    /// command again.
+    pub fn nozzle_on_bed(&self) -> bool {
+        self.code == ErrorCode::Refused && NOZZLE_ON_BED.iter().any(|t| self.message.contains(t))
+    }
+
     /// An error without a summary.
     pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
         Self {

@@ -9,8 +9,8 @@
 
 use kiseki_api::objects::{CapabilitiesObj, Capability, ShaperObj};
 use kiseki_api::{
-    EstopResult, Event, FileInfo, HeaterCalibrateResult, MacroInfo, MeshState, ResonanceLastResult,
-    StateDoc,
+    EstopResult, Event, FileInfo, HeaterApplyResult, HeaterCalibrateMethod, HeaterCalibrateResult,
+    HeaterGains, HeaterLastResult, MacroInfo, MeshState, ResonanceLastResult, StateDoc,
 };
 
 /// A message for the screens.
@@ -133,8 +133,21 @@ pub enum SessionUi {
     },
     /// The last resonance measurement of each axis (`resonance.last`).
     Resonance(Box<ResonanceLastResult>),
-    /// A heater model fit's result (`heater.calibrate`).
+    /// The result of a heater calibration run from here
+    /// (`heater.calibrate`).
     HeaterFit(Box<HeaterCalibrateResult>),
+    /// The last calibration of each heater (`heater.last`).
+    HeaterLast(Box<HeaterLastResult>),
+    /// The daemon has no `heater.last`: it keeps no results.
+    NoHeaterLast,
+    /// A command was refused because the nozzle may rest on the bed
+    /// (`ApiError::nozzle_on_bed`): Z is lifted before anything homes.
+    NozzleOnBed,
+    /// Z was lifted off the bed, or homed, from here.
+    OffBed,
+    /// Another set of a PID calibration's gains is in use
+    /// (`heater.apply`).
+    HeaterApplied(Box<HeaterApplyResult>),
     /// A line for the notice that is no refusal (an apply that set
     /// another shaper than the one shown).
     Said {
@@ -178,6 +191,9 @@ pub struct Extra {
     pub devices: Vec<(String, String, Option<String>)>,
     /// The bed mesh held (`mesh` object).
     pub mesh: Option<MeshState>,
+    /// The config has a load cell that probes (a `probe` object of kind
+    /// `load_cell`).
+    pub load_cell: bool,
     /// The input shaper in force (`shaper` object).
     pub shaper: Option<ShaperObj>,
     /// What the printer can do (`capabilities` object). `None`: the
@@ -288,12 +304,15 @@ pub enum Slot {
     /// The events read.
     ReadEvents,
     /// A calibration started from this display (mesh, Z levelling,
-    /// resonance, heater model, the eddy session's steps): one at a time.
+    /// resonance, heater, load cell, the eddy session's steps): one at a
+    /// time.
     Calib,
     /// `machine.abort`, `eddy.abort`: never waits behind a calibration.
     Abort,
     /// The last resonance results read.
     ReadResonance,
+    /// The last heater calibrations read.
+    ReadHeaters,
 }
 
 /// What the screens ask the session to send.
@@ -361,7 +380,8 @@ pub enum Request {
     /// with [`SessionUi::Events`]).
     Events(Option<u64>),
     /// `gcode.run` of a calibration command (`BED_MESH_CALIBRATE`,
-    /// `BED_MESH_CLEAR`, `Z_TILT_ADJUST`); `label` names it.
+    /// `BED_MESH_CLEAR`, `Z_TILT_ADJUST`, `LOAD_CELL_READ`,
+    /// `LOAD_CELL_CALIBRATE_DELAY`); `label` names it.
     Calibrate {
         /// The line.
         line: String,
@@ -390,6 +410,18 @@ pub enum Request {
         heater: String,
         /// °C.
         target: f64,
+        /// The fitted model or PID.
+        method: HeaterCalibrateMethod,
+    },
+    /// `heater.last`.
+    HeaterLast,
+    /// `heater.apply`: the other gains of the heater's last PID
+    /// calibration.
+    HeaterGains {
+        /// The heater's config name.
+        heater: String,
+        /// The set.
+        gains: HeaterGains,
     },
     /// `eddy.start`.
     EddyStart,
@@ -397,7 +429,8 @@ pub enum Request {
     EddyAccept(u64),
     /// `eddy.abort`: ends the open session.
     EddyEnd,
-    /// `machine.force_move` of Z, mm (the eddy session's lowering).
+    /// `machine.force_move` of Z, mm (the eddy session's lowering, the
+    /// lift off the bed).
     ForceZ(f64),
     /// `machine.abort`.
     Abort,
@@ -434,7 +467,11 @@ impl Request {
             Request::Resonance(a) => format!("Measure {}", a.name()),
             Request::ApplyShaper { axis, .. } => format!("Apply {}", axis.name()),
             Request::ResonanceLast => "The resonance results".into(),
-            Request::HeaterFit { heater, target } => format!("Fit {heater} at {target:.0}°"),
+            Request::HeaterFit { heater, target, .. } => {
+                format!("Calibrate {heater} at {target:.0}°")
+            }
+            Request::HeaterLast => "The heater results".into(),
+            Request::HeaterGains { heater, .. } => format!("The gains of {heater}"),
             Request::EddyStart => "Start the eddy session".into(),
             Request::EddyAccept(_) => "Accept the height".into(),
             Request::EddyEnd => "End the eddy session".into(),
@@ -464,11 +501,13 @@ impl Request {
             | Request::Resonance(_)
             | Request::ApplyShaper { .. }
             | Request::HeaterFit { .. }
+            | Request::HeaterGains { .. }
             | Request::EddyStart
             | Request::EddyAccept(_) => Slot::Calib,
             Request::ForceZ(_) => Slot::Motion,
             Request::EddyEnd | Request::Abort => Slot::Abort,
             Request::ResonanceLast => Slot::ReadResonance,
+            Request::HeaterLast => Slot::ReadHeaters,
         }
     }
 
@@ -554,14 +593,23 @@ impl Request {
                 })
             }
             Request::ResonanceLast => Call::ResonanceLast,
-            Request::HeaterFit { heater, target } => {
-                Call::HeaterCalibrate(kiseki_api::HeaterCalibrateParams {
+            Request::HeaterLast => Call::HeaterLast,
+            Request::HeaterGains { heater, gains } => {
+                Call::HeaterApply(kiseki_api::HeaterApplyParams {
                     heater: heater.clone(),
-                    target: *target,
-                    fan: None,
-                    method: kiseki_api::HeaterCalibrateMethod::Model,
+                    gains: *gains,
                 })
             }
+            Request::HeaterFit {
+                heater,
+                target,
+                method,
+            } => Call::HeaterCalibrate(kiseki_api::HeaterCalibrateParams {
+                heater: heater.clone(),
+                target: *target,
+                fan: None,
+                method: *method,
+            }),
             Request::EddyStart => Call::EddyStart,
             Request::EddyAccept(s) => {
                 Call::EddyAccept(kiseki_api::EddyAcceptParams { session: *s })

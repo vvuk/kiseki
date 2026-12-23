@@ -51,10 +51,21 @@ pub enum Topic {
     ApplyX,
     /// Apply the Y shaper found.
     ApplyY,
-    /// Fit the hotend's model.
-    FitHotend,
-    /// Fit the bed's model.
-    FitBed,
+    /// Calibrate the heater chosen.
+    Fit,
+    /// Use the other set of gains of a PID calibration.
+    Gains,
+    /// Home every axis (a calibration's first step).
+    HomeAll,
+    /// Home X and Y (the input shaper's first step).
+    HomeXy,
+    /// Home Z again (after the load cell's delay changed).
+    HomeZ,
+    /// Measure the load cell's delay.
+    CellDelay,
+    /// Lift Z off the bed, after a refusal that says the nozzle may rest
+    /// on it.
+    LiftZ,
     /// The eddy session: home X and Y.
     EddyHome,
     /// The eddy session: start it.
@@ -77,8 +88,13 @@ impl Topic {
                 | Topic::ShaperY
                 | Topic::ApplyX
                 | Topic::ApplyY
-                | Topic::FitHotend
-                | Topic::FitBed
+                | Topic::Fit
+                | Topic::Gains
+                | Topic::HomeAll
+                | Topic::HomeXy
+                | Topic::HomeZ
+                | Topic::CellDelay
+                | Topic::LiftZ
                 | Topic::EddyHome
                 | Topic::EddyStart
                 | Topic::EddyAccept
@@ -104,8 +120,13 @@ impl Topic {
             Topic::ShaperY => "shaper-y",
             Topic::ApplyX => "apply-x",
             Topic::ApplyY => "apply-y",
-            Topic::FitHotend => "fit-hotend",
-            Topic::FitBed => "fit-bed",
+            Topic::Fit => "fit",
+            Topic::Gains => "gains",
+            Topic::HomeAll => "home-all",
+            Topic::HomeXy => "home-xy",
+            Topic::HomeZ => "home-z",
+            Topic::CellDelay => "cell-delay",
+            Topic::LiftZ => "lift-z",
             Topic::EddyHome => "eddy-home",
             Topic::EddyStart => "eddy-start",
             Topic::EddyAccept => "eddy-accept",
@@ -131,8 +152,13 @@ impl Topic {
             Topic::ShaperY,
             Topic::ApplyX,
             Topic::ApplyY,
-            Topic::FitHotend,
-            Topic::FitBed,
+            Topic::Fit,
+            Topic::Gains,
+            Topic::HomeAll,
+            Topic::HomeXy,
+            Topic::HomeZ,
+            Topic::CellDelay,
+            Topic::LiftZ,
             Topic::EddyHome,
             Topic::EddyStart,
             Topic::EddyAccept,

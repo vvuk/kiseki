@@ -29,7 +29,7 @@ use kiseki_gui::{model, ui};
 use slint::ComponentHandle as _;
 
 /// What is shown: the screen, Home's sheet, Move's filament page, More's
-/// page, Calibrate's page, the pad, the file chosen, the question.
+/// page, Calibrate's page and step, the pad, the file chosen, the question.
 type Place = (i32, i32, bool, i32, i32, bool, bool, String);
 
 fn place(g: &Gui) -> Place {
@@ -45,7 +45,9 @@ fn place(g: &Gui) -> Place {
             0
         },
         if screen == 4 {
-            a.global::<ui::Calib>().get_page()
+            // The heaters' steps are places too.
+            let c = a.global::<ui::Calib>();
+            c.get_page() + 100 * c.get_heat_step()
         } else {
             0
         },
@@ -82,6 +84,8 @@ impl Rig {
         slint::platform::update_timers_and_animations();
         if place(&self.g) != before {
             self.g.render().unwrap();
+            // A page entered by that frame waits its 500 ms.
+            self.wait();
         }
     }
 
@@ -102,7 +106,19 @@ impl Rig {
         sh.set_step(1);
         sh.set_e_step(1);
         a.global::<ui::More>().set_page(0);
-        a.global::<ui::Calib>().set_page(0);
+        // Calibrate opens where it was left, on the step and axis it was:
+        // as at the first time.
+        let c = a.global::<ui::Calib>();
+        c.set_page(4);
+        c.invoke_opened();
+        if c.get_heat_step() > 1 {
+            self.wait();
+            self.g.app().global::<ui::Calib>().invoke_go(0);
+        }
+        let a = self.g.app();
+        a.global::<ui::Calib>().invoke_choose_axis(0);
+        a.global::<ui::Calib>()
+            .set_page(if a.get_medium() { 4 } else { -1 });
         a.set_screen(0);
         self.wait();
         for &p in path {

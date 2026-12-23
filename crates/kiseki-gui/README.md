@@ -122,17 +122,27 @@ parameter is run from the web interface or the console; none during a
 job), the machine (versions, the config file, the devices, Reconnect and
 Reload config, both asking; Reconnect always while halted),
 the last events and this display's version and settings problems.
-Calibrate (on More's menu on the small layouts) measures and shows the bed mesh (a grid of heights
-seen from above), levels Z, measures resonances and applies a shaper
-until a restart, fits a heater model, and guides the eddy probe's
-session step by step, each step the daemon's state. A page is listed
-only while the daemon's `capabilities` object allows it (the mesh, Level Z,
-the eddy probe's session, the input shaper by axis); a missing object or
-a `null` field leaves it listed. Every start asks
-first, saying what moves or heats; Abort is one tap and never asks, at
-a place of its own that is empty while nothing runs. A calibration
-started elsewhere is shown with its Abort; another client's ordinary
-command is shown without one. Apply sets exactly the result shown.
+Calibrate (on More's menu on the small layouts) shows one tool at a
+time: heaters (the model or PID, the target, the run, the result, and a
+PID result's other gains), the eddy probe's session, the load cell
+(read, home, measure the delay, home Z), Level Z, the bed mesh (a grid
+of heights seen from above) and the input shaper (one axis at a time:
+measure, then apply). The steps follow the daemon's state, and a
+heater's result is the daemon's (`heater.last`), so a run started
+elsewhere shows it too. A page is listed only while the daemon's
+`capabilities` object allows it (the mesh, Level Z, the eddy probe's
+session, the input shaper by axis); a missing object or a `null` field
+leaves it listed. The load cell's page is listed when the printer has a
+load cell probe. A command sent from here and refused because the nozzle
+may rest on the bed (`ApiError::nozzle_on_bed` in `kiseki-api`, the one
+place that knows the daemon's words) makes the pages that home or probe
+offer to lift Z first, and Home on the other screens go there. Every start that moves or heats asks first and says so;
+reading the load cell does neither and does not ask. A step's text too
+long for its display is shown in a shorter form, never cut. Abort is one
+tap and never asks, at a place of its own that is empty while nothing
+runs. A calibration started elsewhere is shown with its Abort; another
+client's ordinary command is shown without one. Apply sets exactly the
+result shown.
 
 The settings file `$XDG_CONFIG_HOME/kiseki/gui.kdl` (or `--settings
 FILE`) sets the display and touch devices and axes, the backlight's
@@ -198,6 +208,8 @@ foreign `Host` or `Origin`.
 | `src/controls.rs` | why each control is disabled, from the state |
 | `src/calib.rs` | Calibrate from the state, pure: what runs and how it aborts, the eddy step, why each start is disabled (the shaper per axis by its capability), the mesh's cells |
 | `src/view_cal.rs` | Calibrate on the loop's thread (a part of `view.rs`): its questions, requests and pages |
+| `src/view_steps.rs` | the stepped pages (heaters, load cell, input shaper): the step shown, its text and its buttons |
+| `src/cal_text.rs` | the calibrations' results in words, in full and short, pure |
 | `src/defaults.rs` | the settings' choices and their defaults |
 | `tests/home.rs`, `tests/screens.rs` | golden images (`KISEKI_UPDATE_SNAPSHOTS=1` rewrites them), redraw sizes |
 | `tests/stop.rs` | the stop never covered, at every size, screen, sheet and question; the touch thread's rectangle against the red drawn; the guard over the near-miss zone |
@@ -206,8 +218,8 @@ foreign `Host` or `Origin`.
 | `tests/fit.rs` | every question, its answer and Keep shown whole at every size; Calibrate's Abort labels and the input shaper's results |
 | `tests/startup.rs` | every settings key with a bad value: `ks-gui` starts, says so, and its stop works |
 | `tests/settings.rs` | the settings file: every key, bad values, the stop refused, the bounded read, fuzzing |
-| `tests/calibrate.rs`, `tests/common/cal.rs` | Calibrate against fixtures: golden images, every start asked, the 500 ms after a page or step, the eddy steps, a calibration from elsewhere, the reasons, withdrawals, redraw sizes |
-| `tests/e2e.rs` | end to end against a simulated daemon (the Ender 3; the Trident for Level Z, a CoreXY with an accelerometer for the input shaper), in virtual time |
+| `tests/calibrate.rs`, `tests/common/cal.rs` | Calibrate against fixtures: golden images, every start asked, the 500 ms after a page or step, every step of the heaters, the load cell, the input shaper and the eddy probe, a calibration from elsewhere, the reasons, withdrawals, redraw sizes |
+| `tests/e2e.rs` | end to end against a simulated daemon (the Ender 3; the Trident for Level Z, a CoreXY with an accelerometer for the input shaper, the SV06 ACE for the load cell), in virtual time |
 | `tests/rotate.rs` | each size class at each rotation: the red sent to the display is the touch hit area, for every combination of the touch flags |
 | `tests/layout.rs` | random layout blocks never move or cover the stop; the screens and `src/layout.rs` agree on the stop at every size |
 | `tests/perf.rs` | the performance levels through the loop, `auto` with injected frame times, no idle wake-ups |

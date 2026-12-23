@@ -152,6 +152,7 @@ impl Rig {
                     hotend: Some("hotend".into()),
                     mesh: Some(cal::mesh()),
                     shaper: Some(cal::shaper()),
+                    load_cell: true,
                     ..Default::default()
                 };
                 self.g
@@ -159,10 +160,19 @@ impl Rig {
                 self.g.message(UiMsg::Session(SessionUi::Resonance(Box::new(
                     cal::resonance_both(100.0),
                 ))));
+                self.g
+                    .message(UiMsg::Session(SessionUi::HeaterLast(Box::new(
+                        cal::heaters_pid(),
+                    ))));
+                self.g.message(UiMsg::Session(cal::bed(k)));
                 self.show(cal::doc_for(k, fixture("idle")), 4, 0);
-                self.g.app().global::<ui::Calib>().set_page(cal::page_of(k));
-                self.g.render().unwrap();
-                self.wait(600);
+                for _ in 0..6 {
+                    if !cal::toward(self.g.app(), k) {
+                        break;
+                    }
+                    self.g.render().unwrap();
+                    self.wait(600);
+                }
             }
         }
         self.g.render().unwrap();
@@ -249,9 +259,8 @@ fn every_question_fits(w: u32, h: u32, never: &[&str]) {
 }
 
 /// Calibrate's lines that must show whole at `w` x `h`: Abort's label
-/// for each run it is offered for, on each page (its safety word,
-/// `(halts)`, is never cut), and the input shaper's result lines (not at
-/// 160 x 160, where the page has room for its buttons only).
+/// for each run it is offered for, on each page and the small layout's
+/// menu (its safety word, `(halts)`, is never cut).
 fn calibrate_lines_fit(w: u32, h: u32) {
     let mut r = rig(w, h);
     let mut bad = Vec::new();
@@ -262,7 +271,8 @@ fn calibrate_lines_fit(w: u32, h: u32) {
         ("resonance.measure", Some("resonance"), "Abort"),
         ("heater.calibrate", Some("heater-fit"), "Abort"),
     ];
-    for page in 0..5 {
+    let menu = if r.g.app().get_medium() { 0 } else { -1 };
+    for page in menu..6 {
         for (method, op, label) in runs {
             // Idle between runs: Abort goes, and tells again as it comes.
             r.show(fixture("idle"), 4, 0);
@@ -317,37 +327,143 @@ fn calibrate_lines_fit(w: u32, h: u32) {
     {
         bad.push(format!("End session: {:?}", r.seen.borrow()));
     }
-    // The input shaper's results.
-    if w > 160 {
-        r.g.message(UiMsg::Session(SessionUi::Extra(Box::new(
-            kiseki_gui::msg::Extra {
-                hotend: Some("hotend".into()),
-                shaper: Some(cal::shaper()),
-                ..Default::default()
-            },
-        ))));
-        r.g.message(UiMsg::Session(SessionUi::Resonance(Box::new(
-            cal::resonance_both(100.0),
-        ))));
+    assert!(bad.is_empty(), "{w}x{h}: {bad:#?}");
+}
+
+/// Every step of the heater, load cell and input shaper pages at `w` x
+/// `h`: its text (in full or in short) and its buttons are whole.
+fn steps_fit(w: u32, h: u32) {
+    let mut r = rig(w, h);
+    r.g.message(UiMsg::Session(SessionUi::Extra(Box::new(Extra {
+        limits: vec![("hotend".into(), Some(260.0)), ("bed".into(), Some(110.0))],
+        hotend: Some("hotend".into()),
+        shaper: Some(cal::shaper()),
+        load_cell: true,
+        ..Default::default()
+    }))));
+    let idle = |homed: [bool; 3]| cal::with(fixture("idle"), homed, None);
+    r.show(idle([false; 3]), 4, 0);
+    let mut bad = Vec::new();
+    let mut n = 0;
+    // The step as it is now: every text that tells, drawn new.
+    let mut look = |r: &mut Rig, what: &str| {
         r.seen.borrow_mut().clear();
-        r.show(cal::with(fixture("idle"), [true; 3], None), 4, 0);
-        let c = r.g.app().global::<ui::Calib>();
-        c.set_page(3);
-        c.invoke_opened();
+        r.g.app().set_screen(0);
+        r.g.render().unwrap();
+        r.g.app().set_screen(4);
         r.g.render().unwrap();
         r.wait(600);
         r.g.render().unwrap();
-        let results =
-            r.g.app()
-                .global::<ui::Calib>()
-                .get_shaper_results()
-                .to_string();
-        assert!(results.starts_with("X: MZV 52.4 Hz"), "{results:?}");
-        match r.seen.borrow().iter().rev().find(|(t, _)| *t == results) {
-            Some((_, true)) => {}
-            x => bad.push(format!("the shaper's results {results:?}: {x:?}")),
+        let mut last: Vec<(String, bool)> = Vec::new();
+        for (t, whole) in r.seen.borrow().iter() {
+            last.retain(|(x, _)| x != t);
+            last.push((t.clone(), *whole));
         }
+        let c = r.g.app().global::<ui::Calib>();
+        let (full, short) = (c.get_body().to_string(), c.get_body_short().to_string());
+        assert!(
+            last.iter().any(|(t, _)| *t == full || *t == short),
+            "{what}: the text did not tell: {last:?}"
+        );
+        for (t, whole) in last {
+            if !whole {
+                bad.push(format!("{what}: {t:?} cut"));
+            }
+        }
+        n += 1;
+    };
+    let go = |r: &mut Rig, i: i32| {
+        r.wait(600);
+        r.g.app().global::<ui::Calib>().invoke_go(i);
+        r.g.render().unwrap();
+        r.wait(600);
+    };
+    let page = |r: &mut Rig, p: i32| {
+        let c = r.g.app().global::<ui::Calib>();
+        c.set_page(p);
+        c.invoke_opened();
+        r.g.render().unwrap();
+        r.wait(600);
+    };
+    page(&mut r, 4);
+    for m in [0, 1] {
+        r.g.app().global::<ui::Calib>().invoke_method(m);
+        look(&mut r, &format!("heaters 1, method {m}"));
+        go(&mut r, 1);
+        look(&mut r, &format!("heaters 2, method {m}"));
+        go(&mut r, 0);
     }
+    for (what, l) in [
+        ("pid", cal::heaters_pid()),
+        ("model", cal::heaters_model(true)),
+        ("not saved", cal::heaters_model(false)),
+    ] {
+        r.g.message(UiMsg::Session(SessionUi::HeaterLast(Box::new(l))));
+        look(&mut r, &format!("heaters 1 after {what}"));
+        go(&mut r, 0);
+        look(&mut r, &format!("heaters 4, {what}"));
+        if what == "not saved" {
+            go(&mut r, 1);
+            look(&mut r, "heaters 4, the config text");
+        }
+        go(&mut r, 0);
+    }
+    let mut d = idle([false; 3]);
+    d.queue.running = Some("heater.calibrate".into());
+    r.show(d, 4, 0);
+    r.g.message(UiMsg::Session(SessionUi::Progress {
+        op: "heater-calibrate".into(),
+        line: "heater-calibrate: heating to 215.0 °C, then switching around it until the swing \
+               is even"
+            .into(),
+    }));
+    look(&mut r, "heaters 3");
+    // The load cell.
+    r.show(idle([false; 3]), 4, 0);
+    page(&mut r, 5);
+    look(&mut r, "load cell 1");
+    let output = |what: &str, lines: Vec<String>| {
+        UiMsg::Session(SessionUi::Output {
+            what: what.into(),
+            lines,
+        })
+    };
+    r.g.message(output("Read the load cell", cal::cell_read(-200025.3)));
+    look(&mut r, "load cell 2");
+    r.g.message(output("Read the load cell", cal::cell_read(-198025.3)));
+    r.show(idle([true; 3]), 4, 0);
+    look(&mut r, "load cell 3");
+    r.g.message(output("Measure the delay", cal::cell_delay()));
+    r.show(idle([true, true, false]), 4, 0);
+    look(&mut r, "load cell 4");
+    r.show(idle([true; 3]), 4, 0);
+    look(&mut r, "load cell done");
+    // A second one asked and lost; a dead cell; the lift off the bed.
+    r.g.message(output("Read the load cell", cal::cell_dead()));
+    look(&mut r, "load cell, every reading failed");
+    r.g.message(UiMsg::Session(SessionUi::NozzleOnBed));
+    r.show(idle([false; 3]), 4, 0);
+    look(&mut r, "load cell, lift Z");
+    page(&mut r, 3);
+    look(&mut r, "shaper, lift Z");
+    r.g.message(UiMsg::Session(SessionUi::OffBed));
+    // The input shaper.
+    r.show(idle([false; 3]), 4, 0);
+    page(&mut r, 3);
+    look(&mut r, "shaper 1");
+    r.show(idle([true; 3]), 4, 0);
+    look(&mut r, "shaper 2");
+    r.g.message(UiMsg::Session(SessionUi::Resonance(Box::new(
+        cal::resonance(),
+    ))));
+    look(&mut r, "shaper 4, X");
+    r.g.app().global::<ui::Calib>().invoke_choose_axis(1);
+    look(&mut r, "shaper, Y failed");
+    let mut d = idle([true; 3]);
+    d.queue.running = Some("resonance.measure".into());
+    r.show(d, 4, 0);
+    look(&mut r, "shaper 3");
+    assert!(n > 15, "{n} steps looked at");
     assert!(bad.is_empty(), "{w}x{h}: {bad:#?}");
 }
 
@@ -440,7 +556,7 @@ fn glance_texts_whole() {
 }
 
 macro_rules! sizes {
-    ($($name:ident, $cal:ident: $w:literal x $h:literal, [$($never:literal),*];)*) => {
+    ($($name:ident, $cal:ident, $steps:ident: $w:literal x $h:literal, [$($never:literal),*];)*) => {
         $(
             #[test]
             fn $name() {
@@ -451,21 +567,26 @@ macro_rules! sizes {
             fn $cal() {
                 calibrate_lines_fit($w, $h);
             }
+
+            #[test]
+            fn $steps() {
+                steps_fit($w, $h);
+            }
         )*
     };
 }
 
 sizes! {
-    fits_800x480, calibrate_fits_800x480: 800 x 480, [];
-    fits_1024x600, calibrate_fits_1024x600: 1024 x 600, [];
-    fits_640x400, calibrate_fits_640x400: 640 x 400, [];
-    fits_480x272, calibrate_fits_480x272: 480 x 272, [];
-    fits_320x240, calibrate_fits_320x240: 320 x 240, [];
-    fits_480x320, calibrate_fits_480x320: 480 x 320, [];
-    fits_240x320, calibrate_fits_240x320: 240 x 320, [];
-    fits_320x480, calibrate_fits_320x480: 320 x 480, [];
-    fits_1920x360, calibrate_fits_1920x360: 1920 x 360, [];
-    fits_600x1024, calibrate_fits_600x1024: 600 x 1024, [];
-    fits_360x1920, calibrate_fits_360x1920: 360 x 1920, [];
-    fits_272x480, calibrate_fits_272x480: 272 x 480, [];
+    fits_800x480, calibrate_fits_800x480, steps_fit_800x480: 800 x 480, [];
+    fits_1024x600, calibrate_fits_1024x600, steps_fit_1024x600: 1024 x 600, [];
+    fits_640x400, calibrate_fits_640x400, steps_fit_640x400: 640 x 400, [];
+    fits_480x272, calibrate_fits_480x272, steps_fit_480x272: 480 x 272, [];
+    fits_320x240, calibrate_fits_320x240, steps_fit_320x240: 320 x 240, [];
+    fits_480x320, calibrate_fits_480x320, steps_fit_480x320: 480 x 320, [];
+    fits_240x320, calibrate_fits_240x320, steps_fit_240x320: 240 x 320, [];
+    fits_320x480, calibrate_fits_320x480, steps_fit_320x480: 320 x 480, [];
+    fits_1920x360, calibrate_fits_1920x360, steps_fit_1920x360: 1920 x 360, [];
+    fits_600x1024, calibrate_fits_600x1024, steps_fit_600x1024: 600 x 1024, [];
+    fits_360x1920, calibrate_fits_360x1920, steps_fit_360x1920: 360 x 1920, [];
+    fits_272x480, calibrate_fits_272x480, steps_fit_272x480: 272 x 480, [];
 }

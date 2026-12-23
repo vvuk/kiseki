@@ -200,6 +200,14 @@ const TRIDENT: Printer = Printer {
     bed_tilt: [0.0, 0.002, -0.001],
 };
 
+/// The Sovol SV06 ACE that homes Z on its load cell.
+const LOAD_CELL: Printer = Printer {
+    config: "sovol-sv06-ace-load-cell.kdl",
+    boards: "configs/sim",
+    start: [60.0, 80.0, 6.0],
+    bed_tilt: [0.0; 3],
+};
+
 /// A CoreXY with an accelerometer on its EBB36 toolhead.
 const COREXY_ACCEL: Printer = Printer {
     config: "corexy-accel-ebb36.kdl",
@@ -1810,6 +1818,14 @@ fn ask_and_answer(d: &Driver, key: &'static str) {
     d.ui(move |app| app.global::<ui::Ask>().invoke_yes(key.into()));
 }
 
+/// Tap a heater step's button `i` (0 left, 1 right) and wait out the
+/// new step.
+fn heat_go(d: &Driver, i: i32) {
+    d.clock.sleep(ms(600));
+    d.ui(move |app| app.global::<ui::Calib>().invoke_go(i));
+    d.clock.sleep(ms(600));
+}
+
 /// The eddy probe's guided session from the panel on the simulated
 /// Ender 3, each step as the daemon's state says it, then a bed mesh
 /// measured and shown, then a heater fit started and aborted (the
@@ -1953,9 +1969,10 @@ fn calibrate_the_eddy_probe_measure_a_mesh_and_abort_a_fit() {
             c.set_page(4);
             c.invoke_opened();
         });
-        ask_and_answer(&d, "fit-hotend");
+        heat_go(&d, 1);
+        ask_and_answer(&d, "fit");
         let end = d.clock.now() + Duration::from_secs(30);
-        while cal(&d).1 != "Fitting a heater model" {
+        while cal(&d).1 != "Calibrating a heater" {
             assert!(d.clock.now() < end, "{:?}", cal(&d));
             d.clock.sleep(ms(100));
         }
@@ -1971,12 +1988,205 @@ fn calibrate_the_eddy_probe_measure_a_mesh_and_abort_a_fit() {
         assert_eq!(doc.summary, Summary::Idle, "an aborted fit does not halt");
         assert_eq!(d.target("hotend"), 0.0);
         let s = d.until("said", Duration::from_secs(5), |s| !s.notice.is_empty());
-        assert!(s.notice.starts_with("Fit hotend at 215°"), "{s:#?}");
+        assert!(s.notice.starts_with("Calibrate hotend at 215°"), "{s:#?}");
         let end = d.clock.now() + Duration::from_secs(5);
         while !cal(&d).1.is_empty() {
             assert!(d.clock.now() < end, "still shown running: {:?}", cal(&d));
             d.clock.sleep(ms(100));
         }
+    });
+}
+
+/// The stepped page's title and full text.
+fn step_page(d: &Driver) -> (String, String) {
+    d.get(|a| {
+        let c = a.global::<ui::Calib>();
+        (c.get_head().to_string(), c.get_body().to_string())
+    })
+}
+
+/// Wait until the stepped page says what `f` wants.
+fn until_step(d: &Driver, what: &str, max: u64, f: impl Fn(&str, &str) -> bool) {
+    let end = d.clock.now() + Duration::from_secs(max);
+    loop {
+        let (head, body) = step_page(d);
+        if f(&head, &body) {
+            return;
+        }
+        assert!(
+            d.clock.now() < end,
+            "{what}: {head:?} {body:?} {:?} {:?}",
+            cal(d),
+            d.seen().notice_detail
+        );
+        d.clock.sleep(ms(100));
+    }
+}
+
+/// A PID calibration of the hotend from the panel, step by step: its
+/// result saved and in use, then the aggressive gains, saved and in use
+/// instead of the standard ones.
+#[test]
+fn a_pid_calibration_is_saved_and_its_aggressive_gains_are_used() {
+    let mut rig = Rig::up(47);
+    let saved = rig.scratch.config().with_extension("saved-data.kdl");
+    rig.run(move |d| {
+        d.connected();
+        d.ui(|app| app.set_screen(4));
+        d.clock.sleep(ms(700));
+        d.ui(|app| {
+            let c = app.global::<ui::Calib>();
+            c.set_page(4);
+            c.invoke_opened();
+        });
+        d.clock.sleep(ms(600));
+        assert_eq!(step_page(&d).0, "Step 1 of 4: Heater");
+        d.ui(|app| app.global::<ui::Calib>().invoke_method(1));
+        heat_go(&d, 1);
+        assert_eq!(step_page(&d).0, "Step 2 of 4: Hotend");
+        ask_and_answer(&d, "fit");
+        until_step(&d, "running", 30, |h, _| h == "Step 3 of 4: Hotend");
+        until_step(&d, "the result", 1800, |h, b| {
+            h == "Step 4 of 4: Hotend"
+                && b.starts_with("Saved and in use.")
+                && b.contains("Standard gains: P ")
+        });
+        assert_eq!(d.target("hotend"), 0.0, "it ends with the heater off");
+        let standard = std::fs::read_to_string(&saved).unwrap();
+        assert!(standard.contains("control \"pid\""), "{standard}");
+        let control = |d: &Driver| {
+            let doc = d.doc();
+            let h = doc.heaters.iter().find(|h| h.name == "hotend").unwrap();
+            h.control.clone()
+        };
+        assert_eq!(control(&d).as_deref(), Some("pid"));
+
+        ask_and_answer(&d, "gains");
+        until_step(&d, "the aggressive gains", 30, |_, b| {
+            b.starts_with("Saved and in use.") && b.contains("Aggressive gains: P ")
+        });
+        let aggressive = std::fs::read_to_string(&saved).unwrap();
+        assert!(aggressive.contains("control \"pid\""), "{aggressive}");
+        assert_ne!(aggressive, standard, "the other gains are saved");
+        assert_eq!(control(&d).as_deref(), Some("pid"));
+        assert_eq!(d.summary(), Summary::Idle);
+    });
+}
+
+/// The load cell's page from the first reading to the last homing: each
+/// step offers the next, and the measured delay is saved and in use.
+#[test]
+fn the_load_cell_is_read_homed_and_its_delay_measured() {
+    let mut rig = Rig::on(53, LOAD_CELL);
+    let saved = rig.scratch.config().with_extension("saved-data.kdl");
+    rig.run(move |d| {
+        d.connected();
+        d.ui(|app| app.set_screen(4));
+        d.clock.sleep(ms(700));
+        d.ui(|app| {
+            let c = app.global::<ui::Calib>();
+            c.set_page(5);
+            c.invoke_opened();
+        });
+        d.clock.sleep(ms(600));
+        assert_eq!(step_page(&d).0, "Step 1 of 4: Reading");
+        // Nothing moves: no question.
+        heat_go(&d, 0);
+        until_step(&d, "a reading", 60, |h, b| {
+            h == "Step 2 of 4: Home" && b.contains("spread") && b.contains("Next: home all")
+        });
+        ask_and_answer(&d, "home-all");
+        until_step(&d, "homed", 300, |h, _| h == "Step 3 of 4: Delay");
+        assert_eq!(d.doc().machine.unwrap().homed, [true; 3]);
+        d.until_doc("idle", Duration::from_secs(30), |doc| {
+            doc.queue.running.is_none()
+        });
+        ask_and_answer(&d, "cell-delay");
+        until_step(&d, "the delay", 600, |h, b| {
+            h == "Step 4 of 4: Home Z again" && b.contains("saved to") && b.contains("in force")
+        });
+        d.until_doc("Z no longer homed", Duration::from_secs(5), |doc| {
+            doc.queue.running.is_none()
+                && doc.machine.as_ref().unwrap().homed == [true, true, false]
+        });
+        let text = std::fs::read_to_string(&saved).unwrap();
+        assert!(text.contains("load-cell"), "{text}");
+        ask_and_answer(&d, "home-z");
+        until_step(&d, "done", 300, |h, _| h == "Load cell: done");
+        assert_eq!(d.summary(), Summary::Idle);
+    });
+}
+
+/// The nozzle really rests on the simulated bed: the daemon refuses to
+/// home, once; the page, and Home on another screen, then lead to the
+/// lift, and only after it Z homes.
+#[test]
+fn a_nozzle_resting_on_the_bed_is_lifted_before_z_homes() {
+    let mut rig = Rig::on(54, LOAD_CELL);
+    rig.run(move |d| {
+        d.connected();
+        d.ui(|app| app.global::<ui::Actions>().invoke_home(0));
+        d.until_doc("homed", Duration::from_secs(300), |doc| {
+            doc.queue.running.is_none() && doc.machine.as_ref().unwrap().homed == [true; 3]
+        });
+        // Down to the bed, then 0.3 mm into it.
+        for call in [
+            Call::GcodeRun(kiseki_api::GcodeRunParams {
+                line: "G1 Z0 F300".into(),
+            }),
+            Call::GcodeRun(kiseki_api::GcodeRunParams {
+                line: "FORCE_MOVE Z=-0.3".into(),
+            }),
+        ] {
+            d.local.call_within(call, Duration::from_secs(60)).unwrap();
+        }
+        let deepest = |d: &Driver, reset: bool| {
+            let sim = d.sim.lock().unwrap();
+            let cell = sim.as_ref().unwrap().load_cells()[0].clone();
+            let mut c = cell.lock().unwrap();
+            if reset {
+                c.max_penetration = 0.0;
+            }
+            c.max_penetration
+        };
+        d.clock.sleep(ms(500));
+        deepest(&d, true);
+        d.clock.sleep(ms(500));
+        let rests = deepest(&d, false);
+        assert!(rests > 0.2, "in the bed: {rests}");
+        d.ui(|app| app.set_screen(4));
+        d.clock.sleep(ms(700));
+        d.ui(|app| {
+            let c = app.global::<ui::Calib>();
+            c.set_page(5);
+            c.invoke_opened();
+        });
+        heat_go(&d, 0);
+        until_step(&d, "a reading", 60, |h, _| h == "Step 2 of 4: Home");
+        ask_and_answer(&d, "home-z");
+        until_step(&d, "the refusal", 60, |h, b| {
+            h == "Lift Z first" && b.contains("may rest on the bed")
+        });
+        // The daemon would not refuse again: Home elsewhere sends nothing.
+        d.ui(|app| app.set_screen(0));
+        d.clock.sleep(ms(700));
+        d.ui(|app| app.global::<ui::Actions>().invoke_home(0));
+        d.clock.sleep(Duration::from_secs(3));
+        assert_eq!(d.get(|a| a.get_screen()), 4);
+        assert_eq!(step_page(&d).0, "Lift Z first");
+        assert!(!d.doc().machine.unwrap().homed[2]);
+        assert!(deepest(&d, false) <= rests + 0.002, "pressed further");
+        ask_and_answer(&d, "lift-z");
+        until_step(&d, "lifted", 30, |h, _| h == "Step 2 of 4: Home");
+        let gap = d.sim.lock().unwrap().as_ref().unwrap().bed_gap().unwrap();
+        assert!((1.5..=2.0).contains(&gap), "2 mm up from the press: {gap}");
+        let home = d.get(|a| a.global::<ui::Calib>().get_key().to_string());
+        // (The refused homing left no axis homed.)
+        assert_eq!(home, "home-all");
+        ask_and_answer(&d, "home-all");
+        until_step(&d, "homed", 300, |h, _| h == "Step 3 of 4: Delay");
+        assert_eq!(d.doc().machine.unwrap().homed, [true; 3]);
+        assert_eq!(d.summary(), Summary::Idle);
     });
 }
 
@@ -2008,8 +2218,8 @@ fn a_fit_started_elsewhere_is_shown_across_a_reconnect_and_aborted() {
             let end = d.clock.now() + Duration::from_secs(30);
             loop {
                 let (_, running, why) = cal(d);
-                if running == "Fitting a heater model" {
-                    assert_eq!(why, "Fitting a heater model: one at a time.");
+                if running == "Calibrating a heater" {
+                    assert_eq!(why, "Calibrating a heater: one at a time.");
                     return;
                 }
                 assert!(d.clock.now() < end, "not shown: {:?}", cal(d));
@@ -2220,7 +2430,7 @@ fn measure_and_apply_a_shaper_on_the_corexy() {
             "{seen:#?}"
         );
         let (s, f) = last_x(&d);
-        let shown = d.get(|a| a.global::<ui::Calib>().get_shaper_results().to_string());
+        let shown = d.get(|a| a.global::<ui::Calib>().get_body().to_string());
         let want = format!("X: {} {f:.1} Hz", s.to_uppercase());
         assert!(shown.starts_with(&want), "{shown:?} / {want:?}");
         ask_and_answer(&d, "apply-x");
@@ -2274,7 +2484,7 @@ fn apply_sets_only_the_result_shown_across_another_clients_runs() {
         d.wires.session_cut.store(false, Ordering::SeqCst);
         d.until("back", Duration::from_secs(20), |s| s.link == "Up");
         d.clock.sleep(ms(1500));
-        let shown = d.get(|a| a.global::<ui::Calib>().get_shaper_results().to_string());
+        let shown = d.get(|a| a.global::<ui::Calib>().get_body().to_string());
         assert!(
             shown.starts_with(&format!(
                 "X: {} {:.1} Hz",
@@ -2327,7 +2537,7 @@ fn apply_sets_only_the_result_shown_across_another_clients_runs() {
         );
         // The panel shows the daemon's result now.
         d.clock.sleep(ms(1000));
-        let shown = d.get(|a| a.global::<ui::Calib>().get_shaper_results().to_string());
+        let shown = d.get(|a| a.global::<ui::Calib>().get_body().to_string());
         assert!(
             shown.starts_with(&format!("X: {} {:.1} Hz", third.0.to_uppercase(), third.1)),
             "{shown:?}"

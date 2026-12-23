@@ -182,8 +182,6 @@ struct St {
     cal_outcome: [String; 5],
     /// When a Calibrate page or eddy step appeared.
     cal_at: Option<Instant>,
-    /// The eddy step last shown (a new one waits like a new page).
-    cal_step: Option<crate::calib::EddyStep>,
     /// Counts the Calibrate pages and steps shown: a timer of an
     /// earlier one does nothing.
     cal_gen: Rc<std::cell::Cell<u64>>,
@@ -193,8 +191,8 @@ struct St {
     cal_method: Option<String>,
     /// The last resonance results (`resonance.last`).
     resonance: Option<kiseki_api::ResonanceLastResult>,
-    /// The last heater model fit run from here.
-    fit: Option<kiseki_api::HeaterCalibrateResult>,
+    /// The stepped Calibrate pages.
+    flow: cal::Flow,
     /// Home is a grid of panels (its live tune is on no sheet).
     home_grid: bool,
     /// Heat has a place for a heater's pad.
@@ -349,6 +347,9 @@ impl St {
             return;
         };
         waiting.remove(i);
+        if slot == Slot::Calib && !ok {
+            self.flow_refused();
+        }
         self.show_busy(app);
         let pad_slot = match &self.pad {
             Some(PadFor::Heater(_)) => Some(Slot::Heat),
@@ -1298,6 +1299,11 @@ impl St {
                     None => vec![],
                 }
             }
+            // Homing would press a nozzle that rests on the bed harder.
+            Act::Home(h) if h != 1 && self.flow.on_bed.is_some() => {
+                self.lift_first(app);
+                vec![]
+            }
             Act::Home(h) => vec![Request::Home(match h {
                 0 => Homing::All,
                 1 => Homing::Xy,
@@ -1729,12 +1735,11 @@ impl View {
             cal_asked: None,
             cal_outcome: Default::default(),
             cal_at: None,
-            cal_step: None,
             cal_method: None,
             seen_calib: None,
             cal_gen: Rc::default(),
             resonance: None,
-            fit: None,
+            flow: cal::Flow::default(),
             home_grid: false,
             heat_target: true,
         }));
@@ -1830,6 +1835,11 @@ impl View {
         let c = app.global::<ui::Calib>();
         c.on_abort(on0(app, &st, &q, |s, app, _| s.cal_abort(app)));
         c.on_z(on(app, &st, &q, |s, app, _, i| s.cal_z(app, i)));
+        c.on_go(on(app, &st, &q, |s, app, _, i| s.cal_go(app, i)));
+        c.on_pick(on(app, &st, &q, |s, app, _, i| s.cal_pick(app, i)));
+        c.on_method(on(app, &st, &q, |s, app, _, i| s.cal_heat_method(app, i)));
+        c.on_target(on(app, &st, &q, |s, app, _, i| s.cal_target(app, i)));
+        c.on_choose_axis(on(app, &st, &q, |s, app, _, i| s.cal_axis(app, i)));
         c.on_opened(on0(app, &st, &q, |s, app, _| s.cal_opened(app)));
         model::waiting(&app.global::<ui::Printer>(), None);
         if let Ok(mut s) = st.try_borrow_mut() {
@@ -2044,6 +2054,11 @@ impl St {
                     if st.resonance.is_some() || shaper_page {
                         st.send(app, vec![Request::ResonanceLast]);
                     }
+                    let heater_page = app.get_screen() == 4
+                        && app.global::<ui::Calib>().get_page() == cal::HEATERS;
+                    if st.flow.last.is_some() || heater_page {
+                        st.send(app, vec![Request::HeaterLast]);
+                    }
                 }
             }
             SessionUi::State(doc) => {
@@ -2117,7 +2132,32 @@ impl St {
                 st.lines.refused = Some((text, detail));
             }
             SessionUi::HeaterFit(f) => {
-                st.fit = Some(*f);
+                st.heat_answered(*f);
+                st.refresh(app);
+            }
+            SessionUi::HeaterLast(l) => {
+                st.flow.last = Some(*l);
+                st.flow.no_last = false;
+                st.refresh(app);
+            }
+            SessionUi::NoHeaterLast => {
+                st.flow.no_last = true;
+                st.refresh(app);
+            }
+            SessionUi::NozzleOnBed => {
+                st.on_bed(true);
+                st.refresh(app);
+            }
+            SessionUi::OffBed => {
+                if st.flow.on_bed.is_some() {
+                    st.on_bed(false);
+                    // Its refusal, done with.
+                    st.lines.refused = None;
+                }
+                st.refresh(app);
+            }
+            SessionUi::HeaterApplied(a) => {
+                st.gains_applied(*a);
                 st.refresh(app);
             }
             SessionUi::Output { what, lines } => {

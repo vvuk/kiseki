@@ -18,36 +18,55 @@ use slint::{Color, ComponentHandle as _, ModelRc, SharedString, VecModel};
 use super::{St, cap};
 use crate::ask::{IGNORE, Topic};
 use crate::calib::{self, AbortBy, EddyStep, Running};
-use crate::msg::{Axis, Homing, Request};
+use crate::msg::{Homing, Request};
 use crate::ui;
+use kiseki_api::{HeaterCalibrateMethod, HeaterGains};
 
 /// The eddy session's Z keys, mm.
 pub const Z_KEYS: [f64; 6] = [-1.0, -0.1, -0.01, 0.01, 0.1, 1.0];
 
-/// The pages: mesh, level Z, eddy probe, input shaper, heater model.
-const TITLES: [&str; 5] = [
+#[path = "view_steps.rs"]
+mod steps;
+pub(super) use steps::Flow;
+
+/// The pages (`Calib.page`).
+pub(super) const MESH: i32 = 0;
+pub(super) const LEVEL: i32 = 1;
+pub(super) const PROBE: i32 = 2;
+pub(super) const SHAPER: i32 = 3;
+pub(super) const HEATERS: i32 = 4;
+pub(super) const LOAD_CELL: i32 = 5;
+
+/// Their names, by page.
+const TITLES: [&str; 6] = [
     "Bed mesh",
     "Level Z",
-    "Probe",
+    "Eddy probe",
     "Input shaper",
-    "Heater model",
+    "Heaters",
+    "Load cell",
 ];
 
-/// The pages offered: those whose capability is available (the daemon
+/// The order they are listed in, the same in every interface.
+const ORDER: [i32; 6] = [HEATERS, PROBE, LOAD_CELL, LEVEL, MESH, SHAPER];
+
+/// The pages offered, in [`ORDER`]: those whose capability is available (the daemon
 /// not saying, or the config not loading, counts as available), the eddy
-/// probe's also only with an eddy probe in the state; the heater model
-/// always. The input shaper needs one axis.
+/// probe's also only with an eddy probe in the state, the load cell's
+/// only with a load cell; the heaters always. The input shaper needs one axis.
 pub(super) fn pages(extra: &crate::msg::Extra, eddy: bool) -> Vec<i32> {
     let off = |f: fn(
         &kiseki_api::objects::CapabilitiesObj,
     ) -> &Option<kiseki_api::objects::Capability>| { extra.unavailable(f).is_some() };
     let shaper = off(|c| &c.resonance_x) && off(|c| &c.resonance_y);
-    (0..5)
-        .filter(|p| match p {
-            0 => !off(|c| &c.bed_mesh),
-            1 => !off(|c| &c.z_tilt),
-            2 => eddy && !off(|c| &c.eddy_calibration),
-            3 => !shaper,
+    ORDER
+        .into_iter()
+        .filter(|p| match *p {
+            MESH => !off(|c| &c.bed_mesh),
+            LEVEL => !off(|c| &c.z_tilt),
+            PROBE => eddy && !off(|c| &c.eddy_calibration),
+            LOAD_CELL => extra.load_cell,
+            SHAPER => !shaper,
             _ => true,
         })
         .collect()
@@ -108,48 +127,41 @@ impl St {
         [hotend, bed]
     }
 
-    /// The heaters the fits are for.
-    pub(super) fn fit_heaters(&self) -> [Option<String>; 2] {
-        self.hotend_and_bed()
-    }
-
-    /// The fits' targets, °C, exactly what a fit sends: the first
-    /// preset's hotend and bed values; one of 0 (a preset for the other
-    /// heater only) or above the heater's highest target falls back to
-    /// [`FIT_DEFAULT`], and that is held to the highest target (0: no
-    /// target, the fit is disabled with the reason).
-    pub(super) fn fit_targets(&self) -> [f64; 2] {
+    /// A heater's target until it is changed here, °C: the first preset's
+    /// value for the hotend and the bed; one of 0 (a preset for the other
+    /// heater only) or above the heater's highest target, and any other
+    /// heater, gets the default ([`FIT_DEFAULT`], the bed's for another
+    /// heater), held to the highest target.
+    fn first_target(&self, h: &str) -> f64 {
         let first = self
             .choices
             .presets
             .first()
             .map_or(FIT_DEFAULT, |p| [p.hotend, p.bed]);
-        let heaters = self.fit_heaters();
-        [0, 1].map(|i| {
-            let limit = heaters[i]
-                .as_deref()
-                .and_then(|h| self.extra.limit(h))
-                .unwrap_or(f64::INFINITY);
-            let v = first[i];
-            if v > 0.0 && v <= limit {
-                v
-            } else {
-                FIT_DEFAULT[i].min(limit).max(0.0)
-            }
-        })
+        let limit = self.extra.limit(h).unwrap_or(f64::INFINITY);
+        let i = self
+            .hotend_and_bed()
+            .iter()
+            .position(|x| x.as_deref() == Some(h));
+        match i.map(|i| first[i]) {
+            Some(v) if v > 0.0 && v <= limit => v,
+            _ => FIT_DEFAULT[i.unwrap_or(1)].min(limit).max(0.0),
+        }
     }
 
     /// What runs now.
     pub(super) fn cal_running(&self) -> Option<Running> {
-        let doc = self.doc.as_ref()?;
-        let op = self.cal_op.as_deref().or_else(|| {
-            // Named by this display's own request until the daemon's
-            // first progress event names it.
+        calib::running(self.doc.as_ref()?, self.cal_op_now())
+    }
+
+    /// The operation's name: the daemon's progress events', else (until
+    /// the first) this display's own request's.
+    fn cal_op_now(&self) -> Option<&str> {
+        self.cal_op.as_deref().or_else(|| {
             self.busy(crate::msg::Slot::Calib)
                 .then_some(self.cal_asked.as_deref())
                 .flatten()
-        });
-        calib::running(doc, op)
+        })
     }
 
     /// The shaper the daemon would apply on axis `i` now, as last read
@@ -164,15 +176,14 @@ impl St {
     /// The reasons for the Calibrate screen's controls.
     pub(super) fn cal_why(&self) -> calib::CalWhy {
         let run = self.cal_running();
-        let h = self.fit_heaters();
+        let h = self.heat_chosen();
         calib::why(
             self.doc.as_ref(),
             &self.extra,
             self.up,
             run.as_ref(),
             [0, 1].map(|i| self.shaper_result(i).err()),
-            [h[0].as_deref(), h[1].as_deref()],
-            self.fit_targets(),
+            h.as_deref().map(|h| (h, self.heat_target(h))),
         )
     }
 
@@ -188,7 +199,19 @@ impl St {
             .and_then(|e| e.session.as_ref())
             .map_or(0, |s| s.id);
         let ok = |x: &Option<String>| x.is_none().then(String::new);
+        // While the nozzle may rest on the bed nothing probes or shakes,
+        // and homing asks another question.
+        let lift = self.lift_now();
+        let home = |can: bool| {
+            (w.idle.is_none() && can).then(|| if lift { "lift" } else { "" }.to_string())
+        };
         match t {
+            Topic::LiftZ => (lift && w.idle.is_none()).then(String::new),
+            Topic::Mesh | Topic::Level | Topic::ShaperX | Topic::ShaperY | Topic::CellDelay
+                if lift =>
+            {
+                None
+            }
             // The capability first, as the daemon refuses in that order.
             Topic::Mesh => ok(&self.extra.unavailable(|c| &c.bed_mesh).or(w.probe)),
             Topic::Level => ok(&self.extra.unavailable(|c| &c.z_tilt).or(w.probe)),
@@ -204,12 +227,28 @@ impl St {
                 let (s, f) = self.shaper_result(i).ok()?;
                 Some(format!("{}:{s}:{f:?}", ["x", "y"][i]))
             }
-            Topic::FitHotend | Topic::FitBed => {
-                let i = usize::from(t == Topic::FitBed);
-                let h = self.fit_heaters()[i].clone()?;
-                let v = self.fit_targets()[i];
-                w.fit[i].is_none().then(|| format!("{h}:{v:?}"))
+            // The heater's name last: it may hold a colon.
+            Topic::Fit => {
+                if self.flow.heat != steps::HeatStep::Target || w.heat.is_some() {
+                    return None;
+                }
+                let h = self.heat_chosen()?;
+                let m = method_word(self.heat_method());
+                Some(format!("{m}:{:?}:{h}", self.heat_target(&h)))
             }
+            Topic::Gains => {
+                if self.flow.heat != steps::HeatStep::Result || w.heat.is_some() {
+                    return None;
+                }
+                let l = self.heat_last()?;
+                let g = crate::cal_text::other_gains(l)?;
+                let kp = l.result.as_ref()?.pid.as_ref()?.gains.kp;
+                Some(format!("{}:{kp:?}:{}", gains_word(g), l.heater))
+            }
+            Topic::HomeAll => home(self.homed() != [true; 3]),
+            Topic::HomeXy => home(self.homed()[..2] != [true; 2]),
+            Topic::HomeZ => home(self.homed() == [true, true, false] || self.home_z_again()),
+            Topic::CellDelay => (self.extra.load_cell && w.probe.is_none()).then(String::new),
             Topic::EddyHome | Topic::EddyStart | Topic::EddyAccept | Topic::EddyHomeZ => {
                 let want = match t {
                     Topic::EddyHome => EddyStep::HomeXy,
@@ -239,30 +278,59 @@ impl St {
             ),
             Topic::ClearMesh => (gcode("BED_MESH_CLEAR", "Clear the mesh"), None),
             Topic::Level => (gcode("Z_TILT_ADJUST", "Level Z"), Some("z-tilt")),
-            Topic::ShaperX => (Request::Resonance(Axis::X), None),
-            Topic::ShaperY => (Request::Resonance(Axis::Y), None),
+            Topic::ShaperX | Topic::ShaperY => (Request::Resonance(steps::axis(axis_of(t))), None),
             Topic::ApplyX | Topic::ApplyY => {
                 let mut p = subject.split(':');
                 let (_, shaper, frequency) = (p.next()?, p.next()?, p.next()?.parse().ok()?);
                 (
                     Request::ApplyShaper {
-                        axis: if t == Topic::ApplyX { Axis::X } else { Axis::Y },
+                        axis: steps::axis(axis_of(t)),
                         shaper: shaper.to_string(),
                         frequency,
                     },
                     None,
                 )
             }
-            Topic::FitHotend | Topic::FitBed => {
-                let (h, v) = subject.rsplit_once(':')?;
+            Topic::Fit => {
+                let mut p = subject.splitn(3, ':');
+                let (m, v, h) = (p.next()?, p.next()?.parse().ok()?, p.next()?);
+                let method = if m == method_word(HeaterCalibrateMethod::Pid) {
+                    HeaterCalibrateMethod::Pid
+                } else {
+                    HeaterCalibrateMethod::Model
+                };
                 (
                     Request::HeaterFit {
                         heater: h.into(),
-                        target: v.parse().ok()?,
+                        target: v,
+                        method,
                     },
                     None,
                 )
             }
+            Topic::Gains => {
+                let mut p = subject.splitn(3, ':');
+                let (g, _, h) = (p.next()?, p.next()?, p.next()?);
+                (
+                    Request::HeaterGains {
+                        heater: h.into(),
+                        gains: if g == gains_word(HeaterGains::Aggressive) {
+                            HeaterGains::Aggressive
+                        } else {
+                            HeaterGains::Standard
+                        },
+                    },
+                    None,
+                )
+            }
+            Topic::HomeAll => (Request::Home(Homing::All), None),
+            Topic::HomeXy => (Request::Home(Homing::Xy), None),
+            Topic::HomeZ => (Request::Home(Homing::Z), None),
+            Topic::LiftZ => (Request::ForceZ(calib::LIFT_Z), None),
+            Topic::CellDelay => (
+                gcode("LOAD_CELL_CALIBRATE_DELAY", steps::DELAY),
+                Some(calib::CELL_DELAY),
+            ),
             Topic::EddyHome => (Request::Home(Homing::Xy), None),
             Topic::EddyHomeZ => (Request::Home(Homing::Z), None),
             Topic::EddyStart => (Request::EddyStart, None),
@@ -274,16 +342,23 @@ impl St {
         };
         if r.slot() == crate::msg::Slot::Calib {
             self.cal_asked = op.map(str::to_string);
+            self.flow_sent(&r);
         }
         Some(r)
     }
 
     /// What a calibration's question says: in full, and short.
     pub(super) fn cal_question(&self, t: Topic) -> (String, String) {
-        let [h, b] = self.fit_heaters();
-        let [vh, vb] = self.fit_targets();
         let axis = ["X", "Y"][axis_of(t)];
         match t {
+            Topic::LiftZ => (
+                "Lift Z 2 mm? It only moves up; home again after.".into(),
+                "Lift Z 2 mm?".into(),
+            ),
+            Topic::HomeAll | Topic::HomeXy | Topic::HomeZ if self.lift_now() => (
+                "Lift Z first: the nozzle may rest on the bed. Home all the same?".into(),
+                "Lift Z first! Home?".into(),
+            ),
             Topic::Mesh => (
                 "Measure the mesh? The probe moves over the whole bed; the new mesh is used at once."
                     .into(),
@@ -310,17 +385,60 @@ impl St {
                     format!("Use {s} {f:.1} Hz?"),
                 )
             }
-            Topic::FitHotend | Topic::FitBed => {
-                let (n, v) = if t == Topic::FitHotend {
-                    (h.unwrap_or_default(), vh)
-                } else {
-                    (b.unwrap_or_default(), vb)
-                };
-                (
-                    format!("Heat {n} to {v:.0}° and hold it there? It ends off."),
-                    format!("Heat to {v:.0}°?"),
-                )
+            Topic::Fit => {
+                let h = self.heat_chosen().unwrap_or_default();
+                let v = crate::cal_text::degrees(self.heat_target(&h));
+                let short = |m| format!("{}, {m}, {v}?", crate::cal_text::short_name(&cap(&h)));
+                match self.heat_method() {
+                    HeaterCalibrateMethod::Pid => (
+                        format!("Heat {h} to {v} and swing around it (PID)? It ends off."),
+                        short("PID"),
+                    ),
+                    HeaterCalibrateMethod::Model => (
+                        format!("Heat {h} towards {v} at full power (Model)? It ends off."),
+                        short("Model"),
+                    ),
+                }
             }
+            Topic::Gains => {
+                let h = self.heat_chosen().unwrap_or_default();
+                match self.heat_last().and_then(crate::cal_text::other_gains) {
+                    Some(HeaterGains::Standard) => (
+                        format!("Use the standard gains on {h} from now on? They are saved."),
+                        "Use standard?".into(),
+                    ),
+                    _ => (
+                        format!(
+                            "Use the more aggressive gains on {h}? They overshoot more, and \
+                             are saved."
+                        ),
+                        "Use aggressive?".into(),
+                    ),
+                }
+            }
+            Topic::HomeAll if self.extra.load_cell => (
+                "Home all axes? The nozzle touches the bed: both must be clean, the nozzle \
+                 cold."
+                    .into(),
+                "Home all? All clean?".into(),
+            ),
+            Topic::HomeAll => (
+                "Home all axes? The head moves.".into(),
+                "Home all?".into(),
+            ),
+            Topic::HomeXy => (
+                "Home X and Y? The head moves.".into(),
+                "Home X and Y?".into(),
+            ),
+            Topic::HomeZ => (
+                "Home Z? The nozzle moves down to the bed.".into(),
+                "Home Z?".into(),
+            ),
+            Topic::CellDelay => (
+                "Measure the delay? The nozzle, cold and clean, touches the bed several times."
+                    .into(),
+                "Touch the bed?".into(),
+            ),
             Topic::EddyHome => (
                 "Home X and Y? The head moves.".into(),
                 "Home X and Y?".into(),
@@ -347,9 +465,16 @@ impl St {
         self.cal_settle(app);
         // The page's own lines (its outcome).
         self.show_calib(app);
-        if app.global::<ui::Calib>().get_page() == 3 {
-            self.send(app, vec![Request::ResonanceLast]);
-        }
+        self.cal_read(app);
+    }
+
+    /// The results the page shows are read.
+    pub(super) fn cal_read(&mut self, app: &ui::App) {
+        match app.global::<ui::Calib>().get_page() {
+            SHAPER => self.send(app, vec![Request::ResonanceLast]),
+            HEATERS => self.send(app, vec![Request::HeaterLast]),
+            _ => false,
+        };
     }
 
     /// From now, the Calibrate screen's starts and Z keys wait
@@ -369,14 +494,23 @@ impl St {
         });
     }
 
-    /// The Calibrate screen was entered: its first page.
+    /// The Calibrate screen was entered: the page of what runs or is
+    /// open, else the page last shown, else the first (the menu on the
+    /// small layout). After that only the user changes the page.
     pub(super) fn cal_entered(&mut self, app: &ui::App) {
         let eddy = self.doc.as_ref().is_some_and(|d| d.eddy.is_some());
-        app.global::<ui::Calib>().set_page(if app.get_medium() {
-            pages(&self.extra, eddy).first().copied().unwrap_or(0)
-        } else {
-            -1
-        });
+        let pages = pages(&self.extra, eddy);
+        let c = app.global::<ui::Calib>();
+        if let Some(p) = self.running_page().filter(|p| pages.contains(p)) {
+            c.set_page(p);
+        } else if !self.flow.entered {
+            c.set_page(if app.get_medium() {
+                pages.first().copied().unwrap_or(0)
+            } else {
+                -1
+            });
+        }
+        self.flow.entered = true;
         self.cal_opened(app);
     }
 
@@ -425,6 +559,7 @@ impl St {
             l = rest;
         }
         self.cal_line = l.to_string();
+        self.flow_progress(&op, l);
         match op.as_str() {
             "bed-mesh" => self.cal_outcome[0].clear(),
             "z-tilt" => self.cal_outcome[1].clear(),
@@ -444,7 +579,7 @@ impl St {
         if let Some(now) = method
             && now != self.cal_method
         {
-            if let Some(ended) = &self.cal_method {
+            if let Some(ended) = self.cal_method.clone() {
                 self.cal_op = None;
                 self.cal_line.clear();
                 // The results are read again after any run while some are
@@ -458,9 +593,13 @@ impl St {
                 if self.up && (changes || page || self.resonance.is_some()) {
                     self.send(app, vec![Request::ResonanceLast]);
                 }
+                if self.flow_ended(&ended) && self.up {
+                    self.send(app, vec![Request::HeaterLast]);
+                }
             }
             self.cal_method = now;
         }
+        self.flow_watch();
         let run = self.cal_running();
         let w = self.cal_why();
         let t = |x: &Option<String>| SharedString::from(x.as_deref().unwrap_or(""));
@@ -470,8 +609,8 @@ impl St {
         c.set_why_resonance_y(t(&w.resonance[1]));
         c.set_why_apply_x(t(&w.apply[0]));
         c.set_why_apply_y(t(&w.apply[1]));
-        c.set_why_fit_a(t(&w.fit[0]));
-        c.set_why_fit_b(t(&w.fit[1]));
+        c.set_why_heat(t(&w.heat));
+        c.set_why_idle(t(&w.idle));
         c.set_why_eddy(t(&w.eddy));
         c.set_why_abort(t(&w.abort));
         c.set_running(run.as_ref().map_or("", |r| r.label.as_str()).into());
@@ -492,13 +631,14 @@ impl St {
             }
             .into(),
         );
-        let page = usize::try_from(c.get_page()).unwrap_or(5);
+        c.set_running_page(self.running_page().unwrap_or(-1));
+        let page = usize::try_from(c.get_page()).unwrap_or(usize::MAX);
         let own = self.cal_outcome.get(page).cloned().unwrap_or_default();
         // The mesh page says the mesh held, whoever measured it; its own
         // outcome only without one (a Clear's line).
         let outcome = match (page, &self.extra.mesh) {
             (0, Some(m)) => mesh_line(m),
-            (3, _) => "Apply also saves the shaper.".to_string(),
+            (3, _) => self.shaper_in_use(),
             _ => own,
         };
         c.set_outcome(outcome.into());
@@ -568,18 +708,15 @@ impl St {
              (ks-printer refuses it without one), then homes Z."
                 .into(),
         );
-        let (results, rest) = self.shaper_text(app.get_medium());
-        c.set_shaper_results(results.into());
-        c.set_shaper_text(rest.into());
-        c.set_heater_text(self.heater_text().into());
-        let [vh, vb] = self.fit_targets();
-        c.set_fit_a(format!("Hotend {vh:.0}°").into());
-        c.set_fit_b(format!("Bed {vb:.0}°").into());
+        c.set_lift(self.lift_now());
+        c.set_need_home(self.doc.is_some() && self.homed() != [true; 3]);
 
         // The eddy session's step: a new one waits like a new page.
         let step = self.doc.as_ref().and_then(calib::eddy_step);
-        if step != self.cal_step {
-            self.cal_step = step;
+        let shown = self.show_step(app, c.get_page(), &w);
+        let shown = format!("{shown}|{}|{}|{step:?}", c.get_need_home(), c.get_lift());
+        if shown != self.flow.shown {
+            self.flow.shown = shown;
             self.cal_settle(app);
         }
         let eddy = self.doc.as_ref().and_then(|d| d.eddy.as_ref());
@@ -592,7 +729,7 @@ impl St {
         c.set_step_yes(yes.into());
     }
 
-    fn cal_details(&self) -> [String; 5] {
+    fn cal_details(&self) -> [String; 6] {
         let mesh = match &self.extra.mesh {
             Some(m) => format!(
                 "{} × {}, range {:.2} mm",
@@ -601,19 +738,18 @@ impl St {
             None => "No mesh held".into(),
         };
         let probe = match self.doc.as_ref().and_then(|d| d.eddy.as_ref()) {
-            Some(e) if e.problem.is_some() => "Eddy probe: not working".into(),
-            Some(e) if e.calibrated.is_some() => "Eddy probe, calibrated".into(),
-            Some(_) => "Eddy probe, not calibrated".into(),
+            Some(e) if e.problem.is_some() => "Not working".into(),
+            Some(e) if e.calibrated.is_some() => "Calibrated".into(),
+            Some(_) => "Not calibrated".into(),
             None => String::new(),
         };
         let shaper = match &self.extra.shaper {
-            Some(s) => format!("{}, {}", shaper_in(&s.x, "X"), shaper_in(&s.y, "Y")),
+            Some(s) => format!("{}, {}", axis_shaper(&s.x, "X"), axis_shaper(&s.y, "Y")),
             None => "Not served".into(),
         };
         let heaters = self
-            .fit_heaters()
+            .cal_heaters()
             .iter()
-            .flatten()
             .map(|h| cap(h))
             .collect::<Vec<_>>()
             .join(", ");
@@ -623,108 +759,39 @@ impl St {
             probe,
             shaper,
             heaters,
+            "The nozzle is the Z probe".into(),
         ]
-    }
-
-    /// The input shaper page's text: each axis's last result (`medium`:
-    /// with its config line), then what is in force.
-    fn shaper_text(&self, medium: bool) -> (String, String) {
-        // On the medium layout the list beside the page says what is in
-        // force; that Apply saves is the page's status line.
-        let rest = if medium {
-            String::new()
-        } else {
-            match &self.extra.shaper {
-                Some(x) => format!(
-                    "In force: {}, {}.",
-                    shaper_in(&x.x, "X"),
-                    shaper_in(&x.y, "Y")
-                ),
-                None => "In force: not served.".into(),
-            }
-        };
-        let Some(last) = &self.resonance else {
-            return ("No measurement read yet.".into(), rest);
-        };
-        let mut s = String::new();
-        for (n, a) in [("X", &last.x), ("Y", &last.y)] {
-            if !s.is_empty() {
-                s.push('\n');
-            }
-            // The latest run decides (the daemon applies nothing older).
-            match (&a.error, &a.result) {
-                (Some(e), _) => s.push_str(&format!("{n}: failed: {e}")),
-                (None, Some(r)) => {
-                    if let Some(c) = r.candidates.get(r.suggested) {
-                        s.push_str(&format!(
-                            "{n}: {} {:.1} Hz, {:.0} % left{}.",
-                            c.shaper.to_uppercase(),
-                            c.frequency,
-                            c.remaining * 100.0,
-                            if r.flagged || r.unresolved {
-                                " (flagged: see the web interface)"
-                            } else {
-                                ""
-                            },
-                        ));
-                        if medium {
-                            s.push_str(&format!(" Config line: {}", c.config_line));
-                        }
-                    }
-                }
-                (None, None) if a.cleared => s.push_str(&format!("{n}: cleared.")),
-                (None, None) => s.push_str(&format!("{n}: not measured.")),
-            }
-        }
-        (s, rest)
-    }
-
-    fn heater_text(&self) -> String {
-        let mut s = String::new();
-        for h in self.fit_heaters().iter().flatten() {
-            let ctl = self
-                .doc
-                .as_ref()
-                .and_then(|d| d.heaters.iter().find(|x| &x.name == h))
-                .and_then(|x| x.control.clone())
-                .unwrap_or_else(|| "?".into());
-            s.push_str(&format!("{}: control {ctl}.\n", cap(h)));
-        }
-        match &self.fit {
-            Some(f) => {
-                s.push_str(&format!("Last fit, {}: ", f.heater));
-                if let Some(m) = &f.model {
-                    s.push_str(&format!(
-                        "gain {:.1}, time constant {:.1} s, dead time {:.1} s. ",
-                        m.gain, m.time_constant, m.dead_time
-                    ));
-                }
-                let what = match (&f.saved, &f.not_saved) {
-                    (Some(_), _) => "Saved and in force:".to_string(),
-                    (None, Some(why)) => format!("Not saved and not in force ({why}):"),
-                    (None, None) => "Not saved: put this in its config and reload:".to_string(),
-                };
-                s.push_str(&format!("{what}\n{}", f.config_text));
-            }
-            None => s.push_str(
-                "The fit heats at full power, coasts and holds; it starts cold and ends off.",
-            ),
-        }
-        s
     }
 
     /// A calibration run from here printed its end (`gcode.run`): its
     /// result line, the last line of the output (an element may hold
     /// several lines: the whole Z levelling report is one).
     pub(super) fn cal_output(&mut self, what: &str, lines: &[String]) {
-        if let Some(l) = result_line(lines) {
+        if what == steps::READ || what == steps::DELAY {
+            self.cell_output(what, lines);
+        } else if let Some(l) = result_line(lines) {
             self.cal_outcome[page_of(what)] = l;
         }
     }
 }
 
-/// The fits' targets without a preset that gives one: hotend, bed, °C.
+/// The targets of a heater calibration without a preset that gives one:
+/// hotend, bed, °C.
 pub const FIT_DEFAULT: [f64; 2] = [215.0, 60.0];
+
+fn method_word(m: HeaterCalibrateMethod) -> &'static str {
+    match m {
+        HeaterCalibrateMethod::Model => "model",
+        HeaterCalibrateMethod::Pid => "pid",
+    }
+}
+
+fn gains_word(g: HeaterGains) -> &'static str {
+    match g {
+        HeaterGains::Standard => "standard",
+        HeaterGains::Aggressive => "aggressive",
+    }
+}
 
 /// The last non-empty line of a command's output, each element split at
 /// its line breaks.
@@ -760,7 +827,7 @@ pub fn mesh_line(m: &kiseki_api::MeshState) -> String {
     )
 }
 
-fn shaper_in(a: &kiseki_api::objects::ShaperAxis, n: &str) -> String {
+fn axis_shaper(a: &kiseki_api::objects::ShaperAxis, n: &str) -> String {
     match (&a.kind, a.frequency) {
         (Some(k), Some(f)) if k != "none" => format!("{} {f:.0} Hz {n}", k.to_uppercase()),
         _ => format!("none on {n}"),
@@ -905,26 +972,26 @@ mod tests {
     }
 
     /// Each page is listed by its capability and gone without it; the
-    /// heater model is always there; the eddy page also needs the probe
+    /// heaters are always there; the eddy page also needs the probe
     /// in the state.
     #[test]
     fn a_page_is_listed_by_its_capability() {
-        assert_eq!(pages(&extra(|_| {}), true), [0, 1, 2, 3, 4]);
-        assert_eq!(pages(&extra(|_| {}), false), [0, 1, 3, 4]);
+        assert_eq!(pages(&extra(|_| {}), true), [4, 2, 1, 0, 3]);
+        assert_eq!(pages(&extra(|_| {}), false), [4, 1, 0, 3]);
         assert_eq!(
             pages(&extra(|c| c.bed_mesh = cap(false)), true),
-            [1, 2, 3, 4]
+            [4, 2, 1, 3]
         );
-        assert_eq!(pages(&extra(|c| c.z_tilt = cap(false)), true), [0, 2, 3, 4]);
+        assert_eq!(pages(&extra(|c| c.z_tilt = cap(false)), true), [4, 2, 0, 3]);
         assert_eq!(
             pages(&extra(|c| c.eddy_calibration = cap(false)), true),
-            [0, 1, 3, 4]
+            [4, 1, 0, 3]
         );
         // The probe capability alone does not hide a page: the mesh and
         // Level Z carry it in their own.
         assert_eq!(
             pages(&extra(|c| c.probe = cap(false)), true),
-            [0, 1, 2, 3, 4]
+            [4, 2, 1, 0, 3]
         );
         let none = |c: &mut CapabilitiesObj| {
             c.bed_mesh = cap(false);
@@ -934,6 +1001,11 @@ mod tests {
             c.resonance_y = cap(false);
         };
         assert_eq!(pages(&extra(none), true), [4]);
+        // With a load cell, its page after the eddy probe's place.
+        let mut x = extra(|_| {});
+        x.load_cell = true;
+        assert_eq!(pages(&x, true), [4, 2, 5, 1, 0, 3]);
+        assert_eq!(pages(&x, false), [4, 5, 1, 0, 3]);
     }
 
     /// The input shaper is listed while one axis can be measured, and
@@ -941,7 +1013,7 @@ mod tests {
     #[test]
     fn the_shaper_page_needs_one_axis() {
         let x = extra(|c| c.resonance_y = cap(false));
-        assert_eq!(pages(&x, false), [0, 1, 3, 4]);
+        assert_eq!(pages(&x, false), [4, 1, 0, 3]);
         assert_eq!(x.unavailable(|c| &c.resonance_x), None);
         assert_eq!(
             x.unavailable(|c| &c.resonance_y).as_deref(),
@@ -951,16 +1023,16 @@ mod tests {
             c.resonance_x = cap(false);
             c.resonance_y = cap(false);
         });
-        assert_eq!(pages(&both, false), [0, 1, 4]);
+        assert_eq!(pages(&both, false), [4, 1, 0]);
     }
 
     /// No `capabilities` object (an older daemon), or a `null` field (the
     /// config does not load), is not "not available".
     #[test]
     fn a_missing_capability_offers_the_page() {
-        assert_eq!(pages(&Extra::default(), true), [0, 1, 2, 3, 4]);
+        assert_eq!(pages(&Extra::default(), true), [4, 2, 1, 0, 3]);
         let unloaded = extra(|c| *c = CapabilitiesObj::default());
-        assert_eq!(pages(&unloaded, true), [0, 1, 2, 3, 4]);
+        assert_eq!(pages(&unloaded, true), [4, 2, 1, 0, 3]);
         assert_eq!(unloaded.unavailable(|c| &c.bed_mesh), None);
         // The page that goes (a reload without the node) is not in the
         // list `show_calib` falls back from.

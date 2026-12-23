@@ -244,7 +244,7 @@ impl Rig {
         }
         v.into_iter()
             .map(|(_, r)| r)
-            .filter(|r| *r != Request::ResonanceLast)
+            .filter(|r| !matches!(r, Request::ResonanceLast | Request::HeaterLast))
             .collect()
     }
 

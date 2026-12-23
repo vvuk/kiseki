@@ -149,7 +149,7 @@ pub fn with(mut doc: StateDoc, homed: [bool; 3], e: Option<EddyState>) -> StateD
 }
 
 /// Every question of the Calibrate screen (`Ask.key`).
-pub const KEYS: [&str; 13] = [
+pub const KEYS: [&str; 18] = [
     "mesh",
     "clear-mesh",
     "level",
@@ -157,8 +157,13 @@ pub const KEYS: [&str; 13] = [
     "shaper-y",
     "apply-x",
     "apply-y",
-    "fit-hotend",
-    "fit-bed",
+    "fit",
+    "gains",
+    "home-all",
+    "home-xy",
+    "home-z",
+    "cell-delay",
+    "lift-z",
     "eddy-home",
     "eddy-start",
     "eddy-accept",
@@ -171,7 +176,9 @@ pub fn page_of(key: &str) -> i32 {
         "level" => 1,
         k if k.starts_with("eddy-") => 2,
         k if k.starts_with("shaper-") || k.starts_with("apply-") => 3,
-        k if k.starts_with("fit-") => 4,
+        "home-xy" => 3,
+        "fit" | "gains" => 4,
+        "home-all" | "home-z" | "cell-delay" | "lift-z" => 5,
         _ => 0,
     }
 }
@@ -180,10 +187,121 @@ pub fn page_of(key: &str) -> i32 {
 /// homed, with the eddy session at the step that asks it.
 pub fn doc_for(key: &str, idle: StateDoc) -> StateDoc {
     match key {
+        "home-all" | "home-xy" => with(idle, [false; 3], None),
+        "home-z" | "lift-z" => with(idle, [true, true, false], None),
         "eddy-home" => with(idle, [false; 3], Some(eddy(None, None))),
         "eddy-start" => with(idle, [true, true, false], Some(eddy(None, None))),
         "eddy-accept" => with(idle, [true, true, false], Some(eddy(Some("open"), None))),
         "eddy-home-z" => with(idle, [true, true, false], Some(eddy(None, Some(true)))),
         _ => with(idle, [true; 3], Some(eddy(None, None))),
+    }
+}
+
+/// One tap towards the step where `key` is asked (its page, the axis,
+/// the heaters' step); `true`: one was made, so the new step waits
+/// 500 ms before the next.
+pub fn toward(app: &kiseki_gui::ui::App, key: &str) -> bool {
+    use slint::ComponentHandle as _;
+    let c = app.global::<kiseki_gui::ui::Calib>();
+    let page = page_of(key);
+    if c.get_page() != page {
+        c.set_page(page);
+        c.invoke_opened();
+        return true;
+    }
+    let axis = i32::from(key.ends_with("-y"));
+    if page == 3 && key != "home-xy" && c.get_axis() != axis {
+        c.invoke_choose_axis(axis);
+        return true;
+    }
+    let step = match key {
+        "fit" => 2,
+        "gains" => 4,
+        _ => return false,
+    };
+    match c.get_heat_step() {
+        s if s == step => return false,
+        1 => c.invoke_go(i32::from(step == 2)),
+        _ => c.invoke_go(0),
+    }
+    true
+}
+
+/// `heater.last`: the hotend calibrated by PID, its standard gains saved
+/// and in force.
+pub fn heaters_pid() -> kiseki_api::HeaterLastResult {
+    serde_json::from_value(json!({"heaters": [{
+        "heater": "hotend", "error": null, "gains": "standard", "cleared": false,
+        "result": {"heater": "hotend", "seconds": 134.0,
+            "pid": {"gains": {"kp": 0.1673, "ki": 0.006861, "kd": 0.294},
+                    "ziegler_nichols": {"kp": 0.2208, "ki": 0.039847, "kd": 0.306},
+                    "period": 11.1, "swing": 3.5},
+            "config_text": "control \"pid\" { kp 0.1673; ki 0.006861; kd 0.294; }",
+            "saved": "/etc/kiseki/printer.saved-data.kdl", "output": []}
+    }]}))
+    .unwrap()
+}
+
+/// `heater.last`: the hotend's fitted model, saved or not.
+pub fn heaters_model(saved: bool) -> kiseki_api::HeaterLastResult {
+    let mut v = json!({"heaters": [{
+        "heater": "hotend", "error": null, "gains": null, "cleared": false,
+        "result": {"heater": "hotend", "seconds": 300.0, "rms": 0.042, "samples": 1200,
+            "model": {"gain": 412.3, "time_constant": 143.2, "dead_time": 2.4,
+                      "fan_loss": 0.0, "ambient": 22.0},
+            "config_text": "control \"model\" { gain 412.3; time-constant 143.2; dead-time 2.4; fan-loss 0; }",
+            "output": []}
+    }]});
+    let r = &mut v["heaters"][0]["result"];
+    if saved {
+        r["saved"] = json!("/etc/kiseki/printer.saved-data.kdl");
+    } else {
+        r["not_saved"] = json!("printer.saved-data.kdl cannot be written: no space left on device");
+    }
+    serde_json::from_value(v).unwrap()
+}
+
+/// `LOAD_CELL_READ`'s output (`gcode.run`: one element of several
+/// lines), its mean `mean`.
+pub fn cell_read(mean: f64) -> Vec<String> {
+    vec![format!(
+        "load cell `nozzle`: 800 readings in 10.0 s, 80 SPS configured, 0 failed, 0 dropped\n\
+         interval of good readings: mean 12.501 ms, 80.0 readings/s, min 12.002 ms, max 13.001 ms\n\
+         raw: mean {mean:.1}, std dev 177.9, min -200300, max -199706, spread 594 counts\n\
+         drift: +12.4 counts/min\n\
+         failed: no-data-ready 0, dout-stuck-low 0, saturated-high 0, saturated-low 0, stuck 0"
+    )]
+}
+
+/// `LOAD_CELL_CALIBRATE_DELAY`'s output.
+pub fn cell_delay() -> Vec<String> {
+    vec![
+        "load cell `nozzle` sample delay:\n\
+         at 1 mm/s: 5 touches, mean contact Z 0.0200, spread 0.0006 mm\n\
+         at 2 mm/s: 5 touches, mean contact Z 0.0011, spread 0.0013 mm\n\
+         delay error +18.90 +- 0.29 ms (+1.51 conversion periods): sample-delay 6.25 ms -> \
+         25.15 ms, saved to printer.saved-data.kdl and in force\n\
+         Z is no longer homed: its reference was set with the old delay; home Z again"
+            .into(),
+    ]
+}
+
+/// A `LOAD_CELL_READ` in which every reading failed.
+pub fn cell_dead() -> Vec<String> {
+    vec![
+        "load cell `nozzle`: 800 readings in 10.0 s, 80 SPS configured, 800 failed, 0 dropped\n\
+         no good reading\n\
+         failed: no-data-ready 800, dout-stuck-low 0, saturated-high 0, saturated-low 0, stuck 0"
+            .into(),
+    ]
+}
+
+/// What the session says as `key`'s question is set up: the lift is asked
+/// only after a refusal.
+pub fn bed(key: &str) -> kiseki_gui::msg::SessionUi {
+    if key == "lift-z" {
+        kiseki_gui::msg::SessionUi::NozzleOnBed
+    } else {
+        kiseki_gui::msg::SessionUi::OffBed
     }
 }

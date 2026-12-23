@@ -63,7 +63,12 @@ struct Rig {
     key: String,
     /// Calibrate was entered last (`None`: not drawn yet).
     seen_calib: Option<bool>,
+    /// Where Calibrate's `key` is asked: page, axis, heater step, heater,
+    /// target, method.
+    there: Option<There>,
 }
+
+type There = (i32, i32, i32, slint::SharedString, slint::SharedString, i32);
 
 /// The files served: the questions are about the first.
 fn files() -> Vec<kiseki_api::FileInfo> {
@@ -123,6 +128,7 @@ fn rig(w: u32, h: u32) -> Rig {
         requests,
         key: String::new(),
         seen_calib: None,
+        there: None,
     }
 }
 
@@ -150,8 +156,7 @@ impl Rig {
 
     /// What was asked of the session since the last look; each answered
     /// (refused), so its slot is free for the next tap. A read of the
-    /// resonance results (asked with an Apply question) does nothing: it
-    /// is not said.
+    /// last results does nothing: it is not said.
     fn sent(&mut self) -> Vec<Request> {
         let v = self.requests.drain();
         for (token, r) in &v {
@@ -163,7 +168,7 @@ impl Rig {
         }
         v.into_iter()
             .map(|(_, r)| r)
-            .filter(|r| *r != Request::ResonanceLast)
+            .filter(|r| !matches!(r, Request::ResonanceLast | Request::HeaterLast))
             .collect()
     }
 
@@ -177,8 +182,21 @@ impl Rig {
         let chosen = app.global::<ui::Chosen>().get_name().to_string();
         let page = app.global::<ui::More>().get_page();
         let cal_page = cal::page_of(&self.key);
+        let mine = cal::KEYS.contains(&self.key.as_str());
+        let c = app.global::<ui::Calib>();
+        // Where `key` is asked: its page, axis and step.
+        let there = (
+            c.get_page(),
+            c.get_axis(),
+            c.get_heat_step(),
+            c.get_heat_name(),
+            c.get_heat_target(),
+            c.get_heat_method(),
+        );
         let changed = sent
             || app.global::<ui::Calib>().get_page() != cal_page
+            // (a tap on the page's own entry makes it wait again)
+            || (mine && (self.there.as_ref() != Some(&there) || !c.get_ready()))
             || app.get_screen() != screen
             || !self.ask().is_empty()
             || app.global::<ui::Pad>().get_open()
@@ -205,10 +223,52 @@ impl Rig {
             self.wait(600);
         }
         self.seen_calib = Some(screen == 4);
-        self.g.app().global::<ui::Calib>().set_page(cal_page);
-        // A tap on `‹` or an entry opened a page: it waits 500 ms.
+        // A tap on `‹`, an entry or a step's button: back, each new step
+        // waiting its 500 ms.
+        if mine && screen == 4 {
+            let c = self.g.app().global::<ui::Calib>();
+            // The heater, target and method as at the start.
+            for _ in 0..8 {
+                if c.get_heat_name() == "Hotend" {
+                    break;
+                }
+                c.invoke_pick(1);
+            }
+            for _ in 0..60 {
+                match c.get_heat_target().trim_end_matches('°').parse::<i32>() {
+                    Ok(t) if t < 215 => c.invoke_target(1),
+                    Ok(t) if t > 215 => c.invoke_target(-1),
+                    _ => break,
+                }
+            }
+            if c.get_heat_method() != 0 {
+                c.invoke_method(0);
+            }
+            let key = self.key.clone();
+            for _ in 0..6 {
+                if !self.g.app().global::<ui::Calib>().get_ready() {
+                    self.wait(600);
+                }
+                if !cal::toward(self.g.app(), &key) {
+                    break;
+                }
+            }
+        } else {
+            self.g.app().global::<ui::Calib>().set_page(cal_page);
+        }
         if !self.g.app().global::<ui::Calib>().get_ready() {
             self.wait(600);
+        }
+        if mine && screen == 4 {
+            let c = self.g.app().global::<ui::Calib>();
+            self.there = Some((
+                c.get_page(),
+                c.get_axis(),
+                c.get_heat_step(),
+                c.get_heat_name(),
+                c.get_heat_target(),
+                c.get_heat_method(),
+            ));
         }
         if file {
             choose_first(&self.g);
@@ -395,14 +455,19 @@ fn answer_of(key: &str) -> Request {
             shaper: "mzv".into(),
             frequency: 41.0,
         },
-        "fit-hotend" => Request::HeaterFit {
+        "fit" => Request::HeaterFit {
             heater: "hotend".into(),
             target: 215.0,
+            method: kiseki_api::HeaterCalibrateMethod::Model,
         },
-        "fit-bed" => Request::HeaterFit {
-            heater: "bed".into(),
-            target: 60.0,
+        "gains" => Request::HeaterGains {
+            heater: "hotend".into(),
+            gains: kiseki_api::HeaterGains::Aggressive,
         },
+        "home-all" => Request::Home(Homing::All),
+        "home-xy" => Request::Home(Homing::Xy),
+        "home-z" => Request::Home(Homing::Z),
+        "cell-delay" => gcode("LOAD_CELL_CALIBRATE_DELAY", "Measure the delay"),
         "eddy-home" => Request::Home(Homing::Xy),
         "eddy-start" => Request::EddyStart,
         "eddy-accept" => Request::EddyAccept(4242),
@@ -429,7 +494,12 @@ fn setup(w: u32, h: u32, key: &str) -> (Rig, i32) {
         k => {
             let mut e = (*rig_extra()).clone();
             e.mesh = Some(cal::mesh());
+            e.load_cell = true;
+            r.g.message(UiMsg::Session(SessionUi::HeaterLast(Box::new(
+                cal::heaters_pid(),
+            ))));
             r.g.message(UiMsg::Session(SessionUi::Extra(Box::new(e))));
+            r.g.message(UiMsg::Session(cal::bed(k)));
             r.g.message(UiMsg::Session(SessionUi::Resonance(Box::new(
                 cal::resonance_both(100.0),
             ))));
@@ -674,10 +744,20 @@ sizes! {
     apply_x_480x272: 480 x 272, "apply-x";
     apply_x_240x320: 240 x 320, "apply-x";
     apply_y_320x240: 320 x 240, "apply-y";
-    fit_hotend_800x480: 800 x 480, "fit-hotend";
-    fit_hotend_320x240: 320 x 240, "fit-hotend";
-    fit_bed_480x272: 480 x 272, "fit-bed";
-    fit_bed_240x320: 240 x 320, "fit-bed";
+    fit_800x480: 800 x 480, "fit";
+    fit_480x272: 480 x 272, "fit";
+    fit_320x240: 320 x 240, "fit";
+    fit_240x320: 240 x 320, "fit";
+    gains_800x480: 800 x 480, "gains";
+    gains_320x240: 320 x 240, "gains";
+    gains_240x320: 240 x 320, "gains";
+    home_all_800x480: 800 x 480, "home-all";
+    home_all_240x320: 240 x 320, "home-all";
+    home_xy_800x480: 800 x 480, "home-xy";
+    home_xy_320x240: 320 x 240, "home-xy";
+    home_z_480x272: 480 x 272, "home-z";
+    cell_delay_800x480: 800 x 480, "cell-delay";
+    cell_delay_240x320: 240 x 320, "cell-delay";
     eddy_home_800x480: 800 x 480, "eddy-home";
     eddy_home_320x240: 320 x 240, "eddy-home";
     eddy_start_800x480: 800 x 480, "eddy-start";
@@ -1272,6 +1352,7 @@ fn macro_rig(w: u32, h: u32) -> Rig {
         requests,
         key: "macro".into(),
         seen_calib: None,
+        there: None,
     }
 }
 
@@ -1405,7 +1486,7 @@ fn abort_place(w: u32, h: u32) {
     let eddy = |s: Option<&str>, homed: [bool; 3]| {
         cal::with(fixture("idle"), homed, Some(cal::eddy(s, None)))
     };
-    let mut cases: Vec<(i32, StateDoc, StateDoc, Request)> = (0..5)
+    let mut cases: Vec<(i32, StateDoc, StateDoc, Request)> = (0..6)
         .map(|p| {
             let idle = eddy(None, [true; 3]);
             let mut running = idle.clone();

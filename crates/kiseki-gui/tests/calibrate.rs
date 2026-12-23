@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use kiseki_api::StateDoc;
+use kiseki_api::{HeaterCalibrateMethod, HeaterGains, StateDoc};
 use kiseki_gui::backend::Memory;
 use kiseki_gui::defaults::{Choices, Preset};
 use kiseki_gui::frame::{Frame, PixelFormat};
@@ -50,6 +50,7 @@ fn extra() -> Extra {
         }),
         hotend: Some("hotend".into()),
         mesh: Some(cal::mesh()),
+        load_cell: true,
         shaper: Some(cal::shaper()),
         ..Default::default()
     }
@@ -129,6 +130,25 @@ impl Rig {
         slint::platform::update_timers_and_animations();
         self.g.render().unwrap();
     }
+    /// To the step where `key` is asked, settled.
+    fn toward(&mut self, key: &str) {
+        for _ in 0..6 {
+            self.wait(600);
+            if !cal::toward(self.g.app(), key) {
+                break;
+            }
+        }
+    }
+    /// A step's button that asks nothing, then the new step's wait.
+    fn go(&mut self, i: i32) {
+        self.wait(600);
+        self.calib().invoke_go(i);
+        self.g.render().unwrap();
+        self.wait(600);
+    }
+    fn body(&self) -> String {
+        self.calib().get_body().to_string()
+    }
     fn calib(&self) -> ui::Calib<'_> {
         self.g.app().global::<ui::Calib>()
     }
@@ -150,8 +170,8 @@ impl Rig {
         let v = self.requests.drain();
         let mut out = Vec::new();
         for (token, r) in v {
-            if r == Request::ResonanceLast {
-                self.reads += 1;
+            if matches!(r, Request::ResonanceLast | Request::HeaterLast) {
+                self.reads += usize::from(r == Request::ResonanceLast);
                 self.g.message(UiMsg::Session(SessionUi::Answered {
                     slot: r.slot(),
                     token,
@@ -173,8 +193,8 @@ impl Rig {
                 token,
                 ok,
             }));
-            if r == Request::ResonanceLast {
-                self.reads += 1;
+            if matches!(r, Request::ResonanceLast | Request::HeaterLast) {
+                self.reads += usize::from(r == Request::ResonanceLast);
             } else {
                 out.push(r);
             }
@@ -220,6 +240,17 @@ fn snapshot(file: &str, f: &Frame) {
     }
 }
 
+/// A heater calibration's progress, as the daemon sends it.
+const HEATING: &str = "heater-calibrate: heating to 215.0 °C, then switching around it until the \
+                       swing is even";
+
+fn output(what: &str, lines: Vec<String>) -> SessionUi {
+    SessionUi::Output {
+        what: what.into(),
+        lines,
+    }
+}
+
 fn idle_homed() -> StateDoc {
     cal::with(fixture("idle"), [true; 3], Some(cal::eddy(None, None)))
 }
@@ -228,17 +259,98 @@ fn idle_homed() -> StateDoc {
 fn goldens(w: u32, h: u32) {
     let mut r = rig(w, h, idle_homed());
     r.msg(SessionUi::Resonance(Box::new(cal::resonance())));
-    for (p, name) in [
-        (0, "mesh"),
-        (1, "level"),
-        (2, "probe"),
-        (3, "shaper"),
-        (4, "heater"),
-    ] {
-        r.page(p);
+    let shot = |r: &mut Rig, name: &str| {
         r.wait(600);
         snapshot(&format!("calibrate-{name}-{w}x{h}.png"), r.g.frame());
+    };
+    for (p, name) in [(0, "mesh"), (1, "level"), (2, "probe"), (3, "shaper")] {
+        r.page(p);
+        shot(&mut r, name);
     }
+    // The input shaper: Y failed; then the steps before a result.
+    r.calib().invoke_choose_axis(1);
+    shot(&mut r, "shaper-failed");
+    r.calib().invoke_choose_axis(0);
+    r.msg(SessionUi::Resonance(Box::default()));
+    shot(&mut r, "shaper-measure");
+    r.state(cal::with(fixture("idle"), [false; 3], None));
+    shot(&mut r, "shaper-home");
+    let mut d = idle_homed();
+    d.queue.running = Some("resonance.measure".into());
+    r.state(d);
+    r.msg(SessionUi::Progress {
+        op: "resonance".into(),
+        line: cal::RESONANCE_STEP.into(),
+    });
+    shot(&mut r, "shaper-running");
+    r.state(idle_homed());
+    // The heaters, step by step.
+    r.page(4);
+    shot(&mut r, "heater");
+    r.calib().invoke_method(1);
+    shot(&mut r, "heater-pid");
+    r.go(1);
+    shot(&mut r, "heater-target");
+    r.arm("fit");
+    shot(&mut r, "heater-ask");
+    r.yes();
+    r.sent();
+    let mut d = idle_homed();
+    d.queue.running = Some("heater.calibrate".into());
+    d.heaters[0].control = Some("calibration".into());
+    d.heaters[0].temp = Some(187.3);
+    r.state(d);
+    r.msg(SessionUi::Progress {
+        op: "heater-calibrate".into(),
+        line: HEATING.into(),
+    });
+    shot(&mut r, "heater-running");
+    r.state(idle_homed());
+    r.msg(SessionUi::HeaterLast(Box::new(cal::heaters_pid())));
+    shot(&mut r, "heater-result-pid");
+    // The model's result, of another client's run.
+    r.msg(SessionUi::Link(Link::Lost { why: "x".into() }));
+    r.msg(SessionUi::Link(Link::Up {
+        printer: "p".into(),
+    }));
+    let mut d = idle_homed();
+    d.queue.running = Some("heater.calibrate".into());
+    r.state(d);
+    r.state(idle_homed());
+    r.msg(SessionUi::HeaterLast(Box::new(cal::heaters_model(true))));
+    shot(&mut r, "heater-result-model");
+    r.msg(SessionUi::HeaterLast(Box::new(cal::heaters_model(false))));
+    shot(&mut r, "heater-not-saved");
+    r.go(1);
+    shot(&mut r, "heater-config");
+    // The load cell, step by step.
+    r.state(cal::with(fixture("idle"), [false; 3], None));
+    r.page(5);
+    shot(&mut r, "cell");
+    r.msg(output("Read the load cell", cal::cell_read(-200025.3)));
+    shot(&mut r, "cell-home");
+    r.state(idle_homed());
+    r.msg(output("Read the load cell", cal::cell_read(-198025.3)));
+    shot(&mut r, "cell-delay");
+    r.msg(output("Measure the delay", cal::cell_delay()));
+    r.state(cal::with(fixture("idle"), [true, true, false], None));
+    shot(&mut r, "cell-home-z");
+    r.state(idle_homed());
+    shot(&mut r, "cell-done");
+    // Every reading failed; then a refusal: the nozzle may rest on the
+    // bed, on this page, its question about homing, and another page.
+    r.state(cal::with(fixture("idle"), [false; 3], None));
+    r.msg(output("Read the load cell", cal::cell_dead()));
+    shot(&mut r, "cell-dead");
+    r.state(cal::with(fixture("idle"), [true, true, false], None));
+    r.msg(SessionUi::NozzleOnBed);
+    shot(&mut r, "cell-lift");
+    r.arm("home-z");
+    shot(&mut r, "cell-lift-home");
+    r.g.app().global::<ui::Ask>().invoke_no();
+    r.page(1);
+    shot(&mut r, "level-lift");
+    r.msg(SessionUi::OffBed);
     // The eddy session's lowering step, a question open, and an
     // operation running with its Abort.
     r.state(cal::with(
@@ -297,7 +409,7 @@ fn goldens_240x320() {
 fn every_start_asks_and_sends_its_call() {
     let mut r = rig(800, 480, idle_homed());
     r.msg(SessionUi::Resonance(Box::new(cal::resonance_both(100.0))));
-    let cases: [(i32, &str, Request); 9] = [
+    let cases: [(i32, &str, Request); 8] = [
         (
             0,
             "mesh",
@@ -344,24 +456,17 @@ fn every_start_asks_and_sends_its_call() {
         ),
         (
             4,
-            "fit-hotend",
+            "fit",
             Request::HeaterFit {
                 heater: "hotend".into(),
                 target: 215.0,
-            },
-        ),
-        (
-            4,
-            "fit-bed",
-            Request::HeaterFit {
-                heater: "bed".into(),
-                target: 60.0,
+                method: HeaterCalibrateMethod::Model,
             },
         ),
     ];
     for (page, key, want) in cases {
         r.page(page);
-        r.wait(600);
+        r.toward(key);
         r.sent_answered(true);
         r.arm(key);
         assert_eq!(r.ask(), key, "{key} asks");
@@ -509,7 +614,7 @@ fn the_eddy_steps_follow_the_daemon() {
     );
     // No eddy probe: no Probe entry.
     r.state(cal::with(fixture("idle"), [true; 3], None));
-    assert!(!r.calib().get_titles().iter().any(|t| t == "Probe"));
+    assert!(!r.calib().get_titles().iter().any(|t| t == "Eddy probe"));
     assert_ne!(r.calib().get_page(), 2);
 }
 
@@ -562,13 +667,19 @@ fn starts_are_disabled_with_the_true_reason() {
         480,
         cal::with(fixture("idle"), [true, true, false], None),
     );
-    assert_eq!(
-        r.calib().get_why_probe().as_str(),
-        "Home X, Y and Z first (Move)."
-    );
+    assert_eq!(r.calib().get_why_probe().as_str(), "Home X, Y and Z first.");
     r.arm("mesh");
     r.arm("level");
     assert_eq!(r.ask(), "");
+    // Home all is offered in their place.
+    r.page(0);
+    r.wait(600);
+    assert!(r.calib().get_need_home());
+    r.arm("home-all");
+    assert_eq!(r.ask(), "home-all");
+    r.wait(600);
+    r.yes();
+    assert_eq!(r.sent_answered(true), vec![Request::Home(Homing::All)]);
     assert_eq!(
         r.calib().get_why_apply_x().as_str(),
         "No X result to apply."
@@ -581,13 +692,13 @@ fn starts_are_disabled_with_the_true_reason() {
     for w in [
         r.calib().get_why_probe(),
         r.calib().get_why_resonance_x(),
-        r.calib().get_why_fit_a(),
+        r.calib().get_why_heat(),
     ] {
         assert_eq!(w.as_str(), "Not during a job.");
     }
     assert!(r.calib().get_why_abort().starts_with("Not during a job"));
     r.calib().invoke_abort();
-    for k in ["mesh", "shaper-x", "fit-hotend", "fit-bed"] {
+    for k in ["mesh", "shaper-x", "fit", "gains", "home-all", "cell-delay"] {
         r.arm(k);
     }
     assert_eq!(r.ask(), "");
@@ -595,13 +706,15 @@ fn starts_are_disabled_with_the_true_reason() {
     let mut d = idle_homed();
     d.heaters[0].target = 200.0;
     r.state(d);
-    assert!(r.calib().get_why_fit_a().contains("is on"));
+    assert!(r.calib().get_why_heat().contains("is on"));
 }
 
 /// A new mesh redraws the grid's panel; a progress line its own line.
 #[test]
 fn redraws_of_a_mesh_and_a_progress_line() {
     let mut r = rig(800, 480, idle_homed());
+    r.page(0);
+    r.wait(600);
     assert_eq!(r.g.render().unwrap(), None, "idle: nothing to draw");
     let mut e = extra();
     let mut m = cal::mesh();
@@ -844,11 +957,9 @@ fn the_results_are_read_again_when_a_run_ends() {
     r.wait(600);
     r.sent();
     assert!(
-        r.calib()
-            .get_shaper_results()
-            .starts_with("X: MZV 47.9 Hz, 3 % left."),
+        r.body().starts_with("X: MZV 47.9 Hz, 3 % left."),
         "{}",
-        r.calib().get_shaper_results()
+        r.body()
     );
     // Shown now: any run's end reads them again (a jog of another client
     // included), and so does a connection made again.
@@ -903,33 +1014,22 @@ fn clear_mesh_is_not_asked_during_a_job_or_a_halt() {
     assert_eq!(r.ask(), "", "a halt withdraws it");
 }
 
-/// The heater fit's question says the temperature the fit sends, for
+/// The heater's question says the temperature the calibration sends, for
 /// each heater; a first preset of 0 for a heater, or above its highest
 /// target, falls back to the default held to that limit; the button
 /// never asks something it cannot send.
 fn fit_case(choices: Choices, e: Extra, want: [f64; 2]) {
     let mut r = rig_with(800, 480, idle_homed(), choices, e);
-    r.page(4);
-    r.wait(600);
-    for (i, (key, heater, label)) in [
-        ("fit-hotend", "hotend", "Hotend"),
-        ("fit-bed", "bed", "Bed"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let v = want[i];
-        let button = if i == 0 {
-            r.calib().get_fit_a()
-        } else {
-            r.calib().get_fit_b()
-        };
-        assert_eq!(button.as_str(), format!("{label} {v:.0}°"));
-        r.arm(key);
-        assert_eq!(r.ask(), key, "{key} {want:?}");
+    for (heater, v) in ["hotend", "bed"].into_iter().zip(want) {
+        r.page(4);
+        r.toward("fit");
+        r.sent();
+        assert_eq!(r.calib().get_heat_target().as_str(), format!("{v:.0}°"));
+        r.arm("fit");
+        assert_eq!(r.ask(), "fit", "{heater} {want:?}");
         assert_eq!(
             r.g.app().global::<ui::Ask>().get_text().as_str(),
-            format!("Heat {heater} to {v:.0}° and hold it there? It ends off.")
+            format!("Heat {heater} towards {v:.0}° at full power (Model)? It ends off.")
         );
         r.wait(600);
         r.yes();
@@ -938,9 +1038,12 @@ fn fit_case(choices: Choices, e: Extra, want: [f64; 2]) {
             vec![Request::HeaterFit {
                 heater: heater.into(),
                 target: v,
+                method: HeaterCalibrateMethod::Model,
             }],
-            "{key} {want:?}"
+            "{heater} {want:?}"
         );
+        r.go(0);
+        r.calib().invoke_pick(1);
     }
 }
 
@@ -1104,6 +1207,264 @@ fn apply_is_about_the_result_shown() {
     assert_eq!(r.ask(), "");
 }
 
+/// The heaters, step by step: every heater of the config is reached, the
+/// target keys are held to the heater's limit, the method chosen is
+/// sent, a change withdraws the question, the run shows its heater and
+/// line, and its end shows the daemon's result with the other gains to
+/// choose, both ways.
+#[test]
+fn the_heater_steps() {
+    let mut idle = idle_homed();
+    let mut chamber = idle.heaters[1].clone();
+    chamber.name = "chamber".into();
+    idle.heaters.push(chamber);
+    let mut e = extra();
+    e.limits.push(("chamber".into(), Some(62.0)));
+    let mut r = rig_with(800, 480, idle.clone(), Choices::default(), e);
+    r.page(4);
+    r.wait(600);
+    let mut names = Vec::new();
+    for _ in 0..4 {
+        names.push(r.calib().get_heat_name().to_string());
+        r.calib().invoke_pick(1);
+    }
+    assert_eq!(names, ["Hotend", "Bed", "Chamber", "Hotend"]);
+    r.calib().invoke_pick(1);
+    assert_eq!(r.calib().get_heat_name().as_str(), "Chamber");
+    r.calib().invoke_method(1);
+    r.go(1);
+    assert_eq!(r.calib().get_heat_step(), 2);
+    assert_eq!(r.calib().get_heat_target().as_str(), "60°");
+    r.calib().invoke_target(1);
+    assert_eq!(r.calib().get_heat_target().as_str(), "62°", "its limit");
+    r.arm("fit");
+    assert_eq!(r.ask(), "fit");
+    r.calib().invoke_target(-1);
+    assert_eq!(r.ask(), "", "another target withdraws the question");
+    for _ in 0..20 {
+        r.calib().invoke_target(-1);
+    }
+    assert_eq!(r.calib().get_heat_target().as_str(), "30°");
+    r.sent();
+    r.arm("fit");
+    r.wait(600);
+    r.yes();
+    assert_eq!(
+        r.sent(),
+        vec![Request::HeaterFit {
+            heater: "chamber".into(),
+            target: 30.0,
+            method: HeaterCalibrateMethod::Pid,
+        }]
+    );
+    let mut d = idle.clone();
+    d.queue.running = Some("heater.calibrate".into());
+    d.heaters[2].control = Some("calibration".into());
+    d.heaters[2].temp = Some(25.0);
+    r.state(d.clone());
+    r.msg(SessionUi::Progress {
+        op: "heater-calibrate".into(),
+        line: HEATING.into(),
+    });
+    assert_eq!(r.calib().get_heat_step(), 3);
+    assert_eq!(r.calib().get_head().as_str(), "Step 3 of 4: Chamber");
+    assert_eq!(r.calib().get_heat_temp().as_str(), "25° / 30°");
+    assert!(r.body().starts_with("Heating to 215.0"), "{}", r.body());
+    assert_eq!(r.calib().get_running_page(), 4);
+    // It ends: step 4 of that heater, read from the daemon.
+    r.state(idle.clone());
+    assert_eq!(r.calib().get_heat_step(), 4);
+    assert_eq!(r.calib().get_head().as_str(), "Step 4 of 4: Chamber");
+    assert_eq!(r.calib().get_key().as_str(), "", "nothing to apply yet");
+    // Another client calibrates the hotend: its result is shown. (A new
+    // connection: this display waits for no answer.)
+    r.msg(SessionUi::Link(Link::Lost { why: "x".into() }));
+    r.msg(SessionUi::Link(Link::Up {
+        printer: "p".into(),
+    }));
+    r.sent_answered(true);
+    d.heaters[2].control = Some("pid".into());
+    d.heaters[0].control = Some("calibration".into());
+    r.state(d);
+    r.state(idle);
+    r.msg(SessionUi::HeaterLast(Box::new(cal::heaters_pid())));
+    assert_eq!(r.calib().get_head().as_str(), "Step 4 of 4: Hotend");
+    assert!(r.body().contains("/etc/kiseki/printer.saved-data.kdl"));
+    r.wait(600);
+    r.sent();
+    for (gains, next) in [
+        (HeaterGains::Aggressive, "Standard gains"),
+        (HeaterGains::Standard, "More aggressive"),
+    ] {
+        r.arm("gains");
+        assert_eq!(r.ask(), "gains");
+        r.wait(600);
+        r.yes();
+        assert_eq!(
+            r.sent_answered(true),
+            vec![Request::HeaterGains {
+                heater: "hotend".into(),
+                gains,
+            }]
+        );
+        r.msg(SessionUi::HeaterApplied(Box::new(
+            serde_json::from_value(serde_json::json!({
+                "heater": "hotend", "gains": gains,
+                "pid": {"kp": 1.0, "ki": 1.0, "kd": 1.0},
+                "config_text": "c", "saved": "/f", "output": []
+            }))
+            .unwrap(),
+        )));
+        assert_eq!(r.calib().get_button().as_str(), next);
+        r.wait(600);
+    }
+}
+
+/// A run the daemon refused before it started shows no result page; an
+/// unsaved result shows why, its config text on a tap, and no gains.
+#[test]
+fn a_refused_run_and_an_unsaved_result() {
+    let mut r = rig(800, 480, idle_homed());
+    r.page(4);
+    r.go(1);
+    let mut d = idle_homed();
+    d.queue.running = Some("heater.calibrate".into());
+    r.state(d);
+    r.state(idle_homed());
+    assert_eq!(r.calib().get_heat_step(), 2, "refused: still at the target");
+    r.go(0);
+    assert_eq!(r.calib().get_left().as_str(), "", "no result to look at");
+    r.msg(SessionUi::HeaterLast(Box::new(cal::heaters_model(false))));
+    assert_eq!(r.calib().get_left().as_str(), "Last result");
+    r.go(0);
+    assert!(
+        r.body()
+            .starts_with("Not saved and not in use: printer.saved-data.kdl")
+    );
+    assert_eq!(r.calib().get_key().as_str(), "");
+    r.arm("gains");
+    assert_eq!(r.ask(), "");
+    r.go(1);
+    assert!(r.body().starts_with("control \"model\""));
+}
+
+/// The load cell: a reading moves nothing and asks nothing; homing and
+/// the delay ask; the delay's own run is shown with an Abort that says
+/// it halts; after it Z is homed again.
+#[test]
+fn the_load_cell_steps() {
+    let head = |r: &Rig| r.calib().get_head().to_string();
+    let mut r = rig(320, 240, cal::with(fixture("idle"), [false; 3], None));
+    r.page(5);
+    assert_eq!(head(&r), "Step 1 of 4: Reading");
+    r.calib().invoke_go(0);
+    assert!(r.sent().is_empty(), "a tap as the page appeared");
+    r.go(0);
+    assert_eq!(
+        r.sent(),
+        vec![Request::Calibrate {
+            line: "LOAD_CELL_READ".into(),
+            label: "Read the load cell".into(),
+        }]
+    );
+    let mut d = cal::with(fixture("idle"), [false; 3], None);
+    d.queue.running = Some("gcode.run".into());
+    r.state(d);
+    assert_eq!(r.calib().get_running().as_str(), "Reading the load cell");
+    r.sent_answered(true);
+    r.state(cal::with(fixture("idle"), [false; 3], None));
+    r.msg(output("Read the load cell", cal::cell_read(-200025.3)));
+    assert_eq!(head(&r), "Step 2 of 4: Home");
+    r.wait(600);
+    r.arm("home-all");
+    r.wait(600);
+    r.yes();
+    assert_eq!(r.sent(), vec![Request::Home(Homing::All)]);
+    r.state(idle_homed());
+    assert_eq!(head(&r), "Step 3 of 4: Delay");
+    r.msg(output("Read the load cell", cal::cell_read(-198025.3)));
+    assert!(
+        r.calib().get_body_short().contains("(+2000)"),
+        "the press: {}",
+        r.calib().get_body_short()
+    );
+}
+
+/// The delay on the load cell page, from its question to homing Z again.
+#[test]
+fn the_load_cell_delay() {
+    let mut r = rig(800, 480, idle_homed());
+    r.page(5);
+    r.wait(600);
+    r.arm("cell-delay");
+    r.wait(600);
+    r.yes();
+    assert_eq!(
+        r.sent(),
+        vec![Request::Calibrate {
+            line: "LOAD_CELL_CALIBRATE_DELAY".into(),
+            label: "Measure the delay".into(),
+        }]
+    );
+    let mut d = idle_homed();
+    d.queue.running = Some("gcode.run".into());
+    r.state(d);
+    assert_eq!(r.calib().get_running().as_str(), "Measuring the delay");
+    assert_eq!(r.calib().get_abort_text().as_str(), "Abort (halts)");
+    assert_eq!(r.calib().get_running_page(), 5);
+    r.calib().invoke_abort();
+    assert_eq!(r.sent(), vec![Request::Abort]);
+    let z = cal::with(fixture("idle"), [true, true, false], None);
+    r.state(z);
+    r.msg(output("Measure the delay", cal::cell_delay()));
+    assert_eq!(r.calib().get_head().as_str(), "Step 4 of 4: Home Z again");
+    assert_eq!(r.calib().get_key().as_str(), "home-z");
+    r.state(idle_homed());
+    assert_eq!(r.calib().get_head().as_str(), "Load cell: done");
+}
+
+/// Calibrate opens on what runs, else where it was left; the list keeps
+/// the common order, without the load cell where there is none.
+#[test]
+fn calibrate_opens_where_it_was_or_on_what_runs() {
+    let mut r = rig(800, 480, idle_homed());
+    assert_eq!(r.calib().get_page(), 4, "the first page: the heaters");
+    let titles: Vec<String> = r.calib().get_titles().iter().map(|t| t.into()).collect();
+    assert_eq!(
+        titles,
+        [
+            "Heaters",
+            "Eddy probe",
+            "Load cell",
+            "Level Z",
+            "Bed mesh",
+            "Input shaper"
+        ]
+    );
+    let again = |r: &mut Rig| {
+        r.g.app().set_screen(0);
+        r.g.render().unwrap();
+        r.g.app().set_screen(4);
+        r.g.render().unwrap();
+        r.wait(600);
+    };
+    r.page(1);
+    again(&mut r);
+    assert_eq!(r.calib().get_page(), 1, "where it was left");
+    let mut d = idle_homed();
+    d.queue.running = Some("resonance.measure".into());
+    r.state(d);
+    assert_eq!(r.calib().get_page(), 1, "never moved by a run");
+    assert_eq!(r.calib().get_running_page(), 3, "marked in the list");
+    again(&mut r);
+    assert_eq!(r.calib().get_page(), 3);
+    r.msg(SessionUi::Extra(Box::new(Extra {
+        load_cell: false,
+        ..extra()
+    })));
+    assert!(!r.calib().get_titles().iter().any(|t| t == "Load cell"));
+}
+
 /// The shown page goes with its capability (a config reload without the
 /// `z-tilt`): Calibrate falls back to the first page, and an axis the
 /// config does not measure has its Measure disabled with the reason.
@@ -1146,7 +1507,7 @@ fn a_capability_that_goes_takes_its_page_and_axis_away() {
         "",
         "the question about a gone capability is withdrawn"
     );
-    assert_eq!(r.calib().get_page(), 0);
+    assert_eq!(r.calib().get_page(), 4);
     assert!(!r.calib().get_titles().iter().any(|t| t == "Level Z"));
     assert!(r.calib().get_titles().iter().any(|t| t == "Input shaper"));
     assert_eq!(r.calib().get_why_resonance_x().as_str(), "");
@@ -1154,4 +1515,417 @@ fn a_capability_that_goes_takes_its_page_and_axis_away() {
         r.calib().get_why_resonance_y().as_str(),
         "no accelerometer measures Y"
     );
+}
+
+fn runs(method: &str) -> StateDoc {
+    let mut d = idle_homed();
+    d.queue.running = Some(method.into());
+    d
+}
+
+fn question(r: &Rig) -> (String, String) {
+    let a = r.g.app().global::<ui::Ask>();
+    (a.get_text().to_string(), a.get_short().to_string())
+}
+
+/// After a refusal that says the nozzle may rest on the bed every page
+/// that homes or probes offers the lift first, until Z is lifted from
+/// here or homed; Home is not the button to press next, and asks to lift.
+#[test]
+fn a_nozzle_on_the_bed_is_lifted_before_anything_homes() {
+    let z = || cal::with(fixture("idle"), [true, true, false], None);
+    let mut r = rig(800, 480, z());
+    r.page(5);
+    r.msg(output("Read the load cell", cal::cell_read(-200025.3)));
+    assert_eq!(r.calib().get_key().as_str(), "home-z");
+    r.wait(600);
+    r.arm("home-z");
+    r.wait(600);
+    let plain = question(&r).0;
+    r.msg(SessionUi::NozzleOnBed);
+    assert_eq!(r.ask(), "", "the plain question is withdrawn");
+    r.wait(20_000);
+    let c = r.calib();
+    assert_eq!(c.get_head().as_str(), "Lift Z first");
+    assert_eq!(
+        (c.get_key().as_str(), c.get_b_key().as_str()),
+        ("lift-z", "home-z")
+    );
+    r.arm("home-z");
+    let (full, short) = question(&r);
+    assert!(full != plain && full.starts_with("Lift Z first"), "{full}");
+    assert!(short.starts_with("Lift Z first"), "{short}");
+    // Not homed, nothing probes from any page, whatever is homed.
+    r.state(idle_homed());
+    r.state(z());
+    for (page, key) in [(0, "mesh"), (1, "level"), (3, "shaper-x")] {
+        r.msg(SessionUi::NozzleOnBed);
+        r.page(page);
+        assert!(r.calib().get_lift());
+        r.wait(600);
+        r.arm(key);
+        assert_eq!(r.ask(), "", "{key}");
+        r.arm("lift-z");
+        assert_eq!(r.ask(), "lift-z", "{key}");
+        r.g.app().global::<ui::Ask>().invoke_no();
+    }
+    r.arm("lift-z");
+    r.wait(600);
+    r.sent();
+    r.yes();
+    assert_eq!(r.sent_answered(true), vec![Request::ForceZ(2.0)], "upwards");
+    r.msg(SessionUi::OffBed);
+    r.page(5);
+    assert_eq!(r.calib().get_key().as_str(), "home-z", "back to Home");
+}
+
+/// Refused with Z homed (a delay measurement): the state's own "homed"
+/// does not take the lift away; Z lost and homed again does.
+#[test]
+fn the_lift_goes_when_z_is_homed_again() {
+    let mut r = rig(800, 480, idle_homed());
+    r.page(5);
+    r.msg(SessionUi::NozzleOnBed);
+    r.state(idle_homed());
+    assert!(r.calib().get_lift());
+    r.state(cal::with(fixture("idle"), [true, true, false], None));
+    assert!(r.calib().get_lift());
+    r.state(idle_homed());
+    assert!(!r.calib().get_lift());
+}
+
+/// Home and Move go to the lift too; X and Y alone home as before.
+fn home_goes_to_the_lift(w: u32, h: u32) {
+    let mut r = rig(w, h, cal::with(fixture("idle"), [false; 3], None));
+    r.msg(SessionUi::NozzleOnBed);
+    for (screen, axes) in [(0, 0), (2, 2)] {
+        r.g.app().set_screen(screen);
+        r.g.render().unwrap();
+        r.wait(600);
+        r.sent();
+        r.g.app().global::<ui::Actions>().invoke_home(axes);
+        r.g.render().unwrap();
+        assert!(r.sent().is_empty(), "screen {screen}");
+        assert_eq!(r.g.app().get_screen(), 4);
+        r.wait(600);
+        assert_eq!(r.calib().get_page(), 5);
+        assert_eq!(r.calib().get_key().as_str(), "lift-z");
+    }
+    r.g.app().set_screen(2);
+    r.wait(600);
+    r.sent();
+    r.g.app().global::<ui::Actions>().invoke_home(1);
+    assert_eq!(r.sent(), vec![Request::Home(Homing::Xy)]);
+}
+
+#[test]
+fn home_goes_to_the_lift_800x480() {
+    home_goes_to_the_lift(800, 480);
+}
+
+#[test]
+fn home_goes_to_the_lift_320x240() {
+    home_goes_to_the_lift(320, 240);
+}
+
+/// Where Calibrate is not shown the refusal is said and nothing is sent.
+fn home_says_to_lift(w: u32, h: u32, c: Choices) {
+    let mut r = rig_with(
+        w,
+        h,
+        cal::with(fixture("idle"), [false; 3], None),
+        c,
+        extra(),
+    );
+    r.g.app().set_screen(0);
+    r.msg(SessionUi::NozzleOnBed);
+    r.wait(600);
+    r.sent();
+    r.g.app().global::<ui::Actions>().invoke_home(0);
+    assert!(r.sent().is_empty());
+    assert_eq!(r.g.app().get_screen(), 0);
+    let n = r.g.app().global::<ui::Notice>();
+    assert!(
+        n.get_detail().contains("FORCE_MOVE Z=2"),
+        "{}",
+        n.get_detail()
+    );
+}
+
+#[test]
+fn home_on_the_glance_says_to_lift() {
+    home_says_to_lift(160, 160, Choices::default());
+}
+
+#[test]
+fn home_without_a_calibrate_screen_says_to_lift() {
+    let mut c = Choices::default();
+    c.screens
+        .retain(|s| *s != kiseki_gui::defaults::Screen::Calibrate);
+    home_says_to_lift(800, 480, c);
+}
+
+/// "No PID method" is said of the run this display asked PID of, not of
+/// an earlier or another client's model.
+#[test]
+fn a_refused_pid_says_nothing_of_the_last_model() {
+    let mut r = rig(800, 480, idle_homed());
+    let model = cal::heaters_model(true);
+    r.msg(SessionUi::HeaterLast(Box::new(model.clone())));
+    r.page(4);
+    r.calib().invoke_method(1);
+    let ask = |r: &mut Rig, ok: bool| {
+        r.go(1);
+        r.arm("fit");
+        r.wait(600);
+        r.yes();
+        assert_eq!(r.sent_answered(ok).len(), 1);
+        r.state(idle_homed());
+    };
+    ask(&mut r, false);
+    r.go(0);
+    r.go(0);
+    assert!(r.body().starts_with("Saved and in use"), "{}", r.body());
+    assert!(!r.body().contains("PID"), "{}", r.body());
+    r.go(0);
+    // An old daemon does run the model.
+    r.go(1);
+    r.arm("fit");
+    r.wait(600);
+    r.yes();
+    r.state(runs("heater.calibrate"));
+    r.msg(SessionUi::Progress {
+        op: "heater-calibrate".into(),
+        line: HEATING.into(),
+    });
+    let mut own = model.heaters[0].result.clone().unwrap();
+    own.seconds = 222.0;
+    r.msg(SessionUi::HeaterFit(Box::new(own)));
+    r.sent_answered(true);
+    r.state(idle_homed());
+    assert!(
+        r.body().contains("no PID method: it ran Model"),
+        "{}",
+        r.body()
+    );
+    // Another run's result replaces it.
+    r.msg(SessionUi::HeaterLast(Box::new(model)));
+    assert!(!r.body().contains("no PID method"), "{}", r.body());
+}
+
+/// The question names heater, method and target in its short form too,
+/// and the target as it is sent; a heater that goes takes the page back
+/// to its first step.
+#[test]
+fn the_fit_question_names_everything_in_short() {
+    let mut r = rig_with(
+        240,
+        320,
+        idle_homed(),
+        Choices::default(),
+        hotend_limit(214.6),
+    );
+    r.page(4);
+    r.calib().invoke_method(1);
+    r.go(1);
+    assert_eq!(r.calib().get_heat_target().as_str(), "214.6°");
+    r.arm("fit");
+    assert_eq!(question(&r).1, "Hotend, PID, 214.6°?");
+    let mut d = idle_homed();
+    d.heaters[0].name = "nozzle".into();
+    r.state(d);
+    assert_eq!(r.ask(), "");
+    assert_eq!(r.calib().get_heat_step(), 1, "the heater chosen went");
+}
+
+/// A reading that failed does not lead on to homing; Home stays there.
+#[test]
+fn a_dead_load_cell_does_not_lead_to_homing() {
+    let mut r = rig(800, 480, cal::with(fixture("idle"), [false; 3], None));
+    r.page(5);
+    r.msg(output("Read the load cell", cal::cell_dead()));
+    let c = r.calib();
+    assert_eq!(c.get_head().as_str(), "Step 1 of 4: Reading");
+    assert!(c.get_left_primary());
+    assert_eq!((c.get_key().as_str(), c.get_on()), ("home-all", true));
+    assert!(
+        r.body().contains("Check the load cell first"),
+        "{}",
+        r.body()
+    );
+    r.msg(output("Read the load cell", cal::cell_read(1.0)));
+    assert_eq!(r.calib().get_head().as_str(), "Step 2 of 4: Home");
+}
+
+/// What is next is said in the words of the button, and an aborted second
+/// measurement leaves nothing of the first.
+#[test]
+fn the_delay_measured_again_and_aborted() {
+    let homed = |h| cal::with(fixture("idle"), h, None);
+    let mut r = rig(800, 480, homed([true, true, false]));
+    r.page(5);
+    r.msg(output("Read the load cell", cal::cell_read(1.0)));
+    assert_eq!(r.calib().get_button().as_str(), "Home Z");
+    assert!(r.body().ends_with("Next: home Z."), "{}", r.body());
+    // Measured; the state still says homed: not done yet.
+    r.state(idle_homed());
+    r.msg(output("Measure the delay", cal::cell_delay()));
+    r.state(idle_homed());
+    assert_eq!(r.calib().get_head().as_str(), "Step 4 of 4: Home Z again");
+    assert_eq!(r.calib().get_key().as_str(), "home-z");
+    r.state(homed([false; 3]));
+    assert_eq!(r.calib().get_button().as_str(), "Home all");
+    assert!(
+        r.body().contains("home all axes, now with the new"),
+        "{}",
+        r.body()
+    );
+    r.state(idle_homed());
+    assert_eq!(r.calib().get_head().as_str(), "Load cell: done");
+    assert!(r.calib().get_quiet(), "nothing is left to press");
+    // Homing lost later: still done.
+    r.state(homed([false; 3]));
+    assert_eq!(r.calib().get_head().as_str(), "Load cell: done");
+    // A dead cell found after it: that comes first.
+    r.msg(output("Read the load cell", cal::cell_dead()));
+    assert_eq!(r.calib().get_head().as_str(), "Step 1 of 4: Reading");
+    assert!(r.calib().get_left_primary());
+    r.msg(output("Read the load cell", cal::cell_read(1.0)));
+    r.state(idle_homed());
+    r.wait(600);
+    r.arm("cell-delay");
+    r.wait(600);
+    r.yes();
+    r.state(runs("gcode.run"));
+    assert_eq!(r.calib().get_head().as_str(), "Step 3 of 4: Delay");
+    r.sent_answered(false);
+    r.state(homed([false; 3]));
+    assert_eq!(r.calib().get_head().as_str(), "Step 1 of 4: Reading");
+    assert!(!r.body().contains("delay"), "{}", r.body());
+}
+
+/// The page is the running measurement's: another axis cannot be chosen.
+#[test]
+fn the_axis_measured_keeps_its_name() {
+    let mut r = rig(800, 480, idle_homed());
+    r.page(3);
+    r.state(runs("resonance.measure"));
+    assert_eq!(r.calib().get_head().as_str(), "Step 3 of 4: Measuring");
+    r.msg(SessionUi::Progress {
+        op: "resonance".into(),
+        line: cal::RESONANCE_STEP.into(),
+    });
+    r.calib().invoke_choose_axis(1);
+    assert_eq!(r.calib().get_head().as_str(), "Step 3 of 4: Measuring X");
+    assert_eq!(r.calib().get_axis(), 0);
+    assert!(!r.calib().get_axis_on());
+    r.state(idle_homed());
+    r.calib().invoke_choose_axis(1);
+    assert_eq!(r.calib().get_axis(), 1);
+}
+
+/// A daemon without `heater.last`: a failed run ends with a text that
+/// says so, not with a wait, nor with an older result.
+#[test]
+fn a_daemon_that_keeps_no_results() {
+    let mut r = rig(800, 480, idle_homed());
+    r.msg(SessionUi::NoHeaterLast);
+    r.page(4);
+    for _ in 0..2 {
+        r.go(1);
+        r.arm("fit");
+        r.wait(600);
+        r.yes();
+        r.state(runs("heater.calibrate"));
+        r.msg(SessionUi::Progress {
+            op: "heater-calibrate".into(),
+            line: HEATING.into(),
+        });
+        r.sent_answered(false);
+        r.state(idle_homed());
+        assert_eq!(r.calib().get_heat_step(), 4);
+        assert_eq!(r.body(), "This ks-printer keeps no results.");
+        // A run that worked in between: its result is not the next one's.
+        let l = cal::heaters_model(true).heaters[0].result.clone().unwrap();
+        r.msg(SessionUi::HeaterFit(Box::new(l)));
+        assert!(r.body().starts_with("Saved"), "{}", r.body());
+        r.go(0);
+    }
+}
+
+/// Abort is one `machine.abort` from every page and the menu.
+fn abort_from_every_page(w: u32, h: u32) {
+    let mut r = rig(w, h, idle_homed());
+    for m in ["heater.calibrate", "resonance.measure", "machine.home"] {
+        for p in (if w == 800 { 0 } else { -1 })..6 {
+            r.state(idle_homed());
+            r.wait(600);
+            r.state(runs(m));
+            r.page(p);
+            r.sent_answered(true);
+            r.calib().invoke_abort();
+            assert_eq!(r.sent_answered(true), vec![Request::Abort], "{m} page {p}");
+        }
+    }
+}
+
+#[test]
+fn abort_from_every_page_800x480() {
+    abort_from_every_page(800, 480);
+}
+
+#[test]
+fn abort_from_every_page_240x320() {
+    abort_from_every_page(240, 320);
+}
+
+/// What changes under an open question withdraws it, and a late yes
+/// sends nothing.
+#[test]
+fn a_change_under_the_fit_question_withdraws_it() {
+    type Change = fn(&mut StateDoc);
+    let changes: [(&str, Change); 5] = [
+        ("on", |d| d.heaters[0].target = 100.0),
+        ("fault", |d| d.summary = kiseki_api::Summary::Faulted),
+        ("runs", |d| d.queue.running = Some("machine.jog".into())),
+        ("printing", |d| d.summary = kiseki_api::Summary::Printing),
+        ("gone", |d| {
+            d.heaters.remove(0);
+        }),
+    ];
+    let mut r = rig(800, 480, idle_homed());
+    r.page(4);
+    r.go(1);
+    for (n, f) in changes {
+        r.state(idle_homed());
+        r.wait(600);
+        r.arm("fit");
+        r.wait(600);
+        assert_eq!(r.ask(), "fit", "{n}");
+        let mut d = idle_homed();
+        f(&mut d);
+        r.state(d);
+        assert_eq!(r.ask(), "", "{n}");
+        r.g.app().global::<ui::Ask>().invoke_yes("fit".into());
+        assert!(r.sent().is_empty(), "{n}");
+    }
+}
+
+/// One request for a double yes, and none while it waits.
+#[test]
+fn a_double_yes_changes_the_gains_once() {
+    let mut r = rig(800, 480, idle_homed());
+    r.page(4);
+    r.msg(SessionUi::HeaterLast(Box::new(cal::heaters_pid())));
+    r.go(0);
+    assert!(r.calib().get_left_primary(), "Done is the button to press");
+    r.sent();
+    for want in [1, 0] {
+        r.arm("gains");
+        r.wait(600);
+        for _ in 0..2 {
+            r.g.app().global::<ui::Ask>().invoke_yes("gains".into());
+        }
+        assert_eq!(r.sent().len(), want);
+    }
 }

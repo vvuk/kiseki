@@ -156,7 +156,7 @@ the top bar with its reason.
 | Files | The printer's G-code files. A tap chooses one; Print and Delete. |
 | Move | The position with its homed marks. Jog by a step; home all, X and Y, or Z; motors off; extrude and retract. |
 | Heat | Each heater's temperature and target. A tap on a heater opens the number pad: type a target, or take a preset. One heater off, All heaters off. |
-| Calibrate | Bed mesh, Level Z, the eddy probe's session, the input shaper and the heater model ([Calibration](#calibration)). |
+| Calibrate | The heaters, the eddy probe, the load cell, Level Z, the bed mesh and the input shaper ([Calibration](#calibration)). |
 | More | The macros, the machine (versions, devices, Reconnect, Reload config), the last events, and This display: its version, the settings in force and their problems. |
 
 ![Heat on an 800 x 480 display: the heaters and the number pad](images/gui-medium-heat.png)
@@ -215,27 +215,93 @@ screen dark the stop takes three taps.
 
 ## Calibration
 
-Calibrate offers the procedures where standing at the printer helps:
-the bed mesh, Level Z, the eddy probe's guided session, the input
-shaper and the heater model. Each start asks first and says what will
-move or heat. A run started anywhere (here, the web interface, the
-console) is shown with its progress. **Abort** is one tap and never
-asks; it appears in a place of its own that is empty while nothing
-runs, and its label says when it halts the machine (`Abort (halts)`).
+Calibrate shows one tool at a time, in the order a new printer needs
+them: Heaters, Eddy probe, Load cell, Level Z, Bed mesh, Input shaper. A
+tool with several steps shows one step, its number and the next button.
+Results are saved in the saved-data file and used at once; there is
+nothing to copy into the config.
 
-Calibrate lists only what the printer can do, as the daemon reports it
-(its `capabilities`): the bed mesh needs a `bed-mesh` in the config, Level
-Z a `z-tilt`, the eddy probe's session an eddy probe, and the input shaper
-an accelerometer measuring X or Y in `resonance-test`. The heater model is
-always listed. On the input shaper page an axis the config does not
-measure has its Measure button disabled, with the daemon's reason in the
-note. A config reload that removes the page being shown returns Calibrate
-to its first page. A daemon that does not say what the printer can do, or
-a config that does not load, leaves every page listed.
-
-[Calibration](09-calibration.md) says what each procedure does.
+A start that heats or moves something asks first and says what will
+happen. A run started anywhere (here, the web interface, the console) is
+shown with its progress. **Abort** is one tap and never asks; it appears
+in a place of its own that is empty while nothing runs, and its label
+says when it halts the machine (`Abort (halts)`). The tool that runs is
+marked in the list, and Calibrate opens on it; otherwise it opens where
+you left it.
 
 ![Calibrate on an 800 x 480 display: the bed mesh page](images/gui-medium-calibrate.png)
+
+| tool | its steps |
+|---|---|
+| Heaters | Choose the heater and the method, set the target, watch it run, read the result. |
+| Eddy probe | Home X and Y, start the session, lower the nozzle onto paper with the Z keys, wait for the sweep, home Z. |
+| Load cell | Read it at rest and pressed, home, measure the delay, home Z again. |
+| Level Z | One button: levels Z, then homes it. |
+| Bed mesh | Measure or clear the mesh; the grid shows it from above. |
+| Input shaper | Choose X or Y, measure it, apply the result to that axis. |
+
+Level Z, Bed mesh and Input shaper offer to home first when the axes they
+need are not homed.
+
+### Heaters
+
+Model suits a hotend and starts cold; PID may start warm
+([Heaters](09-calibration.md#heaters) compares them). The target starts
+at the first preset's temperature for the hotend and the bed, and at 60°
+for another heater; − and + move it by 5°, from 30° up to what the
+heater allows.
+
+The last step says **Saved and in use** with the figures. After a PID
+calibration, **More aggressive** (**Aggressive** on small displays)
+changes to gains that recover sooner and overshoot more, and **Standard
+gains** (**Standard**) changes back. If the result could not be saved it
+is not used either: the page says why, and **Config text** shows the
+lines.
+
+**Last result** on the first step shows the heater's last calibration
+again, for as long as `ks-printer` keeps it.
+
+### Load cell
+
+**Read** moves nothing and asks nothing. Read once at rest, then again
+while you press the nozzle up gently: the second reading shows the change
+in brackets. [Load cell](19b-load-cell.md) says what the numbers should
+be. A load cell command started from another interface shows as a running
+command, without an Abort; the STOP works as always.
+
+When readings fail, the page stays at the first step: check the load cell
+before you home with it.
+
+### When the nozzle may rest on the bed
+
+A printer that homes Z on a load cell refuses to home when the nozzle
+seems to press on the bed already, but
+[only once](19b-load-cell.md#homing-z). After such a refusal of something
+started on this display, Load cell, Level Z, Bed mesh and Input shaper
+offer **Lift Z 2 mm** first. It asks, and moves Z up only. Then home
+again.
+
+Until Z has been lifted from here or homed, Home on the other screens
+opens the Load cell page instead of homing. **Home X and Y** on Move
+still homes them. On the glance layout, and when `screens` leaves
+Calibrate out, Home only says to raise Z: do that, and home, from another
+interface. A refusal of something another interface started does not
+show here.
+
+### What is listed
+
+Calibrate lists only what the printer can do, as the daemon reports it:
+Bed mesh needs a `bed-mesh` in the config, Level Z a `z-tilt`, Eddy probe
+an eddy probe, Load cell a load cell that is the Z probe, and Input
+shaper an accelerometer measuring X or Y in `resonance-test`. Heaters is
+always listed. On the input shaper page an axis the config does not
+measure has its Measure button disabled, with the reason in the note. A
+config reload that removes the page being shown returns Calibrate to its
+first page. A daemon that does not say what the printer can do, or a
+config that does not load, leaves the others listed; Eddy probe and Load
+cell appear only once the daemon reports that probe.
+
+[Calibration](09-calibration.md) says what each procedure does.
 
 The glance layout has no Calibrate.
 

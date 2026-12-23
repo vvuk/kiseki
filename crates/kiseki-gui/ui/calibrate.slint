@@ -3,8 +3,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 // Calibrate: the bed mesh (a grid of heights), Z levelling, the eddy
-// probe's guided session, the input shaper and the heater models. Every start
-// asks first; its question replaces the line above the buttons and Keep takes
+// probe's guided session, the load cell, the input shaper and the heaters,
+// one page at a time. Every start that moves or heats asks first; its question replaces the line above the buttons and Keep takes
 // the asking button's place. While an operation runs (from this display or
 // any other client) the status line says so, and Abort, where it is offered,
 // takes the status line's right end: a place no other control ever takes,
@@ -12,7 +12,7 @@
 // what the daemon's state says (src/calib.rs, src/view.rs).
 
 import { Palette } from "palette.slint";
-import { Button, ButtonKind, Caption, Fit, Panel, QuestionRow, Said, Value, WhyLine } from "components.slint";
+import { Button, ButtonKind, Caption, Dot, Fit, Panel, QuestionRow, Value, WhyLine } from "components.slint";
 import { Ask, Calib, Session } from "model.slint";
 import { QuestionHead } from "files.slint";
 
@@ -41,6 +41,8 @@ component AbortButton inherits Button {
 component CalHead inherits HorizontalLayout {
     in property <bool> small;
     in property <string> title;
+    // `title` is a step ("Step 2 of 4: Target"), not a caption.
+    in property <bool> step;
     in property <bool> tight;
     property <bool> asked: Fit.bare && Ask.key != "";
     property <bool> abort: root.tight && !root.asked && Calib.running != "" && Calib.abortable;
@@ -60,7 +62,14 @@ component CalHead inherits HorizontalLayout {
         }
     }
     // With Abort beside it a narrow row has no room for the title.
-    if !root.asked && !(root.abort && Fit.bare): Caption {
+    if root.step && !root.asked && !(root.abort && Fit.bare): Value {
+        horizontal-stretch: 1;
+        height: root.height;
+        text: root.title;
+        font-size: root.small ? 13px : 18px;
+        font-weight: 600;
+    }
+    if !root.step && !root.asked && !(root.abort && Fit.bare): Caption {
         vertical-alignment: center;
         text: root.title;
     }
@@ -71,9 +80,10 @@ component CalHead inherits HorizontalLayout {
     }
 }
 
-// A row of one or two asking buttons `a` and `b` (keys of Ask; `b` "" :
-// one button), each an equal share of the row, so Keep takes exactly the
-// asking button's place.
+// A row of one or two asking buttons `a` and `b` (keys of Ask; "" : no
+// button), each an equal share of the row, so Keep takes exactly the
+// asking button's place. `left` and `right`: buttons beside them that ask
+// nothing (a step back or on); they wait like the others (`ready`).
 component AskPair inherits HorizontalLayout {
     in property <bool> small;
     in property <string> a;
@@ -83,21 +93,57 @@ component AskPair inherits HorizontalLayout {
     in property <bool> a-enabled;
     in property <bool> b-enabled;
     in property <length> font-size;
+    in property <string> left;
+    in property <bool> left-primary;
+    // Neither asking button is the primary one.
+    in property <bool> quiet;
+    in property <bool> left-on: true;
+    in property <string> right;
+    callback go(int);
     spacing: root.small ? 6px : 8px;
-    if Ask.key != root.a: Button {
+    if root.left != "": Button {
         horizontal-stretch: 1;
         min-width: 0px;
         preferred-width: 0px;
-        kind: ButtonKind.primary;
+        kind: root.left-primary ? ButtonKind.primary : ButtonKind.secondary;
+        text: root.left;
+        font-size: root.font-size;
+        pad: Fit.bare ? 2px : 8px;
+        report-fit: true;
+        enabled: root.left-on && Calib.ready;
+        clicked => {
+            root.go(0);
+        }
+    }
+    if root.right != "": Button {
+        horizontal-stretch: 1;
+        min-width: 0px;
+        preferred-width: 0px;
+        kind: root.a == "" && !root.left-primary ? ButtonKind.primary : ButtonKind.secondary;
+        text: root.right;
+        font-size: root.font-size;
+        pad: Fit.bare ? 2px : 8px;
+        report-fit: true;
+        enabled: Calib.ready;
+        clicked => {
+            root.go(1);
+        }
+    }
+    if root.a != "" && Ask.key != root.a: Button {
+        horizontal-stretch: 1;
+        min-width: 0px;
+        preferred-width: 0px;
+        kind: root.left-primary || root.quiet ? ButtonKind.secondary : ButtonKind.primary;
         text: root.a-text;
         font-size: root.font-size;
         pad: Fit.bare ? 2px : 8px;
+        report-fit: true;
         enabled: root.a-enabled && Calib.ready && Session.up;
         clicked => {
             Ask.arm(root.a);
         }
     }
-    if Ask.key == root.a: Button {
+    if root.a != "" && Ask.key == root.a: Button {
         horizontal-stretch: 1;
         min-width: 0px;
         preferred-width: 0px;
@@ -116,6 +162,7 @@ component AskPair inherits HorizontalLayout {
         text: root.b-text;
         font-size: root.font-size;
         pad: Fit.bare ? 2px : 8px;
+        report-fit: true;
         enabled: root.b-enabled && Calib.ready && Session.up;
         clicked => {
             Ask.arm(root.b);
@@ -137,8 +184,7 @@ component AskPair inherits HorizontalLayout {
 
 // The line above the buttons (the reason a start is disabled, in amber,
 // or the question with its answer at the right end) and the row of
-// asking buttons `a`, `b` (AskPair); a second row `c`, `d` under it
-// shares the line. The rows never change while something runs.
+// buttons (AskPair). The row never changes while something runs.
 component CalButtons inherits VerticalLayout {
     in property <bool> small;
     in property <string> a;
@@ -149,19 +195,18 @@ component CalButtons inherits VerticalLayout {
     in property <string> yes-b;
     in property <bool> a-enabled;
     in property <bool> b-enabled;
-    in property <string> c;
-    in property <string> d;
-    in property <string> c-text;
-    in property <string> d-text;
-    in property <string> yes-c;
-    in property <string> yes-d;
-    in property <bool> c-enabled;
-    in property <bool> d-enabled;
+    in property <string> left;
+    in property <bool> left-primary;
+    // Neither asking button is the primary one.
+    in property <bool> quiet;
+    in property <bool> left-on: true;
+    in property <string> right;
+    callback go(int);
     in property <string> note;
     // A display too short for the usual heights (160 x 160).
     in property <bool> tight;
     property <bool> asking: Ask.key != ""
-        && (Ask.key == root.a || Ask.key == root.b || Ask.key == root.c || Ask.key == root.d);
+        && (Ask.key == root.a || Ask.key == root.b);
     property <length> font: Fit.bare ? 12px : root.small ? 14px : 18px;
     spacing: root.tight ? 2px : root.small ? 3px : 8px;
     Rectangle {
@@ -177,8 +222,7 @@ component CalButtons inherits VerticalLayout {
             height: parent.height;
             text: Ask.text;
             short: Ask.short;
-            yes: Ask.key == root.a ? root.yes-a : Ask.key == root.b ? root.yes-b
-                : Ask.key == root.c ? root.yes-c : root.yes-d;
+            yes: Ask.key == root.a ? root.yes-a : root.yes-b;
             ready: Ask.ready && Session.up;
             font-size: root.small ? 13px : 17px;
             text-size: root.small ? 12px : 14px;
@@ -190,7 +234,7 @@ component CalButtons inherits VerticalLayout {
         }
     }
     AskPair {
-        height: root.tight ? (root.c != "" ? 26px : 30px) : root.small ? 32px : 56px;
+        height: root.tight ? 30px : root.small ? 32px : 56px;
         small: root.small;
         a: root.a;
         b: root.b;
@@ -198,18 +242,15 @@ component CalButtons inherits VerticalLayout {
         b-text: root.b-text;
         a-enabled: root.a-enabled;
         b-enabled: root.b-enabled;
+        left: root.left;
+        left-primary: root.left-primary;
+        quiet: root.quiet;
+        left-on: root.left-on;
+        right: root.right;
         font-size: root.font;
-    }
-    if root.c != "": AskPair {
-        height: root.tight ? 26px : root.small ? 32px : 56px;
-        small: root.small;
-        a: root.c;
-        b: root.d;
-        a-text: root.c-text;
-        b-text: root.d-text;
-        a-enabled: root.c-enabled;
-        b-enabled: root.d-enabled;
-        font-size: root.font;
+        go(i) => {
+            root.go(i);
+        }
     }
 }
 
@@ -224,6 +265,8 @@ component Status inherits Rectangle {
     in property <bool> small;
     // Abort is in the title row (CalHead).
     in property <bool> tight;
+    // The page shows the progress line itself.
+    in property <bool> brief;
     property <bool> abort: !root.tight && Calib.running != "" && Calib.abortable;
     property <length> abort-width: root.small ? 104px : 160px;
     height: root.tight ? 16px : root.small ? 30px : 48px;
@@ -232,7 +275,7 @@ component Status inherits Rectangle {
         y: 0;
         width: root.abort ? root.width - root.abort-width - 4px : root.width;
         height: root.height;
-        text: Calib.running != "" ? Calib.running + (Calib.progress != "" ? ": " + Calib.progress : "") : Calib.outcome;
+        text: Calib.running != "" ? Calib.running + (Calib.progress != "" && !root.brief ? ": " + Calib.progress : "") : Calib.outcome;
         font-size: root.small ? 12px : 14px;
         ink: Calib.running != "" ? Palette.accent-text : Palette.text-2;
     }
@@ -316,74 +359,89 @@ component MeshPage inherits VerticalLayout {
     Status { small: root.small; tight: root.tight; }
     CalButtons {
         small: root.small;
-        a: "mesh";
+        a: Calib.lift ? "lift-z" : Calib.need-home ? "home-all" : "mesh";
         b: "clear-mesh";
-        a-text: root.small ? "Measure" : "Measure mesh";
+        a-text: Calib.lift ? "Lift Z 2 mm" : Calib.need-home ? "Home all" : root.small ? "Measure" : "Measure mesh";
         b-text: "Clear";
-        yes-a: "Measure";
+        yes-a: Calib.lift ? "Lift" : Calib.need-home ? "Home" : "Measure";
         yes-b: "Clear";
-        a-enabled: Calib.why-probe == "";
+        a-enabled: Calib.lift || Calib.need-home ? Calib.why-idle == "" : Calib.why-probe == "";
         b-enabled: Calib.why-clear == "";
-        note: Calib.why-probe != "" ? Calib.why-probe : Calib.why-clear;
+        note: Calib.lift && Calib.why-idle == "" ? "The nozzle may rest on the bed." : Calib.why-probe != "" ? Calib.why-probe : Calib.why-clear;
     }
 }
 
-// A page of text over one or two starts. `lead`: lines first, that
-// tell Fit whether they show whole (the input shaper's results must);
-// `text` under them. `lean`: no text and no status line, for the
-// buttons' room (the input shaper's four at 160 x 160).
+// A page's text: the whole of `text` where it fits, else `short`; it
+// tells Fit whether what it shows is whole (each form measured at its
+// width by a copy not drawn and of no height).
+component Body inherits Rectangle {
+    in property <string> text;
+    in property <string> short;
+    in property <length> size;
+    // The room it gets is what the page's other rows leave.
+    min-height: 0px;
+    preferred-height: 0px;
+    clip: true;
+    full := Text {
+        visible: false;
+        width: root.width;
+        height: 0px;
+        text: root.text;
+        font-size: root.size;
+        wrap: word-wrap;
+    }
+    part := Text {
+        visible: false;
+        width: root.width;
+        height: 0px;
+        text: root.short;
+        font-size: root.size;
+        wrap: word-wrap;
+    }
+    property <bool> full-fits: full.preferred-height <= root.height + 0.5px;
+    property <string> shown: root.full-fits || root.short == "" ? root.text : root.short;
+    property <bool> whole: root.full-fits
+        || (root.short != "" && part.preferred-height <= root.height + 0.5px);
+    property <string> said: root.shown + (root.whole ? "|1" : "|0");
+    init => {
+        Fit.seen(root.shown, root.whole);
+    }
+    changed said => {
+        Fit.seen(root.shown, root.whole);
+    }
+    Text {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        text: root.shown;
+        color: Palette.text;
+        font-size: root.size;
+        wrap: word-wrap;
+        vertical-alignment: top;
+        overflow: elide;
+    }
+}
+
+// A page of text over one start.
 component TextPage inherits VerticalLayout {
     in property <bool> small;
     in property <bool> tight;
     in property <string> title;
-    in property <string> lead;
     in property <string> text;
-    in property <bool> lean;
-    padding: root.lean ? 2px : root.small ? 4px : 12px;
+    padding: root.small ? 4px : 12px;
     spacing: root.small ? 2px : 6px;
     CalHead {
         small: root.small;
         tight: root.tight;
         title: root.title;
     }
-    Rectangle {
+    Body {
         vertical-stretch: 1;
-        clip: true;
-        if root.lead != "" && !root.lean: VerticalLayout {
-            x: 0;
-            y: 0;
-            width: parent.width;
-            height: parent.height;
-            alignment: start;
-            Said {
-                text: root.lead;
-                color: Palette.text;
-                font-size: root.small ? 12px : 15px;
-                wrap: word-wrap;
-                vertical-alignment: top;
-            }
-            Text {
-                vertical-stretch: 1;
-                text: root.text;
-                color: Palette.text-2;
-                font-size: root.small ? 12px : 15px;
-                wrap: word-wrap;
-                vertical-alignment: top;
-            }
-        }
-        if root.lead == "" && !root.lean: Text {
-            x: 0;
-            y: 0;
-            width: parent.width;
-            height: parent.height;
-            text: root.text;
-            color: Palette.text-2;
-            font-size: root.small ? 12px : 15px;
-            wrap: word-wrap;
-            vertical-alignment: top;
-        }
+        text: root.text;
+        size: root.small ? 12px : 15px;
     }
-    if !root.lean: Status { small: root.small; tight: root.tight; }
+    Status { small: root.small; tight: root.tight; }
     @children
 }
 
@@ -392,61 +450,199 @@ component LevelPage inherits TextPage {
     text: Calib.level-text;
     CalButtons {
         small: root.small;
-        a: "level";
+        a: Calib.lift ? "lift-z" : Calib.need-home ? "home-all" : "level";
         b: "";
-        a-text: "Level Z";
-        yes-a: "Level";
-        a-enabled: Calib.why-probe == "";
-        note: Calib.why-probe;
+        a-text: Calib.lift ? "Lift Z 2 mm" : Calib.need-home ? "Home all" : "Level Z";
+        yes-a: Calib.lift ? "Lift" : Calib.need-home ? "Home" : "Level";
+        a-enabled: Calib.lift || Calib.need-home ? Calib.why-idle == "" : Calib.why-probe == "";
+        note: Calib.lift && Calib.why-idle == "" ? "The nozzle may rest on the bed." : Calib.why-probe;
     }
 }
 
-component ShaperPage inherits TextPage {
-    title: "INPUT SHAPER";
-    lead: Calib.shaper-results;
-    text: Calib.shaper-text;
-    // 160 x 160: the four buttons only (the results need a larger
-    // display or the web interface).
-    lean: root.tight;
-    CalButtons {
+// A stepped page (heaters, load cell, input shaper): the step, its own
+// rows, its text, what runs, and its buttons. What each step says and
+// offers is src/view_steps.rs's.
+component StepPage inherits VerticalLayout {
+    in property <bool> small;
+    in property <bool> tight;
+    // The heaters' first step asks nothing and has no reason to say: its
+    // rows take the line's room.
+    property <bool> no-line: Calib.page == 4 && Calib.heat-step == 1;
+    property <length> row-h: root.tight ? 24px : root.small ? 30px : root.low ? 40px : 52px;
+    // A medium layout too short for the usual rows (640 x 400).
+    property <bool> low: !root.small && root.height < 350px;
+    padding: root.tight ? 2px : root.small ? 4px : 12px;
+    spacing: root.small ? 2px : root.low ? 4px : 8px;
+    CalHead {
         small: root.small;
         tight: root.tight;
-        a: "shaper-x";
-        b: "shaper-y";
-        a-text: "Measure X";
-        b-text: "Measure Y";
-        yes-a: "Measure";
-        yes-b: "Measure";
-        a-enabled: Calib.why-resonance-x == "";
-        b-enabled: Calib.why-resonance-y == "";
-        c: "apply-x";
-        d: "apply-y";
-        c-text: "Apply X";
-        d-text: "Apply Y";
-        yes-c: "Apply";
-        yes-d: "Apply";
-        c-enabled: Calib.why-apply-x == "";
-        d-enabled: Calib.why-apply-y == "";
-        note: Calib.why-resonance-x != "" ? Calib.why-resonance-x
-            : Calib.why-resonance-y != "" ? Calib.why-resonance-y
-            : Calib.why-apply-x != "" ? Calib.why-apply-x : Calib.why-apply-y;
+        step: true;
+        title: Calib.head;
     }
-}
-
-component HeaterPage inherits TextPage {
-    title: "HEATER MODEL";
-    text: Calib.heater-text;
-    CalButtons {
+    // Which heater, and the method.
+    if Calib.page == 4 && Calib.heat-step == 1: HorizontalLayout {
+        height: root.row-h;
+        spacing: root.small ? 4px : 8px;
+        if Calib.heat-many: Button {
+            width: root.small ? 40px : 64px;
+            text: "‹";
+            font-size: root.small ? 20px : 26px;
+            pad: 2px;
+            min-height: 0px;
+            clicked => {
+                Calib.pick(-1);
+            }
+        }
+        Rectangle {
+            horizontal-stretch: 1;
+            Value {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                height: parent.height * 0.52;
+                text: Calib.heat-name;
+                font-size: root.small ? 14px : 20px;
+                font-weight: 600;
+                align: center;
+            }
+            Value {
+                x: 0;
+                y: parent.height * 0.52;
+                width: parent.width;
+                height: parent.height * 0.48;
+                text: Calib.heat-now;
+                font-size: root.small ? 11px : 14px;
+                ink: Palette.text-2;
+                align: center;
+            }
+        }
+        if Calib.heat-many: Button {
+            width: root.small ? 40px : 64px;
+            text: "›";
+            font-size: root.small ? 20px : 26px;
+            pad: 2px;
+            min-height: 0px;
+            clicked => {
+                Calib.pick(1);
+            }
+        }
+    }
+    if Calib.page == 4 && Calib.heat-step == 1: HorizontalLayout {
+        height: root.row-h;
+        spacing: root.small ? 4px : 8px;
+        for m[i] in ["Model", "PID"]: Button {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            preferred-width: 0px;
+            min-height: 0px;
+            text: m;
+            font-size: root.small ? 14px : 18px;
+            selected: Calib.heat-method == i;
+            clicked => {
+                Calib.method(i);
+            }
+        }
+    }
+    // The target.
+    if Calib.page == 4 && Calib.heat-step == 2: HorizontalLayout {
+        height: root.row-h;
+        spacing: root.small ? 4px : 8px;
+        Button {
+            width: root.small ? 64px : 90px;
+            text: "−";
+            font-size: root.small ? 20px : 28px;
+            min-height: 0px;
+            clicked => {
+                Calib.target(-1);
+            }
+        }
+        Value {
+            horizontal-stretch: 1;
+            height: root.row-h;
+            text: Calib.heat-target;
+            font-size: root.small ? 20px : 30px;
+            font-weight: 600;
+            align: center;
+        }
+        Button {
+            width: root.small ? 64px : 90px;
+            text: "+";
+            font-size: root.small ? 20px : 28px;
+            min-height: 0px;
+            clicked => {
+                Calib.target(1);
+            }
+        }
+    }
+    // The temperature while it runs.
+    if Calib.page == 4 && Calib.heat-step == 3: Value {
+        height: root.row-h;
+        text: Calib.heat-temp;
+        font-size: root.small ? 22px : 36px;
+        font-weight: 600;
+    }
+    // The axis.
+    if Calib.page == 3: HorizontalLayout {
+        height: root.row-h;
+        spacing: root.small ? 4px : 8px;
+        for t[i] in [Calib.axis-x, Calib.axis-y]: Button {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            preferred-width: 0px;
+            min-height: 0px;
+            text: t;
+            font-size: root.small ? 12px : root.low ? 14px : 16px;
+            pad: 2px;
+            report-fit: true;
+            selected: Calib.axis == i;
+            enabled: Calib.axis-on;
+            clicked => {
+                Calib.choose-axis(i);
+            }
+        }
+    }
+    if !root.tight: Body {
+        vertical-stretch: 1;
+        text: Calib.body;
+        short: Calib.body-short;
+        size: root.small ? 12px : 16px;
+    }
+    if root.tight: Rectangle { vertical-stretch: 1; }
+    if !root.tight: Status {
         small: root.small;
-        a: "fit-hotend";
-        b: "fit-bed";
-        a-text: Calib.fit-a;
-        b-text: Calib.fit-b;
-        yes-a: "Start";
-        yes-b: "Start";
-        a-enabled: Calib.why-fit-a == "";
-        b-enabled: Calib.why-fit-b == "";
-        note: Calib.why-fit-a != "" ? Calib.why-fit-a : Calib.why-fit-b;
+        // The step's text has the line.
+        brief: Calib.page == 3 || Calib.heat-step == 3;
+    }
+    if !root.no-line: CalButtons {
+        small: root.small;
+        tight: root.tight;
+        a: Calib.key;
+        b: Calib.b-key;
+        a-text: Calib.button;
+        b-text: Calib.b-button;
+        yes-a: Calib.yes;
+        yes-b: Calib.b-yes;
+        a-enabled: Calib.on;
+        b-enabled: Calib.b-on;
+        left: Calib.left;
+        left-primary: Calib.left-primary;
+        quiet: Calib.quiet;
+        left-on: Calib.left-on && Session.up;
+        right: Calib.right;
+        note: Calib.note;
+        go(i) => {
+            Calib.go(i);
+        }
+    }
+    if root.no-line: AskPair {
+        height: root.tight ? 30px : root.small ? 32px : 56px;
+        small: root.small;
+        left: Calib.left;
+        right: Calib.right;
+        font-size: Fit.bare ? 12px : root.small ? 14px : 18px;
+        go(i) => {
+            Calib.go(i);
+        }
     }
 }
 
@@ -458,6 +654,9 @@ component ProbePage inherits VerticalLayout {
     in property <bool> small;
     // Under 150 px tall (160 x 160): the step text gives way to the controls.
     in property <bool> tight;
+    // No room for a line of text over the Z keys (320 x 240): the title
+    // says what to do.
+    property <bool> terse: root.small && root.height < 205px && Calib.step == 3;
     padding: root.tight ? 2px : root.small ? 4px : 12px;
     spacing: root.small ? 2px : 6px;
     CalHead {
@@ -467,14 +666,14 @@ component ProbePage inherits VerticalLayout {
     }
     if !root.tight: Value {
         height: root.small ? 18px : 30px;
-        text: Calib.step-title;
+        text: root.terse ? "Lower until paper just drags" : Calib.step-title;
         font-size: root.small ? 14px : 22px;
         font-weight: 600;
     }
     Rectangle {
         vertical-stretch: 1;
         clip: true;
-        if !root.tight: Text {
+        if !root.tight && !root.terse: Text {
             x: 0;
             y: 0;
             width: parent.width;
@@ -538,13 +737,7 @@ component Page inherits Rectangle {
         small: root.small;
         tight: root.tight;
     }
-    if Calib.page == 3: ShaperPage {
-        width: root.width;
-        height: root.height;
-        small: root.small;
-        tight: root.tight;
-    }
-    if Calib.page == 4: HeaterPage {
+    if Calib.page >= 3: StepPage {
         width: root.width;
         height: root.height;
         small: root.small;
@@ -557,21 +750,24 @@ component Entry inherits Rectangle {
     in property <string> title;
     in property <string> detail;
     in property <bool> active;
-    in property <bool> small;
+    // It has something running: a dot at its right end.
+    in property <bool> running;
     callback clicked();
+    // No room for the second line.
+    property <bool> low: root.height < 52px;
     border-radius: 8px;
     background: root.active ? Palette.accent-soft : touch.pressed ? Palette.surface-2 : transparent;
     Value {
         x: 12px;
-        y: 6px;
-        width: parent.width - 18px;
-        height: root.small ? 18px : 24px;
+        y: root.low ? (parent.height - 24px) / 2 : 6px;
+        width: parent.width - 34px;
+        height: 24px;
         text: root.title;
-        font-size: root.small ? 14px : 18px;
+        font-size: 18px;
         font-weight: 600;
         ink: root.active ? Palette.accent-text : Palette.text;
     }
-    if !root.small: Value {
+    if !root.low: Value {
         x: 12px;
         y: 32px;
         width: parent.width - 18px;
@@ -579,6 +775,11 @@ component Entry inherits Rectangle {
         text: root.detail;
         font-size: 13px;
         ink: Palette.text-2;
+    }
+    if root.running: Dot {
+        x: parent.width - 22px;
+        y: (parent.height - 10px) / 2;
+        tint: Palette.accent-text;
     }
     touch := TouchArea {
         clicked => {
@@ -590,14 +791,16 @@ component Entry inherits Rectangle {
 export component CalibrateMedium inherits HorizontalLayout {
     padding: 8px;
     spacing: 8px;
-    Panel {
+    list := Panel {
         width: 240px;
         VerticalLayout {
             padding: 6px;
             spacing: 2px;
             alignment: start;
             for t[i] in Calib.titles: Entry {
-                height: 60px;
+                height: min(60px, (list.height - 12px - (Calib.titles.length - 1) * 2px)
+                    / max(1, Calib.titles.length));
+                running: Calib.pages[i] == Calib.running-page;
                 title: t;
                 detail: Calib.details[i];
                 active: Calib.pages[i] == Calib.page;
@@ -620,21 +823,33 @@ export component CalibrateMedium inherits HorizontalLayout {
 }
 
 export component CalibrateSmall inherits Rectangle {
-    if Calib.page < 0: VerticalLayout {
+    // The menu, two in a row; what runs has its line and Abort under it.
+    if Calib.page < 0: Rectangle {
         width: root.width;
         height: root.height;
-        padding: 4px;
-        spacing: 4px;
-        alignment: start;
+        property <int> rows: ceil(Calib.titles.length / 2);
+        property <length> w: (self.width - 12px) / 2;
+        property <length> h: min(60px, (self.height - 38px) / max(1, self.rows) - 4px);
         for t[i] in Calib.titles: Button {
-            height: 34px;
+            x: 4px + mod(i, 2) * (parent.w + 4px);
+            y: 4px + floor(i / 2) * (parent.h + 4px);
+            width: parent.w;
+            height: parent.h;
             text: t;
             font-size: 14px;
+            pad: 4px;
+            selected: Calib.pages[i] == Calib.running-page;
             clicked => {
                 Ask.no();
                 Calib.page = Calib.pages[i];
                 Calib.opened();
             }
+        }
+        if Calib.running != "": Status {
+            x: 4px;
+            y: parent.height - 34px;
+            width: parent.width - 8px;
+            small: true;
         }
     }
     if Calib.page >= 0: Page {

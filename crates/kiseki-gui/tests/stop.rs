@@ -267,11 +267,7 @@ fn calibrate(g: &Gui, k: usize) {
             "apply-x",
             "Use MZV 52.4 Hz on X from now on? It is saved.",
         ),
-        19 => (
-            4,
-            "fit-bed",
-            "Heat bed to 60° and hold it there? It ends off.",
-        ),
+        19 => (4, "fit", "Heat bed to 60° and hold it there? It ends off."),
         20 => (0, "", ""),
         _ => (if app.get_medium() { 0 } else { -1 }, "", ""),
     };
@@ -280,6 +276,16 @@ fn calibrate(g: &Gui, k: usize) {
         cal.set_step(3);
         cal.set_step_key("eddy-accept".into());
         cal.set_step_button("Accept this height".into());
+    }
+    if k == 18 {
+        cal.set_key("apply-x".into());
+        cal.set_button("Apply X".into());
+    }
+    if k == 19 {
+        cal.set_heat_step(2);
+        cal.set_key("fit".into());
+        cal.set_button("Start".into());
+        cal.set_left("Back".into());
     }
     if k == 17 || k == 20 {
         cal.set_running("Measuring the bed mesh".into());
@@ -758,6 +764,7 @@ fn reads(g: &mut Gui, requests: &kiseki_gui::session::Requests) {
                     | kiseki_gui::msg::Request::ListMacros
                     | kiseki_gui::msg::Request::Events(_)
                     | kiseki_gui::msg::Request::ResonanceLast
+                    | kiseki_gui::msg::Request::HeaterLast
             ),
             "{r:?} asked by no tap"
         );

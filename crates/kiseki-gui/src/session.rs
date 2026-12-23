@@ -35,7 +35,8 @@ use kiseki_cli::client::{self, Conn, Fail, Res, SocketTransport, TICK, Transport
 use kiseki_time::{Clock, Monitor};
 use kiseki_tui::bg::Background;
 
-use crate::msg::{Extra, Link, PartFan, Request, SessionUi, UiMsg};
+use crate::calib::LIFT_Z;
+use crate::msg::{Axis, Extra, Homing, Link, PartFan, Request, SessionUi, UiMsg};
 use crate::platform::Inbox;
 use crate::touch::Touches;
 
@@ -233,6 +234,14 @@ impl Session {
                     .map(|r| self.post(SessionUi::HeaterFit(Box::new(r))))
                     .map_err(odd)
             }
+            Request::HeaterLast => serde_json::from_value::<kiseki_api::HeaterLastResult>(v)
+                .map(|r| self.post(SessionUi::HeaterLast(Box::new(r))))
+                .map_err(odd),
+            Request::HeaterGains { .. } => {
+                serde_json::from_value::<kiseki_api::HeaterApplyResult>(v)
+                    .map(|r| self.post(SessionUi::HeaterApplied(Box::new(r))))
+                    .map_err(odd)
+            }
             Request::Calibrate { label, .. } => {
                 serde_json::from_value::<kiseki_api::OutputResult>(v)
                     .map(|r| {
@@ -286,6 +295,14 @@ impl Session {
                     }
                 })
                 .map_err(odd),
+            Request::Home(Homing::All | Homing::Z) => {
+                self.post(SessionUi::OffBed);
+                Ok(())
+            }
+            Request::ForceZ(mm) | Request::Jog { axis: Axis::Z, mm } if *mm >= LIFT_Z => {
+                self.post(SessionUi::OffBed);
+                Ok(())
+            }
             _ => Ok(()),
         };
         match parsed {
@@ -580,7 +597,24 @@ impl Session {
                             Err(why) => self.refuse(&[(token, req)], &why),
                         },
                         Ok(v) => self.post_result(&req, v, token),
-                        Err(e) => self.refuse(&[(token, req)], &e.to_string()),
+                        // Nobody asked for it: not a refusal to report.
+                        Err(e)
+                            if req == Request::HeaterLast
+                                && e.code == kiseki_api::ErrorCode::UnknownMethod =>
+                        {
+                            self.post(SessionUi::NoHeaterLast);
+                            self.post(SessionUi::Answered {
+                                slot: req.slot(),
+                                token,
+                                ok: false,
+                            });
+                        }
+                        Err(e) => {
+                            if e.nozzle_on_bed() {
+                                self.post(SessionUi::NozzleOnBed);
+                            }
+                            self.refuse(&[(token, req)], &e.to_string());
+                        }
                     }
                 } else if let Some(i) = subs.iter().position(|s| *s == id) {
                     subs.remove(i);
@@ -649,6 +683,7 @@ pub fn extra_of(model: &kiseki_api::objects::Model) -> Extra {
     let mut devices = Vec::new();
     let (mut files, mut daemon, mut config) = (None, None, None);
     let (mut mesh, mut shaper, mut capabilities) = (None, None, None);
+    let mut load_cell = false;
     for (id, o) in &model.objects {
         match o {
             Object::Device(d) => {
@@ -661,12 +696,14 @@ pub fn extra_of(model: &kiseki_api::objects::Model) -> Extra {
             Object::Config(c) => config = Some((c.file.clone(), c.ok)),
             Object::Mesh(x) => mesh = x.mesh.clone(),
             Object::Shaper(x) => shaper = Some(x.clone()),
+            Object::Probe(x) => load_cell |= x.kind == "load_cell",
             Object::Capabilities(x) => capabilities = Some(x.clone()),
             _ => {}
         }
     }
     Extra {
         mesh,
+        load_cell,
         shaper,
         capabilities,
         files,

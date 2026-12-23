@@ -359,8 +359,8 @@ export struct MeshCell {
 // The Calibrate screen (src/view.rs and src/calib.rs fill it from the
 // daemon's state).
 export global Calib {
-    // The page: 0 mesh, 1 level Z, 2 eddy probe, 3 input shaper, 4 heater
-    // model; -1 the small layout's menu.
+    // The page: 0 mesh, 1 level Z, 2 eddy probe, 3 input shaper, 4
+    // heaters, 5 load cell; -1 the small layout's menu.
     in-out property <int> page: 0;
     // The procedures offered (the eddy probe only with one), their pages
     // and what each says now.
@@ -387,14 +387,53 @@ export global Calib {
     in property <string> mesh-low;
     in property <string> mesh-high;
     in property <string> mesh-note;
-    // The other pages' text.
+    // Level Z's text.
     in property <string> level-text;
-    // Each axis's last result (shown whole), then what is in force.
-    in property <string> shaper-results;
-    in property <string> shaper-text;
-    in property <string> heater-text;
-    in property <string> fit-a;
-    in property <string> fit-b;
+    // An axis is not homed: the mesh and Level Z offer Home all first.
+    in property <bool> need-home;
+    // The nozzle may rest on the bed (a command was refused for it): the
+    // pages that home or probe offer to lift Z first.
+    in property <bool> lift;
+    // The stepped page shown (heaters, load cell, input shaper:
+    // src/view_steps.rs): its step, its text in full and in short, the
+    // buttons that ask nothing (`go` 0 and 1), the asking ones (key,
+    // label, answer) and why one is disabled.
+    in property <string> head;
+    in property <string> body;
+    in property <string> body-short;
+    in property <string> left;
+    in property <bool> left-primary;
+    // Neither asking button is the one to press next.
+    in property <bool> quiet;
+    in property <bool> left-on: true;
+    in property <string> right;
+    in property <string> key;
+    in property <string> button;
+    in property <string> yes;
+    in property <bool> on;
+    in property <string> b-key;
+    in property <string> b-button;
+    in property <string> b-yes;
+    in property <bool> b-on;
+    in property <string> note;
+    // The heater page: its step (1 choose, 2 target, 3 running, 4 the
+    // result), the heater, its state now, the method (0 the model, 1
+    // PID), the target and, while it runs, the temperature.
+    in property <int> heat-step;
+    in property <bool> heat-many;
+    in property <string> heat-name;
+    in property <string> heat-now;
+    in property <int> heat-method;
+    in property <string> heat-target;
+    in property <string> heat-temp;
+    // The input shaper page: the axis shown (0 X, 1 Y) and each axis's
+    // last result.
+    in property <int> axis;
+    in property <bool> axis-on: true;
+    in property <string> axis-x: "X";
+    in property <string> axis-y: "Y";
+    // The page of what runs now (-1: none), marked in the list.
+    in property <int> running-page: -1;
     // The eddy step (0: none, 6: done), its title and text, its asking
     // button's key, label and answer; a Z move waits for its answer.
     in property <int> step;
@@ -411,13 +450,21 @@ export global Calib {
     in property <string> why-resonance-y;
     in property <string> why-apply-x;
     in property <string> why-apply-y;
-    in property <string> why-fit-a;
-    in property <string> why-fit-b;
+    in property <string> why-heat;
+    in property <string> why-idle;
     in property <string> why-eddy;
     in property <string> why-abort;
     callback abort();
     // A Z key of the eddy session: 0..5 for -1, -0.1, -0.01, +0.01, +0.1, +1 mm.
     callback z(int);
+    // A step's button that asks nothing: 0 the left one, 1 the right.
+    callback go(int);
+    // The heater before or after (-1, 1), the method, a target key (-1,
+    // 1), the input shaper's axis.
+    callback pick(int);
+    callback method(int);
+    callback target(int);
+    callback choose-axis(int);
     // A page appeared.
     callback opened();
 }
