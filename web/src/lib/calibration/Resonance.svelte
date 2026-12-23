@@ -58,8 +58,8 @@
   const c = $derived(view.checks[a]);
   const ok = $derived(view.passedCheck(a));
   const v = $derived(lastView(view.last?.[a]));
-  /** The latest run failed because the shaking was too weak. */
-  const stuck = $derived(v.kind === 'failed' && /too weak to overcome friction/.test(v.error));
+  /** The latest run failed because of friction: its message gives the next command. */
+  const stuck = $derived(v.kind === 'failed' && /too weak to overcome friction|friction bends the response/.test(v.error));
   const ap = $derived(view.applied[a]);
   /** The run shown is the selected axis's (or the daemon does not say whose). */
   const runHere = $derived(running && (view.runAxis ?? a) === a);

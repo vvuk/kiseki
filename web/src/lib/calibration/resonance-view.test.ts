@@ -154,7 +154,7 @@ describe('measure', () => {
     const l = result<ResonanceLastResult>('last-after-refused');
     // The daemon still holds the older result next to the refusal...
     expect(l.x.result).not.toBeNull();
-    expect(l.x.error).toMatch(/measured scale is/);
+    expect(l.x.error).toMatch(/there is a peak at about/);
     // ...and the page gets both, as `ks resonance last` prints them.
     expect(lastView(l.x)).toEqual({ kind: 'failed', error: l.x.error, older: l.x.result, response: null });
   });

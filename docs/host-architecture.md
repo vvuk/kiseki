@@ -1630,7 +1630,20 @@ low-frequency gain over 6 Hz, with no overshoot below it, means that
 friction holds the head (`Refusal::Friction`). The run then says what to
 measure next: with the glide if it had none, with a faster one if it was
 under 15 times the shaking's own speed (`GLIDE_FAST`), else with more
-strength.
+strength, and never with a glide too slow to be trusted. A result whose
+glide was under 8 times the shaking's speed (`GLIDE_SPEED_SURE`) is
+`unresolved` and `flagged` however good its fit: the head reverses in much
+of each pass, and the added damping moves the peak smoothly. The same
+advice is given beside `NotFollowing` and `LowGain` when the sensor follows
+by a part. A peak with a response below it that fits no resonance is
+friction too (`Refusal::Bent`), with the same advice. The sensor is blamed
+(`Refusal::Scale`) only for a gain that is off by more than 1.8 times both
+at the bottom of the band and against the fitted mode: a wrong range or
+chip is off by 2 or more. The samples at rest before the sweep decide
+first: a total of 0.7 to 1.4 g clears the sensor, and anything else is
+`Refusal::Gravity`. In a band that starts above 10 Hz a peak under
+twice its lowest frequency says nothing about the sensor, and the refusal
+asks for a lower start (`Refusal::TooNarrow`).
 What a sweep measured does not depend on the analysis: the samples
 (`resonance.data`) and the response (`resonance.last`) are kept when it
 refuses.

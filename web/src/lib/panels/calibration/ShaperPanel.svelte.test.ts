@@ -218,7 +218,7 @@ describe("the last measurement", () => {
     const p = await rig();
     await p.answer(LAST("last-after-refused"));
     expect(p.text("last-x")).toBe(
-      "X: the latest run gave no result: resonance measurement: measured scale is 0.03 times what the fitted resonance explains (accepted 0.8 to 1.25): check the accelerometer's range setting",
+      "X: the latest run gave no result: resonance measurement: there is a peak at about 47 Hz, but the sweep starts too close to it, at 44 Hz, to pin the resonance down: measure from a lower frequency, best from 5 Hz",
     );
     expect(p.text("older-x")).toBe(
       "An earlier result is still held, measured 1:38 after the daemon started.",

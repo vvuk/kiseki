@@ -682,7 +682,7 @@ fn scale_errors_are_refused() {
     .unwrap_err();
     println!("{big}");
     assert!(
-        matches!(big, Refusal::Scale { scale, .. } if scale > 7.0 && scale < 9.0),
+        matches!(big, Refusal::Scale { scale } if scale > 7.0 && scale < 9.0),
         "{big:?}"
     );
     let small = run(
@@ -2049,4 +2049,232 @@ fn friction_ends_where_the_head_follows_again() {
         ),
         None
     );
+}
+
+/// Shaken hard enough to break free only near its mode, a head shows a peak
+/// that is no resonance's, and the scale is off by less than a sensor's
+/// error. That is friction, with where the peak is, and no word on the
+/// sensor. A sensor that reads eight times too high still is one.
+#[test]
+fn a_response_bent_by_friction_does_not_blame_the_sensor() {
+    let head = Sticky {
+        f: 68.0,
+        zeta: 0.015,
+        fc: 5400.0,
+        slip: None,
+    };
+    let mut r = head.sweep(WIDE, 175.0, None);
+    let e = wide(&r).unwrap_err();
+    println!("{e}");
+    assert!(
+        matches!(e, Refusal::Bent { at, gain } if rel(at, 68.0) < 0.03 && gain > 3.0),
+        "{e:?}"
+    );
+    assert!(!e.to_string().contains("accelerometer"), "{e}");
+    for s in &mut r.accel {
+        *s = s.map(|v| v * 8.0);
+    }
+    let e = wide(&r).unwrap_err();
+    println!("{e}");
+    assert!(
+        matches!(e, Refusal::Scale { scale } if scale > 4.0),
+        "{e:?}"
+    );
+}
+
+/// A recording whose sensor follows the sweep with the gain `h(f)`, no phase.
+fn shaped(h: &dyn Fn(f64) -> f64, band: (f64, f64)) -> Result<AxisResult, Refusal> {
+    let s = Schedule::sweep(band, 21_000.0, 75.0).unwrap();
+    let count = ((s.duration() + 0.5) * FS) as usize;
+    let times: Vec<f64> = (0..count).map(|i| i as f64 / FS).collect();
+    let y: Vec<f64> = times
+        .iter()
+        .map(|t| s.accel_at(*t) * h(s.frequency_at(*t)))
+        .collect();
+    let r = Rec {
+        accel: sense(&y, &Sensor::default()),
+        commanded: times.iter().map(|t| s.accel_at(*t)).collect(),
+        times,
+    };
+    analyse(Axis::X, &r.rec(), &Options::new(band.0, band.1))
+}
+
+/// A band below the mode raises the gain at its bottom: no sensor's error,
+/// but a mode above the range. A head that does not follow there is held.
+#[test]
+fn a_band_below_the_mode_does_not_blame_the_sensor() {
+    let chirp = |a: f64, b: f64| Chirp::new(a, b, 2.0, 6000.0);
+    for (a, b, f) in [(20.0, 40.0, 48.0), (20.0, 40.0, 43.0), (35.0, 45.0, 48.0)] {
+        let plant = Plant::Single { f, zeta: 0.08 };
+        let r = record(plant, &chirp(a, b), &Sensor::default());
+        let e = analyse(Axis::X, &r.rec(), &Options::new(a, b)).unwrap_err();
+        println!("{a} to {b}, mode {f}: {e}");
+        assert!(
+            matches!(
+                e,
+                Refusal::NoResonance {
+                    why: NoMode::Rising { .. },
+                    ..
+                }
+            ),
+            "{e:?}"
+        );
+        let far = Sensor {
+            scale: 8.0,
+            ..Sensor::default()
+        };
+        let e = analyse(
+            Axis::X,
+            &record(plant, &chirp(a, b), &far).rec(),
+            &Options::new(a, b),
+        );
+        assert!(matches!(e, Err(Refusal::Scale { .. })), "{e:?}");
+    }
+    let e = shaped(&|_| 0.7, WIDE).unwrap_err();
+    println!("{e}");
+    assert!(
+        matches!(e, Refusal::Friction { part, .. } if rel(part, 0.7) < 0.03),
+        "{e:?}"
+    );
+}
+
+/// A band that starts at the mode or above it cannot tell the scale: that is
+/// the band's fault, not friction's or the sensor's.
+#[test]
+fn a_band_that_starts_at_or_above_the_mode_does_not_blame_the_sensor() {
+    let run = |a: f64, b: f64| {
+        let plant = Plant::Single {
+            f: 48.0,
+            zeta: 0.08,
+        };
+        let r = record(plant, &Chirp::new(a, b, 2.0, 6000.0), &Sensor::default());
+        analyse(Axis::X, &r.rec(), &Options::new(a, b))
+    };
+    let e = run(45.0, 57.0).unwrap_err();
+    println!("{e}");
+    assert!(
+        matches!(e, Refusal::TooNarrow { at, .. } if rel(at, 48.0) < 0.05),
+        "{e:?}"
+    );
+    for (a, b) in [
+        (46.0, 60.0),
+        (49.0, 80.0),
+        (55.0, 90.0),
+        (75.0, 130.0),
+        (100.0, 150.0),
+    ] {
+        match run(a, b) {
+            Ok(m) => println!("{a} to {b}: {:?}", m.modes[0]),
+            Err(e) => {
+                println!("{a} to {b}: {e}");
+                assert!(!matches!(e, Refusal::Scale { .. }), "{a} to {b}: {e:?}");
+            }
+        }
+    }
+}
+
+/// Where the glide is trusted ([`Glide::sure`]), no resolved result of a head
+/// with friction is far off; stronger shaking with the same glide gives
+/// resolved results that are, which is why they are not trusted.
+#[test]
+fn a_trusted_glide_gives_no_far_off_result() {
+    let worst = |slope: f64| {
+        let mut worst = 0.0f64;
+        for f in [22.0, 30.0, 40.0] {
+            for fc in [5400.0, 12_000.0] {
+                let head = Sticky {
+                    f,
+                    zeta: 0.06,
+                    fc,
+                    slip: None,
+                };
+                if let Ok(a) = wide(&head.sweep(WIDE, slope, DEFAULT_GLIDE))
+                    && !a.unresolved
+                {
+                    worst = worst.max(rel(a.modes[0].frequency, f));
+                }
+            }
+        }
+        worst
+    };
+    let (distance, accel) = DEFAULT_GLIDE.unwrap();
+    let glide = Glide { distance, accel };
+    for slope in [75.0, 107.0] {
+        assert!(glide.sure(slope));
+        let w = worst(slope);
+        println!("{slope}: {w}");
+        assert!(w < 0.03, "{slope}: {w}");
+    }
+    let w = worst(300.0);
+    println!("300: {w}");
+    assert!(!glide.sure(300.0) && w > 0.05, "{w}");
+}
+
+/// The samples at rest before the sweep say whether the sensor is to blame:
+/// one that reads gravity is not, whatever the response; one that does not is.
+#[test]
+fn the_sensor_at_rest_decides_who_is_to_blame() {
+    let resting = |mut r: Rec, scale: f64| {
+        let rest = sense(&[0.0; 320], &Sensor::default());
+        r.accel.splice(0..0, rest);
+        r.commanded.splice(0..0, [0.0; 320]);
+        r.times.splice(0..0, (-320..0).map(|i| f64::from(i) / FS));
+        for a in &mut r.accel {
+            *a = a.map(|v| v * scale);
+        }
+        r
+    };
+    // A head that follows by 0.4 everywhere: read as a sensor's error without
+    // the rest, not with it.
+    let s = Schedule::sweep(WIDE, 21_000.0, 75.0).unwrap();
+    let low = || {
+        let u = |t: f64| s.accel_at(t);
+        let times: Vec<f64> = (0..((s.duration() * FS) as usize))
+            .map(|i| i as f64 / FS)
+            .collect();
+        let y: Vec<f64> = times.iter().map(|t| 0.4 * u(*t)).collect();
+        Rec {
+            accel: sense(&y, &Sensor::default()),
+            commanded: times.iter().map(|t| u(*t)).collect(),
+            times,
+        }
+    };
+    // Below the lowest gain accepted, then within it.
+    let e = wide(&low()).unwrap_err();
+    assert!(matches!(e, Refusal::LowGain { .. }), "{e:?}");
+    let e = wide(&resting(low(), 1.0)).unwrap_err();
+    assert!(matches!(e, Refusal::LowGain { .. }), "{e:?}");
+    let e = shaped(&|_| 0.52, WIDE).unwrap_err();
+    assert!(matches!(e, Refusal::Scale { .. }), "{e:?}");
+    let y = |t: f64| 0.52 * s.accel_at(t);
+    let times: Vec<f64> = (0..((s.duration() * FS) as usize))
+        .map(|i| i as f64 / FS)
+        .collect();
+    let r = Rec {
+        accel: sense(
+            &times.iter().map(|t| y(*t)).collect::<Vec<_>>(),
+            &Sensor::default(),
+        ),
+        commanded: times.iter().map(|t| s.accel_at(*t)).collect(),
+        times,
+    };
+    let e = wide(&resting(r, 1.0)).unwrap_err();
+    println!("{e}");
+    assert!(matches!(e, Refusal::Friction { .. }), "{e:?}");
+    // A sensor that reads an eighth is one, whatever else the data look like.
+    let head = Sticky {
+        f: 48.0,
+        zeta: 0.08,
+        fc: 0.001,
+        slip: None,
+    };
+    for scale in [0.125, 2.0, 8.0] {
+        let e = wide(&resting(head.sweep(WIDE, 75.0, None), scale)).unwrap_err();
+        println!("{e}");
+        assert!(
+            matches!(e, Refusal::Gravity { g } if rel(g, scale) < 0.02),
+            "{e:?}"
+        );
+    }
+    wide(&resting(head.sweep(WIDE, 75.0, None), 1.0)).unwrap();
 }

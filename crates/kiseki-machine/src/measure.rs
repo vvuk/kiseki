@@ -857,6 +857,13 @@ fn measure_command(axis: Axis, q: &MeasureRequest) -> String {
     command
 }
 
+/// Whether a refusal that speaks of the sensor's mounting can come from
+/// friction too: the sensor follows the motion by a part, not at all.
+fn friction_too(r: &resonance::Refusal) -> bool {
+    use resonance::Refusal::{LowGain, NotFollowing};
+    matches!(r, NotFollowing { gain, .. } | LowGain { gain, .. } if *gain > 0.1)
+}
+
 /// What to look at when the next run does not help.
 const STILL_STUCK: &str = "If this message stays, check that the head starts moving without a firm push (a dry or tight rail holds it) and that the belts are tight";
 
@@ -1398,6 +1405,23 @@ impl Machine {
             resonance::Refusal::Friction { at, top, .. } => {
                 let next = self.inner.lock().shake_harder(req, &check, (at, top));
                 MachineError::Resonance(format!("{r}. {next}"))
+            }
+            // Friction too, up to the peak.
+            resonance::Refusal::Bent { at, .. } => {
+                let next = self.inner.lock().shake_harder(req, &check, (at, at));
+                MachineError::Resonance(format!("{r}. {next}"))
+            }
+            // The head follows badly at the bottom of the range, where the
+            // sensor reads something: friction can do that too.
+            _ if friction_too(&r) => {
+                let lo = check.band.0;
+                let next = self
+                    .inner
+                    .lock()
+                    .shake_harder(req, &check, (lo + 5.0, lo + 10.0));
+                with_hint(format!(
+                    "{r}. Friction holding the head can cause this too. {next}"
+                ))
             }
             r => with_hint(r.to_string()),
         })?;
@@ -2091,6 +2115,23 @@ mod shake_tests {
             }
             .sure(108.0)
         );
+    }
+
+    /// K-1407: where the head follows the motion by a part, friction is named
+    /// beside the sensor's mounting; where it does not follow at all, not.
+    #[test]
+    fn friction_is_named_where_the_head_follows_by_a_part() {
+        use resonance::Refusal::{LowGain, NotFollowing};
+        let n = |gain| NotFollowing {
+            gain,
+            residual_percent: 50.0,
+        };
+        assert!(friction_too(&n(0.8)));
+        assert!(friction_too(&LowGain {
+            gain: 0.3,
+            min: 0.5
+        }));
+        assert!(!friction_too(&n(0.0)));
     }
 
     /// The values a printed command sets.

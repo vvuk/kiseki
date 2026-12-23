@@ -338,6 +338,9 @@ start a measurement.
 | `no resonance found`, `does not have the shape of a resonance` | Look at the response. Check for loose parts, and that the sensor is fixed firmly. |
 | `no resonance found`, `the response is flat` | The axis is stiff over this range. Widen it if it can be wider. |
 | `no usable response above` | Check the mounting, and try a higher `max-accel`. |
-| `check the accelerometer's range setting` | If you narrowed the range, the resonance may simply lie above it: measure the full range. |
+| `there is a peak at about … friction bends the response` | The head stuck for part of each shake, so the peak is real but its frequency is not the resonance: it moves with the strength. Set no shaper from it. Run the command the message gives. |
+| `the sweep starts too close to it` | You narrowed the range to just around the resonance. Start lower, best at 5 Hz. |
+| `the accelerometer reads … g at rest` | Before the sweep the sensor did not read gravity, 1 g in total (0.7 to 1.4 g passes). The board file names another chip than the one fitted, or the sensor is faulty. |
+| `the accelerometer reads … times the real acceleration` | The readings are wrong by a factor of about two or more, which no resonance explains. Record the sensor at rest: the axis that points up or down must read about 1 g. If it does not, the board file names another chip than the one fitted, or the sensor is faulty. |
 | `too many lost samples`, `cannot be lined up with the motion` | See [Sample rates on CAN](#sample-rates-on-can). |
 | `an eddy probe calibration session is open` | Run `eddy accept` or `eddy abort` first. |

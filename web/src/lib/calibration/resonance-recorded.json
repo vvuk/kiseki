@@ -1932,7 +1932,7 @@
    "response": {
     "error": {
      "code": "refused",
-     "message": "resonance measurement: measured scale is 0.03 times what the fitted resonance explains (accepted 0.8 to 1.25): check the accelerometer's range setting",
+     "message": "resonance measurement: there is a peak at about 47 Hz, but the sweep starts too close to it, at 44 Hz, to pin the resonance down: measure from a lower frequency, best from 5 Hz",
      "summary": null
     }
    }
@@ -1944,7 +1944,7 @@
     "result": {
      "x": {
       "cleared": false,
-      "error": "resonance measurement: measured scale is 0.03 times what the fitted resonance explains (accepted 0.8 to 1.25): check the accelerometer's range setting",
+      "error": "resonance measurement: there is a peak at about 47 Hz, but the sweep starts too close to it, at 44 Hz, to pin the resonance down: measure from a lower frequency, best from 5 Hz",
       "result": {
        "alignment_ms": 1.5033334475137774,
        "axis": "x",
@@ -2725,7 +2725,7 @@
    "seq": 22,
    "t_s": 120.670855581,
    "level": "info",
-   "message": "resonance: ended: resonance measurement: measured scale is 0.03 times what the fitted resonance explains (accepted 0.8 to 1.25): check the accelerometer's range setting",
+   "message": "resonance: ended: resonance measurement: there is a peak at about 47 Hz, but the sweep starts too close to it, at 44 Hz, to pin the resonance down: measure from a lower frequency, best from 5 Hz",
    "progress": "resonance"
   }
  ],

@@ -387,6 +387,13 @@ describe('resonance section', () => {
     expect(p.q('config-x')).toBeNull();
   });
 
+  it('a response bent by friction leads to the fields too, a narrow sweep does not', async () => {
+    const bent = await page(await rig(state(), lastWith({ error: 'there is a peak at about 68 Hz (4.1 times the motors\' motion), but friction bends the response, so ...' })));
+    expect(bent.q('stuck-x')).not.toBeNull();
+    const narrow = await page(await rig(state(), lastWith({ error: 'there is a peak at about 47 Hz, but the sweep starts too close to it, at 44 Hz, ...' })));
+    expect(narrow.q('stuck-x')).toBeNull();
+  });
+
   it('too weak to overcome friction: leads to the strength', async () => {
     const p = await page(await rig(state(), lastWith({ error: 'the shaking was too weak to overcome friction: at 45 Hz ...' })));
     expect(p.q('stuck-x')!.textContent).toContain('Range and strength');

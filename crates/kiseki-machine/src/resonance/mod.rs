@@ -43,7 +43,8 @@
 //!    or a mode above the range.
 //! 6. **Scale**: `g1 = g0 / g_model`, `g_model` the same rms gain of the
 //!    fitted model at unit scale over the same band; refused outside 0.8
-//!    to 1.25.
+//!    to 1.25. Far outside, in `g0` too, the sensor is wrong ([`misread`]);
+//!    else the response is bent, which friction does.
 //! 7. **Scoring** of `zv`, `mzv`, `zvd` (`score`): the
 //!    predicted remaining vibration, the position ringing a shaper leaves
 //!    after a corner on the fitted modes (each weighted by its share of the
@@ -163,6 +164,36 @@ const FRICTION_WIDTH: f64 = 6.0;
 const FRICTION_RISE: f64 = 1.15;
 /// Hz.
 const FRICTION_F_MIN: f64 = 10.0;
+
+/// A sensor read at the wrong range or as the wrong chip is off by a factor of
+/// 2 or more; its own tolerance and friction by less than this.
+const MISREAD: f64 = 1.8;
+
+/// Whether both gains are off by a sensor's error, the same way.
+fn misread(a: f64, b: f64) -> bool {
+    a.min(b) > MISREAD || a.max(b) < 1.0 / MISREAD
+}
+
+/// The reading at rest, in g, of a sound sensor: gravity is 1 g, and its own
+/// offset (up to about 0.25 g) and scale error stay inside this; a range or
+/// chip read wrongly is off by a factor of 2 or more, outside it.
+const REST_SOUND: std::ops::RangeInclusive<f64> = 0.7..=1.4;
+
+/// Fewest samples at rest before the sweep to judge the sensor by.
+const REST_MIN: usize = 100;
+
+/// Standard gravity, mm/s².
+const G_MM_S2: f64 = 9806.65;
+
+/// The total reading of the samples at rest before the sweep, in g; `None`
+/// where there are too few.
+fn gravity_at_rest(rec: &Recording<'_>) -> Option<f64> {
+    let n = rec.commanded.iter().take_while(|u| **u == 0.0).count();
+    let rest = rec.accel.get(..n).filter(|r| r.len() >= REST_MIN)?;
+    let mean =
+        [0, 1, 2].map(|i| rest.iter().map(|s| s[i]).sum::<f64>() / rest.len() as f64 / G_MM_S2);
+    Some(mean.iter().map(|v| v * v).sum::<f64>().sqrt()).filter(|g| g.is_finite())
+}
 
 /// The highest gain within this many bins of the last usable one: the
 /// response is still rising there.
@@ -325,7 +356,7 @@ pub enum Refusal {
     },
     /// The sensor follows along a clear direction, but at too low a gain.
     #[error(
-        "accelerometer follows the motion at only {gain:.2} of the commanded acceleration (at least {min} needed): check the sensor's range setting and that it is fixed rigidly to what the axis moves"
+        "accelerometer follows the motion at only {gain:.2} of the commanded acceleration (at least {min} needed): check that the sensor is fixed rigidly to what the axis moves, and that this moves freely"
     )]
     LowGain {
         /// `g0`.
@@ -365,17 +396,43 @@ pub enum Refusal {
         /// What the response looks like.
         why: NoMode,
     },
-    /// The low-frequency gain disagrees with the fitted mode.
+    /// The sensor's readings are off by a factor that no response explains.
     #[error(
-        "measured scale is {scale:.2} times what the fitted resonance explains (accepted {min} to {max}): check the accelerometer's range setting"
+        "the accelerometer reads {scale:.1} times the real acceleration: record it at rest (`ks accel record NAME`), where the axis that points up or down must read 1 g; if it does not, the board file names another chip than the one fitted, or the sensor is faulty"
     )]
     Scale {
-        /// `g1`.
+        /// `g1`, without a mode `g0`.
         scale: f64,
-        /// Lowest accepted.
-        min: f64,
-        /// Highest accepted.
-        max: f64,
+    },
+    /// The sensor does not read gravity at rest.
+    #[error(
+        "the accelerometer reads {g:.2} g at rest, where gravity is 1 g: the board file names another chip than the one fitted, or the sensor is faulty"
+    )]
+    Gravity {
+        /// The total reading at rest, g.
+        g: f64,
+    },
+    /// There is a peak, and the band starts too close below it to tell the
+    /// gain at rest.
+    #[error(
+        "there is a peak at about {at:.0} Hz, but the sweep starts too close to it, at {f_min:.0} Hz, to pin the resonance down: measure from a lower frequency, best from 5 Hz"
+    )]
+    TooNarrow {
+        /// Where the response is highest, Hz.
+        at: f64,
+        /// Where the band starts, Hz.
+        f_min: f64,
+    },
+    /// There is a peak, and the response around and below it is not that of
+    /// a resonance: friction bends it.
+    #[error(
+        "there is a peak at about {at:.0} Hz ({gain:.1} times the motors' motion), but friction bends the response, so the resonance could not be pinned down. The peak moves with how hard the axis is shaken: do not set a shaper from it"
+    )]
+    Bent {
+        /// Where the response is highest, Hz.
+        at: f64,
+        /// `|H|` there.
+        gain: f64,
     },
 }
 
@@ -733,6 +790,35 @@ pub fn analyse_keeping(
     opts: &Options,
     response: &mut Option<Plot>,
 ) -> Result<AxisResult, Refusal> {
+    let rest = gravity_at_rest(rec);
+    let sound = rest.map(|g| REST_SOUND.contains(&g));
+    analyse_sensor(axis, rec, opts, response, sound == Some(true)).map_err(|e| match (e, rest) {
+        // A sensor that does not read gravity is to blame for what the
+        // response looks like.
+        (
+            Refusal::NotFollowing { .. }
+            | Refusal::LowGain { .. }
+            | Refusal::Scale { .. }
+            | Refusal::Friction { .. }
+            | Refusal::Bent { .. }
+            | Refusal::TooNarrow { .. }
+            | Refusal::NoResonance { .. }
+            | Refusal::NoUsableResponse { .. },
+            Some(g),
+        ) if sound == Some(false) => Refusal::Gravity { g },
+        (e, _) => e,
+    })
+}
+
+/// [`analyse_keeping`]; `sound`: the sensor read gravity at rest, so it is
+/// not blamed for the response.
+fn analyse_sensor(
+    axis: Axis,
+    rec: &Recording<'_>,
+    opts: &Options,
+    response: &mut Option<Plot>,
+    sound: bool,
+) -> Result<AxisResult, Refusal> {
     if axis == Axis::Z {
         return Err(Refusal::Axis("Z"));
     }
@@ -958,25 +1044,31 @@ pub fn analyse_keeping(
     let modes = found.modes;
     let (s_lo, s_hi) = opts.scale_range;
     let (Some(main), Some(joint)) = (modes.first().copied(), found.joint) else {
-        // No mode: a gain far off 1 at low frequency says why (a wrong
-        // range setting gives 8 or 1/8 and no fit of the mode family);
-        // usable bins that stop early say the sensor stopped following;
-        // otherwise the response is clean and has no peak.
+        // No mode: a gain far off at low frequency says why. A mode just
+        // above the band raises it, but by no more than one at its top
+        // would; one below the band can do anything, and then the response
+        // does not rise to the top. Below 1 the head did not follow the motors, which it does
+        // below any mode, so friction held it (not in a band that starts
+        // high, perhaps above one). Usable bins that stop early say the
+        // sensor stopped following; otherwise the response is clean and has
+        // no peak.
         let above = used.iter().map(|u| u.f).fold(f_min, f64::max);
-        return Err(if !(s_lo..=s_hi).contains(&g0) {
-            Refusal::Scale {
-                scale: g0,
-                min: s_lo,
-                max: s_hi,
+        let rise = 1.0 / (1.0 - (o_hi / f_max).min(0.9).powi(2));
+        let why = NoMode::of(&used, opts, f_max);
+        let low = f_min <= FRICTION_F_MIN;
+        let below = g0 > 1.0 && matches!(why, NoMode::Rising { .. });
+        return Err(if !sound && misread(g0, g0 / rise) && (low || below) {
+            Refusal::Scale { scale: g0 }
+        } else if g0 < s_lo && low {
+            Refusal::Friction {
+                at: (f_min + o_hi) / 2.0,
+                part: g0,
+                top: o_hi,
             }
         } else if above < f_max - COVERAGE_GAP * (f_max - f_min) {
             Refusal::NoUsableResponse { above }
         } else {
-            Refusal::NoResonance {
-                f_min,
-                f_max,
-                why: NoMode::of(&used, opts, f_max),
-            }
+            Refusal::NoResonance { f_min, f_max, why }
         });
     };
 
@@ -989,10 +1081,17 @@ pub fn analyse_keeping(
         .sqrt();
     let g1 = g0 / g_model;
     if !(g1 >= s_lo && g1 <= s_hi) {
-        return Err(Refusal::Scale {
-            scale: g1,
-            min: s_lo,
-            max: s_hi,
+        let top = used.iter().filter(|u| u.f > o_hi);
+        return Err(match top.max_by(|a, b| a.gain.total_cmp(&b.gain)) {
+            // So near the mode a small misfit is a large scale.
+            Some(p) if f_min > FRICTION_F_MIN && p.f < 2.0 * f_min => {
+                Refusal::TooNarrow { at: p.f, f_min }
+            }
+            Some(p) if sound || !misread(g0, g1) => Refusal::Bent {
+                at: p.f,
+                gain: p.gain,
+            },
+            _ => Refusal::Scale { scale: g1 },
         });
     }
 
