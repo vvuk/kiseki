@@ -16,7 +16,7 @@
 //! | `PAUSE` | `job.pause` |
 //! | `RESUME` | `job.resume` |
 //! | `CANCEL_PRINT` | `job.cancel` |
-//! | `M112` | `estop` |
+//! | `M112` | `estop`, at once: nothing else of the script runs |
 //! | `RESTART` | `config.reload` |
 //! | `FIRMWARE_RESTART` | `machine.recover`, then `session.reconnect` |
 //! | `SDCARD_PRINT_FILE FILENAME="x"` | `job.start` (what Moonraker's `printer.print.start` sends) |
@@ -159,7 +159,7 @@ pub fn step(line: &str) -> Step {
         "PAUSE" => Step::Pause,
         "RESUME" => Step::Resume,
         "CANCEL_PRINT" => Step::Cancel,
-        "M112" => Step::Estop,
+        _ if kiseki_api::is_m112(line) => Step::Estop,
         "RESTART" => Step::Restart,
         "FIRMWARE_RESTART" => Step::FirmwareRestart,
         "SDCARD_PRINT_FILE" => match param(line, "FILENAME") {
@@ -270,14 +270,19 @@ pub fn calls_of(
     })
 }
 
-/// Every call a script makes, in order.
+/// Every call a script makes, in order. A script with an `M112` anywhere is
+/// the emergency stop alone: it does not wait for the lines before it.
 pub fn calls(
     script: &str,
     motors_released: bool,
     job: Option<&str>,
 ) -> Result<Vec<kiseki_api::Call>, String> {
+    let steps = steps(script);
+    if steps.contains(&Step::Estop) {
+        return Ok(vec![kiseki_api::Call::Estop]);
+    }
     let mut out = Vec::new();
-    for step in steps(script) {
+    for step in steps {
         out.extend(calls_of(&step, motors_released, job)?);
     }
     Ok(out)
@@ -305,7 +310,9 @@ mod tests {
         assert_eq!(step("PAUSE"), Step::Pause);
         assert_eq!(step("resume"), Step::Resume);
         assert_eq!(step(" Cancel_Print "), Step::Cancel);
-        assert_eq!(step("M112"), Step::Estop);
+        for l in ["M112", "m112 ; now", "M112;now", "N3 M112*36"] {
+            assert_eq!(step(l), Step::Estop, "{l}");
+        }
         assert_eq!(step("RESTART"), Step::Restart);
         assert_eq!(step("FIRMWARE_RESTART"), Step::FirmwareRestart);
         assert_eq!(step("SDCARD_RESET_FILE"), Step::Nothing);
@@ -358,7 +365,14 @@ mod tests {
             calls_of(&Step::Print("a.gcode".into()), false, None).unwrap()[0].method(),
             "job.start"
         );
-        assert_eq!(calls_of(&Step::Estop, false, None).unwrap()[0], Call::Estop);
+        assert_eq!(
+            super::calls(
+                "G28\nBED_MESH_PROFILE SAVE=a\nm112 ; stop\nM105",
+                false,
+                None
+            ),
+            Ok(vec![Call::Estop])
+        );
         assert_eq!(
             calls_of(&Step::Restart, false, None).unwrap()[0],
             Call::ConfigReload

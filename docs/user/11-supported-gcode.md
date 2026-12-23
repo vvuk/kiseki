@@ -18,8 +18,8 @@ skipped silently.
 | extended command | A name such as `BED_MESH_CALIBRATE` and `KEY=value` parameters, in any case. A value with spaces goes in double quotes. |
 
 A command accepts only the words listed for it, so `G1 X10 Q5` is
-refused with ``G1: unsupported word `Q` ``. Six commands ignore extra
-words instead: `M82`, `M83`, `M18`, `M84`, `M114` and `M400`. `M84 X`
+refused with ``G1: unsupported word `Q` ``. Seven commands ignore extra
+words instead: `M82`, `M83`, `M18`, `M84`, `M112`, `M114` and `M400`. `M84 X`
 therefore releases every motor, not only X.
 
 ## Motion
@@ -106,10 +106,11 @@ both. The settings are the extruder's `retraction` block
 * Homing Z, probing and `FORCE_MOVE` on Z forget the hop. `M18`, `M84`,
   `M999`, an abort, a fault and the end of a print forget both.
 
-## Motors and recovery
+## Motors, the emergency stop and recovery
 
 | command | parameters | effect |
 |---|---|---|
+| `M112` | | The emergency stop; see [Emergency stop](#emergency-stop). |
 | `M17` | | Enable every motor. If they are on, first wait for queued moves. |
 | `M18`, `M84` | | Release every motor after the queued moves. Homing is lost. |
 | `M999` | | Recover from a fault. It does not clear an emergency stop; use `recover`. |
@@ -117,6 +118,20 @@ both. The settings are the extruder's `retraction` block
 
 > **Warning:** `FORCE_MOVE` moves exactly as far as you say, with no
 > limit and no endstop. It exists to bring an unhomed Z down to the bed.
+
+### Emergency stop
+
+`M112` is the [emergency stop](06-running-kiseki.md#faults-and-the-emergency-stop),
+the same as `ks estop`: every heater off and every board halted at once,
+latched until `recover`. `M999` does not clear it.
+
+* Sent as a console line, it is taken at once, whatever runs or waits.
+* In a print file, a macro or a batch, it stops as soon as Kiseki reads
+  the line. Kiseki reads ahead of the motion, so moves before it that
+  have not run yet are dropped. If they must finish first, put `M400`
+  before it.
+* Anything else on the line is ignored, and no `--unknown` policy skips
+  it.
 
 ### Driver fields
 
@@ -245,7 +260,7 @@ reached and including any time paused. In a print, a failed wait fails
 the print.
 
 `TURN_OFF_HEATERS` is not an emergency stop. It neither stops motion nor
-latches, and the next line can heat again. Use `estop` to stop
+latches, and the next line can heat again. Use `estop` or `M112` to stop
 everything.
 
 After `TURN_OFF_HEATERS` or `M104 S0` the hotend has no target, and an

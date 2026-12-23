@@ -879,6 +879,15 @@ and a machine that appears at bring-up is halted at once. The latch is
 kept on disk (`estop-latched` in the printer's state directory), so it
 spans restarts. SIGUSR1 is an emergency stop too.
 
+So is the G-code `M112`, in one of two ways. A `gcode.run` with that line
+(`Call::is_estop`) is taken by the intake as an `estop`, before any check
+that queues, injects or refuses a line. An `M112` that an interpreter
+reaches, in a file, a macro, a batch or a session, calls
+`Machine::emergency_stop`: it tells the daemon, which put a notice there at
+bring-up (`Machine::set_stop_notice`), and halts the machine itself. The
+notice goes through the inbox, and the intake does the rest of the stop,
+the latch included.
+
 ### Console lines during a print
 
 While a job runs, the command thread is inside `Job::run`, so a
@@ -1379,7 +1388,7 @@ target `kiseki_cli` holds the client, the console runner
 
 `ks console` keeps one connection open. While a line waits for its
 answer, a typed immediate word (`estop`, `abort`, `pause`, `cancel` and a
-few others) is sent at once on the same connection, and the intake
+few others, and the G-code `M112`) is sent at once on the same connection, and the intake
 answers it without the queue. Ctrl-C sends `machine.abort`. The console
 runner drives a front end through the `Front` trait: plain lines for a
 pipe, the line editor for a terminal, or `ks-tui`'s screen.

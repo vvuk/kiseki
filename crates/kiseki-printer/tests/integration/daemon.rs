@@ -681,6 +681,99 @@ fn estop_during_a_print_and_while_paused() {
     r.sleep(1000);
 }
 
+/// Faulted by an `M112` and latched: `M999` does not clear it, `recover`
+/// does.
+fn assert_stopped_by_m112(c: &LocalClient) {
+    let d = c.state().unwrap();
+    assert_eq!(d.summary, Summary::Faulted, "{d:?}");
+    assert_eq!(
+        machine(&d).reason.as_deref(),
+        Some("emergency stop (M112)"),
+        "{d:?}"
+    );
+    assert!(d.heaters.iter().all(|h| h.target == 0.0), "{:?}", d.heaters);
+    gcode(c, "M999").unwrap_err();
+    assert_eq!(c.state().unwrap().summary, Summary::Faulted);
+    c.call(Call::MachineRecover).unwrap();
+    assert_eq!(c.state().unwrap().summary, Summary::Idle);
+}
+
+/// A typed `M112` is an `estop`: never behind the running line or the
+/// queue, whatever runs.
+#[test]
+fn m112_on_the_console_is_an_estop() {
+    let (r, c) = Rig::up(70, &[("ring.gcode", &program(1))]);
+    let other = r.client();
+    let m112 = |l: &str| {
+        let t0 = r.clock.now();
+        let v = gcode(&other, l).unwrap();
+        let took = r.clock.elapsed(t0);
+        assert!(took <= Duration::from_millis(100), "{took:?}");
+        assert!(v.machine.starts_with("faulted"), "{v:?}");
+        assert!(v.output[0].contains("emergency stop"), "{v:?}");
+    };
+    // A move runs and a line waits behind it.
+    home(&c);
+    gcode(&c, "M104 S50").unwrap();
+    let run = |l: &str| c.send(Call::GcodeRun(GcodeRunParams { line: l.into() }));
+    let (mv, waits) = (run("G1 X200 Y200 F600"), run("M105"));
+    r.sleep(2000);
+    m112("M 112");
+    assert_eq!(answer(&c, mv, 5).unwrap_err().code, ErrorCode::Fault);
+    assert_eq!(answer(&c, waits, 5).unwrap_err().code, ErrorCode::Cancelled);
+    assert_stopped_by_m112(&c);
+    // While a file prints, where other lines go to the job.
+    start(&c, "ring.gcode").unwrap();
+    wait(&c, 600, |d| job_line(d) > 30);
+    m112("N7 m112 ; now");
+    let d = wait(&c, 5, |d| d.job.is_none());
+    assert_eq!(d.last_job.unwrap().status.state, "failed");
+    assert_stopped_by_m112(&c);
+    // Again while stopped: another stop, as `estop`.
+    m112("M112");
+    m112("M112");
+    assert_stopped_by_m112(&c);
+    // Taken beyond the bound of waiting requests.
+    let bound = kiseki_printer::core::INBOX_BOUND;
+    let ids: Vec<u64> = (0..bound + 1).map(|_| c.send(Call::StateGet)).collect();
+    let stop = run("M112");
+    for id in ids {
+        let _ = answer(&c, id, 5);
+    }
+    answer(&c, stop, 5).unwrap();
+    assert_stopped_by_m112(&c);
+}
+
+/// `M112` in a print file stops when the line is read, with moves before it
+/// still queued, and latches; in a batch the same.
+#[test]
+fn m112_in_a_file_or_a_batch_is_an_estop() {
+    let file = "G28\nM104 S50\nG1 X20 Y20 F6000\nG1 X200 Y200 F600\nM112\nG1 X20 Y20\n";
+    let (r, c) = Rig::up(71, &[("stop.gcode", file)]);
+    c.call(Call::MachineEnable).unwrap();
+    start(&c, "stop.gcode").unwrap();
+    let d = wait(&c, 600, |d| {
+        d.summary == Summary::Faulted && d.job.is_none()
+    });
+    let last = d.last_job.as_ref().unwrap().status.clone();
+    assert_eq!(last.state, "failed");
+    assert!(last.reason.as_deref().unwrap().contains("M112"), "{last:?}");
+    let at = r.sim.lock().unwrap().as_ref().unwrap().toolhead();
+    assert!(at[0] < 190.0, "the queued move did not run out: {at:?}");
+    assert_stopped_by_m112(&c);
+
+    home(&c);
+    let id = c.send(Call::GcodeBatch(kiseki_api::GcodeBatchParams {
+        lines: ["M104 S50", "G1 X200 F600", "M112", "M105"]
+            .map(String::from)
+            .to_vec(),
+        stats: false,
+    }));
+    let v = answer(&c, id, 60).unwrap();
+    assert_eq!(v["failed"]["line"], 3, "{v}");
+    assert_stopped_by_m112(&c);
+}
+
 /// `estop` before the machine exists is remembered and acted on as soon
 /// as bring-up ends.
 #[test]

@@ -201,7 +201,7 @@ goes to the daemon as Kiseki G-code.
 |---|---|
 | `PAUSE`, `RESUME`, `CANCEL_PRINT` | pauses, resumes or cancels the print |
 | `SDCARD_PRINT_FILE FILENAME=<file>` | starts printing the file |
-| `M112` | the emergency stop |
+| `M112` | the emergency stop, at once: nothing else in the same script runs |
 | `RESTART` | reloads the printer config |
 | `FIRMWARE_RESTART` | clears a fault and brings the session up again |
 | `EXCLUDE_OBJECT NAME=<name>` | excludes the object |

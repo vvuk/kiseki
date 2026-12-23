@@ -811,7 +811,7 @@ pub enum Call {
     /// running or starting. Served off the intake thread.
     FilesDelete(FilesDeleteParams),
     /// `gcode.run` -> [`OutputResult`]: one console line, answered when
-    /// its motion has finished.
+    /// its motion has finished. The line `M112` is an `estop`.
     GcodeRun(GcodeRunParams),
     /// `gcode.batch` -> [`BatchResult`]: console lines as ONE queued
     /// command with continuous lookahead across them (no print job); stops
@@ -1131,7 +1131,60 @@ pub const METHODS: [(&str, Class); 69] = [
     ("ext.state.set", Class::Immediate),
 ];
 
+/// Whether a G-code line is `M112`, the emergency stop: whatever follows the
+/// number (`M112 now`, `M112S1`), with a line number, comments, a checksum
+/// and space as on any line (`N5 M 112`). For what must know the command
+/// before the line is run: a stop never waits behind other lines. The parser
+/// is `kiseki-gcode`'s; a test there compares the two.
+pub fn is_m112(line: &str) -> bool {
+    /// Without leading space and `( ... )` comments.
+    fn skip(mut s: &str) -> &str {
+        loop {
+            s = s.trim_start_matches(|c: char| c.is_whitespace() || c == ')');
+            match s.strip_prefix('(') {
+                Some(comment) => s = comment.split_once(')').map_or("", |(_, rest)| rest),
+                None => return s,
+            }
+        }
+    }
+    let mut s = skip(line);
+    if let Some(n) = s.strip_prefix(['N', 'n'])
+        && n.starts_with(|c: char| c.is_ascii_digit())
+    {
+        s = skip(n.trim_start_matches(|c: char| c.is_ascii_digit() || c == ')'));
+    }
+    let Some(s) = s.strip_prefix(['M', 'm']) else {
+        return false;
+    };
+    // The rest without comments; `;` and the checksum end the line.
+    let (mut text, mut comment) = (String::new(), false);
+    for c in s.chars() {
+        match c {
+            ')' => comment = false,
+            _ if comment => {}
+            '(' => comment = true,
+            ';' | '*' => break,
+            c => text.push(c),
+        }
+    }
+    let text = text.trim_start();
+    let rest = text.trim_start_matches(|c: char| c.is_ascii_digit());
+    // `M112_X` is a name, `M112.1` another number.
+    text[..text.len() - rest.len()].parse::<u32>() == Ok(112) && !rest.starts_with(['_', '.'])
+}
+
 impl Call {
+    /// Whether this is an emergency stop: `estop`, or `gcode.run` with the
+    /// line `M112`. The daemon takes it in every state, ahead of everything
+    /// else.
+    pub fn is_estop(&self) -> bool {
+        match self {
+            Self::Estop => true,
+            Self::GcodeRun(p) => is_m112(&p.line),
+            _ => false,
+        }
+    }
+
     /// The method name.
     pub fn method(&self) -> &'static str {
         match self {

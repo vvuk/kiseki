@@ -1227,6 +1227,7 @@ pub struct Machine {
     cleared_faults: Vec<ClearedFault>,
     warnings: Vec<String>,
     recover_gate: std::sync::Mutex<Option<RecoverGate>>,
+    stop_notice: std::sync::Mutex<Option<StopNotice>>,
 }
 
 /// A halt requested and not yet run (the halt-pending marker), kept apart
@@ -1317,6 +1318,10 @@ impl Drop for HaltPendingHold {
 /// Asked by [`Machine::recover`] under the machine lock before it clears a
 /// fault ([`Machine::set_recover_gate`]). Must not block.
 pub type RecoverGate = Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// Told of an emergency stop that a command of the machine's own user asks
+/// for ([`Machine::set_stop_notice`]). Must not block.
+pub type StopNotice = Arc<dyn Fn() + Send + Sync>;
 
 /// A fault a device still held from an earlier session, cleared by
 /// [`Machine::connect`].
@@ -2032,6 +2037,7 @@ impl Machine {
             cleared_faults,
             warnings,
             recover_gate: std::sync::Mutex::new(None),
+            stop_notice: std::sync::Mutex::new(None),
         })
     }
 
@@ -2048,6 +2054,16 @@ impl Machine {
             .recover_gate
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = gate;
+    }
+
+    /// Install what [`Machine::emergency_stop`] tells before it halts: an
+    /// owner that latches its emergency stop (the daemon) latches this one
+    /// too.
+    pub fn set_stop_notice(&self, notice: Option<StopNotice>) {
+        *self
+            .stop_notice
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = notice;
     }
 
     /// [`Machine::connect`] then [`Machine::configure`], then the host-loss
@@ -4405,6 +4421,21 @@ impl Machine {
         g.fault(reason.to_string());
         // The lock is released before the marker is lowered (drop order:
         // `g` first, then `_pending`).
+    }
+
+    /// An emergency stop asked for by G-code (`M112` in a file, a macro or
+    /// a batch): the owner is told ([`Machine::set_stop_notice`]), then
+    /// [`Machine::halt`], with its precondition.
+    pub fn emergency_stop(&self, reason: &str) {
+        let notice = self
+            .stop_notice
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(tell) = notice {
+            tell();
+        }
+        self.halt(reason);
     }
 
     /// The longest time any caller has held the machine lock since the

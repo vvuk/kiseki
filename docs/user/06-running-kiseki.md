@@ -99,6 +99,8 @@ it. `M999` does not clear it, so a G-code file cannot undo a stop. You can
 send it from every client:
 
 * `ks estop`, on the computer that runs the daemon;
+* the G-code `M112`, on any console, in a print file or in a macro
+  ([Emergency stop](11-supported-gcode.md#emergency-stop));
 * the **EMERGENCY STOP** button of the web interface, **STOP** on a
   phone ([The emergency stop](07-web-interface.md#the-emergency-stop));
 * Ctrl-\ pressed twice in `ks-tui`
@@ -308,7 +310,7 @@ you type next is handled as follows:
 
 | command | while another line runs |
 |---|---|
-| `estop`, `abort` | Sent at once, and never held. |
+| `estop`, `M112`, `abort` | Sent at once, and never held. |
 | `skip-dwell`, `clear-queue`, `pause`, `resume`, `cancel` | Sent at once. |
 | `heater set`, `heater off`, `fan set`, `speed`, `flow` | Sent at once, and the console waits for the answer. |
 | anything else, G-code included | Waits until the running line has ended. |
@@ -433,6 +435,7 @@ these lines:
 
 | line | effect |
 |---|---|
+| `M112` | The emergency stop. |
 | `M104 S..`, `M140 S..`, `SET_HEATER_TEMPERATURE ...` | The heater target changes at once. |
 | `M106 S..`, `M107`, `SET_FAN_SPEED ...` | The fan changes at once. |
 | `M220 S..`, `M221 S..` | The speed and flow factors change from the next move the printer plans. Motion already queued keeps the old value: about 2 s of it, or, when the moves are long and slow, the next few moves, which can be tens of seconds. |

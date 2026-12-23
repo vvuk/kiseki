@@ -98,3 +98,8 @@ export function complete(text: string, names: string[]): { text: string; candida
   for (const h of hits) while (!h.toUpperCase().startsWith(p.toUpperCase())) p = p.slice(0, -1);
   return { text: p.length >= word.length ? p : text.trim(), candidates: hits };
 }
+
+/** Whether a typed line is `M112`, the emergency stop. */
+export function isStop(line: string): boolean {
+  return /^\s*(n\d+\s*)?m\s*0*112(?![\d._])/i.test(line);
+}

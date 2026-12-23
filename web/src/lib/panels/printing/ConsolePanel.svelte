@@ -23,7 +23,7 @@
   import { clock, dash } from '../../monitor/format';
   import Aside from '../Aside.svelte';
   import LockLine from './LockLine.svelte';
-  import { complete, readHistory, Recall, remember } from './console-history';
+  import { complete, isStop, readHistory, Recall, remember } from './console-history';
   import type { PanelProps } from '../types';
   import type { ConsoleRow } from '../../shell/app.svelte';
   import type { DaemonObj, Event, Summary } from '../../api/types';
@@ -125,17 +125,21 @@
   /** The history line put in the field (Up or Down), while it is there
    *  unchanged: Esc drops it. */
   let recalled = $state<string | null>(null);
+  /** Why Send does nothing. The emergency stop is sent whatever the page
+   *  knows of the state, as the button is (the daemon reads the line). */
+  const held = $derived(isStop(line) ? null : blocked);
   function submit(e: SubmitEvent) {
     e.preventDefault();
     const text = line.trim();
-    if (!text || blocked) return;
+    if (!text || held) return;
     history = remember(history, text);
     recall = new Recall(history);
     line = '';
     candidates = [];
     recalled = null;
     toBottom();
-    void app.send(text);
+    // A stop past the lock is the button's: it says loudly when it fails.
+    void (blocked ? app.estop() : app.send(text));
   }
   // Esc in the line (stage 4 review finding 2): first it drops what the
   // field is in the middle of (a history line recalled and unchanged, the
@@ -219,7 +223,7 @@
   </div>
 
   {#if inJob}
-    <p class="hint" data-testid="console-joblist">During the job: only heater, fan, factor, offset, object and LED lines (M104, M140, M106, M220, SET_FAN_SPEED …); moves and waits are refused.</p>
+    <p class="hint" data-testid="console-joblist">During the job: only heater, fan, factor, offset, object and LED lines (M104, M140, M106, M220, SET_FAN_SPEED …) and the emergency stop M112; moves and waits are refused.</p>
   {/if}
 
   <div class="logwrap">
@@ -292,7 +296,7 @@
       spellcheck="false"
       data-testid="console-input"
     />
-    <button class="btn" type="submit" disabled={blocked !== null || !line.trim()} aria-describedby={blocked ? `${uid}-lock` : undefined} title={blocked ?? (why.tuneLine && inJob ? 'Sent to the job: refused unless on its allow-list' : 'Send the line')} data-testid="console-send">Send</button>
+    <button class="btn" type="submit" disabled={held !== null || !line.trim()} aria-describedby={held ? `${uid}-lock` : undefined} title={held ?? (why.tuneLine && inJob ? 'Sent to the job: refused unless on its allow-list' : 'Send the line')} data-testid="console-send">Send</button>
   </form>
 </div>
 

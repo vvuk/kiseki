@@ -789,7 +789,7 @@ const OVERFLOW_ESTOP_WAIT: Duration = Duration::from_secs(5);
 /// A Unix connection beyond [`MAX_CONNECTIONS`], on the accept thread: it
 /// gets the hello and may send ONE request of at most
 /// [`OVERFLOW_MAX_REQUEST`] bytes, complete within [`OVERFLOW_READ`] of
-/// the accept. An `estop` is honoured and answered as usual (so idle
+/// the accept. An `estop` (or `M112`) is honoured and answered as usual (so idle
 /// connections can never keep a new client from stopping the printer,
 /// DECIDED 2026-11-30); anything else, or nothing, is answered `busy`
 /// ("too many connections"). Then the connection is closed. Bounded: the
@@ -811,7 +811,7 @@ fn overflow_conn(h: &DaemonHandle, mut s: UnixStream, max: usize) {
     let got = flush(&mut s).is_ok() && read_line_by(&mut s, deadline, &mut line);
     let text = String::from_utf8_lossy(&line);
     match kiseki_api::parse_request(text.trim()) {
-        Ok((_, kiseki_api::Call::Estop)) if got => {
+        Ok((_, call)) if got && call.is_estop() => {
             h.submit_text(id, text.trim().to_string());
             out.wait_responses_for(1, OVERFLOW_ESTOP_WAIT);
             let _ = flush(&mut s);

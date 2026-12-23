@@ -723,7 +723,11 @@ fn a_queued_job_is_cancelled_by_cancel_or_an_emergency_stop() {
     let c = r.client();
     idle(&c);
     let h = r.daemon.as_ref().unwrap().handle();
-    for by_estop in [false, true] {
+    let m112 = Call::GcodeRun(kiseki_api::GcodeRunParams {
+        line: "M112".into(),
+    });
+    for stop in [None, Some(Call::Estop), Some(m112)] {
+        let by_estop = stop.is_some();
         let p = plan(&c, "main").unwrap();
         h.hold_commands(true);
         let id = c.send(Call::Setup(SetupCall::FlashStart(FlashStartParams {
@@ -735,8 +739,8 @@ fn a_queued_job_is_cancelled_by_cancel_or_an_emergency_stop() {
         });
         assert_eq!(j.phase, FlashPhase::Queued);
         assert!(j.cancellable);
-        if by_estop {
-            c.call(Call::Estop).unwrap();
+        if let Some(stop) = stop {
+            c.call(stop).unwrap();
         } else {
             let x: FlashJob = call(
                 &c,
@@ -757,7 +761,10 @@ fn a_queued_job_is_cancelled_by_cancel_or_an_emergency_stop() {
             r.calls().iter().all(|a| a.last().unwrap() == "--dry-run"),
             "the tool's flash never ran"
         );
-        if !by_estop {
+        if by_estop {
+            // Latched: cleared for the next round.
+            c.call(Call::MachineRecover).unwrap();
+        } else {
             assert!(
                 c.state().unwrap().machine.is_some(),
                 "the session stayed up"

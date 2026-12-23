@@ -431,6 +431,12 @@ fn connections_beyond_the_bound_are_refused() {
     assert_eq!(r["result"]["halted"], json!(false), "{r}");
     let mut l = String::new();
     assert_eq!(over.r.read_line(&mut l).unwrap(), 0, "{l}");
+    // `M112` is one too.
+    let mut over = Conn::open(&path);
+    assert_eq!(over.read()["type"], "hello");
+    let r = over.call(r#"{"id":10,"method":"gcode.run","params":{"line":"M112"}}"#);
+    assert_eq!(r["id"], json!(10));
+    assert!(r["error"].is_null(), "{r}");
     // TCP: 503, for a page and for the WebSocket alike.
     let mut s = TcpStream::connect(addr).unwrap();
     s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();

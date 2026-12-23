@@ -550,6 +550,32 @@ fn estop_in_a_session_halts_and_refuses_the_rest() {
     );
 }
 
+/// The plugin's own `M112`, with its command open: as a line of the session,
+/// and as a `gcode.run`, which would otherwise wait for itself.
+#[test]
+fn m112_from_a_plugin_is_an_estop() {
+    let (r, c) = Rig::up(73, "m112", &[]);
+    r.host("tune", |h, p| {
+        moves(h, 5)?;
+        if p.params["N"].as_i64() == Some(1) {
+            h.gcode("M112").unwrap_err();
+        } else {
+            h.call(line("M112")).unwrap();
+        }
+        Err("stopped".into())
+    });
+    for n in [1, 2] {
+        let e = run(&c, &format!("TUNE N={n}")).unwrap_err();
+        assert_eq!(e.code, ErrorCode::Fault, "{e:?}");
+        assert_eq!(c.state().unwrap().summary, Summary::Faulted);
+        run(&c, "M999").unwrap_err();
+        c.call(Call::MachineRecover).unwrap();
+        assert_eq!(c.state().unwrap().summary, Summary::Idle);
+        c.call(Call::MachineHome(HomeParams { axes: Vec::new() }))
+            .unwrap();
+    }
+}
+
 /// The host exits or hangs with motion queued: a planned stop, the machine
 /// ready. The heaters its command raised are turned off; in a job the job
 /// fails and turns every heater off.

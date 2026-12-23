@@ -419,7 +419,7 @@ Most G-code is the same. These commands are different:
 
 | Klipper | Kiseki |
 |---|---|
-| `M112` | `ks estop`, or the stop button of a front end. Typed on Kiseki's own console, `M112` is refused and **stops nothing**. |
+| `M112` | the same, and it stays latched: only `ks recover` clears it. Also `ks estop`, or the stop button of a front end. |
 | `FIRMWARE_RESTART` | `ks recover` after a fault or an emergency stop |
 | `RESTART` | `ks reload` |
 | `STATUS` | `ks status` |

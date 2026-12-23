@@ -12,7 +12,7 @@ import { flushSync } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ALL } from '../../api/objects-testkit';
 import { cleanup, key, panel, type, type Rig } from './testkit.svelte';
-import { HISTORY_KEY, HISTORY_MAX, complete, readHistory, remember, Recall } from './console-history';
+import { HISTORY_KEY, HISTORY_MAX, complete, isStop, readHistory, remember, Recall } from './console-history';
 
 beforeEach(() => localStorage.clear());
 afterEach(() => cleanup());
@@ -106,6 +106,16 @@ describe('console panel', () => {
     expect(p.q('console-send')!.getAttribute('aria-describedby')).toBe(p.q('console-lock')!.id);
     send(p, 'M114');
     expect(p.actions()).toEqual([]);
+    // But the emergency stop, as the button.
+    type(p.q<HTMLInputElement>('console-input'), 'm112');
+    expect(p.q<HTMLButtonElement>('console-send')!.disabled).toBe(false);
+    send(p, 'm112');
+    expect(p.actions()).toEqual([expect.objectContaining({ method: 'estop' })]);
+  });
+
+  it('knows the emergency stop however it is written', () => {
+    for (const l of ['M112', ' m112 ; now', 'N5 M 112*3', 'M112S1']) expect(isStop(l), l).toBe(true);
+    for (const l of ['', '; M112', 'M1120', 'M112.1', 'M112_X', 'M117 M112', 'G1 X112']) expect(isStop(l), l).toBe(false);
   });
 
   it('notes the job allow-list while printing', async () => {

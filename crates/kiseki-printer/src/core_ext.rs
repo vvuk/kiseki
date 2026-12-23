@@ -2014,6 +2014,10 @@ impl Bridge {
     }
 
     fn permit(&self, call: &Call) -> Result<(), ApiError> {
+        // The emergency stop is free, as `M112` too.
+        if call.is_estop() {
+            return Ok(());
+        }
         let client = lock(&self.me).as_ref().map(|m| m.1);
         if let Some(e) = client.and_then(|c| kept_still(&self.s, c, call)) {
             return Err(e);

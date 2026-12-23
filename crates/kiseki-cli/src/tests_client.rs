@@ -399,14 +399,20 @@ fn lines_queued_when_a_session_ends_with_any_error_are_said_as_not_sent() {
 }
 
 #[test]
-fn estop_typed_while_a_line_runs_is_sent_at_once() {
+fn a_typed_stop_is_sent_at_once_while_a_line_runs() {
+    for word in ["estop", "M112"] {
+        a_stop_ends_the_running_line(word);
+    }
+}
+
+fn a_stop_ends_the_running_line(word: &str) {
     let r = Rig::up(6);
     let (res, out, took) = r.console(
         true,
         &[
             (0, line("enable")),
             (0, line("G4 S600")),
-            (5_000, line("estop")),
+            (5_000, line(word)),
             (8_000, line("status")),
             (9_000, Input::Eof),
         ],

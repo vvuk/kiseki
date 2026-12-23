@@ -73,6 +73,7 @@ pub const BUILTIN_COMMANDS: &[&str] = &[
     "M105",
     "M106",
     "M107",
+    "M112",
     "Z_TILT_ADJUST",
     "FORCE_MOVE",
     "SET_TMC_FIELD",

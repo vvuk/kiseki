@@ -53,6 +53,15 @@ gcode-macro "SPIN" visible=#false group="test" {
         END
         """
 }
+gcode-macro "GUARD" visible=#false group="test" {
+    param "STOP" type="number" default=0
+    gcode """
+        IF {STOP > 0}
+          M112
+        END
+        ECHO went on
+        """
+}
 "#,
     )
     .unwrap();
@@ -736,4 +745,35 @@ fn a_plugin_command_without_a_host_fails_as_a_command() {
     assert!(!r.visible);
     let m = l.macros.iter().find(|m| m.name == "SWEEP_X").unwrap();
     assert_eq!(m.plugin, None);
+}
+
+/// `M112` in a macro is the emergency stop: only when its line is reached,
+/// from the console and, called from the console, while a job prints.
+#[test]
+fn m112_in_a_macro_is_an_estop() {
+    let slow = "G28\nG1 X20 Y20 F6000\nG1 X200 Y200 F300\nG1 X20 Y20\n";
+    let (r, c) = Rig::with(72, "m112", config("m112"), &[("slow.gcode", slow)]);
+    c.call(Call::MachineEnable).unwrap();
+    for printing in [false, true] {
+        if printing {
+            c.call(Call::JobStart(JobStartParams {
+                file: "slow.gcode".into(),
+                run: None,
+            }))
+            .unwrap();
+            wait(&c, 600, |d| {
+                d.job.as_ref().is_some_and(|j| j.read_line >= 3)
+            });
+        }
+        gcode(&c, "GUARD").unwrap();
+        assert_ne!(c.state().unwrap().summary, Summary::Faulted);
+        let e = gcode(&c, "GUARD STOP=1").unwrap_err();
+        assert!(e.message.contains("M112"), "{e:?}");
+        wait(&c, 5, |d| d.summary == Summary::Faulted && d.job.is_none());
+        // Latched: only `recover` clears it.
+        gcode(&c, "M999").unwrap_err();
+        c.call(Call::MachineRecover).unwrap();
+        assert_eq!(c.state().unwrap().summary, Summary::Idle);
+    }
+    drop(r);
 }

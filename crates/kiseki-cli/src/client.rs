@@ -524,9 +524,13 @@ pub const IMMEDIATE: [&str; 7] = [
 ];
 
 /// Whether a typed line is an immediate word (sent at once while a line
-/// runs): one of [`IMMEDIATE`], or an action word: `heater set|off`,
-/// `fan set`, `speed`, `flow` (the last two also show).
+/// runs): one of [`IMMEDIATE`], an action word: `heater set|off`,
+/// `fan set`, `speed`, `flow` (the last two also show), or the G-code
+/// emergency stop `M112`.
 pub fn is_immediate(line: &str) -> bool {
+    if is_m112(line) {
+        return true;
+    }
     let mut w = line.split_whitespace();
     match (w.next(), w.next()) {
         (Some(a), _) if IMMEDIATE.contains(&a) => true,
@@ -536,12 +540,21 @@ pub fn is_immediate(line: &str) -> bool {
     }
 }
 
+/// `M112`, as G-code or behind the word `gcode`.
+fn is_m112(line: &str) -> bool {
+    let line = line.trim_start();
+    kiseki_api::is_m112(line.strip_prefix("gcode ").unwrap_or(line))
+}
+
 /// An immediate line as its label (for the answer) and request; `None`:
 /// not an immediate line. A line that is one but does not parse is an
 /// `Err` (the usage, said at once).
 pub fn immediate_line(line: &str) -> Option<Result<(String, Call), String>> {
     if !is_immediate(line) {
         return None;
+    }
+    if is_m112(line) {
+        return Some(Ok(("estop".into(), Call::Estop)));
     }
     let words: Vec<&str> = line.split_whitespace().collect();
     let w = words[0];
@@ -2726,6 +2739,9 @@ mod tests {
             "speed 120",
             "flow 95%",
             "estop",
+            "M112",
+            "m112 ; now",
+            "gcode M112",
         ] {
             assert!(is_immediate(l), "{l}");
         }
@@ -2739,6 +2755,10 @@ mod tests {
         ] {
             assert!(!is_immediate(l), "{l}");
         }
+        assert_eq!(
+            immediate_line("N3 M112*7"),
+            Some(Ok(("estop".into(), Call::Estop)))
+        );
         // Malformed immediate lines are an error at once, not queued.
         for l in ["heater set hotend", "speed a b", "fan set part banana"] {
             assert!(matches!(immediate_line(l), Some(Err(_))), "{l}");

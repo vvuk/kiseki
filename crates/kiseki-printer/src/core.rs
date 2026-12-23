@@ -179,6 +179,8 @@ const CAN_FRAME_BITS: f64 = 125.0;
 pub const ESTOP_REASON: &str = "emergency stop (api)";
 /// The machine's fault reason after a SIGUSR1 emergency stop.
 pub const ESTOP_SIGNAL_REASON: &str = "emergency stop (signal)";
+/// The machine's fault reason after an `M112`.
+pub const ESTOP_GCODE_REASON: &str = kiseki_gcode::ESTOP_REASON;
 
 /// Lock, recovering the data of a poisoned lock.
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -369,6 +371,10 @@ enum Incoming {
     /// An emergency stop from outside the API (SIGUSR1:
     /// [`DaemonHandle::estop_from_signal`]); nobody to answer.
     SignalEstop,
+    /// `M112` in a file, a macro, a batch or a session was reached: the
+    /// interpreter halts the machine itself and answers for its line; the
+    /// rest of the stop (the latch, the queue) is the intake's.
+    GcodeEstop,
     /// A `config.reload` from outside the API (SIGHUP:
     /// [`DaemonHandle::reload_from_signal`]); nobody to answer.
     SignalReload,
@@ -2602,12 +2608,20 @@ impl DaemonHandle {
         let (c, estop) = match &i {
             Incoming::SignalEstop => return self.estop_from_signal(),
             Incoming::SignalReload => return self.reload_from_signal(),
-            Incoming::Note(..) | Incoming::ExtReturned(..) | Incoming::Left(..) => return,
+            Incoming::GcodeEstop
+            | Incoming::Note(..)
+            | Incoming::ExtReturned(..)
+            | Incoming::Left(..) => return,
             // A stop is taken whatever waits (a line that only mentions
             // the word passes too: the bound is about memory, and this
             // errs towards taking a stop).
-            Incoming::Text(c, t) => (*c, t.contains("\"estop\"")),
-            Incoming::Call(c, _, call) => (*c, matches!(call, Call::Estop)),
+            Incoming::Text(c, t) => (
+                *c,
+                t.contains("\"estop\"")
+                    || t.contains("\"gcode.run\"")
+                        && kiseki_api::parse_request(t).is_ok_and(|(_, call)| call.is_estop()),
+            ),
+            Incoming::Call(c, _, call) => (*c, call.is_estop()),
             Incoming::ExtRefused(c, ..) => (*c, false),
         };
         let refused = {
@@ -2626,6 +2640,7 @@ impl DaemonHandle {
                 Incoming::Call(_, id, _) => Some(id),
                 Incoming::ExtRefused(_, id, _) => id,
                 Incoming::SignalEstop
+                | Incoming::GcodeEstop
                 | Incoming::SignalReload
                 | Incoming::Note(..)
                 | Incoming::ExtReturned(..)
@@ -3144,6 +3159,9 @@ fn intake_loop(s: &Arc<Shared>) {
                     s.signal_estop.store(false, Ordering::SeqCst);
                     estop(s, "signal SIGUSR1", ESTOP_SIGNAL_REASON, None);
                 }
+                Incoming::GcodeEstop => {
+                    estop(s, "M112 in G-code", ESTOP_GCODE_REASON, None);
+                }
                 Incoming::SignalReload => {
                     s.signal_reload.store(false, Ordering::SeqCst);
                     intake(s, SIGNAL_CLIENT, 0, Call::ConfigReload);
@@ -3549,7 +3567,8 @@ fn objects_subscribe(s: &Shared, c: ClientId, id: u64, p: objects::ObjectsSubscr
 /// the machine's queue lock (`abort`, `skip_dwell`) are fine. The one
 /// exception is [`estop`]: `Machine::halt` takes the lock ahead of every
 /// other caller once the abort flag has ended its holder, and its
-/// `refresh(true, ..)` follows the halt.
+/// `refresh(true, ..)` and the state in the answer to an `M112` follow the
+/// halt.
 ///
 /// Nor does it wait on the machine lock through another thread (K-782).
 /// The rule is a lock order: **the machine lock comes before every daemon
@@ -3565,6 +3584,35 @@ fn objects_subscribe(s: &Shared, c: ClientId, id: u64, p: objects::ObjectsSubscr
 /// holding the run token.)
 fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
     use kiseki_api::setup::SetupCall;
+    // `M112` typed on a console: the emergency stop, whatever else runs or
+    // would refuse a line.
+    let call = match call {
+        Call::GcodeRun(p) if kiseki_api::is_m112(&p.line) => {
+            let r = estop(
+                s,
+                &format!("client {} (M112)", c.0),
+                ESTOP_GCODE_REASON,
+                Some(c),
+            );
+            let text = if r.halted {
+                "emergency stop: heaters off, every device halted; recover to go on"
+            } else if r.pending {
+                "emergency stop: latched, the machine is halted as it comes up; recover to go on"
+            } else {
+                "emergency stop: latched; there is no machine"
+            };
+            // The stop has ended whatever held the machine lock.
+            let machine = s
+                .machine()
+                .map_or_else(|| "none".into(), |m| m.state().to_string());
+            let out = OutputResult {
+                output: vec![text.into()],
+                machine,
+            };
+            return console_answer(s, c, id, p.line, Ok(out));
+        }
+        call => call,
+    };
     // A flash job: its own slot (`core_flash.rs`); while one holds the
     // devices nothing else is queued and no output action is taken.
     let call = match call {
@@ -5389,6 +5437,18 @@ impl CommandThread {
         m.set_recover_gate(Some(Arc::new(move || {
             gate.upgrade().is_none_or(|s| s.recover_allowed())
         })));
+        // `M112` reached in a file, a macro, a batch or a session: latched
+        // as every emergency stop. A later recover is behind it in the
+        // inbox.
+        let stopped = Arc::downgrade(&s);
+        m.set_stop_notice(Some(Arc::new(move || {
+            if let Some(s) = stopped.upgrade() {
+                s.inbox.lock().items.push_back(Incoming::GcodeEstop);
+                if s.clock.can_block() {
+                    s.inbox.notify_all();
+                }
+            }
+        })));
         // Taken: what it says is old from here on.
         m.motor_offsets_were(std::mem::take(&mut *lock(&s.stages_gone)));
         // An `estop` during bring-up (or latched before it: a reconnect
@@ -5460,6 +5520,7 @@ impl CommandThread {
                 );
             }
             m.set_recover_gate(None);
+            m.set_stop_notice(None);
             // The log's last word on a stage is that it is off.
             *lock(&s.stages_gone) = m.motor_offsets_gone("the session ended");
             ext::stage::publish_events(&s, &m);
@@ -5502,6 +5563,7 @@ impl CommandThread {
                 let _ = m.shutdown();
             }
             m.set_recover_gate(None);
+            m.set_stop_notice(None);
             drop(m);
         }
         if let Some(f) = self.on_close.take() {

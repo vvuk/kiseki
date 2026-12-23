@@ -28,6 +28,7 @@
 //! | `M220 S<pct>` / `M221 S<pct>` | speed / flow factor for later moves (flow scales the filament of extruding X/Y/Z moves, not the G-code E); written when the line is read, used from the next planned move or arc chord | the shared [`MotionFactors`] |
 //! | `M400` | wait until queued motion has run (print-time hook) | `wait_idle` |
 //! | `M999` | recover from a fault | `recover` |
+//! | `M112` | the emergency stop, when the line is read: never waits for queued motion; any other word on the line is ignored | `emergency_stop` |
 //! | `T<n>` | select tool n: the active toolhead's number is accepted (no motion), any other refused (no tool changing) | `active_toolhead` |
 //! | `M104 S<°C> [T<n>]` | tool heater target (no wait): the active toolhead's heater, with `T` tool n's | `set_temperature` |
 //! | `M109 S<°C>` / `M109 R<°C>` `[T<n>]` | set and wait: `S` waits only when heating, `R` heating or cooling | `set_temperature`, `wait_temperature` |
@@ -222,6 +223,8 @@ pub enum Command {
     },
     /// TURN_OFF_HEATERS.
     TurnOffHeaters,
+    /// M112: the emergency stop.
+    EmergencyStop,
     /// FORCE_MOVE X= Y= Z= SPEED=: relative distances, mm; speed, mm/s.
     ForceMove([Option<f64>; 3], Option<f64>),
     /// Z_TILT_ADJUST.
@@ -627,6 +630,9 @@ impl UnknownPolicy {
         }
     }
 }
+
+/// The machine's fault reason after an `M112`.
+pub const ESTOP_REASON: &str = "emergency stop (M112)";
 
 /// A G-code problem.
 #[derive(Debug, thiserror::Error)]
@@ -1785,6 +1791,10 @@ fn parse_classic(body: &str) -> Result<Option<Command>, String> {
     if !KNOWN.contains(&cname.as_str()) {
         return Ok(Some(Command::Unknown(cname)));
     }
+    if cname == "M112" {
+        // Whatever else the line says, readable or not: it stops.
+        return Ok(Some(Command::EmergencyStop));
+    }
     if cname == "G29" {
         // The settings live in the config; no parameters (yet).
         let t = body.trim_start();
@@ -2894,6 +2904,10 @@ impl Interpreter {
             // Immediate, never queued: zero targets now and cut off the
             // targets queued before it.
             Command::TurnOffHeaters => m.turn_off_heaters()?,
+            Command::EmergencyStop => {
+                m.emergency_stop(ESTOP_REASON);
+                return Err(MachineError::Faulted(ESTOP_REASON.into()));
+            }
             Command::TemperatureWait {
                 source,
                 minimum,
@@ -4589,6 +4603,67 @@ mod tests {
         // G17 selects the XY plane, the only one: nothing to do.
         assert_eq!(parse_line("G17").unwrap(), Some(Command::Nothing));
         assert_eq!(parse_line("G17 ; arcs").unwrap(), Some(Command::Nothing));
+    }
+
+    /// `M112` is read whatever else its line says, and the look clients and
+    /// the daemon take ahead of the queue agrees with the parser.
+    #[test]
+    fn m112_is_the_emergency_stop_however_it_is_written() {
+        let early = kiseki_api::is_m112;
+        for l in [
+            "M112",
+            "m112",
+            " M112 ; stop",
+            "M112;stop",
+            "N12 M112*36",
+            "(now) M112(!)",
+            "M112 S1",
+            "M112S1",
+            "M112 now!",
+            "M0112",
+            "M 112",
+            "N5 M\t112 ; stop",
+            "M(x)1(y)12",
+        ] {
+            assert_eq!(parse_line(l).unwrap(), Some(Command::EmergencyStop), "{l}");
+            assert!(early(l), "{l}");
+        }
+        for l in [
+            "",
+            "; M112",
+            "(M112)",
+            "M1120",
+            "M11",
+            "M112.1",
+            "M112_X",
+            "G112",
+            "M117 M112",
+            "G1 X112",
+            "ECHO M112",
+        ] {
+            assert_ne!(
+                parse_line(l).unwrap_or_default(),
+                Some(Command::EmergencyStop),
+                "{l}"
+            );
+            assert!(!early(l), "{l}");
+        }
+        // Every line of up to five of these pieces. (No `+`: the parser reads
+        // `M+112` as `M112`, which then stops in its turn only.)
+        fn each(line: &str, left: usize, check: &dyn Fn(&str)) {
+            check(line);
+            if left > 0 {
+                for p in [
+                    "M", "112", "1", "0", "N", " ", "(", ")", ";", "*", ".", "_", "S",
+                ] {
+                    each(&format!("{line}{p}"), left - 1, check);
+                }
+            }
+        }
+        each("", 5, &|l| {
+            let stop = matches!(parse_line(l), Ok(Some(Command::EmergencyStop)));
+            assert_eq!(stop, early(l), "{l:?}");
+        });
     }
 
     /// The extended names the config treats as harmless are skipped here.

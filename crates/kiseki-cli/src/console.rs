@@ -410,7 +410,7 @@ impl Watcher for Watch {
 /// The console's help.
 pub const HELP: &str = "console: a ks command per line (status, temps, endstops, mesh, home, \
 probe-at, heater calibrate, eddy, files, print, ...; `help` lists them), `sleep S`, `quit`; any \
-other line is G-code. While a line runs: Ctrl-C aborts it; estop, abort, skip-dwell, clear-queue, \
+other line is G-code. While a line runs: Ctrl-C aborts it; estop, M112, abort, skip-dwell, clear-queue, \
 pause, resume, cancel, heater set|off, fan set, speed and flow are sent at once.";
 
 /// Words of the standalone `machine` REPL that are G-code here.
