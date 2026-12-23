@@ -945,11 +945,19 @@ jj working copy (the files git tracks, the commit). The Linux programs
 are cross-built in the script with cargo-zigbuild; the macOS ones are
 built natively on a macOS runner and packaged there with `--bin-dir`,
 with Homebrew's GNU tar, coreutils and rsync first on `PATH` (the script
-wants them; macOS ships bsdtar and openrsync). The packages build side
-by side; publishing waits for every one, so a release gets all its
-packages or none. On macOS, `ks-fw flash` refuses CAN (SocketCAN) and RP2040 PICOBOOT,
-which are Linux only. Windows is not built: the host programs do not
-build there yet (K-772).
+wants them; macOS ships bsdtar and openrsync). Before packaging,
+`scripts/sign-macos.sh` signs the macOS programs with a Developer ID
+certificate and has Apple notarize them. Its secrets
+(`scripts/sign-macos.sh --help` lists them) are in the GitHub
+environment `release`, which admits only `main` and tags `v*`, so a run
+by hand on another branch builds no macOS package. Without the secrets a
+tag fails and a run by hand packages unsigned programs with a warning. A
+bare program cannot carry its notarization ticket: Gatekeeper asks Apple
+for it, so the first start of a program downloaded with a browser needs
+a network. The packages build side by side; publishing waits for every
+one, so a release gets all its packages or none. On macOS, `ks-fw flash`
+refuses CAN (SocketCAN) and RP2040 PICOBOOT, which are Linux only.
+Windows is not built: the host programs do not build there yet (K-772).
 
 Flashing from the printer host: the deployed `ks-fw` is `cargo
 fw` without cargo; `ks-fw flash` offers the deploy's own images, and

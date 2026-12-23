@@ -10,6 +10,9 @@
 # Linux packages are cross-built with cargo-zigbuild against glibc 2.31.
 # The macOS package is built and packaged on a macOS runner, with GNU tar,
 # coreutils and rsync from Homebrew first on PATH (the script wants them).
+# Its programs are signed and notarized in between (scripts/sign-macos.sh)
+# with the secrets of the environment "release", which admits only main and
+# tags v*: a run by hand on another branch builds no macOS package.
 # The packages build side by side; publish waits for every one, so a
 # release gets all its packages or none. Windows is not built: the host
 # programs do not build there yet (K-772).
@@ -72,6 +75,7 @@ jobs:
   # bsdtar and openrsync): Homebrew's go first on PATH.
   package-macos:
     runs-on: macos-latest
+    environment: release
     env:
       TARGET: aarch64-apple-darwin
     steps:
@@ -97,6 +101,23 @@ jobs:
           cargo build --release --locked --target "$TARGET" \
             -p kiseki-printer -p kiseki-cli -p kiseki-tui -p kiseki-device \
             -p kiseki-fwbuild -p kiseki-moonraker
+      # The secrets are in this step only. A tag never publishes unsigned
+      # programs: without the secrets the script fails.
+      - name: Sign and notarize the programs
+        env:
+          MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          NOTARY_KEY_P8: ${{ secrets.NOTARY_KEY_P8 }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
+        run: |
+          if [ -z "$MACOS_CERTIFICATE_P12" ] && [ "$GITHUB_REF_TYPE" != tag ]; then
+            echo "::warning::no signing secrets: the macOS programs are not signed"
+            exit 0
+          fi
+          cd "target/$TARGET/release"
+          "$GITHUB_WORKSPACE/scripts/sign-macos.sh" \
+            ks-printer ks ks-tui ks-device ks-fw ks-moonraker
       - name: Build the package
         env:
           # The tag names the release; a run by hand is named by its commit.
