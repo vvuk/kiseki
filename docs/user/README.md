@@ -10,7 +10,7 @@ You can try all of it without a printer. Kiseki includes a simulator
 that runs a complete printer on your computer, and
 [Getting started](01-getting-started.md) begins there.
 
-> **Warning:** Kiseki is an early project. Read
+> **Notice:** Kiseki is an early project. Read
 > [Safety and limits](02-safety-and-limits.md) before you connect motors
 > or heaters.
 

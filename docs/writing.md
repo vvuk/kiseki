@@ -39,7 +39,8 @@ is recorded in the tables of the status chapters and nowhere else. Do not
 write "this has not yet been tested on a printer", how many printers use
 Kiseki, or where the author's knowledge comes from. Where the reader has
 to take care, say what to do: "Watch the first run of a new macro." That
-Kiseki is an early project is said in the introductions, in those words.
+Kiseki is an early project is said in the introductions, in those words,
+as a **Notice**.
 The "Status" section of `README.md`, the owner's own list of printers, is
 exempt.
 

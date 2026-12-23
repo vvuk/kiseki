@@ -9,7 +9,7 @@ Kiseki does not read `printer.cfg`, and there is no converter, so the
 config is written anew. [Compared with Klipper](15-compared-with-klipper.md)
 explains how the two designs differ.
 
-> **Warning:** Kiseki is an early project. Read
+> **Notice:** Kiseki is an early project. Read
 > [Safety and limits](02-safety-and-limits.md) first, and keep the backup
 > of your boards.
 
