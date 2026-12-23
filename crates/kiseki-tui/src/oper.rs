@@ -419,6 +419,7 @@ mod tests {
             heater: "hotend".into(),
             target: 210.0,
             fan: None,
+            method: kiseki_api::HeaterCalibrateMethod::Model,
         });
         let l = long(&cal).unwrap();
         assert_eq!(l.what, "calibrate hotend at 210 °C");
@@ -486,6 +487,7 @@ mod tests {
             heater: "hotend".into(),
             target: 210.0,
             fan: None,
+            method: kiseki_api::HeaterCalibrateMethod::Model,
         }))
         .unwrap();
         for why in [

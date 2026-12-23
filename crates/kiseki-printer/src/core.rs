@@ -6633,6 +6633,13 @@ impl CommandThread {
                 "heater.calibrate: target must be a number (°C)",
             ));
         }
+        let pid = p.method == kiseki_api::HeaterCalibrateMethod::Pid;
+        if pid && p.fan.is_some() {
+            return Err(ApiError::new(
+                ErrorCode::BadRequest,
+                "heater.calibrate: the PID method takes no fan (PID control does not know the fan)",
+            ));
+        }
         // An abort that came before the operation cleared the machine's
         // flag (it would otherwise be lost).
         if s.queue.lock().aborted {
@@ -6650,18 +6657,19 @@ impl CommandThread {
         // the daemon queue before the machine's, never inside it).
         let stop = || s.queue.lock().aborted || s.estopped_since(estop_seq);
         let mut started = false;
-        let r = m.calibrate_heater_with(
-            &p.heater,
-            p.target,
-            fan,
-            &mut |line| {
-                started = true;
-                s.progress_event("heater-calibrate", line);
-            },
-            &stop,
-        );
+        let mut progress = |line: &str| {
+            started = true;
+            s.progress_event("heater-calibrate", line);
+        };
+        let r = if pid {
+            m.calibrate_heater_pid(&p.heater, p.target, &mut progress, &stop)
+                .map(|c| convert::pid_calibration(&p.heater, &c))
+        } else {
+            m.calibrate_heater_with(&p.heater, p.target, fan, &mut progress, &stop)
+                .map(|c| convert::calibration(&p.heater, fan, &c))
+        };
         match r {
-            Ok(c) => to_value(&convert::calibration(&p.heater, fan, &c)),
+            Ok(c) => to_value(&c),
             Err(e) => {
                 // A refusal before the run started (bad heater, target,
                 // fan) is only the answer.

@@ -53,8 +53,9 @@ own. The list is in
 ### Control
 
 `control` is `"bang-bang"`, which switches the heater fully on and off
-around the target, or `"model"`, which regulates from a model of the
-heater. `ks heater calibrate` measures the model's parameters; see
+around the target, `"model"`, which regulates from a model of the heater,
+or `"pid"`, plain PID control. `ks heater calibrate` measures the model's
+parameters or the PID gains; see
 [Heaters](09-calibration.md#heaters) in the calibration chapter.
 
 ### Which heater G-code sets

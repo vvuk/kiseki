@@ -630,6 +630,7 @@ fn action_racing_heater_calibrate() {
         heater: "hotend".into(),
         target: 150.0,
         fan: Some("part".into()),
+        method: kiseki_api::HeaterCalibrateMethod::Model,
     }));
     r.sleep(1000);
     assert!(!c.answered(cal), "the calibration ended");

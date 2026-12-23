@@ -559,6 +559,7 @@ impl Request {
                     heater: heater.clone(),
                     target: *target,
                     fan: None,
+                    method: kiseki_api::HeaterCalibrateMethod::Model,
                 })
             }
             Request::EddyStart => Call::EddyStart,

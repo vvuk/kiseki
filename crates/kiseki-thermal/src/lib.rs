@@ -13,6 +13,7 @@
 //! * [`model`]: the lumped thermal model and its identification from a
 //!   calibration run.
 //! * [`monitor`]: host-side runaway rules in °C.
+//! * [`pid`]: the PID controller and its relay calibration.
 //! * [`plant`]: the simulated heater/block/sensor plant used by the
 //!   simulator and the controller tests.
 #![forbid(unsafe_code)]
@@ -22,5 +23,6 @@ pub mod control;
 pub mod cooling;
 pub mod model;
 pub mod monitor;
+pub mod pid;
 pub mod plant;
 pub mod sensor;

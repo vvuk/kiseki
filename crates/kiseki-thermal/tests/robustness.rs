@@ -3,14 +3,17 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Host runaway rules against false trips and for detection, at a 2 s and
-//! a 15 s sensor lag (the simulator plant's `sensor_tau`), with bang-bang
-//! and the model controller. 4 Hz, as on the device report rate.
+//! a 15 s sensor lag (the simulator plant's `sensor_tau`), with bang-bang,
+//! the model controller and PID. 4 Hz, as on the device report rate.
 //! `--nocapture` prints the numbers quoted in docs/thermal.md.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
 use kiseki_thermal::control::{BangBang, ControlInput, Controller, ModelController};
 use kiseki_thermal::model::ThermalModel;
 use kiseki_thermal::monitor::{Alarm, Monitor, MonitorParams};
+use kiseki_thermal::pid::{
+    MAX_DERIVATIVE_TIME, MAX_INTEGRAL_TIME, MIN_KP, Pid, PidGains, RelayTune,
+};
 use kiseki_thermal::plant::{Plant, PlantParams};
 
 const DT: f64 = 0.25;
@@ -30,6 +33,21 @@ fn model_of(p: &PlantParams) -> ThermalModel {
 enum Ctl {
     Bang,
     Model,
+    /// With the gains of its calibration on the plant at the target.
+    Pid,
+}
+
+fn pid(p: PlantParams, target: f64) -> Pid {
+    let mut plant = Plant::new(p);
+    let mut tune = RelayTune::new(target, 1.0);
+    for k in 0..40_000 {
+        let u = tune.update(f64::from(k) * DT, plant.sensor);
+        if let Some(r) = tune.result() {
+            return Pid::new(r.unwrap().tyreus_luyben());
+        }
+        plant.step(DT, u, 0.0);
+    }
+    panic!("no calibration at {target} °C");
 }
 
 /// Disturbance applied to the plant at time t (mutates params).
@@ -64,6 +82,7 @@ fn run(
             m,
             (m.time_constant / 20.0).max(3.0 * lag),
         )),
+        Ctl::Pid => Box::new(pid(p, target0)),
     };
     let mut mon = Monitor::new(if bed {
         MonitorParams::bed()
@@ -173,7 +192,7 @@ fn no_false_trips_on_the_probe_list() {
     ];
     let mut fails = Vec::new();
     for lag in LAGS {
-        for ctl in [Ctl::Bang, Ctl::Model] {
+        for ctl in [Ctl::Bang, Ctl::Model, Ctl::Pid] {
             for (name, p, target, secs, scen) in &probes {
                 let o = run(*p, lag, ctl, p.ambient, *target, *secs, scen.as_ref());
                 println!(
@@ -247,7 +266,7 @@ fn detection_at_both_lags() {
     let h = PlantParams::hotend();
     let b = PlantParams::bed();
     for lag in LAGS {
-        for ctl in [Ctl::Bang, Ctl::Model] {
+        for ctl in [Ctl::Bang, Ctl::Model, Ctl::Pid] {
             for (heater, p, target) in [
                 ("hotend", h, 200.0),
                 ("hotend", h, 260.0),
@@ -387,4 +406,79 @@ fn bang_bang_overshoot_table() {
             }
         }
     }
+}
+
+/// The weakest PID gains the config accepts still ask for the duty at
+/// which the rules see a sensor off the block, cold or at temperature;
+/// weaker ones, which it refuses, do not.
+#[test]
+fn weakest_accepted_pid_gains_catch_a_detached_sensor() {
+    // Seconds to the alarm and the hottest block.
+    let detach = |p: PlantParams, target: f64, g: PidGains, max_power: f64, at: f64| {
+        let mut plant = Plant::new(p);
+        let mut c = Pid::new(g);
+        let mut mon = Monitor::new(if p.capacity > 100.0 {
+            MonitorParams::bed()
+        } else {
+            MonitorParams::hotend()
+        });
+        let mut hottest = f64::MIN;
+        for k in 0..((at + 3600.0) / DT) as usize {
+            let t = k as f64 * DT;
+            plant.detached = t >= at;
+            let u = c.update(&ControlInput {
+                dt: DT,
+                temp: plant.sensor,
+                target,
+                fan: 0.0,
+                max_power,
+            });
+            plant.step(DT, u, 0.0);
+            if t >= at {
+                hottest = f64::max(hottest, plant.block);
+            }
+            if let Some(a) = mon.update(t, plant.sensor, target, u, max_power, 0.0, None) {
+                assert!(t >= at, "before the detachment: {a}");
+                return Some((t - at, hottest));
+            }
+        }
+        None
+    };
+    for (name, p, target) in [
+        ("hotend", PlantParams::hotend(), 210.0),
+        ("bed", PlantParams::bed(), 45.0),
+        ("bed", PlantParams::bed(), 60.0),
+        ("bed", PlantParams::bed(), 110.0),
+    ] {
+        for max_power in [1.0, 0.7] {
+            for ti in [100.0, 600.0, MAX_INTEGRAL_TIME] {
+                for td in [0.0, 10.0, MAX_DERIVATIVE_TIME] {
+                    for at in [0.0, 1200.0] {
+                        let kp = MIN_KP * max_power;
+                        let g = PidGains {
+                            kp,
+                            ki: kp / ti,
+                            kd: kp * td,
+                        };
+                        g.check(max_power).unwrap();
+                        let r = detach(p, target, g, max_power, at);
+                        println!(
+                            "WEAK {name} {target} max {max_power} Ti {ti} Td {td} at {at}: {r:?}"
+                        );
+                        let (after, hottest) = r.expect("not caught");
+                        assert!(after <= 90.0, "{name} {target} {g:?} at {at}: {after} s");
+                        assert!(hottest <= target + 25.0, "{name} {g:?}: {hottest} °C");
+                    }
+                }
+            }
+        }
+    }
+    let weak = PidGains {
+        kp: 0.003,
+        ki: 0.003 / MAX_INTEGRAL_TIME,
+        kd: 0.0,
+    };
+    assert!(weak.check(1.0).is_err());
+    let r = detach(PlantParams::hotend(), 210.0, weak, 1.0, 0.0);
+    assert!(r.is_none_or(|r| r.0 > 600.0), "{r:?}");
 }

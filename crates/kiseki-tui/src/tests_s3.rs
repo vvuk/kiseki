@@ -45,6 +45,7 @@ pub(crate) fn calibrating(a: &mut Tui, op: bool, session: bool) {
             heater: "hotend".into(),
             target: 210.0,
             fan: None,
+            method: kiseki_api::HeaterCalibrateMethod::Model,
         });
         let mut o = oper::ours(&call, 1_000_000, a.clock().now()).unwrap();
         o.push("heater-calibrate: heating");
@@ -311,7 +312,8 @@ fn calibrate_a_heater_through_field_and_question() {
         Call::HeaterCalibrate(kiseki_api::HeaterCalibrateParams {
             heater: "hotend".into(),
             target: 210.0,
-            fan: None
+            fan: None,
+            method: kiseki_api::HeaterCalibrateMethod::Model,
         })
     );
     let o = a.screen.extra.op.clone().expect("the operation");
@@ -899,6 +901,7 @@ fn the_calibrate_question_is_bound_to_its_heater() {
             heater: "gone".into(),
             target: 200.0,
             fan: None,
+            method: kiseki_api::HeaterCalibrateMethod::Model,
         })),
         what: "calibrate gone at 200 °C".into(),
         target: Target::Heater("gone".into()),
@@ -1360,6 +1363,7 @@ fn the_footer_shows_ctrl_c_off_when_it_cannot_act() {
         heater: "hotend".into(),
         target: 210.0,
         fan: None,
+        method: kiseki_api::HeaterCalibrateMethod::Model,
     });
     b.screen.extra.op = oper::ours(&call, 1_000_000, clock_b.now());
     for (name, x, at) in [
@@ -1500,6 +1504,7 @@ fn the_quit_question_says_what_keeps_running() {
                 heater: "hotend".into(),
                 target: 210.0,
                 fan: None,
+                method: kiseki_api::HeaterCalibrateMethod::Model,
             }),
             "Quit? The heater calibration keeps running on the printer and the heater stays on; abort it first with Ctrl-C.",
         ),

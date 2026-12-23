@@ -122,7 +122,7 @@ not move the reference and the board keeps no step history.
 | input shaping | in step generation; several shaper types | a transform between planner and segment generator: time-shifted copies of a piecewise quadratic sum to a piecewise quadratic, so shaped motion is exact in the same format. `zv`, `mzv`, `zvd`. |
 | pressure advance | position plus `K` times velocity, smoothed over a window | the same linear model as three impulses on E, on the shaper's delayed time base so extrusion stays in step with shaped X and Y |
 | clock model | a linear fit of board clock against host time | least squares over the faster half of the last 64 exchanges, with an uncertainty bound; homing and moves are refused while it exceeds the board's limit |
-| heater control | PID, or on/off | on/off, or a first-order model with dead time fitted to a recorded step response |
+| heater control | PID, or on/off | on/off, PID, or a first-order model with dead time fitted to a recorded step response |
 | bed mesh | interpolation between probed points | bilinear, with long moves subdivided and a fade height; an adaptive run probes the area the file's extruding moves cover |
 
 ## Testing

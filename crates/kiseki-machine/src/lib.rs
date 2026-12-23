@@ -47,6 +47,7 @@ mod motor_offset;
 mod move_log;
 mod references;
 pub use accel_record::{AccelRecordRequest, AccelRecording};
+pub use kiseki_thermal::pid::PidGains;
 pub use measure::{
     ALIGN_MAX_MS, AlignBound, MeasureCheck, MeasureProgress, MeasureRequest, MeasureResult,
 };
@@ -111,10 +112,10 @@ pub use machine::{
     AbortHold, ActionCheck, ActionSet, AdvanceLimits, BAUD_NOTE_PPM, BAUD_REFUSE_PPM, Calibration,
     ClearedFault, DeviceEnd, DeviceStatus, DrainTicket, EndstopStatus, FORCE_MOVE_SPEED,
     HaltPendingHold, Machine, MachineLink, MachineOptions, MotorGroupStatus, MotorPosition,
-    MoveReport, OpenOptions, Position, RANGE_WAIT_MAX, RANGE_WAIT_POLL, RangeWait, RecoverGate,
-    ShapedLimits, Shapers, State, Status, TempWait, TemperatureSource, ToolheadLimits, can_ids,
-    check_port_baud, claim_devices, device_claims, lock_out_cause, open_links, open_links_report,
-    open_links_with,
+    MoveReport, OpenOptions, PidCalibration, Position, RANGE_WAIT_MAX, RANGE_WAIT_POLL, RangeWait,
+    RecoverGate, ShapedLimits, Shapers, State, Status, TempWait, TemperatureSource, ToolheadLimits,
+    can_ids, check_port_baud, claim_devices, device_claims, lock_out_cause, open_links,
+    open_links_report, open_links_with, pid_config_text,
 };
 pub use queue::{
     ActionContext, AllowExtrusion, CapturedMove, ExtrusionGuard, MAX_PLANNED_AHEAD, MotionStats,

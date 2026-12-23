@@ -481,6 +481,7 @@ fn off_all_is_refused_during_a_heater_calibration() {
         heater: "hotend".into(),
         target: 150.0,
         fan: None,
+        method: kiseki_api::HeaterCalibrateMethod::Model,
     }));
     r.sleep(2000);
     assert!(!c.answered(cal), "the calibration is already over");

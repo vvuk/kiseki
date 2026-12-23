@@ -12,7 +12,7 @@ know the `ks` command ([Running Kiseki](06-running-kiseki.md)).
 Not every printer needs every procedure. Take them in this order, and
 skip the ones that do not apply:
 
-1. **Heaters**, if you want the model controller for a heater. Run
+1. **Heaters**, if you want model or PID control for a heater. Run
    [`heater calibrate`](#heaters) once per heater, with the heater cold.
 2. **The eddy probe**, if Z homes with one. The probe cannot home Z until
    it is [calibrated](19a-eddy-probe.md#calibrating-the-eddy-probe).
@@ -106,6 +106,46 @@ heater and its fan cannot be set by any other command. `ks abort` ends it
 and leaves the heater off. A fault or an emergency stop ends it too.
 [`docs/thermal.md`](../thermal.md), "Calibration (model identification)",
 describes the fit.
+
+### PID instead of a model
+
+`control "pid"` is the control most printer firmware uses. It holds a
+temperature about as steadily as the model. It does not know the fan, so
+the temperature dips a little when the fan starts, and Kiseki cannot
+notice a sensor that reads wrong. Prefer the model for a hotend.
+
+```sh
+ks heater calibrate hotend 210 --pid
+```
+
+Give the temperature you print at. The heater heats up to it, then
+switches between full power and off around it until the swings are even,
+a few minutes in all. The first swing goes a few degrees past the target,
+more with a slow sensor. If that reaches `max-temp` the board shuts the
+heater down, so leave room below it. The heater may start warm. It takes no fan. On the simulated
+Ender 3:
+
+```text
+calibrating hotend at 210 °C (several minutes; abort ends it with the heater off)
+[heater-calibrate] heater-calibrate: heating to 210.0 °C, then switching around it until the swing is even
+[heater-calibrate] heater-calibrate: cycle 1: 12.5 s, swing 4.3 °C
+[heater-calibrate] heater-calibrate: cycle 2: 11.0 s, swing 3.5 °C
+[heater-calibrate] heater-calibrate: cycle 3: 11.0 s, swing 3.4 °C
+[heater-calibrate] heater-calibrate: cycle 4: 11.3 s, swing 3.5 °C
+more aggressive (Ziegler-Nichols: recovers sooner, overshoots more):
+    control "pid" { kp 0.2208; ki 0.039847; kd 0.306; }
+done in 134 s (period 11.1 s, swing 3.5 °C); put this in heater "hotend":
+    control "pid" { kp 0.1673; ki 0.006861; kd 0.294; }
+```
+
+Paste the last line in place of the heater's `control`, then `ks reload`.
+It hardly overshoots. If the temperature then sags too long when the fan
+starts, try the more aggressive line above it, which comes from the same
+measurement. The gains are for a duty of 0 to 1; gains from another
+firmware do not fit. Do not lower `kp` far below the measured value: a
+weak control heats at part power, at which Kiseki cannot tell that the
+sensor has come loose. The config refuses a `kp` below 0.05 times
+`max-power`.
 
 ## Calibrating the eddy probe
 

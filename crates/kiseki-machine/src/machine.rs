@@ -7152,6 +7152,23 @@ impl Calibration {
     }
 }
 
+/// Result of [`Machine::calibrate_heater_pid`].
+#[derive(Debug, Clone)]
+pub struct PidCalibration {
+    /// What the relay run measured.
+    pub relay: kiseki_thermal::pid::RelayResult,
+    /// Duration of the run, s.
+    pub seconds: f64,
+}
+
+/// The `control "pid"` block to put in the printer config.
+pub fn pid_config_text(g: &kiseki_thermal::pid::PidGains) -> String {
+    format!(
+        "control \"pid\" {{ kp {:.4}; ki {:.6}; kd {:.3}; }}",
+        g.kp, g.ki, g.kd
+    )
+}
+
 impl Machine {
     fn thermal_state(g: &Inner, op: &'static str) -> Result<(), MachineError> {
         match &g.state {
@@ -8014,69 +8031,116 @@ impl Machine {
         // Busy by itself (the idle timeout): it may run with the machine
         // lock free, and a caller need not hold the machine busy.
         let _busy = self.hold_busy();
-        let i = {
-            let mut g = lock(&self.inner);
-            Self::thermal_state(&g, "calibrate a heater")?;
-            // A pending halt refuses the start; an abort asked before this
-            // point belongs to an earlier operation (impl, as `begin_op`).
-            g.begin_op()?;
-            let i = g.peripherals.heater(heater)?;
-            let max = g.peripherals.heaters[i].cfg.max_target;
-            if !(target > 0.0 && target <= max) {
-                return Err(MachineError::Refused(format!(
-                    "calibration target {target} °C: must be in 0..={max}"
-                )));
-            }
-            if let Some(f) = fan
-                && !g.peripherals.fans.iter().any(|x| x.cfg.name == f)
-            {
-                return Err(MachineError::Refused(format!("no fan `{f}`")));
-            }
-            if let Some(f) = fan
-                && let Some(by) = g
-                    .peripherals
-                    .fans
-                    .iter()
-                    .find(|x| x.cfg.name == f)
-                    .and_then(|x| x.cfg.bound())
-            {
-                // Its rule would overwrite the calibration's duty.
-                return Err(MachineError::Refused(format!(
-                    "fan `{f}` is set by its {by} rule; calibrate with a manual fan"
-                )));
-            }
-            if let Some(f) = fan
-                && let Some((h, _)) = g
-                    .peripherals
-                    .fans
-                    .iter()
-                    .find(|x| x.cfg.name == f)
-                    .and_then(|x| x.cfg.heater.as_ref())
-            {
-                // Forced full while its heater is hot: the fan-off phase
-                // of the fit would not be off (review finding 10).
-                return Err(MachineError::Refused(format!(
-                    "fan `{f}` is linked to heater `{h}` (full power while it is hot); calibrate with a manual fan"
-                )));
-            }
-            g.peripherals.set_target(i, 0.0)?;
-            // The fan's duty before, restored afterwards.
-            let before = fan.and_then(|f| {
-                g.peripherals
-                    .fans
-                    .iter()
-                    .find(|x| x.cfg.name == f)
-                    .map(|x| x.duty)
-            });
-            // From here to the end the heater and the fan are the
-            // calibration's: an output action on either is refused
-            // (marked under this lock, whichever thread gets it next).
-            let fi = fan.and_then(|f| g.peripherals.fans.iter().position(|x| x.cfg.name == f));
-            g.peripherals.calibrating = Some((i, fi));
-            (i, before)
-        };
-        let (i, fan_before) = i;
+        let (i, fan_before) = self.calibration_begin(heater, target, fan)?;
         let r = self.calibrate_run(i, target, fan, progress, stop);
+        let rec = self.calibration_end(i, fan, fan_before);
+        let (amb, secs) = r?;
+        let fit = kiseki_thermal::model::fit(&rec, amb, 15.0).map_err(MachineError::Thermal)?;
+        Ok(Calibration {
+            model: fit.model,
+            rms: fit.rms,
+            seconds: secs,
+            samples: rec.len(),
+        })
+    }
+
+    /// Measure `heater` for PID control (docs/thermal.md, "Calibration
+    /// (PID)"): full power below `target`, off above it, until the
+    /// oscillation is even. May start warm. Leaves the heater off. The
+    /// safety rules stay active, and it ends early, as for
+    /// [`Machine::calibrate_heater_with`].
+    pub fn calibrate_heater_pid(
+        &self,
+        heater: &str,
+        target: f64,
+        progress: &mut dyn FnMut(&str),
+        stop: &dyn Fn() -> bool,
+    ) -> Result<PidCalibration, MachineError> {
+        let _busy = self.hold_busy();
+        let (i, _) = self.calibration_begin(heater, target, None)?;
+        let r = self.calibrate_pid_run(i, target, progress, stop);
+        self.calibration_end(i, None, None);
+        r
+    }
+
+    /// Check a calibration's heater, target and fan, and take them (output
+    /// actions on them are refused until [`Self::calibration_end`]): the
+    /// heater's index and the fan's duty before.
+    fn calibration_begin(
+        &self,
+        heater: &str,
+        target: f64,
+        fan: Option<&str>,
+    ) -> Result<(usize, Option<f64>), MachineError> {
+        let mut g = lock(&self.inner);
+        Self::thermal_state(&g, "calibrate a heater")?;
+        // A pending halt refuses the start; an abort asked before this
+        // point belongs to an earlier operation (impl, as `begin_op`).
+        g.begin_op()?;
+        let i = g.peripherals.heater(heater)?;
+        let max = g.peripherals.heaters[i].cfg.max_target;
+        if !(target > 0.0 && target <= max) {
+            return Err(MachineError::Refused(format!(
+                "calibration target {target} °C: must be in 0..={max}"
+            )));
+        }
+        if let Some(f) = fan
+            && !g.peripherals.fans.iter().any(|x| x.cfg.name == f)
+        {
+            return Err(MachineError::Refused(format!("no fan `{f}`")));
+        }
+        if let Some(f) = fan
+            && let Some(by) = g
+                .peripherals
+                .fans
+                .iter()
+                .find(|x| x.cfg.name == f)
+                .and_then(|x| x.cfg.bound())
+        {
+            // Its rule would overwrite the calibration's duty.
+            return Err(MachineError::Refused(format!(
+                "fan `{f}` is set by its {by} rule; calibrate with a manual fan"
+            )));
+        }
+        if let Some(f) = fan
+            && let Some((h, _)) = g
+                .peripherals
+                .fans
+                .iter()
+                .find(|x| x.cfg.name == f)
+                .and_then(|x| x.cfg.heater.as_ref())
+        {
+            // Forced full while its heater is hot: the fan-off phase
+            // of the fit would not be off (review finding 10).
+            return Err(MachineError::Refused(format!(
+                "fan `{f}` is linked to heater `{h}` (full power while it is hot); calibrate with a manual fan"
+            )));
+        }
+        g.peripherals.set_target(i, 0.0)?;
+        // The fan's duty before, restored afterwards.
+        let before = fan.and_then(|f| {
+            g.peripherals
+                .fans
+                .iter()
+                .find(|x| x.cfg.name == f)
+                .map(|x| x.duty)
+        });
+        // From here to the end the heater and the fan are the
+        // calibration's: an output action on either is refused
+        // (marked under this lock, whichever thread gets it next).
+        let fi = fan.and_then(|f| g.peripherals.fans.iter().position(|x| x.cfg.name == f));
+        g.peripherals.calibrating = Some((i, fi));
+        Ok((i, before))
+    }
+
+    /// The heater off and released, `fan` back at its duty before; the
+    /// samples recorded.
+    fn calibration_end(
+        &self,
+        i: usize,
+        fan: Option<&str>,
+        fan_before: Option<f64>,
+    ) -> Vec<kiseki_thermal::model::Sample> {
         let mut g = lock(&self.inner);
         g.peripherals.calibrating = None;
         let h = &mut g.peripherals.heaters[i];
@@ -8088,14 +8152,82 @@ impl Machine {
         {
             x.duty = fan_before.unwrap_or(0.0);
         }
-        let (amb, secs) = r?;
-        let fit = kiseki_thermal::model::fit(&rec, amb, 15.0).map_err(MachineError::Thermal)?;
-        Ok(Calibration {
-            model: fit.model,
-            rms: fit.rms,
-            seconds: secs,
-            samples: rec.len(),
-        })
+        rec
+    }
+
+    /// Asked every 250 ms of a calibration: the machine state (a fault or
+    /// halt ends it) and the abort flag (ends it without a fault; the
+    /// caller turns the heater off). `stop` is the caller's and may take
+    /// the caller's locks: it is asked with the machine lock released (lock
+    /// order: a caller's lock, then the machine's; never the other way).
+    fn calibration_reading(
+        &self,
+        i: usize,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<Option<f64>, MachineError> {
+        let temp = {
+            let g = lock(&self.inner);
+            Self::thermal_state(&g, "calibrate a heater")?;
+            g.peripherals.heaters[i].temp
+        };
+        if self.abort.load(Ordering::SeqCst) || stop() {
+            return Err(MachineError::Thermal(
+                "heater calibration aborted; the heater is off".into(),
+            ));
+        }
+        Ok(temp)
+    }
+
+    fn calibrate_pid_run(
+        &self,
+        i: usize,
+        target: f64,
+        progress: &mut dyn FnMut(&str),
+        stop: &dyn Fn() -> bool,
+    ) -> Result<PidCalibration, MachineError> {
+        let clk = self.clock.clone();
+        let max = lock(&self.inner).peripherals.heaters[i].cfg.max_power;
+        let mut relay = kiseki_thermal::pid::RelayTune::new(target, max);
+        progress(&format!(
+            "heating to {target:.1} °C, then switching around it until the swing is even"
+        ));
+        let start = clk.now();
+        let (mut duty, mut switched) = (None, start);
+        loop {
+            clk.sleep(Duration::from_millis(250));
+            let Some(t) = self.calibration_reading(i, stop)? else {
+                continue;
+            };
+            let before = relay.cycles().len();
+            let d = relay.update(clk.elapsed(start).as_secs_f64(), t);
+            if let Some((period, swing)) = relay.cycles().get(before) {
+                progress(&format!(
+                    "cycle {}: {period:.1} s, swing {swing:.1} °C",
+                    before + 1
+                ));
+            }
+            if let Some(r) = relay.result() {
+                return Ok(PidCalibration {
+                    relay: r.map_err(MachineError::Thermal)?,
+                    seconds: clk.elapsed(start).as_secs_f64(),
+                });
+            }
+            if duty != Some(d) {
+                duty = Some(d);
+                switched = clk.now();
+                lock(&self.inner).peripherals.heaters[i].manual = Some(d);
+            }
+            if clk.elapsed(switched) > Duration::from_secs(3600) {
+                return Err(MachineError::Thermal(format!(
+                    "calibration: {target:.0} °C not crossed in an hour {}",
+                    if d > 0.0 {
+                        "at full power"
+                    } else {
+                        "with the heater off"
+                    }
+                )));
+            }
+        }
     }
 
     fn calibrate_run(
@@ -8107,32 +8239,13 @@ impl Machine {
         stop: &dyn Fn() -> bool,
     ) -> Result<(f64, f64), MachineError> {
         let clk = self.clock.clone();
-        // Every 250 ms: the machine state (a fault or halt ends it) and
-        // the abort flag (ends it without a fault; the caller turns the
-        // heater off).
-        // `stop` is the caller's and may take the caller's locks: it is
-        // asked with the machine lock released (lock order: a caller's
-        // lock, then the machine's; never the other way; review finding 9).
-        let read = |m: &Machine| -> Result<Option<f64>, MachineError> {
-            let temp = {
-                let g = lock(&m.inner);
-                Self::thermal_state(&g, "calibrate a heater")?;
-                g.peripherals.heaters[i].temp
-            };
-            if m.abort.load(Ordering::SeqCst) || stop() {
-                return Err(MachineError::Thermal(
-                    "heater calibration aborted; the heater is off".into(),
-                ));
-            }
-            Ok(temp)
-        };
         progress("measuring the starting temperature (5 s)");
         // Ambient: a steady reading over 5 s.
         let mut samples = Vec::new();
         let t0 = clk.now();
         while clk.elapsed(t0) < Duration::from_secs(5) {
             clk.sleep(Duration::from_millis(250));
-            if let Some(t) = read(self)? {
+            if let Some(t) = self.calibration_reading(i, stop)? {
                 samples.push(t);
             }
         }
@@ -8167,7 +8280,10 @@ impl Machine {
         // Heat.
         loop {
             clk.sleep(Duration::from_millis(250));
-            if read(self)?.is_some_and(|t| t >= level) {
+            if self
+                .calibration_reading(i, stop)?
+                .is_some_and(|t| t >= level)
+            {
                 break;
             }
             if clk.elapsed(start) > limit {
@@ -8186,7 +8302,7 @@ impl Machine {
         let c0 = clk.now();
         while clk.elapsed(c0) < heat / 2 {
             clk.sleep(Duration::from_millis(250));
-            read(self)?;
+            self.calibration_reading(i, stop)?;
         }
         // Hold, fan off then (optionally) on.
         let hold = heat.max(Duration::from_secs(60));
@@ -8215,7 +8331,9 @@ impl Machine {
             let p0 = clk.now();
             while clk.elapsed(p0) < hold {
                 clk.sleep(Duration::from_millis(250));
-                let Some(t) = read(self)? else { continue };
+                let Some(t) = self.calibration_reading(i, stop)? else {
+                    continue;
+                };
                 let max = lock(&self.inner).peripherals.heaters[i].cfg.max_power;
                 let d = kiseki_thermal::control::Controller::update(
                     &mut bb,

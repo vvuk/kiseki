@@ -1433,6 +1433,7 @@ heater "hotend" output="main:HE0" sensor="main:TH0" {
     control "bang-bang" { hysteresis 2; lead 5; }  // default; `lead`: predictive switch-off, s
                                                    // (default 5 s for a hotend, 0 for the other kinds)
     // control "model" { gain 600; time-constant 220; dead-time 2; fan-loss 0.5; fan "part"; response 11; ambient 22; }
+    // control "pid" { kp 0.17; ki 0.007; kd 0.3; }
     runaway {             // all optional; defaults hotend / bed (every kind but "hotend" takes the bed's)
         heating-window 20     // s: host "not heating" (60 for a bed)
         heating-rise 2        // °C
@@ -1482,6 +1483,10 @@ led "case" output="main:FAN3" { default 0; max-power 1.0; }             // LED s
 * `control "model"` needs `gain`, `time-constant`, `dead-time` (from
   calibration); `response` defaults to `max(time-constant / 20, 3 x
   dead-time)`; its `fan` must exist ([thermal.md](thermal.md)).
+* `control "pid"` needs `kp` (0..2), `ki` (0..1) and `kd` (0..100), from
+  `ks heater calibrate <heater> <°C> --pid`; `kp` at least 0.05 x `max-power`, `ki`
+  not 0, `kp / ki` at most 3600 s, `kd / kp` at most 300 s. They are for a
+  duty of 0..1 ([thermal.md](thermal.md)).
 * **Runaway keys** have ranges and pair bounds that keep each rule able to
   fire and keep it quiet on healthy heaters; a value outside is refused
   with the range and values that load ([thermal.md](thermal.md) for the

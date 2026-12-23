@@ -154,7 +154,9 @@ The host runs everything that needs a temperature or a target.
 power around the target with a hysteresis band. The *model* controller
 uses a first-order thermal model (gain, time constant, dead time, an
 optional fan loss), calibrated from a recorded heat-up
-(`kiseki_thermal::model::fit`, run by `heater calibrate`).
+(`kiseki_thermal::model::fit`, run by `heater calibrate`). *PID*
+(`kiseki_thermal::pid`) takes its gains from a relay oscillation around
+the target (`RelayTune`, run by `heater calibrate --pid`).
 
 **The runaway monitor** (`kiseki_thermal::monitor`, `Monitor` and
 `Alarm`) works in degrees and knows the target. It raises an alarm when
@@ -341,6 +343,7 @@ measured.
 | stall cross-checks | `fw/kiseki-fw-support/src/stall.rs` |
 | sensor curves: datasheet tables, beta, Steinhart-Hart, measured points, PT1000; the ADC divider | `crates/kiseki-thermal/src/sensor.rs` (`Curve`, `Divider`) |
 | controllers | `crates/kiseki-thermal/src/control.rs` (`Controller`, `BangBang`, `ModelController`) |
+| PID control and its calibration | `crates/kiseki-thermal/src/pid.rs` (`Pid`, `RelayTune`) |
 | model identification | `crates/kiseki-thermal/src/model.rs` (`fit`) |
 | runaway monitor | `crates/kiseki-thermal/src/monitor.rs` (`Monitor`, `Alarm`) |
 | the `cool` fan law | `crates/kiseki-thermal/src/cooling.rs` |

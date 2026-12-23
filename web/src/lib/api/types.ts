@@ -180,7 +180,7 @@ export interface HeaterState {
   temp: N;
   target: number;
   duty: number;
-  /** control mode (bang-bang, model, ...) */
+  /** control mode (bang-bang, model, pid, ...) */
   control: S;
 }
 
@@ -674,6 +674,18 @@ export interface HeaterModel {
   fan_loss: number;
   ambient: number;
 }
+/** Gains for a duty of 0..1. */
+export interface HeaterPidGains {
+  kp: number;
+  ki: number;
+  kd: number;
+}
+export interface HeaterPid {
+  gains: HeaterPidGains;
+  ziegler_nichols: HeaterPidGains;
+  period: number;
+  swing: number;
+}
 /** `resonance.check` / `resonance.measure` parameters: values that only narrow the config's `resonance-test`. */
 export interface ResonanceParams {
   axis: string;
@@ -940,10 +952,13 @@ export interface DriverRegResult {
 
 export interface HeaterCalibrateResult {
   heater: string;
-  model: HeaterModel;
-  rms: number;
+  /** method `model` */
+  model?: HeaterModel;
+  rms?: number;
+  samples?: number;
+  /** method `pid` */
+  pid?: HeaterPid;
   seconds: number;
-  samples: number;
   config_text: string;
   output: string[];
 }
@@ -1385,7 +1400,7 @@ export interface Methods {
   'eddy.abort': { params: Empty; result: EddyAbortResult };
   'machine.endstops': { params: Empty; result: EndstopsResult };
   /** Several minutes with the heater energised; progress as `progress` events; machine.abort ends it, heater off. */
-  'heater.calibrate': { params: { heater: string; target: number; fan?: string }; result: HeaterCalibrateResult };
+  'heater.calibrate': { params: { heater: string; target: number; fan?: string; method?: 'model' | 'pid' }; result: HeaterCalibrateResult };
   'probe.at': { params: { x: number; y: number }; result: ProbeAtResult };
   'mesh.get': { params: Empty; result: MeshGetResult };
   'macros.list': { params: Empty; result: MacrosResult };

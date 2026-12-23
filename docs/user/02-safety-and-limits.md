@@ -156,7 +156,7 @@ enter Katapult, if the board has it, or use the chip's ROM bootloader.
 * **A sensor that reads wrong but plausibly,** such as the wrong
   `sensor-type` in the config, a wrong pull-up resistor or a thermistor
   half out of its bore. With model-based control the host may notice
-  after a few minutes; with bang-bang control nothing notices. Check
+  after a few minutes; with bang-bang or PID control nothing notices. Check
   every sensor at room temperature, and the hotend against a separate
   thermometer.
 * **Overshoot past `max-temp`.** `max-temp` limits the reading, not the

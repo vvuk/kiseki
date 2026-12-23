@@ -1901,6 +1901,7 @@ impl Panel for ModelsPanel {
             let (kind, tok) = match h.control.as_deref() {
                 Some("model") => ("model", theme::OK),
                 Some("calibration") => ("calibrating", theme::WARN),
+                Some("pid") => ("PID", theme::OK),
                 Some("bang-bang") => ("bang-bang", theme::TEXT_2),
                 Some(k) => (k, theme::TEXT_2),
                 None => ("—", theme::TEXT_3),
@@ -2019,6 +2020,7 @@ impl Panel for ModelsPanel {
                 heater: h.clone(),
                 target: t,
                 fan: None,
+                method: kiseki_api::HeaterCalibrateMethod::Model,
             })),
             what: format!("calibrate {n} at {} °C", numbers::show(t)),
             target: Target::Heater(h.clone()),

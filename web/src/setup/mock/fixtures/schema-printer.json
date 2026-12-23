@@ -2209,9 +2209,10 @@
           "count": 1,
           "enum": [
             "bang-bang",
-            "model"
+            "model",
+            "pid"
           ],
-          "help": "`bang-bang`: full power below target - hysteresis, off above target + hysteresis; `model`: model-based control from `calibrate <heater> <°C>`",
+          "help": "`bang-bang`: full power below target - hysteresis, off above target + hysteresis; `model`: model-based control from `ks heater calibrate <heater> <°C>`; `pid`: PID control from the same command with `--pid`",
           "many": false,
           "name": "kind",
           "repeat": "single",
@@ -2222,7 +2223,7 @@
       "children": [],
       "doc": "thermal.md#controllers",
       "example": "control \"bang-bang\" { hysteresis 2; }",
-      "help": "How the host drives the heater: \"bang-bang\" (the default) or \"model\" with the calibration's result.",
+      "help": "How the host drives the heater: \"bang-bang\" (the default), or \"model\" or \"pid\" with their calibration's result.",
       "name": "control",
       "open": false,
       "parent": "heater",
@@ -2353,6 +2354,45 @@
           "required": false,
           "type": "f64",
           "unit": "C"
+        },
+        {
+          "count": 1,
+          "help": "`pid`, required: duty (0..1) per °C below the target; at least 0.05 x max-power",
+          "many": false,
+          "name": "kp",
+          "range": [
+            0.0,
+            2.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64"
+        },
+        {
+          "count": 1,
+          "help": "`pid`, required: duty per °C and second; not 0, kp / ki at most 3600 s",
+          "many": false,
+          "name": "ki",
+          "range": [
+            0.0,
+            1.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64"
+        },
+        {
+          "count": 1,
+          "help": "`pid`, required: duty per °C/s; kd / kp at most 300 s",
+          "many": false,
+          "name": "kd",
+          "range": [
+            0.0,
+            100.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64"
         }
       ]
     },

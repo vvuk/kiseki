@@ -2123,6 +2123,74 @@ fn a_range_end_not_hot_ward_of_max_temp_is_refused() {
 }
 
 #[test]
+fn pid_control_parses_and_refuses_gains_of_another_scale() {
+    let bed = |control: &str| {
+        with(&format!(
+            r#"
+heater "bed" output="main:HB" sensor="main:THB" {{
+    sensor-type "epcos-b57560g104f"
+    max-temp 120
+    max-target 110
+    {control}
+}}
+"#
+        ))
+    };
+    let ok = bed("control \"pid\" { kp 0.25; ki 0.0015; kd 0; }");
+    let c = load("pid_ok", &[("p.kdl", &ok)]).unwrap();
+    assert_eq!(
+        c.heaters[0].control,
+        ControlConfig::Pid {
+            kp: 0.25,
+            ki: 0.0015,
+            kd: 0.0
+        }
+    );
+    assert!(c.summary().contains("pid (kp 0.25, ki 0.0015, kd 0)"));
+    for (control, want) in [
+        ("kp 0.25; ki 0.0015;", "needs `kp`, `ki` and `kd`"),
+        // Gains for a duty of 0..255.
+        ("kp 60; ki 1; kd 900;", "`kp` 60 is outside 0..=2"),
+        ("kp 0; ki 0.1; kd 1;", "`kp` 0 is outside"),
+        // Without an integral the target is never reached.
+        ("kp 0.2; ki 0; kd 1;", "`ki` 0 is outside"),
+        ("kp 0.2; ki 0.1; kd -1;", "`kd` -1 is outside"),
+        ("kp 0.2; ki 0.1; kd 1; gain 3;", "gain"),
+        // Too weak for the rules that need nearly full duty.
+        ("kp 0.049; ki 0.001; kd 0;", "kp 0.0490 is below 0.0500"),
+        ("kp 0.2; ki 0.00005; kd 1;", "kp / ki is 4000 s"),
+        ("kp 0.2; ki 0.01; kd 61;", "kd / kp is 305 s"),
+    ] {
+        let e = errors(
+            "pid_bad",
+            &[("p.kdl", &bed(&format!("control \"pid\" {{ {control} }}")))],
+        );
+        assert!(has(&e, want), "{control}: {e:?}");
+    }
+}
+
+/// The least `kp` follows `max-power`.
+#[test]
+fn pid_least_kp_scales_with_max_power() {
+    let text = |kp: f64| {
+        with(&format!(
+            r#"
+heater "bed" output="main:HB" sensor="main:THB" {{
+    sensor-type "epcos-b57560g104f"
+    max-temp 120
+    max-target 110
+    max-power 0.6
+    control "pid" {{ kp {kp}; ki 0.001; kd 0; }}
+}}
+"#
+        ))
+    };
+    load("pid_least", &[("p.kdl", &text(0.03))]).unwrap();
+    let e = errors("pid_less", &[("p.kdl", &text(0.029))]);
+    assert!(has(&e, "is below 0.0300"), "{e:?}");
+}
+
+#[test]
 fn heater_errors_are_explained() {
     let e = errors(
         "heater_errors",

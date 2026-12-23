@@ -66,11 +66,12 @@ use kiseki_api::{
     EddyAcceptResult, EddyStartResult, EddyStatusResult, EndstopsResult, EstopResult,
     ExcludeObjectParams, FactorsParams, FactorsState, FanSetParams, FilesDeleteParams,
     FilesDeleteResult, FilesResult, ForceMoveParams, GcodeBatchParams, GcodeOffsetParams,
-    GcodeOffsetState, GcodeRunParams, HeaterCalibrateParams, HeaterCalibrateResult, HeaterHold,
-    HeaterSetTargetParams, Hello, HomeParams, JobObjectsResult, JobStartParams, JobStartResult,
-    JobStatus, LogGetParams, LogResult, MeshGetResult, Notification, OutputResult, ProbeAtParams,
-    ProbeAtResult, QueueClearResult, ReloadOutcome, ReloadResult, Response, ServerMessage,
-    SkipDwellResult, StateDoc, Topic, TopicsParams, UploadResult, text,
+    GcodeOffsetState, GcodeRunParams, HeaterCalibrateMethod, HeaterCalibrateParams,
+    HeaterCalibrateResult, HeaterHold, HeaterSetTargetParams, Hello, HomeParams, JobObjectsResult,
+    JobStartParams, JobStartResult, JobStatus, LogGetParams, LogResult, MeshGetResult,
+    Notification, OutputResult, ProbeAtParams, ProbeAtResult, QueueClearResult, ReloadOutcome,
+    ReloadResult, Response, ServerMessage, SkipDwellResult, StateDoc, Topic, TopicsParams,
+    UploadResult, text,
 };
 use kiseki_time::Clock;
 use serde_json::Value;
@@ -1377,6 +1378,7 @@ pub fn run(c: &mut Conn, cmd: &Cmd, out: &mut dyn Write, console: bool) -> Res<u
                     heater,
                     target,
                     fan,
+                    pid,
                 },
         } => {
             let target = Some(*target)
@@ -1393,9 +1395,20 @@ pub fn run(c: &mut Conn, cmd: &Cmd, out: &mut dyn Write, console: bool) -> Res<u
                     heater: heater.to_string(),
                     target,
                     fan,
+                    method: if *pid {
+                        HeaterCalibrateMethod::Pid
+                    } else {
+                        HeaterCalibrateMethod::Model
+                    },
                 }),
                 out,
             )?;
+            if *pid && r.pid.is_none() {
+                writeln!(
+                    out,
+                    "the daemon is older than this ks and knows no PID calibration: it measured a model instead"
+                )?;
+            }
             for l in &r.output {
                 writeln!(out, "{l}")?;
             }

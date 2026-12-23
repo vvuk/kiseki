@@ -424,7 +424,7 @@ fn repl_hint(w: &str) -> Option<&'static str> {
         "led" => "SET_LED LED=NAME ...",
         "z-tilt" => "Z_TILT_ADJUST",
         "shutdown" => "estop",
-        "calibrate" => "heater calibrate H T [FAN]",
+        "calibrate" => "heater calibrate H T [FAN | --pid]",
         "resonances" | "shaper" | "input-shaper" => {
             "resonance check|measure X|Y, resonance last, resonance apply X|Y"
         }

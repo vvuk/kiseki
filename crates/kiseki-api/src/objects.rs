@@ -650,11 +650,11 @@ pub struct HeaterObj {
     /// Output duty.
     #[schemars(extend("x-unit" = "fraction", "x-class" = "live"))]
     pub duty: Option<f64>,
-    /// Control mode (`bang-bang`, `model`, `calibration`).
+    /// Control mode (`bang-bang`, `model`, `pid`, `calibration`).
     #[schemars(extend(
         "x-unit" = "none",
         "x-class" = "live",
-        "enum" = ["bang-bang", "model", "calibration", null]
+        "enum" = ["bang-bang", "model", "pid", "calibration", null]
     ))]
     pub control: Option<String>,
     /// The highest target accepted.

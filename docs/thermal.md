@@ -116,7 +116,7 @@ temperatures.
 | sensor fell off the block / heater disconnected (the classic runaway) | duty ≥ 90 % for `device-window` (default 30 s hotend, 90 s bed, whatever `heating-window` is set to (K-779); device cap 120 s) without the reading moving 2 °C hot-ward → `HeatingStalled` | device | 30 s; test: block 254 °C from 200 °C at fault |
 | same, at temperature | host "falling while heating": after 5 s (bed 15 s) of continuous ≥ 90 % duty, a reading 3 °C (bed 2 °C) below its peak since → fault | host | see "Worst cases" below: hotend 200 °C target → block max 214 °C, 260 °C → 265 °C (model 269 °C); bed 60 → 62 °C, 110 → 112 °C |
 | same, from cold / heater disconnected | host "not heating" (20 s at ≥ 90 % without +2 °C), "temperature lost" (30 s more than 15 °C below a reached target), "falling while heating", model divergence (block + first-order sensor lag = `dead-time` run continuously; a window of max(20 s, 2 × lag) measuring < 20 % of a predicted rise ≥ 10 °C; 20 % from the error analysis: worst healthy ratio 0.26 over gain/τ ±30 %, lag ×0.5..2, both lags) | host | disconnected: 7.5 s (lag 2), 38.7 s (lag 15) |
-| sensor reads low/high since calibration (wrong pull-up or type, partial contact) | model controller only: mean hold duty over 60 s (bed 120 s) outside the model's band × 1.1, the band allowing an ambient error of ±15 °C (`AMBIENT_TOLERANCE`; off where target − (ambient + 15) < 30 °C); the model's `ambient` is configured (default 22, calibration records it) | host | 2130 Ω vs 4700 Ω, target 200: 197 s (lag 2), 574 s (lag 15); bang-bang NOT detected |
+| sensor reads low/high since calibration (wrong pull-up or type, partial contact) | model controller only: mean hold duty over 60 s (bed 120 s) outside the model's band × 1.1, the band allowing an ambient error of ±15 °C (`AMBIENT_TOLERANCE`; off where target − (ambient + 15) < 30 °C); the model's `ambient` is configured (default 22, calibration records it) | host | 2130 Ω vs 4700 Ω, target 200: 197 s (lag 2), 574 s (lag 15); bang-bang and PID NOT detected |
 | NaN in a reading, the controller output or its state | host fault, heaters off (not a silent zero) | host | next report |
 | ADC or its task stalls (stale value) | no new conversion in two reports → `SensorStale` | device | ≤ 500 ms |
 | ADC frozen (bit-identical raw sum while the heater is on) | `SensorStuck` after `stuck-time` (60 s; may not be off). This is a frozen-ADC check only: real ADC noise makes a detached sensor's sums differ, so it is NOT a detachment check | device | 60 s |
@@ -169,7 +169,7 @@ temperatures.
   firmware bug in this code are beyond it.
 * **Partial sensor contact** (sensor half out of its bore, poor paste):
   reads low; detected only by the model consistency rule (model controller
-  with a calibrated model, ratio 1.2); with bang-bang not at all.
+  with a calibrated model, ratio 1.2); with bang-bang or PID not at all.
 * **Overshoot past `max-temp` on detachment**: `max-temp` bounds the
   reading, not the block. The block overshoots the target by ≤ 15 °C
   (hotend) in the simulator; a real thermistor in air cools more slowly
@@ -345,7 +345,9 @@ minimum: raise the ceiling.
 `kiseki-machine/tests/integration/thermal.rs::detachment_worst_cases`: sensor
 detached after 60 s at the target (the detached sensor cools with the
 same lag), bang-bang (hotend `lead` 5 s, bed 0) unless noted; the model
-controller runs with `dead-time` = the lag.
+controller runs with `dead-time` = the lag. PID is caught as fast as the
+model controller and no hotter (`robustness.rs::detection_at_both_lags`:
+hotend 260 °C, 5.2 s, block 268 °C at either lag).
 
 | heater, target | lag 2 s: fault after / block max | lag 15 s: fault after / block max |
 |---|---|---|
@@ -895,6 +897,26 @@ max_power) -> duty`), run once per report.
   heat-up), no overshoot from dead time or windup, a fan switching on is
   compensated by the feed-forward before an error builds up, and the same
   model drives the host's model-divergence safety rule.
+* **pid** (`control "pid" { kp; ki; kd }`, `kiseki_thermal::pid`): the
+  parallel form with a duty of 0..1, so `kp` is duty per °C, `ki` duty per
+  °C and second, `kd` duty per °C/s. The derivative acts on the measured
+  temperature through a first-order filter (an eighth of `kd / kp`, at
+  least 1 s); the integral moves only while the output is not saturated or
+  the error pulls it back, and stays within 0..`max-power`. It knows no
+  fan, and the two rules that need a model (model divergence, hold duty)
+  do not run: a sensor that reads low goes unnoticed, as with bang-bang.
+  Ranges `kp` up to 2, `ki` up to 1, `kd` 0..100: gains written for a duty
+  of 0..255 are refused. `kp` is at least 0.05 x `max-power`
+  (`pid::MIN_KP`): the rules for a sensor off the block need 90 % duty,
+  which the proportional part then asks for at an error of 18 °C. With a
+  weaker `kp` a detached sensor heats the block unwatched at a partial
+  duty. The gap that remains is a `kp` near the limit with a target less
+  than 18 °C above the surroundings, a heated chamber included: at the
+  limit with `kp / ki` of 3600 s, a simulated bed reaches 157 °C before
+  the fault with a target of 35 °C, and 199 °C with 60 °C in a 50 °C
+  chamber. Calibrated gains need an error of only 2 to 9 °C (that chamber:
+  fault after 16 s, bed 64 °C). `kp / ki` is at most 3600 s and `kd / kp` at most 300 s, beyond
+  which the heater holds far off its target.
 
 On the simulated hotend (40 W, 15 J/K, 2 s sensor lag, 210 °C;
 `kiseki-thermal/tests/control.rs`) the model controller with the true
@@ -902,11 +924,13 @@ parameters overshoots 0.6 °C and holds within 0.3 °C, and stays within
 about 4 °C overshoot with gain, τ and dead time off by ±30-50 %;
 bang-bang ± 2 °C overshoots 4.1 °C and swings 6.4 °C. A part fan switched
 on at hold moves the model controller 0.07 °C (4 °C without the fan term).
+PID with its calibration's gains overshoots 0.1 °C and holds within
+0.1 °C; the part fan moves it 0.6 °C.
 
 ## Calibration (model identification)
 
 `Machine::calibrate_heater(heater, target, fan)` / CLI
-`calibrate <heater> <°C> [fan]`: from a steady cold reading (5 s, ± 0.5
+`ks heater calibrate <heater> <°C> [fan]`: from a steady cold reading (5 s, ± 0.5
 °C), full power to 60 % of the way to the target, coast for half the
 heating time, hold that level with bang-bang ± 1 °C for the heating time
 (at least 60 s), then again with the fan at full. All safety rules stay
@@ -920,12 +944,52 @@ saved data yet: a later slice of K-422);
 on the simulated hotend it recovers gain, τ, lag and fan loss within
 about 5 %. Roadmap: K-37.
 
+## Calibration (PID)
+
+`Machine::calibrate_heater_pid(heater, target)` / CLI
+`ks heater calibrate <heater> <°C> --pid` / `heater.calibrate` with
+`method: "pid"`: the relay method of Åström and Hägglund
+(`kiseki_thermal::pid::RelayTune`). `max-power` below the target, off
+above it (± 0.5 °C), makes the heater oscillate around the target; it may
+start warm. The first cycle carries the overshoot of the climb and does
+not count; the run ends when period and swing of the last three cycles
+are each within 15 % of their mean. It fails after 15 cycles, when the
+target is not crossed for an hour, when the readings carry noise of
+more than about ± 0.5 °C (it would switch the relay) or come in steps of
+about 1 °C, or when the gains are outside the limits of
+`control "pid"`. All safety rules stay active. The
+target is where the gains are measured: use the printing temperature. The
+first overshoot, a few °C (15 °C with an 8 s sensor lag and a 60 °C
+target), has to fit below `max-temp`.
+
+Period `Pu` and swing give the ultimate gain `Ku = 4 d / (π a)`, `d` and
+`a` half the duty's and the temperature's swing. Two rules turn them into
+gains:
+
+| rule | Kp | Ti | Td |
+|---|---|---|---|
+| Tyreus-Luyben (the result) | Ku / 2.2 | 2.2 Pu | Pu / 6.3 |
+| Ziegler-Nichols (printed beside it) | 0.6 Ku | Pu / 2 | Pu / 8 |
+
+A heater is one large lag, for which the short integral time of
+Ziegler-Nichols overshoots. In the simulator
+(`kiseki-thermal/tests/control.rs`), overshoot from cold and the dip when
+the fan goes to full:
+
+| heater, target | Tyreus-Luyben | Ziegler-Nichols |
+|---|---|---|
+| hotend 210 °C | 0.1 / 0.6 °C | 0.7 / 0.5 °C |
+| hotend 210 °C, 8 s sensor lag | 0.0 / 1.0 °C | 2.0 / 0.7 °C |
+| bed 60 °C | 0.1 / 0.0 °C | 0.6 / 0.0 °C |
+
+There is no config key for the rule: the config holds the gains.
+
 ## Machine and G-code
 
 * `set_temperature`, `wait_temperature(TempWait)` (hotend ± 2 °C for 3 s,
   timeout 10 min; the other kinds ± 1.5 °C for 5 s, 30 min; by the heater's `kind`), `temperatures`,
   `set_fan`, `fans`, `can_extrude` (`min-extrude-temp`, for the extruder
-  work), `calibrate_heater`, `tool_heater` (the toolhead's `heater`),
+  work), `calibrate_heater`, `calibrate_heater_pid`, `tool_heater` (the toolhead's `heater`),
   `bed_heater`
   (the heater of kind `bed`). Heater commands work from Connected (motors released,
   "cold state"); refused while Faulted.

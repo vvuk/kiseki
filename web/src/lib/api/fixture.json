@@ -909,6 +909,7 @@
       "params": {
         "fan": "part",
         "heater": "hotend",
+        "method": "pid",
         "target": 200.0
       }
     },
@@ -1675,6 +1676,20 @@
       "output": [
         "done in 420 s"
       ],
+      "pid": {
+        "gains": {
+          "kd": 0.3,
+          "ki": 0.007,
+          "kp": 0.17
+        },
+        "period": 11.1,
+        "swing": 3.5,
+        "ziegler_nichols": {
+          "kd": 0.31,
+          "ki": 0.04,
+          "kp": 0.22
+        }
+      },
       "rms": 0.05,
       "samples": 1600,
       "seconds": 420.0
@@ -3898,10 +3913,11 @@
             },
             {
               "class": "live",
-              "doc": "Control mode (`bang-bang`, `model`, `calibration`).",
+              "doc": "Control mode (`bang-bang`, `model`, `pid`, `calibration`).",
               "enum": [
                 "bang-bang",
                 "model",
+                "pid",
                 "calibration"
               ],
               "items": null,

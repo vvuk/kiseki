@@ -381,6 +381,7 @@ fn endstops_probe_at_mesh_and_z_tilt_progress() {
             heater: "hotend".into(),
             target: 100.0,
             fan: None,
+            method: kiseki_api::HeaterCalibrateMethod::Model,
         }),
     ] {
         let e = c.call(call.clone()).unwrap_err();
@@ -396,6 +397,7 @@ fn calibrate(heater: &str, target: f64) -> Call {
         heater: heater.into(),
         target,
         fan: None,
+        method: kiseki_api::HeaterCalibrateMethod::Model,
     })
 }
 
@@ -414,6 +416,7 @@ fn heater_calibrate_runs_with_progress_and_refuses_bad_input() {
                 heater: "hotend".into(),
                 target: 100.0,
                 fan: Some("nope".into()),
+                method: kiseki_api::HeaterCalibrateMethod::Model,
             }),
             ErrorCode::Refused,
         ),
@@ -430,7 +433,10 @@ fn heater_calibrate_runs_with_progress_and_refuses_bad_input() {
         .unwrap();
     let res: HeaterCalibrateResult = serde_json::from_value(v).unwrap();
     assert_eq!(res.heater, "hotend");
-    assert!(res.model.gain > 0.0 && res.samples > 100, "{res:?}");
+    assert!(
+        res.model.as_ref().unwrap().gain > 0.0 && res.samples.unwrap() > 100,
+        "{res:?}"
+    );
     assert!(res.config_text.starts_with("control \"model\""), "{res:?}");
     let ev: Vec<String> = progress(&c)
         .into_iter()
@@ -449,7 +455,35 @@ fn heater_calibrate_runs_with_progress_and_refuses_bad_input() {
     for (e, want) in ev.iter().zip(order) {
         assert!(e.contains(want), "`{e}` should contain `{want}`: {ev:?}");
     }
-    let _ = clock;
+
+    // The PID method, from the still warm heater; it takes no fan.
+    let pid = |fan: Option<&str>| {
+        Call::HeaterCalibrate(HeaterCalibrateParams {
+            heater: "hotend".into(),
+            target: 150.0,
+            fan: fan.map(Into::into),
+            method: kiseki_api::HeaterCalibrateMethod::Pid,
+        })
+    };
+    assert_eq!(
+        c.call(pid(Some("part"))).unwrap_err().code,
+        ErrorCode::BadRequest
+    );
+    let id = c.send(pid(None));
+    let v = c
+        .wait(Some(id), Duration::from_secs(3600))
+        .unwrap()
+        .into_result()
+        .unwrap();
+    assert!(v.get("model").is_none(), "{v}");
+    let res: HeaterCalibrateResult = serde_json::from_value(v).unwrap();
+    let p = res.pid.as_ref().unwrap();
+    assert!(p.gains.ki < p.ziegler_nichols.ki, "{res:?}");
+    assert!(res.config_text.starts_with("control \"pid\""), "{res:?}");
+    let ev = progress(&c);
+    assert!(ev.iter().any(|(_, m)| m.contains("cycle 4")), "{ev:?}");
+    // The run ends at a switch-off, which the device's next report shows.
+    clock.sleep(Duration::from_secs(1));
     let d = c.state().unwrap();
     let h = d.heaters.iter().find(|h| h.name == "hotend").unwrap();
     assert_eq!((h.target, h.duty), (0.0, 0.0), "{h:?}");

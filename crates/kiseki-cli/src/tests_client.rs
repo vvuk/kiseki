@@ -234,6 +234,7 @@ fn commands_map_to_requests_and_render() {
         &["probe-at", "1"][..],
         &["heater", "calibrate", "hotend"],
         &["heater", "calibrate", "hotend", "-5"],
+        &["heater", "calibrate", "hotend", "200", "part", "--pid"],
         &["batch"],
         &["mesh", "eat"],
         &["force-move"],
@@ -452,6 +453,12 @@ fn heater_calibrate_shows_progress_live() {
     assert_eq!(res, Ok(EXIT_OK), "{out}");
     assert!(out.contains("[heater-calibrate] "), "{out}");
     assert!(out.contains("control \"model\""), "{out}");
+    let (res, out) = r.run(&mut c, &["heater", "calibrate", "bed", "60", "--pid"]);
+    assert_eq!(res, Ok(EXIT_OK), "{out}");
+    assert!(out.contains("Ziegler-Nichols"), "{out}");
+    // The recommended gains come last, alone on their line.
+    let last = out.trim_end().lines().last().unwrap();
+    assert!(last.starts_with("control \"pid\" {"), "{out}");
 }
 
 /// `resonance check|measure|last|apply` on the simulated CoreXY with an

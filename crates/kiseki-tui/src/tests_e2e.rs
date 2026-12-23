@@ -3024,6 +3024,7 @@ fn another_clients_calibration_ends_without_a_result() {
                         heater: "hotend".into(),
                         target: 200.0,
                         fan: None,
+                        method: kiseki_api::HeaterCalibrateMethod::Model,
                     },
                 ))
             }),
@@ -3189,6 +3190,7 @@ fn a_queued_calibration_after_ours_is_another_clients() {
                     heater: "hotend".into(),
                     target: 150.0,
                     fan: None,
+                    method: kiseki_api::HeaterCalibrateMethod::Model,
                 },
             ))
         }),

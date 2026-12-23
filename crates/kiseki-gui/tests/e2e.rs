@@ -1998,6 +1998,7 @@ fn a_fit_started_elsewhere_is_shown_across_a_reconnect_and_aborted() {
                         heater: "hotend".into(),
                         target: 200.0,
                         fan: None,
+                        method: kiseki_api::HeaterCalibrateMethod::Model,
                     }),
                     Duration::from_secs(3600),
                 )

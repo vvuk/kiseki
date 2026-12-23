@@ -33,7 +33,7 @@ something from the right-hand column, stay with Klipper for now.
 | stepper drivers | TMC2209 and TMC5160; any other as a plain driver, whose current you set on the module itself | settings of other TMC drivers |
 | temperature sensors | thermistors and PT1000 on an analogue input | thermocouples, MAX31865 |
 | filament | | runout and motion sensors, `M600` |
-| heater control | on/off, or a model of the heater | PID |
+| heater control | on/off, PID, or a model of the heater | |
 
 Many of the supported features have not yet run on a real printer.
 [Hardware status](14-hardware-status.md#features) says which.
@@ -225,10 +225,10 @@ A Kiseki heater needs one value that Klipper does not have. `max-temp`
 is where the board shuts the heater down, as in Klipper. `max-target` is
 the highest temperature you may ask for, and must be lower.
 
-Leave the `control: pid` values behind. Start with
-`control "bang-bang"`, and measure a model with
-[`ks heater calibrate`](09-calibration.md#heaters) later if you want
-steadier temperatures.
+Leave the `control: pid` values behind: Kiseki's PID gains have another
+scale. Start with `control "bang-bang"`. For steadier temperatures,
+measure a model or PID gains later with
+[`ks heater calibrate`](09-calibration.md#heaters).
 
 The sensor names are different:
 
@@ -335,7 +335,7 @@ together, so look at what the toolhead does:
 | sensorless homing threshold | As a starting point, at the same speed and current. [Tune it again](19d-sensorless-homing.md#finding-the-threshold). |
 | probe `z_offset` | For a switch probe, as `position`; check the first layer. For an eddy probe or a load cell it is not used. |
 | eddy probe calibration | No. [Calibrate again](19a-eddy-probe.md#calibrating-the-eddy-probe). |
-| PID values | No. |
+| PID values | No. [Measure them again](09-calibration.md#pid-instead-of-a-model). |
 | bed mesh | No. Kiseki keeps no mesh: measure one at the start of each print. |
 
 There is no `SAVE_CONFIG`. The eddy probe's calibration and the load
@@ -434,7 +434,7 @@ Most G-code is the same. These commands are different:
 | `SDCARD_PRINT_FILE` | `ks print NAME` |
 | `SET_FAN_SPEED FAN= SPEED=` | `SET_FAN FAN= SPEED=` |
 | `TEMPERATURE_WAIT SENSOR=heater_bed` | `TEMPERATURE_WAIT HEATER=bed` |
-| `PID_CALIBRATE` | `ks heater calibrate NAME TARGET` |
+| `PID_CALIBRATE` | `ks heater calibrate NAME TARGET --pid` |
 | `PROBE` | `ks probe-at X Y` |
 | `PROBE_CALIBRATE`, `Z_OFFSET_APPLY_PROBE` | [Setting the trigger height](19c-endstops-and-switch-probes.md#setting-the-trigger-height) |
 | `PROBE_EDDY_CURRENT_CALIBRATE` | `ks eddy start`, then `ks eddy accept` |

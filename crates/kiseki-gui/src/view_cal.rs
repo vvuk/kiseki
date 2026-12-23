@@ -697,11 +697,19 @@ impl St {
             s.push_str(&format!("{}: control {ctl}.\n", cap(h)));
         }
         match &self.fit {
-            Some(f) => s.push_str(&format!(
-                "Last fit, {}: gain {:.1}, time constant {:.1} s, dead time {:.1} s. \
-                 Not saved: put this in its config and reload:\n{}",
-                f.heater, f.model.gain, f.model.time_constant, f.model.dead_time, f.config_text
-            )),
+            Some(f) => {
+                s.push_str(&format!("Last fit, {}: ", f.heater));
+                if let Some(m) = &f.model {
+                    s.push_str(&format!(
+                        "gain {:.1}, time constant {:.1} s, dead time {:.1} s. ",
+                        m.gain, m.time_constant, m.dead_time
+                    ));
+                }
+                s.push_str(&format!(
+                    "Not saved: put this in its config and reload:\n{}",
+                    f.config_text
+                ));
+            }
             None => s.push_str(
                 "The fit heats at full power, coasts and holds; it starts cold and ends off.",
             ),

@@ -10,8 +10,8 @@
 //! sit at their strictest accepted values (narrowest band and shortest
 //! hold time, the stuck-on pairs at 10 °C/min, the lowest ceiling and
 //! jump). No rule may fire on a healthy heater (heat-up, hold, a part fan
-//! switching on, cool-down: five plants, two targets each, bang-bang ±2
-//! and ±10 and model control) or on an idle one (an enclosure warming
+//! switching on, cool-down: five plants, two targets each, bang-bang ±2,
+//! ±10, model control and PID with both rules' gains) or on an idle one (an enclosure warming
 //! 1 °C/min, a nozzle warmed 10 °C by the bed, a 35 °C room with the
 //! nozzle warmed 10 or 15 °C by the bed), and the rules still fire on what
 //! they are for.
@@ -33,6 +33,7 @@ use kiseki_config::thermal::{
 use kiseki_thermal::control::{BangBang, ControlInput, Controller, ModelController};
 use kiseki_thermal::model::ThermalModel;
 use kiseki_thermal::monitor::{Alarm, Monitor, MonitorParams};
+use kiseki_thermal::pid::{Pid, RelayResult, RelayTune};
 use kiseki_thermal::plant::{Plant, PlantParams};
 
 const DT: f64 = 0.25;
@@ -239,6 +240,21 @@ fn rate_runs(bed: bool, hyst: f64) -> Vec<Corner> {
     out
 }
 
+/// The PID calibration of a plant at `target`.
+fn relay(p: PlantParams, target: f64) -> RelayResult {
+    let mut plant = Plant::new(p);
+    let mut n = Noise(0x9e37_79b9_7f4a_7c15);
+    let mut tune = RelayTune::new(target, 1.0);
+    for k in 0..(4.0 * 3600.0 / DT) as usize {
+        let u = tune.update(k as f64 * DT, plant.sensor + n.next(0.1));
+        if let Some(r) = tune.result() {
+            return r.unwrap();
+        }
+        plant.step(DT, u, 0.0);
+    }
+    panic!("no result at {target} °C");
+}
+
 /// A healthy heater: heat from cold to `target`, hold 15 min, the part fan
 /// on at full after 5 min of hold, target 0 and cool for 20 min.
 fn healthy(
@@ -397,6 +413,16 @@ fn no_corner_faults_a_healthy_heater() {
                     bad.push(format!("{name} {target} model {c:?}: {r}"));
                 }
                 runs += 1;
+            }
+            let tuned = relay(p, target);
+            for gains in [tuned.tyreus_luyben(), tuned.ziegler_nichols()] {
+                for c in rate_runs(bed, 0.0).into_iter().chain(corners(bed, 0.0)) {
+                    let r = healthy(p, c, bed, &mut Pid::new(gains), None, target);
+                    if let Some(r) = r {
+                        bad.push(format!("{name} {target} {gains:?} {c:?}: {r}"));
+                    }
+                    runs += 1;
+                }
             }
         }
     }

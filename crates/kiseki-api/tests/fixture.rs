@@ -859,6 +859,9 @@ fn fixture() -> Value {
             heater: "hotend".into(),
             target: 200.0,
             fan: Some("part".into()),
+            // Not the default, so that the field is there (the daemon
+            // refuses a fan with it).
+            method: kiseki_api::HeaterCalibrateMethod::Pid,
         }),
         Call::ProbeAt(ProbeAtParams { x: 100.0, y: 120.5 }),
         Call::MeshGet,
@@ -1138,16 +1141,32 @@ fn fixture() -> Value {
             }),
             Call::HeaterCalibrate(_) => serde_json::to_value(HeaterCalibrateResult {
                 heater: "hotend".into(),
-                model: HeaterModel {
+                model: Some(HeaterModel {
                     gain: 300.0,
                     time_constant: 120.0,
                     dead_time: 4.5,
                     fan_loss: 0.15,
                     ambient: 22.0,
-                },
-                rms: 0.05,
+                }),
+                rms: Some(0.05),
+                // Every field, for the shape: a real result has the
+                // fields of one method.
+                pid: Some(kiseki_api::HeaterPid {
+                    gains: kiseki_api::HeaterPidGains {
+                        kp: 0.17,
+                        ki: 0.007,
+                        kd: 0.3,
+                    },
+                    ziegler_nichols: kiseki_api::HeaterPidGains {
+                        kp: 0.22,
+                        ki: 0.04,
+                        kd: 0.31,
+                    },
+                    period: 11.1,
+                    swing: 3.5,
+                }),
                 seconds: 420.0,
-                samples: 1600,
+                samples: Some(1600),
                 config_text: "control \"model\" { gain 300; }".into(),
                 output: vec!["done in 420 s".into()],
             }),

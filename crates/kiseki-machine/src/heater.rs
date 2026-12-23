@@ -23,6 +23,7 @@ use kiseki_proto::*;
 use kiseki_thermal::control::{BangBang, ControlInput, Controller, ModelController};
 use kiseki_thermal::model::{Sample, ThermalModel};
 use kiseki_thermal::monitor::{Alarm, Monitor, MonitorParams};
+use kiseki_thermal::pid::{Pid, PidGains};
 use kiseki_thermal::sensor::Divider;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -327,6 +328,14 @@ impl HeaterRt {
                     Some(m),
                     fan.clone(),
                 )
+            }
+            ControlConfig::Pid { kp, ki, kd } => {
+                let gains = PidGains {
+                    kp: *kp,
+                    ki: *ki,
+                    kd: *kd,
+                };
+                (Box::new(Pid::new(gains)), None, None)
             }
         };
         let monitor = Monitor::new(monitor_params(h));

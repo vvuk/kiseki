@@ -410,20 +410,58 @@ pub(crate) fn calibration(
     let config_text = c.config_text(fan);
     kiseki_api::HeaterCalibrateResult {
         heater: heater.into(),
-        model: kiseki_api::HeaterModel {
+        model: Some(kiseki_api::HeaterModel {
             gain: c.model.gain,
             time_constant: c.model.time_constant,
             dead_time: c.model.dead_time,
             fan_loss: c.model.fan_loss,
             ambient: c.model.ambient,
-        },
-        rms: c.rms,
+        }),
+        rms: Some(c.rms),
+        pid: None,
         seconds: c.seconds,
-        samples: c.samples as u64,
+        samples: Some(c.samples as u64),
         output: vec![format!(
             "done in {:.0} s ({} samples, rms {:.3} °C/s); put this in heater \"{heater}\":\n    {config_text}",
             c.seconds, c.samples, c.rms
         )],
+        config_text,
+    }
+}
+
+pub(crate) fn pid_calibration(
+    heater: &str,
+    c: &kiseki_machine::PidCalibration,
+) -> kiseki_api::HeaterCalibrateResult {
+    let gains = |g: &kiseki_machine::PidGains| kiseki_api::HeaterPidGains {
+        kp: g.kp,
+        ki: g.ki,
+        kd: g.kd,
+    };
+    let (tl, zn) = (c.relay.tyreus_luyben(), c.relay.ziegler_nichols());
+    let config_text = kiseki_machine::pid_config_text(&tl);
+    kiseki_api::HeaterCalibrateResult {
+        heater: heater.into(),
+        model: None,
+        rms: None,
+        pid: Some(kiseki_api::HeaterPid {
+            gains: gains(&tl),
+            ziegler_nichols: gains(&zn),
+            period: c.relay.period,
+            swing: c.relay.swing,
+        }),
+        seconds: c.seconds,
+        samples: None,
+        output: vec![
+            format!(
+                "more aggressive (Ziegler-Nichols: recovers sooner, overshoots more):\n    {}",
+                kiseki_machine::pid_config_text(&zn)
+            ),
+            format!(
+                "done in {:.0} s (period {:.1} s, swing {:.1} °C); put this in heater \"{heater}\":\n    {config_text}",
+                c.seconds, c.relay.period, c.relay.swing
+            ),
+        ],
         config_text,
     }
 }
@@ -865,6 +903,7 @@ mod tests {
         let heater: BTreeSet<String> = [
             "bang-bang".to_string(),
             "model".to_string(),
+            "pid".to_string(),
             "calibration".to_string(),
         ]
         .into_iter()

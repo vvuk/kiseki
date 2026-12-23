@@ -10,6 +10,7 @@ use crate::{DeviceConfig, Errs, Origin, Ref, parse};
 use kiseki_board::model::ResourceKind;
 use kiseki_kdl::kdl::KdlNode;
 use kiseki_kdl::*;
+use kiseki_thermal::pid::PidGains;
 use kiseki_thermal::sensor::{Curve, Divider};
 
 /// ADC resolution assumed for config-time checks (the device reports its
@@ -29,6 +30,11 @@ const SENSOR_CHILDREN: &str = "sensor-type, min-temp, max-temp";
 const LED_CHILDREN: &str = "default, max-power";
 const BANG_BANG_CHILDREN: &str = "hysteresis, lead";
 const MODEL_CHILDREN: &str = "gain, time-constant, dead-time, fan-loss, fan, response, ambient";
+const PID_CHILDREN: &str = "kp, ki, kd";
+/// Largest `kp`, `ki` and `kd`. The relay calibration gives at most
+/// about 0.6, and small ki and kd; gains for a duty of 0..255 are far above and
+/// would make the control a bang-bang without hysteresis.
+const PID_MAX: (f64, f64, f64) = (2.0, 1.0, 100.0);
 const WITH_MOTORS_CHILDREN: &str = "steppers, duty, idle-duty, off-delay";
 /// Shortest `stuck-grace` accepted, s: it is also the rate rule's window,
 /// and a window of a few samples never sees a rise (review of ksk-mxbp).
@@ -282,6 +288,15 @@ pub enum ControlConfig {
         /// Ambient the model refers to, °C (calibration records it;
         /// default 22). Set it for an enclosure.
         ambient: f64,
+    },
+    /// PID on the measured temperature, gains for a duty of 0..1.
+    Pid {
+        /// Duty per °C.
+        kp: f64,
+        /// Duty per °C and second.
+        ki: f64,
+        /// Duty per °C/s.
+        kd: f64,
     },
 }
 
@@ -948,9 +963,18 @@ fn sensor_type(ctx: &mut Ctx<'_>, c: &KdlNode) -> Option<SensorType> {
 
 fn control(ctx: &mut Ctx<'_>, c: &KdlNode) -> Option<ControlConfig> {
     shape(ctx, c, 1, &[], true);
-    let kind = str_arg(ctx, c, 0, "the control kind (\"bang-bang\" or \"model\")")?;
+    let kind = str_arg(
+        ctx,
+        c,
+        0,
+        "the control kind (\"bang-bang\", \"model\" or \"pid\")",
+    )?;
     if let Some(e) = c.entry(0) {
-        kiseki_kdl::recorder::enumeration(ctx, e, vec!["bang-bang".into(), "model".into()]);
+        kiseki_kdl::recorder::enumeration(
+            ctx,
+            e,
+            vec!["bang-bang".into(), "model".into(), "pid".into()],
+        );
     }
     let mut seen = Vec::new();
     match kind.as_str() {
@@ -967,8 +991,9 @@ fn control(ctx: &mut Ctx<'_>, c: &KdlNode) -> Option<ControlConfig> {
                     _ => {
                         unknown_child(ctx, "control \"bang-bang\"", k, BANG_BANG_CHILDREN);
                         // For the vocabulary recorder: the path also takes
-                        // the model's children.
+                        // the other kinds' children.
                         kiseki_kdl::recorder::unknown_child(ctx, k, MODEL_CHILDREN);
+                        kiseki_kdl::recorder::unknown_child(ctx, k, PID_CHILDREN);
                     }
                 }
             }
@@ -1000,6 +1025,7 @@ fn control(ctx: &mut Ctx<'_>, c: &KdlNode) -> Option<ControlConfig> {
                         unknown_child(ctx, "control \"model\"", k, MODEL_CHILDREN);
                         // For the vocabulary recorder, as above.
                         kiseki_kdl::recorder::unknown_child(ctx, k, BANG_BANG_CHILDREN);
+                        kiseki_kdl::recorder::unknown_child(ctx, k, PID_CHILDREN);
                     }
                 }
             }
@@ -1007,7 +1033,7 @@ fn control(ctx: &mut Ctx<'_>, c: &KdlNode) -> Option<ControlConfig> {
                 ctx.err_help(
                     c.span().offset(),
                     "control \"model\" needs `gain`, `time-constant` and `dead-time`",
-                    Some("run the heater calibration (`calibrate <heater> <temp>`) and copy its result here"),
+                    Some("run the heater calibration (`ks heater calibrate <heater> <temp>`) and copy its result here"),
                 );
                 return None;
             };
@@ -1021,11 +1047,39 @@ fn control(ctx: &mut Ctx<'_>, c: &KdlNode) -> Option<ControlConfig> {
                 ambient,
             })
         }
+        "pid" => {
+            let (mut kp, mut ki, mut kd) = (None, None, None);
+            for k in children(c) {
+                if !once(ctx, &mut seen, k) {
+                    continue;
+                }
+                match k.name().value() {
+                    "kp" => kp = Some(ranged_nonzero(ctx, k, 0.0, PID_MAX.0)?),
+                    "ki" => ki = Some(ranged_nonzero(ctx, k, 0.0, PID_MAX.1)?),
+                    "kd" => kd = Some(ranged(ctx, k, 0.0, PID_MAX.2)?),
+                    _ => {
+                        unknown_child(ctx, "control \"pid\"", k, PID_CHILDREN);
+                        // For the vocabulary recorder, as above.
+                        kiseki_kdl::recorder::unknown_child(ctx, k, BANG_BANG_CHILDREN);
+                        kiseki_kdl::recorder::unknown_child(ctx, k, MODEL_CHILDREN);
+                    }
+                }
+            }
+            let (Some(kp), Some(ki), Some(kd)) = (kp, ki, kd) else {
+                ctx.err_help(
+                    c.span().offset(),
+                    "control \"pid\" needs `kp`, `ki` and `kd`",
+                    Some("run the PID calibration (`ks heater calibrate <heater> <temp> --pid`) and copy its result here"),
+                );
+                return None;
+            };
+            Some(ControlConfig::Pid { kp, ki, kd })
+        }
         k => {
             ctx.err_help(
                 c.span().offset(),
                 format!("unknown control `{k}`"),
-                Some("use \"bang-bang\" or \"model\""),
+                Some("use \"bang-bang\", \"model\" or \"pid\""),
             );
             None
         }
@@ -1885,11 +1939,21 @@ pub(crate) fn resolve(
             );
             continue;
         }
+        if let Some(&ControlConfig::Pid { kp, ki, kd }) = h.control.as_ref()
+            && let Err(why) = (PidGains { kp, ki, kd }).check(h.max_power)
+        {
+            e.at(
+                h.spots.at(&["control/kp", "control/ki", "control/kd"]),
+                format!("heater `{}`: control \"pid\": {why}", h.name),
+                Some("run the PID calibration (`ks heater calibrate <heater> <temp> --pid`) and copy its result".into()),
+            );
+            continue;
+        }
         // Bang-bang switches on at target - hysteresis and the reading
         // dips a little further (sensor lag): the band stays outside that.
         let hysteresis = match &h.control {
             Some(ControlConfig::BangBang { hysteresis, .. }) => Some(*hysteresis),
-            Some(ControlConfig::Model { .. }) => None,
+            Some(ControlConfig::Model { .. } | ControlConfig::Pid { .. }) => None,
             None => Some(DEFAULT_HYSTERESIS),
         };
         if let Some(hysteresis) = hysteresis
@@ -2382,6 +2446,7 @@ pub(crate) fn summary(c: &crate::PrinterConfig) -> String {
                 } => {
                     format!("model (gain {gain}, tau {time_constant} s, dead {dead_time} s)")
                 }
+                ControlConfig::Pid { kp, ki, kd } => format!("pid (kp {kp}, ki {ki}, kd {kd})"),
             },
             d.resolution(h.max_temp)
         );

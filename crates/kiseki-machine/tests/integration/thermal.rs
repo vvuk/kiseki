@@ -220,6 +220,87 @@ fn calibration_identifies_the_hotend() {
     m.shutdown().unwrap();
 }
 
+/// The PID calibration on both heaters, through the machine and its
+/// safety rules, and its result as the config takes it: almost no
+/// overshoot, a close hold.
+#[test]
+fn pid_calibration_gives_a_config_that_holds() {
+    let cfg = config("pid-calib", |t| t);
+    let (m, _sim) = up(&cfg);
+    let mut text = Vec::new();
+    for (name, target) in [("hotend", 210.0), ("bed", 60.0)] {
+        let mut lines = 0;
+        let c = m
+            .calibrate_heater_pid(name, target, &mut |_| lines += 1, &|| false)
+            .unwrap();
+        println!("{name}: {:?} in {:.0} s", c.relay, c.seconds);
+        // The start and at least four cycles.
+        assert!(lines >= 5, "{lines}");
+        let h = m
+            .temperatures()
+            .into_iter()
+            .find(|h| h.name == name)
+            .unwrap();
+        assert_eq!((h.target, h.control), (0.0, "bang-bang"), "released");
+        text.push(kiseki_machine::pid_config_text(&c.relay.tyreus_luyben()));
+    }
+    m.shutdown().unwrap();
+
+    let cfg = config("pid", |t| {
+        t.replace("control \"bang-bang\" { hysteresis 2; }", &text[0])
+            .replace("control \"bang-bang\" { hysteresis 1; }", &text[1])
+    });
+    let (m, _sim) = up(&cfg);
+    assert!(m.temperatures().iter().all(|h| h.control == "pid"));
+    m.set_temperature("hotend", 210.0).unwrap();
+    let (max, lo, hi) = watch(&m, 300.0, 200.0);
+    m.set_fan("part", 1.0).unwrap();
+    let (_, flo, fhi) = watch(&m, 120.0, 0.0);
+    println!(
+        "machine hotend 210 °C, PID: max {max:.2}, band {lo:.2}..{hi:.2}; part fan on: {flo:.2}..{fhi:.2}"
+    );
+    assert!(max < 211.0, "{max}");
+    assert!(lo > 209.0 && hi < 211.0, "{lo} {hi}");
+    assert!(flo > 208.0, "{flo}");
+    m.shutdown().unwrap();
+}
+
+/// A PID calibration ends as the model's does: refused above the cap,
+/// aborted with the heater off, faulted by the safety rules when the
+/// sensor falls off.
+#[test]
+fn pid_calibration_refuses_aborts_and_faults() {
+    let cfg = config("pid-calib-ends", |t| t);
+    let (m, sim) = up(&cfg);
+    let run = |target, stop: &dyn Fn() -> bool| {
+        m.calibrate_heater_pid("hotend", target, &mut |_| {}, stop)
+            .map(|c| c.relay)
+    };
+    assert!(run(261.0, &|| false).is_err());
+    let clk = m.clock().clone();
+    let t0 = clk.now();
+    let e = run(200.0, &|| clk.elapsed(t0) > Duration::from_secs(30)).unwrap_err();
+    assert!(e.to_string().contains("aborted"), "{e}");
+    clk.sleep(Duration::from_secs(1));
+    let h = &m.temperatures()[0];
+    assert_eq!((h.target, h.duty), (0.0, 0.0));
+    assert!(!matches!(m.state(), State::Faulted(_)));
+    // At temperature the sensor falls off: full power on a cooling
+    // reading.
+    let detached = std::cell::Cell::new(false);
+    let e = run(200.0, &|| {
+        if !detached.get() && temp(&m, "hotend") > 199.0 {
+            detached.set(true);
+            sim.device(0).thermal().lock().unwrap().plants[HOTEND_PLANT].detached = true;
+        }
+        false
+    })
+    .unwrap_err();
+    println!("sensor off: {e}");
+    assert!(matches!(m.state(), State::Faulted(_)), "{e}");
+    m.shutdown().unwrap();
+}
+
 /// Heat the hotend to 200 °C, then inject `f`; returns the time to the
 /// machine fault and its reason, with the heater off afterwards.
 fn inject(

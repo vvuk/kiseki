@@ -40,9 +40,9 @@ node "sensor-type" parent="heater" required=#true {
 }
 
 node "control" parent="heater" {
-    help "How the host drives the heater: \"bang-bang\" (the default) or \"model\" with the calibration's result."
+    help "How the host drives the heater: \"bang-bang\" (the default), or \"model\" or \"pid\" with their calibration's result."
     doc "thermal.md#controllers"
-    arg "kind" type="enum" enum="bang-bang model" required=#true help="`bang-bang`: full power below target - hysteresis, off above target + hysteresis; `model`: model-based control from `calibrate <heater> <°C>`"
+    arg "kind" type="enum" enum="bang-bang model pid" required=#true help="`bang-bang`: full power below target - hysteresis, off above target + hysteresis; `model`: model-based control from `ks heater calibrate <heater> <°C>`; `pid`: PID control from the same command with `--pid`"
     value "hysteresis" type="f64" unit="C" default=2.0 range="0.1..20" help="`bang-bang`: the band around the target"
     value "lead" type="f64" unit="s" range="0..120" help="`bang-bang`: predictive switch-off. Default 5 s for a hotend, 0 for the other kinds"
     value "gain" type="f64" unit="C" range="1..5000" help="`model`, required: the rise above ambient at full power (from calibration)"
@@ -52,6 +52,9 @@ node "control" parent="heater" {
     value "fan" type="ref" kind="fan" help="`model`: the fan whose speed the model compensates (it must exist)"
     value "response" type="f64" unit="s" range="1..10000" help="`model`: closed-loop response time. Default max(time-constant / 20, 3 x dead-time)"
     value "ambient" type="f64" unit="C" default=22.0 range="-20..100" help="`model`: the ambient temperature the model assumes"
+    value "kp" type="f64" range="0..2" help="`pid`, required: duty (0..1) per °C below the target; at least 0.05 x max-power"
+    value "ki" type="f64" range="0..1" help="`pid`, required: duty per °C and second; not 0, kp / ki at most 3600 s"
+    value "kd" type="f64" range="0..100" help="`pid`, required: duty per °C/s; kd / kp at most 300 s"
     example #"control "bang-bang" { hysteresis 2; }"#
 }
 

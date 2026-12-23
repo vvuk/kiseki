@@ -147,6 +147,7 @@ Seven notes on these boards:
 | thermistors, heaters, bang-bang control | tested |
 | fans, LEDs | tested |
 | model-based control, `heater calibrate` | not tested |
+| PID control, `heater calibrate --pid` | not tested |
 | addressable LEDs | not tested |
 | thermal faults | not tested |
 

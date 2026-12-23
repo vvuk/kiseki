@@ -612,9 +612,31 @@ pub struct HeaterCalibrateParams {
     pub heater: String,
     /// Calibration target, °C (above 0, at most the heater's `max-target`).
     pub target: f64,
-    /// A manual fan to run at full in a second hold phase (its fan loss).
+    /// A manual fan to run at full in a second hold phase (its fan loss);
+    /// method `model` only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fan: Option<String>,
+    /// For which control.
+    #[serde(default, skip_serializing_if = "HeaterCalibrateMethod::is_model")]
+    pub method: HeaterCalibrateMethod,
+}
+
+/// What `heater.calibrate` measures a heater for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum HeaterCalibrateMethod {
+    /// `control "model"`: fit the thermal model (starts cold).
+    #[default]
+    Model,
+    /// `control "pid"`: switch the heater around the target and take the
+    /// gains from the oscillation.
+    Pid,
+}
+
+impl HeaterCalibrateMethod {
+    fn is_model(&self) -> bool {
+        *self == Self::Model
+    }
 }
 
 /// `resonance.check` / `resonance.measure` parameters
@@ -869,7 +891,7 @@ pub enum Call {
     /// whether it counts as triggered, read now (no motion).
     MachineEndstops,
     /// `heater.calibrate` -> [`HeaterCalibrateResult`]: identify a heater's
-    /// thermal model (several minutes, the heater energised; progress as
+    /// thermal model or its PID gains (several minutes, the heater energised; progress as
     /// `progress` events). `machine.abort` ends it with the heater off;
     /// `estop` halts the machine (every heater off).
     HeaterCalibrate(HeaterCalibrateParams),
@@ -1798,20 +1820,50 @@ pub struct HeaterModel {
     pub ambient: f64,
 }
 
+/// PID gains (`control "pid"` of the config), for a duty of 0..1.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HeaterPidGains {
+    /// Duty per °C.
+    pub kp: f64,
+    /// Duty per °C and second.
+    pub ki: f64,
+    /// Duty per °C/s.
+    pub kd: f64,
+}
+
+/// What the PID calibration measured.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HeaterPid {
+    /// The gains to use (Tyreus-Luyben), as in `config_text`.
+    pub gains: HeaterPidGains,
+    /// The more aggressive gains of the same run (Ziegler-Nichols).
+    pub ziegler_nichols: HeaterPidGains,
+    /// Period of the oscillation, s.
+    pub period: f64,
+    /// Its swing, lowest to highest reading, °C.
+    pub swing: f64,
+}
+
 /// Result of `heater.calibrate`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HeaterCalibrateResult {
     /// The heater.
     pub heater: String,
-    /// The fitted model.
-    pub model: HeaterModel,
-    /// Fit residual, °C/s.
-    pub rms: f64,
+    /// The fitted model (method `model`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<HeaterModel>,
+    /// Fit residual, °C/s (method `model`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rms: Option<f64>,
+    /// The gains (method `pid`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid: Option<HeaterPid>,
     /// Duration of the run, s.
     pub seconds: f64,
-    /// Samples used.
-    pub samples: u64,
-    /// The `control "model" { ... }` text to put in the heater's config.
+    /// Samples used (method `model`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub samples: Option<u64>,
+    /// The `control ... { ... }` text to put in the heater's config.
     pub config_text: String,
     /// For people.
     pub output: Vec<String>,
@@ -3368,6 +3420,7 @@ mod tests {
                 heater: "hotend".into(),
                 target: 200.0,
                 fan: Some("part".into()),
+                method: HeaterCalibrateMethod::Model,
             }),
             Call::ProbeAt(ProbeAtParams { x: 10.0, y: 20.5 }),
             Call::MeshGet,

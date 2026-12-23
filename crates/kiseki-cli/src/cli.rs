@@ -314,7 +314,8 @@ pub enum ModelCmd {
 /// `heater` verbs.
 #[derive(Subcommand, Debug, Clone, PartialEq)]
 pub enum HeaterCmd {
-    /// Identify a heater's model (several minutes; progress shown live).
+    /// Measure a heater for `control "model"`, or `"pid"` with `--pid`
+    /// (several minutes; progress shown live).
     #[command(allow_negative_numbers = true)]
     Calibrate {
         /// The heater.
@@ -323,6 +324,9 @@ pub enum HeaterCmd {
         target: f64,
         /// A manual fan run at full in a second hold phase (its fan loss).
         fan: Option<String>,
+        /// PID gains instead of a model; give the temperature you print at.
+        #[arg(long, conflicts_with = "fan")]
+        pid: bool,
     },
     /// Set a heater's target now, °C (0: off).
     #[command(allow_negative_numbers = true)]
