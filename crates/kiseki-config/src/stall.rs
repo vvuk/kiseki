@@ -198,10 +198,9 @@ pub(crate) fn resolve_stall(
         return None;
     }
     // Z is treated like X and Y: the homing changes the chopper and the
-    // current with every motor kept enabled (ksk-k5sd), so a Z axis does
-    // not drop for it (ksk-cibe: refusals lifted, user decision
-    // 2026-12-06). Only a retune that fails after its first write releases
-    // that one motor and faults the machine (docs/tmc2209.md).
+    // current with every motor kept enabled (ksk-k5sd; ksk-cibe:
+    // refusals lifted, user decision 2026-12-06). Only a retune that
+    // fails after its first write releases that one motor and faults the machine (docs/tmc2209.md).
     if let Some(i) = rs.current
         && !homing_current_ok(e, o, steppers, members.unwrap_or(&[]), ax, i)
     {

@@ -35,8 +35,8 @@
 │                                                                                           ││                                             │
 │                                                                                           ││                                             │
 │                                                                                           ││                                             │
-│ Release the motors? Homing is lost, and an axis nothing holds (a Z without a brake) may   ││                                             │
-│ drop.                                                                                     ││                                             │
+│                                                                                           ││                                             │
+│ Release the motors? Homing is lost.                                                       ││                                             │
 │  y  release    n  or any other key: leave it   withdrawn in 10 s                          ││  ↑↓  fan   ←→  fan −/+10%   e  type value   │
 ╰───────────────────────────────────────────────────────────────────────────────────────────╯╰─────────────────────────────────────────────╯
   y  release   any other key  leave it   ^\ ^\  stop                                                                                        

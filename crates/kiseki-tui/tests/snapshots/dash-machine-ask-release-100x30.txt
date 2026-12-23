@@ -22,8 +22,8 @@
 │ steppers                                                 ││                                      │
 │   stepper-x    main #0  0.000 mm                         ││                                      │
 │   stepper-y    main #1  0.000 mm                         ││                                      │
-│ Release the motors? Homing is lost, and an axis nothing  ││                                      │
-│ holds (a Z without a brake) may drop.                    ││                                      │
+│   stepper-z    main #2  0.000 mm                         ││                                      │
+│ Release the motors? Homing is lost.                      ││                                      │
 │  y  release    n  or any other key: leave it             ││  ↑↓  fan   ←→  fan −/+10%            │
 │ withdrawn in 10 s                                        ││  e  type value                       │
 ╰──────────────────────────────────────────────────────────╯╰──────────────────────────────────────╯

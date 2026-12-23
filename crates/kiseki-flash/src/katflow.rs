@@ -166,7 +166,7 @@ pub(crate) fn unconfirmable(env: &dyn Env, name: &str, reasons: &[String]) -> Re
     if !reasons.is_empty() && !env.interactive() {
         return Err(Failure::refused(
             Message::error(format!("{name}: not confirmed and no terminal to ask"))
-                .help("run it on a terminal, or (after supporting the axes) with --accept-unknown-state")
+                .help("run it on a terminal, or with --accept-unknown-state")
                 .list("To confirm", reasons.to_vec()),
         ));
     }

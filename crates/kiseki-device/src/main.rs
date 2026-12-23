@@ -61,7 +61,7 @@ where
         out.push(
             kiseki_term::notice(format!(
                 "`{}` runs an image on another schema ({:#018x}, this host {SCHEMA_HASH:#018x}): sending the bootloader request, which every schema shares; \
-                 its state is not read, and the reset releases its drivers (an unbraked Z drops): support the axes",
+                 its state is not read",
                 id.device_id, id.schema_hash
             ))
             .to_string(),
@@ -1610,7 +1610,7 @@ mod led_cmd_tests {
                 all.contains("another schema")
                     && all.contains(&format!("{:#018x}", SCHEMA_HASH ^ 1))
                     && all.contains(&format!("{SCHEMA_HASH:#018x}"))
-                    && all.contains("support the axes")
+                    && all.contains("its state is not read")
                     && all.contains("resetting into Simulated"),
                 "{all}"
             );

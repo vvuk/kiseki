@@ -538,7 +538,7 @@ pub(crate) fn confirm_lines(
     vec![
         format!(
             "{shown} runs Klipper {} (MCU `{}`) on board {}: it is reset into Katapult by {how}, whatever it is doing \
-             (heaters off, motors released)",
+             (heaters off)",
             d.version.as_deref().unwrap_or("(no version)"),
             d.mcu.as_deref().unwrap_or(""),
             p.target.board

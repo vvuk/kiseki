@@ -314,7 +314,7 @@ representative and machine configs, `PROTOCOL_VERSION`).
   that leaves them on. Faulted, Shutdown, a running job and a busy
   daemon are still refused (user, 2026-12-16).
 - Halt, faults and triggered stops keep the drivers enabled (releasing
-  loses position and can drop Z); the host releases them after the machine
+  loses position); the host releases them after the machine
   has sat Faulted for `faulted-release-timeout` (2026-11-26).
 - An idle machine is released after the printer config's `idle-timeout`,
   off by default (user, 2026-12-02). One timeout for everything: motors
@@ -342,8 +342,8 @@ representative and machine configs, `PROTOCOL_VERSION`).
   "Single wire on the STM32F103".
 - Sensorless homing on Z is accepted like on X and Y (user, 2026-12-06).
   A driver change on a Z motor that fails after its first register write
-  releases that motor and faults the machine, as any driver fault; a Z
-  that drops unpowered can fall then (user, 2026-12-07).
+  releases that motor and faults the machine, as any driver fault
+  (user, 2026-12-07).
 - Late motion ticks during triggered moves (user, 2026-12-14, K-793): a
   trigger is stamped with the tick of the position the motors had actually
   stepped out; each motor device reports the largest step lag of the
@@ -519,9 +519,9 @@ How-to and flags: `docs/user/04-building-firmware.md`,
   - the method follows the board's bootloader and link (Kiseki's own
     Katapult client, written from Katapult's documented protocol; RP2040
     ROM by PICOBOOT; probe-rs); USB through `nusb`, no C libusb;
-  - an energised or moving board is refused, because a reset releases the
-    drivers; before the flash the tool sends reads only; it does not check
-    heaters: entering a bootloader cuts them in firmware first (K-515);
+  - an energised or moving board is refused; before the flash the tool
+    sends reads only; it does not check heaters: entering a bootloader
+    cuts them in firmware first (K-515);
   - a bootloader is written only if the tool watched the named board turn
     into it or the user named it; ambiguity refuses; Katapult's bus-wide
     clear is never sent;
@@ -875,9 +875,8 @@ comment.
   another board of the same type can be written by mistake.
   `docs/dev/11-build-system.md`.
 
-Related backlog in Lific: axes that drop on
-release (K-140), driver-only reset detection (K-79), `tick-in-ram` on
-the H723 (K-827), chip capability data
+Related backlog in Lific: driver-only reset detection (K-79),
+`tick-in-ram` on the H723 (K-827), chip capability data
 (K-7), link-delay asymmetry (K-14), lock hold and estop latency (K-830),
 an RP2040 bootloader (K-828), a USB VID/PID (K-8), the smallest targets
 (K-5), PS-ON (K-36), the MCU temperature sensor (K-114), saving the G-code

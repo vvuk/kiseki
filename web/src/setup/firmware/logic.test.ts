@@ -124,7 +124,7 @@ describe('flashing by hand', () => {
     expect(probe).toContain('off first');
     expect(probe).not.toContain('turns its heaters off');
     for (const id of ['katapult-usb', 'katapult-can', 'rp2040-rom']) {
-      expect(heaterStep({ id })).toBe('The board resets into its bootloader, which turns its heaters off and releases its motors.');
+      expect(heaterStep({ id })).toBe('The board resets into its bootloader, which turns its heaters off.');
     }
     expect(heaterStep({ id: 'uf2-copy' })).toContain('BOOTSEL');
     expect(heaterStep({ id: 'uf2-copy' })).not.toContain('stays on');

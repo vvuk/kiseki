@@ -1596,7 +1596,7 @@ fn machine_acts(full: bool) -> Vec<Act> {
                 call: Call::MachineDisable,
                 what: "release the motors",
                 ask: Some((
-                    "Release the motors? Homing is lost, and an axis nothing holds (a Z without a brake) may drop.",
+                    "Release the motors? Homing is lost.",
                     "release",
                 )),
             },

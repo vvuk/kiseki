@@ -1003,8 +1003,7 @@ const Z: [usize; 3] = [2, 3, 4];
 /// with `current=0.3` (run current 0.6 A): every Z motor runs at the homing
 /// current for the approach, z-rear in StealthChop, and all three are back
 /// at the run current, z-rear in SpreadCycle, afterwards; no Z motor is
-/// ever released (sampled through the homing and counted), so the bed
-/// cannot drop.
+/// ever released (sampled through the homing and counted).
 #[test]
 fn z_homes_sensorless_with_a_homing_current_and_never_releases_a_z_motor() {
     let cfg = sensorless_z_config();
@@ -1122,8 +1121,8 @@ fn z_homes_sensorless_with_a_homing_current_and_never_releases_a_z_motor() {
 }
 
 /// A halt (emergency stop) during the sensorless Z approach: the homing
-/// ends Faulted, every Z motor stays enabled (never released, so the bed
-/// cannot drop) and is back at its run current, z-rear in SpreadCycle.
+/// ends Faulted, every Z motor stays enabled and is back
+/// at its run current, z-rear in SpreadCycle.
 #[test]
 fn halt_during_the_sensorless_z_approach_keeps_every_z_motor_enabled() {
     let cfg = sensorless_z_config();

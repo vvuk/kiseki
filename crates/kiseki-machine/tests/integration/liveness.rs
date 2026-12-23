@@ -191,10 +191,10 @@ fn bare_idle_session_with_a_probe_only_rp2040_holds_ten_minutes() {
 }
 
 /// Review finding 2 (ksk-ah7s): a Faulted machine with
-/// `faulted-release-timeout off` holds its drivers (a belted Z drops when
-/// released) and only the Faulted liveness service (`Inner::liveness`,
-/// `send_alive`) keeps the 1 s host-loss timer fed: bare config, so no
-/// thermal pass sends anything that counts. Ten minutes of virtual time.
+/// `faulted-release-timeout off` holds its drivers and only the Faulted
+/// liveness service (`Inner::liveness`, `send_alive`) keeps the 1 s
+/// host-loss timer fed: bare config, so no thermal pass sends anything
+/// that counts. Ten minutes of virtual time.
 #[test]
 fn bare_faulted_machine_holds_the_drivers_ten_minutes() {
     let mut cfg = bare(config_text("liveness-bare-faulted", &ender3_text()));

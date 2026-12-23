@@ -470,8 +470,7 @@ pub struct ClearFaultAck {
 /// Request: energise (`enable: true`) or release a motor's driver
 /// ([`MotorEnableEp`]). Drivers start released at boot; the device never
 /// enables one on its own. Halt and `StopMotion` faults leave the enable
-/// state alone (an axis that falls when released, such as Z, keeps holding);
-/// a `Shutdown` fault releases every driver.
+/// state alone; a `Shutdown` fault releases every driver.
 #[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MotorEnable {
     /// Motor index.

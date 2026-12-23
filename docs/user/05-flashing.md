@@ -8,8 +8,7 @@ the image as that chapter describes before it writes it.
 
 ## What a flash does
 
-A flash resets the board, which turns its heaters off and releases its
-motors.
+A flash resets the board, which turns its heaters off.
 
 > **Note:** A bootloader that you do not know may drive pins to states you
 > do not expect, which can for example turn on a heater. Be present while
@@ -484,8 +483,7 @@ for a board that does not answer, add `--dead-board`. `debug-run` does
 not search a CAN or UART link, so such a board also needs `--dead-board`. With
 `--dead-board` the board's state and identity are unknown, and the tool
 asks on the terminal. Without a terminal, give
-`--accept-unknown-state --probe VID:PID:SERIAL --yes`, after supporting
-the axes.
+`--accept-unknown-state --probe VID:PID:SERIAL --yes`.
 
 **What can go wrong.**
 
@@ -646,7 +644,7 @@ are refused without `--device`:
 | flag | without `--device` |
 |---|---|
 | `--yes` | every checked board is reset without a question, one after another |
-| `--force-release` | every board's enabled drivers are released, the toolhead's too |
+| `--force-release` | every board is reset although a driver is enabled, the toolhead's too |
 | `--accept-unknown-state` | every board whose state cannot be read is flashed |
 | `--can-interface` | the interface of every CAN device |
 | `--elf`, `--port`, `--probe`, `--usb-path`, `--uf2-dir`, `--katapult-uuid`, `--dead-board`, `--force-firmware-change`, `--allow-link-change`, `--flash-method` | refused: each says something about one board. Give `--device NAME`. |
@@ -735,8 +733,8 @@ writes the board as one waiting in Katapult.
 
 1. Stop the Klipper host (`sudo systemctl disable --now klipper`) and
    power-cycle the board. Making sure that no Klipper host runs for the
-   board is your job: the reboot ends whatever the board is doing, turns
-   its heaters off and releases its motors.
+   board is your job: the reboot ends whatever the board is doing and
+   turns its heaters off.
    `ks-fw` asks a board to reboot only when it answers Katapult's query,
    and it assumes that a board a Klipper host holds does not answer it.
    Your answer to the run's question, or `--yes --accept-unknown-state`
@@ -791,7 +789,7 @@ flashes it as it flashes any Katapult board over USB.
 
 1. Stop the Klipper host (`sudo systemctl disable --now klipper`). No
    other program may be using the board: the touch resets it whatever it
-   is doing, so its heaters turn off and its motors are released.
+   is doing, so its heaters turn off.
 2. Flash it, naming its port:
 
    ```sh
@@ -1692,9 +1690,8 @@ python3 flashtool.py -i can0 -u <UUID> -f kiseki.bin
 
 `ks-device ... bootloader` is refused while a motor is moving. It works
 on an image of another schema too, with a notice naming both schema
-hashes; the board's state is not read then, and the reset releases its
-drivers. On CAN it prints the board's Katapult UUID
-when the image reports its chip id. For an older image,
+hashes; the board's state is not read then. On CAN it prints
+the board's Katapult UUID when the image reports its chip id. For an older image,
 `flashtool.py -i can0 -q` lists the waiting nodes, and the board is the
 one that was not there before.
 

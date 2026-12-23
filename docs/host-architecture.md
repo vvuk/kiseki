@@ -150,7 +150,7 @@ exactly on the mirror, any error after the first segment was sent, or
 * **The fault path**: every heater off; `halt` to every reachable device
   (the culprit last; the healthy ones' replies collected, 200 ms each);
   homing lost; queue dropped; `Faulted(reason)`. Drivers keep their enable
-  state (a halt keeps Z holding). A vanished device is noticed at its next
+  state. A vanished device is noticed at its next
   clock sample's timeout: 0.5 s plus up to 100 ms.
 * **While Faulted** motion commands fail with `Faulted` and every reachable
   device still gets a lifeline every 250 ms, so none releases at its

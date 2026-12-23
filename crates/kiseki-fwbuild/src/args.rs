@@ -639,8 +639,8 @@ pub struct DeviceArgs {
     /// of the run names the probe chosen, in full).
     #[arg(long, value_name = "VID:PID[:SN]", value_parser = non_empty(), help_heading = "Flash")]
     pub probe: Option<String>,
-    /// Reset even though a driver is enabled (drivers release: an unbraked Z
-    /// drops; support it first). Does not cover an unknown state.
+    /// Reset even though a driver is enabled. Does not cover an unknown
+    /// state.
     ///
     /// `flash` without --device: every board's drivers, the toolhead's too.
     #[arg(long = "force-release", help_heading = "Flash")]
@@ -657,8 +657,7 @@ pub struct DeviceArgs {
     /// the build hash split) cannot be compared and needs this flag once.
     #[arg(long = "force-firmware-change", help_heading = "Flash")]
     pub force_firmware_change: bool,
-    /// Flash although the board's state could not be read (drivers release;
-    /// an unbraked Z drops).
+    /// Flash although the board's state could not be read.
     ///
     /// `flash` without --device: every board whose state cannot be read.
     #[arg(long = "accept-unknown-state", help_heading = "Flash")]
@@ -724,12 +723,10 @@ pub struct BackupCmd {
     /// it must be the config's).
     #[arg(long = "can-interface", value_name = "IF", value_parser = non_empty(), help_heading = "Backup")]
     pub can_interface: Option<String>,
-    /// Reset even though a driver is enabled (drivers release: an unbraked
-    /// Z drops; support it first).
+    /// Reset even though a driver is enabled.
     #[arg(long = "force-release", help_heading = "Backup")]
     pub force_release: bool,
-    /// Go on although the board's state could not be read (drivers
-    /// release; an unbraked Z drops).
+    /// Go on although the board's state could not be read.
     #[arg(long = "accept-unknown-state", help_heading = "Backup")]
     pub accept_unknown_state: bool,
     /// On a UART: the rate of a board running Klipper there (default: the
@@ -774,12 +771,10 @@ pub struct RestoreCmd {
     /// it must be the config's).
     #[arg(long = "can-interface", value_name = "IF", value_parser = non_empty(), help_heading = "Restore")]
     pub can_interface: Option<String>,
-    /// Reset even though a driver is enabled (drivers release: an unbraked
-    /// Z drops; support it first).
+    /// Reset even though a driver is enabled.
     #[arg(long = "force-release", help_heading = "Restore")]
     pub force_release: bool,
-    /// Go on although the board's state could not be read (drivers
-    /// release; an unbraked Z drops).
+    /// Go on although the board's state could not be read.
     #[arg(long = "accept-unknown-state", help_heading = "Restore")]
     pub accept_unknown_state: bool,
     /// On a UART: the rate of a board running Klipper there, and of the

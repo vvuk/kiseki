@@ -5813,7 +5813,7 @@ impl Inner {
 
     /// Faulted for `faulted-release-timeout`: release every driver on every
     /// reachable device, once per fault (user decision 2026-11-26: faults
-    /// keep the drivers enabled, so a belted Z does not drop, until then).
+    /// keep the drivers enabled until then).
     ///
     /// Never waits: per device the release requests are sent
     /// fire-and-forget and their replies picked up by later service passes

@@ -345,7 +345,7 @@ fn energised_board_refused_then_forced() {
     assert!(
         e.message
             .to_string()
-            .contains("motor 0 is enabled and holding; resetting releases it"),
+            .contains("motor 0 is enabled and holding"),
         "{e}"
     );
     assert!(!b.tool_log().contains("list"), "{}", b.tool_log());

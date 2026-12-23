@@ -202,16 +202,16 @@ export function methodGuide(s: FirmwareStatus, d: FwDevice, m: FlashMethod): Met
   }
 }
 
-/** What the flash does to the board's heaters and motors, per method
+/** What the flash does to the board's heaters, per method
  *  (`docs/user/05-flashing.md`, "What a flash does", step 4). */
 export function heaterStep(m: Pick<FlashMethod, 'id'>): string {
   switch (m.id) {
     case 'probe-rs':
       return 'A debug probe halts the chip and leaves the heater outputs as they are: a heater that is on stays on, unregulated, while the probe writes. Turn the heaters of this board off first.';
     case 'uf2-copy':
-      return 'The board waits in its bootloader (BOOTSEL), which turned its heaters off and released its motors when it entered it.';
+      return 'The board waits in its bootloader (BOOTSEL), which turned its heaters off when it entered it.';
     default:
-      return 'The board resets into its bootloader, which turns its heaters off and releases its motors.';
+      return 'The board resets into its bootloader, which turns its heaters off.';
   }
 }
 

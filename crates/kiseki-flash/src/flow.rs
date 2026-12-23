@@ -613,10 +613,8 @@ pub(crate) fn check_known(
                 let what = format!("motor {} is enabled and holding", motors(&st.enabled));
                 if !req.force_release {
                     return Err(Failure::refused(
-                        Message::error(format!(
-                            "{name}: {what}; resetting releases it and an unbraked Z drops"
-                        ))
-                        .help("release the drivers (they also release at the board's host-loss timeout once no host talks to it; this tool's reads do not count), or support the axis and add --force-release"),
+                        Message::error(format!("{name}: {what}"))
+                        .help("release the drivers (they also release at the board's host-loss timeout once no host talks to it; this tool's reads do not count), or add --force-release"),
                     ));
                 }
                 env.notice(&format!("{name}: {what} (--force-release)"));
@@ -650,7 +648,7 @@ pub(crate) fn check_known(
                         "{name}: state unknown ({why}) and no terminal to ask (--force-release and --yes do not accept an unknown state)"
                     ))
                     .help(format!(
-                        "run it on a terminal, or, after supporting the axes, with --accept-unknown-state{identity}"
+                        "run it on a terminal, or with --accept-unknown-state{identity}"
                     )),
                 ));
             } else {
@@ -887,7 +885,7 @@ fn probe_rest(
                 .help(format!(
                     "run it on a terminal, or {}",
                     if unknown_state {
-                        "(after supporting the axes) with --accept-unknown-state"
+                        "with --accept-unknown-state"
                     } else {
                         "with --probe VID:PID:SERIAL --yes"
                     }

@@ -894,7 +894,7 @@ fn enabled_driver_refused_then_forced() {
     assert!(
         e.message
             .to_string()
-            .contains("motor 2 is enabled and holding; resetting releases it")
+            .contains("motor 2 is enabled and holding")
             && e.message.to_string().contains("--force-release"),
         "{e}"
     );

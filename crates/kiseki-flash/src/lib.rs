@@ -1181,7 +1181,7 @@ pub fn plan(target: Target, request: Request) -> Result<FlashPlan, Failure> {
                         "{name}: {why}, so its state and identity cannot be checked"
                     ))
                     .help(format!(
-                        "{fix} (state and identity unknown: a terminal confirmation, or, after supporting the axes, \
+                        "{fix} (state and identity unknown: a terminal confirmation, or \
                          --accept-unknown-state with --probe VID:PID:SERIAL --yes)"
                     )),
                 ));

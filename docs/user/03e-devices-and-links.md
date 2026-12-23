@@ -244,8 +244,8 @@ the printer is `idle` with its motors released, not faulted: `ks
 enable` energises them again before the next homing. An open eddy calibration
 session is closed. The default is `"off"`: an idle printer keeps its
 motors and heaters as you left them. The example,
-`configs/printers/ender3-skr-mini-eddy.kdl`, has the line commented
-out, because that printer's Z drops when its motors are released.
+`configs/printers/ender3-skr-mini-eddy.kdl`, has the line
+commented out.
 
 The clock starts when the last command has finished and nothing moves
 any more. A running or paused print never counts as idle. A temperature

@@ -50,12 +50,11 @@
 //! [`HOST_TIMEOUT_DEFAULT_MS`]; `Off` disables it. Board code reports a
 //! link disconnect (USB port closed, DTR dropped) with
 //! [`LinkCtx::host_link_lost`]: motion stops at once (a `StopMotion`
-//! `HostLost` fault if any ran), drivers stay enabled until the timeout,
-//! so a quick reconnect does not drop an unbraked axis. The elapsed ticks
-//! accrue in 64 bits in H's host watch ([`HouseCore`]), so any timeout up
-//! to [`HOST_TIMEOUT_MAX_MS`] works across tick wraps. The
-//! driver-configured flags are not touched: they stay set until the device
-//! resets.
+//! `HostLost` fault if any ran), drivers stay enabled until the timeout.
+//! The elapsed ticks accrue in 64 bits in H's host watch
+//! ([`HouseCore`]), so any timeout up to [`HOST_TIMEOUT_MAX_MS`] works
+//! across tick wraps. The driver-configured flags are not touched: they
+//! stay set until the device resets.
 #![no_std]
 #![forbid(unsafe_code)]
 #![warn(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
