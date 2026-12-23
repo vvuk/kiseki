@@ -86,7 +86,8 @@
 # runs that do not land. At the end (or on a failure) the run prints the
 # mode, the skipped parts, the duration of each part and the total: give
 # these to the user in the report. Exit status: 0 passed (and landed with
-# land or docs-land); 1 a check failed; 2 usage; 3 the branch is not ready
+# land or docs-land); 1 a check failed, or the temporary directory has too few
+# free inodes to start; 2 usage; 3 the branch is not ready
 # (with land or docs-land: not on the current main, nothing to land, working
 # copy not empty, main moved during the run; with docs-land: a changed path
 # that is not documentation; any run: conflicted commits, working copy
@@ -124,6 +125,8 @@ INFO="$LOCK.info"
 BUSY=75
 WAIT_LIMIT=$((90 * 60))
 POLL=5
+# Free inodes the temporary directory must have before the checks start.
+MIN_INODES=50000
 
 # Normal priority for a landing and every check it runs; a validation run
 # keeps the everyday checks' nice (scripts/checks-lib.sh, docs/development.md
@@ -301,6 +304,21 @@ if [ "$docs_land" = 1 ]; then
             echo "Land it with 'scripts/landing-gate.sh land' (plus the words for what it touches)."
         } >&2
         exit 3
+    fi
+fi
+
+# A temporary directory with no inodes left fails tests by the thousand with
+# "No space left on device" while df shows free space. (A file system
+# without a fixed number of inodes reports a total of 0 or -.)
+if [ "$docs_land" = 0 ]; then
+    tmp="${TMPDIR:-/tmp}"
+    read -r inodes inodes_free < <(df --output=itotal,iavail "$tmp" | tail -n 1) || true
+    if [[ "${inodes:-}" =~ ^[1-9][0-9]*$ ]] && [ "$inodes_free" -lt "$MIN_INODES" ]; then
+        cat >&2 <<EOF
+landing-gate: $tmp has $inodes_free free inodes of $inodes; the checks need $MIN_INODES. Nothing was run.
+Remove what fills it (ls $tmp | sed 's/[0-9].*//' | sort | uniq -c | sort -n), then run the gate again.
+EOF
+        exit 1
     fi
 fi
 

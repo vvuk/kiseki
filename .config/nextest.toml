@@ -27,8 +27,9 @@
 # here with a version error (exit 92) instead of an unknown-feature error.
 nextest-version = { required = "0.9.123" }
 
-# Wrapper scripts (experimental in nextest): the serial step's machine-wide
-# lock, scripts.wrapper.realtime-lock below.
+# Wrapper scripts (experimental in nextest): every test's own temporary
+# directory (scripts.wrapper.tmpdir below) and the serial step's machine-wide
+# lock (scripts.wrapper.realtime-lock).
 [experimental]
 wrapper-scripts = true
 setup-scripts = true
@@ -158,8 +159,9 @@ slow-timeout = { period = "60s", terminate-after = 5 }
 # holds an exclusive flock on /tmp/kiseki-realtime-<uid>.lock for that one
 # test, so serial steps started from different workspaces never run two of
 # these tests at the same moment (docs/development.md "Checks"). Only when
-# running (run-wrapper): listing takes no lock. The default and gate
-# profiles have no wrapper.
+# running (run-wrapper): listing takes no lock. nextest gives a test one
+# wrapper, this profile's before the default profile's, so realtime-lock.sh
+# itself runs the test through scripts/test-tmpdir.sh.
 [[profile.realtime.scripts]]
 filter = 'all()'
 run-wrapper = 'realtime-lock'
@@ -179,13 +181,21 @@ target-runner = "within-wrapper"
 # Every test runs with NO_COLOR=1, so a CLICOLOR_FORCE in the developer's
 # environment cannot put escapes into the output the tests parse (anstream
 # checks NO_COLOR first). The tests of the colour choice remove it from the
-# child they start.
-[scripts.setup.no-color]
-command = { command-line = "scripts/nextest-no-color.sh", relative-to = "workspace-root" }
+# child they start. The script also removes old temporary directories of
+# tests.
+[scripts.setup.setup]
+command = { command-line = "scripts/nextest-setup.sh", relative-to = "workspace-root" }
+
+# Every test runs with a TMPDIR of its own, removed when it ends: a test need
+# not clean up what it puts in std::env::temp_dir().
+[scripts.wrapper.tmpdir]
+command = { command-line = "scripts/test-tmpdir.sh", relative-to = "workspace-root" }
+target-runner = "within-wrapper"
 
 [[profile.default.scripts]]
 filter = 'all()'
-setup = 'no-color'
+setup = 'setup'
+run-wrapper = 'tmpdir'
 
 [test-groups]
 realtime = { max-threads = 1 }

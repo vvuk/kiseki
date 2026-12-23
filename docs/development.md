@@ -67,7 +67,7 @@ scripts; 0.9.123 or newer). It holds an exclusive `flock` on
 `/tmp/kiseki-realtime-<uid>.lock` for that one test, so two steps
 interleave test by test and never run two of these tests at once. Only
 running takes the lock (`cargo nextest list` does not; `default` and
-`gate` have no wrapper).
+`gate` take none).
 
 - The path is the same for every workspace whatever the environment
   (`$XDG_RUNTIME_DIR` is unset under cron and some sandboxes), outside
@@ -88,6 +88,23 @@ running takes the lock (`cargo nextest list` does not; `default` and
   status passes through otherwise.
 - The lock keeps serial steps apart from each other only, not from other
   load.
+
+**Temporary directories.** Every test runs under the wrapper
+`scripts/test-tmpdir.sh` (the serial step's through `realtime-lock.sh`): it
+gives the test a `TMPDIR` of its own, `/tmp/ks-t.XXXXXX`, and removes it when
+the test ends, passed or failed. A test may leave files in
+`std::env::temp_dir()`; it must not name `/tmp` itself, nor expect to find
+there what another test wrote.
+
+- To look at what a test wrote, run it with `KISEKI_KEEP_TMP=1`: the
+  directory stays and the test's output names it (for a passing test only
+  with `--no-capture`).
+- A directory kept, or left by a wrapper killed with SIGKILL, is removed by
+  the first run more than a day later (`scripts/nextest-setup.sh`).
+- `env!("CARGO_TARGET_TMPDIR")` is `target/tmp` of the workspace, which
+  nothing empties.
+- With the aarch64 runner (`scripts/remote-run.sh`) the test runs on the
+  printer host and uses that machine's `/tmp`.
 
 **nextest only.** The integration tests of `kiseki-machine`,
 `kiseki-gcode` and `kiseki-printer` are one test binary per crate,
@@ -159,9 +176,10 @@ that is accepted (no image's behaviour changes).
    is not empty; and (exit 2) a branch that touches what Miri covers
    without `miri` or `skip-miri`, and the words `no-host` and
    `no-fw-config`. `skip-miri` runs no Miri and is only for a branch the
-   user said to land without it. What the branch changed is taken against
-   its fork point with `main` (`heads(::@ & ::main)`, or `main` if there
-   are several). It notes `fw/`, `web/` or `kiseki-api` changes when
+   user said to land without it. Except with `docs-land`, a run refuses
+   (exit 1) when the temporary directory has fewer than 50 000 free inodes.
+   What the branch changed is taken against its fork point with `main`
+   (`heads(::@ & ::main)`, or `main` if there are several). It notes `fw/`, `web/` or `kiseki-api` changes when
    `fw`/`web` were not given, and, without `land`, a branch whose changes
    are all documentation, where `no-host no-fw-config` would do.
    `docs-land` has the preflight of `land`, then refuses (exit 3) any path
@@ -655,7 +673,7 @@ What the programs print is read by a person at a terminal, so it is short
   (`ks monitor --plain`).
 - A script or test that captures and parses a program's output sets
   `NO_COLOR=1` (`scripts/check-fw-config.sh`, `scripts/deploy.sh`;
-  nextest runs every test with it, through `scripts/nextest-no-color.sh`),
+  nextest runs every test with it, through `scripts/nextest-setup.sh`),
   so a `CLICOLOR_FORCE` in the environment cannot put escapes into the
   parsed text. The tests of the colour choice run the program on a pty
   (`script`) with `TERM=xterm` and `CLICOLOR*`/`NO_COLOR` removed from the
@@ -897,9 +915,9 @@ rsync target/kiseki-tests-aarch64.tar.zst bigfoot:kiseki-dev/
 
 Tests that read files of the source tree (configs, fixtures) need those
 files under the remapped workspace (rsync the tree without `target/`;
-nextest reads `.config/nextest.toml` from there). The serial step
-(`--profile realtime`) there also needs `scripts/` in that tree and
-`flock` on the host, which then holds the lock itself;
+nextest reads `.config/nextest.toml` from there, and runs every test
+through `scripts/` of that tree). The serial step (`--profile realtime`)
+there also needs `flock` on the host, which then holds the lock itself;
 tests built with absolute `CARGO_MANIFEST_DIR` paths see this machine's
 paths and fail there. Only the archive build has been checked here; no test
 has been run on the CM5.

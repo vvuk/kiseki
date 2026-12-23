@@ -9,7 +9,8 @@
 #
 # The lock is held by flock(1), which runs the test as its child with the
 # lock's descriptor closed (-o): a process the test leaves behind does not
-# keep the lock. It is released when the test exits or is killed.
+# keep the lock. It is released when the test exits or is killed. The test
+# runs through scripts/test-tmpdir.sh, as in every other profile.
 #
 # Exit status: the test's own (a test killed by a signal shows as 128 + the
 # signal number); 75 when the wait for the lock ran out (WAIT_LIMIT); 1 when
@@ -45,7 +46,7 @@ fi
 
 flock -o -w "$WAIT_LIMIT" -E 75 "$LOCK" \
     sh -c 'if [ "$1" = 1 ]; then echo "realtime-lock: $(date +%T) got the lock" >&2; fi; shift; exec "$@"' \
-    realtime-lock "$waited" "$@"
+    realtime-lock "$waited" "$(dirname "$0")/test-tmpdir.sh" "$@"
 status=$?
 if [ "$status" -eq 75 ]; then
     echo "realtime-lock: gave up after ${WAIT_LIMIT} s waiting for $LOCK; the test did not run." >&2
