@@ -783,7 +783,7 @@ fn motor_tables(
         rs,
         "/// Motors (the board's steppers, file order; unused ones are inert slots).\npub const MOTOR_COUNT: usize = {n};"
     );
-    // Step limit (docs/proposals/rp2040-motion-proposal.md 4.4): the
+    // Step limit (docs/rp2040.md "Step limit and motion tick"): the
     // RP2040 cost model's value for the driven motors (fitted on the SKR
     // Pico, hardware test 431 part B).
     let precise_pio = opts
@@ -851,8 +851,8 @@ fn motor_tables(
         rs,
         "/// Most whole steps per motor per motion tick ({why}).\npub const MAX_STEPS_PER_TICK: u32 = {max_steps};"
     );
-    // Motor groups (`motor-groups`, docs/proposals/step-output-consolidation-proposal.md
-    // section 4): burst fans the leader's count out to the joined members
+    // Motor groups (`motor-groups`, docs/rp2040.md
+    // "Precise step output"): burst fans the leader's count out to the joined members
     // (`kiseki_fw_support::burst_group`, `stepper.rs`); precise-pio encodes
     // a joined group once and writes the words into every member's state
     // machine (`pio_step.rs`). The group table is `board::MOTOR_GROUPS`,

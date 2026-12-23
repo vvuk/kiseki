@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Statistics handed from the motion interrupt to thread mode without
-//! stopping it (`docs/proposals/firmware-contexts-proposal.md` step 3).
+//! stopping it (`docs/dev/05-firmware-architecture.md`).
 //!
 //! The interrupt owns its statistics (maxima since the last take, running
 //! means) as plain values. Thread mode asks for a snapshot

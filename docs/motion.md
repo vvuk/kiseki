@@ -502,10 +502,7 @@ plus a `status-pin` off SWDIO keeps the debug port.
 
 Every STM32 family (G0, H7, the F4 family with the GD32F425, F103),
 behind `firmware { step-output "precise-ring" }`; experimental.
-Design: [proposals/h7-precise-ring-proposal.md](proposals/h7-precise-ring-proposal.md)
-(K-736, K-764), the family table, the F4 and the F103
-[proposals/step-output-consolidation-proposal.md](proposals/step-output-consolidation-proposal.md)
-(section 3). Code: `kiseki-fw-support` `step_event_ring` (merger, ring,
+Code: `kiseki-fw-support` `step_event_ring` (merger, ring,
 player, cost model; host-tested, run by the simulator), firmware glue
 `fw/kiseki-fw-stm32/src/precise_ring.rs` ([fw/README.md](../fw/README.md)
 "Precise-ring step output").
@@ -590,7 +587,10 @@ player, cost model; host-tested, run by the simulator), firmware glue
   paths stop the event interrupt before forcing STEP inactive, until
   reset; since `MotionStalled` can be cleared, the first tick afterwards
   with steps to play drops them and latches `InternalError`, so a motion
-  stall needs a reset before the next move.
+  stall needs a reset before the next move. The output has no hardware
+  dead-man and needs none: the ring holds only what the motion tick
+  pushed, at most about three ticks ahead, so when the tick stops the
+  player runs dry within that time.
 - **Simulator.** `SimStepOutput::PreciseRing` runs the same merger and
   player on the simulated counter with the device's family model
   (`SimTimedSpec::family`, from its chip: G0 and F103 at 5 kHz, H7 and
@@ -602,6 +602,56 @@ player, cost model; host-tested, run by the simulator), firmware glue
 
 The H7's DMA playback (`step-output "precise-dma"`) is in
 [dev/06a-dma-step-output.md](dev/06a-dma-step-output.md).
+
+### Motor groups on precise-ring
+
+An image built with `motor-groups` merges with
+`kiseki_fw_support::motor_group::GroupMerger` in place of
+`step_event_ring::Merger`. With every group split the two push the same
+ring events. The host's side and the arithmetic of a join are in
+[host-architecture.md](host-architecture.md) and
+[protocol.md](protocol.md), both under "Motor groups".
+
+- **One schedule per joined group.** The merger has a track for each
+  *schedule*: a joined group, or a motor of its own. A joined group's
+  STEP word holds every member's bit. Its DIR list has one item per DIR
+  port of the group, with the two levels swapped for a member inverted
+  relative to the leader. A change of direction pushes one DIR event per
+  item, all due together, and the first step waits the DIR setup after
+  the last of them.
+- **DIR is unknown after a join or a split.** A track remembers the DIR
+  level it planned last and writes DIR only when the level changes. A
+  split correction can leave the members' DIR pins at different levels, so
+  a track carried over unchanged would skip a needed DIR write. The motor
+  would turn the wrong way while host and device both counted it as right.
+  Every join and split therefore marks the DIR of the tracks it touches as
+  unknown, and their next entry writes every DIR port first. The same
+  holds after a lock-out, and after a ring that filled in the middle of a
+  DIR list.
+- **Step spacing is carried over.** A join takes the latest of the
+  members' last steps and earliest next steps; a split copies the group's
+  to every member. So the least period and the DIR hold also hold across
+  the switch.
+- **When a switch is refused.** The merger refuses `Busy` while a track of
+  the group has anything staged or loaded, and `BadInvert` for a mask that
+  would set and reset one DIR pin in the same word (the other cases are in
+  [protocol.md](protocol.md) "Motor groups"). Events already in the
+  ring carry finished port words and play unchanged across a switch.
+- **Counts.** The ring and its statistics count a joined group's step
+  once. A dropped count applies to every member.
+- **Limits.** The image holds a step limit for each grouping, and the
+  `Late` check uses the entry in force. A group costs one schedule plus
+  `motor_group::group_extra`, both of whose terms are estimates: the DIR
+  events beyond one at each reversal and, on the G0, the reset of every
+  track. The H7's joined limit is sensitive to the first. At the
+  Trident's shape (three schedules, 13 steps per tick) an extra DIR event
+  that costs more than 4 device ticks, where 2 are assumed, lowers the
+  limit to 5, below what the belts need. Measure it (hwtest 409) before
+  printing at the joined limit.
+- **Two mergers.** Images without groups keep `Merger`, whose cost counts
+  every motor slot of the board. Moving them to `GroupMerger` would raise
+  their limits on boards with undriven slots, and its tick has not been
+  measured at such a shape.
 
 ## Precise-pio step output (RP2040)
 

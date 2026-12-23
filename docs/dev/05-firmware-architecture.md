@@ -12,15 +12,12 @@ Embassy HAL and shared by every STM32 family. The RP2040 has its own
 crate, `fw/kiseki-fw-rp`. Both are thin. A firmware crate brings up the
 chip, owns the pins and peripherals, and runs `kiseki-fw-core`, which
 holds all the device logic that does not touch hardware. This chapter
-describes the STM32 crate. The RP2040 crate runs the same cores without
-motors, as a probe-only device for the BTT Eddy USB, with a 1 MHz device
-tick, USB, the LDC1612 sensor on I2C and the coil thermistor
-([`docs/rp2040.md`](../rp2040.md)).
+describes the STM32 crate. The RP2040 crate runs the same cores with a
+1 MHz device tick and the motion tick on the second processor core
+([`docs/rp2040.md`](../rp2040.md), "Two cores").
 
 [`fw/README.md`](../../fw/README.md) has the per-board notes, image
 sizes and measurements.
-[`docs/proposals/firmware-contexts-proposal.md`](../proposals/firmware-contexts-proposal.md)
-is the design of the context split, including the parts not yet built.
 
 ## The three cores
 
@@ -80,11 +77,18 @@ Thread mode owns `LinkSide`: the `LinkCtx` and the link half of the HAL
 interrupts. Tasks are cooperative, so code without an `await` is never
 interleaved with another task.
 
-Housekeeping runs inside the motion interrupt, after M. In images with
-`burst` or `precise-dma` output, interrupt level 1 is kept free for a
-housekeeping interrupt of its own, which is designed but not built; with
-`precise-ring` the motion interrupt takes level 1
-("Interrupt priorities" below).
+Housekeeping runs inside the motion interrupt, after M, so its worst
+chore adds to the tick's worst case.
+
+**What still delays the motion interrupt.** Every critical section masks
+interrupts through PRIMASK, and that holds off the motion interrupt and
+the step event interrupt too. The motion tick waits for no lock that
+thread mode holds. But Embassy's drivers, its time driver and its channels
+have short masked sections, and so have some of Kiseki's drivers: the load
+cell masks interrupts for about 1 us per bit. With `precise-ring` the
+motion tick masks the step event interrupt briefly when it arms it or
+drops its events. A change that adds a critical section to thread mode
+adds its length to the step timing jitter.
 
 **Memory on the STM32H7.** The motion interrupt's statics (`MOTION`,
 `MOTION_CTX`, `SHARED`, `M_CORE`) and the stack live in the DTCM, which the CPU
@@ -107,12 +111,19 @@ same in its parts, so that no stack frame holds two large values at once:
 | SPSC rings (`kiseki_fw_support::spsc::Ring`) | segments per motor (L to M); commands (L to M, L to H); fault records (M to L, H to L); H's messages to L; the transmit ring (M and H to L) | one producer context, one consumer context |
 | single-writer atomic words (`MotionWords`, `HouseWords`, `LinkWords`) | published status: completed counts, enabled and active flags, latched flags, credit bookkeeping, "host heard" | each word has exactly one writing context; a setter needs that context's token type (`MW`, `HW`, `LW`) |
 | stop words (`StopWord`) | requests to stop motion, halt, release drivers, turn heaters off | a counter per action, which the owner compares with what it last saw |
-| sequence-locked cells (`SeqCell`) | snapshots of several words, such as the latest probe sample | the reader retries on a torn read |
+| sequence-locked cells (`SeqCell`) | snapshots of several words, such as the latest probe sample | one read per tick; on a torn read the reader keeps its last copy |
 
 Only atomic `load` and `store` are used, never compare-and-swap, because
 the Cortex-M0+ has none. A counter is "load, add, store" by its only
-writer. The same rules would hold between the two cores of a dual-core
-chip.
+writer. The same rules hold between the two processor cores of the
+RP2040. `portable-atomic`, which emulates the missing operations, is there
+for `static_cell` in thread mode only. Its `critical-section` mode takes a
+lock, and its `unsafe-assume-single-core` mode is unsound on two cores.
+
+A sequence-locked cell is read once per tick and never in a spin loop: the
+motion interrupt preempts the writer, so a reader that waited for it would
+wait for ever. On a collision the reader keeps its last good copy and
+looks again on its next tick.
 
 **Reply order.** A request that L forwards to M or H is answered by that
 core on its next run, into the transmit ring. Board code takes the next
@@ -125,6 +136,33 @@ push into the 8-entry transmit ring (`TX_RING`). The thread-mode task
 `link_work`, woken by the motion interrupt, runs `LinkCtx::pump`, which
 numbers topics and moves datagrams into `TX`, the queue that the USB or
 CAN transmit task drains.
+
+### Safety actions across contexts
+
+A safety action often starts in one context and ends in another. These
+are the bounds, in motion ticks. They follow from the chore rotation and
+the order of a tick. fw-core's tests check the effects, and the exact
+bound only for some rows.
+
+| action | takes effect | how |
+|---|---|---|
+| a thermal fault (H) stops the motors | on the next tick, before any sample | M reads H's stop word at the start of its fast path; H turns the heaters off itself, at once |
+| a motion fault (M) turns the heaters off | at once | M writes the heater pins itself (`heaters_safe`); H disarms the heaters when it next runs |
+| the host is lost (H) | at most 8 ticks after the timeout, the motors one tick later | the `HostWatch` chore, then H's stop word |
+| the link is lost (L) | heaters at once, motors on the next tick | L writes the heater pins itself and sets its stop word |
+| a local trigger stops its motors | in the tick that sees it | groups and motors are both M's |
+| a probe sample triggers | on the next tick, one more after a collision | the sequence-locked sample cell |
+
+The table says when the core acts. With `burst` nothing is pending between
+ticks, so the motor stops then too. A precise output plays out the steps
+already placed after an ordinary stop: up to three motion ticks, and up to
+800 us on `precise-pio` when the stream carried a delay. A lock-out drops
+them.
+
+H can be about to turn a heater on when M or L asks for it off. Every
+such write is therefore "write, then check" (`Guarded` in `house.rs`):
+after it, H looks at the stop words and the lock-out flag and turns the
+heater off again if either is set.
 
 ## One motion tick
 
@@ -309,16 +347,14 @@ F103 have 4.
 | level | G0B1 | H7, F103 | burst and `precise-dma` | `precise-ring` |
 |---|---|---|---|---|
 | 0 | 0x00 | 0x00 | SysTick, the motion tick | TIM2, the step event interrupt |
-| 1 | 0x40 | 0x10 | free (a future housekeeping interrupt) | SysTick, the motion tick |
+| 1 | 0x40 | 0x10 | free | SysTick, the motion tick |
 | 2 | 0x80 | 0x20 | every peripheral interrupt line | every other peripheral line |
 | 3 | 0xC0 | 0x30 | free | free |
 
-The F103 builds burst output only. The DMA interrupt priorities that
-Embassy sets during `init` are pointed at level 2
-(`chip::hal_interrupt_config`). Embassy's
-`Priority::P<n>` values assume 4 priority bits on every chip, which is
-wrong on the G0, so the firmware never names them and encodes levels
-through `irq_prio` instead.
+The DMA interrupt priorities that Embassy sets during `init` are pointed at
+level 2 (`chip::hal_interrupt_config`). Embassy's `Priority::P<n>` values
+assume 4 priority bits on every chip, which is wrong on the G0, so the
+firmware never names them and encodes levels through `irq_prio` instead.
 
 The registers are read back and logged at boot, and checked again 2 s
 after start. Any other result latches `InterruptPriority`. After a
@@ -447,7 +483,7 @@ to the DMA streams as integers. The ring and cell modules of
 | `ldc1612.rs`, `i2c_bus.rs` | the LDC1612 eddy probe's hand-off to fw-core and its I2C bus, for the shared task `kiseki_fw_support::ldc1612_task` |
 | `accel.rs`, `spi_bus.rs`, `soft_spi_bus.rs` | the accelerometer's hand-off and its SPI bus (hardware, or bit-banged on GPIO pins), for the shared accelerometer task |
 | `spi_open.rs` | a declared SPI bus that nothing in the image drives, opened and held idle |
-| `precise_ring.rs` | `precise-ring` step output (G0 and H7) |
+| `precise_ring.rs` | `precise-ring` step output (every STM32 family) |
 | `precise_dma.rs` | `precise-dma` step output (H7; [chapter 6a](06a-dma-step-output.md)) |
 | `neopixel.rs` | addressable LEDs on the G0: a timer in PWM mode fed by DMA ([chapter 7](07-thermal.md)) |
 | `boot.rs` | reboot into Katapult, on the request `cargo fw flash` sends |

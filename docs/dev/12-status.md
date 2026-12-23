@@ -12,7 +12,7 @@ Four words describe a feature's state:
 | tested | has run on a real printer or board |
 | built | implemented, and not yet tested on hardware |
 | partly built | some of the design is implemented; the row says which part |
-| designed | a proposal exists; nothing is implemented |
+| designed | a proposal or an issue has the design; nothing is implemented |
 
 Everything that is built runs end to end on the simulator, in virtual
 time, as part of the test suite. The tables below do not repeat that.
@@ -105,8 +105,8 @@ Image sizes and their budgets are in "Size" in
 | `burst` step output | tested | [chapter 6](06-step-output-and-drivers.md) |
 | `precise-dma` step output (STM32H7) | tested on the H750; built on the H723 | [chapter 6a](06a-dma-step-output.md) |
 | `precise-pio` step output (RP2040) | built; tested on the bare SKR Pico (the exact halt, a lock-out during motion, the arm, step sweeps), not with drivers or motors, not on an analyser; the simulator runs it as `burst` | [rp2040.md](../rp2040.md) |
-| `precise-ring` step output (every STM32 family, experimental) | built; tick cost measured on the H750 | `docs/proposals/h7-precise-ring-proposal.md` |
-| motor groups: the steppers of one axis on one step schedule (every step output: `burst`, `precise-ring`, `precise-dma`, `precise-pio`) | built | `docs/proposals/motor-groups-proposal.md` |
+| `precise-ring` step output (every STM32 family, experimental) | built; tick cost measured on the H750 | [chapter 6](06-step-output-and-drivers.md), `docs/motion.md` "Precise-ring step output" |
+| motor groups: the steppers of one axis on one step schedule (every step output: `burst`, `precise-ring`, `precise-dma`, `precise-pio`) | built | `docs/host-architecture.md` "Motor groups", [chapter 6](06-step-output-and-drivers.md) |
 | TMC2209 on a shared UART | tested | `docs/tmc2209.md` |
 | TMC2209 on a USART single wire (STM32F103) | tested | `docs/tmc2209.md` "Single wire on the STM32F103" |
 | TMC2209 on a line of its own (H750, F103) | tested | `docs/tmc2209.md` "Socket lines" |
@@ -236,18 +236,18 @@ Image sizes and their budgets are in "Size" in
 
 ## Designed, not built
 
-| subject | document |
+| subject | design |
 |---|---|
 | Python extensions | `docs/proposals/extensions-proposal.md` |
 | building firmware on the printer's host from the Setup page | `docs/proposals/config-ui-proposal.md` |
 | for plugins: excitation, waits, more sources of their streams (the trace of a motion stage among them), artifacts, API methods, hooks | `docs/proposals/plugin-interface-proposal.md` |
 | a stop broadcast on CAN | `docs/triggered-stops.md` |
-| housekeeping in an interrupt of its own; a second core | `docs/proposals/firmware-contexts-proposal.md` |
-| an RP2040 main board (BTT SKR Pico V1.0; the `burst` and `precise-pio` step outputs with the motion tick on core 1 are built): the simulator's model of the PIO step output's timing (it runs `burst`-shaped) is designed, not built | `docs/proposals/rp2040-motion-proposal.md`, `docs/proposals/rp2040-pio-step-redesign.md` |
+| housekeeping in an interrupt of its own | issue K-1345 |
+| the simulator's model of the `precise-pio` output's timing (it runs that output as `burst`) | issue K-1078 |
 | lighter USB traffic on a shared hub | `docs/proposals/usb-traffic-proposal.md` |
 | flashing an RP2040 over CAN, through the Katapult on the board | `docs/proposals/rp2040-can-flash-proposal.md` |
-| the CAN link on the RP2350 | `docs/proposals/rp2040-can-proposal.md` |
-| a firmware backup of an RP2040 through its ROM bootloader | `docs/proposals/firmware-backup-proposal.md` |
+| the CAN link on the RP2350 | issue K-1347 |
+| a firmware backup of an RP2040 through its ROM bootloader | issue K-1165 |
 | config overlays and conditionals | `docs/config.md` |
 
 ## Known problems

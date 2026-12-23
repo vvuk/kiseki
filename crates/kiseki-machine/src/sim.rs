@@ -395,7 +395,7 @@ impl EndstopWiring {
 }
 
 /// `ks-printer check`'s notes on motor groups
-/// (`docs/proposals/motor-groups-proposal.md` section 3; hints, never
+/// (`docs/config.md` "Motor groups"; hints, never
 /// errors; every step output carries groups): a role with
 /// `group=#false`, with its limit as independent motors and as a group (none
 /// where the group would not change it: burst on an H7 or F4). Rates in steps/s per motor, so

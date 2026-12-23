@@ -3,8 +3,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The run-word step output on PIO0 (`step-output "precise-pio"`, at most
-//! four motors; `docs/rp2040.md` "Precise step output",
-//! `docs/proposals/rp2040-pio-step-redesign.md`).
+//! four motors; `docs/rp2040.md` "Precise step output"; the words:
+//! `kiseki_fw_support::pio_run`).
 //!
 //! Motor `m` is PIO0 state machine `m`, all four running
 //! `kiseki_fw_support::pio_run::PROGRAM`: STEP is its side-set pin, DIR

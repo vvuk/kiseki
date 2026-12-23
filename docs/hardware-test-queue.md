@@ -56,18 +56,14 @@ the `firmware` node; with both sensors and logging on, add
 **Sovol SV08 and Mellow Fly SHT36 V3**: board files
 `configs/boards/sovol-sv08-main.board.kdl` (STM32F103VE),
 `sovol-sv08-toolhead.board.kdl` (STM32F103CB) and
-`mellow-fly-sht36-v3.board.kdl` (RP2040), no printer config. The toolhead's
-image builds (`cargo fw build --board sovol-sv08-toolhead`). The main
-board's image builds with all six motors on their four STEP ports
-(`fw/test-configs/sv08-main.kdl`: six driver lines); the tests of K-1225
-flash it, and the inspection test (K-1218) stays on the
-stock firmware or Katapult in place. The SHT36's image builds for USB
-(`cargo fw build --board mellow-fly-sht36-v3`) and for CAN (with
-`--config-node 'link "can"'`; `docs/rp2040.md` "What the
-image drives") and goes on through the ROM bootloader (hold BOOT), which
-replaces Mellow's Katapult. Its inspection test is done before the first
-flash. The facts to read are the ones the board files mark
-UNVERIFIED.
+`mellow-fly-sht36-v3.board.kdl` (RP2040), no printer config. Images: the
+toolhead `cargo fw build --board sovol-sv08-toolhead`, the main board
+`fw/test-configs/sv08-main.kdl`, the SHT36 `cargo fw build --board
+mellow-fly-sht36-v3` (for CAN with `--config-node 'link "can"'`). The
+inspection tests come before the first flash, with the stock firmware or
+Katapult in place: the SHT36's image goes on through the ROM bootloader
+(hold BOOT), which replaces Mellow's Katapult. The facts to read are the
+ones the board files mark UNVERIFIED.
 
 **SKR Pico V1.0 bench (RP2040, USB)**: the owner's bare board on the
 machine `garage` by USB, no printer; nothing on the motor, heater or fan
@@ -93,16 +89,11 @@ From the repository root unless noted. Firmware images are built with
 `cargo fw` (`docs/user/04-building-firmware.md`): `--board <board-id>`
 plus `--config-node` for options, `--set key=value` for bench options,
 `--features` for cargo features; `cargo fw debug-run` under the debug
-probe. An older issue that spells a `KISEKI_X=v` variable means the config
-node or `--set` of the same option (`KISEKI_WATCHDOG=on` is
-`--config-node 'firmware { watchdog #true }'`,
-`KISEKI_STEPS_PER_TICK_LIMIT=25` is `--set steps-per-tick-limit=25`); the
-variables themselves are no longer read. `steps-per-tick-limit` is
-refused on an image with motor groups, which a printer config derives
-for burst on an STM32 when a kinematics role or an extruder has two or
-more steppers on one device (bigfoot's main board, the SV06 ACE's): build
-such a bench image in board mode, or with `group=#false` on the role, or
-sweep at the image's own limit.
+probe. `steps-per-tick-limit` is refused on an image with motor groups,
+which a printer config derives for burst on an STM32 when a kinematics role
+or an extruder has two or more steppers on one device (bigfoot's main board,
+the SV06 ACE's): build such a bench image in board mode, or with
+`group=#false` on the role, or sweep at the image's own limit.
 
 **Trident** (main board: a BTT Manta M8P V2.0 (STM32H723) with the host, a
 Raspberry Pi CM5, on it, ssh host `bigfoot`; toolhead: an EBB36 V1.2 on CAN
@@ -120,8 +111,8 @@ from the deployed directory: `ssh -t bigfoot 'cd ~/kiseki-dev/current &&
 fw` stays on this machine. `docs/development.md` "Developing for a
 printer host that cannot build".
 
-**Old program names.** Hardware-test issues written before the rename
-(K-714) name the programs by their old names and are not edited. Read
+**Old program names.** Many open hardware-test issues name the programs
+by their old names and are not edited. Read
 them with this table; the deployed tree has only the new names:
 
 | in older issues | now |
@@ -129,15 +120,9 @@ them with this table; the deployed tree has only the new names:
 | `kiseki-printer` (before that `kiseki-daemon`) | `ks-printer` |
 | `kiseki-cli` | `ks` |
 | `kiseki-device` | `ks-device` |
-| `kiseki-fwbuild`, `cargo fw` | `ks-fw`, `cargo fw` unchanged |
-| `kiseki-uf2` | `ks-uf2` |
-| `kiseki-sim` | `ks-sim` |
-| `kiseki-schema-dump` | `ks-schema-dump` |
-| `kiseki-printer.service` | `kiseki.service` |
 | `kiseki-device bench stream ...` (`ks-device bench stream`) | `ks-device tick-bench ...` (same options) |
 | `kiseki-device stream` | removed: use `ks-device move`, or `tick-bench` for load |
 | `kiseki-device bench stream` without `--config`/`--gcode` (used built-in defaults) | `ks-device tick-bench` needs both for profiles b, d, all |
-| `kiseki-device --sim-bench ...` | `ks-device --sim tick-bench ...` |
 
 **A test that runs `ks-printer serve --config configs/printers/<x>.kdl ...` (bring-up
 from a config) needs an image built for that config**: `cargo fw build

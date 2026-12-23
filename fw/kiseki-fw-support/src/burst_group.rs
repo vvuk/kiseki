@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Motor groups in the burst output
-//! (`docs/proposals/step-output-consolidation-proposal.md` section 4).
+//! (`docs/motion.md` "Motor groups on burst").
 //!
 //! A joined group is one schedule: fw-core evaluates its stream once and
 //! hands the sample to the step output under the leader's index (the

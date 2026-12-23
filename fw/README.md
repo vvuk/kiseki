@@ -1212,8 +1212,8 @@ of the main future):
 
 The nesting adds one HAL frame plus one exception frame (about 260 bytes
 on the G0) to the worst case; about 114 KiB of stack are free on the
-G0B1, so nothing is tight. Re-run at steps 3 and 4 of the proposal (H
-then nests between them).
+G0B1, so nothing is tight. Housekeeping in an interrupt of its own would
+nest between them.
 
 **Boot stack (K-615).** The boot is deeper than the steady state: before
 the tasks start, `motion::install` builds fw-core's two contexts and the
@@ -1888,10 +1888,9 @@ where a copy would go, so neither the gain nor the mechanism carries over
 from the G0, and nothing is measured. `tick-in-ram #true` fails the H723
 build. Recorded OPEN in `docs/decisions.md`.
 
-## Execution contexts (ksk-dhie step 3)
+## Execution contexts
 
-`docs/proposals/firmware-contexts-proposal.md` section 13 has the design and the
-list of remaining interrupt-masked sections. In short:
+The design is in `docs/dev/05-firmware-architecture.md`. In short:
 
 * `motion::install` splits fw-core's `Shared` (a `StaticCell`, .bss) once
   into `MotionCtx` (stored with the motion half of the HAL in `MOTION`,
@@ -1939,14 +1938,14 @@ list of remaining interrupt-masked sections. In short:
 
 ## Interrupt priorities
 
-The scheme of `docs/proposals/firmware-contexts-proposal.md` section 2, step 1
-(ksk-dhie): set explicitly at boot, the same logical levels on every chip
-(`kiseki_fw_support::irq_prio`, host-tested):
+Set explicitly at boot, the same logical levels on every chip
+(`kiseki_fw_support::irq_prio`, host-tested; `docs/dev/05-firmware-architecture.md`
+"Interrupt priorities"):
 
 | level | G0B1 (M0+, 2 bits) | H723 (M7, 4 bits: its top four of 16) | what |
 |---|---|---|---|
 | 0 | 0x00 | 0x00 | SysTick: the motion tick |
-| 1 | 0x40 | 0x10 | free: the future housekeeping interrupt (step 4) |
+| 1 | 0x40 | 0x10 | free |
 | 2 | 0x80 | 0x20 | every NVIC line: USB (`USB_UCPD1_2` / `OTG_HS`), FDCAN IT0 and IT1 (EBB36), embassy's time driver (`TIM3_TIM4` / `TIM3`), the driver-bus USART, the probe I2C and its DMA channels, every other DMA line embassy unmasks in `init` |
 | 3 | 0xC0 | 0x30 | free (a future interrupt executor for link work) |
 | thread | | | Embassy thread executor (link, supervisor, ADC, buses, probe) |
@@ -2157,10 +2156,7 @@ CARGO_TARGET_DIR=target-burstsweep cargo fw build --board btt-skr-mini-e3-v3.0 -
 
 **Experimental option; the default is `burst`. Never run on hardware**
 (hwtests of K-736 slice 3 on the SKR, 394 to 396 on the Sovol Zero,
-491 on the F4, 490 on the F103, below). Design and decisions: K-736
-and, for the STM32H7, `docs/proposals/h7-precise-ring-proposal.md` (K-764),
-for the family table, the F4 and the F103
-`docs/proposals/step-output-consolidation-proposal.md` (section 3); the
+491 on the F4, 490 on the F103, below). The
 rules: `docs/motion.md` "Precise-ring step output"; the shared code:
 `kiseki-fw-support` `step_event_ring` (host-tested, and run by the
 simulator).
@@ -2194,8 +2190,7 @@ words), the analyser mirrors folded in (`step-mirror` parsed by
 `tables::step_mirror_with`).
 
 The shared `step_event_ring` code is generic over the STEP ports of an
-event (`EventRing<N, W>`, `Merger<M, W>`, `RingPlayer<W>`;
-`docs/proposals/h7-precise-ring-proposal.md`, K-765): the G0 image uses the
+event (`EventRing<N, W>`, `Merger<M, W>`, `RingPlayer<W>`): the G0 image uses the
 defaults, W = 1, with the same slot layout and the same BSRR writes as
 before (`StepIo::step_port_word` and `StepIo::settle` keep their default
 bodies here). A `StepIo` declares its STEP ports (`StepIo::STEP_PORTS`,
@@ -2298,8 +2293,7 @@ before it and after it have the same section sizes (text 137 596, data
 
 ### On the STM32H7 (K-764; EXPERIMENTAL, not run on hardware)
 
-The same module (`src/precise_ring.rs`) and the same glue; what differs
-(`docs/proposals/h7-precise-ring-proposal.md`, decisions of 2026-12-14):
+The same module (`src/precise_ring.rs`) and the same glue; what differs:
 
 * **Motion tick 10 kHz** (`step_event_ring::H7_RING_PERIOD`, 800 device
   ticks; user decision 2), reported as `motion_tick_ticks` 800: the
@@ -2364,8 +2358,7 @@ Sizes (2026-12-14, flash = vector table + `.text` + `.rodata` +
 
 The same module and glue; the family's parts are `chip/f4.rs`'s
 `RING_FAMILY` (`step_event_ring::F4_RING`), `ring_mask_barrier` and
-`PRIO_SCHEME` (decisions of 2026-12-20,
-`docs/proposals/step-output-consolidation-proposal.md` section 3):
+`PRIO_SCHEME`:
 
 * **The compare.** TIM2 is the F4's 32-bit device clock at 8 MHz (RM0090
   Rev 23 section 18.1, p. 586; the GD32F425's TIMER1, GD32F4xx User
@@ -2420,9 +2413,7 @@ Sizes (2026-12-21, flash = vector table + `.text` + `.rodata` +
 The same module and glue; the family's parts are `chip/f1.rs`'s
 `RING_FAMILY` (`step_event_ring::F1_RING`), the counter hooks
 (`ring_now`, `ring_now_short`, `ring_compare`), `ring_mask_barrier` and
-`PRIO_SCHEME` (decisions of 2026-12-20,
-`docs/proposals/step-output-consolidation-proposal.md` stage 5). Both
-densities build it (CB and VE/RE).
+`PRIO_SCHEME`. Both densities build it (CB and VE/RE).
 
 * **A 16-bit counter.** The F103 has no 32-bit timer: the device tick
   is TIM2 (low half) cascaded into TIM3 ("Device clock"). The player
@@ -2525,14 +2516,13 @@ or the 20 KiB below the Katapult slot; bytes):
 
 An image of any step output (precise-ring, precise-dma, precise-pio,
 burst; STM32 and RP2040) may carry **motor groups**
-(`docs/proposals/motor-groups-proposal.md`, `docs/config.md` "Motor
-groups"): motors that always get identical steps (bigfoot's three Z)
+(`docs/config.md` "Motor groups"): motors that always get identical steps (bigfoot's three Z)
 share one schedule when the host joins them. `cargo fw` derives the
 option from the config, `motor-groups "M3+M4+M5"` (board motor names,
 groups by `,`, members by `+`, board order), for a device with a group,
 whatever its step output; a test config or board
 mode writes `firmware { motor-groups "M3+M4+M5" }`. An image without the
-option is a **plain image** and has none of what follows (decision 10).
+option is a **plain image** and has none of what follows.
 
 ```sh
 cargo fw build --test-config fw/test-configs/manta-precise-ring-groups.kdl        # Manta, bigfoot's shape: Z group M3+M4+M5 (normal set)
@@ -2631,7 +2621,7 @@ cargo fw build --test-config fw/test-configs/full/skr-pico-groups.kdl           
   existing ones. The step event interrupt (TIM2, which preempts SysTick)
   reads only the ring, whose events carry ready-made port words of the
   grouping they were merged under: events already queued play unchanged
-  across a switch (proposal section 7), and the merger refuses a rewrite
+  across a switch, and the merger refuses a rewrite
   while an affected track has anything staged or loaded (`Busy`), a
   second guard under the motion core's. Thread mode reads only the
   constant table and the follower word the motion core publishes
@@ -2667,7 +2657,7 @@ cargo fw build --test-config fw/test-configs/full/skr-pico-groups.kdl           
   beyond one at each reversal (one per DIR port of the group: bigfoot's
   Z 2), and on the G0 the reset of every track. bigfoot joined uses 689
   of the tick's 700 device ticks and 398 of the player's 400 at 13 per
-  tick; hwtest (proposal section 12, item 2) must measure the H723's
+  tick; hwtest 409 must measure the H723's
   tick at the joined shape, with Z reversals, and refit both estimates
   before a print at it.
 
@@ -2697,8 +2687,7 @@ binary`) and its allocated sections: 42 of 53 identical, the other 11
 differ only in defmt ids permuted among log calls of the same text (two
 ids in the SKR images, up to five in two families in the Octopus ones)
 and in the image id: "identical up to defmt ids", the check the user
-decided (the motor groups proposal, "As built: slice 4";
-`docs/development.md` "Comparing images", "defmt ids"). Repeat it with
+decided (`docs/development.md` "Comparing images", "defmt ids"). Repeat it with
 `scripts/compare-images.sh main` (`docs/development.md` "Comparing
 images") for any change to `step_event_ring`, `motor_group`, `tables` or
 fw-core's group code.

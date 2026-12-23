@@ -1993,7 +1993,7 @@ impl GroupMotor for Rp2040Motor {
 
 /// The motor groups of a `motor-groups` value (`"M3+M4+M5,M1+M2"`:
 /// groups separated by `,`, members by `+`, board motor names;
-/// `docs/proposals/motor-groups-proposal.md` section 3) as the image's
+/// `docs/config.md` "Motor groups") as the image's
 /// group table: one motor mask per group, unused entries 0. Refused: more
 /// than [`crate::motor_group::MAX_MOTOR_GROUPS`] groups, a group of fewer
 /// than two motors, a name that is no motor of the board, a motor above 7
@@ -4013,8 +4013,8 @@ pub fn render(r: &Resources) -> String {
     s
 }
 
-/// `step-output "precise-ring"` (`docs/proposals/h7-precise-ring-proposal.md`
-/// section 3): the board's DIR ports (A = 0, ascending) and per motor
+/// `step-output "precise-ring"` (`docs/motion.md`
+/// "Precise-ring step output"): the board's DIR ports (A = 0, ascending) and per motor
 /// its STEP set word on each STEP port ([`step_ports`] order, at most
 /// [`crate::step_event_ring::MAX_STEP_PORTS`]) and (STEP port index, DIR
 /// port index, DIR word forward, DIR word backward), all BSRR words; an
@@ -4348,7 +4348,7 @@ pub type MirrorPin = (usize, bool, String);
 /// [`step_mirror`], and the parsed motor mirrors ([`MirrorPin`]), the
 /// list [`precise_ring_bits`] takes. `any_step_port`
 /// (`step-output "precise-ring"` images only,
-/// `docs/proposals/h7-precise-ring-proposal.md` decision 7): a STEP
+/// `docs/config.md` "Analyser mirror pins"): a STEP
 /// mirror may be on **any STEP port of the image**, not only its motor's (the ring's events carry a word per
 /// STEP port, so the mirror is set in that port's word of the motor's
 /// events). Such a mirror has no `MIRROR_BITS` entry and no

@@ -7,7 +7,7 @@
 //! per step ([`crate::SimOutputs::timed_log`]):
 //! `kiseki_fw_support::step_event_ring` (the merger, the event ring, the
 //! ring player; a word per STEP port, the family's model:
-//! `docs/proposals/step-output-consolidation-proposal.md` section 3), or
+//! `docs/motion.md` "Precise-ring step output"), or
 //! with motor groups
 //! `kiseki_fw_support::motor_group`. Selected by
 //! [`crate::SimConfig::step_output`]; the burst recording stays the
@@ -106,7 +106,7 @@ pub enum SimStepOutput {
     Burst,
     /// Precisely timed steps merged into one event ring in the motion
     /// tick and played by a minimal compare interrupt
-    /// (`docs/proposals/h7-precise-ring-proposal.md`). A simulated printer
+    /// (`docs/motion.md` "Precise-ring step output"). A simulated printer
     /// gives it to its STM32 devices, each with its family's model
     /// ([`SimTimedSpec::family`]), as the firmware builds it for those;
     /// [`SimTimedSpec::handler_late`]
@@ -259,8 +259,8 @@ enum Backend {
         ring: Box<EventRing<RING_EVENTS, PORTS>>,
         player: RingPlayer<PORTS>,
     },
-    /// Precise-ring with motor groups (`docs/proposals/motor-groups-proposal.md`
-    /// section 7): the group image's merger, one schedule per joined
+    /// Precise-ring with motor groups (`docs/motion.md`
+    /// "Motor groups on precise-ring"): the group image's merger, one schedule per joined
     /// group; the merger holds the limit table of its groupings.
     GroupRing {
         merger: Box<GroupMerger<MOTORS, PORTS>>,

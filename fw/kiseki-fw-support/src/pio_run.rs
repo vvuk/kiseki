@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The RP2040's run-word step output (`step-output "precise-pio"`,
-//! `docs/proposals/rp2040-pio-step-redesign.md` section 6): the PIO
+//! `docs/rp2040.md` "Precise step output"): the PIO
 //! program, the word format and the encoder that turns one sample's
 //! steps into words. Pure: no registers; `kiseki-fw-rp` writes the words
 //! into the state machines' TX FIFOs, the host tests run them on an

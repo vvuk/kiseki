@@ -1056,9 +1056,10 @@ Tests: `crates/kiseki-machine/tests/integration/mesh.rs`,
 
 ### Motor groups
 
-`kiseki-machine` `motor_groups`; design in
-[motor-groups-proposal.md](proposals/motor-groups-proposal.md), config in
-`docs/config.md` "Motor groups". A config group is **in use** when its
+`kiseki-machine` `motor_groups`; config in `docs/config.md` "Motor
+groups", requests in `docs/protocol.md` "Motor groups". The rule behind
+what follows: a machine in `Ready` has every group in use joined, except
+inside a Z tilt correction. A config group is **in use** when its
 device's `kiseki/motor-group/get` reports a group with exactly its
 members; a device reporting none (an image built without
 `motor-groups`, as one flashed before its config had the group, or

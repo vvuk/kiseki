@@ -22,7 +22,7 @@
 //!   and whose own earliest allowed time (least period, DIR setup) has
 //!   come; one motor's steps are always separate events. The event holds
 //!   one set word per STEP port (`W` ports,
-//!   `docs/proposals/h7-precise-ring-proposal.md` section 3: the G0 is
+//!   `docs/motion.md` "Precise-ring step output": the G0 is
 //!   `W = 1`, the Sovol Zero's H750 `W = 3`); a motor contributes its STEP bit (and any analyser mirror
 //!   bits) to its ports' words ([`Merger::with_ports`]), and the player
 //!   writes every non-zero set word in port order, the high time, every
@@ -102,7 +102,7 @@ pub const STAGE: usize = 2;
 /// [`RingEvent::port`] of a STEP event.
 pub const STEP_EVENT: u8 = 0xFF;
 /// Most STEP ports a precise-ring image writes (the Manta M8P V2.0's
-/// five; `docs/proposals/h7-precise-ring-proposal.md` section 3).
+/// five).
 pub const MAX_STEP_PORTS: usize = 5;
 
 /// One ring entry: BSRR writes due at a device tick. `W`: the STEP ports
@@ -1792,13 +1792,13 @@ pub const G0_RING: RingFamily = RingFamily {
 };
 
 /// The H7 precise-ring motion tick: 800 device ticks of 8 MHz, 10 kHz
-/// (user decision 2026-12-14, `docs/proposals/h7-precise-ring-proposal.md`
-/// decision 2).
+/// (user decision 2026-12-14,
+/// `docs/decisions.md`).
 pub const H7_RING_PERIOD: u32 = 800;
 
 /// The STM32H7's costs at 400 MHz, 50 cycles per device tick. `event` and
 /// `fill` are fitted to hwtest 394 (K-766, H750 on the Sovol Zero,
-/// 2026-12-14, `docs/proposals/h7-precise-ring-proposal.md` "hwtest 394 refit");
+/// 2026-12-14);
 /// `step` and `step_track` keep the estimate's split under the measured
 /// total; `push`, `other` and `other_per_motor` are still **ESTIMATES**
 /// (not separable without a debug probe: the tick wall includes the
@@ -1864,7 +1864,7 @@ pub const H7_RING: RingFamily = RingFamily {
 
 /// The F4 precise-ring motion tick: 800 device ticks of 8 MHz, 10 kHz
 /// (user decision 2026-12-20,
-/// `docs/proposals/step-output-consolidation-proposal.md` decision 4).
+/// `docs/decisions.md`).
 pub const F4_RING_PERIOD: u32 = 800;
 
 /// The STM32F4's and GD32F425's costs at 144 MHz (both run that clock,
@@ -1967,7 +1967,7 @@ pub const F1_RING_COST: RingCostTerms = RingCostTerms {
 /// The STM32F103 (both densities) at 5 kHz
 /// ([`crate::step_interval::G0_RING_PERIOD`], 1600 device ticks; user
 /// decision 2026-12-20,
-/// `docs/proposals/step-output-consolidation-proposal.md` decision 3):
+/// `docs/decisions.md`):
 /// [`F1_RING_COST`] (ESTIMATES), at least four tracks (the G0's anchor,
 /// whose terms these take), the G0's run cap of 4 (at the same tick: a
 /// capped run at the widest event, five ports, is 4 x 47 + 8 DIR writes x

@@ -2,8 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Motor groups on the host (`docs/proposals/motor-groups-proposal.md`
-//! sections 4, 5 and 8; `docs/host-architecture.md` "Motor groups").
+//! Motor groups on the host (`docs/protocol.md` and
+//! `docs/host-architecture.md`, "Motor groups").
 //!
 //! A config group ([`kiseki_config::MotorGroupConfig`]) is **in use** when
 //! its device reports a group with exactly its members

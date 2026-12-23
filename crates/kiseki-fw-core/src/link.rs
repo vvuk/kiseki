@@ -8,7 +8,7 @@
 //! rings, driver and eddy probe jobs, eddy probe sampling and batches, input
 //! configuration, and the single publisher of `Fault` records (user
 //! decision 2026-11-28) and of H's messages
-//! (`docs/proposals/firmware-contexts-proposal.md` sections 2 and 3).
+//! (`docs/dev/05-firmware-architecture.md`).
 //!
 //! Requests owned by M or H are forwarded as commands; the owner answers.
 //! Nothing L does for a request needs M to be held off: decode, checks

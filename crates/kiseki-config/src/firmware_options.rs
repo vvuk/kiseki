@@ -519,8 +519,8 @@ pub fn derive(view: &FirmwareView, index: usize) -> Result<Derived, String> {
             ));
         }
     }
-    // Motor groups (`docs/proposals/motor-groups-proposal.md` section 3,
-    // `docs/proposals/step-output-consolidation-proposal.md` section 4):
+    // Motor groups (`docs/config.md` "Motor groups" and
+    // "Device ids, `previous-id` and the `firmware` node"):
     // on a device whose step output carries them (every output:
     // `carries_motor_groups`); otherwise a
     // group runs ungrouped and the image's options stay as without it.

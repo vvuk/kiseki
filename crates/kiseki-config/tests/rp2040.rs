@@ -83,7 +83,7 @@ fn the_skr_pico_printer_derives_its_options() {
     assert_eq!(get(&o, OptionKey::DeviceId), Some("pico-bench"));
 }
 
-/// Every RP2040 option of proposal section 4.8 that the config takes:
+/// Every RP2040 option that the config takes:
 /// derived exactly as on the STM32.
 #[test]
 fn rp2040_options_accepted() {

@@ -418,9 +418,8 @@ structure or comments copied.
 
 Read 2026-12-19 from `github.com/Arksine/katapult` (`master`, commit not
 shown): `src/flashcmd.c` (the REQUEST_BLOCK handler) and
-`src/generic/armcm_canboot.c` (the flash read it calls), for the firmware
-backup design (`docs/proposals/firmware-backup-proposal.md`). Interface
-facts only, in our own words.
+`src/generic/armcm_canboot.c` (the flash read it calls), for `ks-fw
+backup`. Interface facts only, in our own words.
 
 | fact | source | basis |
 |---|---|---|
@@ -430,6 +429,9 @@ facts only, in our own words.
 | The acknowledgement carries the address, then the block. This matches assumption 3's REQUEST_BLOCK layout | `src/flashcmd.c` | src (the assumption is left open in `assumed.rs` until a hardware test closes it) |
 | An address the chip does not map: the read faults, and Katapult's handler for undefined interrupts loops forever, so the bootloader stops answering until a reset | `src/generic/armcm_canboot.c` (the default handler); that a read of an unmapped flash address faults is chip behaviour | src for the loop; the fault itself is **not checked here** in a reference manual |
 | SEND_BLOCK refuses an address below the application start (the error reply); its upper bound, if any, is the chip flash code's | `src/flashcmd.c` | src (as in "STM32F103" above) |
+
+The client is therefore the only bound on a read: assumption 11 above has
+the window and what a wrong board file does.
 
 What the client does with this (`katapult/client.rs`): a command
 is given up only when nothing acceptable came back for 10 s since its first

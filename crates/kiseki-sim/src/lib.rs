@@ -269,8 +269,8 @@ fn sim_driven_mask(res: &SimResources) -> u8 {
 }
 
 /// The limit table of a motor-group image for `device` (the group branch
-/// of [`firmware_step_limit`], `docs/proposals/motor-groups-proposal.md` section
-/// 7): entry `j` the step limit with the groups of mask `j` joined, entry
+/// of [`firmware_step_limit`], `docs/motion.md`
+/// "Motor groups on precise-ring"): entry `j` the step limit with the groups of mask `j` joined, entry
 /// 0 the boot grouping (every group split), computed as the simulated
 /// device does ([`SimConfig::motor_groups`]; an RP2040's precise-pio
 /// runs burst-shaped, with burst's table). `None` for a chip the firmware
@@ -1025,7 +1025,7 @@ pub struct SimConfig {
     /// neopixel pin ([`SimOutputs::leds`]); `false`: none, the device is
     /// inert and reports no chain.
     pub neopixel: bool,
-    /// Motor groups (`docs/proposals/motor-groups-proposal.md`; motor masks, the
+    /// Motor groups (`docs/config.md` "Motor groups"; motor masks, the
     /// leader the lowest bit, at most four, none sharing a motor): used
     /// with [`SimStepOutput::PreciseRing`] and [`SimStepOutput::Burst`],
     /// where the device runs them as a group image does (precise-ring: the
@@ -1121,7 +1121,7 @@ impl SimTx {
 }
 
 /// How the simulated device runs its cores (motion M, housekeeping H,
-/// link L; `docs/proposals/firmware-contexts-proposal.md`).
+/// link L; `docs/dev/05-firmware-architecture.md`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum SimSchedule {
     /// The firmware's fixed order: every request handled on arrival,

@@ -2,8 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Host tests of `motor_group` (`docs/proposals/motor-groups-proposal.md` section 9,
-//! slice 1): `GroupMerger` with every group split against `Merger`
+//! Host tests of `motor_group` (`docs/motion.md`
+//! "Motor groups on precise-ring"): `GroupMerger` with every group split against `Merger`
 //! (identical ring events and statistics), the schedule table, the track
 //! handover at join and split played on the pins (merger, ring and
 //! `RingPlayer` on a test `StepIo`, every write decoded per member), the
@@ -315,7 +315,7 @@ fn differential<const M: usize, const W: usize, const N: usize>(
 }
 
 /// Finding 3: `GroupMerger` with every group split equals `Merger`, on
-/// the shapes of the proposal's section 7 (G0 with four motors and a
+/// the shapes of real boards (G0 with four motors and a
 /// pair, the Sovol Zero, bigfoot's five motors on the Manta, the Manta
 /// with AWD and four Z), with an ample ring and with a small one (the
 /// ring-full path).
@@ -1159,7 +1159,7 @@ fn dirs_of<const M: usize, const P: usize>(map: &Map<M, P>, groups: &[u8; 4]) ->
     group_dir_ports(&motor_dir_ports(&map.bits), groups)
 }
 
-/// The limit table of the proposal's section 7, every grouping pinned
+/// The limit table of those shapes, every grouping pinned
 /// (main's `H7_RING_COST` after the K-803 refit; `G0_RING_COST`), with
 /// the group merger's own costs (`group_extra`, K-857/K-858 review
 /// finding 4): a joined group's DIR events beyond one, the G0's reset of
@@ -2120,8 +2120,8 @@ fn firmware_glue_on_bigfoots_manta() {
 }
 
 /// The firmware's glue on the SKR Mini E3 V3.0 (one STEP port, the G0
-/// player): X+Y a group of two, limits 5 split and 8 joined (proposal
-/// section 7), a join and joined moves at the joined limit, a split and
+/// player): X+Y a group of two, limits 5 split and 8 joined,
+/// a join and joined moves at the joined limit, a split and
 /// independent moves; every pin rule, counts exact per motor.
 #[cfg(feature = "build")]
 #[test]
@@ -2352,8 +2352,8 @@ fn g0_and_h7_ring_limits_are_pinned() {
     );
 }
 
-/// The F4 and GD32F425 ring limits (ESTIMATES, `F4_RING_COST`): the
-/// proposal's figures. A four-motor board with four STEP ports and four
+/// The F4 and GD32F425 ring limits (ESTIMATES, `F4_RING_COST`),
+/// pinned. A four-motor board with four STEP ports and four
 /// tracks 4 steps per 10 kHz tick; eight motors 1; the SV06 ACE main
 /// (X, Y and a Z group of two on two ports, three schedules) 6; one motor
 /// 19. Every grouping of the SV06 shape and of the Octopus's AWD shape at

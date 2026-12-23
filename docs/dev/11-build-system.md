@@ -632,6 +632,18 @@ record first, raw file last, no file replaced unless the user agreed) and
 sends COMPLETE. Each method has its own come-back check for it.
 `flash()` refuses a request with `backup` set.
 
+The window is always read whole, never only up to what looks like the end
+of an image. A restore writes up to the record's length and leaves
+the pages past it as they are. Katapult checks only the first word of the
+application and the restored firmware ends before them, so they do no
+harm; a later backup contains them.
+
+A restore refuses a board whose serial number, Katapult UUID or chip id's
+hash differs from the record. When none could be compared, a record of
+another board id or device name is refused, and one with the same names is
+written only after the user confirms the unchecked identity
+(`restore.rs`).
+
 The parts of Katapult's interface that the client relies on are
 recorded, with sources, in
 [`docs/katapult-interface.md`](../katapult-interface.md); the

@@ -2,8 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Motor groups on the precise-ring output (`docs/proposals/motor-groups-proposal.md`
-//! section 7, K-810): motors that get identical steps share one step
+//! Motor groups on the precise-ring output (`docs/motion.md`
+//! "Motor groups on precise-ring", K-810): motors that get identical steps share one step
 //! schedule, one merger track, one bit in each STEP event per member.
 //!
 //! [`GroupMerger`] stands beside [`crate::step_event_ring::Merger`], which
@@ -33,7 +33,7 @@
 //!   does in `Merger` (the board latches InternalError).
 //! * **Join and split** ([`GroupMerger::join`], [`GroupMerger::split`]):
 //!   pure rewrites of the table and the live tracks with the track
-//!   handover of the proposal (review finding 1): a join gives the
+//!   handover of `docs/motion.md`: a join gives the
 //!   leader's track DIR unknown (`pin = 0`, so the group's first entry
 //!   writes every DIR port of its list) and the latest last step and
 //!   earliest next step of the members; a split gives every member DIR
@@ -372,7 +372,7 @@ pub const fn extra_dir_events(
 /// schedules with `extra_dirs` extra DIR events per window
 /// ([`extra_dir_events`]). **ESTIMATES** from the fitted constants, to be
 /// refitted with the H723 tick measurement at the joined shape with
-/// group reversals (`docs/proposals/motor-groups-proposal.md` slice 5):
+/// group reversals (hwtest 409):
 ///
 /// * **Extra DIR events.** A plain schedule's reversal (one DIR event,
 ///   with its hold and setup waits) is inside the fitted constants, as

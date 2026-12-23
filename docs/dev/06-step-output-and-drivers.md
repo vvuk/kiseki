@@ -248,19 +248,21 @@ reads the whole device clock (TIM2 cascaded into TIM3) once per entry and
 only TIM2's 16 bits inside a run, and its compare is 16 bits wide, armed
 at most three motion ticks ahead (`docs/motion.md` "Counter width"). The code is
 `fw/kiseki-fw-stm32/src/precise_ring.rs` and
-`fw/kiseki-fw-support/src/step_event_ring.rs`. The design is
-[`docs/proposals/h7-precise-ring-proposal.md`](../proposals/h7-precise-ring-proposal.md);
+`fw/kiseki-fw-support/src/step_event_ring.rs`.
 "Precise-ring step output" in `docs/motion.md` has the rules.
 
-**Motor groups.** A `precise-ring` image may be built with *motor
+**Motor groups.** An image of any step output may be built with *motor
 groups*: motors that always take identical steps, such as the three Z
-motors of a gantry. While the host has a group joined, the group is one
-track of the merger and costs one schedule, not one per motor, so the
-step limit rises. Each grouping (which groups are joined) has its own
+motors of a gantry. While the host has a group joined, the output plans
+one schedule for it, not one per motor. With `precise-ring`, and with
+`burst` on the G0 and the F103, the step limit then rises. Each grouping
+(which groups are joined) has its own
 limit, computed at build time; the `Late` check follows the grouping in
 force. The motion interrupt applies a join or split only with every
-motor idle. The code is `kiseki_fw_support::motor_group`; the design is
-[`docs/proposals/motor-groups-proposal.md`](../proposals/motor-groups-proposal.md).
+motor idle. The rules of each output are in `docs/motion.md` ("Motor
+groups on burst", "Motor groups on precise-ring"), in
+[chapter 6a](06a-dma-step-output.md#motor-groups) and in
+[rp2040.md](../rp2040.md) ("Precise step output").
 
 ### `precise-dma`
 

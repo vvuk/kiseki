@@ -27,10 +27,18 @@ representative and machine configs, `PROTOCOL_VERSION`).
   needed to identify a Klipper board and reboot it into its bootloader;
   facts in its own words, no code; Kiseki agents use only
   `docs/klipper-interface.md` (user, 2026-12-19).
+- Prunt core may be read, but not its `dimension_check/` directory, its
+  board software, its separate simulator or its Kalico repositories: those
+  are GPL. Of the MIT-licensed `cbruiz/printhor`, `input_shaping.rs`,
+  `s_plot.rs`, `motion_config.rs`, `pressure_advance.rs` and
+  `task_trinamic.rs` are off limits, because they say that they follow
+  Klipper or Marlin.
 - The RP2040's CAN controller is a standalone crate, `fw/rp-pio-can`,
   MIT OR Apache-2.0 so that it can be offered to Embassy, with no
   dependency on Kiseki. It lives here until it is published, and before
-  that a separate agent compares it with can2040 (user, 2026-12-21).
+  that a separate agent compares it with can2040 and reports only which
+  parts are too close. can2040 and its Rust port are GPL-3.0: nobody who
+  builds or reviews the crate reads them (user, 2026-12-21).
 - An RP2040 on CAN is flashed through Katapult, the board's own or one the
   user builds; Kiseki ships none. The printer config says that it is there
   (`bootloader "katapult" offset=0x4000`), it is never assumed (user,
@@ -140,7 +148,7 @@ representative and machine configs, `PROTOCOL_VERSION`).
   cancel lands within the 250 ms commit horizon of its end; on long slow
   moves that is tens of seconds. The emergency stop halts at once (user,
   2026-12-15, K-825 won't do).
-- Motor groups (`docs/proposals/motor-groups-proposal.md`, K-809): a
+- Motor groups (`docs/host-architecture.md` "Motor groups"): a
   kinematics role with two or more steppers is a motor group; an attribute
   on the role opts it out. Grouped members differing in microsteps per mm,
   or on more than one device, are a config error. A joined group is one
@@ -186,20 +194,20 @@ representative and machine configs, `PROTOCOL_VERSION`).
 - RP2040 main boards (user, 2026-12-16): the whole image runs from
   SRAM; `burst` on one core first, then the motion tick on core 1, then a
   PIO step output, not a `precise-ring` port; system clock 125 MHz.
-  `docs/proposals/rp2040-motion-proposal.md`.
 - RP2040 precise step output (user, 2026-12-17): one PIO0 state machine
   per motor, fed with per-sample run words; an empty FIFO stalls the
   machine with STEP low, and that FIFO drain is the dead-man. This
-  supersedes the slot words and the PIO countdown gate of the entry
-  above. `docs/proposals/rp2040-pio-step-redesign.md`.
+  supersedes the slot words and the PIO countdown gate decided on
+  2026-12-16. A tick that comes late while moving is a counted slip, not
+  a lock-out; delay that builds up past 400 us raises `Late`, an ordinary
+  stop. `docs/rp2040.md` "Precise step output".
 - CAN on the RP2040 takes at most one PIO block. An image with it has no
   neopixel driver, and `precise-pio` stays usable (user, 2026-12-21).
-  `docs/proposals/rp2040-can-proposal.md`.
+  `docs/rp2040.md` "CAN link".
 - RP2040 `burst` step cap: 25 steps per tick, up from 16, on the strength
   of the measured cost model (user, 2026-12-17).
-- Step outputs consolidated (user, 2026-12-20;
-  `docs/proposals/step-output-consolidation-proposal.md`), superseding
-  the entry below where they differ:
+- Step outputs consolidated (user, 2026-12-20), superseding the entry
+  below where they differ:
   - `burst` is built on every chip: the most straightforward output.
   - `precise-ring` is built for every STM32 family (G0, H7, F4, F103 low
     and high density). Chip-specific step output modes stay few: each is
@@ -215,7 +223,7 @@ representative and machine configs, `PROTOCOL_VERSION`).
     groups at first.
   - `burst` stays the default. Whether `precise-ring` replaces it is
     asked again per family, once that family's tick measurement, limit
-    sweep and print comparison have run.
+    sweep and print comparison have run (K-1349).
   - A split group's step limit assumes every schedule moves: no credit
     for motors idle during the split (it would need a device refusal
     and a wire change).
@@ -233,10 +241,11 @@ representative and machine configs, `PROTOCOL_VERSION`).
   2026-12-20, above):
   - `burst` is the default; `precise-interrupt` (G0 only) was
     experimental and is removed (2026-12-20, above).
-  - `precise-ring` (STM32G0 at a 5 kHz motion tick, K-736; STM32H7 at
-    10 kHz, one BSRR word per STEP port, K-764): the grouping window widens
-    above the event budget. Whether that coarsening stays is decided from
-    hwtests 390 and 391 (K-739, K-740).
+  - `precise-ring` (STM32G0 at a 5 kHz motion tick, K-736; STM32H7 at 10 kHz,
+    one BSRR word per STEP port, K-764; its code runs from flash and its
+    locks stay PRIMASK sections until a measurement asks for more): the
+    grouping window widens above the event budget. Whether that coarsening
+    stays is decided from hwtests 390 and 391 (K-739, K-740).
   - `precise-dma` (STM32H7) becomes the H7 default once its bench hardware
     tests pass. The Sovol Zero's main board uses it from 2026-12-11 (after
     hwtests 374 to 376); other H7 boards keep `burst` until the H7-wide
@@ -842,6 +851,13 @@ comment.
 - How the release package offers the source of the GPL-3.0 `ks-gui`
   binary: its `NOTICE` points to the repository at the `RELEASE`
   commit, which holds only while those commits stay public (K-1137).
+- Whether the identity rule of `ks-fw restore` is right. It was proposed
+  and never confirmed by the user. As built: an identity that differs from
+  the record is refused. With nothing to compare, a record of another
+  board id or device name is refused, and one with the same names is
+  written after a confirmation, or with `--yes --accept-unknown-state`. So
+  another board of the same type can be written by mistake.
+  `docs/dev/11-build-system.md`.
 
 Related backlog in Lific: axes that drop on
 release (K-140), driver-only reset detection (K-79), `tick-in-ram` on

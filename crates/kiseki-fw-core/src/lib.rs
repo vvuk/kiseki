@@ -408,7 +408,7 @@ pub trait StepOutput {
     fn motor_available(&self, _motor: u8) -> bool {
         true
     }
-    /// The image has motor groups (`docs/proposals/motor-groups-proposal.md`):
+    /// The image has motor groups (`docs/protocol.md` "Motor groups"):
     /// `false` (the default) compiles fw-core's group code out (join and
     /// split, every follower path); the link core then answers
     /// `kiseki/motor-group/set` with `NoSuchGroup` and
@@ -757,7 +757,7 @@ pub struct Counters {
 ///
 /// Three cores that cannot reach each other's state ([`MotionCore`],
 /// [`HouseCore`], [`LinkCore`]) joined only by [`Shared`]
-/// (`docs/proposals/firmware-contexts-proposal.md`). This type is the step-2
+/// (`docs/dev/05-firmware-architecture.md`). This type is the step-2
 /// wrapper: it owns all three and the board, and every entry point runs
 /// the core it belongs to and then lets the others absorb what it
 /// published, in a fixed order, so behaviour equals the single-lock

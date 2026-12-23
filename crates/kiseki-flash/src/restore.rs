@@ -26,7 +26,6 @@
 //! is read back and its sha256 compared with the record before COMPLETE.
 //! Pages past the restored length are left as they are. The come-back
 //! check expects what the record says ran ([`expected`]).
-//! Design: `docs/proposals/firmware-backup-proposal.md`.
 
 use crate::backup::{BackupRecord, LinkRec, Origin, RECORD_SUFFIX, Ran, sha256_hex};
 use crate::env::Env;

@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! A value owned by one interrupt handler, installed once from thread mode
-//! (`docs/proposals/firmware-contexts-proposal.md` step 3: the motion interrupt owns
+//! (`docs/dev/05-firmware-architecture.md`: the motion interrupt owns
 //! fw-core's `MotionCtx` and takes no lock).
 //!
 //! [`IrqCell`] holds the value and a state word (empty, in use, ready).

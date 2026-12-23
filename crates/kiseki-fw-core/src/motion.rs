@@ -5,7 +5,7 @@
 //! M, the motion core: per-motor evaluators and the consumer side of the
 //! segment rings, the pin schedule, stop groups and triggers, driver
 //! enables, the tick-overrun lockout and M's fault latch
-//! (`docs/proposals/firmware-contexts-proposal.md` sections 2 and 3).
+//! (`docs/dev/05-firmware-architecture.md`).
 //!
 //! Reaches the other cores only through its [`MotionPort`]: it consumes
 //! segments and [`MotionCmd`]s, reads the stop words of H and L, and
@@ -65,8 +65,8 @@ pub(crate) enum MotionCmd {
     MotorGroupGet(Header),
 }
 
-/// The motor groups as M holds them (`docs/proposals/motor-groups-proposal.md`
-/// sections 4 and 5): which are joined, and per joined member other than
+/// The motor groups as M holds them (`docs/protocol.md`
+/// "Motor groups"): which are joined, and per joined member other than
 /// its leader (a **follower**) its leader and its offset `K` in whole
 /// microsteps. A follower's evaluator is not run while joined: its
 /// position is derived from its leader's ([`MotionCore::motor_position`]).
@@ -103,7 +103,7 @@ impl<const M: usize> MotorGroups<M> {
 /// A follower's position from its leader's raw position `l` and its `K`:
 /// plain `l + K`, inverted `K - floor(l) + 1/2` (on whole microsteps, so
 /// an inverted member steps on the same samples as the leader, mirrored;
-/// `docs/proposals/motor-groups-proposal.md` section 4). Wrapping, as the
+/// `docs/protocol.md` "Motor groups"). Wrapping, as the
 /// evaluator's own position arithmetic.
 fn derived_position(l: kiseki_motion_eval::RawPosition, k: i64, inverted: bool) -> i128 {
     use kiseki_motion_eval::{FRAC_BITS, ONE, whole_steps};
@@ -770,8 +770,8 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
         }
     }
 
-    /// `kiseki/motor-group/set` (`docs/proposals/motor-groups-proposal.md` section
-    /// 5): refusals first, in this order, each changing nothing:
+    /// `kiseki/motor-group/set` (`docs/protocol.md`
+    /// "Motor groups"): refusals first, in this order, each changing nothing:
     /// `NoSuchGroup`, `BadInvert` (bits outside the group's followers),
     /// `Faulted`, `Busy` (any motor of the device busy, or a member in a
     /// stop group other than the leader on a join), then a repeat is
@@ -950,8 +950,8 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
         let faulted = self.faulted(p);
         let i = usize::from(r.motor);
         // A joined follower counts as busy while its leader is: its driver
-        // steps with the group's stream (`docs/proposals/motor-groups-proposal.md`
-        // section 5, "Member enable and disable").
+        // steps with the group's stream (`docs/protocol.md`
+        // "Motor groups").
         let busy = self.busy_with_leader::<H>(p, i);
         let m = self.motors.get_mut(i).ok_or(EnableError::NoSuchMotor)?;
         if r.enable != m.enabled {

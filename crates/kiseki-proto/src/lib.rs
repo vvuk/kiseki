@@ -514,12 +514,12 @@ pub enum EnableError {
 
 // ---------------------------------------------------------------- motor groups
 
-/// Most motor groups one device has (`docs/proposals/motor-groups-proposal.md`
-/// section 7: the joined-group mask is 4 bits).
+/// Most motor groups one device has (`docs/protocol.md`
+/// "Motor groups": the joined-group mask is 4 bits).
 pub const MAX_MOTOR_GROUPS: usize = 4;
 
 /// Request of [`MotorGroupSetEp`]: join or split motor group `group`
-/// (`docs/proposals/motor-groups-proposal.md` section 5). Accepted only with every
+/// (`docs/protocol.md` "Motor groups"). Accepted only with every
 /// motor of the device idle; a device boots with every group split and
 /// never switches on its own.
 #[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
@@ -3551,7 +3551,7 @@ kiseki_endpoints! {
     // Accelerometer (0x3c..; resonance measurement, ksk-qrcv).
     0x3c AccelConfigEp: AccelConfig => AccelConfigResult, "kiseki/accel/cfg", Counts;
     0x3d AccelStreamEp: AccelStream => AccelStreamResult, "kiseki/accel/stream", Counts;
-    // Motor groups (0x24..; docs/proposals/motor-groups-proposal.md section 6).
+    // Motor groups (0x24..; docs/protocol.md "Motor groups").
     0x24 MotorGroupSetEp: MotorGroupSet => MotorGroupResult, "kiseki/motor-group/set", Counts;
     0x25 MotorGroupGetEp: () => MotorGroupState, "kiseki/motor-group/get", Never;
 }
@@ -4042,7 +4042,7 @@ mod tests {
             uid_hash: u64::MAX,
         };
         assert!(encode(&mut buf, Describe::RESP_ID, 0, &info).is_ok());
-        // Motor groups (`docs/proposals/motor-groups-proposal.md` section 6): the
+        // Motor groups (`docs/protocol.md`): the
         // request and both replies at their worst case.
         let set = MotorGroupSet {
             group: u8::MAX,

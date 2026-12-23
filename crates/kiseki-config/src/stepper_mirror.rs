@@ -10,7 +10,7 @@
 //! except a STEP mirror on a device built with `step-output
 //! "precise-ring"`, which may be on the port of any STEP pin of the
 //! device's steppers (its ring event writes a word per STEP port,
-//! `docs/proposals/h7-precise-ring-proposal.md` decision 7). Derived into the
+//! `docs/config.md` "Analyser mirror pins"). Derived into the
 //! image's `step-mirror` build option.
 
 use crate::{Errs, Origin, Ref, parse};
@@ -21,7 +21,7 @@ const CHILDREN: &str = "motion-tick, stepper";
 
 /// The pins an RP2040 image may drive as mirrors: GPIO0, GPIO1 (Pi
 /// header) and GPIO29 (servo header), the SKR Pico's only free GPIOs
-/// (`docs/proposals/rp2040-motion-proposal.md`, decision 5). On another
+/// (`docs/rp2040.md` "Analyser mirrors"). On another
 /// board, only those of them its file has on a `header`: the rest may be
 /// another chip's output (the Mellow Fly SHT36 V3's all are).
 pub const RP2040_MIRROR_PINS: [&str; 3] = ["GPIO0", "GPIO1", "GPIO29"];
@@ -379,7 +379,7 @@ pub(crate) fn resolve(
     let (device, _) = device?;
     // An RP2040 image mirrors on the three header pins it keeps free for
     // the analyser only: GPIO0 and GPIO1 (Pi header), GPIO29 (servo
-    // header) (docs/proposals/rp2040-motion-proposal.md, decision 5), and
+    // header) (docs/rp2040.md "Analyser mirrors"), and
     // only those the board has on a header (`Board::on_header`).
     let board = &devices[device].board;
     let chip = &board.mcu.chip;

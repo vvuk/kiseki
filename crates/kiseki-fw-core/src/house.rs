@@ -5,7 +5,7 @@
 //! H, the housekeeping core: thermal control (heater and PWM output switching,
 //! deadlines, checks, reports), sensor batches, the host-loss watch,
 //! credit reporting, the housekeeping rotation and H's fault latch
-//! (`docs/proposals/firmware-contexts-proposal.md` sections 2 and 3).
+//! (`docs/dev/05-firmware-architecture.md`).
 //!
 //! Reaches the other cores only through its [`HousePort`]: it consumes
 //! [`HouseCmd`]s, reads M's and L's words and stop words, and publishes

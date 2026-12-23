@@ -301,15 +301,15 @@ another constant equal to a family id at both revisions. The table shows
 such an image as `defmt ids only`. For images without motor groups the
 check is `--allow-defmt-ids`, which counts them as identical: code, data
 and allocated sections identical, only same-text defmt ids permuted and
-the image id changed (user decision 2026-12-15, motor groups proposal
-decision 10).
+the image id changed (user decision 2026-12-15, `docs/decisions.md`
+"Motion", motor groups).
 
 It is not part of the gate: about 10 minutes for the 53 plain images
 (2026-12-15; each revision about 4 to 5 minutes, the temporary
 workspace's `fw/target` cold). Run it, with the
 table in the handoff, for a change that must not move plain images:
 any later motor-group slice and the unification of `Merger` and
-`GroupMerger` (`docs/proposals/motor-groups-proposal.md`, decision 10),
+`GroupMerger` (`docs/motion.md` "Motor groups on precise-ring"),
 or a refactor of `fw/kiseki-fw-support` shared by every image.
 
 ### Slow tests

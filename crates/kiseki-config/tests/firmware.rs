@@ -1078,7 +1078,7 @@ fn stepper_mirror_on_the_sovol_zero_derives_the_step_mirror_option() {
     );
 }
 
-/// K-774 (`docs/proposals/h7-precise-ring-proposal.md` decision 7): with
+/// K-774 (`docs/config.md` "Analyser mirror pins"): with
 /// `step-output "precise-ring"` on the Zero's main board, X's STEP mirror
 /// may be on another STEP port (PA10, EXP1.3, port A of Z's STEP);
 /// crankyfrank's mirrors plus it derive the option. A pin on no STEP

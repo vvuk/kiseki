@@ -1254,7 +1254,7 @@ fn lock_out_with_polling_keeps_heating_refused() {
 
 // ------------------------------------------------------------ contexts
 //
-// Safety-table rows of `docs/proposals/firmware-contexts-proposal.md` section 4,
+// Safety-table rows of `docs/dev/05-firmware-architecture.md`,
 // asserted on the cores directly (without the step-2 wrapper's settle), so
 // they hold when the cores run in separate contexts.
 

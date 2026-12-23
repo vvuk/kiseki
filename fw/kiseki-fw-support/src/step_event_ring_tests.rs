@@ -1644,7 +1644,7 @@ fn zero_rig(base: u32, late: u32, mirrors: &[(usize, &str)]) -> Rig<3, 3> {
     )
 }
 
-/// The pin limits of `docs/proposals/h7-precise-ring-proposal.md` section 6 after
+/// The step limits of `docs/motion.md` "Precise-ring step output" after
 /// the hwtest 394 refit, pinned: the Sovol Zero 14 per 100 us tick (event
 /// budget 14, player 396 of 400, tick 698 of 700, catch-up 1 000 of
 /// 1 200), without X 16, one motor 18, four motors on three ports with

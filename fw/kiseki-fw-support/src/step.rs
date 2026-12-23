@@ -504,8 +504,8 @@ pub struct PioCost {
 /// ns units). Terms MEASURED on the SKR Pico (tick-bench sweep of the
 /// whole-body figure, bench image, limit 25, steady runs of one to four
 /// motors at 1 to 25 steps per tick, three repeats of four, and the
-/// reversing run of four; docs/proposals/rp2040-pio-step-redesign.md
-/// section 15) or ESTIMATED. Fitted over the bench run of D2 part 2's
+/// reversing run of four)
+/// or ESTIMATED. Fitted over the bench run of D2 part 2's
 /// second cut; checked against the run after the tick cost pass, which
 /// it over-predicts everywhere (below). Like the burst model, it
 /// over-predicts the measured typical tick at every motor count:

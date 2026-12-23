@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The motion interrupt and the two execution contexts (ksk-dhie step 3,
-//! `docs/proposals/firmware-contexts-proposal.md`).
+//! `docs/dev/05-firmware-architecture.md`).
 //!
 //! fw-core's [`Shared`] state is split once at boot ([`install`]) into:
 //!
@@ -64,8 +64,8 @@ pub const SYSCLK_HZ: u32 = crate::chip::SYSCLK_HZ;
 /// (`step-output "precise-ring"`): the family's ring period
 /// (`chip::RING_FAMILY`): G0 5 kHz (`step_interval::G0_RING_PERIOD`; user
 /// decision 2026-11-30), H7 10 kHz (`step_event_ring::H7_RING_PERIOD`;
-/// user decision 2026-12-14, `docs/proposals/h7-precise-ring-proposal.md`
-/// decision 2), F4 10 kHz (`step_event_ring::F4_RING_PERIOD`; user
+/// user decision 2026-12-14,
+/// `docs/decisions.md`), F4 10 kHz (`step_event_ring::F4_RING_PERIOD`; user
 /// decision 2026-12-20). The
 /// housekeeping rotation's rates follow the motion tick (so an H7
 /// precise-ring image runs every chore at half the burst image's rate).

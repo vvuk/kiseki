@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Motor groups in the precise-pio output
-//! (`docs/proposals/step-output-consolidation-proposal.md` section 4).
+//! (`docs/rp2040.md` "Precise step output", "Motor groups").
 //!
 //! A joined group is one schedule: fw-core evaluates its stream once and
 //! hands the sample to the output under the leader's index. The board

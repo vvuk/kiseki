@@ -139,7 +139,7 @@ Two chapters say what state Kiseki is in:
 | tested | has run on a real printer or board |
 | built | implemented, and not yet tested on hardware |
 | partly built | some of the design is implemented; the row says which part |
-| designed | a proposal exists; nothing is implemented |
+| designed | a proposal or an issue has the design; nothing is implemented |
 
 Each feature has one row. When a feature's state changes, change its
 row. Do not append an account of the work: that is the issue's job. The

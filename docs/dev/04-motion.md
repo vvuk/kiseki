@@ -268,16 +268,15 @@ evaluator changes. "Input shaping and pressure advance" in
 ### Motor groups
 
 Motors that always take identical steps, such as the three Z motors of a
-gantry, can form a *motor group* in an image built with
-`step-output "precise-ring"`. While a group is joined, the host streams
-only its leader. The device derives each follower's position from the
-leader's with a fixed offset, and the host derives it the same way
-(`crates/kiseki-machine/src/motor_groups.rs`), so the mirrors stay
-bit-exact. Every stream start compares the device's positions of the
-moving motors and their followers with the host's. "Motor groups" in
-`docs/host-architecture.md` and
-[`docs/proposals/motor-groups-proposal.md`](../proposals/motor-groups-proposal.md)
-describe the design.
+gantry, can form a *motor group*, with every step output. While a group is
+joined, the host streams only its leader. The device derives each follower's
+position from the leader's with a fixed offset, and the host derives it the
+same way (`crates/kiseki-machine/src/motor_groups.rs`), so the mirrors stay
+bit-exact. Every stream start compares the device's positions of the moving
+motors and their followers with the host's. "Motor groups" in
+[`docs/host-architecture.md`](../host-architecture.md) has the host's
+side, and the section of the same name in
+[`docs/protocol.md`](../protocol.md) the requests and the arithmetic.
 
 ## Device side: from queue to steps
 

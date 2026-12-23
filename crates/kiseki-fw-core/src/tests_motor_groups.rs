@@ -2,8 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Motor groups in fw-core (`docs/proposals/motor-groups-proposal.md` sections 4,
-//! 5 and 8; slice 2): join and split, refusals, phase alignment, derived
+//! Motor groups in fw-core (`docs/protocol.md`
+//! "Motor groups"): join and split, refusals, phase alignment, derived
 //! positions, the member busy rule, the grouping's limit. The board is a
 //! mock whose step output plays a joined leader's samples on every member
 //! (mirrored for an inverted one), as the group merger does; the

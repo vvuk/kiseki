@@ -434,13 +434,12 @@ unknown steppers (did-you-mean), a stepper named twice (naming both
 places), a missing or foreign role (CoreXY has no `x`), a stepper driving
 nothing.
 
-**Motor groups** ([motor-groups-proposal.md](proposals/motor-groups-proposal.md),
-`kiseki-config` `motor_group`). A role of two or more steppers is a motor
-group (user decision, `docs/decisions.md` "Motor groups"): the role line
-is the declaration. The same holds for a toolhead extruder's `stepper`
-line (its messages name `toolhead "t0" extruder`): two extruder motors on
-it share one stream, and a dual-motor extruder with different gearing
-needs `group=#false` there. `group=#false` on the role opts
+**Motor groups** (`kiseki-config` `motor_group`). A role of two or more
+steppers is a motor group (user decision, `docs/decisions.md` "Motor
+groups"): the role line is the declaration. The same holds for a toolhead
+extruder's `stepper` line (its messages name `toolhead "t0" extruder`): two
+extruder motors on it share one stream, and a dual-motor extruder with
+different gearing needs `group=#false` there. `group=#false` on the role opts
 out (its motors run as independent motors); `group=#true` is the default
 written out; any `group=` on a role of one stepper is refused. Every
 grouped role is checked, whatever the device's step output (the output
@@ -1316,8 +1315,7 @@ stepper-mirror {
   mirror must be on the port of that motor's STEP pin, a DIR mirror on the
   port of its DIR pin (refused naming the port). With `step-output
   "precise-ring"` a STEP mirror may be on the port of any of the device's
-  STEP pins ([proposals/h7-precise-ring-proposal.md](proposals/h7-precise-ring-proposal.md)
-  decision 7).
+  STEP pins, because each of its events writes every STEP port.
 * The node gives the `step-mirror` build option (a normal image; in the
   build hash: changing it means a new image). On an RP2040 the mirror
   pins are GPIO0, GPIO1 and GPIO29 only (the SKR Pico's free header

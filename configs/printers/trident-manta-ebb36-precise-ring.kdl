@@ -1,6 +1,6 @@
 // Voron Trident with the Manta on precise-ring step output and its Z
-// motors as one motor group (docs/proposals/motor-groups-proposal.md,
-// slice 4): `configs/printers/trident-manta-ebb36.kdl` with one change,
+// motors as one motor group (docs/config.md
+// "Motor groups"): `configs/printers/trident-manta-ebb36.kdl` with one change,
 // the main device's step output.
 //
 // The kinematics role `z "z-front-left" "z-rear" "z-front-right"` is a
@@ -14,7 +14,7 @@
 //
 // EXPERIMENTAL, NOTHING here has run on hardware: precise-ring has never
 // run on the Manta, and the joined limit must be measured on the H723
-// before a print at it (the motor groups proposal, section 12). bigfoot
+// before a print at it (hwtest 409). bigfoot
 // (configs/machines/bigfoot.kdl) stays on burst until then.
 //
 // Run it on the simulator:

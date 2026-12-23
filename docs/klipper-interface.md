@@ -92,6 +92,6 @@ the extraction); **inferred** = derived from it, not stated;
 | point | consequence for Kiseki |
 |---|---|
 | whether a NAK gets out before the reset | ignored: the host waits for Katapult, not for a reply |
-| whether older builds lack `app` | a dictionary without `app` is not taken as Klipper (`docs/proposals/firmware-backup-proposal.md`, slice 4) |
+| whether older builds lack `app` | a dictionary without `app` is not taken as Klipper |
 | which outputs a board energises in ROM DFU or BOOTSEL | the reason the reboot is refused unless Katapult is confirmed installed, and the message on a missing Katapult says to switch the board off |
 | `TIOCEXCL` bypass by root | `ks-fw` is not run as root (`docs/user/05-flashing.md`) |

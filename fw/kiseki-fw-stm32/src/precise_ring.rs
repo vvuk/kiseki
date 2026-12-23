@@ -4,10 +4,10 @@
 
 //! Precise-ring step output (`step-output "precise-ring"`; EXPERIMENTAL):
 //! one module for every family that builds it, the STM32G0 (K-736), the
-//! STM32H7 (K-764, `docs/proposals/h7-precise-ring-proposal.md`), the
-//! STM32F4 with its GD32F425 clone (K-1235,
-//! `docs/proposals/step-output-consolidation-proposal.md` section 3) and
-//! the STM32F103 (K-1236, the same proposal, section 4); none run on
+//! STM32H7 (K-764; `docs/motion.md` "Precise-ring step output"), the
+//! STM32F4 with its GD32F425 clone (K-1235;
+//! `fw/README.md` "On the STM32F4 and the GD32F425") and
+//! the STM32F103 (K-1236; "On the STM32F103" there); none run on
 //! hardware. What differs per family is in the chip module
 //! (`chip::RING_FAMILY`, `chip::settle_gpio`, `chip::ring_mask_barrier`,
 //! `chip::PRIO_SCHEME`) and `build.rs` (the H7's DTCM placement, the G0's
@@ -57,7 +57,7 @@
 //!
 //! What masks it: PRIMASK critical sections (every lock in the
 //! firmware; the G0's M0+ has no BASEPRI, and on the H7 and F4 PRIMASK
-//! is kept by the H7 proposal's decision 4), and [`stop`] for good (until
+//! is kept by a user decision, K-1346), and [`stop`] for good (until
 //! reset): every `force_safe_levels` (the stall supervisor, the overrun
 //! guard's trip, a refused tick, the panic and hard-fault handlers,
 //! bootloader entry) and `all_off` (the guard's trip, bootloader entry
@@ -151,7 +151,7 @@ const MOVING_MOTORS: u32 = {
 pub const LIMITS: RingLimits = FAMILY.limits(MOVING_MOTORS, board::MOTOR_COUNT as u32, W as u32);
 
 /// A motor group image (`motor-groups`,
-/// `docs/proposals/motor-groups-proposal.md` section 7): the cost model
+/// `docs/motion.md` "Motor groups on precise-ring"): the cost model
 /// of the group merger, whose live tracks are the schedules of the
 /// grouping in force (`motor_group::grouping_limit`).
 #[cfg(motor_groups)]

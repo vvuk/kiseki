@@ -274,7 +274,7 @@ only be tested on the board. Hardware tests to file with F2 and F3:
 
 - [../rp2040.md](../rp2040.md) "Image, flash and boot" says that Katapult on
   the RP2040 is not supported. This proposal would change that.
-- [rp2040-can-proposal.md](rp2040-can-proposal.md) says `ks-fw flash`
+- [../rp2040.md](../rp2040.md) "CAN link" says `ks-fw flash`
   refuses the device and that the image refuses to enter a bootloader. Both
   stay true for `bootloader "none"`.
 - [../katapult-interface.md](../katapult-interface.md) gives the request

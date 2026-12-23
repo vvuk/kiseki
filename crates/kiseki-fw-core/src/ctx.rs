@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The split contexts (`docs/proposals/firmware-contexts-proposal.md` step 3): the
+//! The split contexts (`docs/dev/05-firmware-architecture.md`): the
 //! cores as they run on a chip, each in its own execution context, joined
 //! only by [`Shared`] split once ([`split`]).
 //!

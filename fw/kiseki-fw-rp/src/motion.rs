@@ -5,8 +5,8 @@
 //! The motion interrupt and the two execution contexts (`docs/rp2040.md`,
 //! "The probe-only device" and "Motors").
 //!
-//! The same split as the STM32 firmware (`docs/proposals/firmware-contexts-proposal.md`
-//! step 3): fw-core's [`Shared`] state is split once at boot into
+//! The same split as the STM32 firmware (`docs/dev/05-firmware-architecture.md`
+//! "Execution contexts"): fw-core's [`Shared`] state is split once at boot into
 //! `MotionCtx` (M and H), owned by **core 1's SysTick exception** alone
 //! ([`MOTION`], an `IrqCell` pinned to core 1: no lock), and `LinkCtx` (L)
 //! in core 0's thread mode behind a thread-mode mutex. M's fast path evaluates the motors' segments

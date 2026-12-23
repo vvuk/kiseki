@@ -2,8 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Interrupt priority scheme (`docs/proposals/firmware-contexts-proposal.md`
-//! section 2, step 1 of its migration plan).
+//! Interrupt priority scheme (`docs/dev/05-firmware-architecture.md`
+//! "Interrupt priorities").
 //!
 //! Logical levels, the same on every chip family:
 //!

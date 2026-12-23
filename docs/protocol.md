@@ -477,16 +477,14 @@ latches the old staging bytes for that range until the next frame. Design:
   `EnableAck::since`. The datasheet gives no ENN-to-STEP time; the figure
   comes from the StealthChop AT#1 time. The device does not enforce it.
 
-## Motor groups (2026-12-15, version not bumped)
+## Motor groups
 
-`docs/proposals/motor-groups-proposal.md` (design and decisions; K-809, slice 2
-K-822). A **motor group** is a set of motors of one device that take
+A **motor group** is a set of motors of one device that take
 identical steps (the Z motors of a gantry); its **leader** is its lowest
 motor. **Joined**, the group runs one segment stream, sent to the leader,
 and the step output plays it on every member (a member inverted relative
 to the leader with its DIR swapped); **split**, every member is a motor
-of its own. Only images with motor groups have any (today: none built;
-the simulator's precise-ring devices with `SimConfig::motor_groups`).
+of its own. Only an image built with `motor-groups` has any.
 
 - `kiseki/motor-group/get` (0x25, a read): `MotorGroupState { groups,
   joined, invert, limit, limit_joined }`: the member mask of each of up to

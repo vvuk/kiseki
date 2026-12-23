@@ -2,8 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// SKR Pico bench image of the run-word PIO step output, its first slice
-// (docs/proposals/rp2040-pio-step-redesign.md, D1): `bench-stream` on the
+// SKR Pico bench image of the run-word PIO step output
+// (docs/rp2040.md "Precise step output"): `bench-stream` on the
 // `motors-only` image with `step-output "precise-pio"` (driver enables
 // held inactive, no driver register traffic; each motor's STEP and DIR
 // played by its own PIO0 state machine from run words; the motion tick's

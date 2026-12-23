@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Motor groups from the kinematics roles
-//! (`docs/proposals/motor-groups-proposal.md` section 3, `docs/config.md`
+//! (`docs/config.md`
 //! "Motor groups"): every role of two or more steppers is a group unless it
 //! carries `group=#false`. A group's members must sit on one device, step
 //! exactly alike (equal microsteps per mm) and be motors 0 to 7 of it.

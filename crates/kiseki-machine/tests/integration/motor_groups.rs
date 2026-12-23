@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Motor groups on the host, end to end on the simulator in virtual time
-//! (`docs/proposals/motor-groups-proposal.md` slice 3, K-841): the
+//! (`docs/host-architecture.md` "Motor groups", K-841): the
 //! Trident's three Z motors as one group on a simulated H7 precise-ring
 //! device that carries it.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]

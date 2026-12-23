@@ -13,7 +13,7 @@
 //!   696 ns for a 1). Autopull at 8 bits, shifting left: each TX FIFO word
 //!   carries one colour byte in its top 8 bits. Between frames the state
 //!   machine stalls on its `out` with the line low. PIO0 is left free for
-//!   a PIO step output (designed in the proposal).
+//!   a PIO step output (`pio_step`).
 //! * DMA channel 0 copies a frame's bytes from a static buffer to the
 //!   state machine's TX FIFO, one byte per transfer, paced by the FIFO's
 //!   request (DREQ_PIO1_TX0 = 8: RP2040 datasheet 2.5.3.1, Table 120,

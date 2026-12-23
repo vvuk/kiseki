@@ -188,7 +188,7 @@ sensor wired to a mainboard input so the stop is local.
   keepalive of moving motors); a second arm is `AlreadyArmed`; arming a
   trigger on a leftover slot is `GroupBusy`. `group/list` reports the
   armings held, so the host can disarm leftovers.
-- **Motor groups** (`docs/proposals/motor-groups-proposal.md`, slice 2): a member of
+- **Motor groups** ([protocol.md](protocol.md) "Motor groups"): a member of
   a joined motor group other than its leader cannot join a stop group
   (`GroupError::Grouped`); a stop group names a joined group by its
   leader, and stopping the leader stops the group's one stream (every

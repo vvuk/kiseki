@@ -334,7 +334,7 @@ fn main() {
             );
             format!("*(.bss.*{n} .bss.*{n}.* .bss.*{n}17h*)")
         };
-        // precise-ring (docs/proposals/h7-precise-ring-proposal.md section 4): the
+        // precise-ring (fw/README.md "On the STM32H7"): the
         // event ring, the player's state and its statistics beside the
         // motion statics (single-cycle, CPU only), an ASSERT each.
         let (ring, ring_asserts) = if opt(OptionKey::StepOutput).as_deref() == Some("precise-ring")
@@ -457,9 +457,9 @@ fn main() {
     // `precise-ring` (every family:
     // the motion tick merges every motor's steps into a ring of BSRR
     // writes a minimal TIM2 compare interrupt plays, `precise_ring.rs`,
-    // K-736, docs/proposals/h7-precise-ring-proposal.md, K-764, and
-    // docs/proposals/step-output-consolidation-proposal.md section 3,
-    // K-1235, and section 3.4 on the F103, K-1236; motion tick 5 kHz on
+    // docs/motion.md "Precise-ring step output": the G0 K-736, the H7
+    // K-764, the F4
+    // K-1235, the F103 K-1236; motion tick 5 kHz on
     // the G0 and F103, 10 kHz on the H7 and F4) or
     // `precise-dma` (H7 only: timer-paced DMA playback of per-port rings,
     // `precise_dma.rs`; motion tick
@@ -502,8 +502,8 @@ fn main() {
         println!("cargo::rustc-cfg=step_precise_ring");
     }
     // (The H7 and F4 have no tick-in-ram: their code runs from flash,
-    // through the I-cache on the H7, docs/proposals/h7-precise-ring-proposal.md
-    // decision 3, and as the F4's burst image does.)
+    // through the I-cache on the H7 (fw/README.md "On the STM32H7",
+    // DTCM), and as the F4's burst image does.)
     if precise_ring && !ram_tick && family == Family::G0 {
         println!(
             "cargo::warning=step-output \"precise-ring\" without tick-in-ram: the step event interrupt runs from flash (wait states; not the measured configuration)"
@@ -1068,9 +1068,9 @@ fn main() {
         .collect();
     kiseki_fw_support::tables::park_motors(&mut res, &unused)
         .unwrap_or_else(|e| fail(format!("`unused-motors`: board {}: {e}", board.id)));
-    // Motor groups (`motor-groups`, `docs/proposals/motor-groups-proposal.md`
-    // section 7, `docs/proposals/step-output-consolidation-proposal.md`
-    // section 4): every output. The group table is `board::MOTOR_GROUPS`;
+    // Motor groups (`motor-groups`, `docs/config.md` "Motor groups",
+    // `fw/README.md`
+    // "Motor groups"): every output. The group table is `board::MOTOR_GROUPS`;
     // `cfg(motor_groups)` selects the group merger and the limit per
     // grouping (`precise_ring.rs`), with burst `cfg(burst_groups)` the
     // fan-out and its limit table (`hal.rs`), with precise-dma
@@ -1623,8 +1623,8 @@ fn main() {
     // `stepper-mirror`, or `--set` for a bench image; any image; marks
     // their input slots unavailable, so before render).
     // precise-ring images: a STEP mirror may be on any STEP port (its
-    // word in the ring's events, decision 7 of
-    // docs/proposals/h7-precise-ring-proposal.md); the parsed list goes to
+    // word in the ring's events, docs/config.md
+    // "Analyser mirror pins"); the parsed list goes to
     // `tables::precise_ring_bits` below.
     println!("cargo::rustc-check-cfg=cfg(step_mirror)");
     let mut mirror_pins: Vec<kiseki_fw_support::tables::MirrorPin> = Vec::new();

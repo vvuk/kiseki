@@ -13,7 +13,8 @@
 //! reads every block of `[application start, Mcu::window_end_kib)` with
 //! REQUEST_BLOCK ([`client::read_window`]), writes the pair, sends COMPLETE,
 //! and the come-back check sees the board run what it ran. Nothing is ever
-//! written to the board. Design: `docs/proposals/firmware-backup-proposal.md`.
+//! written to the board. What bounds a
+//! read: `docs/katapult-interface.md` "REQUEST_BLOCK addresses".
 
 use crate::env::Env;
 use crate::katapult::assumed::{Assumption, MCU_FAMILY_CHARS};

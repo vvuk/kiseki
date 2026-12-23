@@ -3,13 +3,13 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Motor groups on the simulated precise-ring device
-//! (`docs/proposals/motor-groups-proposal.md`, slice 2): the real group merger,
+//! (`docs/motion.md` "Motor groups on precise-ring"): the real group merger,
 //! event ring and player in virtual time, driven by raw requests. The
 //! mirror relation is checked on the played pins: every motor's net
 //! played steps equal the whole microsteps of the position the device
 //! reports, before, while and after a join, with an inverted member.
 //! Motor groups on the simulated burst device
-//! (`docs/proposals/step-output-consolidation-proposal.md` section 4): the
+//! (`docs/motion.md` "Motor groups on burst"): the
 //! firmware's step buffer and fan-out (`burst_group`), the same relation
 //! on the counts each burst played per motor.
 

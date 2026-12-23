@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The cross-context mechanisms between the three cores
-//! (`docs/proposals/firmware-contexts-proposal.md` section 3): single-writer atomic
+//! (`docs/dev/05-firmware-architecture.md`): single-writer atomic
 //! words, stop words, sequence-locked cells and SPSC rings.
 //!
 //! Rules, each checked by construction:
@@ -137,7 +137,7 @@ impl StopWord {
 /// The one word with two writers (M and L). Sound in step 2: both run
 /// inside the device lock, so a take (load, then store) is never
 /// interleaved with another. Step 3 (L outside the lock) must give it a
-/// single writer before L leaves the lock (proposal section 12, OPEN).
+/// single writer before L leaves the lock.
 pub(crate) struct TopicSeq(AtomicU8);
 
 impl TopicSeq {
@@ -953,7 +953,7 @@ impl<const M: usize, const Q: usize> Shared<M, Q> {
     /// and L's producer, each with the words it reads, and the borrow
     /// checker forbids a second split while they live. Step 3 does this
     /// once at start-up on the `'static` `Shared` and moves each end into
-    /// its context (`docs/proposals/firmware-contexts-proposal.md` section 12).
+    /// its context (`docs/dev/05-firmware-architecture.md`).
     #[cfg(test)]
     pub(crate) fn split_ends(&mut self) -> (StopEnd<'_, M, Q>, PushEnd<'_, M, Q>) {
         let (prod, cons) = self.segs.split();
