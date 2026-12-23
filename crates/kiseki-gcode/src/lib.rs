@@ -34,7 +34,7 @@
 //! | `M140 S<°C>` / `M190 S|R<°C>` | bed, as M104 / M109 (`T` accepted and ignored: the bed has no tool) | same |
 //! | `M105` | report temperatures (`T:<now> /<target> B:<now> /<target>`) | `temperatures` |
 //! | `M106 [S<0..255>] [P<n>]` / `M107 [P<n>]` | fan duty / off; `P` = n-th manual fan (not heater-linked, not bound by `with-motors` or `cool`), default the toolhead's `part-fan` (refused without one) | `set_fan` |
-//! | `SET_FAN FAN=<name> SPEED=<0..1>` | duty of a fan by name (a manual fan: not heater-linked, not bound by `with-motors` or `cool`); queued state | `queue_fan` |
+//! | `SET_FAN_SPEED FAN=<name> SPEED=<0..1>` | duty of a fan by name (a manual fan: not heater-linked, not bound by `with-motors` or `cool`); queued state | `queue_fan` |
 //! | `SET_HEATER_TEMPERATURE HEATER=<name> TARGET=<°C>` | target of any heater by name (0 off, at most its `max-target`; no wait); queued state as M104 | `queue_temperature` |
 //! | `TEMPERATURE_WAIT SENSOR=<name>\|HEATER=<name> [MINIMUM=<°C>] [MAXIMUM=<°C>]` | wait (at most 30 min, after queued motion) until one reading is inside the closed range (MINIMUM default 0, no MAXIMUM: no upper bound); sets no target | `begin_temperature_range`, `poll_temperature_range` |
 //! | `TURN_OFF_HEATERS` | every heater target 0 and zero duty, at once (not queued); fans untouched | `turn_off_heaters` |
@@ -197,7 +197,7 @@ pub enum Command {
         /// Duty.
         duty: f64,
     },
-    /// SET_FAN FAN= SPEED=: a fan by name, duty 0..1.
+    /// SET_FAN_SPEED FAN= SPEED=: a fan by name, duty 0..1.
     NamedFan {
         /// `FAN=`.
         name: String,
@@ -1045,11 +1045,11 @@ fn parse_set_led(args: &[Arg]) -> Result<Command, String> {
 /// `FORCE_MOVE [X=<mm>] [Y=<mm>] [Z=<mm>] [SPEED=<mm/s>]`: keys in any
 /// case and order, each at most once, at least one distance; `SPEED`
 /// must be finite and above 0.
-/// `SET_FAN FAN=<name> SPEED=<0..1>`.
+/// `SET_FAN_SPEED FAN=<name> SPEED=<0..1>`.
 fn parse_set_fan(args: &[Arg]) -> Result<Command, String> {
-    const USAGE: &str = "SET_FAN FAN=<name> SPEED=<0..1>";
+    const USAGE: &str = "SET_FAN_SPEED FAN=<name> SPEED=<0..1>";
     let (mut name, mut duty) = (None, None);
-    for (k, v) in &kv("SET_FAN", args, &["FAN"], USAGE)? {
+    for (k, v) in &kv("SET_FAN_SPEED", args, &["FAN"], USAGE)? {
         let tok = format!("{k}={v}");
         match k.to_ascii_uppercase().as_str() {
             "FAN" if name.is_none() && !v.is_empty() => name = Some(v.to_string()),
@@ -1058,16 +1058,18 @@ fn parse_set_fan(args: &[Arg]) -> Result<Command, String> {
                     v.parse::<f64>()
                         .ok()
                         .filter(|d| (0.0..=1.0).contains(d))
-                        .ok_or_else(|| format!("SET_FAN: SPEED must be 0..1, got `{v}`"))?,
+                        .ok_or_else(|| format!("SET_FAN_SPEED: SPEED must be 0..1, got `{v}`"))?,
                 );
             }
-            "FAN" | "SPEED" => return Err(format!("SET_FAN: `{k}` given twice or empty")),
-            _ => return Err(format!("SET_FAN: unexpected `{tok}` ({USAGE})")),
+            "FAN" | "SPEED" => return Err(format!("SET_FAN_SPEED: `{k}` given twice or empty")),
+            _ => return Err(format!("SET_FAN_SPEED: unexpected `{tok}` ({USAGE})")),
         }
     }
     match (name, duty) {
         (Some(name), Some(duty)) => Ok(Command::NamedFan { name, duty }),
-        _ => Err(format!("SET_FAN: FAN and SPEED are both needed ({USAGE})")),
+        _ => Err(format!(
+            "SET_FAN_SPEED: FAN and SPEED are both needed ({USAGE})"
+        )),
     }
 }
 
@@ -1680,7 +1682,7 @@ type Words = ([Option<f64>; 3], Option<f64>, Option<f64>);
 ///
 /// The line is read by `kiseki_config::macros::line::text_line` (line
 /// number, comments, the command word and what it is). A built-in extended
-/// command (`SET_FAN FAN="part fan" SPEED=1`) is lexed into its arguments
+/// command (`SET_FAN_SPEED FAN="part fan" SPEED=1`) is lexed into its arguments
 /// and parsed by [`parse_call`]. A classic line is G-code words (a `"` is
 /// an ordinary character). Any other word (`EXCLUDE_OBJECT_START
 /// NAME="C:\x"`, `ECHO`) is [`Command::Unknown`].
@@ -1727,7 +1729,7 @@ pub fn parse_call(name: &str, args: &[Arg]) -> Result<Command, String> {
         ),
         "GET_GCODE_OFFSET" => none(Command::GetGcodeOffset, ""),
         "SET_LED" => parse_set_led(args),
-        "SET_FAN" => parse_set_fan(args),
+        "SET_FAN_SPEED" => parse_set_fan(args),
         "SET_HEATER_TEMPERATURE" => parse_set_heater(args),
         "TEMPERATURE_WAIT" => parse_temperature_wait(args),
         "TURN_OFF_HEATERS" => none(Command::TurnOffHeaters, ""),
@@ -3798,29 +3800,29 @@ mod tests {
     #[test]
     fn set_fan_parses() {
         assert_eq!(
-            parse_line("SET_FAN FAN=exhaust SPEED=0.5").unwrap(),
+            parse_line("SET_FAN_SPEED FAN=exhaust SPEED=0.5").unwrap(),
             Some(Command::NamedFan {
                 name: "exhaust".into(),
                 duty: 0.5
             })
         );
         assert_eq!(
-            parse_line("set_fan speed=1 fan=bay-fan ; c").unwrap(),
+            parse_line("set_fan_speed speed=1 fan=bay-fan ; c").unwrap(),
             Some(Command::NamedFan {
                 name: "bay-fan".into(),
                 duty: 1.0
             })
         );
         for bad in [
-            "SET_FAN",
-            "SET_FAN FAN=x",
-            "SET_FAN SPEED=0.5",
-            "SET_FAN FAN=x SPEED=1.5",
-            "SET_FAN FAN=x SPEED=-0.1",
-            "SET_FAN FAN=x SPEED=nan",
-            "SET_FAN FAN=x FAN=y SPEED=1",
-            "SET_FAN FAN=x SPEED=1 INDEX=2",
-            "SET_FAN FAN=x 1",
+            "SET_FAN_SPEED",
+            "SET_FAN_SPEED FAN=x",
+            "SET_FAN_SPEED SPEED=0.5",
+            "SET_FAN_SPEED FAN=x SPEED=1.5",
+            "SET_FAN_SPEED FAN=x SPEED=-0.1",
+            "SET_FAN_SPEED FAN=x SPEED=nan",
+            "SET_FAN_SPEED FAN=x FAN=y SPEED=1",
+            "SET_FAN_SPEED FAN=x SPEED=1 INDEX=2",
+            "SET_FAN_SPEED FAN=x 1",
         ] {
             assert!(parse_line(bad).is_err(), "{bad}");
         }

@@ -899,9 +899,9 @@ changes modal state or waits is refused.
 A few methods exist for the web app's panels, and for `ks`, and act
 outside every G-code stream. What decides is how a request arrives. A
 G-code line, from the console, a batch, a macro or a file, stays in its
-stream in order, so `SET_FAN` after `M109` waits for the heater. A typed
-call acts at once, whatever the streams do. A target that a stream has
-already queued still applies when its print time comes, also after an
+stream in order, so `SET_FAN_SPEED` after `M109` waits for the heater. A
+typed call acts at once, whatever the streams do. A target that a stream
+has already queued still applies when its print time comes, also after an
 action.
 
 **Calibration results.** `heater.calibrate` saves its result in the saved

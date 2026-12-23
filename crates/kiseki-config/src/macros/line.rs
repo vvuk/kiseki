@@ -35,7 +35,7 @@ pub enum Next {
     End,
     /// An `{expression}` (body lines only).
     Expr,
-    /// Any other character (`SET_FAN=3`, `G1.5`, `SAY"x"`).
+    /// Any other character (`SET_FAN_SPEED=3`, `G1.5`, `SAY"x"`).
     Other,
 }
 
@@ -131,7 +131,7 @@ pub enum Class {
     Directive(String),
     /// A macro of the config (its name).
     Macro(String),
-    /// A built-in extended command (`SET_FAN`).
+    /// A built-in extended command (`SET_FAN_SPEED`).
     Extended(String),
     /// Any other extended-style word (`EXCLUDE_OBJECT_START`, a typo).
     Unknown(String),
@@ -154,7 +154,7 @@ pub const DIRECTIVES: [&str; 3] = ["ECHO", "ABORT", "PROGRESS"];
 /// asked with the upper-case lead. The one place this is decided, for
 /// body lines and for console, file and batch lines alike: a macro or
 /// built-in extended word is one also when another character follows it
-/// (`SET_FAN=1`, `SAY"x"`: its arguments start there, and do not lex); a
+/// (`SET_FAN_SPEED=1`, `SAY"x"`: its arguments start there, and do not lex); a
 /// single letter (`G 1`) or any other word glued to such a character is
 /// classic.
 pub fn classify(lead: &str, next: Next, is_macro: &dyn Fn(&str) -> bool) -> Class {
@@ -718,15 +718,24 @@ mod tests {
         assert_eq!(c("g{n} X1"), Class::Classic);
         assert_eq!(c("M117 5\" nozzle"), Class::Classic);
         assert_eq!(c("say T=1"), Class::Macro("SAY".into()));
-        assert_eq!(c("N5 SET_FAN FAN=a"), Class::Extended("SET_FAN".into()));
+        assert_eq!(
+            c("N5 SET_FAN_SPEED FAN=a"),
+            Class::Extended("SET_FAN_SPEED".into())
+        );
         // A macro or built-in word glued to another character is that
         // word (its arguments then do not lex); any other is classic.
-        assert_eq!(c("SET_FAN=3"), Class::Extended("SET_FAN".into()));
+        assert_eq!(
+            c("SET_FAN_SPEED=3"),
+            Class::Extended("SET_FAN_SPEED".into())
+        );
         assert_eq!(c("SAY=3"), Class::Macro("SAY".into()));
         assert_eq!(c("FOO=3"), Class::Classic);
         assert_eq!(c("G 1 X1"), Class::Classic);
         // Comments before the word (and around a line number) are skipped.
-        assert_eq!(c("(c) SET_FAN"), Class::Extended("SET_FAN".into()));
+        assert_eq!(
+            c("(c) SET_FAN_SPEED"),
+            Class::Extended("SET_FAN_SPEED".into())
+        );
         assert_eq!(c("N5 (c)(d) SAY"), Class::Macro("SAY".into()));
         assert_eq!(c("(c)N5 G1"), Class::Classic);
         assert_eq!(c("(c) {c} T=1"), Class::Computed);
@@ -783,8 +792,8 @@ mod tests {
             )
         );
         assert!(matches!(
-            text_line("SET_FAN FAN=\"x", &mac),
-            TextLine::Extended(n, Err(_)) if n == "SET_FAN"
+            text_line("SET_FAN_SPEED FAN=\"x", &mac),
+            TextLine::Extended(n, Err(_)) if n == "SET_FAN_SPEED"
         ));
         // Braces are text at run time.
         assert_eq!(

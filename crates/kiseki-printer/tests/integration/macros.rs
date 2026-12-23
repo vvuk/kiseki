@@ -268,7 +268,7 @@ fn a_macro_from_the_console_and_job_start_refusals() {
             lines: vec![
                 r#"SAY T="a ; b""#.into(),
                 "(note) SAY T=two".into(),
-                "N5 (c) SET_FAN FAN=part SPEED=0".into(),
+                "N5 (c) SET_FAN_SPEED FAN=part SPEED=0".into(),
                 "(c) M400".into(),
             ],
             stats: false,

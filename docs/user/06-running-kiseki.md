@@ -434,7 +434,7 @@ these lines:
 | line | effect |
 |---|---|
 | `M104 S..`, `M140 S..`, `SET_HEATER_TEMPERATURE ...` | The heater target changes at once. |
-| `M106 S..`, `M107`, `SET_FAN ...` | The fan changes at once. |
+| `M106 S..`, `M107`, `SET_FAN_SPEED ...` | The fan changes at once. |
 | `M220 S..`, `M221 S..` | The speed and flow factors change from the next move the printer plans. Motion already queued keeps the old value: about 2 s of it, or, when the moves are long and slow, the next few moves, which can be tens of seconds. |
 | `SET_GCODE_OFFSET ...`, `GET_GCODE_OFFSET` | The live offset. The job's next move applies it. `MOVE=1` is refused. |
 | `EXCLUDE_OBJECT NAME=..`, `EXCLUDE_OBJECT` | Cancel one labelled object, or list the objects. |
@@ -890,7 +890,7 @@ state:
 | `machine.jog` | `x`, `y`, `z`, `e` (mm, relative), `speed` (mm/s) | One move in machine coordinates. Only homed axes, only inside the limits, E only when the hotend is hot. Refused during a job. |
 | `heater.set_target` | `heater`, `target` (°C) | As `SET_HEATER_TEMPERATURE`, at once. See below. |
 | `heater.off_all` | none | As `TURN_OFF_HEATERS`, only while the printer is idle. See below. |
-| `fan.set` | `fan`, `duty` (0 to 1) | As `SET_FAN`, at once, as `heater.set_target`. A fan with a `with-motors` or `cool` rule is refused, and so is the fan that a heater calibration is using. |
+| `fan.set` | `fan`, `duty` (0 to 1) | As `SET_FAN_SPEED`, at once, as `heater.set_target`. A fan with a `with-motors` or `cool` rule is refused, and so is the fan that a heater calibration is using. |
 
 ```text
 > {"id":4,"method":"machine.jog","params":{"z":-0.1}}

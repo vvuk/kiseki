@@ -420,7 +420,7 @@ fn repl_hint(w: &str) -> Option<&'static str> {
         "move" => "G1 X.. Y.. Z.. F..",
         "heat" => "M104 S.. (extruder), M140 S.. (bed)",
         "wait" => "M109 / M190",
-        "fan" => "SET_FAN FAN=NAME SPEED=0..1",
+        "fan" => "SET_FAN_SPEED FAN=NAME SPEED=0..1",
         "led" => "SET_LED LED=NAME ...",
         "z-tilt" => "Z_TILT_ADJUST",
         "shutdown" => "estop",

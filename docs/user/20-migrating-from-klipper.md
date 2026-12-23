@@ -427,7 +427,6 @@ Most G-code is the same. These commands are different:
 | `SAVE_CONFIG` | none; see [Calibration values](#calibration-values) |
 | `PAUSE`, `RESUME`, `CANCEL_PRINT` | `ks pause`, `ks resume`, `ks cancel`. A print file cannot pause itself. |
 | `SDCARD_PRINT_FILE` | `ks print NAME` |
-| `SET_FAN_SPEED FAN= SPEED=` | `SET_FAN FAN= SPEED=` |
 | `TEMPERATURE_WAIT SENSOR=heater_bed` | `TEMPERATURE_WAIT HEATER=bed` |
 | `PID_CALIBRATE` | `ks heater calibrate NAME TARGET --pid` |
 | `PROBE` | `ks probe-at X Y` |
@@ -446,7 +445,8 @@ Most G-code is the same. These commands are different:
 
 `G28`, `Z_TILT_ADJUST`, `BED_MESH_CALIBRATE`, `BED_MESH_CLEAR`,
 `SET_GCODE_OFFSET`, `SET_VELOCITY_LIMIT`, `SET_HEATER_TEMPERATURE`,
-`TURN_OFF_HEATERS`, `SET_LED` and `EXCLUDE_OBJECT` keep their names.
+`TURN_OFF_HEATERS`, `SET_FAN_SPEED`, `SET_LED` and `EXCLUDE_OBJECT` keep
+their names.
 [Supported G-code](11-supported-gcode.md) lists every command and its
 parameters.
 

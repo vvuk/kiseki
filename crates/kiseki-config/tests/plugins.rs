@@ -381,14 +381,14 @@ fn plugin_commands_collide_with_macros_and_each_other_and_builtins() {
         .unwrap(),
         "top.kdl:6:1: plugin tune2: command TUNE_SWEEP is also a command of plugin tune"
     );
-    let builtin = MANIFEST.replace("TUNE_SWEEP", "SET_FAN");
+    let builtin = MANIFEST.replace("TUNE_SWEEP", "SET_FAN_SPEED");
     assert_eq!(
         errors(load(
             "builtin",
             "plugin \"tune\" path=\"a\" {\n label \"x\"\n}",
             &[("a/plugin.kdl", &builtin)]
         )),
-        "plugin.kdl:4:1: command `SET_FAN` has the name of a built-in command"
+        "plugin.kdl:4:1: command `SET_FAN_SPEED` has the name of a built-in command"
     );
 }
 

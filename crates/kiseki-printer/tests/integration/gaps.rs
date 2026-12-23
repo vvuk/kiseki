@@ -7,7 +7,7 @@
 //! `mesh.get`, `heater.calibrate` (with abort, estop and shutdown in the
 //! middle: the heater ends at zero), the state document's `sensors[]` and
 //! `leds[]`, `progress` events of Z tilt, bed mesh and heater calibration,
-//! and `SET_FAN`.
+//! and `SET_FAN_SPEED`.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
 use kiseki_api::{
@@ -235,14 +235,14 @@ fn state_document_has_sensors_and_leds_and_set_fan_works() {
 
     run(&c, "SET_LED LED=case BRIGHTNESS=0.5");
     run(&c, "SET_LED LED=strip RED=1 GREEN=0 BLUE=0 INDEX=2");
-    run(&c, "SET_FAN FAN=exhaust SPEED=0.5");
+    run(&c, "SET_FAN_SPEED FAN=exhaust SPEED=0.5");
     // Refused: a fan another rule drives, a fan that does not exist, a
     // speed out of range.
     for bad in [
-        "SET_FAN FAN=bay-fan SPEED=0.5",
-        "SET_FAN FAN=nope SPEED=0.5",
-        "SET_FAN FAN=exhaust SPEED=2",
-        "SET_FAN SPEED=0.5",
+        "SET_FAN_SPEED FAN=bay-fan SPEED=0.5",
+        "SET_FAN_SPEED FAN=nope SPEED=0.5",
+        "SET_FAN_SPEED FAN=exhaust SPEED=2",
+        "SET_FAN_SPEED SPEED=0.5",
     ] {
         let e = c
             .call(Call::GcodeRun(GcodeRunParams { line: bad.into() }))

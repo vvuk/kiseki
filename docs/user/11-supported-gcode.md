@@ -213,7 +213,7 @@ The numbered commands address two heaters by role:
 | `M105` | | Report `T:<now> /<target> B:<now> /<target>`, then the other heaters. |
 | `M106` | `S` (0 to 255, default 255), `P` | Set a fan: with `P`, the n-th manually controlled fan counted from 0; without, the toolhead's `part-fan` (refused when the toolhead names none). |
 | `M107` | `P` | Turn that fan off. |
-| `SET_FAN` | `FAN=<name> SPEED=<0..1>` | Set a manually controlled fan by name. |
+| `SET_FAN_SPEED` | `FAN=<name> SPEED=<0..1>` | Set a manually controlled fan by name. |
 | `SET_HEATER_TEMPERATURE` | `HEATER=<name> TARGET=<°C>` | Set any heater's target and go on. |
 | `TEMPERATURE_WAIT` | `SENSOR=<name>` or `HEATER=<name>`, `MINIMUM=<°C>` (default 0), `MAXIMUM=<°C>` (default none) | Wait for queued moves, then until the reading is in the range. |
 | `TURN_OFF_HEATERS` | | Set every heater's target to 0 at once, ahead of queued moves. |

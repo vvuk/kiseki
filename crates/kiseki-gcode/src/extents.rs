@@ -481,7 +481,7 @@ mod tests {
         // Lines that do not parse are skipped, comments and other
         // commands ignored.
         let a = area(
-            "G28\nG1 X1 Y1\n; G1 X300 Y300 E9\nG1 Q5\nSET_FAN FAN=x SPEED=1\nG1 X2 Y3 E1 ; done\n",
+            "G28\nG1 X1 Y1\n; G1 X300 Y300 E9\nG1 Q5\nSET_FAN_SPEED FAN=x SPEED=1\nG1 X2 Y3 E1 ; done\n",
         );
         assert_eq!(a, ((1.0, 1.0), (2.0, 3.0)));
     }

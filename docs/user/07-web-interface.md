@@ -180,8 +180,9 @@ says why. It is a convenience, not a safety stop: in an emergency, use
 the emergency stop.
 
 During a print, a heater or fan change takes effect at once, as the
-console's `SET_HEATER_TEMPERATURE` and `SET_FAN` do. A hotend target
-below the extrusion minimum is refused while printing; pause first.
+console's `SET_HEATER_TEMPERATURE` and `SET_FAN_SPEED` do. A hotend
+target below the extrusion minimum is refused while printing; pause
+first.
 
 A fan driven by a `with-motors` or `cool` rule shows its rule instead of
 a slider. On a touch screen every slider is locked against a stray

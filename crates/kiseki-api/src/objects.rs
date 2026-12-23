@@ -681,7 +681,7 @@ pub struct FanObj {
     /// `forced`, at least its `on-duty`, 1 by default).
     #[schemars(extend("x-unit" = "fraction", "x-class" = "live"))]
     pub duty: Option<f64>,
-    /// The duty set (M106, `SET_FAN`, `fan.set`, a rule), a fraction of
+    /// The duty set (M106, `SET_FAN_SPEED`, `fan.set`, a rule), a fraction of
     /// `max-power`; differs from
     /// `duty` while `forced`.
     #[schemars(extend("x-unit" = "fraction", "x-class" = "live"))]
@@ -694,7 +694,7 @@ pub struct FanObj {
     #[schemars(extend("x-unit" = "none", "x-class" = "live"))]
     pub forced: Option<bool>,
     /// The config rule that sets it (`with-motors`, `cool`); `null`: set
-    /// by hand (M106, `SET_FAN`, `fan.set`), or no config.
+    /// by hand (M106, `SET_FAN_SPEED`, `fan.set`), or no config.
     #[schemars(extend("x-unit" = "none", "x-class" = "static"))]
     pub rule: Option<String>,
 }

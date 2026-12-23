@@ -848,7 +848,7 @@ pub enum Call {
     /// before it opened an eddy calibration session), the machine is
     /// faulted, which turns every heater off.
     HeaterOffAll,
-    /// `fan.set` -> [`OutputResult`]: set one fan's duty (as `SET_FAN`); a
+    /// `fan.set` -> [`OutputResult`]: set one fan's duty (as `SET_FAN_SPEED`); a
     /// fan set by a rule (`with-motors`, `cool`) is refused. An action,
     /// as `heater.set_target`.
     FanSet(FanSetParams),
@@ -2646,7 +2646,7 @@ pub struct FanState {
     /// The duty the fan runs at, 0..1 of its `max-power` (while `forced`,
     /// at least its `on-duty`, 1 by default).
     pub duty: f64,
-    /// The duty set (M106, `SET_FAN`, `fan.set`, a rule), 0..1 of its
+    /// The duty set (M106, `SET_FAN_SPEED`, `fan.set`, a rule), 0..1 of its
     /// `max-power`; differs
     /// from `duty` while `forced`. Absent from an older daemon.
     #[serde(default)]

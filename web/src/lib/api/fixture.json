@@ -3869,7 +3869,7 @@
             },
             {
               "class": "static",
-              "doc": "The config rule that sets it (`with-motors`, `cool`); `null`: set by hand (M106, `SET_FAN`, `fan.set`), or no config.",
+              "doc": "The config rule that sets it (`with-motors`, `cool`); `null`: set by hand (M106, `SET_FAN_SPEED`, `fan.set`), or no config.",
               "enum": null,
               "items": null,
               "nullable": true,
@@ -3879,7 +3879,7 @@
             },
             {
               "class": "live",
-              "doc": "The duty set (M106, `SET_FAN`, `fan.set`, a rule), a fraction of `max-power`; differs from `duty` while `forced`.",
+              "doc": "The duty set (M106, `SET_FAN_SPEED`, `fan.set`, a rule), a fraction of `max-power`; differs from `duty` while `forced`.",
               "enum": null,
               "items": null,
               "nullable": true,

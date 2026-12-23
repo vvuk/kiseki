@@ -226,13 +226,13 @@ fn home(c: &LocalClient) {
     .unwrap();
 }
 
-/// A G-code stream keeps its order: a batch `M109` then `SET_FAN` sets
+/// A G-code stream keeps its order: a batch `M109` then `SET_FAN_SPEED` sets
 /// the fan only after the wait; a `gcode.run M106` sent during the wait
 /// runs after the batch.
 #[test]
 fn stream_order_is_kept_around_a_wait() {
     let (r, c) = Rig::up(71, &[]);
-    let b = batch(&c, &["M109 S60", "SET_FAN FAN=part SPEED=1"]);
+    let b = batch(&c, &["M109 S60", "SET_FAN_SPEED FAN=part SPEED=1"]);
     r.sleep(1000);
     let m106 = send_gcode(&c, "M106 S128");
     r.sleep(500);

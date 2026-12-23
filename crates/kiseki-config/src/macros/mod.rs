@@ -87,7 +87,7 @@ pub const BUILTIN_COMMANDS: &[&str] = &[
     "SET_INPUT_SHAPER",
     "SET_VELOCITY_LIMIT",
     "SET_LED",
-    "SET_FAN",
+    "SET_FAN_SPEED",
     "SET_GCODE_OFFSET",
     "GET_GCODE_OFFSET",
     "SET_HEATER_TEMPERATURE",

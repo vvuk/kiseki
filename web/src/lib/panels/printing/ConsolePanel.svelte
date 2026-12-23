@@ -219,7 +219,7 @@
   </div>
 
   {#if inJob}
-    <p class="hint" data-testid="console-joblist">During the job: only heater, fan, factor, offset, object and LED lines (M104, M140, M106, M220, SET_FAN …); moves and waits are refused.</p>
+    <p class="hint" data-testid="console-joblist">During the job: only heater, fan, factor, offset, object and LED lines (M104, M140, M106, M220, SET_FAN_SPEED …); moves and waits are refused.</p>
   {/if}
 
   <div class="logwrap">

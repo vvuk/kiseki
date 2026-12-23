@@ -1191,7 +1191,7 @@ fn quoted_values_reach_the_macro_intact() {
     );
     for l in [
         r#"SET_PRESSURE_ADVANCE ADVANCE="0.1""#,
-        r#"SET_FAN FAN=part SPEED="0.5""#,
+        r#"SET_FAN_SPEED FAN=part SPEED="0.5""#,
         r#"SET_VELOCITY_LIMIT VELOCITY="100""#,
         r#"SET_GCODE_OFFSET Z="0.1""#,
         r#"FORCE_MOVE X="1""#,
@@ -1202,13 +1202,13 @@ fn quoted_values_reach_the_macro_intact() {
     }
     assert!(parse_line(r#"SET_INPUT_SHAPER AXIS="X" TYPE="zv""#).is_ok());
     assert_eq!(
-        parse_line(r#"SET_FAN FAN="part fan" SPEED=0.5"#).unwrap(),
+        parse_line(r#"SET_FAN_SPEED FAN="part fan" SPEED=0.5"#).unwrap(),
         Some(kiseki_gcode::Command::NamedFan {
             name: "part fan".into(),
             duty: 0.5
         })
     );
-    assert!(parse_line(r#"SET_FAN FAN="x SPEED=1"#).is_err());
+    assert!(parse_line(r#"SET_FAN_SPEED FAN="x SPEED=1"#).is_err());
 }
 
 /// At run time a quoted value is opaque text: a `{` or `}` in it (typed,
@@ -1256,14 +1256,14 @@ fn braces_in_quoted_values() {
     );
     down(m, sim);
     assert_eq!(
-        parse_line(r#"SET_FAN FAN="a{b" SPEED=1"#).unwrap(),
+        parse_line(r#"SET_FAN_SPEED FAN="a{b" SPEED=1"#).unwrap(),
         Some(kiseki_gcode::Command::NamedFan {
             name: "a{b".into(),
             duty: 1.0
         })
     );
     assert!(
-        parse_line(r#"SET_FAN FAN="a{" SPEED="}1""#)
+        parse_line(r#"SET_FAN_SPEED FAN="a{" SPEED="}1""#)
             .unwrap_err()
             .contains("SPEED")
     );
@@ -1301,12 +1301,12 @@ fn unknown_words_skip_and_quote_errors() {
         );
     }
     assert_eq!(
-        parse_line("SET_FAN FAN=part) SPEED=1").unwrap(),
-        parse_line("SET_FAN FAN=part SPEED=1").unwrap()
+        parse_line("SET_FAN_SPEED FAN=part) SPEED=1").unwrap(),
+        parse_line("SET_FAN_SPEED FAN=part SPEED=1").unwrap()
     );
     for l in [
-        r#"SET_FAN FAN= "part" SPEED=1"#,
-        r#"SET_FAN FAN ="part" SPEED=1"#,
+        r#"SET_FAN_SPEED FAN= "part" SPEED=1"#,
+        r#"SET_FAN_SPEED FAN ="part" SPEED=1"#,
     ] {
         let e = parse_line(l).unwrap_err();
         assert!(e.contains("no spaces around `=`"), "{l}: {e}");
@@ -1371,7 +1371,7 @@ fn computed_command_words() {
     );
     extra += &mac(
         "CEXT",
-        r#"        {"SET_FAN"} FAN="no;such (fan" SPEED=0.5"#,
+        r#"        {"SET_FAN_SPEED"} FAN="no;such (fan" SPEED=0.5"#,
     );
     extra += &mac("CCLASSIC", r#"        {"G4"} P="1;x""#);
     extra += &mac(
@@ -1402,7 +1402,7 @@ fn computed_command_words() {
     // The rule, by itself.
     assert_eq!(
         kiseki_gcode::parse_call(
-            "SET_FAN",
+            "SET_FAN_SPEED",
             &kiseki_config::macros::line::args(r#"FAN="a;b" SPEED=1 ; c"#).unwrap()
         )
         .map(Some)
@@ -1655,7 +1655,7 @@ fn quoted_number_messages_show_the_value() {
     down(m, sim);
     let e = parse_line(r#"SET_PRESSURE_ADVANCE ADVANCE="0.05""#).unwrap_err();
     assert!(e.contains("(`ADVANCE=0.05`)"), "{e}");
-    let e = parse_line(r#"SET_FAN FAN=part SPEED="half""#).unwrap_err();
+    let e = parse_line(r#"SET_FAN_SPEED FAN=part SPEED="half""#).unwrap_err();
     assert!(e.contains("write the number without quotes"), "{e}");
 }
 
@@ -1670,9 +1670,9 @@ fn leading_comments_change_nothing() {
         duty: 1.0,
     });
     for l in [
-        "(c) SET_FAN FAN=part SPEED=1",
-        "N5 (c) SET_FAN FAN=part SPEED=1",
-        "(a)(b) N5 SET_FAN FAN=part SPEED=1",
+        "(c) SET_FAN_SPEED FAN=part SPEED=1",
+        "N5 (c) SET_FAN_SPEED FAN=part SPEED=1",
+        "(a)(b) N5 SET_FAN_SPEED FAN=part SPEED=1",
     ] {
         assert_eq!(parse_line(l), Ok(fan.clone()), "{l}");
     }
@@ -1727,13 +1727,16 @@ fn computed_lines_take_bare_words() {
     );
     extra += &mac("CA", "        LET c=\"ABORT\" x=\"y\"\n        {c} bye {x}");
     extra += &mac("CM", "        LET c=\"SAY\"\n        {c} {c}");
-    extra += &mac("CX", "        LET c=\"SET_FAN\"\n        {c} FAN=part {c}");
+    extra += &mac(
+        "CX",
+        "        LET c=\"SET_FAN_SPEED\"\n        {c} FAN=part {c}",
+    );
     let p = "    param \"V\" type=\"string\"\n    gcode";
     extra += &mac("TE", "        LET c=\"ECHO\"\n        {c} a{V}").replace("    gcode", p);
     extra += &mac("TG", "        LET c=\"G1\"\n        {c} X{V}").replace("    gcode", p);
     extra += &mac("TM", "        QUIET T={V}").replace("    gcode", p);
     extra += &mac("TQ", "        QUIET T=\"{V}\"").replace("    gcode", p);
-    extra += &mac("TF", "        SET_FAN FAN={V} SPEED=1").replace("    gcode", p);
+    extra += &mac("TF", "        SET_FAN_SPEED FAN={V} SPEED=1").replace("    gcode", p);
     extra += &mac("TC", "        LET c=\"QUIET\"\n        {c} T=a{V}").replace("    gcode", p);
     let cfg = config("computed-bare", &extra);
     let mut it = Interpreter::default();
@@ -1750,7 +1753,7 @@ fn computed_lines_take_bare_words() {
     let e = line("CM").unwrap_err();
     assert!(e.contains("SAY: `SAY` is not KEY=VALUE"), "{e}");
     let e = line("CX").unwrap_err();
-    assert!(e.contains("`SET_FAN` is not KEY=VALUE"), "{e}");
+    assert!(e.contains("`SET_FAN_SPEED` is not KEY=VALUE"), "{e}");
     assert_eq!(line("TM V=ok").unwrap(), Some("quiet".into()));
     for mac in ["TE", "TG", "TM", "TQ", "TF", "TC"] {
         for v in ["a\nG28", "a\tb", "a\u{1}b"] {
@@ -1766,20 +1769,20 @@ fn computed_lines_take_bare_words() {
 /// itself accepted; a lex error of a built-in names it.
 #[test]
 fn one_quoted_number_message_and_named_lex_errors() {
-    let e = parse_line(r#"SET_FAN FAN=part SPEED=" 0.5""#).unwrap_err();
+    let e = parse_line(r#"SET_FAN_SPEED FAN=part SPEED=" 0.5""#).unwrap_err();
     assert!(e.contains("write the number without quotes"), "{e}");
     assert!(!e.contains("SPEED= 0.5"), "{e}");
-    let e = parse_line(r#"SET_FAN FAN=part SPEED="0.5""#).unwrap_err();
+    let e = parse_line(r#"SET_FAN_SPEED FAN=part SPEED="0.5""#).unwrap_err();
     assert!(e.contains("(`SPEED=0.5`)"), "{e}");
-    assert!(parse_line("SET_FAN FAN=part SPEED=0.5").is_ok());
+    assert!(parse_line("SET_FAN_SPEED FAN=part SPEED=0.5").is_ok());
     for l in [
-        r#"SET_FAN FAN="part SPEED=1"#,
-        r#"SET_FAN FAN="pa\rt" SPEED=1"#,
-        "SET_FAN FAN =part SPEED=1",
-        r#"SET_FAN FAN="part"x SPEED=1"#,
+        r#"SET_FAN_SPEED FAN="part SPEED=1"#,
+        r#"SET_FAN_SPEED FAN="pa\rt" SPEED=1"#,
+        "SET_FAN_SPEED FAN =part SPEED=1",
+        r#"SET_FAN_SPEED FAN="part"x SPEED=1"#,
     ] {
         let e = parse_line(l).unwrap_err();
-        assert!(e.starts_with("SET_FAN: "), "{l}: {e}");
+        assert!(e.starts_with("SET_FAN_SPEED: "), "{l}: {e}");
     }
 }
 

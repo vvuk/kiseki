@@ -695,7 +695,7 @@ gcode-macro "M" {
 fn names_and_calls() {
     let e = error(
         "builtin",
-        "gcode-macro \"SET_FAN\" {\n    gcode \"G28\"\n}\n",
+        "gcode-macro \"SET_FAN_SPEED\" {\n    gcode \"G28\"\n}\n",
     );
     assert!(e.3.contains("built-in"), "{e:?}");
     // The heater builtins are reserved too (ksk-3wzc): a config macro of
@@ -903,7 +903,7 @@ fn quote_load_errors() {
     assert!(m.contains("unterminated"), "{m}");
     let (_, _, _, m) = error("bad-escape", &body(r#"SAY T="a\n""#));
     assert!(m.contains("unknown escape"), "{m}");
-    let (_, _, _, m) = error("star", &body(r#"SET_FAN FAN="a*" SPEED=1*3"#));
+    let (_, _, _, m) = error("star", &body(r#"SET_FAN_SPEED FAN="a*" SPEED=1*3"#));
     assert!(m.contains("checksum"), "{m}");
     let (_, _, _, m) = error("expr-escape", &body(r#"SAY T={"a\q"}"#));
     assert!(m.contains("unknown escape"), "{m}");
@@ -935,8 +935,8 @@ fn quote_load_errors() {
     let (_, _, c, m) = error("bare-macro", &body("SAY T=1 {\"x\"}"));
     assert!(m.contains("SAY: `{\"x\"}` is not KEY=VALUE"), "{m}");
     assert_eq!(c, 9);
-    let (_, _, _, m) = error("bare-extended", &body("SET_FAN junk"));
-    assert!(m.contains("SET_FAN: `junk` is not KEY=VALUE"), "{m}");
+    let (_, _, _, m) = error("bare-extended", &body("SET_FAN_SPEED junk"));
+    assert!(m.contains("SET_FAN_SPEED: `junk` is not KEY=VALUE"), "{m}");
     load(
         "bare-computed",
         &body("LET c=\"ECHO\" x=\"w\"\n{c} hello {x} X{1 + 1}\nSET_PRINT_STATS_INFO {x}"),
@@ -951,7 +951,7 @@ fn quote_load_errors() {
 fn leading_comments_before_the_word() {
     let c = load(
         "leading-comments",
-        "gcode-macro \"SAY\" {\n    param \"T\" type=\"string\" default=\"\"\n    gcode \"ECHO {T}\"\n}\ngcode-macro \"K\" {\n    gcode #\"\"\"\n(a) SAY T=1\nN5 (b)(c) SET_FAN FAN=part SPEED=1\n(d) {\"SAY\"} T=2\n(e) IF {true}\n(f) ECHO x\n(g) END\n(h) G1 X1\n(i) LET v=1\n\"\"\"#\n}\n",
+        "gcode-macro \"SAY\" {\n    param \"T\" type=\"string\" default=\"\"\n    gcode \"ECHO {T}\"\n}\ngcode-macro \"K\" {\n    gcode #\"\"\"\n(a) SAY T=1\nN5 (b)(c) SET_FAN_SPEED FAN=part SPEED=1\n(d) {\"SAY\"} T=2\n(e) IF {true}\n(f) ECHO x\n(g) END\n(h) G1 X1\n(i) LET v=1\n\"\"\"#\n}\n",
         &[],
     )
     .unwrap();
@@ -962,7 +962,7 @@ fn leading_comments_before_the_word() {
         "{kinds:?}"
     );
     assert!(
-        matches!(kinds[1], StepKind::Call(CallStep { word: WordT::Named(n), .. }) if n == "SET_FAN"),
+        matches!(kinds[1], StepKind::Call(CallStep { word: WordT::Named(n), .. }) if n == "SET_FAN_SPEED"),
         "{kinds:?}"
     );
     assert!(matches!(

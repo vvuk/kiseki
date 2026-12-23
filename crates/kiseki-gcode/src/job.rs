@@ -1631,7 +1631,7 @@ impl Runner<'_> {
                 self.m.set_fan(&name, duty).map_err(failed)?;
                 Ok(Vec::new())
             }
-            // SET_FAN (user decision 2026-12-03): as M106, at once; a fan
+            // SET_FAN_SPEED (user decision 2026-12-03): as M106, at once; a fan
             // bound by `with-motors` or `cool` is refused by `set_fan`.
             Command::NamedFan { name, duty } => {
                 self.m.set_fan(&name, duty).map_err(failed)?;
@@ -1712,7 +1712,7 @@ impl Runner<'_> {
                 "TEMPERATURE_WAIT waits: not from the console while a job prints or is paused".into(),
             )),
             c => Err(InjectError::Refused(format!(
-                "{} is not allowed from the console while a job prints or is paused (only M104, M140, M105, M106, M107, M114, M220, M221, SET_FAN, SET_HEATER_TEMPERATURE, TURN_OFF_HEATERS, SET_LED, SET_GCODE_OFFSET, GET_GCODE_OFFSET, EXCLUDE_OBJECT, and plugin commands with during-job in their manifest); cancel the job first",
+                "{} is not allowed from the console while a job prints or is paused (only M104, M140, M105, M106, M107, M114, M220, M221, SET_FAN_SPEED, SET_HEATER_TEMPERATURE, TURN_OFF_HEATERS, SET_LED, SET_GCODE_OFFSET, GET_GCODE_OFFSET, EXCLUDE_OBJECT, and plugin commands with during-job in their manifest); cancel the job first",
                 command_name(&c)
             ))),
         }

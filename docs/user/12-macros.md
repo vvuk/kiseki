@@ -376,7 +376,7 @@ The table lists every readable name, without the `printer.` in front.
 | `config` | `axes.x.min`, `.max` and the same for `y` and `z` (mm). `axes.x.homing` and the same for `y` and `z`: what the axis homes against, `switch`, `sensorless`, `eddy` or `load_cell`; no value without homing. `kinematics.max_velocity`, `.max_accel`, `.square_corner_velocity`. `file`, `ok`. |
 | `capabilities` | `probe`, `bed_mesh`, `z_tilt`, `eddy_calibration`, `resonance_x`, `resonance_y`, each with `.available` (whether the config allows that procedure) and `.reason` (why not; no value when it does). A start macro can level only where the printer can: `IF {printer.capabilities.z_tilt.available}`, `Z_TILT_ADJUST`, `END`. |
 | `heaters.<name>` | `temp`, `target`, `max_target` (°C). `duty`: the heater's output, 0 to 1. `kind`: `bed`, `hotend`, `chamber` or `other`. `control`, `c_per_code`. |
-| `fans.<name>` | `duty`: the speed the fan runs at, 0 to 1 of its `max-power`; while its heater or the cooling rule holds it on, at least the held speed. `set_duty`: the speed set by `M106`, `SET_FAN` or a rule. `forced`, `heater`, `rule`. |
+| `fans.<name>` | `duty`: the speed the fan runs at, 0 to 1 of its `max-power`; while its heater or the cooling rule holds it on, at least the held speed. `set_duty`: the speed set by `M106`, `SET_FAN_SPEED` or a rule. `forced`, `heater`, `rule`. |
 | `sensors.<name>` | `temp` (°C), `fault`. |
 | `leds.<name>` | `brightness` (0 to 1), `kind`. |
 | `devices.<name>` | `board`, `image_id`, `clock_ppm`, `clock_samples`, `clock_uncertainty_us`, `drivers_unreleased`, `link_failed`, `link.sent_bytes`, `link.received_bytes`, `link.sent_messages`, `link.received_messages`. |
