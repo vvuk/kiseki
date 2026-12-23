@@ -101,7 +101,7 @@ else
     # no name can split a line or a field), source type, target type (`:`
     # and the type, only `:` when that side is absent: `read` would merge
     # empty fields).
-    entries="$(jj diff --from "$from" --to "$to" -T 'source.path().display().escape_json() ++ "\t" ++ target.path().display().escape_json() ++ "\t:" ++ source.file_type() ++ "\t:" ++ target.file_type() ++ "\n"')" || {
+    entries="$(jj ${KISEKI_AFFECTED_TO:+--ignore-working-copy} diff --from "$from" --to "$to" -T 'source.path().display().escape_json() ++ "\t" ++ target.path().display().escape_json() ++ "\t:" ++ source.file_type() ++ "\t:" ++ target.file_type() ++ "\n"')" || {
         [ "$mode" = filter ] || { echo "affected: jj diff failed" >&2; exit 1; }
         echo "affected: jj diff failed; running every test" >&2
         exit 0

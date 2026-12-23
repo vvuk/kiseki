@@ -220,15 +220,33 @@ that is accepted (no image's behaviour changes).
    `--help` texts and schemas are made from doc comments, and some tests
    read sources. Not run is the firmware's clippy, which goes with the
    images and has lints on doc comments: the nightly run finds those. `full` switches this off.
-6. **The working copy.** The run looks at it every few seconds and stops
-   (exit 3) when its content or its parent commit changed: leave the
-   workspace alone until the run ends. Only a new file that is
-   gone again within seconds does not count.
+6. **The gate's workspace.** The checks do not run in the branch's
+   workspace but in one of the gate's own, `kiseki-ws-gate` beside the main
+   checkout (jj calls it `landing-gate`; the first run makes it). With the
+   lock held, `jj restore` gives it the files of the tested commit and
+   writes only those that differ, so cargo builds what changed since the
+   last run and finds the rest built; only one set of the gate's build
+   directories is on the disk, however many branches there are. Its commit
+   is an odd one out beside `main`: leave it alone, and leave the workspace
+   to the gate (removing it costs the next run a full build, no more).
+   Another workspace or directory at that path is refused, not touched.
+   Everything the commit does not hold is deleted before the checks, except
+   directories `target` and `node_modules` beside its files; of `target` the tests' own
+   `target/tmp` goes too. When those directories pass 60 GB
+   (`KISEKI_GATE_CACHE_GB`) at the start of a run, the builds of this
+   repository's crates are deleted, and everything if that does not bring
+   them under two thirds of the limit. A run whose checks changed the files
+   under test fails.
+
+   The branch's workspace is free during the run: edit there, commit on
+   top, or go elsewhere with `jj new`. A validation checks the working copy as it was when the lock was
+   taken.
 7. **Moving `main`.** `land` and `docs-land` advance `main` to the tested
-   commit (`@-`) under a second lock, held for that moment only
-   (`/tmp/kiseki-landing-main-<uid>.lock`). With it held, a landing looks at
-   the working copy once more, and `main` only ever moves to a commit that
-   contains it. A `docs-land` takes only this
+   commit under a second lock, held for that moment only
+   (`/tmp/kiseki-landing-main-<uid>.lock`). It refuses (exit 3) when the
+   tested commit was rewritten or abandoned during the run (amended,
+   squashed, rebased); commits added on top of it are not landed. `main` only
+   ever moves to a commit that contains it. A `docs-land` takes only this
    one, so documentation can land during a landing's checks: that landing
    then puts its branch on top of the documentation, unless there is a
    conflict, and lands it if it differs from what was checked by
@@ -253,12 +271,13 @@ the last 50 runs. The fields:
 | field | meaning |
 |---|---|
 | `start`, `workspace`, `words`, `mode` | when, where and what was asked (`land`, `docs-land`, `validation`) |
-| `outcome`, `exit`, `reason` | `passed`, `failed`, `refused`, `changed` (the working copy), `interrupted`, `lock-timeout`; the message's first line |
+| `outcome`, `exit`, `reason` | `passed`, `failed`, `refused`, `changed` (the tested commit was rewritten), `interrupted`, `lock-timeout`; the message's first line |
 | `wait_s`, `total_s` | seconds waiting for the lock; seconds from then to the end |
 | `parts` | each part's `name`, `at_s` (start, from the lock), `s` (duration), `result` |
 | `failures` | the names of the failed tests and steps |
 | `change`, `commit`, `landed`, `rebased` | what was tested; what `main` was moved to; whether the run rebased the branch |
 | `comments_only`, `selection` | step 5; the filter of the tests selected by change |
+| `cache_gb` | the size of the gate's build directories when the run began |
 | `load_start`, `load_end`, `serial` | load averages; how long the serial step waited and the CPU use it began at |
 
 ```sh

@@ -148,6 +148,7 @@ class WholeRuns(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp(prefix="gate-test-"))
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         self.repo, self.do, self.ran = self.tmp / "repo", self.tmp / "do", self.tmp / "ran"
+        self.tree = self.tmp / "repo-ws-gate"
         for d in (self.repo / "scripts", self.repo / "crates/x/src", self.do, self.tmp / "bin"):
             d.mkdir(parents=True)
         self.ran.touch()
@@ -169,7 +170,7 @@ exit $rc
         self.env = {**os.environ, "JJ_CONFIG": str(self.tmp / "jj.toml"), "RAN": str(self.ran), "DO": str(self.do),
                     "KISEKI_GATE_LOCK_DIR": str(self.tmp), "XDG_STATE_HOME": str(self.tmp / "state"),
                     "KISEKI_CHECK_NICE": "0", "KISEKI_GATE_QUIET_LIMIT": "0", "PATH": f"{self.tmp / 'bin'}:{os.environ['PATH']}"}
-        for v in ("KISEKI_AFFECTED_REV", "KISEKI_AFFECTED_TO"):
+        for v in ("KISEKI_AFFECTED_REV", "KISEKI_AFFECTED_TO", "KISEKI_GATE_CACHE_GB"):
             self.env.pop(v, None)
         for f in ("landing-gate.sh", "landing_gate.py", "comment_only.py", "affected-filter.sh"):
             shutil.copy(HERE / f, self.repo / "scripts")
@@ -181,8 +182,8 @@ exit $rc
         (self.repo / "crates/x/Cargo.toml").write_text('[package]\nname = "x"\n')
         self.code("fn a() {} // one\n")
         (self.repo / "README.md").write_text("one\n")
-        (self.repo / ".gitignore").write_text("__pycache__\n")
-        self.jj("git", "init", "--no-colocate", ".")
+        (self.repo / ".gitignore").write_text("__pycache__\ntarget\nnode_modules\n")
+        self.jj("git", "init", "--colocate", ".")
         self.jj("commit", "-m", "base")
         self.jj("bookmark", "create", "main", "-r", "@-")
 
@@ -337,40 +338,265 @@ exit $rc
         self.gate(code=1)
         self.assertNotIn("check-host tests", self.runs())
 
-    def test_an_edit_during_the_run_stops_it(self):
+    def test_the_branch_workspace_is_free_during_a_run(self):
         self.commit(code="fn b() {}\n")
-        (self.do / "check-host-tests").write_text("sleep 50\n")
-        p = self.start("land")
-        self.wait_for(lambda: "check-host tests gate affected" in self.runs())
-        self.code("fn c() {}\n")
-        out = p.communicate(timeout=40)[0]
-        self.assertEqual(p.returncode, 3, out)
-        self.assertEqual(self.records()[0]["outcome"], "changed")
-        self.main_is("base")
+        lib = self.repo / "crates/x/src/lib.rs"
+        (self.do / "check-host-tests").write_text(
+            f"echo 'fn c() {{}}' >{lib}; sleep 1; cp crates/x/src/lib.rs {self.do}/seen; pwd >{self.do}/where\n")
+        self.gate("land")
+        self.assertEqual((self.do / "seen").read_text(), "fn b() {}\n")
+        self.assertEqual((self.do / "where").read_text().strip(), str(self.tree))
+        self.main_is("change")
+        self.assertEqual(lib.read_text(), "fn c() {}\n")
 
-    def test_an_edit_at_the_very_end_counts(self):
+    def test_uncommitted_work_is_what_a_validation_checks(self):
+        self.code("fn u() {}\n")
+        (self.do / "check-host-tests").write_text(f"cp crates/x/src/lib.rs {self.do}/seen\n")
+        self.gate("affected")
+        self.assertEqual((self.do / "seen").read_text(), "fn u() {}\n")
+
+    def test_a_check_that_changes_the_files_under_test_fails(self):
         self.commit(code="fn b() {}\n")
         (self.do / "check-host-tests").write_text("echo 'fn c() {}' >crates/x/src/lib.rs\n")
-        self.gate("affected", code=3)
-
-    def test_a_file_that_came_and_went_is_no_edit(self):
-        self.commit(code="fn b() {}\n")
-        (self.do / "check-host-tests").write_text("touch stray; jj status; rm stray; sleep 8\n")
+        self.assertIn("M crates/x/src/lib.rs", self.gate("land", code=1))
+        self.main_is("base")
+        # The next run starts from the right files.
+        (self.do / "check-host-tests").write_text(f"cp crates/x/src/lib.rs {self.do}/seen\n")
         self.gate("land")
-        self.main_is("change")
+        self.assertEqual((self.do / "seen").read_text(), "fn b() {}\n")
 
-    def test_a_source_edited_and_put_back_counts(self):
+    def test_what_stays_between_runs(self):
         self.commit(code="fn b() {}\n")
         (self.do / "check-host-tests").write_text(
-            "echo 'fn c() {}' >crates/x/src/lib.rs; sleep 7; echo 'fn b() {}' >crates/x/src/lib.rs; sleep 8\n")
-        self.gate("land", code=3)
+            "mkdir -p target/debug target/tmp crates/x/node_modules __pycache__; ln -s /etc __pycache__/link\n"
+            "touch target/debug/built target/tmp/x crates/x/node_modules/y __pycache__/z\n")
+        self.gate("land")
+        same = (self.tree / "README.md").stat().st_mtime_ns
+        was = (self.tree / "crates/x/src/lib.rs").stat().st_mtime_ns
+        self.commit("next", code="fn n() {}\n")
+        (self.do / "check-host-tests").write_text(f"find . -name .jj -prune -o ! -type d -print >{self.do}/seen\n")
+        self.gate("land")
+        seen = (self.do / "seen").read_text()
+        self.assertIn("target/debug/built", seen)
+        self.assertIn("node_modules/y", seen)
+        self.assertNotIn("target/tmp/x", seen)
+        self.assertNotIn("__pycache__", seen)
+        self.assertTrue(Path("/etc/passwd").exists())
+        # cargo goes by the time: only what differs is written.
+        self.assertEqual((self.tree / "README.md").stat().st_mtime_ns, same)
+        self.assertGreater((self.tree / "crates/x/src/lib.rs").stat().st_mtime_ns, was)
+
+    def test_the_build_directories_are_bounded(self):
+        self.commit(code="fn b() {}\n")
+        (self.do / "check-host-tests").write_text(
+            "for c in kiseki-x serde; do mkdir -p target/debug/build/$c; head -c 3000000 /dev/zero >target/debug/build/$c/f; done\n")
+        self.gate("land")
+        (self.do / "check-host-tests").write_text(f"ls target/debug/build >{self.do}/seen || true\n")
+        mb = 1 / 1024
+        for limit, left in [(7 * mb, "kiseki-x\nserde\n"), (5 * mb, "serde\n"), (2 * mb, "")]:
+            self.env["KISEKI_GATE_CACHE_GB"] = str(limit)
+            self.gate("affected")
+            self.assertEqual((self.do / "seen").read_text(), left)
+        self.assertEqual(self.records()[-1]["cache_gb"], 0)
+
+    def test_the_gates_workspace_is_made_again(self):
+        self.commit(code="fn b() {}\n")
+        self.gate("affected")
+        shutil.rmtree(self.tree)
+        self.gate("affected")
+        shutil.rmtree(self.tree)
+        self.tree.mkdir()
+        (self.tree / "mine").touch()
+        self.assertIn("something else", self.gate("affected", code=3))
+        self.assertTrue((self.tree / "mine").exists())
+        shutil.rmtree(self.tree)
+        # Another commit that says the same is not touched.
+        self.commit(gate.TREE_MARK, README="three\n")
+        self.gate("affected")
+        self.assertEqual(len(self.jj("log", "--no-graph", "-r", "description(substring:'landing gate: the files')",
+                                     "-T", "'x\n'").split()), 2)
+
+    def test_another_workspace_in_its_place_is_not_touched(self):
+        self.commit(code="fn b() {}\n")
+        self.jj("workspace", "add", "--name", "gate", "-r", "main", str(self.tree))
+        (self.tree / "target").touch()
+        (self.tree / "mine.rs").touch()
+        self.assertIn("something else", self.gate("affected", code=3))
+        self.assertTrue((self.tree / "target").exists())
+        self.assertTrue((self.tree / "mine.rs").exists())
+
+    def test_another_workspace_made_after_the_gates_was_removed(self):
+        self.commit(code="fn b() {}\n")
+        self.gate("affected")
+        shutil.rmtree(self.tree)
+        self.jj("workspace", "add", "--name", "gate", "-r", "main", str(self.tree))
+        for f in ("target/kiseki", "mine.rs"):
+            (self.tree / f).parent.mkdir(exist_ok=True)
+            (self.tree / f).write_bytes(b"x" * 3_000_000)
+        self.env["KISEKI_GATE_CACHE_GB"] = "0.001"
+        self.assertIn("something else", self.gate("affected", code=3))
+        for f in ("target/kiseki", "mine.rs"):
+            self.assertTrue((self.tree / f).exists())
+
+    def test_the_gates_name_used_elsewhere(self):
+        self.commit(code="fn b() {}\n")
+        ws = self.tmp / "elsewhere"
+        self.jj("workspace", "add", "--name", "landing-gate", "-r", "main", "-m", "mine", str(ws))
+        self.assertIn(str(ws), self.gate("affected", code=3))
+        self.assertEqual(self.jj("log", "--no-graph", "-r", "landing-gate@", "-T", "description").strip(), "mine")
+
+    def test_the_gates_commit_rewritten_from_elsewhere(self):
+        self.commit(code="fn b() {}\n")
+        self.gate("affected")
+        self.jj("restore", "--from", "root()", "--into", "landing-gate@")
+        self.commit("again", code="fn d() {}\n")
+        (self.do / "check-host-tests").write_text(f"cp crates/x/src/lib.rs {self.do}/seen\n")
+        self.gate("land")
+        self.assertEqual((self.do / "seen").read_text(), "fn d() {}\n")
+
+    def test_files_changed_while_they_are_made_ready(self):
+        self.commit(code="fn b() {}\n")
+        self.gate("affected")
+        self.commit("two", code="fn c() {}\n")
+        self.after_jj("restore", f"echo stray >{self.tree}/crates/x/src/lib.rs\n")
+        self.assertIn("does not have the files", self.gate("land", code=3))
         self.main_is("base")
 
-    def test_a_changed_parent_counts(self):
+    def test_a_cache_that_is_a_link(self):
         self.commit(code="fn b() {}\n")
-        (self.do / "check-host-tests").write_text("jj describe -r @- -m amended\n")
-        self.gate("land", code=3)
+        away = self.tmp / "away"
+        (away / "build/kiseki-x").mkdir(parents=True)
+        (away / "build/kiseki-x/f").write_bytes(b"x" * 3_000_000)
+        self.gate("affected")
+        (self.tree / "target").symlink_to(away)
+        (self.tree / "crates/x/target").mkdir()
+        (self.tree / "crates/x/target/f").write_bytes(b"x" * 3_000_000)
+        self.env["KISEKI_GATE_CACHE_GB"] = "0.001"
+        self.gate("affected")
+        self.assertTrue((away / "build/kiseki-x/f").exists())
+
+    def test_a_broken_workspace_says_what_to_do(self):
+        self.commit(code="fn b() {}\n")
+        self.gate("affected")
+        shutil.rmtree(self.tree / ".jj")
+        (self.tree / ".jj").mkdir()
+        self.assertIn(f"Remove the directory {self.tree}", self.gate("affected", code=3))
+        shutil.rmtree(self.tree)
+        self.gate("affected")
+
+    def test_a_sparse_branch_workspace(self):
+        self.commit(code="fn b() {}\n")
+        self.jj("sparse", "set", "--clear", "--add", "scripts")
+        (self.do / "check-host-tests").write_text("cat crates/x/src/lib.rs\n")
+        self.gate("land")
+
+    def test_leftovers_in_the_way(self):
+        (self.repo / ".gitignore").write_text("__pycache__\ntarget\nnode_modules\ngen*\n")
+        gone = self.repo / "crates/gone/Cargo.toml"
+        gone.parent.mkdir()
+        gone.touch()
+        self.commit(code="fn b() {}\n")
+        (self.do / "check-host-tests").write_text(
+            "echo stale >gen.txt; mkdir -p gendir crates/gone/target crates/ghost target/tmp/locked/in web/target\n"
+            "echo x >gendir/x; chmod 000 target/tmp/locked/in; chmod 500 target/tmp/locked\n")
+        self.gate("affected")
+        shutil.rmtree(gone.parent)
+        (self.repo / ".gitignore").write_text("__pycache__\ntarget\nnode_modules\n")
+        (self.repo / "gen.txt").write_text("right\n")
+        (self.repo / "gendir").write_text("a file\n")
+        self.commit("second")
+        (self.do / "check-host-tests").write_text(
+            f"cat gen.txt gendir >{self.do}/seen; ls crates >>{self.do}/seen; ls target/tmp && exit 1; true\n")
+        self.gate("affected")
+        self.assertEqual((self.do / "seen").read_text(), "right\na file\nx\n")
+
+    def test_the_checks_and_the_selection_are_those_of_the_tested_commit(self):
+        self.commit(code="fn b() {}\n")
+        (self.do / "check-host-tests").write_text(f"dirname $0 >{self.do}/seen; echo $KISEKI_AFFECTED_TO >>{self.do}/seen\n")
+        tested = self.jj("log", "--no-graph", "-r", "@-", "-T", "commit_id")
+        self.gate("land")
+        self.assertEqual((self.do / "seen").read_text().split(), [str(self.tree / "scripts"), tested])
+
+    def test_the_callers_revision_is_the_branchs(self):
+        self.commit(code="fn b() {}\n")
+        self.commit("two", README="z\n")
+        self.env["KISEKI_AFFECTED_REV"] = "@--"
+        self.assertIn("documentation only", self.gate("affected"))
+        self.env["KISEKI_AFFECTED_REV"] = "none()"
+        self.assertIn("one revision", self.gate("affected", code=2))
+
+    def test_bad_limits(self):
+        for v in ("60GB", "nan", "0"):
+            self.env["KISEKI_GATE_CACHE_GB"] = v
+            p = self.start("land")
+            self.assertIn("KISEKI_GATE_CACHE_GB", p.communicate(timeout=20)[0])
+            self.assertEqual(p.returncode, 2)
+
+    def test_not_from_the_gates_own_workspace(self):
+        self.commit(code="fn b() {}\n")
+        self.gate("affected")
+        repo, self.repo = self.repo, self.tree
+        self.assertIn("own workspace", self.gate("affected", code=3))
+        self.repo = repo
+
+    def test_a_branch_rewritten_during_the_run_does_not_land(self):
+        self.commit(code="fn b() {}\n")
+        (self.do / "check-host-tests").write_text(f"cd {self.repo} && jj describe -r @- -m amended\n")
+        self.assertIn("rewritten", self.gate("land", code=3))
         self.main_is("base")
+
+    def test_the_working_copy_may_go_elsewhere(self):
+        self.commit(code="fn b() {}\n")
+        self.jj("bookmark", "create", "br", "-r", "@-")
+        out, code = self.moved_during_the_run({"README.md": "two\n"}, lambda: self.jj("new", "root()"), commit=False)
+        self.assertEqual(code, 0, out)
+        self.main_is("change")
+        self.assertTrue(self.in_main("other"))
+
+    def test_a_divergent_change_is_left_alone(self):
+        def diverge():
+            self.jj("describe", "-r", "@-", "-m", "one")
+            self.jj("new", tested)
+
+        self.commit(code="fn b() {}\n")
+        tested = self.jj("log", "--no-graph", "-r", "@-", "-T", "commit_id")
+        out, code = self.moved_during_the_run({"README.md": "two\n"}, diverge, commit=False)
+        self.assertEqual(code, 3, out)
+        self.assertIn("divergent", out)
+        self.main_is("other")
+        self.assertNotIn(tested, self.jj("log", "--no-graph", "-r", "::main", "-T", "commit_id"))
+
+    def test_an_abandoned_commit_does_not_land(self):
+        self.commit(code="fn b() {}\n")
+        (self.do / "check-host-tests").write_text(f"cd {self.repo} && jj abandon @-\n")
+        self.assertIn("abandoned", self.gate("land", code=3))
+        self.main_is("base")
+
+    def test_the_branchs_scripts_do_not_decide_what_is_documentation(self):
+        out, code = self.moved_during_the_run(
+            {"crates/x/src/new.rs": "fn z() {}\n"},
+            lambda: (self.repo / "scripts/affected-filter.sh").write_text("#!/bin/sh\n"))
+        self.assertIn("by more than documentation", out)
+        self.assertEqual(code, 3, out)
+        self.main_is("other")
+
+    def test_the_branchs_workspace_removed_during_the_run(self):
+        self.commit(code="fn b() {}\n")
+        ws = self.tmp / "branch"
+        self.jj("workspace", "add", "--name", "branch", "-r", "@-", str(ws))
+        (self.do / "check-host-tests").write_text(f"rm -r {ws}\n")
+        repo, self.repo = self.repo, ws
+        self.gate("land", code=1)
+        self.repo = repo
+        self.main_is("base")
+        self.assertEqual(self.records()[-1]["outcome"], "failed")
+
+    def test_work_added_on_top_during_the_run_does_not_land(self):
+        self.commit(code="fn b() {}\n")
+        (self.do / "check-host-tests").write_text(self.commit_code_script())
+        self.gate("land")
+        self.main_is("change")
+        self.assertIn("untested", self.jj("log", "--no-graph", "-r", "@-"))
 
     def commit_code_script(self):
         return f"cd {self.repo} && echo 'fn c() {{}}' >crates/x/src/lib.rs && jj commit -m untested\n"
@@ -394,6 +620,13 @@ exit $rc
 
     def test_a_commit_during_the_last_rebase_does_not_land(self):
         out, code = self.moved_during_the_run({"README.md": "two\n"}, lambda: self.after_jj("rebase", self.commit_code_script()))
+        self.assertEqual(code, 0, out)
+        self.assertTrue((self.do / "jj-done").exists())
+        self.main_is("change")
+
+    def test_an_amend_during_the_last_rebase_does_not_land(self):
+        out, code = self.moved_during_the_run({"README.md": "two\n"}, lambda: self.after_jj(
+            "rebase", f"cd {self.repo} && echo 'fn c() {{}}' >crates/x/src/lib.rs && jj squash\n"))
         self.assertIn("not what was checked", out)
         self.assertEqual(code, 3, out)
         self.main_is("other")
@@ -425,8 +658,8 @@ exit $rc
             time.sleep(3)
             self.commit("untested", code="fn c() {}\n")
         out = p.communicate(timeout=40)[0]
-        self.assertEqual(p.returncode, 3, out)
-        self.main_is("base")
+        self.assertEqual(p.returncode, 0, out)
+        self.main_is("change")
 
     def test_documentation_that_lands_right_after_the_rebase_stays(self):
         self.commit(code="fn b() {}\n")
@@ -569,8 +802,9 @@ exit $rc
         self.assertEqual(p.wait(timeout=60), 0)
         self.main_is("change")
 
-    def moved_during_the_run(self, files, then=lambda: None):
-        self.commit(code="fn b() {}\n")
+    def moved_during_the_run(self, files, then=lambda: None, commit=True):
+        if commit:
+            self.commit(code="fn b() {}\n")
         ws = self.tmp / "other"
         self.jj("workspace", "add", "--name", "other", "-r", "main", str(ws))
         (self.do / "check-host-tests").write_text(f"while [ ! -e {self.tmp}/go ]; do sleep 0.1; done\n")

@@ -135,10 +135,11 @@ Everything you print stays in your context, and some source files are over
   commit them; no GPL sources or configs go there. Bench results
   (raw outputs, captures, bench ELFs, `RESULTS-*.md`) go in
   `~/proj/kiseki-docs/bench-results/`.
-- **Build directories.** Each workspace builds in its own `target/`; leave
-  `CARGO_TARGET_DIR` unset; no compiler cache (measured and rejected). The
-  only cache outside the repo is `~/.cache/kiseki-miri`; never keep results
-  or notes under `~/.cache`.
+- **Build directories.** Each workspace builds in its own `target/`, and
+  the gate in its own workspace, `../kiseki-ws-gate` (do not work in it).
+  Leave `CARGO_TARGET_DIR` unset; no compiler cache (measured and
+  rejected). The only cache outside the repo is `~/.cache/kiseki-miri`;
+  never keep results or notes under `~/.cache`.
 - Licence MPL-2.0, but `fw/rp-pio-can` is MIT OR Apache-2.0 and depends
   on no Kiseki crate. No personal names or emails in files.
 - **The code is the truth.** If a doc disagrees with code, fix the doc or
@@ -172,9 +173,10 @@ Everything you print stays in your context, and some source files are over
 
 - Every piece of work happens in its own jj workspace on its own bookmark,
   never in the main checkout:
-  `jj workspace add --name <n> -r main ../kiseki-ws-<n>`; keep the bookmark
-  on the latest commit (`jj bookmark set <n> -r @-`). Commit after every
-  finished large task; squash later fixes into it.
+  `jj workspace add --name <n> -r main ../kiseki-ws-<n>` (`gate` and
+  `landing-gate` are taken); keep the bookmark on the latest commit
+  (`jj bookmark set <n> -r @-`). Commit after every finished large task;
+  squash later fixes into it.
 - The path to `main`: build, independent review, one fix round, then
   `scripts/landing-gate.sh ... land` (or `docs-land`) in the branch's
   workspace. The gate rebases the branch onto the latest `main` itself
@@ -230,8 +232,9 @@ told `no-fw-config` or `no-host`; add the other words when they apply:
 - Never wrap the gate in `timeout` or a retry loop: it may wait 90 minutes
   for the lock, and each step has its own `timeout 600`. Exit 75 means the
   wait ran out: try later.
-- Leave the workspace alone during a run (no edit, no `jj` command that
-  changes `@`): the gate stops when the working copy changes.
+- The checks run in the gate's own workspace, on the commit the run began
+  with. Yours is free meanwhile, but do not rewrite the commits being
+  landed: the gate then refuses to land them.
 - A change of comments only needs no `fw` or `miri`: the gate sees it and
   runs the static checks and the everyday tests.
 - Every run is recorded in `~/.local/state/kiseki/gate-runs.jsonl`, with its

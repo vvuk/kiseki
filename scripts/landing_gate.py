@@ -84,23 +84,52 @@ Words:
 
 One run with checks at a time on this machine: a run waits for the lock (up
 to 90 minutes, printing the holder); a waiting land goes first. A run
-without any check takes no lock. Do not edit the workspace during a run: it
-stops as soon as the working copy changes.
+without any check takes no lock. The checks run in a workspace of the
+gate's own, kiseki-ws-gate beside the main checkout, which keeps its build
+directories from run to run: yours is free during the run, only do not
+rewrite the commits that are being landed.
 
 At the end the run prints the mode, each part's duration and the total:
 give these to the user. Every run adds a line to gate-runs.jsonl in
 ~/.local/state/kiseki/ and keeps its output in gate-runs/ beside it.
 
 Exit status: 0 passed (and landed with land or docs-land); 1 a check
-failed, or the temporary directory has too few free inodes; 2 usage; 3 the
+failed or changed the files under test, or the temporary directory has too
+few free inodes; 2 usage; 3 the
 branch is not ready (nothing to land, working copy not empty, conflicts,
-also after the rebase onto main; the working copy changed or main moved
+also after the rebase onto main; the branch was rewritten or main moved
 during the run); 75 the wait for the run lock ran out (nothing was run); 130
 interrupted by a signal (main was not moved).
 """
 
 ROOT = Path(__file__).resolve().parent.parent
-SCRIPTS = ROOT / "scripts"
+
+
+def main_checkout():
+    """The repository's first workspace: the others name it in .jj/repo."""
+    repo = ROOT / ".jj/repo"
+    return ROOT if not repo.is_file() else (ROOT / ".jj" / repo.read_text().strip()).resolve().parent.parent
+
+
+# The workspace the checks run in, used under LOCK only: always the same
+# one, so that cargo finds what earlier runs built, and only one copy of it
+# is on the disk.
+TREE = main_checkout().parent / f"{main_checkout().name}-ws-gate"
+TREE_NAME = "landing-gate"
+# What stays there between runs, anywhere in the tree, and how much of it
+# may be there when a run starts.
+CACHES = ("target", "node_modules")
+CACHE_LIMIT_GB = 60
+
+
+def cache_limit():
+    v = os.environ.get("KISEKI_GATE_CACHE_GB") or CACHE_LIMIT_GB
+    try:
+        if float(v) > 0:
+            return float(v)
+    except ValueError:
+        pass
+    raise Stop(USAGE_ERROR, "usage", f"KISEKI_GATE_CACHE_GB must be a number of GB above 0, not '{v}'")
 # Overridden by the gate's own tests only.
 LOCK_DIR = Path(os.environ.get("KISEKI_GATE_LOCK_DIR", "/tmp"))
 STATE = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "kiseki"
@@ -118,8 +147,6 @@ INFO = Path(f"{LOCK}.info")
 MAIN_LOCK = LOCK_DIR / f"kiseki-landing-main-{os.getuid()}.lock"
 WAIT_LIMIT = 90 * 60
 POLL = 2
-# Seconds between two looks at the working copy during the checks.
-WATCH = 5
 # Free inodes the temporary directory must have before the checks start.
 MIN_INODES = 50_000
 STEP_TIMEOUT = 600
@@ -248,10 +275,10 @@ TESTED = "coalesce(@ ~ empty(), @-)"
 
 
 # --- jj ---------------------------------------------------------------------
-def output(cmd, **kw):
+def output(cmd, cwd=ROOT, **kw):
     """What the command prints; its messages only show when it fails."""
     stop_if_signalled()
-    return subprocess.run(cmd, cwd=ROOT, check=True, capture_output=True, text=True,
+    return subprocess.run(cmd, cwd=cwd, check=True, capture_output=True, text=True,
                           start_new_session=True, **kw).stdout
 
 
@@ -268,16 +295,17 @@ def snapshot():
     return rev("@")[0]
 
 
-def not_docs(start, end):
-    """The changed paths from start to end that are not documentation."""
+def not_docs(start, end, at=ROOT):
+    """The changed paths from start to end that are not documentation, by
+    the script of the workspace `at`."""
     env = {**os.environ, "KISEKI_AFFECTED_REV": start, "KISEKI_AFFECTED_TO": end}
-    return output([SCRIPTS / "affected-filter.sh", "--not-docs"], env=env).splitlines()
+    return output([at / "scripts/affected-filter.sh", "--not-docs"], cwd=at, env=env).splitlines()
 
 
-def comment_only(start):
-    """Whether everything changed since start is documentation or comments,
-    with at least one file that is not documentation."""
-    paths = sorted(set(not_docs(start, "@")))
+def comment_only(start, end):
+    """Whether everything changed from start to end is documentation or
+    comments, with at least one file that is not documentation."""
+    paths = sorted(set(not_docs(start, end)))
 
     def text(at, path):
         r = subprocess.run(["jj", "--ignore-working-copy", "file", "show", "-r", at, f'root:"{path}"'],
@@ -288,12 +316,169 @@ def comment_only(start):
         try:
             if '"' in path or not path.endswith((".rs", ".kdl", ".slint", ".toml")):
                 return False
-            old, new = text(start, path), text("@", path)
+            old, new = text(start, path), text(end, path)
             if old is None or new is None or not same_code(path, old, new):
                 return False
         except UnicodeDecodeError:
             return False
     return bool(paths)
+
+
+# --- The tree under test ----------------------------------------------------
+TREE_MARK = "landing gate: the files under test (made by scripts/landing_gate.py; not a change)"
+
+
+def tree_output(*cmd):
+    """A jj command in TREE."""
+    try:
+        return output(["jj", *cmd], cwd=TREE)
+    except subprocess.CalledProcessError as e:
+        refuse(f"the gate's workspace is broken (jj {cmd[0]}: {(e.stderr or '').strip()}).\n"
+               f"Remove the directory {TREE} and run the gate again; the next build is then a full one.")
+
+
+def files_of(commit):
+    return {p for p in tree_output("--ignore-working-copy", "file", "list", "-r", commit, "-T", 'path ++ "\\0"').split("\0") if p}
+
+
+def delete(path):
+    """A file, a link or a whole directory, also one that is read-only."""
+    def remove():
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path)
+        else:
+            path.unlink(missing_ok=True)
+    try:
+        try:
+            remove()
+        except PermissionError:
+            path.parent.chmod(0o755)
+            if path.is_dir() and not path.is_symlink():
+                path.chmod(0o755)
+                for top, dirs, _ in os.walk(path):
+                    for d in dirs:
+                        if not (Path(top) / d).is_symlink():
+                            (Path(top) / d).chmod(0o755)
+            remove()
+    except OSError as e:
+        refuse(f"the gate's workspace has something that cannot be deleted: {e}")
+
+
+def clean(known):
+    """Deletes from TREE all but these files and the caches beside them."""
+    dirs_known = {str(d) for p in known for d in Path(p).parents} | {"."}
+    for top, dirs, files in os.walk(TREE):
+        at = Path(top)
+        keep = []
+        for name in dirs + files:
+            path = at / name
+            rel = str(path.relative_to(TREE))
+            if at == TREE and name == ".jj":
+                continue
+            if name in files or path.is_symlink():
+                if rel in known:
+                    continue
+            else:
+                if rel in dirs_known:
+                    keep.append(name)
+                    continue
+                if name in CACHES:
+                    continue
+            delete(path)
+        dirs[:] = keep
+
+
+def claim_tree():
+    """Makes sure that TREE is the gate's workspace, or makes it. Nothing in
+    a directory that is something else is touched."""
+    if ROOT == TREE:
+        refuse(f"{TREE} is the gate's own workspace: run the gate in the branch's.")
+    root = dict(line.split("\t") for line in output(
+        ["jj", "--ignore-working-copy", "workspace", "list", "-T", 'name ++ "\\t" ++ root ++ "\\n"']).splitlines()).get(TREE_NAME)
+    if root and Path(root).resolve() != TREE.resolve():
+        refuse(f"the jj workspace name '{TREE_NAME}' is the gate's, for {TREE}, and {root} has it.\n"
+               f"Rename that one there (jj workspace rename NAME).")
+    if TREE.exists() and any(TREE.iterdir()):
+        # The recorded roots do not tell which workspace the directory is
+        # now: its own `@` does.
+        if not root or not (TREE / ".jj").is_dir() \
+                or tree_output("--ignore-working-copy", "log", "--no-graph", "-r", "@", "-T", "commit_id") not in rev(f"{TREE_NAME}@"):
+            refuse(f"{TREE} is where the gate runs its checks, and it is something else (not the jj\n"
+                   f"workspace '{TREE_NAME}'). Move it away, or remove it if nothing in it is needed.")
+        return
+    if root:
+        # Its directory was removed.
+        old = rev(f'{TREE_NAME}@ & description(substring:"{TREE_MARK}")')
+        output(["jj", "--ignore-working-copy", "workspace", "forget", TREE_NAME])
+        if old:
+            output(["jj", "--ignore-working-copy", "abandon", *old])
+    say(f"landing-gate: making the workspace the checks run in, {TREE}; its first build is a full one")
+    # Not colocated: git would keep a removed directory registered. The
+    # sparse patterns would be the branch workspace's.
+    output(["jj", "workspace", "add", "--name", TREE_NAME, "-r", "main", "-m", TREE_MARK,
+            "--no-colocate", "--sparse-patterns", "full", str(TREE)])
+
+
+def prepare_tree(commit):
+    """Makes TREE hold the files of this commit and the caches, no more.
+    Files that are already right are not written, so cargo sees what
+    changed since the last run by its time, as in any workspace."""
+    tree_output("workspace", "update-stale")
+    # First what jj does not see (files .gitignore names, and big ones): it
+    # would not write over them.
+    clean(files_of(f"{TREE_NAME}@"))
+    # Its commit is on its own beside the branch: nothing done to the branch
+    # reaches these files during the run.
+    tree_output("restore", "--from", commit)
+    clean(files_of(commit))
+    # The tests' own directories: a file of an earlier run must not decide
+    # a test of this one.
+    for d in (TREE / "target/tmp", TREE / "fw/target/tmp"):
+        delete(d)
+    wrong = tree_changes(commit)
+    if wrong:
+        refuse("the gate's workspace does not have the files of the tested commit:\n" + "\n".join(f"  {w}" for w in wrong[:20]))
+
+
+def tree_changes(commit):
+    """What differs in TREE from the files of the commit."""
+    tree_output("status")
+    return tree_output("--ignore-working-copy", "diff", "--from", commit, "--to", f"{TREE_NAME}@", "--summary").splitlines()
+
+
+def caches():
+    found = []
+    for top, dirs, _ in os.walk(TREE):
+        found += [Path(top) / d for d in dirs if d in CACHES and not (Path(top) / d).is_symlink()]
+        dirs[:] = [d for d in dirs if d not in CACHES]
+    return found
+
+
+def cache_gb():
+    found = caches()
+    if not found:
+        return 0.0
+    # A directory it cannot read is only left out.
+    r = subprocess.run(["du", "-skc", *found], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    return int(r.stdout.splitlines()[-1].split()[0]) / 2**20  # the total
+
+
+def trim_caches(limit):
+    """Cargo never removes what it built. Every run adds builds of this
+    repository's own crates; those go first, the dependencies stay."""
+    size = cache_gb()
+    if size > limit:
+        for c in caches():
+            for d in [*c.glob("**/build/kiseki-*"), *c.glob("**/incremental")]:
+                delete(d)
+        left = cache_gb()
+        if left > limit * 2 / 3:
+            for c in caches():
+                delete(c)
+            left = cache_gb()
+        say(f"note: the gate's build directories had {size:.0f} GB (limit {limit:g}); cleared to {left:.0f} GB")
+        size = left
+    return round(size, 1)
 
 
 # --- Locks ------------------------------------------------------------------
@@ -433,8 +618,9 @@ class Part:
             cmd = ["nice", "-n", str(self.nice), *cmd]
         # A session of its own: `timeout` and nextest make process groups
         # of their own, and signal_sessions() finds them all.
-        self.proc = subprocess.Popen(cmd, cwd=ROOT, stdin=subprocess.DEVNULL, stdout=self.file,
-                                     stderr=subprocess.STDOUT, start_new_session=True)
+        self.proc = subprocess.Popen(cmd, cwd=TREE, env={**os.environ, "PWD": str(TREE)},
+                                     stdin=subprocess.DEVNULL, stdout=self.file, stderr=subprocess.STDOUT,
+                                     start_new_session=True)
         self._tell_watcher("+")
 
     def _tell_watcher(self, sign):
@@ -505,7 +691,7 @@ class Run:
         self.selection = ""
         self.tests_line = self.serial_line = ""
         self.began = self.locked = time.monotonic()
-        self.wc = self.parents = self.fork = None
+        self.tested = self.fork = None
         now = datetime.datetime.now().astimezone()
         self.log_dir = STATE / "gate-runs" / f"{now:%Y%m%d-%H%M%S}-{os.getpid()}"
         self.record = {
@@ -522,7 +708,7 @@ class Run:
     # --- Preflight
     def ready(self):
         """Refuses a branch that no wait and no rebase would make ready."""
-        self.wc = snapshot()
+        now = snapshot()
         w = self.words
         if w.landing:
             if not rev("main..@ ~ empty()"):
@@ -531,17 +717,19 @@ class Run:
                 refuse("landing needs an empty working copy (the tested commit is @-). Commit first (jj commit).")
         if rev("main..@ & conflicts()"):
             refuse("the branch has conflicted commits (jj log -r 'main..@'); resolve them first.")
-        self.parents = rev("@-")
-        if w.landing and len(self.parents) != 1:
+        parents = rev("@-")
+        if w.landing and len(parents) != 1:
             refuse("the working copy has several parents: which one to land is not clear.")
+        self.tested = parents[0] if w.landing else now
+        self.record["change"], self.record["commit"] = rev(TESTED, 'change_id.short() ++ " " ++ commit_id.short()')[:2]
         forks = rev("heads(::@ & ::main)")
         # Several: against main the difference can only be larger.
         self.fork = forks[0] if len(forks) == 1 else rev("main")[0]
         if len(forks) > 1:
             self.note("the branch and main have several latest common ancestors; what changed is taken against main")
-        self.changed = output(["jj", "--ignore-working-copy", "diff", "--from", self.fork, "--to", "@",
+        self.changed = output(["jj", "--ignore-working-copy", "diff", "--from", self.fork, "--to", self.tested,
                           "--name-only"]).splitlines()
-        self.light = w.checks and w.host and not w.full and comment_only(self.fork)
+        self.light = w.checks and w.host and not w.full and comment_only(self.fork, self.tested)
         self.miri_touched = self.touches(self.changed, MIRI_PATHS)
         if w.land and self.miri_touched and not (w.miri or w.skip_miri or self.light):
             raise Stop(USAGE_ERROR, "refused",
@@ -552,18 +740,18 @@ class Run:
     def touches(changed, paths):
         return any(c == p or c.startswith(p + "/") for c in changed for p in paths)
 
-    def rebase(self, when):
+    def rebase(self, when, branch="@"):
         """Puts a landing branch on the current main if it is not there."""
-        if rev("main & ::@"):
+        if rev(f"main & ::{branch}"):
             return
         others = output(["jj", "--ignore-working-copy", "log", "--no-graph", "-r",
-                         "(main..@):: & working_copies() ~ @", "-T", 'working_copies ++ "\\n"']).split()
-        say("landing-gate: main has moved; rebasing the branch onto it (jj rebase -b @ -d main)")
-        output(["jj", "rebase", "-b", "@", "-d", "main"])
+                         f"(main..{branch}):: & working_copies() ~ @", "-T", 'working_copies ++ "\\n"']).split()
+        say(f"landing-gate: main has moved; rebasing the branch onto it (jj rebase -b {branch} -d main)")
+        output(["jj", "rebase", "-b", branch, "-d", "main"])
         self.record["rebased"] = True
         if others:
             self.note(f"workspaces stacked on it were rebased too: {' '.join(others)} (there: jj workspace update-stale)")
-        if rev("main..@ & conflicts()"):
+        if rev(f"main..{branch} & conflicts()"):
             refuse("the rebase onto main left conflicts (jj log -r 'main..@ & conflicts()'). The branch is on\n"
                    "main now: resolve them, starting at the first conflicted commit, and run the gate again.")
         self.note(f"the branch was rebased onto the current main {when}")
@@ -599,7 +787,14 @@ class Run:
         # A validation run keeps a KISEKI_AFFECTED_REV of the caller's.
         if w.land or not os.environ.get("KISEKI_AFFECTED_REV"):
             os.environ["KISEKI_AFFECTED_REV"] = self.fork
-        r = subprocess.run([SCRIPTS / "affected-filter.sh"], cwd=ROOT, capture_output=True, text=True)
+        else:
+            # The caller's `@` is not the gate workspace's.
+            given = rev(os.environ["KISEKI_AFFECTED_REV"])
+            if len(given) != 1:
+                raise Stop(USAGE_ERROR, "usage", f"KISEKI_AFFECTED_REV must name one revision, not {len(given)}")
+            os.environ["KISEKI_AFFECTED_REV"] = given[0]
+        os.environ["KISEKI_AFFECTED_TO"] = self.tested
+        r = subprocess.run([TREE / "scripts/affected-filter.sh"], cwd=TREE, capture_output=True, text=True)
         self.selection, self.why = r.stdout.strip(), r.stderr.splitlines()
         if not w.land and w.host and self.selection == "none":
             self.note("the branch changes documentation only; 'no-host no-fw-config' would skip those parts")
@@ -607,7 +802,7 @@ class Run:
     # --- The checks
     def stages(self):
         """The first two stages' parts."""
-        w, sh = self.words, SCRIPTS
+        w, sh = self.words, TREE / "scripts"
         side = min(19, nice_level(w) + 10) - nice_level(w)
         static, tests = [], []
         if w.host:
@@ -655,7 +850,7 @@ class Run:
             with tempfile.TemporaryFile("w+") as listed:
                 p = subprocess.Popen(["timeout", str(STEP_TIMEOUT), "cargo", "nextest", "list", "--workspace",
                                       "--profile", "realtime", "-E", self.selection, "--message-format", "oneline"],
-                                     cwd=ROOT, stdin=subprocess.DEVNULL, stdout=listed, stderr=subprocess.DEVNULL,
+                                     cwd=TREE, stdin=subprocess.DEVNULL, stdout=listed, stderr=subprocess.DEVNULL,
                                      start_new_session=True)
                 try:
                     while p.poll() is None:
@@ -679,38 +874,12 @@ class Run:
         t = time.monotonic()
         share = busy_share(2 if QUIET_LIMIT else 0.1)
         while share > QUIET_SHARE and time.monotonic() - t < QUIET_LIMIT:
-            self.check_working_copy()
             pause(3)
             share = busy_share()
         waited = time.monotonic() - t
         self.record["serial"] = {"waited_s": round(waited), "busy": round(share, 2)}
         if waited > 10:
             self.note(f"the serial step waited {fmt_secs(waited)} for a quiet machine; it started at {share:.0%} CPU use")
-
-    def edited(self):
-        """How the working copy or its parent differs from what is tested:
-        None, "added" (new files only) or "changed"."""
-        now = snapshot()
-        if now == self.wc:
-            return None
-        if rev("@-") != self.parents:
-            return "changed"
-        files = output(["jj", "--ignore-working-copy", "diff", "--from", self.wc, "--to", now, "--summary"]).splitlines()
-        if files:
-            return "added" if all(f.startswith("A ") for f in files) else "changed"
-        # A file that came and went leaves another commit with the same content.
-        self.wc = now
-        return None
-
-    def check_working_copy(self, patient=True):
-        how = self.edited()
-        # A test may leave a new file for a moment: only a lasting one counts.
-        if how == "added" and patient:
-            pause(WATCH)
-            how = self.edited()
-        if how:
-            raise Stop(NOT_READY, "changed", "the working copy changed during the run; what was checked is not what is there.\n"
-                       "Run the gate again and leave the workspace alone until it ends.")
 
     def run_parts(self, parts):
         if not parts:
@@ -721,7 +890,7 @@ class Run:
         try:
             for p in parts:
                 p.start(self.log_dir)
-            running, looked = list(parts), time.monotonic()
+            running = list(parts)
             while running:
                 pause(0.2)
                 for p in [p for p in running if not p.poll()]:
@@ -732,9 +901,6 @@ class Run:
                             emit(chunk)
                     if p.result == "FAILED":
                         raise Stop(FAILED, "failed", f"{p.name} failed.")
-                if running and time.monotonic() - looked > WATCH:
-                    self.check_working_copy()
-                    looked = time.monotonic()
         finally:
             Part.stop(parts)
 
@@ -746,26 +912,39 @@ class Run:
         if serial:
             self.wait_for_quiet()
             self.run_parts([serial])
-        self.check_working_copy()
+        changed = tree_changes(self.tested)
+        if changed:
+            raise Stop(FAILED, "failed", "a check changed the files under test, so the others may have seen something else:\n"
+                       + "\n".join(f"  {c}" for c in changed[:20]))
 
     # --- Landing
     def finish_landing(self):
         """Moves main to the tested commit. Only a docs-land can have moved
         it meanwhile; the branch then goes on top of that documentation."""
         with take_main_lock():
-            # The wait for the lock was one more moment for an edit.
-            self.check_working_copy(patient=False)
-            tested = self.parents[0]
+            snapshot()
+            tested = self.tested
+            rewritten = "the tested commit was rewritten or abandoned during the run. Run the gate again."
+            # Work added on top of it since is not landed and does no harm,
+            # nor does a working copy that has gone elsewhere.
+            if rev(tested, "hidden") != ["false"]:
+                raise Stop(NOT_READY, "changed", rewritten)
             # The branch was on main when the checks began, so fork was main.
             if rev("main") != [self.fork]:
-                if not rev(f"{self.fork} & ::main") or not_docs(self.fork, "main"):
+                if not rev(f"{self.fork} & ::main") or not_docs(self.fork, "main", TREE):
                     refuse("main moved during the run, by more than documentation (a landing without the gate?).\n"
                            "Run the gate again.")
-                checked = tested
-                self.rebase("at its end: documentation had landed meanwhile")
-                tested = rev("@-")[0]
-                if not_docs(checked, tested):
+                branch = f"change_id({rev(tested, 'change_id')[0]})"
+                if len(rev(branch)) != 1:
+                    raise Stop(NOT_READY, "changed", "the change that was tested is divergent now (jj log): several commits have its id.\n"
+                               "Abandon the ones that are not wanted and run the gate again.")
+                self.rebase("at its end: documentation had landed meanwhile", branch)
+                now = rev(branch)
+                if len(now) != 1:
+                    raise Stop(NOT_READY, "changed", rewritten)
+                if not_docs(tested, now[0], TREE):
                     refuse("after the rebase onto that documentation the code is not what was checked. Run the gate again.")
+                tested = now[0]
             self.move_main(tested)
 
     def move_main(self, tested):
@@ -816,6 +995,10 @@ class Run:
             self.rebase("at the start of this run")
         self.ready()
         self.check_inodes()
+        claim_tree()
+        self.record["cache_gb"] = trim_caches(cache_limit())
+        prepare_tree(self.tested)
+        say(f"landing-gate: the checks run in {TREE}, on {self.record['change']} {self.record['commit']}; this workspace is free")
         self.log_dir.mkdir(parents=True, exist_ok=True)
         self.record["load_start"] = os.getloadavg()[0]
         self.select()
@@ -866,7 +1049,8 @@ class Run:
             r["comments_only"] = self.light
             r["selection"] = self.selection or "every test"
         try:
-            r["change"], r["commit"] = rev(TESTED, 'change_id.short() ++ " " ++ commit_id.short()')[:2]
+            if "commit" not in r:
+                r["change"], r["commit"] = rev(TESTED, 'change_id.short() ++ " " ++ commit_id.short()')[:2]
             STATE.mkdir(parents=True, exist_ok=True)
             with open(STATE / "gate-runs.jsonl", "a") as f:
                 f.write(json.dumps(r) + "\n")
@@ -898,6 +1082,7 @@ def main(args):
     try:
         words = Words(args)
         os.nice(nice_level(words))
+        cache_limit()
     except Stop as e:
         print(f"landing-gate: {e}", file=sys.stderr)
         return e.code
@@ -921,6 +1106,9 @@ def main(args):
     except subprocess.CalledProcessError as e:
         outcome, code = "failed", FAILED
         message = f"{' '.join(map(str, e.cmd))}: exit {e.returncode}\n{e.stdout or ''}{e.stderr or ''}"
+    except OSError as e:
+        # A full disk, or this workspace was removed during the run.
+        outcome, code, message = "failed", FAILED, f"{type(e).__name__}: {e}"
     ignore_signals()
     global signalled
     signalled = False
