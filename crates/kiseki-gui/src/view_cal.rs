@@ -306,7 +306,7 @@ impl St {
                     .shaper_result(axis_of(t))
                     .map_or((String::new(), 0.0), |(s, f)| (s.to_uppercase(), f));
                 (
-                    format!("Use {s} {f:.1} Hz on {axis} until a restart or reload? Not saved."),
+                    format!("Use {s} {f:.1} Hz on {axis} from now on? It is saved."),
                     format!("Use {s} {f:.1} Hz?"),
                 )
             }
@@ -498,12 +498,7 @@ impl St {
         // outcome only without one (a Clear's line).
         let outcome = match (page, &self.extra.mesh) {
             (0, Some(m)) => mesh_line(m),
-            (3, _) => if app.get_medium() {
-                "Apply is not saved: it holds until a restart or a config reload."
-            } else {
-                "Apply is not saved."
-            }
-            .to_string(),
+            (3, _) => "Apply also saves the shaper.".to_string(),
             _ => own,
         };
         c.set_outcome(outcome.into());
@@ -632,11 +627,10 @@ impl St {
     }
 
     /// The input shaper page's text: each axis's last result (`medium`:
-    /// with its config line), then what is in force and that Apply is
-    /// not saved.
+    /// with its config line), then what is in force.
     fn shaper_text(&self, medium: bool) -> (String, String) {
         // On the medium layout the list beside the page says what is in
-        // force; that Apply is not saved is the page's status line.
+        // force; that Apply saves is the page's status line.
         let rest = if medium {
             String::new()
         } else {
@@ -705,10 +699,12 @@ impl St {
                         m.gain, m.time_constant, m.dead_time
                     ));
                 }
-                s.push_str(&format!(
-                    "Not saved: put this in its config and reload:\n{}",
-                    f.config_text
-                ));
+                let what = match (&f.saved, &f.not_saved) {
+                    (Some(_), _) => "Saved and in force:".to_string(),
+                    (None, Some(why)) => format!("Not saved and not in force ({why}):"),
+                    (None, None) => "Not saved: put this in its config and reload:".to_string(),
+                };
+                s.push_str(&format!("{what}\n{}", f.config_text));
             }
             None => s.push_str(
                 "The fit heats at full power, coasts and holds; it starts cold and ends off.",

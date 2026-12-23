@@ -23,7 +23,7 @@
 │                                                ││ session     none                               │
 │ t calibrates the picked heater: it heats to    ││                                                │
 │ the target typed and holds for several         ││ e starts a session: the toolhead goes to the   │
-│ minutes; the result is the control "model"     ││ off: No calibration session is open: e starts  │
+│ minutes; the result is saved and in force when ││ off: No calibration session is open: e starts  │
 │ hotend calibration target (above 0 up to 260 ° ││ one                                            │
 │ Enter sets · Esc leaves it                     ││  e  start…   s  set Z = 0 here…                │
 ╰────────────────────────────────────────────────╯╰────────────────────────────────────────────────╯

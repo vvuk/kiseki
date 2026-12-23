@@ -87,7 +87,9 @@ impl Rig {
         if !extra.is_empty() {
             let _ = std::fs::remove_file(&path);
         }
-        let cfg = kiseki_machine::sim::with_model_calibration(loaded.unwrap());
+        let mut cfg = kiseki_machine::sim::with_model_calibration(loaded.unwrap());
+        // A calibration here never writes beside the example config.
+        cfg.saved_data = dir.join("saved-data.kdl");
         let clock = kiseki_time::World::new(seed);
         let (source, _sim) = kiseki_printer::sim_source(SimOptions {
             clock: Some(clock.clone()),
@@ -2493,7 +2495,8 @@ impl Rig {
             },
         )
         .unwrap();
-        let cfg = kiseki_machine::sim::with_model_calibration(cfg);
+        let mut cfg = kiseki_machine::sim::with_model_calibration(cfg);
+        cfg.saved_data = dir.join("saved-data.kdl");
         let clock = kiseki_time::World::new(seed);
         let (source, _sim) = kiseki_printer::sim_source(SimOptions {
             clock: Some(clock.clone()),

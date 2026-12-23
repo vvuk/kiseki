@@ -223,7 +223,7 @@ describe('resonance section', () => {
     expect(d.at(-1)).toEqual(r.plot.coherence);
     expect(plots[0].opts.series.length).toBe(d.length);
     expect(p.target.querySelector<HTMLTextAreaElement>('[data-testid="config-x"]')!.value).toBe(r.config_text);
-    expect(p.text()).toContain('nothing is saved until you paste it there');
+    expect(p.text()).toContain('Apply now uses that shaper from then on and saves it');
     expect(p.q('floor')!.textContent).toContain('about 27 % of a small move');
     expect(p.b('apply-x-zv')!.disabled).toBe(false);
   });
@@ -241,7 +241,7 @@ describe('resonance section', () => {
     await tick();
     flushSync();
     expect(p.q('applied-x')!.textContent).toContain('above the 10 % target');
-    expect(p.q('applied-x')!.textContent).toContain('in force now, until restart or config reload');
+    expect(p.q('applied-x')!.textContent).toContain('in force now and saved to');
   });
 
   it('unresolved: no figure claimed, no apply', async () => {

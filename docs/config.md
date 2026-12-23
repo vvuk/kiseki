@@ -391,8 +391,7 @@ probe's map ("Eddy-current probe" below), a load cell's delay, a heater's
   and not used (`PrinterConfig::with_saved_control`, `with_saved_shaper`).
 * Under `--sim` results go to `$TMPDIR/kiseki-sim-<stem>.saved-data.kdl`,
   never beside the real config (the real one is still read). That file is
-  written, not read: a result is in force until the config is reloaded with
-  a change or the daemon restarts.
+  written, not read: a result is in force until a reload or restart.
 * Saved data is a host file next to the config: it is not committed for
   the configs in this repository (`.gitignore`).
 

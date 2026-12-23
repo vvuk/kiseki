@@ -627,7 +627,7 @@ impl MacroRun {
                             let args = c.args(&env)?;
                             let text = call_text(&n, &args);
                             let c = if m.config().plugin_command(&n).is_some() {
-                                crate::plugin::plugin_call(m.config(), n, args)
+                                crate::plugin::plugin_call(&m.config(), n, args)
                             } else {
                                 crate::Command::Unknown(n)
                             };

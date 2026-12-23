@@ -1107,8 +1107,9 @@ counters.
 | command | does |
 |---|---|
 | `heater set NAME TARGET`, `heater off NAME` | Set one heater's target in °C now, as `SET_HEATER_TEMPERATURE`; `off` is target 0. A target above the heater's `max-target` is refused. Works while a macro or a print runs. |
-| `heater calibrate HEATER TARGET [FAN]` | Measure a heater's model ([Calibration](09-calibration.md#heaters)). |
-| `heater calibrate HEATER TARGET --pid` | Measure a heater's PID gains ([PID instead of a model](09-calibration.md#pid-instead-of-a-model)). |
+| `heater calibrate HEATER TARGET [FAN]` | Measure a heater's model, save it and use it ([Calibration](09-calibration.md#heaters)). |
+| `heater calibrate HEATER TARGET --pid` | Measure a heater's PID gains, save them and use them ([PID instead of a model](09-calibration.md#pid-instead-of-a-model)). |
+| `heater apply HEATER [--aggressive]` | Save and use the standard, or the more aggressive, gains of the heater's last PID calibration. |
 | `fan set NAME DUTY` | Set a fan's duty now, `0` to `1` or `N%` (`fan set part 40%`). A fan driven by a rule (`with-motors`, `cool`) is refused. |
 | `speed [PCT]`, `flow [PCT]` | Show the speed or flow factor in percent; with a number, set it, as `M220` and `M221`. |
 

@@ -23,8 +23,8 @@
 │                                                ││ Does the nozzle touch the bed (this height is  │
 │ t calibrates the picked heater: it heats to    ││ Z = 0)? The probe then sweeps Z through its    │
 │ the target typed and holds for several         ││ range and writes the calibration file (session │
-│ minutes; the result is the control "model"     ││ #7).                                           │
-│ text for its config. When a model was made is  ││  y  accept    n  or any other key: not yet     │
+│ minutes; the result is saved and in force when ││ #7).                                           │
+│ it ends.                                       ││  y  accept    n  or any other key: not yet     │
 │  ↑↓  heater   t  calibrate…                    ││ withdrawn in 10 s                              │
 ╰────────────────────────────────────────────────╯╰────────────────────────────────────────────────╯
   y  accept   any other key  not yet   ^\ ^\  stop                                                  

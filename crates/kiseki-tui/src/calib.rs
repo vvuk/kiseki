@@ -1571,7 +1571,7 @@ impl Panel for ShaperPanel {
                     panel: PanelId::Shaper,
                     key: 'a',
                     text: format!(
-                        "Apply {s} at {} Hz to {a} now? It is in force until a restart or a config reload; it is not written to the config.",
+                        "Apply {s} at {} Hz to {a} now? It is in force from then on and saved in the saved data.",
                         num(Some(c.frequency), 1)
                     ),
                     yes: format!("apply {s}"),
@@ -1942,7 +1942,7 @@ impl Panel for ModelsPanel {
         }
         v.push(Line::raw(""));
         v.push(Line::styled(
-            "t calibrates the picked heater: it heats to the target typed and holds for several minutes; the result is the control \"model\" text for its config. When a model was made is not served.",
+            "t calibrates the picked heater: it heats to the target typed and holds for several minutes; the result is saved and in force when it ends.",
             th.fg(theme::TEXT_3),
         ));
         Paragraph::new(v)

@@ -305,7 +305,7 @@ fn resonance_through_the_binary_and_the_console() {
     let o = d.cli(&["resonance", "apply", "x"]);
     assert_eq!(o.status.code(), Some(0), "{}", o.stderr_text());
     assert!(
-        o.stdout_text().contains("in force now") && o.stdout_text().contains("not in the config"),
+        o.stdout_text().contains("in force now") && o.stdout_text().contains("saved to "),
         "{}",
         o.stdout_text()
     );

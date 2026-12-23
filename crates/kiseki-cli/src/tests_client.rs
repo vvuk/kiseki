@@ -55,7 +55,7 @@ impl Rig {
         Self::up_with(seed, cfg, [100.0, 100.0, 10.0])
     }
 
-    fn up_with(seed: u64, cfg: PrinterConfig, start: [f64; 3]) -> Rig {
+    fn up_with(seed: u64, mut cfg: PrinterConfig, start: [f64; 3]) -> Rig {
         let dir = std::env::temp_dir().join(format!(
             "kiseki-cli-client-{}-{}",
             std::process::id(),
@@ -63,6 +63,8 @@ impl Rig {
         ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
+        // A calibration here never writes beside the example config.
+        cfg.saved_data = dir.join("saved-data.kdl");
         let clock = kiseki_time::World::new(seed);
         let (source, _sim) = kiseki_printer::sim_source(SimOptions {
             clock: Some(clock.clone()),
@@ -459,6 +461,25 @@ fn heater_calibrate_shows_progress_live() {
     // The recommended gains come last, alone on their line.
     let last = out.trim_end().lines().last().unwrap();
     assert!(last.starts_with("control \"pid\" {"), "{out}");
+    assert!(out.contains("saved to "), "{out}");
+    for (args, gains) in [
+        (
+            &["heater", "apply", "bed", "--aggressive"][..],
+            "aggressive",
+        ),
+        (&["heater", "apply", "bed"][..], "standard"),
+    ] {
+        let (res, out) = r.run(&mut c, args);
+        assert_eq!(res, Ok(EXIT_OK), "{out}");
+        assert!(
+            out.contains(&format!("the {gains} gains are in force now and saved to")),
+            "{out}"
+        );
+        assert_eq!(out.contains(last), gains == "standard", "{out}");
+    }
+    // No result to take gains from.
+    let (res, _) = r.run(&mut c, &["heater", "apply", "hotend"]);
+    assert!(res.unwrap_err().msg.contains("no PID calibration"));
 }
 
 /// `resonance check|measure|last|apply` on the simulated CoreXY with an
@@ -524,7 +545,7 @@ fn resonance_commands() {
     let (res, out) = r.run(&mut c, &["resonance", "apply", "x", "mzv"]);
     assert_eq!(res, Ok(EXIT_OK), "{out}");
     assert!(
-        out.contains("input-shaper \"mzv\"") && out.contains("not in the config"),
+        out.contains("input-shaper \"mzv\"") && out.contains("saved to "),
         "{out}"
     );
     let (res, out) = r.run(&mut c, &["reconnect"]);

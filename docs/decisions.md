@@ -136,9 +136,9 @@ representative and machine configs, `PROTOCOL_VERSION`).
 - Resonance measurement: a ringing tower and an accelerometer sweep. The
   sweep may exceed the kinematics `max-accel` only up to `resonance-test
   max-accel` (default: the kinematics value). It starts from the daemon
-  method, the CLI or the web page, never from G-code. The suggested shaper
-  is config text the user pastes, plus an apply at run time; the daemon
-  does not write the config. Accelerometer code is in an image only when
+  method, the CLI or the web page, never from G-code. Measuring
+  only suggests a shaper; applying it saves it in the saved data (user,
+  2026-12-22); the daemon does not write the config. Accelerometer code is in an image only when
   the config declares an accelerometer on that device (user, 2026-12-06).
 - Shapers changed by a job last only for that job: restored when it ends,
   on every path (done, cancel, abort, fault). A shaper set outside a job is
@@ -724,6 +724,8 @@ How-to and flags: `docs/user/04-building-firmware.md`,
   its own file and loader); saved-data may use `remove` like any layer.
   A user never has to edit it, but may (user, 2026-12-15). Built with
   the eddy calibration (K-864); the other calibrations follow (K-422).
+  Heater and input shaper results are saved and in force, nothing to
+  paste (user, 2026-12-22).
 - `depends-on <path> [{ <values> }]`, in any layer of any file: the
   enclosing block (the node whose children include it) is skipped with
   a warning (with a did-you-mean) unless the node at `<path>` exists in

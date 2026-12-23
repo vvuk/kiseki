@@ -150,8 +150,11 @@ its values win. Each result records the settings it was measured with.
 When you change one of those settings in the config, the result is set
 aside with a warning, and you calibrate again.
 
-The eddy probe's calibration and the load cell's delay are saved this
-way. The
+The eddy probe's calibration, the load cell's delay, a heater's model or
+PID gains and an applied input shaper are saved this way. A heater's
+`control` or an axis' `input-shaper` that you later change in your own
+file has no effect while the saved data holds one: delete that block from
+the saved data first, then run `ks reload`. The
 reference describes the file under "Saved data" in
 [`docs/config.md`](../config.md).
 

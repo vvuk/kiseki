@@ -88,7 +88,7 @@ export function daemonText(r: ResonanceResult): Pick<ResonanceResult, 'config_te
   else if (r.flagged) output.push('no shaper reaches the 10 % target: the one with the least worst case is suggested');
   output.push(
     `${r.samples} samples, ${r.lost} lost, ${r.overflows} FIFO overflows, alignment within ${r.alignment_ms.toFixed(1)} ms, scale ${r.scale.toFixed(2)}`,
-    'put this in the config (or `resonance apply` to try it until restart):',
+    r.unresolved ? 'not in force; as config text:' : `not in force yet: \`resonance apply ${r.axis}\` uses the suggested shaper and saves it. As config text:`,
   );
   return { config_text: `axis "${r.axis}" { ${s.config_line} }   // measured${what}`, output };
 }
@@ -121,8 +121,9 @@ export function appliedAbove(r: ResonanceResult): ResonanceApplyResult {
   return {
     axis: 'x',
     shaper: c,
+    saved: '/tmp/kiseki-sim-corexy.saved-data.kdl',
     output: [
-      `X: ${c.config_line} in force now, until restart or config reload; it is not in the config: paste \`${c.config_line}\` into axis "x" to keep it`,
+      `X: ${c.config_line} in force now and saved to /tmp/kiseki-sim-corexy.saved-data.kdl`,
       `X: above the 10 % target: this shaper leaves ${(c.remaining * 100).toFixed(0)} % of the vibration predicted (${(c.worst * 100).toFixed(0)} % at worst within ±5 % of the frequency); no candidate reaches the target, this is the best`,
     ],
   };

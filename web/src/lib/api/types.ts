@@ -780,6 +780,8 @@ export interface ResonanceLastResult {
 export interface ResonanceApplyResult {
   axis: string;
   shaper: ResonanceCandidate;
+  /** The saved data file that holds it; absent from an older daemon (lost at a restart). */
+  saved?: string;
   output: string[];
 }
 
@@ -960,6 +962,34 @@ export interface HeaterCalibrateResult {
   pid?: HeaterPid;
   seconds: number;
   config_text: string;
+  /** The saved data file that holds the result; it is in force. */
+  saved?: string;
+  /** Why it is neither saved nor in force. Neither field: an older daemon, which saves nothing. */
+  not_saved?: string;
+  output: string[];
+}
+/** The gains of a PID calibration: Tyreus-Luyben (saved by the run) or Ziegler-Nichols. */
+export type HeaterGains = 'standard' | 'aggressive';
+export interface HeaterLast {
+  heater: string;
+  result: HeaterCalibrateResult | null;
+  /** Why the latest run gave no result. */
+  error: string | null;
+  /** The gains of `result` saved and in force (method `pid`). */
+  gains: HeaterGains | null;
+  /** Calibrated, then cleared by a config reload or reconnect; what was saved stays saved. */
+  cleared: boolean;
+}
+/** The last calibration per heater on the machine now up. */
+export interface HeaterLastResult {
+  heaters: HeaterLast[];
+}
+export interface HeaterApplyResult {
+  heater: string;
+  gains: HeaterGains;
+  pid: HeaterPidGains;
+  config_text: string;
+  saved: string;
   output: string[];
 }
 export interface ProbeAtResult {
@@ -1399,8 +1429,11 @@ export interface Methods {
   'eddy.accept': { params: { session: number }; result: EddyAcceptResult };
   'eddy.abort': { params: Empty; result: EddyAbortResult };
   'machine.endstops': { params: Empty; result: EndstopsResult };
-  /** Several minutes with the heater energised; progress as `progress` events; machine.abort ends it, heater off. */
+  /** Several minutes with the heater energised; progress as `progress` events; machine.abort ends it, heater off. The result is saved and in force. */
   'heater.calibrate': { params: { heater: string; target: number; fan?: string; method?: 'model' | 'pid' }; result: HeaterCalibrateResult };
+  'heater.last': { params: Empty; result: HeaterLastResult };
+  /** Save and use a set of gains of the heater's last PID calibration; the heater off; refused during a job. */
+  'heater.apply': { params: { heater: string; gains: HeaterGains }; result: HeaterApplyResult };
   'probe.at': { params: { x: number; y: number }; result: ProbeAtResult };
   'mesh.get': { params: Empty; result: MeshGetResult };
   'macros.list': { params: Empty; result: MacrosResult };
@@ -1421,7 +1454,7 @@ export interface Methods {
   /** About a minute; progress as `progress` events; machine.abort stops it at rest; refused during a job. */
   'resonance.measure': { params: ResonanceParams; result: ResonanceResult };
   'resonance.last': { params: Empty; result: ResonanceLastResult };
-  /** Set a shaper of the axis's last result now (run time only; refused during a job). */
+  /** Use a shaper of the axis's last result from now on and save it; refused during a job. */
   'resonance.apply': { params: { axis: string; shaper?: string }; result: ResonanceApplyResult };
   /** Relative move in machine coordinates (mm; E filament mm), homed axes only, inside the limits; refused during a job. */
   'machine.jog': { params: { x?: number; y?: number; z?: number; e?: number; speed?: number }; result: OutputResult };

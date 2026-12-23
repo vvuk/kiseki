@@ -212,7 +212,7 @@ describe('apply', () => {
     replay(r.s, 'resonance.apply', 'apply-x');
     await a;
     expect(r.view.applied.x?.ok?.output).toEqual(result<{ output: string[] }>('apply-x').output);
-    expect(r.view.applied.x?.ok?.output[0]).toMatch(/in force now, until restart or config reload; it is not in the config/);
+    expect(r.view.applied.x?.ok?.output[0]).toMatch(/in force now and saved to/);
     r.view.stop();
   });
 
@@ -345,7 +345,7 @@ describe('a check is a snapshot (review 1)', () => {
     ['G-code from any client', note('console', fixture.notifications.console.data), /G-code was run/],
     ['a reload event', event('config reload: a new config applies'), /reloaded/],
     ['the session ending', event('session ended (motors released, heaters off)'), /reloaded or the session ended/],
-    ["any client's apply to the same axis", event('resonance.apply: X input-shaper "mzv" in force until restart (not in the config)'), /a shaper was applied to X/],
+    ["any client's apply to the same axis", event('resonance.apply: X input-shaper "mzv" in force, saved to /tmp/p.saved-data.kdl'), /a shaper was applied to X/],
     ['a config.reload command', doc(state({ running: 'config.reload' })), /the daemon ran config.reload/],
   ];
 
@@ -365,7 +365,7 @@ describe('a check is a snapshot (review 1)', () => {
     });
   }
 
-  const appliedY = event('resonance.apply: Y input-shaper "zv" in force until restart (not in the config)');
+  const appliedY = event('resonance.apply: Y input-shaper "zv" in force, saved to /tmp/p.saved-data.kdl');
 
   it("stands through this page's apply to the other axis; the same axis discards it", async () => {
     const r = await rig(state(), result('last-after-x'));

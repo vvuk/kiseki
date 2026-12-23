@@ -1208,7 +1208,11 @@ impl ToolheadLimits {
 /// A printer: its devices and motion.
 pub struct Machine {
     pub(crate) inner: Arc<Lock<Inner>>,
+    /// The config as started: what never changes in it.
     cfg: Arc<PrinterConfig>,
+    /// The config in force: `cfg` with the heater controls and input
+    /// shapers saved since ([`Machine::config`]).
+    config: std::sync::Mutex<Arc<PrinterConfig>>,
     stop: Arc<AtomicBool>,
     abort: Arc<AtomicBool>,
     halt_gate: Arc<HaltGate>,
@@ -2012,6 +2016,7 @@ impl Machine {
         };
         Ok(Machine {
             inner,
+            config: std::sync::Mutex::new(cfg.clone()),
             cfg,
             stop,
             abort,
@@ -2126,9 +2131,23 @@ impl Machine {
         &self.warnings
     }
 
-    /// The config.
-    pub fn config(&self) -> &PrinterConfig {
-        &self.cfg
+    /// The config in force: as started, with the heater controls and input
+    /// shapers calibrated and saved since.
+    pub fn config(&self) -> Arc<PrinterConfig> {
+        self.config
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Change the config in force, both copies, under the machine lock.
+    fn change_config(&self, g: &mut Inner, change: impl FnOnce(&mut PrinterConfig)) {
+        let mut c = self
+            .config
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        change(Arc::make_mut(&mut c));
+        g.cfg = c.clone();
     }
 
     /// Configure every driver from the config (TMC2209 setup, verified,
@@ -3241,6 +3260,44 @@ impl Machine {
             }
             Ok(())
         })
+    }
+
+    /// [`Machine::set_input_shaper`], also written to the saved data: the
+    /// file. In force is what the next start loads (the figures as the
+    /// config line has them). The save is checked before anything changes;
+    /// when the write itself fails the shaper is put back.
+    pub fn save_input_shaper(
+        &self,
+        axis: Axis,
+        shaper: &kiseki_config::ShaperConfig,
+    ) -> Result<std::path::PathBuf, MachineError> {
+        if axis == Axis::Z {
+            return Err(MachineError::Refused(
+                "input shaping is for the X and Y axes".into(),
+            ));
+        }
+        shaper.check().map_err(MachineError::Refused)?;
+        let refused = |e| MachineError::Refused(format!("the shaper cannot be saved: {e}"));
+        let cfg = self.config();
+        kiseki_config::saved_data::check_writable(&cfg.saved_data).map_err(refused)?;
+        let (new, edit) = cfg
+            .with_saved_shaper(axis, &crate::resonance::shaper_line(shaper))
+            .map_err(refused)?;
+        let of = |s: crate::Shaping| if axis == Axis::X { s.x } else { s.y };
+        let old = of(self.shaping());
+        self.set_input_shaper(axis, Some(new))?;
+        if let Err(e) = edit.write() {
+            let back = match self.set_input_shaper(axis, old) {
+                Ok(()) => "the shaper is as before".to_string(),
+                Err(e) => format!("and the shaper before could not be put back ({e})"),
+            };
+            return Err(MachineError::Refused(format!(
+                "the shaper was not saved: {e}; {back}"
+            )));
+        }
+        let mut g = lock(&self.inner);
+        self.change_config(&mut g, |c| c.axes[axis.index()].input_shaper = Some(new));
+        Ok(edit.path)
     }
 
     /// Set pressure advance (`advance` s, 0 turns it off) and/or its
@@ -7134,22 +7191,35 @@ pub struct Calibration {
     pub seconds: f64,
     /// Samples used.
     pub samples: usize,
+    /// The fan it was measured with.
+    pub fan: Option<String>,
+    /// The saved data file that holds it, and it is in force; or why it is
+    /// neither saved nor in force.
+    pub saved: Result<std::path::PathBuf, String>,
 }
 
 impl Calibration {
-    /// The `control "model"` block to put in the printer config.
-    pub fn config_text(&self, fan: Option<&str>) -> String {
-        let m = &self.model;
-        format!(
-            "control \"model\" {{ gain {:.0}; time-constant {:.0}; dead-time {:.1}; fan-loss {:.2}; ambient {:.0};{} }}",
-            m.gain,
-            m.time_constant,
-            m.dead_time,
-            m.fan_loss,
-            m.ambient,
-            fan.map_or(String::new(), |f| format!(" fan \"{f}\";"))
-        )
+    /// The `control "model"` node of the config that says this.
+    pub fn config_text(&self) -> String {
+        model_config_text(&self.model, self.fan.as_deref())
     }
+}
+
+/// The `control "model"` node of model `m`, measured with `fan`. Without
+/// one it says `fan-loss 0`, so that no loss of an earlier model stays.
+fn model_config_text(m: &kiseki_thermal::model::ThermalModel, fan: Option<&str>) -> String {
+    format!(
+        "control \"model\" {{ gain {:.0}; time-constant {:.0}; dead-time {:.1}; fan-loss {:.2}; ambient {:.0};{} }}",
+        m.gain,
+        m.time_constant,
+        m.dead_time,
+        m.fan_loss,
+        m.ambient,
+        fan.map_or(String::new(), |f| format!(
+            " fan {};",
+            kiseki_config::quoted(f)
+        ))
+    )
 }
 
 /// Result of [`Machine::calibrate_heater_pid`].
@@ -7159,9 +7229,11 @@ pub struct PidCalibration {
     pub relay: kiseki_thermal::pid::RelayResult,
     /// Duration of the run, s.
     pub seconds: f64,
+    /// As [`Calibration::saved`], of the Tyreus-Luyben gains.
+    pub saved: Result<std::path::PathBuf, String>,
 }
 
-/// The `control "pid"` block to put in the printer config.
+/// The `control "pid"` node of the config with these gains.
 pub fn pid_config_text(g: &kiseki_thermal::pid::PidGains) -> String {
     format!(
         "control \"pid\" {{ kp {:.4}; ki {:.6}; kd {:.3}; }}",
@@ -7373,13 +7445,15 @@ impl Machine {
         self.queue_action(
             Duration::ZERO,
             Box::new(move |ctx| {
-                // Dropped after the target is applied (or with the
-                // action, unrun).
-                let _token = token;
+                // `token` is dropped after the target is applied (or with
+                // the action, unrun).
                 match ctx.peripherals.as_deref_mut() {
                     // Queued before an all-off ([`Machine::turn_off_heaters`]):
                     // dropped, not an error (it must not reheat).
                     Some(th) if th.off_gen != off_gen => Ok(()),
+                    // Queued before the end of a calibration of this
+                    // heater, which leaves it off: dropped as well.
+                    Some(th) if !th.heaters[i].queued.counts(&token) => Ok(()),
                     Some(th) => th.apply_target(i, target, ctx.devices),
                     None => Err("no thermal state".into()),
                 }
@@ -8004,6 +8078,11 @@ impl Machine {
     /// the duty it had before. A `fan` set by a rule (`with-motors`,
     /// `cool`) or linked to a heater is refused.
     ///
+    /// The result is saved in the saved data and in force when this
+    /// returns ([`Calibration::saved`]). Whether it can be saved is checked
+    /// before anything heats. A run that ends early saves and changes
+    /// nothing; one stopped after its last reading may still be saved.
+    ///
     /// [`Machine::abort`] ends it (no fault: the heater is left off and
     /// the machine keeps its state, as for an aborted heat wait); a halt
     /// or fault ends it through the fault path (every heater off).
@@ -8031,17 +8110,32 @@ impl Machine {
         // Busy by itself (the idle timeout): it may run with the machine
         // lock free, and a caller need not hold the machine busy.
         let _busy = self.hold_busy();
+        // Any model the config takes: this one stands for the result.
+        let any = kiseki_thermal::model::ThermalModel {
+            gain: 300.0,
+            time_constant: 200.0,
+            dead_time: 0.0,
+            fan_loss: 0.0,
+            ambient: 22.0,
+        };
+        self.calibration_check(heater, target, fan, &model_config_text(&any, fan))?;
         let (i, fan_before) = self.calibration_begin(heater, target, fan)?;
         let r = self.calibrate_run(i, target, fan, progress, stop);
         let rec = self.calibration_end(i, fan, fan_before);
-        let (amb, secs) = r?;
-        let fit = kiseki_thermal::model::fit(&rec, amb, 15.0).map_err(MachineError::Thermal)?;
-        Ok(Calibration {
-            model: fit.model,
-            rms: fit.rms,
-            seconds: secs,
-            samples: rec.len(),
-        })
+        let out = r.and_then(|(amb, seconds)| {
+            let fit = kiseki_thermal::model::fit(&rec, amb, 15.0).map_err(MachineError::Thermal)?;
+            self.calibration_reading(i, stop)?;
+            Ok(Calibration {
+                model: fit.model,
+                rms: fit.rms,
+                seconds,
+                samples: rec.len(),
+                fan: fan.map(String::from),
+                saved: self.save_control(i, heater, &model_config_text(&fit.model, fan), fan),
+            })
+        });
+        self.calibration_release();
+        out
     }
 
     /// Measure `heater` for PID control (docs/thermal.md, "Calibration
@@ -8057,15 +8151,113 @@ impl Machine {
         stop: &dyn Fn() -> bool,
     ) -> Result<PidCalibration, MachineError> {
         let _busy = self.hold_busy();
+        // Any gains the config takes: these stand for the result.
+        let any = pid_config_text(&kiseki_thermal::pid::PidGains {
+            kp: 1.0,
+            ki: 0.01,
+            kd: 1.0,
+        });
+        self.calibration_check(heater, target, None, &any)?;
         let (i, _) = self.calibration_begin(heater, target, None)?;
         let r = self.calibrate_pid_run(i, target, progress, stop);
         self.calibration_end(i, None, None);
-        r
+        let out = r.and_then(|(relay, seconds)| {
+            self.calibration_reading(i, stop)?;
+            Ok(PidCalibration {
+                relay,
+                seconds,
+                saved: self.save_control(i, heater, &pid_config_text(&relay.tyreus_luyben()), None),
+            })
+        });
+        self.calibration_release();
+        out
     }
 
-    /// Check a calibration's heater, target and fan, and take them (output
-    /// actions on them are refused until [`Self::calibration_end`]): the
-    /// heater's index and the fan's duty before.
+    /// Save `gains` as `heater`'s `control "pid"` and run them from now on:
+    /// the saved data file. The heater must be off, and not in a
+    /// calibration. On an error nothing has changed.
+    pub fn save_heater_pid(
+        &self,
+        heater: &str,
+        gains: &kiseki_thermal::pid::PidGains,
+    ) -> Result<std::path::PathBuf, MachineError> {
+        let i = {
+            let mut g = lock(&self.inner);
+            Self::thermal_state(&g, "change a heater's control")?;
+            let i = g.peripherals.heater(heater)?;
+            if g.peripherals.calibrating.is_some() {
+                return Err(MachineError::Refused(
+                    "a heater calibration is running".into(),
+                ));
+            }
+            let h = &g.peripherals.heaters[i];
+            if h.target > 0.0 || h.queued.any() {
+                return Err(MachineError::Refused(format!(
+                    "heater `{heater}` is on: turn it off first"
+                )));
+            }
+            // Nobody sets a target until the new control is in force.
+            g.peripherals.calibrating = Some((i, None));
+            i
+        };
+        let r = self.save_control(i, heater, &pid_config_text(gains), None);
+        self.calibration_release();
+        r.map_err(|e| MachineError::Refused(format!("the gains were not saved: {e}")))
+    }
+
+    /// Save `text` (a `control` node, `fan` the fan it names) as heater
+    /// `i`'s control and put it in force: the file. What runs then is what
+    /// the config with the saved data in it loads, so what the next start
+    /// runs; one the config refuses is neither saved nor used, and nor is
+    /// one that could not be written. The heater is reserved (`calibrating`)
+    /// and off.
+    fn save_control(
+        &self,
+        i: usize,
+        heater: &str,
+        text: &str,
+        fan: Option<&str>,
+    ) -> Result<std::path::PathBuf, String> {
+        // The files are read and written with the machine lock free.
+        let (control, edit) = self.config().with_saved_control(heater, text, fan)?;
+        edit.write()?;
+        let mut g = lock(&self.inner);
+        self.change_config(&mut g, |c| {
+            if let Some(h) = c.heaters.iter_mut().find(|h| h.name == heater) {
+                h.control = control.clone();
+            }
+        });
+        let cfg = g.cfg.clone();
+        g.peripherals.heaters[i].set_control(control, &cfg);
+        Ok(edit.path)
+    }
+
+    /// Everything a calibration can be refused for, before it changes
+    /// anything: its heater, target and fan, and whether a result (`any`
+    /// stands for it) can be saved and would be in force.
+    fn calibration_check(
+        &self,
+        heater: &str,
+        target: f64,
+        fan: Option<&str>,
+        any: &str,
+    ) -> Result<(), MachineError> {
+        {
+            let g = lock(&self.inner);
+            Self::thermal_state(&g, "calibrate a heater")?;
+            Self::calibration_params(&g, heater, target, fan)?;
+        }
+        let cfg = self.config();
+        kiseki_config::saved_data::check_writable(&cfg.saved_data)
+            .and_then(|()| cfg.with_saved_control(heater, any, fan).map(|_| ()))
+            .map_err(|e| {
+                MachineError::Refused(format!("the calibration's result cannot be saved: {e}"))
+            })
+    }
+
+    /// Take a calibration's heater and fan (output actions on them are
+    /// refused until [`Self::calibration_release`]): the heater's index and
+    /// the fan's duty before.
     fn calibration_begin(
         &self,
         heater: &str,
@@ -8077,6 +8269,31 @@ impl Machine {
         // A pending halt refuses the start; an abort asked before this
         // point belongs to an earlier operation (impl, as `begin_op`).
         g.begin_op()?;
+        let i = Self::calibration_params(&g, heater, target, fan)?;
+        g.peripherals.set_target(i, 0.0)?;
+        // The fan's duty before, restored afterwards.
+        let before = fan.and_then(|f| {
+            g.peripherals
+                .fans
+                .iter()
+                .find(|x| x.cfg.name == f)
+                .map(|x| x.duty)
+        });
+        // From here to the release the heater and the fan are the
+        // calibration's: an output action on either is refused
+        // (marked under this lock, whichever thread gets it next).
+        let fi = fan.and_then(|f| g.peripherals.fans.iter().position(|x| x.cfg.name == f));
+        g.peripherals.calibrating = Some((i, fi));
+        Ok((i, before))
+    }
+
+    /// Check a calibration's heater, target and fan: the heater's index.
+    fn calibration_params(
+        g: &Inner,
+        heater: &str,
+        target: f64,
+        fan: Option<&str>,
+    ) -> Result<usize, MachineError> {
         let i = g.peripherals.heater(heater)?;
         let max = g.peripherals.heaters[i].cfg.max_target;
         if !(target > 0.0 && target <= max) {
@@ -8116,25 +8333,17 @@ impl Machine {
                 "fan `{f}` is linked to heater `{h}` (full power while it is hot); calibrate with a manual fan"
             )));
         }
-        g.peripherals.set_target(i, 0.0)?;
-        // The fan's duty before, restored afterwards.
-        let before = fan.and_then(|f| {
-            g.peripherals
-                .fans
-                .iter()
-                .find(|x| x.cfg.name == f)
-                .map(|x| x.duty)
-        });
-        // From here to the end the heater and the fan are the
-        // calibration's: an output action on either is refused
-        // (marked under this lock, whichever thread gets it next).
-        let fi = fan.and_then(|f| g.peripherals.fans.iter().position(|x| x.cfg.name == f));
-        g.peripherals.calibrating = Some((i, fi));
-        Ok((i, before))
+        Ok(i)
     }
 
-    /// The heater off and released, `fan` back at its duty before; the
-    /// samples recorded.
+    /// The heater and the fan taken by [`Self::calibration_begin`] are
+    /// anyone's again.
+    fn calibration_release(&self) {
+        lock(&self.inner).peripherals.calibrating = None;
+    }
+
+    /// The heater off, whatever target was set or queued until now; `fan`
+    /// back at its duty before; the samples recorded. Both stay taken.
     fn calibration_end(
         &self,
         i: usize,
@@ -8142,9 +8351,11 @@ impl Machine {
         fan_before: Option<f64>,
     ) -> Vec<kiseki_thermal::model::Sample> {
         let mut g = lock(&self.inner);
-        g.peripherals.calibrating = None;
         let h = &mut g.peripherals.heaters[i];
-        h.manual = None;
+        h.clear_target();
+        // Targets still queued are from before the end of the run: no-ops
+        // when they come due, as after an all-off.
+        h.queued = crate::heater::QueuedTargets::default();
         h.record_fan = None;
         let rec = h.record.take().unwrap_or_default();
         if let Some(f) = fan
@@ -8184,7 +8395,7 @@ impl Machine {
         target: f64,
         progress: &mut dyn FnMut(&str),
         stop: &dyn Fn() -> bool,
-    ) -> Result<PidCalibration, MachineError> {
+    ) -> Result<(kiseki_thermal::pid::RelayResult, f64), MachineError> {
         let clk = self.clock.clone();
         let max = lock(&self.inner).peripherals.heaters[i].cfg.max_power;
         let mut relay = kiseki_thermal::pid::RelayTune::new(target, max);
@@ -8207,10 +8418,10 @@ impl Machine {
                 ));
             }
             if let Some(r) = relay.result() {
-                return Ok(PidCalibration {
-                    relay: r.map_err(MachineError::Thermal)?,
-                    seconds: clk.elapsed(start).as_secs_f64(),
-                });
+                return Ok((
+                    r.map_err(MachineError::Thermal)?,
+                    clk.elapsed(start).as_secs_f64(),
+                ));
             }
             if duty != Some(d) {
                 duty = Some(d);

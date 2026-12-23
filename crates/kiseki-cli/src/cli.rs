@@ -314,8 +314,8 @@ pub enum ModelCmd {
 /// `heater` verbs.
 #[derive(Subcommand, Debug, Clone, PartialEq)]
 pub enum HeaterCmd {
-    /// Measure a heater for `control "model"`, or `"pid"` with `--pid`
-    /// (several minutes; progress shown live).
+    /// Measure a heater for `control "model"`, or `"pid"` with `--pid`, save
+    /// the result and use it (several minutes; progress shown live).
     #[command(allow_negative_numbers = true)]
     Calibrate {
         /// The heater.
@@ -327,6 +327,15 @@ pub enum HeaterCmd {
         /// PID gains instead of a model; give the temperature you print at.
         #[arg(long, conflicts_with = "fan")]
         pid: bool,
+    },
+    /// Save and use the gains of the heater's last PID calibration: the
+    /// standard ones, or the more aggressive (the heater off).
+    Apply {
+        /// The heater.
+        heater: String,
+        /// The Ziegler-Nichols gains: recover sooner, overshoot more.
+        #[arg(long)]
+        aggressive: bool,
     },
     /// Set a heater's target now, °C (0: off).
     #[command(allow_negative_numbers = true)]
@@ -388,7 +397,7 @@ pub enum ResonanceCmd {
         #[arg(value_enum, ignore_case = true)]
         axis: Option<Axis>,
     },
-    /// Set a shaper of the last result now (run time only, not in the config).
+    /// Use a shaper of the last result from now on, and save it.
     Apply {
         /// The axis.
         #[arg(value_enum, ignore_case = true)]

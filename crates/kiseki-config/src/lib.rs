@@ -87,6 +87,7 @@ pub use thermal::{
 };
 
 pub use kiseki_board::model::Bootloader;
+pub use kiseki_kdl::effective::quoted;
 pub use kiseki_kdl::{Diagnostic, Error, Origin};
 
 pub use kiseki_board::model::Pull;

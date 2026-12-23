@@ -44,6 +44,7 @@ fn config(test: &str, extra: &str) -> PrinterConfig {
     std::fs::create_dir_all(&dir).unwrap();
     let p = dir.join("p.kdl");
     std::fs::write(&p, text).unwrap();
+    let _ = std::fs::remove_file(dir.join("p.saved-data.kdl"));
     PrinterConfig::load(
         &p,
         &LoadOptions {

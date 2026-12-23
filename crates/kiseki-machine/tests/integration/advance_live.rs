@@ -218,7 +218,7 @@ fn straight(
     let runs = m.motion_stats().runs - runs0;
     check_all(m, sim);
     let segs = m.take_captured_segments();
-    let sx = spm(m.config(), Axis::X);
+    let sx = spm(&m.config(), Axis::X);
     let (ei, se) = (e_index(m), e_spm(m));
     let xr = trace(&segs, 0);
     let dir = xr[xr.len() - 1].signum();

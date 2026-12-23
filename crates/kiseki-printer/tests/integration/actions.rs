@@ -64,8 +64,10 @@ impl Rig {
             start: Some([100.0, 100.0, 10.0]),
             ..SimOptions::default()
         });
-        let mut opts =
-            DaemonOptions::new("ender3-skr-mini-test-fixture", Ok(config()), source, &dir);
+        // A calibration here never writes beside the example config.
+        let mut cfg = config();
+        cfg.saved_data = dir.join("saved-data.kdl");
+        let mut opts = DaemonOptions::new("ender3-skr-mini-test-fixture", Ok(cfg), source, &dir);
         opts.job_status_interval = Duration::from_millis(100);
         let daemon = Daemon::spawn(&clock, opts).unwrap();
         let r = Rig {

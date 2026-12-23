@@ -28,6 +28,8 @@ fn config(test: &str, edit: impl Fn(String) -> String) -> PrinterConfig {
     std::fs::create_dir_all(&dir).unwrap();
     let p = dir.join("p.kdl");
     std::fs::write(&p, edit(text)).unwrap();
+    // What an earlier run of the test saved.
+    let _ = std::fs::remove_file(dir.join("p.saved-data.kdl"));
     kiseki_machine::sim::with_model_calibration(
         PrinterConfig::load(
             &p,
@@ -210,7 +212,7 @@ fn calibration_identifies_the_hotend() {
         "calibration ({:.0} s, {} samples): {} (rms {:.3} °C/s)",
         c.seconds,
         c.samples,
-        c.config_text(Some("part")),
+        c.config_text(),
         c.rms
     );
     assert!((c.model.gain / 597.0 - 1.0).abs() < 0.2);
@@ -241,7 +243,7 @@ fn pid_calibration_gives_a_config_that_holds() {
             .into_iter()
             .find(|h| h.name == name)
             .unwrap();
-        assert_eq!((h.target, h.control), (0.0, "bang-bang"), "released");
+        assert_eq!((h.target, h.control), (0.0, "pid"), "off, in force");
         text.push(kiseki_machine::pid_config_text(&c.relay.tyreus_luyben()));
     }
     m.shutdown().unwrap();
@@ -298,6 +300,308 @@ fn pid_calibration_refuses_aborts_and_faults() {
     .unwrap_err();
     println!("sensor off: {e}");
     assert!(matches!(m.state(), State::Faulted(_)), "{e}");
+    m.shutdown().unwrap();
+}
+
+/// The config again, as the next start loads it.
+fn again(cfg: &PrinterConfig) -> PrinterConfig {
+    PrinterConfig::load(
+        &cfg.file,
+        &LoadOptions {
+            board_dirs: vec![root().join("configs/boards")],
+            ..Default::default()
+        },
+    )
+    .unwrap()
+}
+
+fn control_of(cfg: &PrinterConfig, heater: &str) -> kiseki_config::ControlConfig {
+    let h = cfg.heaters.iter().find(|h| h.name == heater).unwrap();
+    h.control.clone()
+}
+
+fn running(m: &Machine, heater: &str) -> &'static str {
+    let t = m.temperatures();
+    t.iter().find(|h| h.name == heater).unwrap().control
+}
+
+/// A model calibration saves its result and the heater runs with it at
+/// once: from the still warm block it holds 200 °C as a model does, its
+/// monitor quiet. The next start has the same control.
+#[test]
+fn a_calibrated_model_is_saved_and_in_force() {
+    let cfg = config("saved-model", |t| t);
+    let (m, _sim) = up(&cfg);
+    let c = m.calibrate_heater("hotend", 220.0, Some("part")).unwrap();
+    assert_eq!(c.saved.as_ref(), Ok(&cfg.saved_data));
+    let text = std::fs::read_to_string(&cfg.saved_data).unwrap();
+    assert!(
+        text.ends_with(&format!(
+            "\nheater \"hotend\" {{\n    depends-on heater \"hotend\"\n    depends-on fan \"part\"\n    {}\n}}\n",
+            c.config_text()
+        )),
+        "{text}"
+    );
+    assert_eq!(
+        (running(&m, "hotend"), running(&m, "bed")),
+        ("model", "bang-bang")
+    );
+    let h = &m.temperatures()[0];
+    assert_eq!(h.target, 0.0);
+    let new = control_of(&m.config(), "hotend");
+    assert!(matches!(new, kiseki_config::ControlConfig::Model { .. }));
+    m.set_temperature("hotend", 200.0).unwrap();
+    m.wait_temperature("hotend", TempWait::for_heater(false))
+        .unwrap();
+    let (_, lo, hi) = watch(&m, 200.0, 100.0);
+    assert!(lo > 199.0 && hi < 201.0, "{lo} {hi}");
+    // Its fan is compensated too.
+    m.set_fan("part", 1.0).unwrap();
+    let (_, lo, _) = watch(&m, 60.0, 0.0);
+    assert!(lo > 198.5, "{lo}");
+    m.shutdown().unwrap();
+
+    let next = again(&cfg);
+    assert_eq!(control_of(&next, "hotend"), new);
+    let (m, _sim) = up(&next);
+    assert_eq!(running(&m, "hotend"), "model");
+    m.shutdown().unwrap();
+}
+
+/// The gains of a PID run: the standard ones are saved, the aggressive
+/// ones and the standard ones again on request; refused while the heater
+/// is on, and nothing changes when the file cannot be written.
+#[test]
+fn pid_gains_are_saved_and_switched() {
+    let cfg = config("saved-pid", |t| t);
+    let (m, _sim) = up(&cfg);
+    let c = m
+        .calibrate_heater_pid("hotend", 210.0, &mut |_| {}, &|| false)
+        .unwrap();
+    assert_eq!(c.saved.as_ref(), Ok(&cfg.saved_data));
+    let (tl, zn) = (c.relay.tyreus_luyben(), c.relay.ziegler_nichols());
+    let standard = control_of(&m.config(), "hotend");
+    assert_eq!(control_of(&again(&cfg), "hotend"), standard);
+    for (gains, other) in [(&zn, false), (&tl, true)] {
+        m.save_heater_pid("hotend", gains).unwrap();
+        let now = control_of(&m.config(), "hotend");
+        assert_eq!(now == standard, other);
+        assert_eq!(control_of(&again(&cfg), "hotend"), now);
+        let text = std::fs::read_to_string(&cfg.saved_data).unwrap();
+        assert!(text.contains(&kiseki_machine::pid_config_text(gains)));
+        assert_eq!(text.matches("control").count(), 1, "{text}");
+    }
+    m.save_heater_pid("hotend", &zn).unwrap();
+    m.set_temperature("hotend", 210.0).unwrap();
+    let e = m.save_heater_pid("hotend", &tl).unwrap_err().to_string();
+    assert!(e.contains("turn it off first"), "{e}");
+    let (max, lo, hi) = watch(&m, 300.0, 200.0);
+    println!("aggressive: max {max:.2}, band {lo:.2}..{hi:.2}");
+    assert!(max < 214.0 && lo > 209.0 && hi < 211.0, "{max} {lo} {hi}");
+    m.set_temperature("hotend", 0.0).unwrap();
+    // Gains the config refuses.
+    let weak = kiseki_machine::PidGains { kp: 0.01, ..tl };
+    let e = m.save_heater_pid("hotend", &weak).unwrap_err().to_string();
+    assert!(e.contains("max-power"), "{e}");
+    let before = control_of(&m.config(), "hotend");
+    std::fs::remove_file(&cfg.saved_data).unwrap();
+    std::fs::create_dir(&cfg.saved_data).unwrap();
+    assert!(m.save_heater_pid("hotend", &tl).is_err());
+    std::fs::remove_dir(&cfg.saved_data).unwrap();
+    assert_eq!(control_of(&m.config(), "hotend"), before);
+    // The heater is free again.
+    m.set_temperature("hotend", 30.0).unwrap();
+    m.shutdown().unwrap();
+}
+
+/// A calibration that cannot save its result does not start; one whose
+/// save fails at the end gives the result, says why, and leaves the
+/// heater's control as it was.
+#[test]
+fn a_calibration_that_cannot_save_changes_nothing() {
+    let cfg = config("saved-fails", |t| t);
+    let (m, _sim) = up(&cfg);
+    let old = control_of(&cfg, "hotend");
+    std::fs::write(&cfg.saved_data, "heater \"hotend\" {").unwrap();
+    for pid in [false, true] {
+        let mut lines = 0;
+        let mut progress = |_: &str| lines += 1;
+        let e = if pid {
+            m.calibrate_heater_pid("hotend", 200.0, &mut progress, &|| false)
+                .map(|_| ())
+        } else {
+            m.calibrate_heater_with("hotend", 200.0, None, &mut progress, &|| false)
+                .map(|_| ())
+        }
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains("not valid KDL"), "{e}");
+        assert_eq!(lines, 0, "nothing started");
+    }
+    m.clock().sleep(Duration::from_secs(5));
+    assert!(temp(&m, "hotend") < 25.0, "nothing heated");
+    std::fs::remove_file(&cfg.saved_data).unwrap();
+    // The file's place is taken while it runs.
+    let c = m
+        .calibrate_heater_pid("hotend", 200.0, &mut |_| {}, &|| {
+            let _ = std::fs::create_dir(&cfg.saved_data);
+            false
+        })
+        .unwrap();
+    let why = c.saved.unwrap_err();
+    assert!(why.contains("cannot read the saved data"), "{why}");
+    assert_eq!(running(&m, "hotend"), "bang-bang");
+    assert_eq!(control_of(&m.config(), "hotend"), old);
+    assert_eq!(m.temperatures()[0].target, 0.0);
+    std::fs::remove_dir(&cfg.saved_data).unwrap();
+    m.shutdown().unwrap();
+}
+
+/// An abort, a halt and a fault in a run, by either method, save nothing
+/// and leave the control as it was.
+#[test]
+fn an_ended_calibration_saves_nothing() {
+    for pid in [false, true] {
+        let cfg = config(&format!("saved-ended-{pid}"), |t| t);
+        let old = control_of(&cfg, "hotend");
+        for end in ["abort", "halt", "sensor"] {
+            let (m, sim) = up(&cfg);
+            let clk = m.clock().clone();
+            let t0 = clk.now();
+            let done = std::cell::Cell::new(false);
+            let stop = || {
+                if !done.get() && clk.elapsed(t0) > Duration::from_secs(20) {
+                    done.set(true);
+                    match end {
+                        "abort" => m.abort(),
+                        "halt" => m.halt("test"),
+                        _ => {
+                            sim.device(0).thermal().lock().unwrap().plants[HOTEND_PLANT].detached =
+                                true;
+                        }
+                    }
+                }
+                false
+            };
+            let r = if pid {
+                m.calibrate_heater_pid("hotend", 200.0, &mut |_| {}, &stop)
+                    .map(|_| ())
+            } else {
+                m.calibrate_heater_with("hotend", 200.0, None, &mut |_| {}, &stop)
+                    .map(|_| ())
+            };
+            println!("{end}: {}", r.unwrap_err());
+            assert_eq!(matches!(m.state(), State::Faulted(_)), end != "abort");
+            assert!(!cfg.saved_data.exists(), "{end}");
+            assert_eq!(control_of(&m.config(), "hotend"), old);
+            assert_eq!(running(&m, "hotend"), "bang-bang");
+            clk.sleep(Duration::from_millis(2100));
+            assert!(!heater_on(&sim, HOTEND), "{end}");
+            let _ = m.shutdown();
+        }
+    }
+}
+
+/// A target queued before a calibration does not heat after it, whether it
+/// comes due in the run (a 20 s dwell) or after it, and whether the run is
+/// aborted, not saved or saved. One set after the run does.
+#[test]
+fn a_target_queued_before_a_calibration_does_not_outlive_it() {
+    for (how, dwell) in [
+        ("abort", 20),
+        ("abort", 60),
+        ("unsaved", 20),
+        ("saved", 250),
+    ] {
+        let cfg = config(&format!("queued-{how}-{dwell}"), |t| t);
+        let _ = std::fs::remove_dir(&cfg.saved_data);
+        let (m, sim) = up(&cfg);
+        m.enable().unwrap();
+        m.queue_dwell(Duration::from_secs(dwell)).unwrap();
+        m.queue_temperature("hotend", 180.0).unwrap();
+        let clk = m.clock().clone();
+        let t0 = clk.now();
+        let r = m.calibrate_heater_pid("hotend", 200.0, &mut |_| {}, &|| {
+            if how == "unsaved" {
+                let _ = std::fs::create_dir(&cfg.saved_data);
+            }
+            how == "abort" && clk.elapsed(t0) > Duration::from_secs(40)
+        });
+        let ran = clk.elapsed(t0).as_secs();
+        assert_eq!(ran > dwell, dwell == 20, "{how} {dwell}: ran {ran} s");
+        match (how, r) {
+            ("abort", Err(e)) => assert!(e.to_string().contains("the heater is off"), "{e}"),
+            ("unsaved", Ok(c)) => assert!(c.saved.is_err()),
+            ("saved", Ok(c)) => assert!(c.saved.is_ok()),
+            (_, r) => panic!("{how}: {r:?}"),
+        }
+        assert_eq!(m.temperatures()[0].target, 0.0, "{how} {dwell}");
+        clk.sleep(Duration::from_secs(3));
+        // Past the point where the queued target comes due.
+        while clk.elapsed(t0) < Duration::from_secs(dwell + 30) {
+            assert_eq!(m.temperatures()[0].target, 0.0, "{how} {dwell}");
+            assert!(!heater_on(&sim, HOTEND), "{how} {dwell}");
+            clk.sleep(Duration::from_secs(1));
+        }
+        assert_eq!(m.state(), State::Ready);
+        m.queue_temperature("hotend", 100.0).unwrap();
+        clk.sleep(Duration::from_secs(5));
+        assert_eq!(m.temperatures()[0].target, 100.0, "{how} {dwell}");
+        m.shutdown().unwrap();
+        let _ = std::fs::remove_dir(&cfg.saved_data);
+    }
+}
+
+/// A fan whose name needs escapes in KDL is the fan of the saved model.
+#[test]
+fn a_model_is_saved_with_a_fan_name_that_needs_escapes() {
+    let cfg = config("fan-name", |t| t.replace("\"part\"", r#""a\\b""#));
+    let (m, _sim) = up(&cfg);
+    let c = m.calibrate_heater("hotend", 220.0, Some("a\\b")).unwrap();
+    assert_eq!(c.saved.as_ref(), Ok(&cfg.saved_data));
+    assert!(
+        c.config_text().contains(r#" fan "a\\b";"#),
+        "{}",
+        c.config_text()
+    );
+    assert_eq!(
+        control_of(&again(&cfg), "hotend"),
+        control_of(&m.config(), "hotend")
+    );
+    m.shutdown().unwrap();
+}
+
+/// A saved shaper is in force and is what the next start has; a write that
+/// fails leaves the one before.
+#[test]
+fn a_saved_shaper_is_in_force_after_a_restart() {
+    use kiseki_config::{Axis, ShaperConfig, ShaperKind};
+    let cfg = config("saved-shaper", |t| t);
+    let (m, _sim) = up(&cfg);
+    let s = |frequency| ShaperConfig {
+        kind: ShaperKind::Mzv,
+        frequency,
+        damping: 0.0812,
+    };
+    let file = m.save_input_shaper(Axis::X, &s(47.93)).unwrap();
+    assert_eq!(file, cfg.saved_data);
+    let now = m.shaping().x.unwrap();
+    // As the config line has it.
+    assert_eq!((now.frequency, now.damping), (47.9, 0.08));
+    assert_eq!(m.config().axis(Axis::X).input_shaper, Some(now));
+    assert_eq!(again(&cfg).axis(Axis::X).input_shaper, Some(now));
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    assert!(m.save_input_shaper(Axis::X, &s(60.0)).is_err());
+    std::fs::remove_dir(&file).unwrap();
+    // The write itself fails: the temporary file's place is taken.
+    let tmp = file.with_file_name("p.saved-data.kdl.tmp");
+    std::fs::create_dir(&tmp).unwrap();
+    let e = m.save_input_shaper(Axis::X, &s(60.0)).unwrap_err();
+    std::fs::remove_dir(&tmp).unwrap();
+    assert!(e.to_string().contains("the shaper is as before"), "{e}");
+    assert_eq!(m.shaping().x, Some(now));
+    assert_eq!(m.config().axis(Axis::X).input_shaper, Some(now));
     m.shutdown().unwrap();
 }
 

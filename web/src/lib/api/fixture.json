@@ -135,6 +135,8 @@
       "gcode.batch",
       "machine.endstops",
       "heater.calibrate",
+      "heater.last",
+      "heater.apply",
       "probe.at",
       "mesh.get",
       "macros.list",
@@ -749,7 +751,7 @@
   },
   "requests": {
     "accel.data": {
-      "id": 52,
+      "id": 54,
       "method": "accel.data",
       "params": {
         "count": 4096,
@@ -759,7 +761,7 @@
       }
     },
     "accel.record": {
-      "id": 51,
+      "id": 53,
       "method": "accel.record",
       "params": {
         "accel": "toolhead",
@@ -774,7 +776,7 @@
       "params": {}
     },
     "driver.reg.read": {
-      "id": 58,
+      "id": 60,
       "method": "driver.reg.read",
       "params": {
         "motor": "stepper-x",
@@ -782,7 +784,7 @@
       }
     },
     "driver.reg.write": {
-      "id": 59,
+      "id": 61,
       "method": "driver.reg.write",
       "params": {
         "motor": "stepper-x",
@@ -818,19 +820,19 @@
       "params": {}
     },
     "ext.data_dir": {
-      "id": 66,
+      "id": 68,
       "method": "ext.data_dir",
       "params": {}
     },
     "ext.restart": {
-      "id": 57,
+      "id": 59,
       "method": "ext.restart",
       "params": {
         "plugin": "tune"
       }
     },
     "ext.state.set": {
-      "id": 67,
+      "id": 69,
       "method": "ext.state.set",
       "params": {
         "values": {
@@ -839,7 +841,7 @@
       }
     },
     "factors.set": {
-      "id": 41,
+      "id": 43,
       "method": "factors.set",
       "params": {
         "flow": 105.0,
@@ -886,7 +888,7 @@
       }
     },
     "gcode_offset.adjust": {
-      "id": 40,
+      "id": 42,
       "method": "gcode_offset.adjust",
       "params": {
         "x": 0.01,
@@ -895,12 +897,20 @@
       }
     },
     "gcode_offset.set": {
-      "id": 39,
+      "id": 41,
       "method": "gcode_offset.set",
       "params": {
         "x": 0.1,
         "y": -0.2,
         "z": 0.05
+      }
+    },
+    "heater.apply": {
+      "id": 37,
+      "method": "heater.apply",
+      "params": {
+        "gains": "aggressive",
+        "heater": "hotend"
       }
     },
     "heater.calibrate": {
@@ -912,6 +922,11 @@
         "method": "pid",
         "target": 200.0
       }
+    },
+    "heater.last": {
+      "id": 36,
+      "method": "heater.last",
+      "params": {}
     },
     "heater.off_all": {
       "id": 33,
@@ -1032,17 +1047,17 @@
       "params": {}
     },
     "macros.list": {
-      "id": 38,
+      "id": 40,
       "method": "macros.list",
       "params": {}
     },
     "mesh.get": {
-      "id": 37,
+      "id": 39,
       "method": "mesh.get",
       "params": {}
     },
     "motion.moves": {
-      "id": 63,
+      "id": 65,
       "method": "motion.moves",
       "params": {
         "moves": [
@@ -1051,12 +1066,12 @@
       }
     },
     "motion.position": {
-      "id": 56,
+      "id": 58,
       "method": "motion.position",
       "params": {}
     },
     "objects.get": {
-      "id": 44,
+      "id": 46,
       "method": "objects.get",
       "params": {
         "select": {
@@ -1068,12 +1083,12 @@
       }
     },
     "objects.list": {
-      "id": 42,
+      "id": 44,
       "method": "objects.list",
       "params": {}
     },
     "objects.schema": {
-      "id": 43,
+      "id": 45,
       "method": "objects.schema",
       "params": {
         "kinds": [
@@ -1083,7 +1098,7 @@
       }
     },
     "objects.subscribe": {
-      "id": 45,
+      "id": 47,
       "method": "objects.subscribe",
       "params": {
         "min_interval_s": 1.0,
@@ -1093,12 +1108,12 @@
       }
     },
     "objects.unsubscribe": {
-      "id": 46,
+      "id": 48,
       "method": "objects.unsubscribe",
       "params": {}
     },
     "probe.at": {
-      "id": 36,
+      "id": 38,
       "method": "probe.at",
       "params": {
         "x": 100.0,
@@ -1111,7 +1126,7 @@
       "params": {}
     },
     "resonance.apply": {
-      "id": 50,
+      "id": 52,
       "method": "resonance.apply",
       "params": {
         "axis": "x",
@@ -1119,7 +1134,7 @@
       }
     },
     "resonance.check": {
-      "id": 47,
+      "id": 49,
       "method": "resonance.check",
       "params": {
         "accel": "toolhead",
@@ -1130,12 +1145,12 @@
       }
     },
     "resonance.last": {
-      "id": 49,
+      "id": 51,
       "method": "resonance.last",
       "params": {}
     },
     "resonance.measure": {
-      "id": 48,
+      "id": 50,
       "method": "resonance.measure",
       "params": {
         "accel": "toolhead",
@@ -1146,7 +1161,7 @@
       }
     },
     "session.call": {
-      "id": 54,
+      "id": 56,
       "method": "session.call",
       "params": {
         "gcode": "G1 X10 F6000",
@@ -1171,14 +1186,14 @@
       }
     },
     "session.close": {
-      "id": 55,
+      "id": 57,
       "method": "session.close",
       "params": {
         "session": 1
       }
     },
     "session.open": {
-      "id": 53,
+      "id": 55,
       "method": "session.open",
       "params": {}
     },
@@ -1188,7 +1203,7 @@
       "params": {}
     },
     "stage.clear": {
-      "id": 61,
+      "id": 63,
       "method": "stage.clear",
       "params": {
         "motor": "stepper-x",
@@ -1197,7 +1212,7 @@
       }
     },
     "stage.configure": {
-      "id": 60,
+      "id": 62,
       "method": "stage.configure",
       "params": {
         "controls": {
@@ -1211,7 +1226,7 @@
       }
     },
     "stage.set": {
-      "id": 62,
+      "id": 64,
       "method": "stage.set",
       "params": {
         "controls": {
@@ -1227,14 +1242,14 @@
       "params": {}
     },
     "stream.close": {
-      "id": 65,
+      "id": 67,
       "method": "stream.close",
       "params": {
         "stream": 1
       }
     },
     "stream.open": {
-      "id": 64,
+      "id": 66,
       "method": "stream.open",
       "params": {
         "range": 16,
@@ -1663,6 +1678,20 @@
       "y": -0.2,
       "z": 0.04
     },
+    "heater.apply": {
+      "config_text": "control \"pid\" { kp 0.2200; ki 0.040000; kd 0.310; }",
+      "gains": "aggressive",
+      "heater": "hotend",
+      "output": [
+        "hotend: the aggressive gains are in force"
+      ],
+      "pid": {
+        "kd": 0.31,
+        "ki": 0.04,
+        "kp": 0.22
+      },
+      "saved": "/etc/kiseki/ender3.saved-data.kdl"
+    },
     "heater.calibrate": {
       "config_text": "control \"model\" { gain 300; }",
       "heater": "hotend",
@@ -1673,6 +1702,7 @@
         "gain": 300.0,
         "time_constant": 120.0
       },
+      "not_saved": "cannot write",
       "output": [
         "done in 420 s"
       ],
@@ -1692,7 +1722,51 @@
       },
       "rms": 0.05,
       "samples": 1600,
+      "saved": "/etc/kiseki/ender3.saved-data.kdl",
       "seconds": 420.0
+    },
+    "heater.last": {
+      "heaters": [
+        {
+          "cleared": false,
+          "error": "heater calibration aborted; the heater is off",
+          "gains": "standard",
+          "heater": "hotend",
+          "result": {
+            "config_text": "control \"model\" { gain 300; }",
+            "heater": "hotend",
+            "model": {
+              "ambient": 22.0,
+              "dead_time": 4.5,
+              "fan_loss": 0.15,
+              "gain": 300.0,
+              "time_constant": 120.0
+            },
+            "not_saved": "cannot write",
+            "output": [
+              "done in 420 s"
+            ],
+            "pid": {
+              "gains": {
+                "kd": 0.3,
+                "ki": 0.007,
+                "kp": 0.17
+              },
+              "period": 11.1,
+              "swing": 3.5,
+              "ziegler_nichols": {
+                "kd": 0.31,
+                "ki": 0.04,
+                "kp": 0.22
+              }
+            },
+            "rms": 0.05,
+            "samples": 1600,
+            "saved": "/etc/kiseki/ender3.saved-data.kdl",
+            "seconds": 420.0
+          }
+        }
+      ]
     },
     "heater.off_all": {
       "machine": "ready (motors enabled)",
@@ -3994,6 +4068,14 @@
             {
               "method": "heater.calibrate",
               "param": "heater"
+            },
+            {
+              "method": "heater.last",
+              "param": null
+            },
+            {
+              "method": "heater.apply",
+              "param": "heater"
             }
           ]
         },
@@ -6248,8 +6330,9 @@
     "resonance.apply": {
       "axis": "x",
       "output": [
-        "X: zv 47.9 Hz damping 0.08 in force until restart"
+        "X: zv 47.9 Hz damping 0.08 in force and saved"
       ],
+      "saved": "/etc/kiseki/ender3.saved-data.kdl",
       "shaper": {
         "config_line": "input-shaper \"zv\" frequency=47.9 damping=0.08",
         "corner_cut_mm": 0.05,

@@ -29,12 +29,14 @@
 //!   print NAME [--no-wait] | print --run MACRO [KEY=VALUE]... | pause | resume | cancel
 //!   objects | exclude NAME       the running job's labelled objects; cancel one
 //!                                (an exact name or a unique prefix of it)
-//!   heater calibrate H T [FAN]   identify a heater's model (progress shown live)
+//!   heater calibrate H T [FAN|--pid]  measure a heater's model or PID gains, save
+//!                                them and use them (progress shown live)
+//!   heater apply H [--aggressive]  save and use the last PID calibration's gains
 //!   resonance check|measure X|Y [--from HZ] [--to HZ] [--max-accel MM/S2] [--accel NAME]
 //!                                pre-flight (moves nothing) or measure one axis's
 //!                                resonances with the accelerometer (progress shown live)
 //!   resonance last [X|Y] | resonance apply X|Y [zv|mzv|zvd]
-//!                                the last results; set a shaper of one now (until restart)
+//!                                the last results; use a shaper of one and save it
 //!   accel record NAME [--rate HZ] [--range G] [--seconds S] [FILE]
 //!                                record an accelerometer at rest (moves nothing):
 //!                                summary, timing fit, clock models; FILE gets
@@ -1412,7 +1414,34 @@ pub fn run(c: &mut Conn, cmd: &Cmd, out: &mut dyn Write, console: bool) -> Res<u
             for l in &r.output {
                 writeln!(out, "{l}")?;
             }
+            if r.saved.is_none() && r.not_saved.is_none() {
+                writeln!(
+                    out,
+                    "the daemon is older than this ks and has not saved it: put it in the config yourself"
+                )?;
+            }
             writeln!(out, "{}", r.config_text)?;
+            if r.not_saved.is_some() {
+                return Ok(EXIT_FAILED);
+            }
+        }
+        Cmd::Heater {
+            what: HeaterCmd::Apply { heater, aggressive },
+        } => {
+            let r: kiseki_api::HeaterApplyResult = c.call(
+                &Call::HeaterApply(kiseki_api::HeaterApplyParams {
+                    heater: heater.clone(),
+                    gains: if *aggressive {
+                        kiseki_api::HeaterGains::Aggressive
+                    } else {
+                        kiseki_api::HeaterGains::Standard
+                    },
+                }),
+                ignore,
+            )?;
+            for l in &r.output {
+                writeln!(out, "{l}")?;
+            }
         }
         Cmd::Heater {
             what: HeaterCmd::Set { heater, target },

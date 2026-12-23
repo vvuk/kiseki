@@ -193,7 +193,7 @@ Image sizes and their budgets are in "Size" in
 | API object model; macro names from it | tested | [chapter 9](09-host.md) "The object model" |
 | actions that do not wait for the queue (heater and fan targets, factors) | built | [chapter 9](09-host.md) "Typed methods for the panels" |
 | password and API tokens | built | [chapter 9](09-host.md) |
-| saved data (`depends-on`, the eddy calibration) | built | `docs/config.md` "Saved data" |
+| saved data (`depends-on`; the eddy, load cell, heater and input shaper results) | built | `docs/config.md` "Saved data" |
 | the `toolhead` node: extruder, hotend heater and part fan of one toolhead | built: the config node, the machine's active toolhead (E axis, cold-extrusion heater, per-toolhead pressure advance), `T<n>` of the one toolhead, `M104`/`M109 T<n>`, M106 through it; the API's `toolheads.t<n>` with name, tool number and relations, Moonraker's `extruder`/`extruder<n>`, the web, `ks-tui` and `ks-gui` find the hotend and part fan through the toolhead. Tool changing is not built | `docs/config.md` "Toolhead", `docs/host-architecture.md` "The active toolhead", `docs/dev/09-host.md` "The object model" |
 | telemetry, the monitor feed, recordings and replay | built | `docs/monitor.md` |
 | sessions: a series of moves and G-code from one API client (`session.*`, `motion.position`) | built | [chapter 9](09-host.md) |

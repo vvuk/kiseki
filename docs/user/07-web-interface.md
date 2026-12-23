@@ -327,10 +327,10 @@ without a result. The **Emergency stop** halts everything.
 **The result.** Each axis gets a card with the resonances it found, a
 plot of the measured response and the predicted response after each
 shaper, and a table of the shapers with the suggested one marked. The
-config line has a **Copy** button: nothing on the page writes your
-config, so paste it in yourself. **Apply now** beside a shaper puts it
-in force in the running daemon until the daemon restarts, the config is
-reloaded or the session reconnects. It is refused during a print.
+config line has a **Copy** button. **Apply now** beside a shaper uses it
+from then on and saves it in the printer's
+[saved data](03d-your-own-printers-file.md#saved-data); there is nothing
+to paste. It is refused during a print.
 
 If the latest run of an axis gave no result, its card shows why, and
 below it the result of an earlier run if there is one. That result can

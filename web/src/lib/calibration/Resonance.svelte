@@ -267,14 +267,14 @@
           <button data-testid={`copy-${a}`} onclick={() => copy(a, r.config_text, areas[a])}>Copy</button>
           {#if copied[a]?.text === r.config_text}<span class="muted" role="status" data-testid={`copied-${a}`}>{copied[a].said}</span>{/if}
         </div>
-        <p class="muted">Paste the <code>input-shaper</code> line into the <code>axis "{a}"</code> block of your printer config to keep it. Kiseki never writes the config: nothing is saved until you paste it there.</p>
+        <p class="muted">The suggested shaper as it goes into the <code>axis "{a}"</code> block of a printer config.</p>
       </div>
       {#if old}
         <p class="muted" data-testid={`no-apply-${a}`}>Apply is not offered for an earlier run: measure again.</p>
       {:else if r.unresolved}
         <p class="muted" data-testid={`no-apply-${a}`}>Apply is not offered: the resonances were poorly resolved, so no figure backs a shaper. Judge the config line above and paste it by hand if you want it.</p>
       {:else}
-        <p class="muted">Apply now sets that shaper in the running daemon until it restarts, the config is reloaded or the session reconnects; it is refused during a print and never changes the config file.</p>
+        <p class="muted">Apply now uses that shaper from then on and saves it in the printer's saved data, beside the config. It is refused during a print.</p>
       {/if}
       {/if}
     {/if}

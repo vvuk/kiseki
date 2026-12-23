@@ -91,7 +91,8 @@ const NO_TIME: &str = "too little motion is queued to wait for its plugin";
 /// Before a job (`begins`) and after it: what its motion begins with, if the
 /// config has commands that run beside it.
 pub(crate) fn job_starts_with(m: &Machine, begins: bool) {
-    let mut all = m.config().plugins.iter().flat_map(|p| &p.manifest.commands);
+    let cfg = m.config();
+    let mut all = cfg.plugins.iter().flat_map(|p| &p.manifest.commands);
     if all.any(|c| c.during_job) {
         m.begin_motion_with(if begins { STILL_START } else { Duration::ZERO });
     }
@@ -338,8 +339,8 @@ pub fn bind(
     args: &[Arg],
     job: &str,
 ) -> Result<PluginCall, String> {
-    let (p, c) = m
-        .config()
+    let cfg = m.config();
+    let (p, c) = cfg
         .plugin_command(name)
         .ok_or_else(|| format!("{name}: no such plugin command"))?;
     let params = c
@@ -702,7 +703,7 @@ impl Interpreter {
         if crate::macros::called(&m.config().macros, l).is_some() {
             return Ok(None);
         }
-        let run = match parse_line_with(m.config(), l)? {
+        let run = match parse_line_with(&m.config(), l)? {
             Some(Command::Arc {
                 xyz,
                 e,
@@ -749,7 +750,7 @@ impl Interpreter {
     /// Whether a line may wait on the machine (a macro may hold any line).
     fn line_waits(&self, m: &Machine, l: &str) -> bool {
         crate::macros::called(&m.config().macros, l).is_some()
-            || matches!(parse_line_with(m.config(), l), Ok(Some(c))
+            || matches!(parse_line_with(&m.config(), l), Ok(Some(c))
                 if crate::job::flushes(&c) || matches!(c, Command::TemperatureWait { .. }))
     }
 

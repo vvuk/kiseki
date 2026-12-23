@@ -1064,7 +1064,7 @@ fn apply_is_about_the_result_shown() {
     assert_eq!(r.reads, before + 1, "the results read again as it is asked");
     assert_eq!(
         r.g.app().global::<ui::Ask>().get_text().as_str(),
-        "Use MZV 52.4 Hz on X until a restart or reload? Not saved."
+        "Use MZV 52.4 Hz on X from now on? It is saved."
     );
     // The same result read again: the question stays.
     r.msg(SessionUi::Resonance(Box::new(cal::resonance_x(

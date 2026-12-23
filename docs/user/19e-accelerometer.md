@@ -148,7 +148,7 @@ zv       47.9     0.08       <1 %        7 %   10.5 ms  0.052 mm  <- suggested
 mzv      47.8     0.08       <1 %        4 %   15.7 ms  0.079 mm
 zvd      47.9     0.08       <1 %       <1 %   20.9 ms  0.105 mm
 40971 samples, 0 lost, 0 FIFO overflows, alignment within 1.6 ms, scale 1.00
-put this in the config (or `resonance apply` to try it until restart):
+not in force yet: `resonance apply x` uses the suggested shaper and saves it. As config text:
 axis "x" { input-shaper "zv" frequency=47.9 damping=0.08 }   // measured, remaining vibration under 1 %, at most 7 % if the resonances are up to 5 % off
 ```
 
@@ -170,25 +170,24 @@ smaller.
 
 ### Keeping it
 
-Paste the `input-shaper` line into the `axis` node of your config, then
-`ks reload`. To try a shaper first without editing:
+A measurement changes nothing by itself. To use a shaper:
 
 ```sh
 ks resonance apply x          # the suggested one
 ks resonance apply x mzv      # or another type
 ```
 
-`apply` sets the shaper now, until the daemon restarts, the config is
-reloaded or the session reconnects. It never changes your config file,
-and it is refused during a print. It uses the latest measurement of the
-axis:
+`apply` uses the shaper from then on and saves it in the
+[saved data](03d-your-own-printers-file.md#saved-data), so it is still
+there after a restart. It never changes your own config file, and it is
+refused during a print. It uses the latest measurement of the axis:
 
 * If that measurement gave no result, because it was stopped or refused,
   `apply` is refused. It does not fall back to an older one; measure
   again.
 * If the resonances were poorly resolved, no figure backs the suggestion
   and `apply` is refused. Judge the line that `resonance last` shows, and
-  paste it yourself if you want it.
+  write it into your config yourself if you want it.
 * If no shaper reaches the 10 % target, `apply` sets the best one and says
   that it is above the target, with its figures.
 
@@ -250,7 +249,7 @@ empty where there is no value.
 | `ks resonance check X\|Y` | Says what a measurement would do. Nothing moves. |
 | `ks resonance measure X\|Y` | Measures one axis and suggests a shaper. |
 | `ks resonance last [X\|Y]` | Shows the latest results again. |
-| `ks resonance apply X\|Y [SHAPER]` | Uses a measured shaper until the next restart. |
+| `ks resonance apply X\|Y [SHAPER]` | Uses a measured shaper from now on and saves it. |
 | `SET_INPUT_SHAPER` | Sets a shaper by hand ([Motion tuning](11-supported-gcode.md#motion-tuning)). |
 
 In the console, type the `accel` and `resonance` commands without `ks`

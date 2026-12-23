@@ -83,7 +83,7 @@ not move the reference and the board keeps no step history.
 | firmware image | built for a chip, with options from a menu; the host assigns pins at start | built for one board from its *board file*, with the printer config's device id and options: `ks-fw build --config printer.kdl --device main` |
 | pins in the config | the chip's pin names | the board's names (`main:X`, `main:HE0`); chip pins, polarities and pull-ups live in `configs/boards/<id>.board.kdl`, shared by firmware and host |
 | config format | `printer.cfg`, sections of `key: value` | KDL with `include`; an including file gives only what it changes and can `remove` any node |
-| calibration results | written back into the config by a save command | saved at once to `<printer>.saved-data.kdl`, loaded after the config; each result records what it was made with and is skipped when that changes. The eddy probe calibration is saved this way; the heater fit prints a block to paste. |
+| calibration results | written back into the config by a save command | saved at once to `<printer>.saved-data.kdl`, loaded after the config; each result records what it was made with and is skipped when that changes. The eddy probe calibration, a heater's model or PID gains and an applied input shaper are saved this way. |
 | flashing | per-board procedures, or Katapult's tool | `ks-fw flash`, with its own clients for Katapult (USB, CAN), the RP2040 ROM and a debug probe. It refuses a board whose motors are moving or enabled, and succeeds only when the board answers with the new build hash. |
 
 ## Host and API

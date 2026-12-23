@@ -333,10 +333,10 @@ together, so look at what the toolhead does:
 | PID values | No. [Measure them again](09-calibration.md#pid-instead-of-a-model). |
 | bed mesh | No. Kiseki keeps no mesh: measure one at the start of each print. |
 
-There is no `SAVE_CONFIG`. The eddy probe's calibration and the load
-cell's delay are saved by themselves in a
-[file beside your config](03d-your-own-printers-file.md#saved-data). Every
-other result is printed as a line that you paste into the config.
+There is no `SAVE_CONFIG`. The eddy probe's calibration, the load cell's
+delay, a heater's calibration and an input shaper you apply are saved by
+themselves in a
+[file beside your config](03d-your-own-printers-file.md#saved-data).
 
 ## Slicer and macros
 

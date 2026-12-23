@@ -46,6 +46,43 @@ fn motors() -> driver::MotorsEvent {
 /// `t_s` of the fixture's state document.
 const STATE_T: f64 = 12.5;
 
+/// A calibration's result.
+fn heater_result() -> HeaterCalibrateResult {
+    HeaterCalibrateResult {
+        heater: "hotend".into(),
+        model: Some(HeaterModel {
+            gain: 300.0,
+            time_constant: 120.0,
+            dead_time: 4.5,
+            fan_loss: 0.15,
+            ambient: 22.0,
+        }),
+        rms: Some(0.05),
+        // Every field, for the shape: a real result has the
+        // fields of one method.
+        pid: Some(kiseki_api::HeaterPid {
+            gains: kiseki_api::HeaterPidGains {
+                kp: 0.17,
+                ki: 0.007,
+                kd: 0.3,
+            },
+            ziegler_nichols: kiseki_api::HeaterPidGains {
+                kp: 0.22,
+                ki: 0.04,
+                kd: 0.31,
+            },
+            period: 11.1,
+            swing: 3.5,
+        }),
+        seconds: 420.0,
+        samples: Some(1600),
+        saved: Some("/etc/kiseki/ender3.saved-data.kdl".into()),
+        not_saved: Some("cannot write".into()),
+        config_text: "control \"model\" { gain 300; }".into(),
+        output: vec!["done in 420 s".into()],
+    }
+}
+
 fn job_status() -> JobStatus {
     JobStatus {
         name: "benchy.gcode".into(),
@@ -863,6 +900,11 @@ fn fixture() -> Value {
             // refuses a fan with it).
             method: kiseki_api::HeaterCalibrateMethod::Pid,
         }),
+        Call::HeaterLast,
+        Call::HeaterApply(HeaterApplyParams {
+            heater: "hotend".into(),
+            gains: HeaterGains::Aggressive,
+        }),
         Call::ProbeAt(ProbeAtParams { x: 100.0, y: 120.5 }),
         Call::MeshGet,
         Call::MacrosList,
@@ -1139,36 +1181,27 @@ fn fixture() -> Value {
                     "endstop X (main:X-STOP, MCU pull up, board pull none): high -> open".into(),
                 ],
             }),
-            Call::HeaterCalibrate(_) => serde_json::to_value(HeaterCalibrateResult {
+            Call::HeaterCalibrate(_) => serde_json::to_value(heater_result()),
+            Call::HeaterLast => serde_json::to_value(HeaterLastResult {
+                heaters: vec![HeaterLast {
+                    heater: "hotend".into(),
+                    result: Some(heater_result()),
+                    error: Some("heater calibration aborted; the heater is off".into()),
+                    gains: Some(HeaterGains::Standard),
+                    cleared: false,
+                }],
+            }),
+            Call::HeaterApply(_) => serde_json::to_value(HeaterApplyResult {
                 heater: "hotend".into(),
-                model: Some(HeaterModel {
-                    gain: 300.0,
-                    time_constant: 120.0,
-                    dead_time: 4.5,
-                    fan_loss: 0.15,
-                    ambient: 22.0,
-                }),
-                rms: Some(0.05),
-                // Every field, for the shape: a real result has the
-                // fields of one method.
-                pid: Some(kiseki_api::HeaterPid {
-                    gains: kiseki_api::HeaterPidGains {
-                        kp: 0.17,
-                        ki: 0.007,
-                        kd: 0.3,
-                    },
-                    ziegler_nichols: kiseki_api::HeaterPidGains {
-                        kp: 0.22,
-                        ki: 0.04,
-                        kd: 0.31,
-                    },
-                    period: 11.1,
-                    swing: 3.5,
-                }),
-                seconds: 420.0,
-                samples: Some(1600),
-                config_text: "control \"model\" { gain 300; }".into(),
-                output: vec!["done in 420 s".into()],
+                gains: HeaterGains::Aggressive,
+                pid: HeaterPidGains {
+                    kp: 0.22,
+                    ki: 0.04,
+                    kd: 0.31,
+                },
+                config_text: "control \"pid\" { kp 0.2200; ki 0.040000; kd 0.310; }".into(),
+                saved: "/etc/kiseki/ender3.saved-data.kdl".into(),
+                output: vec!["hotend: the aggressive gains are in force".into()],
             }),
             Call::AccelRecord(_) => {
                 let fit = AccelFitInfo {
@@ -1346,7 +1379,8 @@ fn fixture() -> Value {
             Call::ResonanceApply(_) => serde_json::to_value(ResonanceApplyResult {
                 axis: "x".into(),
                 shaper: res_candidate(),
-                output: vec!["X: zv 47.9 Hz damping 0.08 in force until restart".into()],
+                saved: Some("/etc/kiseki/ender3.saved-data.kdl".into()),
+                output: vec!["X: zv 47.9 Hz damping 0.08 in force and saved".into()],
             }),
             Call::ProbeAt(_) => serde_json::to_value(ProbeAtResult {
                 nozzle: [100.0, 120.5],

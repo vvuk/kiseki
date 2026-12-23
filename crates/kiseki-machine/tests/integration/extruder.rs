@@ -80,8 +80,9 @@ fn print(m: &Machine, c: [f64; 2], r: f64, chords: usize, layers: usize) -> usiz
 }
 
 fn e_spm(m: &Machine) -> f64 {
-    let x = m.config().extruder().unwrap();
-    m.config().steppers[x.steppers[0]].steps_per_mm()
+    let cfg = m.config();
+    let x = cfg.extruder().unwrap();
+    cfg.steppers[x.steppers[0]].steps_per_mm()
 }
 
 fn check_all(m: &Machine, sim: &SimPrinter) {

@@ -57,7 +57,7 @@ fn bring_up(cfg: &PrinterConfig, so: &SimOptions) -> (Machine, SimPrinter) {
 fn near(m: &Machine, t: [f64; 3]) {
     let p = m.position().toolhead.map(|v| v.unwrap());
     for a in Axis::ALL {
-        let one = 1.0 / spm(m.config(), a) + 1e-9;
+        let one = 1.0 / spm(&m.config(), a) + 1e-9;
         assert!(
             (p[a.index()] - t[a.index()]).abs() <= one,
             "{a}: {p:?} vs {t:?}"
@@ -90,7 +90,7 @@ fn check_at(m: &Machine, sim: &SimPrinter, t: [f64; 3], slack: [f64; 3]) {
     for a in Axis::ALL {
         let i = a.index();
         // The motor grid is offset by the (fractional) homing reference.
-        let one = 1.0 / spm(m.config(), a) + 1e-9;
+        let one = 1.0 / spm(&m.config(), a) + 1e-9;
         assert!(
             (p.toolhead[i].unwrap() - t[i]).abs() <= one,
             "{a}: host {} vs target {}",
@@ -125,7 +125,7 @@ fn home_all(m: &Machine, sim: &SimPrinter) -> [f64; 3] {
         let slow = &r.approaches[1];
         let tick = 1.0 / 10_000.0; // one 0.5-scale motion tick (100 µs)
         slack[r.axis.index()] =
-            slow.uncertainty + 1.0 / spm(m.config(), r.axis) + slow.speed * tick;
+            slow.uncertainty + 1.0 / spm(&m.config(), r.axis) + slow.speed * tick;
         println!(
             "home {}: fast shift {:+.4} mm, slow shift {:+.4} mm, overshoot {:.4} mm, uncertainty {:.6} mm, latency {:?}",
             r.axis,

@@ -948,8 +948,9 @@ fn tools_text(m: &Machine) -> String {
 
 /// The toolhead with tool number `tool`, or the refusal naming the tools
 /// that exist (`T<n>`, `M104 T<n>`; user decision 2026-12-19).
-fn toolhead_of(m: &Machine, tool: u32) -> Result<&kiseki_config::ToolheadConfig, MachineError> {
-    m.config().toolhead_of_tool(tool).ok_or_else(|| {
+fn toolhead_of(m: &Machine, tool: u32) -> Result<kiseki_config::ToolheadConfig, MachineError> {
+    let cfg = m.config();
+    cfg.toolhead_of_tool(tool).cloned().ok_or_else(|| {
         MachineError::Refused(format!("tool {tool} is not configured ({})", tools_text(m)))
     })
 }
@@ -3602,7 +3603,7 @@ impl Interpreter {
             })?;
             return self.run_macro(m, def, &args, line_no);
         }
-        let Some(c) = plugin::parse_line_with(m.config(), line)
+        let Some(c) = plugin::parse_line_with(&m.config(), line)
             .map_err(|msg| GcodeError::Parse { line: line_no, msg })?
         else {
             return Ok(None);

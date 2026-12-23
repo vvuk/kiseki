@@ -2275,6 +2275,8 @@ fn methods_of(kind: Kind) -> Vec<MethodRef> {
             m("heater.set_target", Some("heater")),
             m("heater.off_all", None),
             m("heater.calibrate", Some("heater")),
+            m("heater.last", None),
+            m("heater.apply", Some("heater")),
         ],
         Kind::Fan => vec![m("fan.set", Some("fan"))],
         Kind::Job => vec![

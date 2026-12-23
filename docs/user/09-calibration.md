@@ -31,13 +31,13 @@ The ringing tower and the pressure-advance tower are test prints made by
 macros, and [Macros](12-macros.md) describes both.
 
 The procedures differ in where their result goes. The eddy probe
-calibration and the load cell's delay are saved by the printer, in the
-config's *saved data*: a file
+calibration, the load cell's delay, a heater's calibration and an input
+shaper you apply are saved by the printer, in the config's *saved data*: a file
 `<printer>.saved-data.kdl` beside the printer config, loaded after it, so
 that its values win. Under `--sim` the file is
 `$TMPDIR/kiseki-sim-<printer>.saved-data.kdl` instead. You never have to
-edit it, though you may. The other procedures print a line or a block of
-config text, and you paste it into your config yourself. The
+edit it, though you may. There is nothing to paste. A value you read off a
+test print (the towers) you write into your config yourself. The
 [config reference](../config.md#board-and-include-search), "Saved data",
 describes the file in full.
 
@@ -70,7 +70,7 @@ time, then holds that level for at least 60 s. With a fan named, it holds
 the level once more with the fan at full. The safety rules of the
 firmware and the host stay active throughout.
 
-*Reading the result.* At the end it prints the block for the config. On
+*Reading the result.* At the end it prints what it measured. On
 the simulated Ender 3:
 
 ```text
@@ -80,7 +80,7 @@ calibrating hotend at 210 °C (several minutes; abort ends it with the heater of
 [heater-calibrate] heater-calibrate: reached 134.8 °C after 50 s; coasting
 [heater-calibrate] heater-calibrate: holding 134.8 °C for 60 s
 [heater-calibrate] heater-calibrate: holding 134.8 °C for 60 s with the fan at full
-done in 195 s (778 samples, rms 0.039 °C/s); put this in heater "hotend":
+done in 195 s (778 samples, rms 0.039 °C/s); heater "hotend" now runs with this, saved to /home/pi/printer.saved-data.kdl:
     control "model" { gain 607; time-constant 230; dead-time 1.7; fan-loss 0.51; ambient 22; fan "part"; }
 ```
 
@@ -91,15 +91,22 @@ more heat the heater loses with the fan at full than in still air: 0.51
 means 51 % more. `rms` says how closely the model follows the measured
 heating rate.
 
-*Keeping it.* Paste the `control "model"` line into the heater's node in
-your config, then `ks reload`. The result is not saved for you.
+*Keeping it.* The result is saved in the
+[saved data](03d-your-own-printers-file.md#saved-data) and the heater uses
+it from then on, also after a restart. The heater is off at the end. If
+the file cannot be written, the calibration is refused before it heats.
+If the save fails at the end, `ks` says why, prints the result and exits
+1, and the heater keeps the control it had.
 
 *What it refuses.* A heater that is not cold and steady is refused with
 "calibration needs a steady reading to start from (let the heater cool
 down)". A target above `max-target`, an unknown fan and a fan set by a
 rule are refused before anything heats. While the calibration runs, its
 heater and its fan cannot be set by any other command. `ks abort` ends it
-and leaves the heater off. A fault or an emergency stop ends it too.
+and leaves the heater off. A fault or an emergency stop ends it too. A
+run that is ended saves nothing, unless the stop comes just as it
+finishes: then the result may be saved, with the heater off. A target
+that was still waiting in the queue when the run ended is dropped.
 [`docs/thermal.md`](../thermal.md), "Calibration (model identification)",
 describes the fit.
 
@@ -128,16 +135,25 @@ calibrating hotend at 210 °C (several minutes; abort ends it with the heater of
 [heater-calibrate] heater-calibrate: cycle 2: 11.0 s, swing 3.5 °C
 [heater-calibrate] heater-calibrate: cycle 3: 11.0 s, swing 3.4 °C
 [heater-calibrate] heater-calibrate: cycle 4: 11.3 s, swing 3.5 °C
-more aggressive (Ziegler-Nichols: recovers sooner, overshoots more):
+more aggressive (Ziegler-Nichols: recovers sooner, overshoots more; `ks heater apply hotend --aggressive` uses them):
     control "pid" { kp 0.2208; ki 0.039847; kd 0.306; }
-done in 134 s (period 11.1 s, swing 3.5 °C); put this in heater "hotend":
+done in 134 s (period 11.1 s, swing 3.5 °C); heater "hotend" now runs with this, saved to /home/pi/printer.saved-data.kdl:
     control "pid" { kp 0.1673; ki 0.006861; kd 0.294; }
 ```
 
-Paste the last line in place of the heater's `control`, then `ks reload`.
-It hardly overshoots. If the temperature then sags too long when the fan
-starts, try the more aggressive line above it, which comes from the same
-measurement. The gains are for a duty of 0 to 1; gains from another
+The last line is saved and in force, as for a model. It hardly
+overshoots. If the temperature then sags too long when the fan starts, try
+the more aggressive gains from the same measurement:
+
+```sh
+ks heater apply hotend --aggressive
+ks heater apply hotend               # back to the standard ones
+```
+
+Each saves its gains and uses them at once. The heater must be off, and it
+is refused during a print. It takes the heater's latest calibration: after
+a restart of the daemon, a reconnect or a reload that changed the config,
+calibrate again. The gains are for a duty of 0 to 1; gains from another
 firmware do not fit. Do not lower `kp` far below the measured value: a
 weak control heats at part power, at which Kiseki cannot tell that the
 sensor has come loose. The config refuses a `kp` below 0.05 times

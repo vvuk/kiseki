@@ -230,7 +230,7 @@
       "mzv      47.8     0.08       <1 %        4 %   15.7 ms  0.079 mm",
       "zvd      48.0     0.08       <1 %       <1 %   20.9 ms  0.105 mm",
       "40987 samples, 0 lost, 0 FIFO overflows, alignment within 1.5 ms, scale 1.00",
-      "put this in the config (or `resonance apply` to try it until restart):"
+      "not in force yet: `resonance apply x` uses the suggested shaper and saves it. As config text:"
      ],
      "overflows": 0,
      "plot": {
@@ -795,7 +795,7 @@
         "mzv      47.8     0.08       <1 %        4 %   15.7 ms  0.079 mm",
         "zvd      48.0     0.08       <1 %       <1 %   20.9 ms  0.105 mm",
         "40987 samples, 0 lost, 0 FIFO overflows, alignment within 1.5 ms, scale 1.00",
-        "put this in the config (or `resonance apply` to try it until restart):"
+        "not in force yet: `resonance apply x` uses the suggested shaper and saves it. As config text:"
        ],
        "overflows": 0,
        "plot": {
@@ -1283,7 +1283,7 @@
     "result": {
      "axis": "x",
      "output": [
-      "X: input-shaper \"zv\" frequency=48.0 damping=0.08 in force now, until restart or config reload; it is not in the config: paste `input-shaper \"zv\" frequency=48.0 damping=0.08` into axis \"x\" to keep it"
+      "X: input-shaper \"zv\" frequency=48.0 damping=0.08 in force now and saved to /tmp/kiseki-sim-corexy.saved-data.kdl"
      ],
      "shaper": {
       "config_line": "input-shaper \"zv\" frequency=48.0 damping=0.08",
@@ -1309,7 +1309,7 @@
     "result": {
      "axis": "x",
      "output": [
-      "X: input-shaper \"mzv\" frequency=47.8 damping=0.08 in force now, until restart or config reload; it is not in the config: paste `input-shaper \"mzv\" frequency=47.8 damping=0.08` into axis \"x\" to keep it"
+      "X: input-shaper \"mzv\" frequency=47.8 damping=0.08 in force now and saved to /tmp/kiseki-sim-corexy.saved-data.kdl"
      ],
      "shaper": {
       "config_line": "input-shaper \"mzv\" frequency=47.8 damping=0.08",
@@ -1444,7 +1444,7 @@
         "mzv      47.8     0.08       <1 %        4 %   15.7 ms  0.079 mm",
         "zvd      48.0     0.08       <1 %       <1 %   20.9 ms  0.105 mm",
         "40987 samples, 0 lost, 0 FIFO overflows, alignment within 1.5 ms, scale 1.00",
-        "put this in the config (or `resonance apply` to try it until restart):"
+        "not in force yet: `resonance apply x` uses the suggested shaper and saves it. As config text:"
        ],
        "overflows": 0,
        "plot": {
@@ -2045,7 +2045,7 @@
         "mzv      47.8     0.08       <1 %        4 %   15.7 ms  0.079 mm",
         "zvd      48.0     0.08       <1 %       <1 %   20.9 ms  0.105 mm",
         "40987 samples, 0 lost, 0 FIFO overflows, alignment within 1.5 ms, scale 1.00",
-        "put this in the config (or `resonance apply` to try it until restart):"
+        "not in force yet: `resonance apply x` uses the suggested shaper and saves it. As config text:"
        ],
        "overflows": 0,
        "plot": {

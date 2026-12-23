@@ -852,7 +852,7 @@ impl Runner<'_> {
                     Err(e) => Err(e),
                 }
             } else {
-                match parse_line_with(self.m.config(), &buf) {
+                match parse_line_with(&self.m.config(), &buf) {
                     Err(msg) => Err(GcodeError::Parse { line: line_no, msg }.to_string()),
                     Ok(None) => Ok(()),
                     Ok(Some(c)) => {
@@ -1343,7 +1343,7 @@ impl Runner<'_> {
         if let Some((def, args)) = crate::macros::called(&self.m.config().macros, l) {
             return self.run_macro(def, &args?, self.read.lines, cb);
         }
-        let Some(c) = parse_line_with(self.m.config(), l)? else {
+        let Some(c) = parse_line_with(&self.m.config(), l)? else {
             return Ok(Flow::Go);
         };
         self.it.lines += 1;
@@ -1587,7 +1587,7 @@ impl Runner<'_> {
             let args = args.map_err(InjectError::Refused)?;
             return self.console_macro(def, &args);
         }
-        self.console_command(parse_line_with(self.m.config(), line), false)
+        self.console_command(parse_line_with(&self.m.config(), line), false)
     }
 
     /// A parsed console line, or a line a console macro yields (never a

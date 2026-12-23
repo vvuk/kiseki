@@ -731,6 +731,9 @@ struct Shared {
     /// The last resonance measurement per axis (`resonance.last`): kept in
     /// memory from the daemon's start; never held across a machine call.
     resonance: Mutex<kiseki_api::ResonanceLastResult>,
+    /// The last calibration per heater (`heater.last`), kept as
+    /// `resonance` is.
+    heaters: Mutex<kiseki_api::HeaterLastResult>,
     /// The last accelerometer recording (`accel.record`, read by
     /// `accel.data`) with its id; replaced by the next.
     accel_last: Mutex<Option<(u64, Arc<kiseki_machine::AccelRecording>)>>,
@@ -909,6 +912,23 @@ impl Shared {
         } else {
             false
         }
+    }
+
+    /// Change what is kept of `heater`'s last calibration (`heater.last`).
+    fn heater_last(&self, heater: &str, f: impl FnOnce(&mut kiseki_api::HeaterLast)) {
+        let mut l = lock(&self.heaters);
+        let i = l
+            .heaters
+            .iter()
+            .position(|h| h.heater == heater)
+            .unwrap_or(l.heaters.len());
+        if i == l.heaters.len() {
+            l.heaters.push(kiseki_api::HeaterLast {
+                heater: heater.into(),
+                ..Default::default()
+            });
+        }
+        f(&mut l.heaters[i]);
     }
 
     /// Keep the latch across a restart (best effort: a write error is an
@@ -1170,7 +1190,7 @@ impl Shared {
             Some(m) => lock(&self.published)
                 .snap
                 .as_ref()
-                .map(|s| crate::setup_firmware::seen_devices(&s.status, m.config()))
+                .map(|s| crate::setup_firmware::seen_devices(&s.status, &m.config()))
                 .unwrap_or_default(),
             None => Vec::new(),
         };
@@ -1772,6 +1792,7 @@ impl Daemon {
             }),
             eddy: Mutex::new(EddyLive::default()),
             resonance: Mutex::new(kiseki_api::ResonanceLastResult::default()),
+            heaters: Mutex::default(),
             accel_last: Mutex::new(None),
             accel_next: AtomicU64::new(1),
             published: Mutex::new(Published {
@@ -3605,9 +3626,12 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
                 return s.respond(c, Some(id), Err(e));
             }
         },
-        // A measurement or a run-time shaper change is refused during a
-        // job (decision 6; a job's shapers are its own, decision 9).
-        call @ (Call::ResonanceMeasure(_) | Call::ResonanceApply(_) | Call::AccelRecord(_)) => {
+        // A measurement, a shaper change or a heater's new gains are refused
+        // during a job (decision 6; a job's shapers are its own, decision 9).
+        call @ (Call::ResonanceMeasure(_)
+        | Call::ResonanceApply(_)
+        | Call::HeaterApply(_)
+        | Call::AccelRecord(_)) => {
             let summary = s.quick_summary();
             if matches!(summary, Summary::Printing | Summary::Paused) {
                 let e = ApiError::state(summary, format!("{}: not while {summary}", call.method()));
@@ -3739,6 +3763,10 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
                 e.objects = None;
             }
             s.respond_ok(c, id, &Ack {});
+        }
+        Call::HeaterLast => {
+            let r = lock(&s.heaters).clone();
+            s.respond_ok(c, id, &r);
         }
         Call::ResonanceLast => {
             let r = lock(&s.resonance).clone();
@@ -5368,7 +5396,7 @@ impl CommandThread {
         // machine visible, so a stop either finds the machine (and halts
         // it itself) or is acted on here.
         let estop = {
-            clear_resonance(&s.resonance);
+            clear_results(&s);
             let mut l = lock(&s.live);
             l.machine = Some(m.clone());
             l.sim = sim;
@@ -5411,9 +5439,9 @@ impl CommandThread {
             l.sim = None;
             l.machine.take()
         };
-        // Kept resonance results belong to the machine (and config) they
+        // Kept calibration results belong to the machine (and config) they
         // were measured on: gone with it.
-        clear_resonance(&s.resonance);
+        clear_results(&s);
         if let Some(t) = self.tap.take() {
             self.bound = t.detach();
         }
@@ -5786,6 +5814,11 @@ impl CommandThread {
             }
             Call::HeaterCalibrate(p) => {
                 let r = self.calibrate(&m, &p, estop_seq);
+                s.refresh(true, Some(client));
+                s.respond(client, Some(id), r);
+            }
+            Call::HeaterApply(p) => {
+                let r = self.heater_apply(&m, &p);
                 s.refresh(true, Some(client));
                 s.respond(client, Some(id), r);
             }
@@ -6616,7 +6649,8 @@ impl CommandThread {
     }
 
     /// `heater.calibrate`: the machine's calibration with its phases as
-    /// `progress` events. Its own guards (machine state, target range,
+    /// `progress` events; its result is saved and in force, and kept for
+    /// `heater.last`. Its own guards (machine state, target range,
     /// fan) and the thermal supervision apply as for the standalone
     /// command; `machine.abort` ends it (heater off, no fault) and `estop`
     /// through the halt (every heater off).
@@ -6666,18 +6700,155 @@ impl CommandThread {
                 .map(|c| convert::pid_calibration(&p.heater, &c))
         } else {
             m.calibrate_heater_with(&p.heater, p.target, fan, &mut progress, &stop)
-                .map(|c| convert::calibration(&p.heater, fan, &c))
+                .map(|c| convert::calibration(&p.heater, &c))
         };
         match r {
-            Ok(c) => to_value(&c),
+            Ok(c) => {
+                self.take_saved(m);
+                match (&c.saved, &c.not_saved) {
+                    (Some(file), _) => s.event(
+                        Level::Info,
+                        format!(
+                            "heater.calibrate: {} {} in force, saved to {file}",
+                            c.heater, c.config_text
+                        ),
+                    ),
+                    (None, why) => s.event(
+                        Level::Warn,
+                        format!(
+                            "heater.calibrate: {}: the result is not saved and not in force: {}",
+                            c.heater,
+                            why.as_deref().unwrap_or("")
+                        ),
+                    ),
+                }
+                s.heater_last(&p.heater, |l| {
+                    l.gains = (c.pid.is_some() && c.saved.is_some())
+                        .then_some(kiseki_api::HeaterGains::Standard);
+                    l.result = Some(c.clone());
+                    l.error = None;
+                    l.cleared = false;
+                });
+                to_value(&c)
+            }
             Err(e) => {
                 // A refusal before the run started (bad heater, target,
-                // fan) is only the answer.
+                // fan) is only the answer; a run that started and gave no
+                // result is the heater's latest.
                 if started {
                     s.progress_event("heater-calibrate", &format!("ended: {e}"));
+                    s.heater_last(&p.heater, |l| {
+                        l.error = Some(e.to_string());
+                        l.cleared = false;
+                    });
                 }
                 Err(machine_error(m, &e))
             }
+        }
+    }
+
+    /// `heater.apply`: one set of gains of the heater's last PID
+    /// calibration, saved in the saved data and in force.
+    fn heater_apply(
+        &mut self,
+        m: &Machine,
+        p: &kiseki_api::HeaterApplyParams,
+    ) -> Result<Value, ApiError> {
+        let s = self.s.clone();
+        let summary = s.quick_summary();
+        if matches!(summary, Summary::Printing | Summary::Paused) {
+            return Err(ApiError::state(
+                summary,
+                format!("heater.apply: not while {summary}"),
+            ));
+        }
+        let name = &p.heater;
+        let refused =
+            |why: String| ApiError::new(ErrorCode::Refused, format!("heater.apply: {why}"));
+        if !m.config().heaters.iter().any(|h| &h.name == name) {
+            return Err(refused(format!("no heater `{name}`")));
+        }
+        let last = lock(&s.heaters)
+            .heaters
+            .iter()
+            .find(|l| &l.heater == name)
+            .cloned()
+            .unwrap_or_default();
+        // The latest run decides, as for `resonance.apply`.
+        if let Some(e) = &last.error {
+            return Err(refused(format!(
+                "the latest calibration of `{name}` gave no result ({e}); calibrate again (an older result is not applied)"
+            )));
+        }
+        let Some(pid) = last.result.as_ref().and_then(|r| r.pid.clone()) else {
+            return Err(refused(if last.cleared {
+                format!(
+                    "the calibration of `{name}` was cleared by a config reload or reconnect; calibrate again"
+                )
+            } else if last.result.is_some() {
+                format!("the last calibration of `{name}` gave a model, not PID gains")
+            } else {
+                format!(
+                    "no PID calibration of `{name}` since the daemon started (heater.calibrate with method `pid` first)"
+                )
+            }));
+        };
+        let (gains, what) = match p.gains {
+            kiseki_api::HeaterGains::Standard => (pid.gains, "standard"),
+            kiseki_api::HeaterGains::Aggressive => (pid.ziegler_nichols, "aggressive"),
+        };
+        let set = kiseki_machine::PidGains {
+            kp: gains.kp,
+            ki: gains.ki,
+            kd: gains.kd,
+        };
+        let file = m
+            .save_heater_pid(name, &set)
+            .map_err(|e| machine_error(m, &e))?
+            .display()
+            .to_string();
+        self.take_saved(m);
+        let config_text = kiseki_machine::pid_config_text(&set);
+        s.heater_last(name, |l| {
+            l.gains = Some(p.gains);
+            if let Some(r) = &mut l.result {
+                r.config_text.clone_from(&config_text);
+                r.saved = Some(file.clone());
+                r.not_saved = None;
+            }
+        });
+        s.event(
+            Level::Info,
+            format!("heater.apply: {name} {config_text} in force, saved to {file}"),
+        );
+        to_value(&kiseki_api::HeaterApplyResult {
+            heater: name.clone(),
+            gains: p.gains,
+            pid: gains,
+            output: vec![format!(
+                "{name}: the {what} gains are in force now and saved to {file}:\n    {config_text}"
+            )],
+            config_text,
+            saved: file,
+        })
+    }
+
+    /// After a save of a heater's control or a shaper: the held config
+    /// takes what the machine now runs, so that a `session.reconnect`
+    /// starts with it and a `config.reload` finds the file unchanged (under
+    /// `--sim` the loader does not read that file: a reload drops it).
+    fn take_saved(&mut self, m: &Machine) {
+        let Some(held) = self.cfg.as_mut() else {
+            return;
+        };
+        let now = m.config();
+        for h in &mut held.heaters {
+            if let Some(n) = now.heaters.iter().find(|n| n.name == h.name) {
+                h.control.clone_from(&n.control);
+            }
+        }
+        for (a, n) in held.axes.iter_mut().zip(&now.axes) {
+            a.input_shaper = n.input_shaper;
         }
     }
 
@@ -6815,9 +6986,9 @@ impl CommandThread {
         }
     }
 
-    /// `resonance.apply`: one shaper of the axis's last result, set at run
-    /// time through the machine's shaper path (as `SET_INPUT_SHAPER`); the
-    /// config is never written (decision 6).
+    /// `resonance.apply`: one shaper of the axis's last result, saved in the
+    /// saved data and in force through the machine's shaper path (as
+    /// `SET_INPUT_SHAPER`).
     fn resonance_apply(
         &mut self,
         m: &Machine,
@@ -6894,28 +7065,29 @@ impl CommandThread {
             .ok_or_else(|| {
                 ApiError::new(ErrorCode::BadRequest, "resonance.apply: unknown shaper")
             })?;
-        m.set_input_shaper(
-            axis,
-            Some(kiseki_config::ShaperConfig {
-                kind,
-                frequency: c.frequency,
-                damping: c.damping,
-            }),
-        )
-        .map_err(|e| machine_error(m, &e))?;
+        let file = m
+            .save_input_shaper(
+                axis,
+                &kiseki_config::ShaperConfig {
+                    kind,
+                    frequency: c.frequency,
+                    damping: c.damping,
+                },
+            )
+            .map_err(|e| machine_error(m, &e))?
+            .display()
+            .to_string();
+        self.take_saved(m);
         s.event(
             Level::Info,
             format!(
-                "resonance.apply: {} {} in force until restart (not in the config)",
-                p.axis.to_uppercase(),
+                "resonance.apply: {name} {} in force, saved to {file}",
                 c.config_line
             ),
         );
         let mut output = vec![format!(
-            "{name}: {} in force now, until restart or config reload; it is not in the config: paste `{}` into axis \"{}\" to keep it",
-            c.config_line,
-            c.config_line,
-            p.axis.to_lowercase()
+            "{name}: {} in force now and saved to {file}",
+            c.config_line
         )];
         if !c.passes {
             output.push(format!(
@@ -6933,6 +7105,7 @@ impl CommandThread {
         to_value(&kiseki_api::ResonanceApplyResult {
             axis: p.axis.to_lowercase(),
             shaper: c,
+            saved: Some(file),
             output,
         })
     }
@@ -7092,7 +7265,7 @@ impl CommandThread {
                     let bad = |e: String| {
                         ApiError::new(ErrorCode::BadRequest, format!("job.start: `{line}`: {e}"))
                     };
-                    let command = plugin::parse_line_with(m.config(), line);
+                    let command = plugin::parse_line_with(&m.config(), line);
                     match kiseki_gcode::macros::called(&m.config().macros, line) {
                         // A plugin's command: its host must run (the same
                         // text as the console's) and take the parameters.
@@ -7307,10 +7480,18 @@ impl CommandThread {
     }
 }
 
-/// The kept resonance results belong to the machine (and config) they were
-/// measured on: forget them with it, remembering which axes had some.
-fn clear_resonance(kept: &Mutex<kiseki_api::ResonanceLastResult>) {
-    let mut l = lock(kept);
+/// The kept resonance and heater calibration results belong to the machine
+/// (and config) they were measured on: forget them with it, remembering
+/// which axes and heaters had some.
+fn clear_results(s: &Shared) {
+    for h in &mut lock(&s.heaters).heaters {
+        *h = kiseki_api::HeaterLast {
+            heater: std::mem::take(&mut h.heater),
+            cleared: true,
+            ..Default::default()
+        };
+    }
+    let mut l = lock(&s.resonance);
     let l = &mut *l;
     for a in [&mut l.x, &mut l.y] {
         *a = kiseki_api::ResonanceAxisLast {

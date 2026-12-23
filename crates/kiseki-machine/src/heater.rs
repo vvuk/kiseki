@@ -32,9 +32,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// [`QueuedTarget`] is taken when one is queued and travels inside the
 /// queued action, so the count drops when the action has run or is
 /// dropped with the queue (stop, fault), whichever happens. An all-off
-/// does not drop the queue: it gives the heater a fresh counter instead
-/// (the targets queued before it are no-ops when due), see
-/// `Peripherals::all_off_checked`.
+/// and the end of a calibration do not drop the queue: they give the
+/// heater a fresh counter instead (the targets queued before are no-ops
+/// when due), see `Peripherals::all_off_checked` and
+/// `Machine::calibration_end`.
 #[derive(Debug, Default, Clone)]
 pub(crate) struct QueuedTargets(Arc<AtomicUsize>);
 
@@ -43,6 +44,11 @@ impl QueuedTargets {
     pub(crate) fn take(&self) -> QueuedTarget {
         self.0.fetch_add(1, Ordering::SeqCst);
         QueuedTarget(self.0.clone())
+    }
+
+    /// Whether `t` was taken from this counter, not from one it replaced.
+    pub(crate) fn counts(&self, t: &QueuedTarget) -> bool {
+        Arc::ptr_eq(&self.0, &t.0)
     }
 
     /// Whether any queued target is still in the queue.
@@ -302,42 +308,7 @@ impl HeaterRt {
                 device: cfg.devices[dev].name.clone(),
                 source: e,
             })?;
-        let (controller, model, fan_name): (Box<dyn Controller>, _, _) = match &h.control {
-            ControlConfig::BangBang { hysteresis, lead } => {
-                let lead = lead.unwrap_or(default_lead(h));
-                (Box::new(BangBang::with_lead(*hysteresis, lead)), None, None)
-            }
-            ControlConfig::Model {
-                gain,
-                time_constant,
-                dead_time,
-                fan_loss,
-                fan,
-                response,
-                ambient,
-            } => {
-                let m = ThermalModel {
-                    gain: *gain,
-                    time_constant: *time_constant,
-                    dead_time: *dead_time,
-                    fan_loss: *fan_loss,
-                    ambient: *ambient,
-                };
-                (
-                    Box::new(ModelController::new(m, *response)),
-                    Some(m),
-                    fan.clone(),
-                )
-            }
-            ControlConfig::Pid { kp, ki, kd } => {
-                let gains = PidGains {
-                    kp: *kp,
-                    ki: *ki,
-                    kd: *kd,
-                };
-                (Box::new(Pid::new(gains)), None, None)
-            }
-        };
+        let (controller, model, model_fan) = controller_of(h, cfg);
         let monitor = Monitor::new(monitor_params(h));
         Ok(HeaterRt {
             cfg: h.clone(),
@@ -345,7 +316,7 @@ impl HeaterRt {
             divider,
             controller,
             model,
-            model_fan: fan_name.and_then(|n| cfg.fans.iter().position(|f| f.name == n)),
+            model_fan,
             monitor,
             target: 0.0,
             temp: None,
@@ -499,6 +470,16 @@ impl HeaterRt {
         self.target_changed();
     }
 
+    /// Run `control` from now on, with the heater off: the controller, the
+    /// model the monitor and the feed-forward use and the model's fan are
+    /// built as at [`Self::connect`]. The monitor stays, with what it has
+    /// seen of this heater: its numbers do not come from the control.
+    pub(crate) fn set_control(&mut self, control: ControlConfig, cfg: &PrinterConfig) {
+        self.clear_target();
+        self.cfg.control = control;
+        (self.controller, self.model, self.model_fan) = controller_of(&self.cfg, cfg);
+    }
+
     /// Send the device configuration again (re-arm); the disarm rule skips
     /// the next [`REARM_GRACE`] reports.
     pub(crate) fn rearm<L: BlockingLink>(&mut self, d: &mut Device<L>) -> Result<(), HostError>
@@ -566,6 +547,52 @@ impl HeaterRt {
             hold: h.hold.or(h.prev_hold),
         }
     }
+}
+
+/// What runs heater `h`'s `control`: the controller, its model and that
+/// model's fan (an index into the config's fans).
+fn controller_of(
+    h: &HeaterConfig,
+    cfg: &PrinterConfig,
+) -> (Box<dyn Controller>, Option<ThermalModel>, Option<usize>) {
+    let (controller, model, fan_name): (Box<dyn Controller>, _, _) = match &h.control {
+        ControlConfig::BangBang { hysteresis, lead } => {
+            let lead = lead.unwrap_or(default_lead(h));
+            (Box::new(BangBang::with_lead(*hysteresis, lead)), None, None)
+        }
+        ControlConfig::Model {
+            gain,
+            time_constant,
+            dead_time,
+            fan_loss,
+            fan,
+            response,
+            ambient,
+        } => {
+            let m = ThermalModel {
+                gain: *gain,
+                time_constant: *time_constant,
+                dead_time: *dead_time,
+                fan_loss: *fan_loss,
+                ambient: *ambient,
+            };
+            (
+                Box::new(ModelController::new(m, *response)),
+                Some(m),
+                fan.clone(),
+            )
+        }
+        ControlConfig::Pid { kp, ki, kd } => {
+            let gains = PidGains {
+                kp: *kp,
+                ki: *ki,
+                kd: *kd,
+            };
+            (Box::new(Pid::new(gains)), None, None)
+        }
+    };
+    let model_fan = fan_name.and_then(|n: String| cfg.fans.iter().position(|f| f.name == n));
+    (controller, model, model_fan)
 }
 
 /// Reports skipped by the disarm rule after a re-arm (reports queued
@@ -665,6 +692,7 @@ mod tests {
         assert!(q.any());
         drop(a);
         assert!(q.any());
+        assert!(q.counts(&b) && !QueuedTargets::default().counts(&b));
         drop(b);
         assert!(!q.any());
     }

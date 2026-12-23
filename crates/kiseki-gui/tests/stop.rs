@@ -265,7 +265,7 @@ fn calibrate(g: &Gui, k: usize) {
         18 => (
             3,
             "apply-x",
-            "Use MZV 52.4 Hz on X until a restart? Not saved.",
+            "Use MZV 52.4 Hz on X from now on? It is saved.",
         ),
         19 => (
             4,

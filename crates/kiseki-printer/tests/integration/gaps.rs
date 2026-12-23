@@ -113,11 +113,13 @@ impl Rig {
         let guard = TempDir(temp_dir());
         let dir = guard.0.clone();
         let clock = kiseki_time::World::new(seed);
-        let (cfg, start) = if trident_cfg {
+        let (mut cfg, start) = if trident_cfg {
             (trident(&dir), Some([150.0, 150.0, 20.0]))
         } else {
             (ender3(), None)
         };
+        // A calibration here never writes beside the example config.
+        cfg.saved_data = dir.join("saved-data.kdl");
         let (source, sim) = kiseki_printer::sim_source(SimOptions {
             clock: Some(clock.clone()),
             seed,
@@ -490,6 +492,192 @@ fn heater_calibrate_runs_with_progress_and_refuses_bad_input() {
     assert_eq!(d.summary, Summary::Idle);
 }
 
+fn call_ok<T: serde::de::DeserializeOwned>(c: &LocalClient, call: Call) -> T {
+    let id = c.send(call);
+    let v = c
+        .wait(Some(id), Duration::from_secs(3600))
+        .unwrap()
+        .into_result()
+        .unwrap();
+    serde_json::from_value(v).unwrap()
+}
+
+/// The daemon on a config of its own that a reload reads again with its
+/// saved data: a calibration's result is saved, in force and in
+/// `heater.last`; `heater.apply` switches the gains; a reload finds the
+/// config unchanged, a reconnect starts with the saved control and clears
+/// what was kept.
+#[test]
+fn heater_results_are_saved_kept_and_applied() {
+    use kiseki_api::{
+        HeaterApplyParams, HeaterApplyResult, HeaterGains, HeaterLastResult, ReloadOutcome,
+        ReloadResult,
+    };
+    let guard = TempDir(temp_dir());
+    let dir = guard.0.clone();
+    let file = dir.join("p.kdl");
+    std::fs::copy(
+        root().join("configs/printers/ender3-skr-mini-test-fixture.kdl"),
+        &file,
+    )
+    .unwrap();
+    let load = move || {
+        PrinterConfig::load(
+            &file,
+            &LoadOptions {
+                board_dirs: vec![root().join("configs/boards")],
+                ..Default::default()
+            },
+        )
+        .map_err(|e| vec![e.to_string()])
+    };
+    let clock = kiseki_time::World::new(71);
+    let (source, sim) = kiseki_printer::sim_source(SimOptions {
+        clock: Some(clock.clone()),
+        seed: 71,
+        ..SimOptions::default()
+    });
+    std::fs::write(dir.join("wait.gcode"), "G4 P20000\n").unwrap();
+    let mut opts = DaemonOptions::new("saved", load(), source, &dir);
+    opts.retry = None;
+    opts.reload = Some(Box::new(load));
+    let r = Rig {
+        _clock: clock.clone(),
+        daemon: Some(Daemon::spawn(&clock, opts).unwrap()),
+        sim,
+        _dir: guard,
+    };
+    let c = r.client();
+    oneshot::wait_ready(&c, &Signals::default()).unwrap();
+    let saved = dir.join("p.saved-data.kdl").display().to_string();
+    let last = || call_ok::<HeaterLastResult>(&c, Call::HeaterLast).heaters;
+    let apply = |gains| {
+        Call::HeaterApply(HeaterApplyParams {
+            heater: "hotend".into(),
+            gains,
+        })
+    };
+    let control = || {
+        clock.sleep(Duration::from_secs(1));
+        let d = c.state().unwrap();
+        let h = d.heaters.iter().find(|h| h.name == "hotend").unwrap();
+        h.control.clone().unwrap()
+    };
+    assert_eq!(last(), []);
+    let e = c.call(apply(HeaterGains::Standard)).unwrap_err();
+    assert!(e.message.contains("no PID calibration"), "{e:?}");
+
+    // A model.
+    let res: HeaterCalibrateResult = call_ok(&c, calibrate("hotend", 150.0));
+    assert_eq!((res.saved.as_ref(), &res.not_saved), (Some(&saved), &None));
+    assert!(res.output[0].contains(&saved), "{:?}", res.output);
+    assert_eq!(control(), "model");
+    let l = last();
+    assert_eq!((l.len(), l[0].gains, l[0].cleared), (1, None, false));
+    assert_eq!(l[0].result.as_ref(), Some(&res));
+    let e = c.call(apply(HeaterGains::Standard)).unwrap_err();
+    assert!(e.message.contains("gave a model"), "{e:?}");
+
+    // PID gains, then the other set, and back.
+    let pid = Call::HeaterCalibrate(HeaterCalibrateParams {
+        heater: "hotend".into(),
+        target: 150.0,
+        fan: None,
+        method: kiseki_api::HeaterCalibrateMethod::Pid,
+    });
+    let res: HeaterCalibrateResult = call_ok(&c, pid);
+    assert_eq!(control(), "pid");
+    assert_eq!(last()[0].gains, Some(HeaterGains::Standard));
+    for gains in [HeaterGains::Aggressive, HeaterGains::Standard] {
+        let a: HeaterApplyResult = call_ok(&c, apply(gains));
+        assert_eq!((a.gains, &a.saved), (gains, &saved));
+        let text = std::fs::read_to_string(&saved).unwrap();
+        assert!(text.contains(&a.config_text), "{text}");
+        assert_eq!(
+            a.config_text == res.config_text,
+            gains == HeaterGains::Standard
+        );
+        let l = last();
+        assert_eq!(l[0].gains, Some(gains));
+        assert_eq!(l[0].result.as_ref().unwrap().config_text, a.config_text);
+    }
+    let a: HeaterApplyResult = call_ok(&c, apply(HeaterGains::Aggressive));
+
+    // Refused with the heater on, and during a print.
+    let set = |target| {
+        Call::HeaterSetTarget(kiseki_api::HeaterSetTargetParams {
+            heater: "hotend".into(),
+            target,
+        })
+    };
+    c.call(set(100.0)).unwrap();
+    let e = c.call(apply(HeaterGains::Standard)).unwrap_err();
+    assert_eq!(e.code, ErrorCode::Refused);
+    assert!(e.message.contains("turn it off first"), "{e:?}");
+    c.call(set(0.0)).unwrap();
+    c.call(Call::MachineEnable).unwrap();
+    c.call(Call::JobStart(kiseki_api::JobStartParams {
+        file: "wait.gcode".into(),
+        run: None,
+    }))
+    .unwrap();
+    let e = c.call(apply(HeaterGains::Standard)).unwrap_err();
+    assert_eq!(e.code, ErrorCode::State, "{e:?}");
+    c.call(Call::JobCancel).unwrap();
+    for _ in 0..600 {
+        if c.state().unwrap().summary != Summary::Printing {
+            break;
+        }
+        clock.sleep(Duration::from_millis(100));
+    }
+
+    // The files say what runs: nothing to reload.
+    let r1: ReloadResult = call_ok(&c, Call::ConfigReload);
+    assert_eq!(r1.outcome, ReloadOutcome::Unchanged, "{r1:?}");
+    assert_eq!(last()[0].gains, Some(HeaterGains::Aggressive));
+
+    // A run that is aborted is the latest: no older result is applied, and
+    // the file stays.
+    subscribe_events(&c);
+    let id = c.send(calibrate("hotend", 150.0));
+    wait_progress(&c, "starting temperature");
+    c.call(Call::MachineAbort).unwrap();
+    assert!(
+        c.wait(Some(id), Duration::from_secs(5))
+            .unwrap()
+            .into_result()
+            .is_err()
+    );
+    let l = last();
+    assert!(l[0].error.as_ref().unwrap().contains("aborted"), "{l:?}");
+    assert!(l[0].result.is_some());
+    let e = c.call(apply(HeaterGains::Standard)).unwrap_err();
+    assert!(e.message.contains("gave no result"), "{e:?}");
+    let text = std::fs::read_to_string(&saved).unwrap();
+    assert!(text.contains(&a.config_text), "{text}");
+
+    // A new session runs the saved gains and has forgotten the runs.
+    c.call(Call::SessionReconnect).unwrap();
+    assert_eq!(control(), "pid");
+    let held = r.daemon.as_ref().unwrap();
+    let m = held.handle().machine().unwrap();
+    let running = m.config().heaters[0].control.clone();
+    let on_disk = PrinterConfig::load(
+        dir.join("p.kdl"),
+        &LoadOptions {
+            board_dirs: vec![root().join("configs/boards")],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(running, on_disk.heaters[0].control);
+    drop(m);
+    let l = last();
+    assert_eq!((l.len(), l[0].cleared, &l[0].result), (1, true, &None));
+    let e = c.call(apply(HeaterGains::Standard)).unwrap_err();
+    assert!(e.message.contains("cleared"), "{e:?}");
+}
+
 /// How a calibration is ended in the middle of its hold phase.
 enum End {
     Abort,
@@ -499,6 +687,7 @@ enum End {
 
 fn ended_mid_calibration(seed: u64, end: End) {
     let mut r = Rig::new(seed, false);
+    let saved = r._dir.0.join("saved-data.kdl");
     let c = r.client();
     oneshot::wait_ready(&c, &Signals::default()).unwrap();
     subscribe_events(&c);
@@ -551,6 +740,7 @@ fn ended_mid_calibration(seed: u64, end: End) {
             assert!(clock.elapsed(t0) < Duration::from_secs(10));
             clock.sleep(Duration::from_secs(1));
             assert!(!r.heaters_on(), "heater driven after the shutdown");
+            assert!(!saved.exists());
             return;
         }
     }
@@ -560,6 +750,7 @@ fn ended_mid_calibration(seed: u64, end: End) {
     for h in &d.heaters {
         assert_eq!((h.target, h.duty), (0.0, 0.0), "{h:?}");
     }
+    assert!(!saved.exists(), "an ended run saves nothing");
     // It stays off.
     clock.sleep(Duration::from_secs(30));
     assert!(!r.heaters_on());

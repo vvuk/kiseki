@@ -402,12 +402,36 @@ pub(crate) fn mesh(m: &kiseki_machine::BedMesh, active: bool) -> kiseki_api::Mes
     }
 }
 
+type Saved = Result<std::path::PathBuf, String>;
+
+/// Where a calibration was saved, or why not, as the API gives them.
+fn saved(s: &Saved) -> (Option<String>, Option<String>) {
+    match s {
+        Ok(f) => (Some(f.display().to_string()), None),
+        Err(e) => (None, Some(e.clone())),
+    }
+}
+
+fn saved_text(heater: &str, s: &Saved) -> String {
+    match s {
+        Ok(f) => format!(
+            "heater \"{heater}\" now runs with this, saved to {}",
+            f.display()
+        ),
+        Err(e) => {
+            format!(
+                "NOT saved and not in force ({e}); heater \"{heater}\" runs as before. Measured"
+            )
+        }
+    }
+}
+
 pub(crate) fn calibration(
     heater: &str,
-    fan: Option<&str>,
     c: &kiseki_machine::Calibration,
 ) -> kiseki_api::HeaterCalibrateResult {
-    let config_text = c.config_text(fan);
+    let config_text = c.config_text();
+    let (saved, not_saved) = saved(&c.saved);
     kiseki_api::HeaterCalibrateResult {
         heater: heater.into(),
         model: Some(kiseki_api::HeaterModel {
@@ -422,9 +446,14 @@ pub(crate) fn calibration(
         seconds: c.seconds,
         samples: Some(c.samples as u64),
         output: vec![format!(
-            "done in {:.0} s ({} samples, rms {:.3} °C/s); put this in heater \"{heater}\":\n    {config_text}",
-            c.seconds, c.samples, c.rms
+            "done in {:.0} s ({} samples, rms {:.3} °C/s); {}:\n    {config_text}",
+            c.seconds,
+            c.samples,
+            c.rms,
+            saved_text(heater, &c.saved)
         )],
+        saved,
+        not_saved,
         config_text,
     }
 }
@@ -440,6 +469,7 @@ pub(crate) fn pid_calibration(
     };
     let (tl, zn) = (c.relay.tyreus_luyben(), c.relay.ziegler_nichols());
     let config_text = kiseki_machine::pid_config_text(&tl);
+    let (saved, not_saved) = saved(&c.saved);
     kiseki_api::HeaterCalibrateResult {
         heater: heater.into(),
         model: None,
@@ -454,14 +484,19 @@ pub(crate) fn pid_calibration(
         samples: None,
         output: vec![
             format!(
-                "more aggressive (Ziegler-Nichols: recovers sooner, overshoots more):\n    {}",
+                "more aggressive (Ziegler-Nichols: recovers sooner, overshoots more; `ks heater apply {heater} --aggressive` uses them):\n    {}",
                 kiseki_machine::pid_config_text(&zn)
             ),
             format!(
-                "done in {:.0} s (period {:.1} s, swing {:.1} °C); put this in heater \"{heater}\":\n    {config_text}",
-                c.seconds, c.relay.period, c.relay.swing
+                "done in {:.0} s (period {:.1} s, swing {:.1} °C); {}:\n    {config_text}",
+                c.seconds,
+                c.relay.period,
+                c.relay.swing,
+                saved_text(heater, &c.saved)
             ),
         ],
+        saved,
+        not_saved,
         config_text,
     }
 }
@@ -648,7 +683,15 @@ pub(crate) fn resonance_result(
         "{} samples, {} lost, {} FIFO overflows, alignment within {:.1} ms, scale {:.2}",
         r.samples, r.lost, r.overflows, r.alignment_ms, a.orientation.scale
     ));
-    output.push("put this in the config (or `resonance apply` to try it until restart):".into());
+    output.push(
+        if a.unresolved {
+            "not in force; as config text:".into()
+        } else {
+            format!(
+                "not in force yet: `resonance apply {axis}` uses the suggested shaper and saves it. As config text:"
+            )
+        },
+    );
     kiseki_api::ResonanceResult {
         axis,
         t_s,

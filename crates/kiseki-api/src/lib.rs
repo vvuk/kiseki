@@ -639,6 +639,28 @@ impl HeaterCalibrateMethod {
     }
 }
 
+/// `heater.apply` parameters: which gains of the heater's last PID
+/// calibration to save and use.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HeaterApplyParams {
+    /// The heater's config name.
+    pub heater: String,
+    /// The set of gains.
+    pub gains: HeaterGains,
+}
+
+/// The two sets of gains a PID calibration gives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum HeaterGains {
+    /// Tyreus-Luyben ([`HeaterPid::gains`]): what a calibration saves.
+    Standard,
+    /// Ziegler-Nichols ([`HeaterPid::ziegler_nichols`]): recovers sooner,
+    /// overshoots more.
+    Aggressive,
+}
+
 /// `resonance.check` / `resonance.measure` parameters
 ///: the axis, and values that
 /// may only narrow the config's `resonance-test` (anything else is refused).
@@ -695,9 +717,8 @@ pub struct AccelDataParams {
     pub count: u32,
 }
 
-/// `resonance.apply` parameters: set one shaper of the axis's last result
-/// now, at run time (decision 6: never written to the config; lost at
-/// restart).
+/// `resonance.apply` parameters: use one shaper of the axis's last result
+/// from now on, saved in the saved data.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ResonanceApplyParams {
@@ -893,8 +914,17 @@ pub enum Call {
     /// `heater.calibrate` -> [`HeaterCalibrateResult`]: identify a heater's
     /// thermal model or its PID gains (several minutes, the heater energised; progress as
     /// `progress` events). `machine.abort` ends it with the heater off;
-    /// `estop` halts the machine (every heater off).
+    /// `estop` halts the machine (every heater off). The result is saved in
+    /// the saved data and in force when it answers
+    /// ([`HeaterCalibrateResult::saved`]). Kept for `heater.last`.
     HeaterCalibrate(HeaterCalibrateParams),
+    /// `heater.last` -> [`HeaterLastResult`]: the last calibration of each
+    /// heater on the machine now up.
+    HeaterLast,
+    /// `heater.apply` -> [`HeaterApplyResult`]: save and use the standard or
+    /// the more aggressive gains of the heater's last PID calibration.
+    /// Refused while the heater is on and while a job prints or is paused.
+    HeaterApply(HeaterApplyParams),
     /// `probe.at` -> [`ProbeAtResult`]: one measurement of the bed with
     /// the nozzle at X/Y by the Z endstop's probe, switch or eddy (X, Y, Z
     /// homed).
@@ -951,9 +981,9 @@ pub enum Call {
     /// `resonance.last` -> [`ResonanceLastResult`]: the last measurement of
     /// each axis on the machine now up.
     ResonanceLast,
-    /// `resonance.apply` -> [`ResonanceApplyResult`]: set a shaper of the
-    /// axis's last result at run time (as `SET_INPUT_SHAPER`). Refused while
-    /// a job prints or is paused; never written to the config.
+    /// `resonance.apply` -> [`ResonanceApplyResult`]: use a shaper of the
+    /// axis's last result from now on and save it in the saved data.
+    /// Refused while a job prints or is paused.
     ResonanceApply(ResonanceApplyParams),
     /// `accel.record` -> [`AccelRecordResult`]: record a named accelerometer
     /// at a rate and range for a time, nothing moved (motors released or
@@ -1029,7 +1059,7 @@ pub enum Call {
 
 /// Every method of this API version with its class (the `hello` lists the
 /// names).
-pub const METHODS: [(&str, Class); 67] = [
+pub const METHODS: [(&str, Class); 69] = [
     ("state.get", Class::Read),
     ("subscribe", Class::Read),
     ("unsubscribe", Class::Read),
@@ -1061,6 +1091,8 @@ pub const METHODS: [(&str, Class); 67] = [
     ("gcode.batch", Class::Queued),
     ("machine.endstops", Class::Queued),
     ("heater.calibrate", Class::Queued),
+    ("heater.last", Class::Read),
+    ("heater.apply", Class::Queued),
     ("probe.at", Class::Queued),
     ("mesh.get", Class::Read),
     ("macros.list", Class::Read),
@@ -1134,6 +1166,8 @@ impl Call {
             Self::MachineForceMove(_) => "machine.force_move",
             Self::MachineEndstops => "machine.endstops",
             Self::HeaterCalibrate(_) => "heater.calibrate",
+            Self::HeaterLast => "heater.last",
+            Self::HeaterApply(_) => "heater.apply",
             Self::ProbeAt(_) => "probe.at",
             Self::MeshGet => "mesh.get",
             Self::MacrosList => "macros.list",
@@ -1197,6 +1231,7 @@ impl Call {
             Self::EddyAccept(p) => serde_json::to_value(p),
             Self::MachineForceMove(p) => serde_json::to_value(p),
             Self::HeaterCalibrate(p) => serde_json::to_value(p),
+            Self::HeaterApply(p) => serde_json::to_value(p),
             Self::ProbeAt(p) => serde_json::to_value(p),
             Self::GcodeOffsetSet(p) | Self::GcodeOffsetAdjust(p) => serde_json::to_value(p),
             Self::FactorsSet(p) => serde_json::to_value(p),
@@ -1273,6 +1308,8 @@ impl Call {
             "machine.force_move" => Self::MachineForceMove(p(method, params)?),
             "machine.endstops" => Self::MachineEndstops,
             "heater.calibrate" => Self::HeaterCalibrate(p(method, params)?),
+            "heater.last" => Self::HeaterLast,
+            "heater.apply" => Self::HeaterApply(p(method, params)?),
             "probe.at" => Self::ProbeAt(p(method, params)?),
             "mesh.get" => Self::MeshGet,
             "macros.list" => Self::MacrosList,
@@ -1863,8 +1900,63 @@ pub struct HeaterCalibrateResult {
     /// Samples used (method `model`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub samples: Option<u64>,
-    /// The `control ... { ... }` text to put in the heater's config.
+    /// The heater's `control ... { ... }` node with the result, as it is
+    /// in the saved data.
     pub config_text: String,
+    /// The saved data file that holds the result; it is in force.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved: Option<String>,
+    /// Why the result is neither saved nor in force. With neither this nor
+    /// `saved` the daemon is an older one that saves nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_saved: Option<String>,
+    /// For people.
+    pub output: Vec<String>,
+}
+
+/// One heater in `heater.last`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct HeaterLast {
+    /// The heater.
+    pub heater: String,
+    /// The last result (kept when a later run gives none). `heater.apply`
+    /// brings `config_text`, `saved` and `not_saved` up to date.
+    pub result: Option<HeaterCalibrateResult>,
+    /// Why the latest run of this heater gave no result (`null` when it
+    /// gave the one in `result`).
+    pub error: Option<String>,
+    /// The gains of `result` that are saved and in force (method `pid`):
+    /// `null` for a model and when nothing was saved.
+    #[serde(default)]
+    pub gains: Option<HeaterGains>,
+    /// This heater was calibrated, and that was cleared with its machine (a
+    /// config reload that changed the config, a reconnect). What was saved
+    /// stays saved.
+    #[serde(default)]
+    pub cleared: bool,
+}
+
+/// Result of `heater.last`: kept while the machine is up.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct HeaterLastResult {
+    /// The heaters calibrated since the daemon started, in the order of
+    /// their first run.
+    pub heaters: Vec<HeaterLast>,
+}
+
+/// Result of `heater.apply`: saved and in force.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HeaterApplyResult {
+    /// The heater.
+    pub heater: String,
+    /// The set asked for.
+    pub gains: HeaterGains,
+    /// Its values.
+    pub pid: HeaterPidGains,
+    /// The heater's `control "pid"` node, as it is in the saved data.
+    pub config_text: String,
+    /// The saved data file.
+    pub saved: String,
     /// For people.
     pub output: Vec<String>,
 }
@@ -1985,7 +2077,7 @@ pub struct ResonanceResult {
     pub unresolved: bool,
     /// The frequency tolerance of `worst` (0.05).
     pub tolerance: f64,
-    /// The text to paste into the config (the axis node with the shaper).
+    /// The suggested shaper as config text (the axis node).
     pub config_text: String,
     /// Sensor direction of the axis (unit vector in the sensor's frame).
     pub direction: [f64; 3],
@@ -2236,7 +2328,11 @@ pub struct ResonanceApplyResult {
     pub axis: String,
     /// The shaper now in force.
     pub shaper: ResonanceCandidate,
-    /// For people (says it is not in the config).
+    /// The saved data file that holds it; absent from an older daemon, whose
+    /// shaper is lost at a restart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved: Option<String>,
+    /// For people.
     pub output: Vec<String>,
 }
 
@@ -3421,6 +3517,11 @@ mod tests {
                 target: 200.0,
                 fan: Some("part".into()),
                 method: HeaterCalibrateMethod::Model,
+            }),
+            Call::HeaterLast,
+            Call::HeaterApply(HeaterApplyParams {
+                heater: "hotend".into(),
+                gains: HeaterGains::Aggressive,
             }),
             Call::ProbeAt(ProbeAtParams { x: 10.0, y: 20.5 }),
             Call::MeshGet,

@@ -370,8 +370,8 @@ step 150 -> 250 °C, `max-temp` 275):
 
 Bang-bang has a predictive switch-off (`lead`, off once `temp + rate x
 lead` reaches the upper edge); it is meant for beds and first bring-up;
-the **model controller is the recommended hotend controller** (calibrate,
-then paste the block). A reads-low check without a calibrated model is
+the **model controller is the recommended hotend controller** (calibrate
+it). A reads-low check without a calibrated model is
 **not** built: the full-power heating rate depends on the cartridge
 (30-60 W), the block and the supply voltage by a factor of two or more,
 and a rate "learned" at first heat-up is learned through the same
@@ -938,10 +938,7 @@ active. Fit (`kiseki_thermal::model::fit`): for each candidate sensor
 lag, regress the temperature rate (over 4 s strides) on the duty seen
 through that first-order lag, `T − Tamb` and `f·(T − Tamb)` by least
 squares; the lag with the smallest residual wins (for a block + sensor
-plant this equation is exact). Result printed as the `control "model"`
-block to paste into the config (the heater fit does not save into the
-saved data yet: a later slice of K-422);
-on the simulated hotend it recovers gain, τ, lag and fan loss within
+plant this equation is exact). On the simulated hotend it recovers gain, τ, lag and fan loss within
 about 5 %. Roadmap: K-37.
 
 ## Calibration (PID)
@@ -982,7 +979,39 @@ the fan goes to full:
 | hotend 210 °C, 8 s sensor lag | 0.0 / 1.0 °C | 2.0 / 0.7 °C |
 | bed 60 °C | 0.1 / 0.0 °C | 0.6 / 0.0 °C |
 
-There is no config key for the rule: the config holds the gains.
+The Tyreus-Luyben gains are saved. `heater.apply` / `ks heater apply
+<heater> [--aggressive]` saves and uses either set of the heater's last
+run. There is no config key for the rule: the config holds the gains.
+
+## Where a calibration's result goes
+
+A calibration of either kind saves its `control` node in the saved data
+(`docs/config.md` "Saved data") and the heater runs with it when the call
+returns, with target 0. One function builds the controller, the model of
+the reads-low check and the model's fan, at bring-up and here
+(`heater.rs`, `controller_of`), under the machine lock. The heater stays
+reserved until then, so no command can set a target in between. The
+monitor keeps its state: its limits do not come from the control.
+
+* Before anything heats, the saved data is checked: it can be written, and
+  the config loads with a control of this kind in it. Otherwise the
+  calibration is refused.
+* What goes in force is the control the config loads with the new text in
+  the saved data, so the running heater and the next start agree, and the
+  limits of the config apply to a measured value.
+* A run that is aborted, halted or ended by a fault saves nothing and
+  leaves the old control. Once the measurement is complete, a halt may
+  come too late to stop the save: the result is then saved, with the
+  heater off.
+* However the run ends, the heater's target is 0, and a target queued
+  before the end (an `M104` behind a dwell) is dropped when it comes due.
+* If the save fails after the run, the answer carries the result, its
+  config text and the reason (`Calibration::saved`), and the old control
+  stays in force.
+
+`Machine::config` is the config in force: as started, with the controls
+and input shapers saved since. `Machine::save_heater_pid` is what
+`heater.apply` calls: the heater must be off and no calibration running.
 
 ## Machine and G-code
 

@@ -65,16 +65,23 @@ impl Rig {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("wait.gcode"), "G4 P20000\n").unwrap();
-        let mut cfg = kiseki_machine::sim::with_model_calibration(
-            PrinterConfig::load(
-                root().join("configs/sim/corexy-accel-ebb36.kdl"),
-                &LoadOptions {
-                    board_dirs: vec![root().join("configs/sim")],
-                    ..Default::default()
-                },
-            )
-            .unwrap(),
-        );
+        // The printer in a file of the test's own, so that what is saved
+        // beside it is loaded again.
+        let file = dir.join("p.kdl");
+        std::fs::write(
+            &file,
+            "format-version 1\ninclude \"corexy-accel-ebb36.kdl\"\n",
+        )
+        .unwrap();
+        let load = move || {
+            let opts = LoadOptions {
+                board_dirs: vec![root().join("configs/boards"), root().join("configs/sim")],
+                include_dirs: vec![root().join("configs/sim")],
+                ..Default::default()
+            };
+            kiseki_machine::sim::with_model_calibration(PrinterConfig::load(&file, &opts).unwrap())
+        };
+        let mut cfg = load();
         edit(&mut cfg);
         let clock = kiseki_time::World::new(seed);
         let (source, sim) = kiseki_printer::sim_source(SimOptions {
@@ -83,18 +90,16 @@ impl Rig {
             start: Some([150.0, 150.0, 20.0]),
             ..SimOptions::default()
         });
-        let unchanged = cfg.clone();
         let reloads = AtomicU32::new(0);
-        let mut changed = cfg.clone();
-        changed.resonance_test.max_accel = 5000.0;
         let mut opts = DaemonOptions::new("resonance", Ok(cfg), source, &dir);
         opts.retry = None;
         if reload {
             opts.reload = Some(Box::new(move || {
-                Ok(match reloads.fetch_add(1, Ordering::SeqCst) {
-                    0 => unchanged.clone(),
-                    _ => changed.clone(),
-                })
+                let mut cfg = load();
+                if reloads.fetch_add(1, Ordering::SeqCst) > 0 {
+                    cfg.resonance_test.max_accel = 5000.0;
+                }
+                Ok(cfg)
             }));
         }
         let daemon = Daemon::spawn(&clock, opts).unwrap();
@@ -248,7 +253,17 @@ fn measure_x_and_y_through_the_api() {
         ),
         "no apply event"
     );
-    assert!(a.output[0].contains("not in the config"), "{:?}", a.output);
+    let saved = r._dir.0.join("p.saved-data.kdl");
+    assert_eq!(a.saved.as_deref(), Some(&*saved.display().to_string()));
+    assert!(a.output[0].contains("saved to"), "{:?}", a.output);
+    let text = std::fs::read_to_string(&saved).unwrap();
+    assert!(
+        text.contains(&format!(
+            "axis \"x\" {{\n    depends-on axis \"x\"\n    {}\n}}",
+            a.shaper.config_line
+        )),
+        "{text}"
+    );
     let shown = run(&c, "SET_INPUT_SHAPER").join("\n");
     assert!(
         shown.contains(&format!("{:.1}", a.shaper.frequency)),
@@ -274,6 +289,10 @@ fn measure_x_and_y_through_the_api() {
         }))
         .unwrap_err();
     assert_eq!(e.code, ErrorCode::BadRequest, "{e:?}");
+    // A new session starts with both.
+    let shown = run(&c, "SET_INPUT_SHAPER");
+    c.call(Call::SessionReconnect).unwrap();
+    assert_eq!(run(&c, "SET_INPUT_SHAPER"), shown);
 }
 
 /// `resonance.check` moves nothing and refuses with the machine's

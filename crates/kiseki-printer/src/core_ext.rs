@@ -1288,6 +1288,8 @@ const ACCESS: [(&str, &str); METHODS.len()] = [
     ("gcode.batch", "motion"),
     ("machine.endstops", FREE),
     ("heater.calibrate", "motion"),
+    ("heater.last", FREE),
+    ("heater.apply", "motion"),
     ("probe.at", "motion"),
     ("mesh.get", FREE),
     ("macros.list", FREE),

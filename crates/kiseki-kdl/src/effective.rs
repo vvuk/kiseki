@@ -196,7 +196,7 @@ fn string(s: &str, depth: usize) -> String {
 }
 
 /// `s` as a quoted string on one line.
-fn quoted(s: &str) -> String {
+pub fn quoted(s: &str) -> String {
     let mut t = String::from("\"");
     for c in s.chars() {
         match c {

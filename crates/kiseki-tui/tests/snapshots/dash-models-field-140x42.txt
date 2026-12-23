@@ -33,8 +33,8 @@
 │   ■ bed    bang-bang   41.2 / 40 °C  max 110                       ││ and Y homed).                                                      │
 │                                                                    ││                                                                    │
 │ t calibrates the picked heater: it heats to the target typed and   ││                                                                    │
-│ holds for several minutes; the result is the control "model" text  ││                                                                    │
-│ for its config. When a model was made is not served.               ││                                                                    │
+│ holds for several minutes; the result is saved and in force when   ││                                                                    │
+│ it ends.                                                           ││                                                                    │
 │                                                                    ││                                                                    │
 │ hotend calibration target (above 0 up to 260 °C): 210              ││ off: No calibration session is open: e starts one                  │
 │ Enter sets · Esc leaves it                                         ││  e  start…   s  set Z = 0 here…                                    │

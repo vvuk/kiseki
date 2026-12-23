@@ -904,6 +904,19 @@ call acts at once, whatever the streams do. A target that a stream has
 already queued still applies when its print time comes, also after an
 action.
 
+**Calibration results.** `heater.calibrate` saves its result in the saved
+data and puts it in force; `resonance.measure` only measures.
+`heater.last` and `resonance.last` return the latest run per heater or
+axis; the daemon keeps them until the machine goes away. `heater.apply`
+(the standard or the aggressive PID gains) and `resonance.apply` (a shaper
+of the result) save and use what they are given. Both refuse when the
+latest run gave no result and while a job prints or is paused, and
+`heater.apply` also while its heater is on. After each of them the
+command thread copies the machine's controls and shapers into the config
+it holds, so a reconnect starts with them and `config.reload` finds the
+config unchanged. Under `--sim` the loader does not read the file they
+were saved to, so a reload drops them.
+
 **Output actions.** `heater.set_target` and `fan.set` are refused at the
 intake by state, from the published state alone, never the machine lock:
 when the stop latch is set, when the machine is faulted, and in any state
