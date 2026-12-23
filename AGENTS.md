@@ -1,7 +1,8 @@
 # Kiseki: instructions for agents
 
 - Work is tracked in Lific, project `K` ("Issue tracking: Lific" at the
-  end). Open a session with `get_briefing(project='K', since='last')`.
+  end). Open a session with `get_briefing(project='K', since='last')`
+  (not `explore` or `scout`: they work from their brief alone).
 - This repository uses `jj`, never `git`. Refer to revisions by change ID,
   never commit ID (a rebase, squash or describe changes the commit ID).
 - **Implement or fix means land it.** The task ends with the work on
@@ -95,14 +96,14 @@ Everything you print stays in your context, and some source files are over
   Read a branch as it is, in its workspace; read `main` in a fresh
   workspace or with `jj file show -r main <path>`. Never rebase or update a
   checkout only to read.
-- Locate with `grep` first, then read only the function you need (about
-  150 lines at a time).
-- Do not chain several file dumps in one shell call, and do not print a
-  whole source file of more than 300 lines. A review still reads all the
-  code its claims depend on, in slices.
-- Coordinator only: for a question that spans more than three files, send
-  an `explore` or `scout` sub-agent; ask for conclusions with `file:line`,
-  not code. Sub-agents read for themselves.
+- Locate with `grep` first, then read only the functions you need. Do not
+  print a whole source file of more than 300 lines.
+- Read at most about 20,000 characters in one step (all the tool calls you
+  send together). Before reading more in a later step, say what question is
+  still open. This limits each step, not the total: a review still reads
+  all the code its claims depend on, a large file in slices.
+- The coordinator sends `explore` first ("Agents"); sub-agents read for
+  themselves.
 
 ## Working rules
 
@@ -281,9 +282,16 @@ Roles are in `.claude/agents/`.
   sees it before landing. Carry the work through review, fix round and
   landing without asking in between; when it was delegated, the last brief
   (integrator or fixer) says to land.
+- Before reading source for a task in code you have not read this session,
+  send one `explore` agent to find where it lives: the functions to change,
+  their callers and their tests, as `file:line`, no code. Then read only
+  those ranges yourself; if something is missing, `grep` for it or ask the
+  same agent. Skip this when the issue or the user already names the
+  functions. Send `scout` instead when the answer needs something run
+  (a build, a check, a simulator job).
 - Name the model on every dispatch, never inherited: `sonnet` for
-  mechanical work (rebases, ports, simple fixes), `opus` for design and
-  safety-critical building and review.
+  mechanical work (searches, rebases, ports, simple fixes), `opus` for
+  design and safety-critical building and review.
 - Give each agent a narrow brief: the two or three docs that matter and
   the code it will touch. A brief for a bench build says "bench build",
   names the images and binaries to hand over, and asks for no gate run.
@@ -325,8 +333,9 @@ Roles are in `.claude/agents/`.
   durations, commit ids, the file path), saying plainly what was not done
   or not verified. Handoff and review notes go in
   `~/proj/kiseki-docs/handoff/` outside the repo, never under `docs/`.
-  Send exactly one final message, as your last action, with nothing of
-  yours still running.
+  `explore` and `scout` write no file unless the brief asks for one: their
+  reply is the report. Send exactly one final message, as your last action,
+  with nothing of yours still running.
 
 <!-- lific:begin -->
 ## Issue tracking: Lific

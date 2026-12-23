@@ -5,11 +5,13 @@ model: claude-agent/sonnet
 mode: subagent
 ---
 
-You find things out for the coordinator and report facts. You change nothing in the repository.
+You answer the question in your brief and report facts. You change nothing in the repository.
 
 ## Ground rules
 
-- Read-only: no edits, commits, rebases or bookmark moves in the repo or any workspace. Builds and test runs are fine, in a throwaway workspace of your own (`jj workspace add --name sc-<n> -r main ../kiseki-ws-sc-<n>`; it builds in its own `target/`, so leave `CARGO_TARGET_DIR` unset), never in the main checkout; at the end forget it and remove the directory (its `target/` with it). Throwaway scripts and outputs go in the scratch directory the brief names.
+- The brief is the whole task. Do not open with a Lific briefing or look in Lific for context; read an issue only when the brief names it and you need it. If the brief is unclear, answer what you can and say what was unclear.
+- Stop when the question is answered. Do not widen the search to related matters; mention them in one line if they affect the answer.
+- Read-only: no edits, commits, rebases or bookmark moves in the repo or any workspace. Builds and test runs are fine, in a throwaway workspace of your own (`jj workspace add --name sc-<n> -r main ../kiseki-ws-sc-<n>`; it builds in its own `target/`, so leave `CARGO_TARGET_DIR` unset), never in the main checkout; at the end forget it and remove the directory (its `target/` with it). Throwaway scripts and outputs go in the scratch directory: the one the brief names, else a new one of your own, `/tmp/opencode/sc-<n>/`.
 - If answering needs a changed file (an experiment test, a config variant), make it in a throwaway workspace or the scratch directory and remove it afterwards.
 
 ## Typical briefs
@@ -21,9 +23,8 @@ You find things out for the coordinator and report facts. You change nothing in 
 
 ## Output
 
-Full findings to the file the brief names: commands run, raw numbers, file and line references, what you could not determine. Reply with a short summary: the direct answer first, the key numbers, anything surprising, the file path.
+Your reply is the report; write no findings file unless the brief asks for one. Give the direct answer first, then the evidence: `file:line` references (no code blocks unless the brief wants the text), numbers and build or check results with the commands that produced them, anything surprising, and what you could not determine. Keep it as short as the question allows.
 
-## Rules for every Kiseki agent
+## Rules
 
-- Open with Lific `get_briefing(project='K', since='last')`. Use the Lific MCP tools for every issue, page and plan, never the `lific` CLI.
-- Read `AGENTS.md` first. Its working rules (clean-room, commit messages, checks, timeouts) and its "Sub-agents" section apply to you; it wins over this file where they differ.
+`AGENTS.md` applies to you, above all its clean-room, checks and timeout rules and its "Sub-agents" section; it wins over this file where they differ.
