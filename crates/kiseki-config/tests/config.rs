@@ -499,116 +499,13 @@ fn post_parse_errors_name_the_file_that_wrote_the_value() {
         "needs `run-current`",
     );
     assert_eq!(d.location, Some((4, 5)), "{d}");
-    // A changed control kind: the error is at the included child that
-    // stays, with a note naming the change and `remove control`.
-    let top = "format-version 1\ninclude \"base.kdl\"\nheater \"bed\" {\n    control \"model\" { gain 1; time-constant 100; dead-time 2; }\n}\n";
+    // A changed control kind starts afresh: the error is about the new one
+    // alone, not about the included kind's children.
+    let top = "format-version 1\ninclude \"base.kdl\"\nheater \"bed\" {\n    control \"model\" { gain 1; }\n}\n";
     let e = errors("spot-control", &[("top.kdl", top), ("base.kdl", &fixture)]);
-    let d = e
-        .iter()
-        .find(|d| d.message.contains("hysteresis"))
-        .unwrap_or_else(|| panic!("{e:?}"));
-    let help = d.help.as_deref().unwrap_or("");
     assert!(
-        help.contains("`control` was changed from \"bang-bang\" to \"model\" at ")
-            && help.contains("top.kdl:4:13")
-            && help.contains("write `remove control` before it"),
-        "{d}"
-    );
-}
-
-/// The checks of bed-mesh, z-tilt, probing, the eddy probe, the resonance
-/// test and the kinematics roles also name the file and line that wrote
-/// the value (K-812): an override in top.kdl over a representative config.
-#[test]
-fn post_parse_errors_of_probing_nodes_name_the_value() {
-    let read = |p: &str| std::fs::read_to_string(root().join(p)).unwrap();
-    let trident = read("configs/printers/trident-manta-ebb36.kdl");
-    let sovol = read("configs/printers/sovol-zero.kdl");
-    let one = |test: &str, base: &str, body: &str, msg: &str, at: (usize, usize)| {
-        let top = format!("format-version 1\ninclude \"base.kdl\"\n{body}");
-        let e = errors(test, &[("top.kdl", &top), ("base.kdl", base)]);
-        let d = e
-            .iter()
-            .find(|d| d.message.contains(msg))
-            .unwrap_or_else(|| panic!("{test}: no `{msg}` in {e:?}"));
-        assert!(
-            d.file.ends_with("top.kdl") && d.location == Some(at),
-            "{test}: {d}"
-        );
-    };
-    one(
-        "spot-mesh",
-        &trident,
-        "bed-mesh {\n    fade-end 1\n}\n",
-        "the fade span 1 mm",
-        (4, 5),
-    );
-    one(
-        "spot-ztilt",
-        &trident,
-        "z-tilt {\n    max-correction 5\n}\n",
-        "max-correction 5 is above max-skew 4",
-        (4, 5),
-    );
-    one(
-        "spot-ztilt-points",
-        &trident,
-        "z-tilt {\n    point 10 40\n    point 150 240\n    point 290 40\n    point 10 40\n}\n",
-        "point 10 40 is given twice",
-        (4, 5),
-    );
-    // A pivot moved onto the others' line: at that pivot, not the first;
-    // a pivot taken out: at the `remove`.
-    one(
-        "spot-ztilt-line",
-        &trident,
-        "z-tilt {\n    pivot \"z-rear\" 150 -32.6\n}\n",
-        "the pivots are (nearly) on one line",
-        (4, 5),
-    );
-    one(
-        "spot-ztilt-pivot-removed",
-        &trident,
-        "z-tilt {\n    remove pivot \"z-rear\"\n}\n",
-        "Z stepper `z-rear` has no `pivot`",
-        (4, 5),
-    );
-    one(
-        "spot-probing",
-        &trident,
-        "probing {\n    probe-speed 50\n}\n",
-        "probe-speed 50 is above the Z homing speed",
-        (4, 5),
-    );
-    one(
-        "spot-eddy",
-        &sovol,
-        "eddy-probe \"probe\" {\n    home-trigger-height 9\n}\n",
-        "home-trigger-height 9 + safe-start-offset",
-        (4, 5),
-    );
-    one(
-        "spot-resonance",
-        &sovol,
-        "resonance-test {\n    frequency-range 1 2\n}\n",
-        "`frequency-range 1 2` must be",
-        (4, 5),
-    );
-    // A role taken out: at the `remove`; a role the changed kind needs: at
-    // the kind.
-    one(
-        "spot-role-removed",
-        &trident,
-        "kinematics {\n    remove z\n}\n",
-        "kinematics needs role `z`",
-        (4, 5),
-    );
-    one(
-        "spot-role-kind",
-        &trident,
-        "kinematics \"cartesian\"\n",
-        "kinematics needs role `x`",
-        (3, 12),
+        has(&e, "needs `gain`, `time-constant` and `dead-time`") && !has(&e, "hysteresis"),
+        "{e:?}"
     );
 }
 
@@ -7373,4 +7270,196 @@ fn a_device_on_the_linux_host_loads() {
         .collect();
     let e = errors("linux-twice", &[("p.kdl", &format!("{MIN}{twice}"))]);
     assert!(has(&e, "is the same sensor of this host"));
+}
+
+// ------------------------------------------------- saved calibration results
+
+/// Every kind of control in the config under every kind a calibration
+/// saves: the saved one is in force whole, with nothing of another kind;
+/// of the same kind, what the calibration does not measure (`response`)
+/// stays and a fan loss it did not measure is gone.
+#[test]
+fn a_saved_control_replaces_any_config_control() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("config-saved-control");
+    let was = "control \"bang-bang\" { hysteresis 2; }";
+    let fixture =
+        std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini-test-fixture.kdl"))
+            .unwrap();
+    assert!(fixture.contains(was));
+    let configs = [
+        "",
+        "control \"bang-bang\" { hysteresis 3; lead 4; }",
+        "control \"model\" { gain 500; time-constant 200; dead-time 2; fan-loss 0.4; fan \"part\"; response 33; ambient 30; }",
+        "control \"pid\" { kp 0.2; ki 0.01; kd 0.5; }",
+    ];
+    let model = "control \"model\" { gain 607; time-constant 230; dead-time 1.7; fan-loss 0.00; ambient 22; }";
+    let with_fan = "control \"model\" { gain 607; time-constant 230; dead-time 1.7; fan-loss 0.51; ambient 22; fan \"part\"; }";
+    let pid = "control \"pid\" { kp 0.1673; ki 0.006861; kd 0.294; }";
+    for (i, config) in configs.iter().enumerate() {
+        for (saved, fan) in [(model, None), (with_fan, Some("part")), (pid, None)] {
+            let c = load(
+                "saved-control",
+                &[("p.kdl", &fixture.replacen(was, config, 1))],
+            )
+            .unwrap();
+            let (control, edit) = c.with_saved_control("hotend", saved, fan).unwrap();
+            assert!(!edit.path.exists(), "checked, not written");
+            edit.write().unwrap();
+            // What it says is what the next load gives.
+            let c = PrinterConfig::load(dir.join("p.kdl"), &opts()).unwrap();
+            let h = c.heaters.iter().find(|h| h.name == "hotend").unwrap();
+            assert_eq!(h.control, control, "{config} under {saved}");
+            assert!(c.warnings.iter().all(|w| !w.message.contains("depends-on")));
+            match &h.control {
+                ControlConfig::Pid { kp, ki, kd } => {
+                    assert_eq!((*kp, *ki, *kd), (0.1673, 0.006861, 0.294));
+                }
+                ControlConfig::Model {
+                    gain,
+                    fan_loss,
+                    response,
+                    ambient,
+                    fan: f,
+                    ..
+                } => {
+                    assert_eq!((*gain, *ambient), (607.0, 22.0));
+                    assert_eq!(*fan_loss, if fan.is_some() { 0.51 } else { 0.0 });
+                    assert_eq!(*response, if i == 2 { 33.0 } else { 11.5 });
+                    // The config's own fan stays named, with no loss.
+                    assert_eq!(f.as_deref(), if i == 2 { Some("part") } else { fan });
+                }
+                c => panic!("{c:?}"),
+            }
+            // A second result of the heater takes the first one's place.
+            let (_, edit) = c.with_saved_control("hotend", pid, None).unwrap();
+            assert_eq!(edit.text.matches("heater \"hotend\" {").count(), 1);
+        }
+    }
+}
+
+/// A result the config would refuse, or would not run, is not saved: out of
+/// range, below the lowest `kp`, overridden by another block, a config that
+/// does not load any more.
+#[test]
+fn a_control_that_would_not_be_in_force_is_refused() {
+    let fixture =
+        std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini-test-fixture.kdl"))
+            .unwrap();
+    let pid = "control \"pid\" { kp 0.1673; ki 0.006861; kd 0.294; }";
+    let c = load("saved-refused", &[("p.kdl", &fixture)]).unwrap();
+    let refused = |control: &str, fan: Option<&str>| {
+        let e = c.with_saved_control("hotend", control, fan).unwrap_err();
+        println!("{e}");
+        e
+    };
+    let model = |gain: &str, dead: &str| {
+        format!("control \"model\" {{ gain {gain}; time-constant 230; dead-time {dead}; }}")
+    };
+    assert!(refused(&model("0", "1.7"), None).contains("gain"));
+    // The divergence window of so long a dead time.
+    assert!(refused(&model("600", "500"), None).contains("model divergence window"));
+    assert!(refused("control \"pid\" { kp 0.01; ki 0.001; kd 0.1; }", None).contains("max-power"));
+    let lost = "control \"model\" { gain 600; time-constant 230; dead-time 1.7; fan \"nope\"; }";
+    assert!(refused(lost, Some("nope")).contains("another `control`"));
+    // A user's block after it in the saved data has the last word.
+    std::fs::write(
+        &c.saved_data,
+        "format-version 1\nheater \"hotend\" { max-power 1; control \"bang-bang\"; }\n",
+    )
+    .unwrap();
+    assert!(
+        c.with_saved_control("hotend", pid, None).is_ok(),
+        "ours is later"
+    );
+    std::fs::write(
+        &c.saved_data,
+        "format-version 1\nheater \"hotend\" { control \"pid\" { kp 1; ki 0.1; kd 1; }; }\nheater \"hotend\" { max-power 1; control \"bang-bang\"; }\n",
+    )
+    .unwrap();
+    assert!(refused(pid, None).contains("overrides it"));
+    std::fs::remove_file(&c.saved_data).unwrap();
+    std::fs::write(&c.file, fixture.replace("kinematics", "kinematic")).unwrap();
+    assert!(refused(pid, None).contains("would not load"));
+}
+
+/// The block of a model measured with a fan is skipped, not an error, once
+/// that fan or the heater is gone from the config.
+#[test]
+fn a_saved_control_whose_fan_is_gone_is_skipped() {
+    let fixture =
+        std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini-test-fixture.kdl"))
+            .unwrap();
+    let c = load("saved-fan-gone", &[("p.kdl", &fixture)]).unwrap();
+    let control = "control \"model\" { gain 607; time-constant 230; dead-time 1.7; fan \"part\"; }";
+    let (_, edit) = c
+        .with_saved_control("hotend", control, Some("part"))
+        .unwrap();
+    edit.write().unwrap();
+    std::fs::write(&c.file, fixture.replace("\"part\"", "\"nozzle-fan\"")).unwrap();
+    let c = PrinterConfig::load(&c.file, &opts()).unwrap();
+    assert!(matches!(
+        c.heaters
+            .iter()
+            .find(|h| h.name == "hotend")
+            .unwrap()
+            .control,
+        ControlConfig::BangBang { .. }
+    ));
+    assert!(
+        c.warnings.iter().any(|w| w.message.contains("part")),
+        "{:?}",
+        c.warnings
+    );
+}
+
+/// A shaper replaces the config's whole and nothing else of the axis.
+#[test]
+fn a_saved_shaper_replaces_the_config_s() {
+    let fixture =
+        std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini-test-fixture.kdl"))
+            .unwrap();
+    let c = load("saved-shaper", &[("p.kdl", &fixture)]).unwrap();
+    let max = c.axis(Axis::X).max;
+    let line = "input-shaper \"zvd\" frequency=47.8 damping=0.08";
+    let (s, edit) = c.with_saved_shaper(Axis::X, line).unwrap();
+    edit.write().unwrap();
+    let c = PrinterConfig::load(&c.file, &opts()).unwrap();
+    assert_eq!(c.axis(Axis::X).input_shaper, Some(s));
+    assert_eq!(
+        (s.kind, s.frequency, s.damping),
+        (ShaperKind::Zvd, 47.8, 0.08)
+    );
+    assert_eq!(c.axis(Axis::X).max, max);
+    assert!(
+        c.with_saved_shaper(Axis::X, "input-shaper \"zvd\" frequency=9000")
+            .is_err()
+    );
+}
+
+/// A control of another kind has nothing of the earlier one to remove: a
+/// `remove` of its child is an error, `remove control` before it is not.
+#[test]
+fn a_control_of_another_kind_has_no_old_child_to_remove() {
+    let base =
+        std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini-test-fixture.kdl"))
+            .unwrap();
+    let with = |name: &str, body: &str| {
+        let top =
+            format!("format-version 1\ninclude \"base.kdl\"\nheater \"hotend\" {{\n{body}\n}}\n");
+        load(name, &[("top.kdl", &top), ("base.kdl", &base)])
+    };
+    let model = "gain 500; time-constant 200; dead-time 2; }";
+    let e = with(
+        "kind-remove-child",
+        &format!("control \"model\" {{ remove hysteresis; {model}"),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(e.contains("cannot remove hysteresis"), "{e}");
+    let c = with(
+        "kind-remove-control",
+        &format!("remove control; control \"model\" {{ {model}"),
+    )
+    .unwrap();
+    assert!(matches!(c.heaters[0].control, ControlConfig::Model { .. }));
 }

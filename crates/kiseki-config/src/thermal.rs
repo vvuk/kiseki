@@ -300,6 +300,78 @@ pub enum ControlConfig {
     },
 }
 
+impl ControlConfig {
+    /// Whether every measured value of `want` is in force in `self`. A
+    /// model's `response` is the user's, and its fan counts only when
+    /// `want` names one.
+    pub(crate) fn holds(&self, want: &ControlConfig) -> bool {
+        match (self, want) {
+            (
+                ControlConfig::Model { fan, response, .. },
+                ControlConfig::Model { fan: wanted, .. },
+            ) => {
+                let mut w = want.clone();
+                if let ControlConfig::Model {
+                    fan: f,
+                    response: r,
+                    ..
+                } = &mut w
+                {
+                    *r = *response;
+                    if wanted.is_none() {
+                        f.clone_from(fan);
+                    }
+                }
+                *self == w
+            }
+            _ => self == want,
+        }
+    }
+}
+
+/// One node from `text`, read by the config's own parser `read`; its
+/// errors as text.
+pub(crate) fn one_node<T>(
+    text: &str,
+    read: impl Fn(&mut Ctx<'_>, &KdlNode) -> Option<T>,
+) -> Result<T, String> {
+    let doc = kiseki_kdl::parse_kdl(text).map_err(|e| format!("{text}: {}", e.message()))?;
+    let mut ctx = Ctx::new(std::path::Path::new("result"), text);
+    let got = doc.nodes().first().and_then(|n| read(&mut ctx, n));
+    match got {
+        Some(v) if ctx.errors.is_empty() => Ok(v),
+        _ => Err(ctx
+            .errors
+            .iter()
+            .map(|e| e.message.clone())
+            .collect::<Vec<_>>()
+            .join("; ")),
+    }
+}
+
+/// The control of a `control` node's text, within the config's ranges.
+pub(crate) fn control_from_text(text: &str) -> Result<ControlConfig, String> {
+    one_node(text, control)
+}
+
+/// The saved data block of a calibrated `control` (its KDL text) for
+/// `heater` (`crate::saved_data::save`): the heater's node, guarded by
+/// `depends-on` it and on the fan the control names, so that a block left
+/// behind by a renamed heater or fan is skipped with a warning.
+pub(crate) fn saved_block(heater: &str, control: &str, fan: Option<&str>) -> String {
+    let id = |ty: &str, name: &str| {
+        let mut n = KdlNode::new(ty);
+        n.push(kiseki_kdl::kdl::KdlEntry::new(name.to_string()));
+        kiseki_kdl::effective::plain(&n)
+    };
+    let h = id("heater", heater);
+    let mut s = format!("{h} {{\n    depends-on {h}\n");
+    if let Some(f) = fan {
+        s.push_str(&format!("    depends-on {}\n", id("fan", f)));
+    }
+    s + &format!("    {control}\n}}\n")
+}
+
 /// Runaway rule numbers (host rules in °C, device rule converted to raw
 /// units by the machine).
 #[derive(Clone, Debug, PartialEq)]
@@ -1033,7 +1105,7 @@ fn control(ctx: &mut Ctx<'_>, c: &KdlNode) -> Option<ControlConfig> {
                 ctx.err_help(
                     c.span().offset(),
                     "control \"model\" needs `gain`, `time-constant` and `dead-time`",
-                    Some("run the heater calibration (`ks heater calibrate <heater> <temp>`) and copy its result here"),
+                    Some("`ks heater calibrate <heater> <temp>` measures them and saves them"),
                 );
                 return None;
             };
@@ -1069,7 +1141,9 @@ fn control(ctx: &mut Ctx<'_>, c: &KdlNode) -> Option<ControlConfig> {
                 ctx.err_help(
                     c.span().offset(),
                     "control \"pid\" needs `kp`, `ki` and `kd`",
-                    Some("run the PID calibration (`ks heater calibrate <heater> <temp> --pid`) and copy its result here"),
+                    Some(
+                        "`ks heater calibrate <heater> <temp> --pid` measures them and saves them",
+                    ),
                 );
                 return None;
             };
@@ -1945,7 +2019,7 @@ pub(crate) fn resolve(
             e.at(
                 h.spots.at(&["control/kp", "control/ki", "control/kd"]),
                 format!("heater `{}`: control \"pid\": {why}", h.name),
-                Some("run the PID calibration (`ks heater calibrate <heater> <temp> --pid`) and copy its result".into()),
+                Some("run the PID calibration (`ks heater calibrate <heater> <temp> --pid`); gains in the saved data are those of an earlier one: delete the heater's block there to run without them".into()),
             );
             continue;
         }

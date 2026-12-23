@@ -67,6 +67,18 @@ impl Overrides {
         self.limits = Some(Arc::new((limits, Mutex::new(Used::default()))));
     }
 
+    /// The same [`Limits`] with nothing counted yet, and no drafts: for
+    /// another load of the files on disk.
+    pub fn renewed(&self) -> Self {
+        Overrides {
+            files: Arc::default(),
+            limits: self
+                .limits
+                .as_ref()
+                .map(|l| Arc::new((l.0.clone(), Mutex::new(Used::default())))),
+        }
+    }
+
     /// Whether there are none.
     pub fn is_empty(&self) -> bool {
         self.files.is_empty()

@@ -285,11 +285,13 @@ remove stepper "z3"
   `homing`) merges the same way.
 * Arguments. A node's arguments beyond its name may be left out
   (`kinematics { max-velocity 400 }` keeps `"corexy"`); given, they
-  replace. A changed kind merges like anything else: the values of the
-  old kind stay (stale kinematics roles, a `control "model"` over
-  `control "bang-bang" { hysteresis 1 }` keeping `hysteresis`) and are
+  replace. A heater's `control` of another kind replaces the earlier one
+  whole (`control "model"` over `control "bang-bang" { hysteresis 1 }`
+  keeps no `hysteresis`); of the same kind, or with the kind left out, it
+  merges child by child. Any other changed kind merges like anything
+  else: the values of the old kind stay (stale kinematics roles) and are
   then ordinary errors, with a note naming the change; write `remove
-  control` (or `remove kinematics`) before the new one to start afresh.
+  kinematics` before the new one to start afresh.
 * A property cannot be removed on its own: remove the node and write it
   again. Optional properties of a merged node stay when not written again
   (`eddy-probe "probe" from=`, a heater's `output=`, a device's
@@ -358,9 +360,9 @@ and all its includes, so its values win. It is an ordinary layer (it
 needs `format-version 1`, may `remove`, is checked and diagnosed like any
 file) except that it takes no `include`; an included file's own
 `.saved-data.kdl` is not read. A file with no nodes (empty, or only comments)
-counts as missing. Every calibration writes its result there
-(today the eddy probe's, "Eddy-current probe" below); you never have to
-edit it, but may. Code: `crates/kiseki-config/src/saved_data.rs`.
+counts as missing. Calibrations write their results there: the eddy
+probe's map ("Eddy-current probe" below), a load cell's delay, a heater's
+`control` and an axis' `input-shaper`. You never have to edit it, but may. Code: `crates/kiseki-config/src/saved_data.rs`.
 
 * A result is one block: a top-level node of the config holding
   `depends-on` lines and the result's own children, e.g.
@@ -376,8 +378,21 @@ edit it, but may. Code: `crates/kiseki-config/src/saved_data.rs`.
   The write is atomic (a temporary file, fsync, rename, directory fsync).
   A file that is not valid KDL is never overwritten: the calibration is
   refused before it runs.
+* A heater's `control` and an axis' `input-shaper` in the saved data win
+  over the config's. To set one by hand, change it in the saved data, or
+  delete its block there and write it in the config.
+* The block of a heater is `heater "<name>" { depends-on heater "<name>";
+  control ... }`, with `depends-on fan "<fan>"` as well when the model was
+  measured with one. A `response` in a config's `control "model"` stays in
+  force under a saved model, which does not write one. Saved are the
+  figures as the text shows them, and in force at once is what the config
+  loads with the block in it. A result with which the config would not
+  load, or which a later block for the same heater overrides, is not saved
+  and not used (`PrinterConfig::with_saved_control`, `with_saved_shaper`).
 * Under `--sim` results go to `$TMPDIR/kiseki-sim-<stem>.saved-data.kdl`,
-  never beside the real config (the real one is still read).
+  never beside the real config (the real one is still read). That file is
+  written, not read: a result is in force until the config is reloaded with
+  a change or the daemon restarts.
 * Saved data is a host file next to the config: it is not committed for
   the configs in this repository (`.gitignore`).
 
@@ -2432,8 +2447,7 @@ same commit, or these tests fail.
 
 Conditionals are not built
 ([extensions-proposal.md](proposals/extensions-proposal.md) section 5).
-Saved data holds only the eddy probe calibration so far; the other
-calibrations (heater model fit, input shaper, probe offsets) are later
-slices of K-422.
+Probe offsets, the Z endstop's position and the bed mesh are not saved in
+the saved data.
 There is no compatibility with Klipper's `printer.cfg`.
 

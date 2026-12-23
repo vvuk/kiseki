@@ -154,6 +154,29 @@ fn identity(n: &KdlNode) -> (String, Option<KdlValue>, Vec<String>) {
 /// missing file is created. Everything else stays as it was. Written
 /// atomically.
 pub fn save(path: &Path, block: &str) -> Result<(), String> {
+    prepare(path, block)?.write()
+}
+
+/// A saved-data file with one result put in, not written yet: the config
+/// can be loaded with it first ([`crate::PrinterConfig::with_saved`]).
+#[derive(Clone, Debug)]
+pub struct Edit {
+    /// The file.
+    pub path: PathBuf,
+    /// Its whole new text.
+    pub text: String,
+}
+
+impl Edit {
+    /// Write the file (atomically).
+    pub fn write(&self) -> Result<(), String> {
+        write_atomic(&self.path, &self.text)
+            .map_err(|e| format!("writing {}: {e}", self.path.display()))
+    }
+}
+
+/// [`save`] without the write.
+pub fn prepare(path: &Path, block: &str) -> Result<Edit, String> {
     let new =
         kiseki_kdl::parse_kdl(block).map_err(|e| format!("bad result block ({e}): {block}"))?;
     let [node] = new.nodes() else {
@@ -234,7 +257,10 @@ pub fn save(path: &Path, block: &str) -> Result<(), String> {
             path.display()
         ));
     }
-    write_atomic(path, &out).map_err(|e| format!("writing {}: {e}", path.display()))
+    Ok(Edit {
+        path: path.to_path_buf(),
+        text: out,
+    })
 }
 
 #[cfg(test)]

@@ -1343,6 +1343,17 @@ impl Default for MachineConfig {
     }
 }
 
+/// The options a config was loaded with. Not part of what the config says:
+/// `Debug` (which compares two loads) shows nothing of it.
+#[derive(Clone, Default)]
+struct Source(LoadOptions);
+
+impl std::fmt::Debug for Source {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("..")
+    }
+}
+
 /// A loaded, validated printer config.
 #[derive(Clone, Debug)]
 pub struct PrinterConfig {
@@ -1354,6 +1365,8 @@ pub struct PrinterConfig {
     /// `file` (`<stem>.saved-data.kdl` beside it), loaded as the last layer
     /// when it exists. The simulator points it elsewhere.
     pub saved_data: PathBuf,
+    /// How `file` was loaded, for [`Self::with_saved`].
+    source: Source,
     /// Devices.
     pub devices: Vec<DeviceConfig>,
     /// Steppers.
@@ -1586,6 +1599,72 @@ impl PrinterConfig {
         Ok(cfg)
     }
 
+    /// The config as the next start would load it with `block` saved
+    /// ([`saved_data::save`]), and the edit that saves it. The files are
+    /// read again: one that no longer loads, or would not with the block,
+    /// is an error, and nothing is written here.
+    pub fn with_saved(&self, block: &str) -> Result<(PrinterConfig, saved_data::Edit), String> {
+        let edit = saved_data::prepare(&self.saved_data, block)?;
+        let mut opts = LoadOptions {
+            overrides: self.source.0.overrides.renewed(),
+            ..self.source.0.clone()
+        };
+        opts.overrides
+            .insert(&saved_data::path_for(&self.file), edit.text.as_str());
+        let cfg = Self::load(&self.file, &opts)
+            .map_err(|e| format!("the config would not load with it: {e}"))?;
+        Ok((cfg, edit))
+    }
+
+    /// `control` (the text of a `control` node, a calibration's result) as
+    /// heater `heater`'s in the saved data: the control the next start
+    /// would run and the edit that saves it. The same kind in the config
+    /// keeps what `control` does not write (`response`). `fan` is the fan
+    /// `control` names. An error when the config would not load, or would
+    /// run something else.
+    pub fn with_saved_control(
+        &self,
+        heater: &str,
+        control: &str,
+        fan: Option<&str>,
+    ) -> Result<(ControlConfig, saved_data::Edit), String> {
+        let want = thermal::control_from_text(control)?;
+        let (cfg, edit) = self.with_saved(&thermal::saved_block(heater, control, fan))?;
+        let got = cfg
+            .heaters
+            .iter()
+            .find(|h| h.name == heater)
+            .map(|h| h.control.clone())
+            .ok_or_else(|| format!("the config file has no heater `{heater}` any more"))?;
+        if !got.holds(&want) {
+            return Err(format!(
+                "the config would still set another `control` for heater `{heater}`: another block of {} overrides it, or its fan is gone from the config",
+                edit.path.display()
+            ));
+        }
+        Ok((got, edit))
+    }
+
+    /// `line` (an `input-shaper` line) as the shaper of `axis` in the saved
+    /// data, as [`Self::with_saved_control`].
+    pub fn with_saved_shaper(
+        &self,
+        axis: Axis,
+        line: &str,
+    ) -> Result<(ShaperConfig, saved_data::Edit), String> {
+        let id = format!("axis \"{}\"", axis.name());
+        let (want, _) = thermal::one_node(line, parse::input_shaper)?;
+        let (cfg, edit) =
+            self.with_saved(&format!("{id} {{\n    depends-on {id}\n    {line}\n}}\n"))?;
+        match cfg.axis(axis).input_shaper {
+            Some(got) if got == want => Ok((got, edit)),
+            _ => Err(format!(
+                "the config would still set another shaper for {id}: another block of {} overrides it",
+                edit.path.display()
+            )),
+        }
+    }
+
     /// Load only what a firmware build needs (`cargo fw`): the devices
     /// with their `firmware` nodes, the eddy probe's bus, clock and pull-ups,
     /// and the `neopixel` nodes. Every other top-level node is skipped
@@ -1709,7 +1788,7 @@ impl PrinterConfig {
             &mut map,
             &mut layers,
         )?;
-        let saved = read_saved_data(path, &mut map)?;
+        let saved = read_saved_data(path, &opts.overrides, &mut map)?;
         let has_saved = saved.is_some();
         let mut ctx = Ctx::with_map(map.clone());
         let merged = merge_all(&mut ctx, layers, saved, "the included files");
@@ -2171,7 +2250,7 @@ fn resolve(
         &mut map,
         &mut layers,
     )?;
-    let saved = read_saved_data(path, &mut map)?;
+    let saved = read_saved_data(path, &opts.overrides, &mut map)?;
     merge_and_parse(map, layers, saved, mode, "the included files")
 }
 
@@ -2179,14 +2258,20 @@ fn resolve(
 const BELOW_SAVED: &str = "the config and its includes";
 
 /// The saved data of the top-level config `path` (`saved_data`), read
-/// into `map` as a layer when the file exists: checked alone as an
+/// into `map` as a layer when the file (or its text in `overrides`)
+/// exists: checked alone as an
 /// included file is; it takes no `include`.
 fn read_saved_data(
     path: &Path,
+    overrides: &kiseki_kdl::Overrides,
     map: &mut kiseki_kdl::SourceMap,
 ) -> Result<Option<Vec<kiseki_kdl::kdl::KdlNode>>, Error> {
     let p = saved_data::path_for(path);
-    let src = match std::fs::read_to_string(&p) {
+    let read = match overrides.get(&p) {
+        Some(s) => Ok(s.to_string()),
+        None => std::fs::read_to_string(&p),
+    };
+    let src = match read {
         Ok(s) => s,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => {
@@ -5793,6 +5878,10 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         machine,
         file: path.to_path_buf(),
         saved_data: saved_data::path_for(path),
+        source: Source(LoadOptions {
+            overrides: opts.overrides.renewed(),
+            ..opts.clone()
+        }),
         devices,
         steppers,
         motor_groups,

@@ -16,6 +16,8 @@
 //!   the identity replace the earlier ones when given, else stay;
 //! * a child written **without a block** below the top level is a leaf:
 //!   it replaces the earlier one whole;
+//! * a **kind** child type (a heater's `control`): one written with another
+//!   first argument replaces the earlier one whole, the same kind merges;
 //! * a **list** child type (`point`): the layer's set replaces the set
 //!   below;
 //! * `remove <type> [<key>]` at any depth removes a node from the result so
@@ -31,7 +33,7 @@
 //!   with the values named in the optional child block; the line itself
 //!   is removed ([`guard`], `docs/config.md` "depends-on").
 //!
-//! The rule tables ([`MergeRules`]) name each format's keyed and list
+//! The rule tables ([`MergeRules`]) name each format's keyed, list and kind
 //! children; every other child type appears at most once.
 
 use crate::{Ctx, did_you_mean};
@@ -57,6 +59,11 @@ pub struct MergeRules {
     pub keyed: &'static [(&'static str, &'static str)],
     /// `(parent type, child type)` of list children.
     pub lists: &'static [(&'static str, &'static str)],
+    /// `(parent type, child type)` of children whose first argument is a
+    /// kind with a vocabulary of its own: a layer that writes another kind
+    /// replaces the earlier child whole, one that writes the same kind (or
+    /// none) merges into it.
+    pub kinds: &'static [(&'static str, &'static str)],
 }
 
 impl MergeRules {
@@ -268,6 +275,11 @@ fn merge_children(
         };
         let id = (ty, key);
         let pos = result.iter().position(|n| matches(n, &id.0, id.1.as_ref()));
+        // Another kind: nothing of the earlier one stays.
+        let other_kind = pos.is_some_and(|i| {
+            rules.kinds.contains(&(parent, id.0.as_str()))
+                && first_arg(&node).is_some_and(|k| first_arg(&result[i]).is_some_and(|o| o != k))
+        });
         let ident_args = usize::from(id.1.is_some());
         // The first write says whether this layer created the node.
         if !written.iter().any(|w| w.0 == parent_off && w.1 == id) {
@@ -275,6 +287,11 @@ fn merge_children(
         }
         match pos {
             None => push_fresh(ctx, rules, result, node, below, written, up),
+            Some(i) if other_kind => {
+                check_discarded(ctx, &result[i]);
+                result.remove(i);
+                push_fresh(ctx, rules, result, node, below, written, up);
+            }
             Some(i) if parent.is_empty() || node.children().is_some() => {
                 merge_node(ctx, rules, result, i, node, ident_args, below, written, up);
             }
@@ -949,6 +966,7 @@ mod tests {
         top_named: &["stepper", "heater", "device", "axis"],
         keyed: &[("device", "jumper"), ("z-tilt", "pivot")],
         lists: &[("z-tilt", "point")],
+        kinds: &[("axis", "shape")],
     };
 
     fn show_nodes(nodes: &[KdlNode]) -> String {
@@ -1240,6 +1258,35 @@ mod tests {
         let gain = &control.children().unwrap().nodes()[1];
         ctx.err(gain.span().offset(), "x");
         assert_eq!(ctx.errors[2].help, None);
+    }
+
+    /// A `kinds` child of another kind replaces the earlier one whole; of
+    /// the same kind, or with its kind left out, it merges.
+    #[test]
+    fn a_kind_child_of_another_kind_starts_afresh() {
+        let base = "axis \"x\" { shape \"a\" p=1 { one 1; two 2 } }";
+        let top = |s: &str| ok(&[base, &format!("axis \"x\" {{ {s} }}")]);
+        assert_eq!(
+            top("shape \"b\" { three 3 }"),
+            "axis \"x\" { shape \"b\" { three 3 } }"
+        );
+        assert_eq!(
+            top("shape \"a\" { two 3 }"),
+            "axis \"x\" { shape \"a\" p=1 { one 1; two 3 } }"
+        );
+        assert_eq!(
+            top("shape { two 3 }"),
+            "axis \"x\" { shape \"a\" p=1 { one 1; two 3 } }"
+        );
+        // Back again in a third layer: nothing of the first returns.
+        assert_eq!(
+            ok(&[
+                base,
+                "axis \"x\" { shape \"b\" { three 3 } }",
+                "axis \"x\" { shape \"a\" { one 5 } }"
+            ]),
+            "axis \"x\" { shape \"a\" { one 5 } }"
+        );
     }
 
     /// `Spots`: a value's diagnostic goes to the file and line that wrote

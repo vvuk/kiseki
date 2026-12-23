@@ -74,6 +74,7 @@ pub(crate) const MERGE_RULES: MergeRules = MergeRules {
         ("stepper", "also-connector"),
     ],
     lists: &[],
+    kinds: &[],
 };
 
 /// A file's own lines, checked and taken out before the merge:

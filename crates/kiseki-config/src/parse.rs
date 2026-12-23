@@ -81,6 +81,7 @@ pub(crate) const MERGE_RULES: MergeRules = MergeRules {
         ("sensor-type", "point"),
         ("calibration", "point"),
     ],
+    kinds: &[("heater", "control")],
 };
 
 /// Named node types (identified by type and name when layered).
@@ -1761,7 +1762,10 @@ fn kinematics(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawKinematics> {
 }
 
 /// `input-shaper "<type>" frequency=<Hz> [damping=<ratio>]` in an axis.
-fn input_shaper(ctx: &mut Ctx<'_>, c: &KdlNode) -> Option<(crate::ShaperConfig, Origin)> {
+pub(crate) fn input_shaper(
+    ctx: &mut Ctx<'_>,
+    c: &KdlNode,
+) -> Option<(crate::ShaperConfig, Origin)> {
     shape(ctx, c, 1, &["frequency", "damping"], false);
     if let Some(e) = c.entries().iter().find(|e| e.name().is_none()) {
         kiseki_kdl::recorder::enumeration(ctx, e, vec!["zv".into(), "mzv".into(), "zvd".into()]);
