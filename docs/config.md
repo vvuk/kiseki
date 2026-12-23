@@ -30,7 +30,7 @@ Examples:
 | `configs/printers/ender3-skr-mini-eddy.kdl` | the Ender 3 that runs on hardware: SKR Mini E3 V3.0 and a BTT Eddy USB, both on USB |
 | `configs/printers/ender3-skr-mini-test-fixture.kdl` | simulator test fixture: cartesian, SKR Mini E3 V3.0 on USB, eddy probe on the SKR's EXP1 |
 | `configs/printers/trident-manta-ebb36.kdl` | the Voron Trident: Manta M8P V2.0 (H723, CM5) on USB with TMC2209 socket modules, three Z motors, EBB36 toolhead on CAN with the Z probe, bed on HE0 through an SSR, X and Y homed sensorless. Its header lists what format 1 cannot express yet (the second toolhead, neopixels on the H723, CAN through the Manta) |
-| `configs/printers/sovol-sv06-ace.kdl` | the Sovol SV06 ACE: cartesian, GD32F425 main board on the host's UART, two Z motors with Z tilt (lead-screw positions not measured), X/Y sensorless, F103CB toolhead on USB with the probe trigger as the Z endstop, the bed's accelerometer on the SPI of the built-in host |
+| `configs/printers/sovol-sv06-ace.kdl` | the Sovol SV06 ACE: cartesian, GD32F425 main board on the host's UART, two Z motors with Z tilt (lead-screw positions not measured), X/Y sensorless, F103CB toolhead on USB with the probe trigger as the Z endstop, the bed's accelerometer (Y) on the SPI of the built-in host, the toolhead's (X) on its board |
 | `configs/machines/deadender.kdl`, `configs/machines/bigfoot.kdl` | the owner's Ender 3 and Trident: each `include`s the representative config above and sets the values specific to that machine (device ids, probe offsets and Z homing position, eddy tuning, probing tolerances). Tuning from hardware tests goes here, so the tested configs stay fixed (saved data beside them is git-ignored); only a load check reads them |
 | `configs/sim/trident-manta-extras.kdl` | test fixture: `include`s the Trident config and adds outputs and sensors that are not on the real printer (bound fans, the `chamber` and `bay` sensors, a case light) for the simulator tests; `configs/sim/trident-chamber-heat.kdl` adds a third heater on top |
 | `configs/sim/trident-eddy.kdl` | test fixture: the Trident config with an eddy probe (LDC1612 on the EBB36's I2C header, 20 mm behind the nozzle) as the Z endstop instead of its switch probe, `probing { scan-height 3 }` and a `z-tilt` sized for the reading window: Z tilt with the eddy probe on the simulator (not a hardware config) |
@@ -1258,22 +1258,23 @@ resonance-test {
     accel "toolhead" axes="x y"   // which sensor measures which axis; repeatable
     max-accel 6000                // mm/s^2, > 0 and <= 50000; default the kinematics max-accel
     frequency-range 5 130         // Hz: 5 <= min < max <= min(150, sample-rate / 4); default 5 130
-    sample-rate 1600              // 800, 1600 (default) or 3200 (not with a LIS2DW12)
+    sample-rate 1600              // 800, 1600 (default) or 3200 (not with a LIS2DW12 or a bit-banged bus)
 }
 ```
 
 * `bus=` (required) names the declared `spi-bus` of the board bus the
-  sensor's resource names (`from=` form only: hardware SPI), on the same
+  sensor's resource names (`from=` form only), on the same
   device, not the bus of the board's SPI drivers (one SPI bus per device).
   The node gives the `accelerometer` build option; without it the image
   has no accelerometer task ("this firmware image has no accelerometer").
-* STM32G0 and STM32F103 only (the F103: SPI2 only); an STM32H7 or RP2040
+* STM32G0 and STM32F103 only (the F103: SPI2, or a bit-banged bus); an STM32H7 or RP2040
   device is refused by `cargo fw` and the host's image check. A sensor on
   the Linux host's own SPI (`link "process"`) needs no image; the daemon
   refuses the bring-up when its `/dev/spidev*` node is missing or not
   readable and writable.
 * The chip is the board's: ADXL345 (800, 1600, 3200 Hz) or LIS2DW12 (800,
-  1600). No axis mapping: the measurement fits the orientation.
+  1600). On a bit-banged board bus (`peripheral="none"`) 1600 Hz at most.
+  No axis mapping: the measurement fits the orientation.
 * What a run may change: `accel` any configured sensor; `max-accel` (the
   sweep's cap, replacing the kinematics' for the sweep; a stepper's still
   applies) only lower; `frequency-range` only narrow; `sample-rate` not.

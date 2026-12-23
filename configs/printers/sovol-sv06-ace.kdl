@@ -26,7 +26,7 @@
 // ks-printer must run on that host, with /dev/spidev1.0 there and readable
 // and writable by its user; without it the bring-up is refused. A machine
 // file for another host removes `device "host"`, `spi-bus "bed-spi"`,
-// `accelerometer "bed-accel"` and `resonance-test`.
+// `accelerometer "bed-accel"` and `resonance-test`'s `accel "bed-accel"`.
 format-version 1
 
 // The main board on the host's UART at the default 250 000 baud (`baud=`;
@@ -300,13 +300,16 @@ fan "board" output="main:BOARD-FAN" {
     with-motors { duty 1.0; off-delay 180; }
 }
 
-// The bed's LIS2DW on the host's SPI (/dev/spidev1.0). It rides on the bed,
-// so it measures Y; X would need the toolhead's LIS2DW, which no image can
-// read yet (bit-banged SPI). The chip's mounting is found by the measurement.
+// Two LIS2DW. The bed's, on the host's SPI (/dev/spidev1.0), rides on the bed
+// and measures Y; the toolhead's, on a bit-banged bus of the toolhead board,
+// measures X. The chips' mounting is found by the measurement.
 spi-bus "bed-spi" from="host:SPI1-BUS"
 accelerometer "bed-accel" from="host:BED-LIS2DW" bus="bed-spi"
+spi-bus "toolhead-spi" from="toolhead:ACCEL-SPI-BUS"
+accelerometer "toolhead-accel" from="toolhead:LIS2DW" bus="toolhead-spi"
 resonance-test {
     accel "bed-accel" axes="y"
+    accel "toolhead-accel" axes="x"
     // At max-accel 5000 the bed moves less than a microstep above 129 Hz.
     frequency-range 5 125
     sample-rate 1600
@@ -353,5 +356,5 @@ gcode-macro "END_PRINT" {
 // Not expressible yet, or out of scope here:
 //   * the bed mesh and input shaper values (stock has both; out of scope);
 //   * the filament switch (main:FIL-DET): no runout handling;
-//   * fan tachometers; the toolhead's LIS2DW (bit-banged SPI, no firmware reader);
+//   * fan tachometers;
 //   * the stock 100 mm limit on one extrude-only move.

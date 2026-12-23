@@ -184,6 +184,28 @@ fn a_lis2dw12_shows_its_low_bits_and_refuses_3200_hz() {
     assert!((rec.stats.mean_g[2] - 1.0).abs() < 0.01, "{:?}", rec.stats);
 }
 
+/// On a bit-banged bus 3200 Hz is refused though the ADXL345 has it, before
+/// anything reaches the device; 1600 Hz records.
+#[test]
+fn a_bit_banged_bus_refuses_3200_hz() {
+    let r = rig_with(
+        |c| c.accelerometers[0].bit_banged = true,
+        SimAccelSpec::default(),
+        None,
+    );
+    let e =
+        r.m.accel_record(&req(3200, 16, 2.0), &mut |_| {})
+            .unwrap_err();
+    let t = e.to_string();
+    assert!(
+        matches!(e, kiseki_machine::MachineError::Refused(_))
+            && t.contains("bit-banged SPI bus, read at 1600 Hz at most"),
+        "{t}"
+    );
+    assert_eq!(r.m.state(), State::Configured);
+    record(&r, &req(1600, 2, 2.0));
+}
+
 /// Late polls overflow the chip's FIFO: each is counted and opens a stretch
 /// of its own at the first sample after it, each with its own fit.
 #[test]

@@ -37,6 +37,7 @@ fw/
     src/accel.rs         accelerometer seam: fw-support's shared task (accel_task) for the board's chip (ADXL345 or LIS2DW12) with the fw-core hand-off (accelerometer)
     src/spi_open.rs      a declared SPI bus nothing drives: opened, never used
     src/spi_bus.rs       the accelerometer's SPI bus as the task's SpiDevice: async SPI master (DMA), chip select as a GPIO
+    src/soft_spi_bus.rs  the same bus bit-banged on GPIO pins (a board spi-bus with peripheral="none")
     src/status.rs        supervisor: IWDG feed, status LED patterns, reset cause, delayed reboot
     src/panic.rs         panic handler (outputs safe, LED on; the IWDG then resets)
     src/logger.rs        defmt global logger over a lock-free ring (RTT-compatible control block)
@@ -1035,7 +1036,7 @@ nothing and does not check the file. Why and what it checks: "Sovol Zero toolhea
 (STM32F103)" below.
 
 **Size budget.** The link fails when an image uses more than 85 % of its
-FLASH region, 96 % on the EBB36 (every EBB36 image, with or without the
+FLASH region, 90 % on the SV06 ACE toolhead, 96 % on the EBB36 (every EBB36 image, with or without the
 eddy probe; user decision 2026-12-20, when the keepalive-lost
 diagnostics took the image with the eddy probe and the accelerometer to
 117 828 bytes, 95.9 %, 117 184 once the `LinkStats` encoder was written
@@ -3017,13 +3018,14 @@ declaration; the bus alone builds no task (user decision 2026-12-08).
 One SPI bus per image: a bus carrying both
 the board's SPI drivers and an accelerometer is refused, and an image with
 the accelerometer's bus has no driver SPI bus (bean ksk-lcxp). The pin form
-on the accelerometer's wires is refused (hardware SPI with DMA). The
+on the accelerometer's wires is refused (the board bus is named). The
 resource must be an `accelerometer kind="adxl345"` or `kind="lis2dw12"`
 (the kind picks the chip the task reads: build.rs writes
 `board::AccelChip`, ksk-bthe; proposal section 17) on a board `spi-bus`
 whose SCK, MISO and MOSI a SPI of the chip serves
 (`kiseki_fw_support::tables::STM32G0B1_SPI`, from DS13560 Rev 6 Tables 13 to
-18; on the F103 `STM32F103_SPI`, and SPI2 only, see "STM32F103" below).
+18; on the F103 `STM32F103_SPI`, and SPI2 only, see "STM32F103" below),
+or a bit-banged one on any port pins ("Bit-banged bus" below).
 STM32G0 and STM32F103 only (the F103 since ksk-iwoq): `cargo fw`
 refuses an accelerometer on an H7 or RP2040 device, the STM32 build an H7
 one, and the RP2040 build any `spi-bus` (no sensor is fitted to
@@ -3090,6 +3092,22 @@ of `main.rs`.
   `cargo fw build --test-config fw/test-configs/zero-toolhead-lis2dw.kdl`, or
   `cargo fw` with a printer config's `spi-bus` and `accelerometer`
   nodes.
+* **Bit-banged bus (SV06 ACE toolhead):** a board `spi-bus` written
+  `peripheral="none"`, for a sensor on pins no SPI peripheral has: the
+  LIS2DW on SCK PB9, MISO PA10, MOSI PB12, chip select PB8
+  (`src/soft_spi_bus.rs` over `kiseki_fw_support::soft_spi::SoftSpiDevice`,
+  `cfg(accel_spi_gpio)`). Mode 3, the only mode built; SCK at most the
+  chip's 4 MHz. No DMA and no interrupt, so it shares nothing with the
+  eddy probe. The core clocks every bit in thread mode with interrupts on:
+  the motion tick preempts it (a stretched bit is harmless to an SPI
+  slave), and the other tasks run between two transactions, so they wait
+  for one FIFO entry at most, not for a whole FIFO. CPU cost of the
+  clocking alone on the F103 at 72 MHz, computed from the image's code and
+  not measured: 1.2 to 2.0 us a bit, so 70 to 115 us an entry, and about 5
+  to 10 % of the CPU at 800 Hz, 11 to 19 % at 1600 Hz, only while a stream
+  runs; polling the other tasks after each transaction comes on top. 3200 Hz (ADXL345) is refused by the
+  config and by a recording. The STM32G0 takes such a bus too; only a
+  build-check board has one (`fw/test-configs/full/g0-soft-spi.kdl`).
 * **Where it runs:** a thread-mode task joined with the eddy probe task in
   `main.rs` (the local `eddy_probe_task` holds both then; not renamed,
   because editing `main.rs` moves bytes of the SKR image); nothing in the
@@ -3621,8 +3639,9 @@ cargo fw build --board sovol-sv06-ace-toolhead
   board yet: F_SIZE, DEV_ID (hwtest 442).
 * **Size.** The printer config's toolhead image (USB, the extruder's
   driver bus, heater, thermistor, three fan outputs, the probe input,
-  logging off): 97 068 bytes of flash (94.8 KiB of the 120 KiB behind
-  the bootloader) and 11 732 bytes of statics, of the 20 KiB of SRAM.
+  the load cell, the accelerometer, logging off): 104 716 bytes of flash
+  (85.2 % of the 120 KiB behind the bootloader; this board's budget is
+  90 %) and 12 876 bytes of statics, of the 20 KiB of SRAM.
 * **USB link.** The F103 USB device on PA12/PA11 ("USB link (ksk-pirk)"
   above): 48 MHz from the 72 MHz PLL / 1.5, the 10 ms SE0 at start for a
   fixed D+ pull-up, so a reset, a watchdog reset or a power cycle each
@@ -3706,9 +3725,10 @@ cargo fw build --board sovol-sv06-ace-toolhead
   bit 4 would mean the normal mode does not drive the pin either). The
   feature is in no normal image; a printer config refuses its image as
   any feature image (`--allow-firmware-mismatch`).
-* **Not built.** The LIS2DW on its bit-banged SPI bus and the HX711 load
-  cell front end have no reader (the probe trigger PB6 is an ordinary
-  input); hardware PWM is not built for the F1.
+* **Accelerometer.** The LIS2DW on its bit-banged SPI bus
+  ("Accelerometer" above, "Bit-banged bus").
+* **Not built.** Hardware PWM is not built for the F1. The probe trigger
+  PB6 is an ordinary input.
 * Hardware tests: under "Hardware tests" in the SV06 ACE bring-up plan.
 
 ## Sovol SV08 boards (STM32F103CB toolhead, STM32F103VE main board) -- not run on hardware

@@ -479,6 +479,17 @@ impl Machine {
         })?;
         let mut g = self.inner.lock();
         let acc = g.accel_record_check(req)?;
+        // A rate the chip lacks is the device's to refuse (below); one its
+        // bit-banged bus is too slow for the device does not know.
+        let a = &g.cfg.accelerometers[acc];
+        if a.kind.has_rate(rate)
+            && let Some(why) = a.rate_refusal(rate)
+        {
+            return Err(MachineError::Refused(format!(
+                "accel record: {} Hz: accelerometer `{}` {why}",
+                req.rate_hz, a.name
+            )));
+        }
         if live.is_some()
             && let Err((br, best)) = g.can_rate_fits(acc, req.rate_hz)
         {

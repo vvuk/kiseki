@@ -103,7 +103,10 @@ mod socket_bus;
 #[cfg(all(driver_lines, chip_family = "f4"))]
 #[path = "socket_bus_f4.rs"]
 mod socket_bus;
-#[cfg(accelerometer)]
+#[cfg(all(accelerometer, not(accel_spi_gpio)))]
+mod spi_bus;
+#[cfg(accel_spi_gpio)]
+#[path = "soft_spi_bus.rs"]
 mod spi_bus;
 #[cfg(spi_open)]
 mod spi_open;

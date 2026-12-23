@@ -29,13 +29,31 @@
 //! **Chip select** between datagrams ([`datagrams`]): high for at least
 //! [`CS_HIGH_NS`] (the chip needs tCSH > 2 tCLK + 10 ns, about 180 ns at
 //! 12 MHz, p. 25) and the command is latched at its rising edge (p. 24).
+//!
+//! **A sensor's bus** ([`SoftSpiDevice`]): the same master with a chip
+//! select as the async `SpiDevice` the accelerometer task takes, for a
+//! sensor on pins no SPI peripheral has. Mode 3 is also the ADXL345's and
+//! the LIS2DW12's, the only mode built. Its half period comes from the
+//! chip's clock ([`half_period_ns`]).
 
 pub use embedded_hal::delay::DelayNs;
 pub use embedded_hal::digital::{InputPin, OutputPin};
 pub use embedded_hal::spi::{ErrorKind, ErrorType, SpiBus};
 
+use core::task::Poll;
+use embedded_hal_async::spi::{Operation, SpiDevice};
+
 /// Half an SCK period the firmware uses, ns (SCK at most 1 MHz).
 pub const HALF_PERIOD_NS: u32 = 500;
+
+/// Half an SCK period for a clock of at most `hz`, ns (rounded up).
+/// `u32::MAX` for 0.
+pub const fn half_period_ns(hz: u32) -> u32 {
+    if hz == 0 {
+        return u32::MAX;
+    }
+    500_000_000u32.div_ceil(hz)
+}
 
 /// Chip select high time between two datagrams, ns.
 pub const CS_HIGH_NS: u32 = 1_000;
@@ -198,6 +216,104 @@ pub fn datagrams<B: SpiBus<u8>, C: OutputPin, D: DelayNs, const N: usize>(
     }
     Ok(back)
 }
+
+/// Chip select back high when dropped.
+struct Deselect<'a, Cs: OutputPin>(&'a mut Cs);
+
+impl<Cs: OutputPin> Drop for Deselect<'_, Cs> {
+    fn drop(&mut self) {
+        let _ = self.0.set_high();
+    }
+}
+
+/// A [`SoftSpi`] and one chip select as an async `SpiDevice`.
+///
+/// A transaction runs to its end without waiting (the core clocks every
+/// bit, in thread mode, interrupts on), then yields once: the executor's
+/// other tasks run between two transactions, so what holds them up is one
+/// transaction (7 bytes for a FIFO entry), not a whole FIFO. A caller's
+/// timeout can only drop it at that yield, with chip select already high:
+/// when interrupts stretched the clocking itself past the timeout.
+/// Chip select is low for one transaction, half a period or more before
+/// the first clock edge and after the last, and high a whole period or
+/// more after it.
+///
+/// Only `TransferInPlace` is served (the accelerometer task uses nothing
+/// else); any other operation is `ErrorKind::Other`.
+pub struct SoftSpiDevice<Sck, Mosi, Miso, Cs, D> {
+    spi: SoftSpi<Sck, Mosi, Miso, D>,
+    cs: Cs,
+}
+
+impl<Sck, Mosi, Miso, Cs, D> SoftSpiDevice<Sck, Mosi, Miso, Cs, D>
+where
+    Sck: OutputPin,
+    Mosi: OutputPin,
+    Miso: InputPin,
+    Cs: OutputPin,
+    D: DelayNs,
+{
+    /// The device on `spi`; `cs` is driven high at once.
+    pub fn new(spi: SoftSpi<Sck, Mosi, Miso, D>, mut cs: Cs) -> Self {
+        let _ = cs.set_high();
+        Self { spi, cs }
+    }
+
+    fn run(&mut self, ops: &mut [Operation<'_, u8>]) -> Result<(), ErrorKind> {
+        let Self { spi, cs } = self;
+        let half = spi.half_ns;
+        let cs = Deselect(cs);
+        cs.0.set_low().map_err(|_| ErrorKind::ChipSelectFault)?;
+        spi.delay.delay_ns(half);
+        for op in ops.iter_mut() {
+            match op {
+                // Ends half a period after the last rising edge.
+                Operation::TransferInPlace(buf) => spi.transfer_in_place(buf)?,
+                _ => return Err(ErrorKind::Other),
+            }
+        }
+        cs.0.set_high().map_err(|_| ErrorKind::ChipSelectFault)
+    }
+}
+
+impl<Sck, Mosi, Miso, Cs, D> ErrorType for SoftSpiDevice<Sck, Mosi, Miso, Cs, D> {
+    type Error = ErrorKind;
+}
+
+impl<Sck, Mosi, Miso, Cs, D> SpiDevice for SoftSpiDevice<Sck, Mosi, Miso, Cs, D>
+where
+    Sck: OutputPin,
+    Mosi: OutputPin,
+    Miso: InputPin,
+    Cs: OutputPin,
+    D: DelayNs,
+{
+    async fn transaction(&mut self, ops: &mut [Operation<'_, u8>]) -> Result<(), ErrorKind> {
+        let r = self.run(ops);
+        self.spi.delay.delay_ns(self.spi.half_ns);
+        self.spi.delay.delay_ns(self.spi.half_ns);
+        yield_once().await;
+        r
+    }
+}
+
+/// Pending once, woken at once: every other ready task runs first.
+async fn yield_once() {
+    let mut yielded = false;
+    core::future::poll_fn(|cx| {
+        if yielded {
+            return Poll::Ready(());
+        }
+        yielded = true;
+        cx.waker().wake_by_ref();
+        Poll::Pending
+    })
+    .await;
+}
+
+#[cfg(test)]
+#[path = "soft_spi_device_tests.rs"]
+mod device_tests;
 
 #[cfg(test)]
 mod tests {

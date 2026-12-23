@@ -390,6 +390,15 @@ expect_out 'accelerometer "LIS2DW"' \
     --config-node 'spi-bus "accel" from="main:SPI2-BUS"' \
     --config-node 'accelerometer "a" from="main:LIS2DW" bus="accel"'
 
+# The SV06 ACE toolhead's LIS2DW12 on its bit-banged bus (K-919): from the
+# printer config, and from its nodes on the board alone.
+expect_out 'accelerometer "LIS2DW"' \
+    cargo fw plan --config configs/printers/sovol-sv06-ace.kdl --device toolhead
+expect_out 'spi-bus "ACCEL-SPI-BUS"' \
+    cargo fw plan --board sovol-sv06-ace-toolhead \
+    --config-node 'spi-bus "accel" from="main:ACCEL-SPI-BUS"' \
+    --config-node 'accelerometer "a" from="main:LIS2DW" bus="accel"'
+
 # The toolhead's LDC1612 bus on I2C2 (K-553), alone and beside the
 # LIS2DW12 (both: DMA1 channels 4 and 5 shared, one sensor at a time).
 expect_out 'i2c-bus "I2C2-BUS"' \

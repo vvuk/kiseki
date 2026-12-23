@@ -1463,23 +1463,28 @@ fn main() {
     // one sensor at a time (K-553, user decision 2026-12-09;
     // `kiseki_fw_support::sensor_dma`, fw-core's
     // `EddyProbes::shares_dma_with_accel`).
-    let shared_sensor_dma =
-        family == Family::F1 && eddy_probe.is_some() && accel_resource.is_some();
+    // A bit-banged accelerometer uses no DMA and shares nothing.
+    let has_accel = accel_resource.is_some();
+    let accel = accel_resource.map(|spec| {
+        kiseki_fw_support::tables::accelerometer(&device, &spec, &mut res, family)
+            .unwrap_or_else(|e| fail(format!("`accelerometer`: board {}: {e}", board.id)))
+    });
+    let shared_sensor_dma = family == Family::F1
+        && eddy_probe.is_some()
+        && accel.as_ref().is_some_and(|a| a.periph.is_some());
     println!("cargo::rustc-check-cfg=cfg(shared_sensor_dma)");
     if shared_sensor_dma {
         println!("cargo::rustc-cfg=shared_sensor_dma");
     }
     // Accelerometer (`accelerometer` on the bus `spi-bus` names): the
     // accelerometer task (the board resource's chip) and its SPI bus, only
-    // in an image built for it. STM32G0 and STM32F103 (SPI2) only;
+    // in an image built for it. STM32G0 and STM32F103 (hardware: SPI2) only;
     // `tables::accelerometer` refuses the H7 (no H7 board has a sensor
     // fitted: slice 7). Marks its pins' input slots unavailable, so it
     // goes before render.
     println!("cargo::rustc-check-cfg=cfg(accelerometer)");
-    let has_accel = accel_resource.is_some();
-    if let Some(spec) = accel_resource {
-        let a = kiseki_fw_support::tables::accelerometer(&device, &spec, &mut res, family)
-            .unwrap_or_else(|e| fail(format!("`accelerometer`: board {}: {e}", board.id)));
+    println!("cargo::rustc-check-cfg=cfg(accel_spi_gpio)");
+    if let Some(a) = accel {
         if let Some(pb) = &eddy_probe {
             let shared = [&a.sck, &a.miso, &a.mosi, &a.cs]
                 .into_iter()
@@ -1492,6 +1497,9 @@ fn main() {
             }
         }
         println!("cargo::rustc-cfg=accelerometer");
+        if a.periph.is_none() {
+            println!("cargo::rustc-cfg=accel_spi_gpio");
+        }
         rs.push_str(&kiseki_fw_support::tables::accelerometer_render(
             &a,
             shared_sensor_dma,
@@ -2096,6 +2104,9 @@ const SIZE_BUDGET_EXCEPTIONS: &[(&str, bool, u32)] = &[
     // 3.6 KiB, motor E's step code about 4 KiB.
     ("sovol-zero-toolhead", false, 92),
     ("sovol-zero-toolhead", true, 92),
+    // Sovol SV06 ACE toolhead: 90 % (user decision 2026-12-22, K-919), for
+    // its accelerometer beside the load cell.
+    ("sovol-sv06-ace-toolhead", false, 90),
 ];
 
 /// `tick-in-ram`: the functions run from SRAM, as (name for the link

@@ -271,10 +271,12 @@ representative and machine configs, `PROTOCOL_VERSION`).
   (user, 2026-12-05). The motion tick runs from SRAM by default on the G0
   (`tick-in-ram`, user, 2026-11-29).
 - Flash budgets: the link fails above 85 % (user, 2026-11-28), except the
-  EBB36 at 96 % (user, 2026-12-20; 95 % from 2026-12-06) and the STM32F103 at 92 % (user,
-  2026-12-11, K-639). Budgets and the writable window are measured against
-  the chip's actual flash after the bootloader offset; Kiseki assumes a
-  Katapult built for the whole flash (user, 2026-12-05).
+  EBB36 at 96 % (user, 2026-12-20; 95 % from 2026-12-06), the Sovol Zero
+  toolhead at 92 % (user, 2026-12-11, K-639) and the Sovol SV06 ACE
+  toolhead at 90 % (user, 2026-12-22, K-919). Budgets and the writable
+  window are measured against the chip's actual flash after the bootloader
+  offset; Kiseki assumes a Katapult built for the whole flash (user,
+  2026-12-05).
 - The Sovol Zero toolhead is an STM32F103xB (128 KiB flash, 20 KiB RAM;
   hwtest 333 read it), built as the STM32F103CB (user, 2026-12-09).
 - The firmware keeps the status LED; the host and the printer config cannot

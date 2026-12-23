@@ -20,7 +20,7 @@
 //! That is well under T3's 50 µs, so the waits are not shortened.
 
 use crate::board;
-use crate::hal::TickTimer;
+use crate::hal::{TickTimer, cycles};
 use crate::motion;
 use crate::sites::Site;
 use defmt::info;
@@ -37,12 +37,6 @@ const LOAD_CELL: u8 = 0;
 const HIGH_NS: u32 = 1_000;
 /// PD_SCK low time asked between pulses, ns (T4: 0.2 µs min).
 const LOW_NS: u32 = 1_000;
-
-/// Core clock cycles of at least `ns`.
-const fn cycles(ns: u32) -> u32 {
-    let c = (ns as u64 * crate::chip::SYSCLK_HZ as u64).div_ceil(1_000_000_000);
-    if c == 0 { 1 } else { c as u32 }
-}
 
 /// The chip's two lines.
 pub struct Pins {

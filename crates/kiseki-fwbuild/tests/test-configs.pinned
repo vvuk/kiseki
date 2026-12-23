@@ -79,6 +79,15 @@
     neopixel "off"
     log "on"
 
+[f1-eddy-soft-spi] kiseki-fw-stm32 thumbv7m-none-eabi release-small features=stm32f103cb hash=0x03d00484e61938c0
+    board "fw/test-configs/boards/stm32f103cb-soft-spi-check.board.kdl"
+    link "usb"
+    i2c-bus "I2C2-BUS"
+    spi-bus "ACCEL-SPI-BUS"
+    accelerometer "LIS2DW"
+    neopixel "off"
+    log "off"
+
 [f1-precise-ring] kiseki-fw-stm32 thumbv7m-none-eabi release-small features=stm32f103cb hash=0x01080484cf2cdf5b
     board "fw/test-configs/boards/stm32f103cb-ring-check.board.kdl"
     link "usb"
@@ -129,6 +138,14 @@
     status-pin "PC13"
     neopixel "off"
     log "on"
+
+[g0-soft-spi] kiseki-fw-stm32 thumbv6m-none-eabi release-small features=stm32g0b1re hash=0x02c40884dadf0af0
+    board "fw/test-configs/boards/stm32g0b1-soft-spi-check.board.kdl"
+    link "usb"
+    spi-bus "ACCEL-SPI-BUS"
+    accelerometer "LIS2DW"
+    neopixel "off"
+    log "off"
 
 [g0-uart-spi] kiseki-fw-stm32 thumbv6m-none-eabi release features=stm32g0b1re hash=0x0390094452984ccd
     board "fw/test-configs/boards/stm32g0b1-uart-spi-check.board.kdl"
@@ -531,18 +548,22 @@
     neopixel "off"
     log "on"
 
-[sv06-ace-toolhead] kiseki-fw-stm32 thumbv7m-none-eabi release-small features=stm32f103cb hash=0x02600484cb052447
+[sv06-ace-toolhead] kiseki-fw-stm32 thumbv7m-none-eabi release-small features=stm32f103cb hash=0x02600484209793a8
     board "sovol-sv06-ace-toolhead"
     link "usb"
     device-id "sv06-toolhead"
+    spi-bus "ACCEL-SPI-BUS"
+    accelerometer "LIS2DW"
     load-cell "HX711"
     neopixel "off"
     log "off"
 
-[sv06-ace-toolhead-driver-bus-probe] kiseki-fw-stm32 thumbv7m-none-eabi release-small features=stm32f103cb,driver-bus-probe hash=0x026004844ffe9fdc
+[sv06-ace-toolhead-driver-bus-probe] kiseki-fw-stm32 thumbv7m-none-eabi release-small features=stm32f103cb,driver-bus-probe hash=0x02600484eaedb081
     board "sovol-sv06-ace-toolhead"
     link "usb"
     device-id "sv06-toolhead"
+    spi-bus "ACCEL-SPI-BUS"
+    accelerometer "LIS2DW"
     load-cell "HX711"
     neopixel "off"
     log "off"

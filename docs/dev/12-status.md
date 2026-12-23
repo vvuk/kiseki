@@ -125,7 +125,7 @@ Image sizes and their budgets are in "Size" in
 | overrun guard, lock-outs, panic handling | built | [chapter 5](05-firmware-architecture.md) |
 | one host process per device, by lock file | built | `docs/protocol.md` |
 | ADXL345 accelerometer (STM32G0) | built | `fw/README.md` "Accelerometer" |
-| LIS2DW12 accelerometer (STM32G0, F103) | built | `fw/README.md` "Accelerometer" |
+| LIS2DW12 accelerometer (STM32G0, F103; on the F103 also on a bit-banged SPI bus) | built | `fw/README.md` "Accelerometer" |
 | ADXL345 or LIS2DW12 on the Linux host's SPI, read by a process the daemon starts | built | `docs/board-definition.md` "A sensor on the Linux host" |
 | addressable LEDs (STM32G0; RP2040 on a PIO state machine) | built | `docs/thermal.md` "Addressable LEDs" |
 | analyser mirror pins | built | `docs/config.md` "Analyser mirror pins" |

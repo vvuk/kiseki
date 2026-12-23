@@ -445,7 +445,7 @@ to the DMA streams as integers. The ring and cell modules of
 | `drivers.rs` | the one driver task: every driver register job, routed by the build-time driver table (`board::DRIVER_ROUTE`); the drivers' pins at boot |
 | `driver_bus.rs`, `socket_bus.rs`, `socket_bus_f1.rs`, `driver_spi.rs` | the driver transactions: TMC2209 on a shared UART, TMC2209 on a line of its own (H7 and F103), TMC5160 on SPI ([chapter 6](06-step-output-and-drivers.md)) |
 | `ldc1612.rs`, `i2c_bus.rs` | the LDC1612 eddy probe's hand-off to fw-core and its I2C bus, for the shared task `kiseki_fw_support::ldc1612_task` |
-| `accel.rs`, `spi_bus.rs` | the accelerometer's hand-off and its SPI bus, for the shared accelerometer task |
+| `accel.rs`, `spi_bus.rs`, `soft_spi_bus.rs` | the accelerometer's hand-off and its SPI bus (hardware, or bit-banged on GPIO pins), for the shared accelerometer task |
 | `spi_open.rs` | a declared SPI bus that nothing in the image drives, opened and held idle |
 | `precise_ring.rs` | `precise-ring` step output (G0 and H7) |
 | `precise_dma.rs` | `precise-dma` step output (H7; [chapter 6a](06a-dma-step-output.md)) |

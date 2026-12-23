@@ -6038,7 +6038,7 @@ accelerometer "t" from="tool:ADXL345" bus="accel""#;
             "unknown",
         ),
         // Its bus (user decision 2026-12-08): named, declared, the one it
-        // is on, by name (hardware SPI).
+        // is on, by name.
         (
             r#"accelerometer "t" from="tool:ADXL345""#.into(),
             "needs its SPI bus",
@@ -6185,6 +6185,52 @@ accelerometer "t" from="tool:ADXL345" bus="accel""#,
     )
     .unwrap();
     assert_eq!(c.accelerometers[0].kind, kiseki_proto::AccelKind::Adxl345);
+}
+
+/// A sensor on a bit-banged bus (the SV06 ACE toolhead's) loads, marked so;
+/// 3200 Hz is refused there even for an ADXL345, which has the rate.
+#[test]
+fn an_accelerometer_on_a_bit_banged_bus_is_limited_to_1600_hz() {
+    let c =
+        PrinterConfig::load(root().join("configs/printers/sovol-sv06-ace.kdl"), &opts()).unwrap();
+    let t = c
+        .accelerometers
+        .iter()
+        .find(|a| a.name == "toolhead-accel")
+        .unwrap();
+    assert_eq!(c.devices[t.device].name, "toolhead");
+    assert!(t.bit_banged);
+    assert!(!c.accelerometers[0].bit_banged, "the host's spidev");
+
+    let text = |rate: u16| {
+        sv06_text()
+            .replace("sample-rate 1600", &format!("sample-rate {rate}"))
+            .replace("board=\"sovol-sv06-ace-toolhead\"", "board=\"adxl\"")
+            .replace("toolhead:LIS2DW", "toolhead:ADXL345")
+            .replace(
+                "accelerometer \"bed-accel\" from=\"host:BED-LIS2DW\" bus=\"bed-spi\"",
+                "",
+            )
+            .replace("    accel \"bed-accel\" axes=\"y\"\n", "")
+    };
+    let board = "format-version 1\nbased-on \"sovol-sv06-ace-toolhead\"\n\
+                 board { name \"adxl\"; }\nremove accelerometer \"LIS2DW\"\n\
+                 accelerometer \"ADXL345\" kind=\"adxl345\" spi-bus=\"ACCEL-SPI-BUS\" cs=\"PB8\"\n";
+    let load_at = |test: &str, rate| {
+        load(
+            test,
+            &[("printer.kdl", &text(rate)), ("adxl.board.kdl", board)],
+        )
+    };
+    assert!(load_at("bb-1600", 1600).unwrap().accelerometers[0].bit_banged);
+    let e = load_at("bb-3200", 3200).unwrap_err().0;
+    assert!(
+        has(
+            &e,
+            "`toolhead-accel` is on a bit-banged SPI bus, read at 1600 Hz at most"
+        ),
+        "{e:?}"
+    );
 }
 
 #[test]

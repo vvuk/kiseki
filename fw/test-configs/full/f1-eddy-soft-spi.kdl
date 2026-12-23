@@ -1,0 +1,12 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// The eddy probe's I2C2 beside a LIS2DW12 on a bit-banged bus of an
+// STM32F103: no shared DMA (no real board: never flash).
+test-build board="../boards/stm32f103cb-soft-spi-check.board.kdl" {
+    clippy
+}
+i2c-bus "probe" from="main:I2C2-BUS"
+spi-bus "accel" from="main:ACCEL-SPI-BUS"
+accelerometer "a" from="main:LIS2DW" bus="accel"

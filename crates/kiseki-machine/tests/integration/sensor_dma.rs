@@ -33,6 +33,18 @@ fn config_zero() -> PrinterConfig {
     )
 }
 
+/// A bit-banged accelerometer uses no DMA: the device shares nothing.
+#[test]
+fn a_bit_banged_accelerometer_shares_no_dma() {
+    for (bit_banged, shared) in [(false, true), (true, false)] {
+        let mut cfg = config_zero();
+        cfg.accelerometers[0].bit_banged = bit_banged;
+        let dev = cfg.accelerometers[0].device;
+        let (m, _sim) = bring_up(&cfg, &sim_opts([100.0, 100.0, 30.0]));
+        m.with_devices(|d, _| assert_eq!(d[dev].info.caps.sensor_dma_shared, shared));
+    }
+}
+
 struct Rig {
     m: Machine,
     _sim: SimPrinter,

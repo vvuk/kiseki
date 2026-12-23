@@ -1,0 +1,33 @@
+// Board definition: STM32G0B1 bit-banged LIS2DW12 build check (NOT A REAL BOARD).
+// Format: Kiseki board definition (docs/board-definition.md). KDL v2.
+//
+// A build-check fixture: a LIS2DW12 on a bit-banged SPI bus of an STM32G0.
+// One stepper without a driver line, no heater. Never flash an image built from it.
+
+format-version 1
+
+board {
+    name "STM32G0B1 bit-banged LIS2DW12 build check (no real board)"
+    vendor "none"
+    revision "none"
+}
+
+mcu "STM32G0B1CB" {
+    hse-hz 8_000_000
+    bootloader "katapult" offset=0x2000
+    flash-kib 128
+    swd swdio="PA13" swclk="PA14"
+}
+
+link "usb" {
+    usb dp="PA12" dm="PA11"
+}
+
+spi-bus "ACCEL-SPI-BUS" peripheral="none" sck="PB9" miso="PA10" mosi="PB12"
+accelerometer "LIS2DW" kind="lis2dw12" spi-bus="ACCEL-SPI-BUS" cs="PB8"
+
+stepper "E" connector="none" {
+    step "PB13"
+    dir "PB14"
+    enable "PB15" active-low=#true
+}

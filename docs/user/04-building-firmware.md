@@ -294,7 +294,8 @@ arm-none-eabi-objcopy -O binary fw/target/thumbv6m-none-eabi/release/kiseki-fw-s
 ## Checks during the build
 
 The build fails when an image takes more than 85 % of the flash
-available to it. On the EBB36 the limit is 95 %. An image with logging
+available to it. The limit is 96 % on the EBB36, 92 % on the Sovol Zero
+toolhead and 90 % on the Sovol SV06 ACE toolhead. An image with logging
 turned on for a board that logs only when asked is a debug image, and is
 held only to the size of the flash.
 

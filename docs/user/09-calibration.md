@@ -436,7 +436,8 @@ sensor, print the ringing tower instead ([Macros](12-macros.md)).
   sensor on the toolhead does not move with the bed. The Sovol SV06 ACE has
   one, wired to
   [its own computer](03e-devices-and-links.md#a-sensor-on-the-printers-own-computer);
-  it needs no firmware.
+  it needs no firmware. Its toolhead has a second one, for X, read by the
+  toolhead's firmware.
 
 ### Check, then measure
 

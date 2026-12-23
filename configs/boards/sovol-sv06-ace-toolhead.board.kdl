@@ -20,7 +20,7 @@
 // The firmware builds for it (`cargo fw build --board sovol-sv06-ace-toolhead`, or the
 // printer config's `toolhead` device): USB link, the extruder's driver on its single wire,
 // heater, thermistor, the three fan outputs, the probe input and, when the printer config
-// declares one, the HX711 load cell. Nothing has run on the board yet.
+// declares them, the HX711 load cell and the LIS2DW accelerometer. Nothing has run on the board yet.
 
 format-version 1
 
@@ -124,9 +124,7 @@ thermistor "TH" pin="PA5" pullup-ohm=11500
 // A LIS2DW on chip select PB8, SCLK PB9, MOSI PB12, MISO PA10 [STOCK, run by software SPI].
 // No SPI peripheral of the F103 has those pins: SPI1 is PA5/PA6/PA7 (remapped PB3/PB4/PB5),
 // SPI2 PB13/PB14/PB15 ([DS] Table 5; [RM] section 9.3.10, "SPI1 alternate function remapping"),
-// so the bus is bit-banged (`peripheral="none"`). The firmware reads an accelerometer on a
-// hardware SPI only (docs/board-definition.md), so no image can read this one yet, and the
-// printer config does not declare it.
+// so the bus is bit-banged (`peripheral="none"`).
 spi-bus "ACCEL-SPI-BUS" peripheral="none" sck="PB9" miso="PA10" mosi="PB12"
 accelerometer "LIS2DW" kind="lis2dw12" spi-bus="ACCEL-SPI-BUS" cs="PB8"
 

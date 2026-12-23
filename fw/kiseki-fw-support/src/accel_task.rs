@@ -73,7 +73,7 @@ use kiseki_proto::AccelRate;
 use kiseki_proto::{AccelChipId, AccelConfig, AccelConfigResult, AccelError, AccelStatus};
 
 /// Bound on one SPI transaction, µs (the longest, 7 bytes, takes 14 µs at
-/// 4 MHz plus the driver's set-up).
+/// 4 MHz plus the driver's set-up; about 0.1 ms bit-banged).
 pub const TRANSFER_TIMEOUT_US: u64 = 1_000;
 /// While no stream runs: how often the task looks for a job or a start, µs
 /// (the default of [`TaskTime::IDLE_POLL_US`]).

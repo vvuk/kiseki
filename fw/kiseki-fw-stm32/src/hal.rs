@@ -1418,6 +1418,13 @@ pub fn force_status_led_off() {
     }
 }
 
+/// Core clock cycles of at least `ns`, for a busy wait.
+#[cfg(any(load_cell, accel_spi_gpio))]
+pub const fn cycles(ns: u32) -> u32 {
+    let c = (ns as u64 * crate::chip::SYSCLK_HZ as u64).div_ceil(1_000_000_000);
+    if c == 0 { 1 } else { c as u32 }
+}
+
 /// The accelerometer stream state's storage, taken once at start-up
 /// (`BoardLink::new`; a second take panics like any `StaticCell` reuse,
 /// which cannot happen after init).

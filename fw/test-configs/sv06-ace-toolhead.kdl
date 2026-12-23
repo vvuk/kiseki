@@ -5,8 +5,9 @@
 // The Sovol SV06 ACE toolhead (STM32F103CB) from its printer config: the
 // USB link, the extruder's TMC2209 on the USART3 single wire (PB10,
 // driver_bus.rs `F1HalfDuplex`), the hotend heater, thermistor and fans,
-// the probe input and the HX711 load-cell reader (`load-cell`). The
-// medium-density F103 image.
+// the probe input, the HX711 load-cell reader (`load-cell`) and the
+// LIS2DW12 on its bit-banged SPI bus (`accelerometer`). The medium-density
+// F103 image.
 test-build config="../../configs/printers/sovol-sv06-ace.kdl" device="toolhead" {
     clippy
 }

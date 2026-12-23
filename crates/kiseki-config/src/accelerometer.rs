@@ -73,8 +73,28 @@ pub struct AccelerometerConfig {
     pub resource: String,
     /// The chip (the board resource's `kind=`).
     pub kind: kiseki_proto::AccelKind,
+    /// Its board `spi-bus` is bit-banged (`peripheral="none"`).
+    pub bit_banged: bool,
     /// Where.
     pub origin: Origin,
+}
+
+/// The highest rate read over a bit-banged bus, Hz: its CPU cost at
+/// 3200 Hz is not measured on hardware.
+pub const BIT_BANGED_MAX_HZ: u16 = 1600;
+
+impl AccelerometerConfig {
+    /// Why this sensor cannot be read at `rate`, `None` when it can.
+    pub fn rate_refusal(&self, rate: kiseki_proto::AccelRate) -> Option<String> {
+        if !self.kind.has_rate(rate) {
+            return Some(format!(
+                "is a {}, whose highest rate is 1600 Hz",
+                self.kind.name()
+            ));
+        }
+        (self.bit_banged && rate.hz() > BIT_BANGED_MAX_HZ)
+            .then(|| format!("is on a bit-banged SPI bus, read at {BIT_BANGED_MAX_HZ} Hz at most"))
+    }
 }
 
 /// Which accelerometer measures which axes (`resonance-test` `accel`).
@@ -368,7 +388,7 @@ pub(crate) fn resolve_sensors(
             continue;
         };
         // The declared bus it names (`bus=`): the board bus the sensor is
-        // on, by name (hardware SPI: the pin form is refused), on its
+        // on, by name (the pin form is refused), on its
         // device, and not the bus of the board's SPI drivers.
         let Some((bus_name, bo)) = &a.bus else {
             continue;
@@ -398,7 +418,7 @@ pub(crate) fn resolve_sensors(
                     a.name,
                     o.device,
                     if sb.board_bus.is_none() && sb.device == di {
-                        "; the accelerometer is read with hardware SPI: name the board bus with `from=`, not its pins"
+                        "; name the board bus with `from=`, not its pins"
                     } else {
                         ""
                     }
@@ -459,6 +479,12 @@ pub(crate) fn resolve_sensors(
             index: 0,
             resource: res.name.clone(),
             kind,
+            bit_banged: board.bus("spi-bus", board_bus).is_some_and(|b| {
+                matches!(
+                    b.kind,
+                    kiseki_board::model::BusKind::Spi { periph: None, .. }
+                )
+            }),
             origin: a.origin.clone(),
         });
     }
@@ -486,21 +512,21 @@ fn resolve_test(
         check_links(devices, &out, rt.sample_rate, None, warnings, e);
         return (out, rt);
     };
-    // A rate one of the chips does not have (the LIS2DW12 has no 3200 Hz).
+    // A rate one of the chips does not have (the LIS2DW12 has no 3200 Hz),
+    // or its bus is too slow for.
     if let Some(rate) = r.rate {
         for a in &out {
-            let has = match rate {
-                800 => a.kind.has_rate(kiseki_proto::AccelRate::Hz800),
-                1600 => a.kind.has_rate(kiseki_proto::AccelRate::Hz1600),
-                _ => a.kind.has_rate(kiseki_proto::AccelRate::Hz3200),
+            let hz = match rate {
+                800 => kiseki_proto::AccelRate::Hz800,
+                1600 => kiseki_proto::AccelRate::Hz1600,
+                _ => kiseki_proto::AccelRate::Hz3200,
             };
-            if !has {
+            if let Some(why) = a.rate_refusal(hz) {
                 e.at(
                     r.spots.at(&["sample-rate"]),
                     format!(
-                        "resonance-test: `sample-rate {rate}`: accelerometer `{}` is a {}, whose highest rate is 1600 Hz",
-                        a.name,
-                        a.kind.name()
+                        "resonance-test: `sample-rate {rate}`: accelerometer `{}` {why}",
+                        a.name
                     ),
                     Some("`sample-rate 1600`".into()),
                 );

@@ -394,8 +394,9 @@ The link fails when an image uses more than 85 % of its flash region
 is noticed when it happens, not on the day the image stops fitting.
 
 Some boards have a budget of their own, listed in
-`SIZE_BUDGET_EXCEPTIONS` with the reason: every EBB36 image may use 95 %
-and every Sovol Zero toolhead image 92 %. `--set size-budget-pct=N`
+`SIZE_BUDGET_EXCEPTIONS` with the reason: every EBB36 image may use 96 %,
+every Sovol Zero toolhead image 92 % and every Sovol SV06 ACE toolhead
+image 90 %. `--set size-budget-pct=N`
 changes the budget for an experiment.
 
 ### Tick in RAM
