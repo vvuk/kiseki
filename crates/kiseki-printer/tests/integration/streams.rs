@@ -9,7 +9,10 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
 use crate::host_process::{idle, line, log, logged, plugin, ready, restart, run};
-use kiseki_api::ext::{MotionMovesParams, MotionMovesResult, MoveTimes, StreamOpenParams};
+use kiseki_api::ext::{
+    HISTORY_MAX, MotionHistoryParams, MotionMovesParams, MotionMovesResult, MoveTimes,
+    StreamOpenParams,
+};
 use kiseki_api::{Call, ErrorCode, Summary};
 use kiseki_config::{LoadOptions, PrinterConfig};
 use kiseki_machine::sim::SimOptions;
@@ -196,6 +199,28 @@ fn the_ramps_are_between_their_print_times() {
     assert!(n[0].abs() < 0.03 && n[2].abs() < 0.03, "{out:?}");
     assert!(n[1].abs() > 0.1 && n[3].abs() > 0.1, "{out:?}");
     assert!(n[1] * n[3] < 0.0, "{out:?}");
+}
+
+/// The history of the motion, for a plugin: on the clock of `move_times`,
+/// more times than one call takes, waiting for those to come.
+#[test]
+fn the_history_agrees_with_the_moves_times() {
+    let (_r, c) = Rig::up(12, "history", "");
+    let out = rec(&c, "history").unwrap();
+    // A motor stands still between two samples, 0.1 ms.
+    let n = numbers(&out[0]);
+    assert!(n[0] < 50.0 * 1.5e-4 && n[1] < 1.5e-4, "{out:?}");
+    let n = numbers(&out[1]);
+    assert!(n[0] == 1502.0 && n[1] >= 0.5 && n[1] < 1.0, "{out:?}");
+    assert!(out[2].contains("position: [Some(60.0"), "{out:?}");
+    assert_eq!(out[3], "[Missing { missing: Old }]");
+    let ask = |n: usize| {
+        let times = vec![1.0; n];
+        c.call(Call::MotionHistory(MotionHistoryParams { times }))
+    };
+    assert!(ask(HISTORY_MAX).is_ok());
+    let e = ask(HISTORY_MAX + 1).unwrap_err();
+    assert!(e.message.contains("at most 1024"), "{e:?}");
 }
 
 #[test]

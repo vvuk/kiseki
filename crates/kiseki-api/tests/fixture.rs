@@ -1040,6 +1040,9 @@ fn fixture() -> Value {
             controls: controls(),
         }),
         Call::MotionMoves(ext::MotionMovesParams { moves: vec![7] }),
+        Call::MotionHistory(ext::MotionHistoryParams {
+            times: vec![12.5, 900.5],
+        }),
         Call::StreamOpen(ext::StreamOpenParams {
             source: "accelerometers.toolhead".into(),
             rate: Some(1600),
@@ -1337,6 +1340,19 @@ fn fixture() -> Value {
                     }),
                     cut_short: false,
                 })],
+            }),
+            Call::MotionHistory(_) => serde_json::to_value(ext::MotionHistoryResult {
+                steppers: vec!["stepper_x".into()],
+                positions: vec![
+                    ext::Past::At(ext::PastPosition {
+                        position: [Some(100.5), Some(80.25), None],
+                        usteps: vec![8040.5],
+                        reference_epochs: vec![3],
+                    }),
+                    ext::Past::Missing {
+                        missing: ext::Missing::Pending,
+                    },
+                ],
             }),
             Call::StreamOpen(_) => serde_json::to_value(ext::StreamOpenResult {
                 stream: 1,

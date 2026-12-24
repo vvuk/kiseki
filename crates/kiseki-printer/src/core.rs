@@ -4663,6 +4663,7 @@ fn is_read(call: &Call) -> bool {
         call,
         Call::MotionPosition
             | Call::MotionMoves(_)
+            | Call::MotionHistory(_)
             | Call::DriverRegRead(_)
             | Call::DriverRegWrite(_)
             | Call::StageClear(_)
@@ -4805,6 +4806,9 @@ fn apply_action(s: &Arc<Shared>, a: &Action) -> Result<Value, ApiError> {
     }
     if let Call::MotionMoves(p) = &a.call {
         return ext::moves(s, p);
+    }
+    if let Call::MotionHistory(p) = &a.call {
+        return ext::history(s, p);
     }
     if matches!(a.call, Call::StageClear(_)) {
         return ext::stage::clear_for_client(s, a.client, &a.call);

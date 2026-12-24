@@ -40,7 +40,9 @@ use crate::references::{MotorChange, Which};
 use crate::{MachineError, State};
 use kiseki_config::{Axis, Direction};
 use kiseki_host::HostError;
-use kiseki_host::trigger::{MotorMove, Outcome, TriggerSource, TriggeredMove, TriggeredReport};
+use kiseki_host::trigger::{
+    LATE_STEPS_MOTION_TICKS, MotorMove, Outcome, TriggerSource, TriggeredMove, TriggeredReport,
+};
 use kiseki_motion_eval::ONE;
 use kiseki_proto::{GroupRef, TriggerCondition};
 
@@ -1244,6 +1246,7 @@ impl Inner {
         // the approach; a thermal alarm or task error ends the move (the
         // caller faults: heaters off, halt).
         let clock = self.clock();
+        self.history_move();
         let Inner {
             devs,
             hub,
@@ -1257,7 +1260,37 @@ impl Inner {
             }
             crate::queue::host_tasks(peripherals, periodic, d, clock.now(), true)
         });
-        let rep = rep.map_err(TrigErr::Host)?;
+        let rep = match rep {
+            Ok(r) => r,
+            Err(e) => {
+                use kiseki_proto::GroupError::{EddyProbeNotReady, LoadCellNotReady};
+                let refused = matches!(
+                    e,
+                    HostError::ClockQuality { .. }
+                        | HostError::Group(EddyProbeNotReady | LoadCellNotReady)
+                );
+                self.history_moved(refused);
+                return Err(TrigErr::Host(e));
+            }
+        };
+        // Late steps are not where their ticks say, also where the reference
+        // stands (`late_steps` is about that alone).
+        let mut sound = rep.step_lags.iter().all(|&(d, lag)| {
+            let ticks = LATE_STEPS_MOTION_TICKS * self.devs[d].info.caps.motion_tick_ticks;
+            lag.as_secs_f64() * self.devs[d].clock.rate <= f64::from(ticks)
+        });
+        for ((spec, r), &i) in mv.motors.iter().zip(&rep.motors).zip(&members) {
+            let mut m = kiseki_host::motion::Mirror::new(r.start_position);
+            let ran = u64::from(r.final_stream_ticks);
+            if spec.segments.iter().all(|s| m.push(s).is_ok())
+                && m.position_at(ran) == Some(r.final_position)
+            {
+                self.history_stream(i, &m, r.start_tick_ext, ran);
+            } else {
+                sound = false;
+            }
+        }
+        self.history_moved(sound);
         for i in 0..self.devs.len() {
             self.last_sample[i] = self.clock().now();
         }

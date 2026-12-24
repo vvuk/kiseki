@@ -38,6 +38,7 @@ mod failed_bringup;
 mod faulted_release;
 mod g28_unhome;
 mod halt;
+mod history;
 mod homing_halted;
 mod homing_hop;
 mod host_loss;

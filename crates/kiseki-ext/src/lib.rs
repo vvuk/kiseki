@@ -102,6 +102,7 @@ pub use kiseki_api::driver::DriverRegResult;
 pub use kiseki_api::ext::{
     CruiseMotor, CruiseTimes, MoveTimes, StreamCloseResult, StreamOpenParams, StreamOpenResult,
 };
+pub use kiseki_api::ext::{Missing, MotionHistoryResult, Past, PastPosition};
 pub use kiseki_api::ext::{MotionPositionResult as Position, SessionMove as Move};
 pub use kiseki_api::ext::{StageGone, StageGoneBy, StageMotorState, StageState};
 pub use kiseki_api::{ApiError, Call, ErrorCode, Level};
@@ -110,9 +111,9 @@ pub use serde_json::Value;
 use kiseki_api::driver::{DriverRegReadParams, DriverRegWriteParams};
 use kiseki_api::ext::{
     ExtDataDirResult, ExtHelloResult, ExtInvokeParams, ExtInvokeResult, ExtStateSetParams,
-    FrameKind, MAX_MESSAGE, MotionMovesParams, MotionMovesResult, SessionCallParams,
-    SessionCallResult, SessionCloseParams, SessionOpenResult, SessionPa, StageClearParams,
-    StageConfigureParams, StageSetParams, ToHost,
+    FrameKind, HISTORY_MAX, MAX_MESSAGE, MotionHistoryParams, MotionMovesParams, MotionMovesResult,
+    SessionCallParams, SessionCallResult, SessionCloseParams, SessionOpenResult, SessionPa,
+    StageClearParams, StageConfigureParams, StageSetParams, ToHost,
 };
 use kiseki_api::objects::{
     Mirror, ObjectsDelta, ObjectsGetParams, ObjectsGetResult, ObjectsSubscribeParams, PluginObj,
@@ -645,6 +646,31 @@ impl Printer {
             }
             self.sleep(Duration::from_millis(50))?;
         }
+    }
+
+    /// Where the toolhead and the motors were at each of `times`, as
+    /// [`Self::now`] and the rows of a [`Stream`] count them: in any move, for
+    /// the last two minutes. Waits for those not known yet, so for a time in
+    /// the future until then. [`Past::Missing`]: too long ago, or around a
+    /// fault.
+    pub fn positions_at(&mut self, times: &[f64]) -> Result<MotionHistoryResult, Error> {
+        let mut out = MotionHistoryResult::default();
+        for part in times.chunks(HISTORY_MAX) {
+            let call = Call::MotionHistory(MotionHistoryParams {
+                times: part.to_vec(),
+            });
+            let r = loop {
+                let r: MotionHistoryResult = self.call(&call)?;
+                let missing = Missing::Pending;
+                if !r.positions.contains(&Past::Missing { missing }) {
+                    break r;
+                }
+                self.sleep(Duration::from_millis(50))?;
+            };
+            out.steppers = r.steppers;
+            out.positions.extend(r.positions);
+        }
+        Ok(out)
     }
 
     /// Home the axes named (`x`, `y`, `z`), or all of them; returns when

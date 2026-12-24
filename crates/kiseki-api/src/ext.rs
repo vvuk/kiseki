@@ -218,6 +218,65 @@ pub struct CruiseMotor {
     pub reference_epoch: u64,
 }
 
+/// `motion.history` parameters.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct MotionHistoryParams {
+    /// Print times, in any order, at most [`HISTORY_MAX`].
+    pub times: Vec<f64>,
+}
+
+/// Times that one `motion.history` may ask for.
+pub const HISTORY_MAX: usize = 1024;
+
+/// `motion.history` ->.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct MotionHistoryResult {
+    /// The motors that every [`PastPosition`] lists, by stepper name.
+    pub steppers: Vec<String>,
+    /// One per time asked for, in that order.
+    pub positions: Vec<Past>,
+}
+
+/// An answer of [`MotionHistoryResult`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Past {
+    /// Where it was.
+    At(PastPosition),
+    /// It is not known.
+    Missing {
+        /// Why.
+        missing: Missing,
+    },
+}
+
+/// The machine at a past time.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PastPosition {
+    /// Where the motors had the toolhead: X, Y, Z in mm, machine frame (a
+    /// bed mesh's correction is in it); `null`: the axis was not homed.
+    pub position: [Option<f64>; 3],
+    /// Per motor, microsteps in the count of `steppers.<name>.usteps`, which
+    /// is their whole part (rounded down). With the pressure advance, and
+    /// with the offset of a motion stage.
+    pub usteps: Vec<f64>,
+    /// Per motor, the `steppers.<name>.reference_epoch` of that count.
+    pub reference_epochs: Vec<u64>,
+}
+
+/// Why there is no [`PastPosition`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Missing {
+    /// Longer ago than is kept.
+    Old,
+    /// Not known yet: in the future, or in a move that still holds the
+    /// machine, such as a homing or a probing.
+    Pending,
+    /// It never will be: around a fault.
+    Gap,
+}
+
 /// `stream.open` parameters.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct StreamOpenParams {

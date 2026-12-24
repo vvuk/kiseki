@@ -975,6 +975,16 @@ export interface MoveTimes {
   } | null;
   cut_short: boolean;
 }
+/** `motion.history`: where the motors had the toolhead (mm, null: not homed),
+ * and each of `steppers`; `pending`: ask again later. */
+export type Past =
+  | { position: [N, N, N]; usteps: number[]; reference_epochs: number[]; missing?: undefined }
+  | {
+      missing: 'old' | 'pending' | 'gap';
+      position?: undefined;
+      usteps?: undefined;
+      reference_epochs?: undefined;
+    };
 export interface StreamOpenResult {
   stream: number;
   columns: string[];
@@ -1559,6 +1569,11 @@ export interface Methods {
   'stage.clear': { params: { stage: string; motor: string; plugin: S }; result: Empty };
   /** When the moves of `session.call`s run; null: not known yet. */
   'motion.moves': { params: { moves: number[] }; result: { moves: (MoveTimes | null)[] } };
+  /** Where everything was at past times on the daemon's clock. */
+  'motion.history': {
+    params: { times: number[] };
+    result: { steppers: string[]; positions: Past[] };
+  };
   /** `stream.*`, `ext.data_dir` and `ext.state.set`: from a plugin only. */
   'stream.open': {
     params: { source: string; rate?: N; range?: N; seconds?: N };

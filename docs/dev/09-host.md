@@ -432,7 +432,7 @@ so the tests run it in virtual time. Its threads are:
 |---|---|
 | `daemon-command` | Brings the session up, then runs everything that changes the machine, one command at a time: console lines, typed calls and the print job. Every blocking machine call happens here. |
 | `daemon-intake` | Takes requests from the inbox. Answers reads, runs the immediate methods, hands actions to the actions thread, and puts the rest on the command queue. |
-| `daemon-actions` | Applies output actions (`heater.set_target`, `fan.set`) one at a time. When none waits it answers `motion.position`, `motion.moves` and `driver.reg.*`, which need the machine lock; those have a bound of their own per client, so they never cost an action its place. |
+| `daemon-actions` | Applies output actions (`heater.set_target`, `fan.set`) one at a time. When none waits it answers `motion.position`, `motion.moves`, `motion.history` and `driver.reg.*`, most of which need the machine lock; those have a bound of their own per client, so they never cost an action its place. |
 | `daemon-stream` | One while a plugin's sample stream is open: takes the samples, gives them their time and hands them to the bridge. |
 | `daemon-publisher` | Every 250 ms and after every command: one look at the machine if its lock is free, the object model and the state document rebuilt, events derived, each subscriber's delta sent. |
 | `daemon-files` | Lists and deletes files, so that directory I/O never sits in front of an emergency stop. |
@@ -790,6 +790,12 @@ of each piece when it commits it, because its speeds are final then.
 `session.call` answers with the handle, and `motion.moves` with the times.
 What a stop drops is never committed: once the queue is empty, such a move
 counts as cut short.
+
+**Positions at past times.** `motion.history` takes times on the same clock
+and answers with the toolhead and every motor
+([host-architecture.md](../host-architecture.md#motion-history)). It never
+waits for the machine: a time that is not known yet is `pending`, and the
+client asks again. `Printer::positions_at` does that for a plugin.
 
 **Streams.** `stream.open` and `stream.close` (`core_stream.rs`) run on the
 command thread, in order with the session's operations. That thread is then

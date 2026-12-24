@@ -8,7 +8,7 @@
 use kiseki_ext::kiseki_api::ext::{SessionCallParams, StreamCloseParams};
 use kiseki_ext::kiseki_api::{HomeParams, ResonanceParams};
 use kiseki_ext::{
-    Call, Command, Error, Move, MoveHandle, MoveTimes, Printer, Row, StateValue, Stream,
+    Call, Command, Error, Move, MoveHandle, MoveTimes, Past, Printer, Row, StateValue, Stream,
     StreamOpenParams, Value,
 };
 use std::time::Duration;
@@ -107,6 +107,47 @@ fn edges(p: &mut Printer) -> Result<Vec<String>, Error> {
         mean(c.0, 0.0, c.1 - c.0),
         mean(c.1, 0.0, to - c.1),
     )])
+}
+
+/// Where the toolhead and the first motor were in a move, by its constant
+/// part and by the history; then what the history says of other times.
+fn history(p: &mut Printer) -> Result<Vec<String>, Error> {
+    let h = x(p, 60.0, 50.0)?;
+    let t = p.move_times(h)?;
+    let c = t.cruise.ok_or("no constant part")?;
+    let end = t.end.ok_or("no end")?;
+    let mut times = Vec::new();
+    let mut want = Vec::new();
+    for k in 0..=1500 {
+        let d = (c.end - c.start) * f64::from(k) / 1500.0;
+        times.push(c.start + d);
+        want.push(d);
+    }
+    times.push(end + 0.5);
+    let r = p.positions_at(&times)?;
+    let name = &r.steppers[0];
+    let m = c.motors.get(name).ok_or("no such motor")?;
+    let along = (60.0 - c.position[0]).signum() * c.speed;
+    let (mut off_mm, mut off_usteps) = (0.0f64, 0.0f64);
+    for (at, d) in r.positions.iter().zip(&want) {
+        let Past::At(at) = at else {
+            return Err(format!("{at:?}").into());
+        };
+        let x = at.position[0].ok_or("not homed")?;
+        off_mm = off_mm.max((x - c.position[0] - along * d).abs());
+        off_usteps = off_usteps.max((at.usteps[0] - m.usteps - m.speed * d).abs() / m.speed.abs());
+        if at.reference_epochs[0] != m.reference_epoch {
+            return Err("another epoch".into());
+        }
+    }
+    let last = r.positions.last();
+    let early = p.positions_at(&[-1.0])?.positions;
+    Ok(vec![
+        format!("{off_mm} {off_usteps}"),
+        format!("{} {}", r.positions.len(), p.now()? - end),
+        format!("{last:?}"),
+        format!("{early:?}"),
+    ])
 }
 
 /// What is refused while a stream is open; each with its error.
@@ -223,6 +264,7 @@ pub fn run(p: &mut Printer, c: &Command) -> Result<Vec<String>, Error> {
         "sweep" => sweep(p),
         "edges" => edges(p),
         "refused" => refused(p),
+        "history" => history(p),
         // Its time limit comes while it moves.
         "limit" => {
             let s = open(p, Some(3.0))?;

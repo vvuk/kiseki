@@ -36,6 +36,7 @@ mod driver_reg;
 mod error;
 mod guard;
 mod health;
+mod history;
 mod homing;
 mod idle;
 pub mod kinematics;
@@ -108,6 +109,7 @@ pub use guard::{
     GUARD_HEIGHT_MAX, GUARD_LIFT_MARGIN, GuardReading, GuardStop, GuardedTravel, KEEP_HOMED_SPEED,
     guard_height,
 };
+pub use history::{NoPosition, PastMotor, PastPosition};
 pub use homing::{Approach, HomingReport};
 pub use idle::BusyHold;
 pub use kiseki_link::owner::Ownership;

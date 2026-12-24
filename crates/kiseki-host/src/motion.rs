@@ -115,6 +115,12 @@ impl Mirror {
         }
     }
 
+    /// Every segment, with the stream tick and the position it starts at.
+    pub fn segments(&self) -> impl Iterator<Item = (u64, RawPosition, &Segment)> {
+        let starts = self.starts.iter().zip(&self.segs);
+        starts.map(|(&(t, p), s)| (t, p, s))
+    }
+
     /// Total stream length in motion ticks.
     pub fn total_ticks(&self) -> u64 {
         self.tail_ticks

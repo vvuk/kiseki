@@ -914,6 +914,29 @@ fn a_moves_constant_part_has_the_followers() {
     assert_eq!(n, 3);
 }
 
+/// So does the history, joined, and split for a Z tilt correction.
+#[test]
+fn the_history_has_the_followers() {
+    let cfg = inverted("mg-history", &["z-front-right"]);
+    let so = SimOptions {
+        record_steps: true,
+        ..ring(true)
+    };
+    let (m, sim) = bring_up(&cfg, &so);
+    let from = m.clock().now();
+    m.home(&[]).unwrap();
+    m.z_tilt_adjust(&mut |_| {}).unwrap();
+    m.queue_move([None, None, Some(30.0)], None, 5.0).unwrap();
+    m.wait_idle().unwrap();
+    assert!(z_group(&m).joined);
+    let (zs, _) = z_members(&m);
+    for i in zs {
+        let n = crate::history::follows_the_pins(&m, &sim, i, from);
+        println!("  motor {i}: {n} steps");
+        assert!(n > 1000);
+    }
+}
+
 /// One member inverted relative to the leader.
 #[test]
 fn inverted_member_end_to_end() {

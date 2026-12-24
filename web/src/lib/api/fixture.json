@@ -170,6 +170,7 @@
       "stage.clear",
       "stage.set",
       "motion.moves",
+      "motion.history",
       "stream.open",
       "stream.close",
       "ext.data_dir",
@@ -825,7 +826,7 @@
       "params": {}
     },
     "ext.data_dir": {
-      "id": 69,
+      "id": 70,
       "method": "ext.data_dir",
       "params": {}
     },
@@ -837,7 +838,7 @@
       }
     },
     "ext.state.set": {
-      "id": 70,
+      "id": 71,
       "method": "ext.state.set",
       "params": {
         "values": {
@@ -1061,6 +1062,16 @@
       "method": "mesh.get",
       "params": {}
     },
+    "motion.history": {
+      "id": 67,
+      "method": "motion.history",
+      "params": {
+        "times": [
+          12.5,
+          900.5
+        ]
+      }
+    },
     "motion.moves": {
       "id": 66,
       "method": "motion.moves",
@@ -1262,14 +1273,14 @@
       "params": {}
     },
     "stream.close": {
-      "id": 68,
+      "id": 69,
       "method": "stream.close",
       "params": {
         "stream": 1
       }
     },
     "stream.open": {
-      "id": 67,
+      "id": 68,
       "method": "stream.open",
       "params": {
         "range": 16,
@@ -2035,6 +2046,29 @@
           ]
         ]
       }
+    },
+    "motion.history": {
+      "positions": [
+        {
+          "position": [
+            100.5,
+            80.25,
+            null
+          ],
+          "reference_epochs": [
+            3
+          ],
+          "usteps": [
+            8040.5
+          ]
+        },
+        {
+          "missing": "pending"
+        }
+      ],
+      "steppers": [
+        "stepper_x"
+      ]
     },
     "motion.moves": {
       "moves": [

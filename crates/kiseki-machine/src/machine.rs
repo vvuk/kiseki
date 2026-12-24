@@ -1054,6 +1054,8 @@ pub(crate) struct Inner {
     pub queue: Queue,
     /// When the moves queued with a handle run.
     pub moves: crate::move_log::SharedMoveLog,
+    /// Where the motors were; set when the machine starts.
+    pub(crate) history: Option<crate::history::SharedHistory>,
     /// Per motor, per class (from rest, cornered, smooth;
     /// `seg_budget::SegClass`) and over all moves: segments per committed move after merging
     /// (EWMA), the predicted cost of a move in the segment budget and the
@@ -1221,6 +1223,7 @@ pub struct Machine {
     motion: Option<Joiner<()>>,
     pub(crate) queue: Queue,
     pub(crate) moves: crate::move_log::SharedMoveLog,
+    pub(crate) history: crate::history::SharedHistory,
     qopts: QueueOptions,
     cornering: Cornering,
     clock: Clock,
@@ -1969,6 +1972,7 @@ impl Machine {
                 engine: Engine::default(),
                 queue: queue.clone(),
                 moves: moves.clone(),
+                history: None,
                 periodic: Vec::new(),
                 seg_density: vec![crate::queue::model::DENSITY_PRIORS; n_motors],
                 seg_budget: Default::default(),
@@ -1990,7 +1994,13 @@ impl Machine {
         ));
         // A driver may already be energised (a host restart inside the
         // device's host-loss timeout): the motor fans follow the device.
-        lock(&inner).seed_motor_state();
+        let history = {
+            let mut g = lock(&inner);
+            g.seed_motor_state();
+            let h = g.new_history();
+            g.history = Some(h.clone());
+            h
+        };
         let (e_jump, sh) = {
             let g = lock(&inner);
             (g.advance_junction(), g.shaping)
@@ -2031,6 +2041,7 @@ impl Machine {
             motion,
             queue,
             moves,
+            history,
             qopts: opts.queue,
             cornering,
             clock: clock.clone(),
@@ -4298,6 +4309,7 @@ impl Machine {
         g.eddy_probe_cal_abort();
         let q = g.queue.clone();
         g.drop_queue(&q, "shut down");
+        g.history_fault();
         // Before the release: its event has no position, as the halt may
         // have cut a move.
         g.state = State::Shutdown;
@@ -5006,6 +5018,8 @@ impl Inner {
     pub(crate) fn begin_op(&mut self) -> Result<(), MachineError> {
         // An operation is activity: the idle clock restarts after it.
         self.activity.touch();
+        // Before it changes anything.
+        self.note_history();
         self.clear_abort();
         if let Some(reason) = self.halt_gate.pending() {
             return Err(self.fault_lost(Lost {
@@ -6081,6 +6095,7 @@ impl Inner {
             // Heaters off on ANY machine fault, before the halts.
             self.heaters_off();
             self.halt_all(l.device);
+            self.history_fault();
             self.note_keepalive_lost();
             self.homed = [false; 3];
             self.refs.all_unhomed();
@@ -6396,6 +6411,7 @@ impl Inner {
         };
         // The positions read above replace what the fault left the host with.
         self.reference_changed(Which::All, MotorChange::Recovered);
+        self.history_restart();
         // A `SET_TMC_FIELD` TOFF stays in the drivers (a recover writes no
         // driver register): say so, as the motors may be unpowered. In
         // Connected the next bring-up writes the config's values.
@@ -6619,10 +6635,14 @@ impl Inner {
             Err(Ok(lost)) => return Err(self.fault_lost(lost)),
             Err(Err(e)) => return Err(e),
         };
+        self.history_move();
         let r = self.run(p, prof);
         self.sync_followers();
         match r {
-            Ok(r) => Ok(r),
+            Ok(r) => {
+                self.history_rest();
+                Ok(r)
+            }
             Err(lost) => Err(self.fault_lost(lost)),
         }
     }
@@ -6979,6 +6999,11 @@ impl Inner {
                 self.service(&devs)?;
                 self.clock().sleep(Duration::from_millis(2));
             }
+        }
+        for st in &streams {
+            let c = &self.devs[self.motors[st.motor].device].clock;
+            let start = c.extend_near(st.start_tick, start_at);
+            self.history_stream(st.motor, &st.mirror, start, st.ticks);
         }
         Ok(MoveReport {
             distance: prof.distance,

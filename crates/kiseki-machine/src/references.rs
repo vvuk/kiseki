@@ -157,6 +157,8 @@ impl Inner {
     /// The position reference of `which` is not what it was: their stages
     /// that use the position are muted and they get a new epoch. The one place for both.
     pub(crate) fn reference_lost(&mut self, which: Which, change: MotorChange) {
+        // The old one held until now.
+        self.note_history();
         self.refs.last += 1;
         let epoch = self.refs.last;
         let motors = self.motors_in(which);
@@ -214,7 +216,8 @@ impl Inner {
         q.push_back(e);
     }
 
-    /// Report every axis that was reported as homed and is not now.
+    /// Report every axis that was reported as homed and is not now, and keep
+    /// the history up to this moment.
     pub(crate) fn note_unhomed(&mut self) {
         let was = std::mem::replace(&mut self.refs.homed, self.homed);
         for a in Axis::ALL {
@@ -222,6 +225,7 @@ impl Inner {
                 self.reference_changed(Which::Axis(a), MotorChange::Unhomed);
             }
         }
+        self.note_history();
     }
 }
 

@@ -2056,7 +2056,9 @@ let (samples, lost) = p.with_stream(of, |p, s| {
 `Printer::open_stream` and `close_stream` do the two halves by themselves; a
 `Stream` that is dropped is closed before the session's next operation.
 `Printer::gcode_moves` runs a line of G-code or a macro and returns a handle
-for all its moves.
+for all its moves. `Printer::positions_at` gives the toolhead and every motor
+at any past time, also while they speed up or slow down
+([Where the toolhead was](user/18-writing-a-plugin.md#where-the-toolhead-was)).
 
 - A stream opens only at rest and only in a session that is not a print's.
   It runs for 120 s at most and ends with the session, whatever ends that.

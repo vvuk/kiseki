@@ -193,6 +193,36 @@ objects, and stops at the first motor that is refused with `busy`.
 Take the time from `Printer::now` and wait with `Printer::sleep`, never
 with the clock of the computer. The simulator has a time of its own.
 
+### Where the toolhead was
+
+A plugin that reads a sensor of its own needs to know where the toolhead was
+at each reading. `Printer::positions_at` says so for any time of the last two
+minutes, in any kind of move:
+
+```rust
+let t = p.now()?;
+let height = my_sensor.read()?;
+let past = p.positions_at(&[t])?;
+if let Past::At(at) = &past.positions[0] {
+    let [x, y, _z] = at.position;
+    // `None` for an axis that was not homed.
+}
+```
+
+Ask for many times in one call. The rows of a `Stream` have their time in
+the first column, on the same clock. The call waits until every time is
+known, so do not ask for a time far ahead.
+
+* `position` is where the motors had the toolhead, with input shaping in it.
+  A bed mesh in force moves the Z motors, and that shows in Z.
+* `usteps` has the microsteps of each motor in the order of
+  `past.steppers`, with pressure advance and the offset of a motion stage.
+* `reference_epochs` changes for a motor when its axis is homed again, or
+  when it was off. Do not compare positions with different epochs.
+* `Past::Missing` stands for a time that is too long ago, or that lies
+  around a fault. A fault also hides the last moments before it, and after a
+  recover nothing from before it is left.
+
 ## The motion stage
 
 The library uses the crate `kiseki-stage`. The stage is a type with two

@@ -498,6 +498,64 @@ of each axis and does the rest. It runs before every look from outside (status,
 position, events), before a stage is installed and before a run, so
 nothing sees an unhomed axis with its old epoch.
 
+### Motion history
+
+`crate::history`. `Machine::positions_at` says where the motors were at
+given instants, and where they had the toolhead. It goes back 120 s, and
+less far when all motors together have made more than 131072 segments in
+that time, which takes 8 MB.
+
+The history keeps each motor's segments as they were sent, on the ticks of
+its device, and evaluates them with the evaluator that the device uses. So
+the answer has in it whatever was sent: input shaping, pressure advance, the
+correction of a bed mesh, and the offset of a motion stage. Nothing
+separates these again, and the planned position is not kept. The toolhead is
+in the machine frame, as `Cruise::pose`, while `Machine::position` takes
+the bed mesh out. A joined follower is derived from its leader.
+
+| motion | in the history |
+|---|---|
+| a run of the motion queue, the resonance excitation included | as it runs: each segment enters when it is sent, and an answer goes up to the present |
+| a move that holds the machine (`move_to` and the machine's own moves) | when it has ended |
+| a triggered move | when it has ended, up to the sample at which each motor stopped |
+| standing still | up to the last look at the machine, which the lookup itself makes when the machine is free |
+
+Instants become ticks by the clock model as it was at the time: its reading
+is kept every 100 ms and interpolated. A caller that has a tick converts it
+with `ClockModel::instant_at` of that device. A motor stands still between
+two samples of its motion tick, so a position is up to one motion tick old.
+
+What gives the counts a meaning is kept beside them, by the time it changed:
+the homed axes, the offset of each motor and its reference epoch. An old
+time is answered with the reference of that time. Compare the epochs before
+two positions are used together.
+
+A time without a position says why:
+
+| `NoPosition` | the time |
+|---|---|
+| `Old` | is before what is kept, or before the last recover |
+| `Pending` | is in the future, or in a move that still holds the machine |
+| `Gap` | is between a fault and the recover, or in motion that the history cannot account for |
+
+A fault makes a gap that begins before it, because the host learns of a stop
+after it has happened. In a queue run the gap begins at the first motion
+that a device has not reported as completed. Reports come every few
+segments, so on slow, plain moves this can be many seconds before the
+fault. Until the fault is known, the history gives the motion as it was
+sent. After every move the end of the segments is compared with the motor's
+position. Where they differ there is a gap.
+
+A position is where the motor was due by the clock of its device. When the
+motion interrupt of a device is held up, its steps come late. The device
+reports this at the end of a triggered move, and a lag of more than two
+motion ticks makes that move a gap. For all other moves there is no such
+report, and the history does not notice.
+
+The history has a lock of its own, which is held for 128 times at most and
+under which nothing else is locked. A lookup never waits for the machine:
+when the machine is busy, it answers from what is known.
+
 ### Driver registers
 
 `crate::driver_reg`: `Machine::read_driver_register` and

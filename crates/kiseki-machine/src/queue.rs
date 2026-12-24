@@ -673,6 +673,41 @@ struct RunStream {
     end_sent: bool,
 }
 
+impl Engine {
+    /// Per device, the tick up to which it has run for sure: the end of the
+    /// last segment that it reported as completed.
+    pub(crate) fn completed_ticks(&self, devices: usize) -> Vec<u64> {
+        let mut ran = vec![0; devices];
+        for rd in self.run.iter().flat_map(|r| &r.devs) {
+            for st in &rd.streams {
+                let done = match st.completions.total {
+                    0 => 0,
+                    n => st.log.ticks_after(n - 1),
+                };
+                let at = rd.start_tick + done * rd.mt as u64;
+                ran[rd.dev] = ran[rd.dev].max(at);
+            }
+        }
+        ran
+    }
+}
+
+impl RunStream {
+    /// `seg` went out, on a stream whose first sample is at `start`.
+    fn push(
+        &mut self,
+        seg: &WireSegment,
+        start: u64,
+        history: Option<&crate::history::SharedHistory>,
+    ) -> Result<(), String> {
+        self.log.push(seg)?;
+        if let (Some(h), Some(&(at, raw, s))) = (history, self.log.segs.back()) {
+            crate::history::sent(h, self.motor, (start, at), raw, s);
+        }
+        Ok(())
+    }
+}
+
 struct RunDev {
     dev: usize,
     tg: DeviceGen,
@@ -1074,6 +1109,9 @@ impl Inner {
         // The wake the thread really waits for (`None`: a kick).
         eng.planned_wake = wake;
         self.engine = eng;
+        if r.is_ok() && active {
+            self.note_history();
+        }
         if let Err(l) = r {
             let reason = l.reason.clone();
             self.fault_lost(l);
@@ -2664,6 +2702,7 @@ impl Inner {
             if !ready {
                 return Ok(());
             }
+            self.history_run();
             let mut first = true;
             for rd in run.devs.iter_mut() {
                 for slot in 0..rd.streams.len() {
@@ -2719,10 +2758,11 @@ impl Inner {
                         // slot, far below `MAX_IN_FLIGHT`.
                         rd.inflight.push(seq, slot);
                     }
-                    st.log.push(&seg).map_err(|e| Lost {
-                        device: Some(rd.dev),
-                        reason: format!("mirror: {e}"),
-                    })?;
+                    st.push(&seg, rd.start_tick, self.history.as_ref())
+                        .map_err(|e| Lost {
+                            device: Some(rd.dev),
+                            reason: format!("mirror: {e}"),
+                        })?;
                     if self.opts.queue.capture {
                         eng.captured.push((st.motor, seg));
                     }
@@ -2775,10 +2815,11 @@ impl Inner {
                         reason: format!("device `{}`: {e}", self.cfg.devices[rd.dev].name),
                     })?;
                     rd.inflight.push(seq, slot);
-                    st.log.push(&seg).map_err(|e| Lost {
-                        device: Some(rd.dev),
-                        reason: format!("mirror: {e}"),
-                    })?;
+                    st.push(&seg, rd.start_tick, self.history.as_ref())
+                        .map_err(|e| Lost {
+                            device: Some(rd.dev),
+                            reason: format!("mirror: {e}"),
+                        })?;
                     if self.opts.queue.capture {
                         eng.captured.push((st.motor, seg));
                     }
@@ -3034,6 +3075,7 @@ impl Inner {
         }
         // Followers of joined groups had no stream: their leader's motion.
         self.sync_followers();
+        self.history_rest();
         eng.stats.worst_end_error = worst;
         for (t, _, f) in actions {
             self.fire(f, at_pt(epoch, t), &mut eng.stats)?;

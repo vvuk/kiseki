@@ -35,8 +35,9 @@
 use super::*;
 use kiseki_api::ext::{
     CruiseMotor, CruiseTimes, ExtCancelParams, ExtHelloParams, ExtHelloResult, ExtInvokeParams,
-    ExtInvokeResult, ExtTickParams, ExtYieldParams, FromHost, MOVES_MAX, MotionMovesParams,
-    MotionMovesResult, MotionPositionResult, MoveTimes, QueuedPosition, SessionCallResult,
+    ExtInvokeResult, ExtTickParams, ExtYieldParams, FromHost, HISTORY_MAX, MOVES_MAX, Missing,
+    MotionHistoryParams, MotionHistoryResult, MotionMovesParams, MotionMovesResult,
+    MotionPositionResult, MoveTimes, Past, PastPosition, QueuedPosition, SessionCallResult,
     SessionOp, SessionOpenResult, ToHost,
 };
 use kiseki_config::macros::Value as PluginValue;
@@ -1135,6 +1136,45 @@ pub(super) fn moves(s: &Shared, p: &MotionMovesParams) -> Result<Value, ApiError
     })
 }
 
+/// `motion.history`, on the actions thread.
+pub(super) fn history(s: &Shared, p: &MotionHistoryParams) -> Result<Value, ApiError> {
+    let refuse = |m: String| ApiError::new(ErrorCode::Refused, format!("motion.history: {m}"));
+    if p.times.len() > HISTORY_MAX {
+        return Err(refuse(format!("at most {HISTORY_MAX} at once")));
+    }
+    let m = s
+        .machine()
+        .ok_or_else(|| ApiError::state(s.quick_summary(), "motion.history: no machine"))?;
+    let times = p.times.iter().map(|&t| {
+        // Before the daemon's clock began there was no machine either.
+        let d = Duration::try_from_secs_f64(t.max(0.0));
+        let at = d.ok().and_then(|d| s.t0.checked_add(d));
+        at.filter(|_| t.is_finite())
+            .ok_or_else(|| refuse(format!("{t} is no time")))
+    });
+    let times = times.collect::<Result<Vec<_>, _>>()?;
+    let positions = m.positions_at(&times).into_iter().map(|p| match p {
+        Ok(p) => Past::At(PastPosition {
+            position: p.toolhead,
+            usteps: p.motors.iter().map(|m| m.usteps).collect(),
+            reference_epochs: p.motors.iter().map(|m| m.reference_epoch).collect(),
+        }),
+        Err(why) => Past::Missing {
+            missing: match why {
+                kiseki_machine::NoPosition::Old => Missing::Old,
+                kiseki_machine::NoPosition::Pending => Missing::Pending,
+                kiseki_machine::NoPosition::Gap => Missing::Gap,
+            },
+        },
+    });
+    let positions = positions.collect();
+    let steppers = m.config().steppers.iter().map(|s| s.name.clone()).collect();
+    to_value(&MotionHistoryResult {
+        steppers,
+        positions,
+    })
+}
+
 // -------------------------------------------------------------------- hosts
 
 /// The attached hosts ([`Shared::hosts`]).
@@ -1323,6 +1363,7 @@ const ACCESS: [(&str, &str); METHODS.len()] = [
     ("stage.clear", "stage"),
     ("stage.set", "stage"),
     ("motion.moves", FREE),
+    ("motion.history", FREE),
     ("stream.open", "stream:accel"),
     ("stream.close", "stream:accel"),
     ("ext.data_dir", "files"),
