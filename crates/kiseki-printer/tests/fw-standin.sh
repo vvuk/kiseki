@@ -7,7 +7,7 @@
 # tests (with `--sim --sim-flash`). It touches no board. Its dry run says
 # so in a line of its own (the daemon runs nothing else under `--sim`).
 # Each mode plays one outcome class of the real tool, with its exit status
-# and its closing line (docs/user/05-flashing.md, "Exit status"; the lines
+# and its closing line (docs/user/14c-other-command-line-tools.md, "ks-fw"; the lines
 # are kiseki-flash's, a test ties them), as `$KISEKI_DATA/fw-standin.mode`
 # says (default `ok`):
 #

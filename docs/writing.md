@@ -140,7 +140,7 @@ changes. Give every image alt text that says what it shows.
 ## The status chapters
 
 Two chapters say what state Kiseki is in:
-[Hardware status](user/14-hardware-status.md) for users and
+[Hardware status](user/14e-hardware-status.md) for users and
 [Status](dev/12-status.md) for developers. They use four words:
 
 | word | meaning |

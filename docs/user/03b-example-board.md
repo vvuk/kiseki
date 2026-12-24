@@ -366,18 +366,17 @@ board { name "SKR Mini E3 V3.0, 2.2 kΩ hotend pull-up"; }
 thermistor "TH0" pullup-ohm=2200
 ```
 
-A node with the type and name of one in the original merges into it, a
-node with a new name is added, and `remove <type> "name"` takes one out.
-These are the rules a printer config's `include` follows; see
+A node with the type and name of one in the original merges into it, a node
+with a new name is added, and `remove <type> "name"` takes one out. These
+are the rules a printer config's `include` follows; see
 [Sharing settings between configs](03d-your-own-printers-file.md#sharing-settings-between-configs).
-Save the file under a name of its own, as `<id>.board.kdl`, in
-`boards/` beside your printer config (or anywhere boards are looked for),
-and name that id in your printer config. The original is found where
-boards are looked for, the shipped boards included; a board of the
-original's id earlier in that search, or beside your file, would be used
-in its place (with a warning).
-`ks-device board check --effective FILE` prints the board that the two
-files add up to.
+Save the file under a name of its own, as `<id>.board.kdl`, in `boards/`
+beside your printer config (or anywhere boards are looked for), and name
+that id in your printer config. The original is found where boards are
+looked for, the shipped boards included; a board of the original's id
+earlier in that search, or beside your file, would be used in its place
+(with a warning). `ks-device board check --effective FILE` prints the board
+that the two files add up to.
 
 ## The board files that come with Kiseki
 
@@ -396,7 +395,7 @@ boards:
 
 Board files also exist for the Octopus V1.1 with an F407, F429 or F446,
 and for the two boards of the Sovol SV06 ACE.
-[Hardware status](14-hardware-status.md) lists the state of each board.
+[Hardware status](14e-hardware-status.md) lists the state of each board.
 
 [Where board files are found](03d-your-own-printers-file.md#where-board-files-are-found)
 gives the directories that the programs search.

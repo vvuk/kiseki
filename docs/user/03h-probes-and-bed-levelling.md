@@ -15,9 +15,9 @@ to set it up:
 
 | probe | in `axis "z"` | page |
 |---|---|---|
-| an eddy-current probe, which measures the distance to a metal bed without touching it | `endstop eddy-probe="..."` | [Eddy probe](19a-eddy-probe.md) |
-| a load cell, which feels the nozzle touch the bed | `endstop load-cell="..."` | [Load cell](19b-load-cell.md) |
-| a switch that the bed triggers | `endstop "main:..."` with a `probe-offset` | [Endstops and switch probes](19c-endstops-and-switch-probes.md#a-switch-probe) |
+| an eddy-current probe, which measures the distance to a metal bed without touching it | `endstop eddy-probe="..."` | [Eddy probe](13a-eddy-probe.md) |
+| a load cell, which feels the nozzle touch the bed | `endstop load-cell="..."` | [Load cell](13b-load-cell.md) |
+| a switch that the bed triggers | `endstop "main:..."` with a `probe-offset` | [Endstops and switch probes](13c-endstops-and-switch-probes.md#a-switch-probe) |
 
 ## Probing
 
@@ -54,7 +54,7 @@ the config loads and again when they run, `probe-at` when it runs.
 With an eddy probe, the coil also watches the bed during the travels and
 stops one that would come too close. `guard-slope` and `guard-height`
 set how close; see
-[The eddy travel guard](19a-eddy-probe.md#the-eddy-travel-guard).
+[The eddy travel guard](13a-eddy-probe.md#the-eddy-travel-guard).
 
 ## Bed mesh
 
@@ -77,11 +77,11 @@ refuses a mesh whose highest and lowest points differ by more. Between
 `fade-start` and `fade-end` the compensation fades out, so that the
 upper layers of a print are flat. With an eddy probe, `method "scan"`
 reads each row in one move ([Scanning the
-bed](09-calibration.md#scanning-the-bed)).
+bed](11-calibration.md#scanning-the-bed)).
 
 A bed mesh needs Z to home on the probe at an `xy-position`. The mesh is
 zero at that point. How to run it:
-[Z tilt and bed mesh](09-calibration.md#z-tilt-and-bed-mesh).
+[Z tilt and bed mesh](11-calibration.md#z-tilt-and-bed-mesh).
 
 ## Z tilt
 
@@ -121,7 +121,7 @@ or more that span the bed front to back as well (at least 20 mm). Z tilt
 then also measures the bed's front-to-back slope, leaves it out of the
 correction, and with an eddy probe refuses a slope steeper than
 `guard-slope` (2.5 % by default). How to run it:
-[Z tilt and bed mesh](09-calibration.md#z-tilt-and-bed-mesh).
+[Z tilt and bed mesh](11-calibration.md#z-tilt-and-bed-mesh).
 
 With a switch probe or a load cell, the probe touches the bed at each
 point. With an eddy probe, it reads each point without touching, at `scan-height`, and

@@ -1,12 +1,11 @@
 # 7. The web interface
 
-`ks-printer` serves a web interface on its TCP port. It shows the
-printer's state and controls, charts of its telemetry and the guided
-calibrations, in any browser. This chapter describes the screen, the
-emergency stop, the three tabs Kiseki ships, how to arrange your own,
-the interface on a phone, and Setup, the page that edits the config
-files. It assumes a running daemon
-([Running Kiseki](06-running-kiseki.md#starting)).
+`ks-printer` serves a web interface on its TCP port. It shows the printer's
+state and controls, charts of its telemetry and the guided calibrations, in
+any browser. This chapter describes the screen, the emergency stop, the
+three tabs Kiseki ships, how to arrange your own, the interface on a phone,
+and Setup, the page that edits the config files. It assumes a running daemon
+([Running Kiseki](06-running-kiseki.md#the-service)).
 
 The pictures show a simulated Ender 3. Some are in the light colour
 scheme and some in the dark one, to show both; the page follows your
@@ -21,9 +20,8 @@ the network, or `http://127.0.0.1:8780/` on the printer's computer
 itself. If you started the daemon with `--listen`, use that address
 instead.
 
-A release package contains the built pages. In a source checkout, build
-them once before the daemon can serve them, as
-[Starting](06-running-kiseki.md#starting) shows.
+In a source checkout, build the pages once before the daemon can serve them
+([`docs/development.md`](../development.md#building-from-source)).
 
 The page first shows a login form with one field: enter the printer's
 password, `kiseki` until you set your own, or an API token, and choose
@@ -102,9 +100,10 @@ close it or a later stop is sent. Press the stop again once the page is
 connected, or stop the printer at the machine: its power switch, or
 `ks estop` on the printer's computer.
 
-The stop is disabled in two cases only: while the page shows the login
-form, when its tooltip says "Connect to use the emergency stop", and
-while it shows a recording, where there is no printer to stop. A lost connection never disables it.
+The stop is disabled in two cases only: while the page shows the login form,
+when its tooltip says "Connect to use the emergency stop", and while it
+shows a recording, where there is no printer to stop. A lost connection
+never disables it.
 
 **On a touch screen** the stop acts when your finger lifts off it. It
 also acts on a tap that stops a scrolling page. Other buttons spend such
@@ -261,10 +260,10 @@ as the rest of the page:
   logs "monitor failed: ...; telemetry off until the daemon restarts;
   printing is not affected", and the charts stay off until it restarts.
 
-`ks-printer replay FILE` shows a recorded telemetry stream in the same
-pages ([Other commands](10-other-commands.md#telemetry-and-the-monitor)).
-The page then opens on the Monitor tab, the pill says `Recording`, and
-the emergency stop is disabled, since no printer is connected.
+`ks-printer replay FILE` shows a recorded telemetry stream in the same pages
+([The monitor](10-ks-tool.md#the-monitor)). The page then opens on the
+Monitor tab, the pill says `Recording`, and the emergency stop is disabled,
+since no printer is connected.
 
 ## The Calibrate tab
 
@@ -297,9 +296,10 @@ moves. Their button says **Stop (halts the printer)**. Afterwards, press
 **Recover** and home again. The other stops end the run and leave the
 printer ready.
 
-What moves or heats the printer asks first. Homing, **Raise Z to 10 mm**
-and the eddy probe's steps at the bed do not. When a press brings up the next step, clicks in it do
-nothing for half a second, so that a double click cannot start it.
+What moves or heats the printer asks first. Homing, **Raise Z to 10 mm** and
+the eddy probe's steps at the bed do not. When a press brings up the next
+step, clicks in it do nothing for half a second, so that a double click
+cannot start it.
 
 A calibration belongs to the daemon, not to the page. Closing or
 reloading the page, or losing the connection, does not stop it. The page
@@ -331,7 +331,7 @@ button.
    button that saves it, and the one in use says so. The heater must be
    off for it.
 
-[Heaters](09-calibration.md#heaters) explains the methods and the
+[Heaters](11-calibration.md#heaters) explains the methods and the
 figures.
 
 ### Eddy probe
@@ -341,7 +341,7 @@ centre** does it on most printers; it asks first and says how high the
 nozzle is, if Z is homed), start, and lower the nozzle with the
 Z buttons until a sheet of paper just drags. After you confirm, the
 calibration moves run. Then press **Home Z**. See
-[Calibrating the eddy probe](19a-eddy-probe.md#calibrating-the-eddy-probe).
+[Calibrating the eddy probe](13a-eddy-probe.md#calibrating-the-eddy-probe).
 
 ### Load cell
 
@@ -354,7 +354,7 @@ calibration moves run. Then press **Home Z**. See
    several times.
 4. **Home Z again**, since the delay changed.
 
-[Load cells](19b-load-cell.md#checking-it-and-choosing-the-threshold)
+[Load cells](13b-load-cell.md#checking-it-and-choosing-the-threshold)
 says how to judge the reading.
 
 #### When the nozzle rests on the bed
@@ -376,7 +376,7 @@ client got for its own home button is not shown here.
 Home all axes, level Z if the config has a `z-tilt` section (you can
 skip it), and measure. While a mesh is held, the page shows its map, with
 **Measure again**, **Level Z** and **Clear mesh**. See
-[Z tilt and bed mesh](09-calibration.md#z-tilt-and-bed-mesh).
+[Z tilt and bed mesh](11-calibration.md#z-tilt-and-bed-mesh).
 
 ### Input shaper
 
@@ -399,12 +399,12 @@ says how far that axis is.
    never raised above the config's (without a `max-accel` there, the
    printer's). Write numbers with digits
    and a decimal point.
-3. **Measure.** The page says how long the axis will shake, how hard and
-   how far, and asks before it starts. A check is good for 60 s, and is dropped sooner when anything
-   moves or changes. Check again then. If the daemon's figures for the run
-   differ from the ones announced, a red box says how. **Stop the
-   measurement** ends the shaking within about 1.5 s, without a fault
-   and without a result.
+3. **Measure.** The page says how long the axis will shake, how hard and how
+   far, and asks before it starts. A check is good for 60 s, and is dropped
+   sooner when anything moves or changes. Check again then. If the daemon's
+   figures for the run differ from the ones announced, a red box says how.
+   **Stop the measurement** ends the shaking within about 1.5 s, without a
+   fault and without a result.
 4. **Result**: the resonance, the suggested shaper, and a plot of the
    response before and after each shaper. **Apply** uses the shaper from
    then on and saves it. It is refused during a print. **All shapers and the figures**
@@ -418,7 +418,7 @@ says how far that axis is.
 If the latest run of an axis gave no result, the page says why and shows
 the result of an earlier run if there is one. That one cannot be applied.
 After a config reload or a reconnect the measurement is cleared: measure
-again. [Measuring resonances](19e-accelerometer.md#measuring-resonances)
+again. [Measuring resonances](13e-accelerometer.md#measuring-resonances)
 describes the procedure and how to read the result.
 
 ## Arranging the layout
@@ -589,24 +589,24 @@ option it came from.
 * **Templates**, the printer configs Kiseki ships (read only). **Use**
   starts a new printer from one, either as a copy or as a short file that
   includes the template and adds your changes;
-* **Boards**, the board files Kiseki ships and your own. **New board**
-  makes one of yours in `boards/` beside the config: a copy of a shipped
-  board, a file *based on* a shipped board (`based-on "<id>"`, naming
-  only what differs; the shipped board is found where boards are looked
-  for, and the editor's summary line names the file each base came
-  from), or a blank file for a chip from the list of chips Kiseki builds
-  firmware for (any other name can be typed, but no image is built for
-  it). A new board cannot have the id of a shipped board: a board of the
-  same id would replace the shipped one, which the page cannot write yet,
-  so it asks for an id of your own. A blank board starts with the
-  board's name and its chip; the first check then names what is still missing: the vendor and revision, the
-  flash size, the bootloader and a link. The bootloader is how the board
-  ships: `bootloader "<kind>" offset=` when one (Katapult, the vendor's)
-  stays at the start of flash and the image goes after it, `bootloader
-  "none"` when the image starts at the flash start, which overwrites any
-  bootloader there when written by a debug probe. Only an RP2040 starts
-  with `bootloader "none"`: its bootloader is in ROM. A board id is lower case letters,
-  digits, `-` and `.`.
+* **Boards**, the board files Kiseki ships and your own. **New board** makes
+  one of yours in `boards/` beside the config: a copy of a shipped board, a
+  file *based on* a shipped board (`based-on "<id>"`, naming only what
+  differs; the shipped board is found where boards are looked for, and the
+  editor's summary line names the file each base came from), or a blank file
+  for a chip from the list of chips Kiseki builds firmware for (any other
+  name can be typed, but no image is built for it). A new board cannot have
+  the id of a shipped board: a board of the same id would replace the
+  shipped one, which the page cannot write yet, so it asks for an id of your
+  own. A blank board starts with the board's name and its chip; the first
+  check then names what is still missing: the vendor and revision, the flash
+  size, the bootloader and a link. The bootloader is how the board ships:
+  `bootloader "<kind>" offset=` when one (Katapult, the vendor's) stays at
+  the start of flash and the image goes after it, `bootloader "none"` when
+  the image starts at the flash start, which overwrites any bootloader there
+  when written by a debug probe. Only an RP2040 starts with
+  `bootloader "none"`: its bootloader is in ROM. A board id is lower case
+  letters, digits, `-` and `.`.
 
 With no printer defined, the page offers to start one: built from its
 main board, from a template, or from a `.kdl` file you import. A new
@@ -651,50 +651,48 @@ A printer config opens in **Components**, the editor's first view
   Setup guessed for …** item for each component until you press **I
   checked these values**, which takes out those comments only: your own
   comments, and the `// VERIFY` notes of the shipped configs, stay.
-* **Before it can print** lists what a minimal printer still lacks, from
-  the config and the check: the format line; a device with its board and
-  a complete link (a USB link needs `id=` or `path=`, a UART link
-  `path=`, a CAN link `interface=` and `id=`); kinematics with its speed
-  limits; a stepper for each of its roles (x, y, z, or a, b, z for
-  CoreXY), each on a board socket with its travel, and every stepper on
-  a role; axes x, y and z with their limits; homing on an endstop for
-  each axis; then, to print, a toolhead with an extruder (its stepper)
-  and a heater, and that hotend heater with its sensor. A bed heater and
-  the toolhead's part-cooling fan (`part-fan`) are optional. An item with an error turns red with the
+* **Before it can print** lists what a minimal printer still lacks, from the
+  config and the check: the format line; a device with its board and a
+  complete link (a USB link needs `id=` or `path=`, a UART link `path=`, a
+  CAN link `interface=` and `id=`); kinematics with its speed limits; a
+  stepper for each of its roles (x, y, z, or a, b, z for CoreXY), each on a
+  board socket with its travel, and every stepper on a role; axes x, y and z
+  with their limits; homing on an endstop for each axis; then, to print, a
+  toolhead with an extruder (its stepper) and a heater, and that hotend
+  heater with its sensor. A bed heater and the toolhead's part-cooling fan
+  (`part-fan`) are optional. An item with an error turns red with the
   message. Each open item has a button that adds what it needs (on free
   sockets of the board) or opens the component to fix. A stepper whose
   driver the board puts on an SPI bus gets that bus declared
-  (`spi-bus "drivers" from="main:..."`) and named on its driver; the Z
-  axis gets its own speed limits (10 mm/s, 100 mm/s²), as a leadscrew
-  cannot follow the kinematics' 300 mm/s. When the board has no free
-  socket left (a toolhead board not added yet) the new stepper or heater
-  is written without it and the checklist asks for it. The check stays
-  the judge of whether the config loads; the list is the minimum for a
-  print.
+  (`spi-bus "drivers" from="main:..."`) and named on its driver; the Z axis
+  gets its own speed limits (10 mm/s, 100 mm/s²), as a leadscrew cannot
+  follow the kinematics' 300 mm/s. When the board has no free socket left (a
+  toolhead board not added yet) the new stepper or heater is written without
+  it and the checklist asks for it. The check stays the judge of whether the
+  config loads; the list is the minimum for a print.
 * **Add component** lists what may be added, the usual parts first
   (device, stepper, axis, extruder, hotend and bed heater, fan, sensor,
   probe, probing, bed mesh, Z tilt), then everything else the format
   has; type to search. A new component is placed on a free socket of
   the board where it needs one, and its page opens.
 
-**A component's page** has the form of the node and of each of its
-parts (a device's link, an axis's endstop and homing, a heater's sensor
-type and control), with buttons to add the parts it may have. A socket
-field shows the sockets of the device's board as tiles, by kind (stepper
-sockets, heater outputs, thermistors, fan outputs; for an endstop the
-inputs, then the header pins), the current one highlighted and those
-used elsewhere in the config marked with their user; a field naming
-another component (the steppers of a kinematics role, the heater of a
-fan or of the extruder) offers the names in the config; a device's board
-offers the board files. Settings the format knows only to refuse them,
-and saved data a calibration writes (an eddy probe's `calibration`), are
-not offered; a setting required only with some kinds or settings says
-so in its placeholder, and its help says when. Beside the form are the component's KDL and what
-the board file states about the sockets it uses (connector, driver and
-its address, sense resistor, DIAG pin, pull-up): change those in the
-board file. The tree's form has the same pickers. The **docs** link
-opens the part of Kiseki's config documentation the component is
-described in, shipped with the page.
+**A component's page** has the form of the node and of each of its parts (a
+device's link, an axis's endstop and homing, a heater's sensor type and
+control), with buttons to add the parts it may have. A socket field shows
+the sockets of the device's board as tiles, by kind (stepper sockets, heater
+outputs, thermistors, fan outputs; for an endstop the inputs, then the
+header pins), the current one highlighted and those used elsewhere in the
+config marked with their user; a field naming another component (the
+steppers of a kinematics role, the heater of a fan or of the extruder)
+offers the names in the config; a device's board offers the board files.
+Settings the format knows only to refuse them, and saved data a calibration
+writes (an eddy probe's `calibration`), are not offered; a setting required
+only with some kinds or settings says so in its placeholder, and its help
+says when. Beside the form are the component's KDL and what the board file
+states about the sockets it uses (connector, driver and its address, sense
+resistor, DIAG pin, pull-up): change those in the board file. The tree's
+form has the same pickers. The **docs** link opens the part of Kiseki's
+config documentation the component is described in, shipped with the page.
 
 A component defined by an included file is not edited there: **Copy here
 to change** puts it into your file (which then overrides the included
@@ -838,51 +836,26 @@ comes from). Two columns say how the device stands:
   for the device, else **not found**.
 
 The header says whether the daemon has a `ks-fw` to run and whether this
-computer looks able to build firmware: `cargo` on the daemon's `PATH`
-and the firmware sources present. **Download build request (zip)** and
-**Upload images (zip)** are the zips of
-[Building on another machine](05-flashing.md#building-on-another-machine):
+computer looks able to build firmware: `cargo` on the daemon's `PATH` and
+the firmware sources present. **Download build request (zip)** and **Upload
+images (zip)** are the zips of
+[Building on another machine](04a-building-on-another-machine.md#through-the-daemon):
 the request holds what every device's image needs, and an images zip is
-checked and stored by `ks-fw import`, which says per image whether it
-was stored or refused, and why. Both need a `ks-fw` the daemon can run:
-the one beside it in a release package, or one named with `ks-printer
-serve --fw-tool PATH`. A `ks-fw` from a checkout makes the request but
-refuses to store images, since a checkout keeps none. In a deploy both
-buttons are off: it has no firmware source, so build in the checkout and
-deploy again.
+checked and stored by `ks-fw import`, which says per image whether it was
+stored or refused, and why. Both need a `ks-fw` the daemon can run: the one
+beside it in a release package, or one named with
+`ks-printer serve --fw-tool PATH`. A `ks-fw` from a checkout makes the
+request but refuses to store images, since a checkout keeps none. In a
+deploy both buttons are off: it has no firmware source, so build in the
+checkout and deploy again.
 
-**Flash…** flashes the device from the page, where the daemon can run
-`ks-fw flash` for it unattended: Katapult over USB or CAN and the RP2040
-ROM bootloader. The dialog first runs `ks-fw flash --dry-run` through
-the daemon (**Check what would be flashed**) and shows the plan; you
-then type the device's name to enable **Flash**. The daemon checks the
-printer is not printing and its heaters are off and cool, ends the
-session, runs the tool, and applies the config again when it ends. The
-job's phase, the tool's output and the outcome show above the table,
-for every client; **Cancel** is offered only until the tool starts.
-When the job ends, the panel says what it left the board in and what to
-do for the device's method. Stopping or restarting the daemon during a
-flash interrupts it under the shipped systemd unit, which stops `ks-fw`
-too. When the daemon cannot flash a device, the button is disabled and
-says why.
+**Flash…** flashes the device from the page, where the daemon can do it
+unattended: Katapult over USB or CAN, and the RP2040 ROM bootloader.
 [Flashing from the Setup page](05-flashing.md#flashing-from-the-setup-page)
-has the rules, the outcomes and what happens when the daemon stops
-during a flash.
+describes the steps, the outcomes, and when the daemon refuses. The button
+is disabled, with the reason, for a device that must be flashed by hand.
 
-**How to flash** shows, for each method the board has, what it needs
-and the command for flashing that device by hand at the printer's
-computer, as in [Flashing](05-flashing.md): the config file and the
-daemon's search directories are filled in, and in a checkout the
-command is `cargo fw flash`. In a deploy it is the deploy's own
-`bin/ks-fw` with the image as `--elf`. In a release package the command starts
-with `KISEKI_DATA=<the daemon's data directory>`, so that `ks-fw` finds
-the saved images the page shows even when the daemon runs with `--data`
-or as another user; run it as a user who can read that directory. For a
-CAN board the interface and bit rate are the config's. **Before you
-flash** says what the method does to the board's heaters: Katapult and
-the RP2040 ROM bootloader turn them off as the board resets, while a
-debug probe leaves the heater outputs as they are, so turn the heaters
-off first. `ks-fw` run by hand refuses a board the daemon owns, so stop
-the daemon for the flash and start it again afterwards. A device whose
-image cannot be built (its row says **cannot build**) has neither
-**Flash…** nor **How to flash**.
+**How to flash** shows, for each method the board has, what it needs and the
+command to run at the printer's computer, with the config file and the
+search directories filled in. Stop the daemon before you run it, and start
+it again afterwards.

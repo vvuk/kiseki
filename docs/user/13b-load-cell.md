@@ -1,4 +1,4 @@
-# 19b. Load cell
+# 13b. Load cell
 
 A *load cell* measures force. Mounted so that it feels the nozzle, it
 turns the nozzle itself into the Z probe: Z comes down until the nozzle
@@ -88,7 +88,9 @@ limits.
 
 ## Checking it and choosing the threshold
 
-Read the load cell before you home with it. Nothing moves:
+Read the load cell before you home with it. Nothing moves. In the web
+interface, the **Load cell** tool of the **Calibrate** tab does it with a
+button ([Load cell](07-web-interface.md#load-cell)). On a console:
 
 ```text
 LOAD_CELL_READ SECONDS=10
@@ -138,19 +140,19 @@ has nothing to compare with. Later it notices and refuses, but only once.
 > **Warning:** Raise Z before you try again after such a refusal. The next
 > try is not refused, and would press the nozzle harder on the bed.
 
-On the touchscreen, a homing or measurement started there and refused
-for this makes **Lift Z 2 mm** the button to press. It asks, moves Z up
-only, and leaves Z not homed, so home again after it. See
-[When the nozzle may rest on the bed](17-touchscreen-interface.md#when-the-nozzle-may-rest-on-the-bed).
-In `ks-tui`, `u` on the Calibrate tab does the same, and `h` asks before
-it homes until then.
+On the touchscreen, a homing or measurement started there and refused for
+this makes **Lift Z 2 mm** the button to press. It asks, moves Z up only,
+and leaves Z not homed, so home again after it. See
+[When the nozzle may rest on the bed](09-touchscreen-interface.md#when-the-nozzle-may-rest-on-the-bed).
+In `ks-tui`, `u` on the Calibrate tab does the same, and `h` asks before it
+homes until then.
 
 ## Measuring the bed
 
 With a load cell as the Z endstop,
-[Z tilt](09-calibration.md#z-tilt),
-[the bed mesh](09-calibration.md#bed-mesh) and
-[`probe-at`](09-calibration.md#measuring-one-point) touch the bed with
+[Z tilt](11-calibration.md#z-tilt),
+[the bed mesh](11-calibration.md#bed-mesh) and
+[`probe-at`](11-calibration.md#measuring-one-point) touch the bed with
 the nozzle at each point. They start each descent from the `probing`
 node's `lift` and come down at the load cell's `probe-speed`.
 
@@ -161,8 +163,9 @@ at 150 °C until Z is homed.
 ## Calibrating the delay
 
 A reading arrives a few milliseconds after the force it measures. Kiseki
-assumes a typical delay. Measuring yours makes every height more exact,
-and you do it once:
+assumes a typical delay. Measuring yours makes every height more exact, and
+you do it once. The **Load cell** tool of the **Calibrate** tab goes through
+it. On a console:
 
 ```text
 G28
@@ -205,7 +208,7 @@ tab shows the newest reading.
 | `Z_TILT_ADJUST` | Levels the bed with the Z motors. |
 | `BED_MESH_CALIBRATE` | Measures the bed mesh. |
 
-[Supported G-code](11-supported-gcode.md#load-cells) lists the parameters
+[Supported G-code](14b-supported-gcode.md#load-cells) lists the parameters
 of the two `LOAD_CELL` commands.
 
 ## When something goes wrong

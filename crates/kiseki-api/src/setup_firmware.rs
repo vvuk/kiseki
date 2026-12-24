@@ -6,7 +6,7 @@
 //! firmware it needs, what the device ran at the last bring-up, whether
 //! an image for that build is saved, and how it is flashed; whether the
 //! daemon can run `ks-fw` and whether this computer can build firmware
-//! (`docs/user/05-flashing.md`, "Through the daemon").
+//! (`docs/user/04a-building-on-another-machine.md`, "Through the daemon").
 
 use crate::setup::{ConfigKind, OptionSummary};
 use serde::{Deserialize, Serialize};

@@ -176,15 +176,15 @@ export function methodGuide(s: FirmwareStatus, d: FwDevice, m: FlashMethod): Met
     case 'rp2040-rom':
       return g({
         title: 'RP2040 ROM bootloader',
-        doc: `${DOC}#rp2040-rom-bootloader-btt-eddy-usb`,
-        needs: ['The udev rule for the ROM bootloader, once per computer ("Access to the USB devices").'],
+        doc: `${DOC}#rp2040-rom-bootloader`,
+        needs: ['The udev rule for the ROM bootloader, once per computer ("Access to the boards").'],
         command: base,
         more: [{ text: 'A blank board, or one left in its bootloader (BOOTSEL): hold BOOT while plugging it in, then flash it by its USB port path, as the chapter shows.' }],
       });
     case 'uf2-copy':
       return g({
         title: 'Copying a UF2 file',
-        doc: `${DOC}#rp2040-rom-bootloader-btt-eddy-usb`,
+        doc: `${DOC}#rp2040-rom-bootloader`,
         needs: ['The board in BOOTSEL, its RPI-RP2 drive mounted.'],
         command: `${base} --uf2-dir /media/you/RPI-RP2`,
         more: [{ text: 'There is no read-back; the come-back check decides. The drive disappearing at the end is normal.' }],
@@ -203,7 +203,7 @@ export function methodGuide(s: FirmwareStatus, d: FwDevice, m: FlashMethod): Met
 }
 
 /** What the flash does to the board's heaters, per method
- *  (`docs/user/05-flashing.md`, "What a flash does", step 4). */
+ *  (`docs/user/05-flashing.md`, "What a flash does" and "Debug probe"). */
 export function heaterStep(m: Pick<FlashMethod, 'id'>): string {
   switch (m.id) {
     case 'probe-rs':

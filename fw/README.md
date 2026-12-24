@@ -658,7 +658,7 @@ with the source replacement in the package root's `.cargo/config.toml`
 (`directory = "fw/vendor"`, relative to the package root; cargo reads it
 as an ancestor's config; K-785: `fw/` stays file for file the checkout's,
 so the source id below is the same vendored or not), so it
-builds offline (`docs/user/01-getting-started.md`, "Installing from a
+builds offline (`docs/user/14d-installer.md`, "Release
 release package"). An image built from a vendored package has the same
 code as the checkout's but not the same bytes: panic locations in the
 vendored crates read `/kiseki/fw/vendor/...` instead of
@@ -754,8 +754,8 @@ the same build hash, a miss on the next lookup). On a hit, `--out DIR`
 copies the saved ELF and makes the UF2 again from it (`kiseki-uf2` is
 outside the source id, so a saved `.uf2` may come from another `ks-fw`).
 
-**Built on another machine** (K-786; user guide: `docs/user/05-flashing.md` "Building on another
-machine"). `ks-fw build-request [--config ...] --out FILE` plans every
+**Built on another machine** (K-786; user guide:
+`docs/user/04a-building-on-another-machine.md`). `ks-fw build-request [--config ...] --out FILE` plans every
 device (no cargo, `target_dir: None`) and writes the **request zip**
 (`bundle.rs`): first entry `KISEKI-BUILD-REQUEST` (`kiseki build request
 1`, `source`, `release` (`checkout` from a checkout), `config` (file
@@ -831,7 +831,7 @@ connection or a `503` is idle), builds each new session with
 a session (a daemon) ends it with exit 1.
 
 **The daemon's firmware paths** (`crates/kiseki-printer/src/firmware.rs`;
-user guide: `docs/user/05-flashing.md` "Through the daemon"). A daemon
+user guide: `docs/user/04a-building-on-another-machine.md` "Through the daemon"). A daemon
 run from a release package serves two paths on its HTTP port:
 
 | path | what |
@@ -860,8 +860,7 @@ answers:
 An upload is staged in `state/<printer>/firmware-upload/` in the data
 directory and removed once `ks-fw` is done with it. Anything left there
 is removed when the daemon starts. By hand, with `curl`, where `$TOKEN`
-is a token or the password's hash (`docs/user/06-running-kiseki.md`
-"Access"):
+is a token or the password's hash (`docs/user/06a-access-in-detail.md`):
 
 ```sh
 curl -H "Authorization: Bearer $TOKEN" -o req.zip http://printer:8780/api/firmware/request

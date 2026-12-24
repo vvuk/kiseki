@@ -1,4 +1,4 @@
-# 18. Writing a plugin
+# 15. Writing a plugin
 
 A *plugin* adds commands of your own to Kiseki, written in a programming
 language rather than as a [macro](12-macros.md). It can watch the printer,
@@ -280,8 +280,8 @@ again ([Writing a motion stage](../config.md#writing-a-motion-stage)).
 
 A stage that uses the position and needs the motor's electrical angle
 relates the two through the driver's microstep counter `MSCNT`
-([Driver registers](06-running-kiseki.md)). At rest a motor stands in the
-middle of its microstep. So the counter at stage position `p` is
+([Driver registers](14g-api.md#driver-registers)). At rest a motor stands in
+the middle of its microstep. So the counter at stage position `p` is
 
 `MSCNT + mscnt_step × (p - usteps - 0.5)`
 

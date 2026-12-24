@@ -81,7 +81,7 @@
     <ul class="small" data-testid="flash-job-help">
       {#each help as h (h)}<li>{h}</li>{/each}
     </ul>
-    <p class="small dim">See <span class="mono">docs/user/05-flashing.md</span>, "Flashing from the Setup page", "What can go wrong" for your method, and "Troubleshooting".</p>
+    <p class="small dim">See <span class="mono">docs/user/05-flashing.md</span>, "Flashing from the Setup page" and "An interrupted flash".</p>
   {/if}
 </div>
 

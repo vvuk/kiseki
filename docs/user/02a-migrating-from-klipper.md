@@ -1,4 +1,4 @@
-# 20. Migrating from Klipper
+# 2a. Migrating from Klipper
 
 This chapter covers moving a printer from Klipper or Kalico to Kiseki:
 which hardware is supported, how the sections of `printer.cfg` translate
@@ -6,11 +6,11 @@ to a Kiseki config, which macros and calibration values carry over, how
 to flash the boards, and how to go back.
 
 Kiseki does not read `printer.cfg`, and there is no converter, so the
-config is written anew. [Compared with Klipper](15-compared-with-klipper.md)
+config is written anew. [Compared with Klipper](14f-compared-with-klipper.md)
 explains how the two designs differ.
 
 > **Notice:** Kiseki is an early project. Read
-> [Safety and limits](02-safety-and-limits.md) first, and keep the backup
+> [Safety and limits](14a-safety-and-limits.md) first, and keep the backup
 > of your boards.
 
 ## Can Kiseki run your printer?
@@ -21,7 +21,7 @@ Kiseki.
 | | supported | not supported |
 |---|---|---|
 | computer | 64-bit Linux, such as Raspberry Pi OS 64-bit | 32-bit systems |
-| boards | the boards in [Hardware status](14-hardware-status.md#boards), and boards you write a [board file](03b-example-board.md) for with the same chips | other chips |
+| boards | the boards in [Hardware status](14e-hardware-status.md#boards), and boards you write a [board file](03b-example-board.md) for with the same chips | other chips |
 | geometry | cartesian, CoreXY | delta, CoreXZ, polar and others |
 | toolheads | one, with one extruder | tool changers, IDEX, multi-material units |
 | Z motors | one or several; levelling with two or more | `[quad_gantry_level]` |
@@ -31,7 +31,7 @@ Kiseki.
 | filament | | runout and motion sensors, `M600` |
 | heater control | on/off, PID, or a model of the heater | |
 
-[Hardware status](14-hardware-status.md#features) lists the state of each
+[Hardware status](14e-hardware-status.md#features) lists the state of each
 feature.
 
 ## The move, step by step
@@ -41,11 +41,11 @@ feature.
    read values from them, and you need them to go back.
 
 2. **Install Kiseki beside Klipper**
-   ([Installing a release](01-getting-started.md#installing-a-release)).
-   This changes nothing in Klipper, which can go on printing. Answer
-   **no** when the installer offers the service: once you have a config, the
-   service would start by itself and reach for boards that Klipper still
-   uses. If it is installed already, turn it off for now:
+   ([Installing](01-getting-started.md#installing)). This changes nothing in
+   Klipper, which can go on printing. Answer **no** when the installer
+   offers the service: once you have a config, the service would start by
+   itself and reach for boards that Klipper still uses. If it is installed
+   already, turn it off for now:
 
    ```sh
    systemctl --user disable --now kiseki
@@ -53,10 +53,9 @@ feature.
 
 3. **Write the config** in `~/.config/kiseki/printer.kdl`. If Kiseki has a
    [config for your printer](03d-your-own-printers-file.md#the-configs-that-come-with-kiseki),
-   include it and change what differs. Otherwise start from the one
-   closest to yours.
-   [Translating printer.cfg](#translating-printercfg) below says where
-   each section goes.
+   include it and change what differs. Otherwise start from the one closest
+   to yours. [Translating printer.cfg](#translating-printercfg) below says
+   where each section goes.
 
 4. **Check it and try it on the simulator.** Neither touches the printer:
 
@@ -68,14 +67,17 @@ feature.
    Open `http://<printer-address>:8780/`, home, and print one of your own
    files. This finds unknown commands and missing macros without risk.
 
-5. **Get the firmware images**, as in step 3 of
-   [Setting up a real printer](01-getting-started.md#setting-up-a-real-printer).
+5. **Prepare the firmware** if the printer's computer cannot build it, as in
+   [Build the firmware](02-setting-up-your-printer.md#3-build-the-firmware).
 
 6. **Stop Klipper** and keep it from starting again:
 
    ```sh
    sudo systemctl disable --now klipper moonraker
    ```
+
+   Then switch the printer off and on. A board on CAN does not answer
+   `ks-fw` before that.
 
 7. **Flash the boards.** [Moving the boards](#moving-the-boards) below
    explains the choices. `ks-fw flash` saves each board's old firmware to
@@ -195,16 +197,16 @@ out exchanged or mirrored.
 | `[fan_generic ...]` | a `fan` without a rule |
 | `[heater_generic ...]` | a [`heater`](03g-heaters-fans-and-lights.md#heaters) |
 | `[extruder_stepper ...]` | a second `stepper`, named on the `stepper` line of the toolhead's [`extruder`](03f-motion.md#the-toolhead) |
-| `[temperature_sensor ...]` | [`temperature-sensor`](19f-temperature-sensors.md) for a thermistor. The temperature of a board's chip or of the computer has no counterpart. |
+| `[temperature_sensor ...]` | [`temperature-sensor`](13f-temperature-sensors.md) for a thermistor. The temperature of a board's chip or of the computer has no counterpart. |
 | `[neopixel ...]`, a light on an `[output_pin]` | [`neopixel`, `led`](03g-heaters-fans-and-lights.md#lights) |
 | `[safe_z_home]` | `xy-position` and `hop` in the Z axis's [`homing`](03f-motion.md#homing) |
-| `[probe]` | the Z axis's endstop with a `probe-offset`. `z_offset` becomes `position` in `homing` ([A switch probe](19c-endstops-and-switch-probes.md#a-switch-probe)). |
-| `[probe_eddy_current ...]` | [`eddy-probe`](19a-eddy-probe.md) |
-| a `virtual_endstop` with `driver_SGTHRS` | `endstop stall=... threshold=...` ([Sensorless homing](19d-sensorless-homing.md)) |
+| `[probe]` | the Z axis's endstop with a `probe-offset`. `z_offset` becomes `position` in `homing` ([A switch probe](13c-endstops-and-switch-probes.md#a-switch-probe)). |
+| `[probe_eddy_current ...]` | [`eddy-probe`](13a-eddy-probe.md) |
+| a `virtual_endstop` with `driver_SGTHRS` | `endstop stall=... threshold=...` ([Sensorless homing](13d-sensorless-homing.md)) |
 | `[bed_mesh]` | [`bed-mesh`](03h-probes-and-bed-levelling.md#bed-mesh) for the grid, and [`probing`](03h-probes-and-bed-levelling.md#probing) for the speed, height and samples |
 | `[z_tilt]` | [`z-tilt`](03h-probes-and-bed-levelling.md#z-tilt): `z_positions` are the `pivot` lines, `points` the `point` lines |
 | `[input_shaper]` | `input-shaper` in [`axis "x"` and `axis "y"`](03f-motion.md#input-shaping) |
-| `[adxl345]`, `[lis2dw]`, `[resonance_tester]` | [`accelerometer` and `resonance-test`](19e-accelerometer.md) |
+| `[adxl345]`, `[lis2dw]`, `[resonance_tester]` | [`accelerometer` and `resonance-test`](13e-accelerometer.md) |
 | `[firmware_retraction]` | `retraction` in the toolhead's [`extruder`](03f-motion.md#firmware-retraction) |
 | `[gcode_macro ...]` | [`gcode-macro`](12-macros.md) |
 | `[idle_timeout]` | [`idle-timeout`](03e-devices-and-links.md#releasing-an-idle-printer) in `machine`. It is off unless you set it. |
@@ -222,9 +224,9 @@ is where the board shuts the heater down, as in Klipper. `max-target` is
 the highest temperature you may ask for, and must be lower.
 
 Leave the `control: pid` values behind: Kiseki's PID gains have another
-scale. Start with `control "bang-bang"`. For steadier temperatures,
-measure a model or PID gains later with
-[`ks heater calibrate`](09-calibration.md#heaters).
+scale. Start with `control "bang-bang"`. For steadier temperatures, measure
+a model or PID gains later in the
+[**Calibrate** tab](11-calibration.md#heaters).
 
 The sensor names are different:
 
@@ -234,7 +236,7 @@ The sensor names are different:
 | `EPCOS 100K B57560G104F` | `"epcos-b57560g104f"` |
 | `ATC Semitec 104NT-4-R025H42G` | `"semitec-104nt-4-r025h42g"` |
 | `PT1000` | `"pt1000"` |
-| any other thermistor | `"points"` with three values from its data sheet ([Sensor types](19f-temperature-sensors.md#sensor-types)) |
+| any other thermistor | `"points"` with three values from its data sheet ([Sensor types](13f-temperature-sensors.md#sensor-types)) |
 
 ## Moving the boards
 
@@ -243,7 +245,7 @@ whether the board has the Katapult bootloader:
 
 | the board | what to do |
 |---|---|
-| runs Klipper, has Katapult, and is not the CAN adapter | One command moves it, and saves its Klipper firmware first. Follow the section for its connection: [USB](05-flashing.md#a-usb-board-running-klipper), [CAN](05-flashing.md#a-can-board-running-klipper) or [UART](05-flashing.md#a-uart-board-running-klipper). |
+| runs Klipper, has Katapult, and is not the CAN adapter | One command moves it, and saves its Klipper firmware first: [A board running Klipper](05-flashing.md#a-board-running-klipper). |
 | is the CAN adapter, runs Klipper and has Katapult | Put it into Katapult by hand and name its port, as in [First flash from other firmware](05-flashing.md#first-flash-from-other-firmware). The one command does not work for it. |
 | is an STM32 without Katapult | [Install Katapult](05-flashing.md#installing-katapult), then flash as in [First flash from other firmware](05-flashing.md#first-flash-from-other-firmware). |
 | has an RP2040 | Hold BOOT while you plug it in, then flash through the [RP2040 ROM bootloader](05-flashing.md#rp2040-rom-bootloader). There is no backup. |
@@ -280,26 +282,9 @@ If you did not install the service in step 2, run the installer again and
 answer yes. Without the second command Kiseki stops when you log out, also
 during a print.
 
-Then go through these checks in order.
-
-1. `ks status` shows every board as connected.
-2. `ks temps` shows room temperature on every sensor.
-3. `ks endstops`, once for each switch while you press it, shows
-   `TRIGGERED` for that switch only.
-4. Each motor turns the right way. Put the toolhead in the middle of its
-   travel by hand and turn the motors on with `ks enable`. Then move each
-   axis a little with `ks force-move x=5`, `y=5` and `z=5`. The nozzle
-   must move right, back, and away from the bed. If it does not, change
-   the config as [below](#when-a-motor-turns-the-wrong-way).
-5. `ks home x`, then `ks home y`. Be ready to stop with `ks estop`.
-6. Heat the hotend to 100 °C and the bed to 50 °C, one after the other,
-   and compare with a thermometer.
-7. The probe reads what it should. Its page under
-   [Sensors](19-sensors.md) says how to check it. Calibrate an eddy probe
-   now, with the bed at printing temperature.
-8. `ks home z`, again ready with `ks estop`.
-9. Heat the hotend to printing temperature, mark the filament, extrude
-   100 mm and measure, as you would after any change to an extruder.
+Then
+[check the hardware](02-setting-up-your-printer.md#6-check-the-hardware),
+one part at a time, before you print.
 
 ### When a motor turns the wrong way
 
@@ -307,7 +292,7 @@ On a cartesian printer, add `invert-direction` to the axis's `stepper`, or
 remove it if it is there. On a CoreXY printer both belt motors move
 together, so look at what the toolhead does:
 
-| `force-move x=5` moves the toolhead | `force-move y=5` moves it | change |
+| `FORCE_MOVE X=5` moves the toolhead | `FORCE_MOVE Y=5` moves it | change |
 |---|---|---|
 | left | forward | the direction of both `a` and `b` |
 | back | right | the direction of `b` |
@@ -316,8 +301,8 @@ together, so look at what the toolhead does:
 | left | back | exchange them, and change the direction of both |
 | back or forward | left or right, in a pair that is not above | exchange them and try again |
 
-`ks reload` puts the change in force and releases the motors, so run
-`ks enable` before you try again.
+**Reload config** in the Machine panel, or `ks reload`, puts the change in
+force and releases the motors, so send `M17` before you try again.
 
 ## Calibration values
 
@@ -326,11 +311,11 @@ together, so look at what the toolhead does:
 | rotation distances | Yes. Divide by the gear ratio where there is one. |
 | motor currents | Yes. |
 | pressure advance | Yes, as a starting point. Print the [tower](12-macros.md#pressure-advance-tower) to confirm it. |
-| input shaper | The frequency, yes. Kiseki has `zv`, `mzv` and `zvd`; for another type, take `mzv` or `zvd` and [measure again](19e-accelerometer.md). |
-| sensorless homing threshold | As a starting point, at the same speed and current. [Tune it again](19d-sensorless-homing.md#finding-the-threshold). |
+| input shaper | The frequency, yes. Kiseki has `zv`, `mzv` and `zvd`; for another type, take `mzv` or `zvd` and [measure again](13e-accelerometer.md). |
+| sensorless homing threshold | As a starting point, at the same speed and current. [Tune it again](13d-sensorless-homing.md#finding-the-threshold). |
 | probe `z_offset` | For a switch probe, as `position`; check the first layer. For an eddy probe or a load cell it is not used. |
-| eddy probe calibration | No. [Calibrate again](19a-eddy-probe.md#calibrating-the-eddy-probe). |
-| PID values | No. [Measure them again](09-calibration.md#pid-instead-of-a-model). |
+| eddy probe calibration | No. [Calibrate again](13a-eddy-probe.md#calibrating-the-eddy-probe). |
+| PID values | No. [Measure them again](11-calibration.md#pid-instead-of-a-model). |
 | bed mesh | No. Kiseki keeps no mesh: measure one at the start of each print. |
 
 There is no `SAVE_CONFIG`. The eddy probe's calibration, the load cell's
@@ -341,14 +326,14 @@ themselves in a
 ## Slicer and macros
 
 Keep the slicer on its Klipper G-code flavour. Turn off "emit machine
-limits to G-code", and see [Slicer settings](11-supported-gcode.md#slicer-settings)
+limits to G-code", and see [Slicer settings](14b-supported-gcode.md#slicer-settings)
 for the rest.
 
 **An unknown command stops the print.** Klipper reports one and goes on.
 Kiseki stops, so that nothing that matters is skipped, except for a short
 list of harmless commands such as `M117` and `M73`. Try your files on the
 simulator first.
-[The unknown-command policy](11-supported-gcode.md#everything-else-the-unknown-command-policy)
+[The unknown-command policy](14b-supported-gcode.md#everything-else-the-unknown-command-policy)
 says how to have named commands ignored.
 
 ### Rewriting a macro
@@ -415,7 +400,8 @@ macro is reported by `ks-printer check`, not in the middle of a print.
 
 ## Commands
 
-Most G-code is the same. These commands are different:
+Most G-code is the same. These commands are different. Kiseki's web
+interface has buttons for most of them; the table gives what to type.
 
 | Klipper | Kiseki |
 |---|---|
@@ -430,7 +416,7 @@ Most G-code is the same. These commands are different:
 | `TEMPERATURE_WAIT SENSOR=heater_bed` | `TEMPERATURE_WAIT HEATER=bed` |
 | `PID_CALIBRATE` | `ks heater calibrate NAME TARGET --pid` |
 | `PROBE` | `ks probe-at X Y` |
-| `PROBE_CALIBRATE`, `Z_OFFSET_APPLY_PROBE` | [Setting the trigger height](19c-endstops-and-switch-probes.md#setting-the-trigger-height) |
+| `PROBE_CALIBRATE`, `Z_OFFSET_APPLY_PROBE` | [Setting the trigger height](13c-endstops-and-switch-probes.md#setting-the-trigger-height) |
 | `PROBE_EDDY_CURRENT_CALIBRATE` | `ks eddy start`, then `ks eddy accept` |
 | `BED_MESH_PROFILE`, `BED_MESH_CALIBRATE PROFILE=` | none: Kiseki keeps one mesh, until Z homes again |
 | `TEST_RESONANCES`, `SHAPER_CALIBRATE` | `ks resonance measure x`, then `y` |
@@ -447,7 +433,7 @@ Most G-code is the same. These commands are different:
 `SET_GCODE_OFFSET`, `SET_VELOCITY_LIMIT`, `SET_HEATER_TEMPERATURE`,
 `TURN_OFF_HEATERS`, `SET_FAN_SPEED`, `SET_LED` and `EXCLUDE_OBJECT` keep
 their names.
-[Supported G-code](11-supported-gcode.md) lists every command and its
+[Supported G-code](14b-supported-gcode.md) lists every command and its
 parameters.
 
 ## Things that behave differently
@@ -470,11 +456,11 @@ You can keep using them. `ks-moonraker` takes the place of Moonraker on
 the same port, 7125, so stop Moonraker first. It also translates
 `PAUSE`, `RESUME`, `CANCEL_PRINT`, `M112`, `RESTART` and
 `FIRMWARE_RESTART` from the front end's buttons.
-[Fluidd and Mainsail](16-moonraker-shim.md) says how to run it and what
+[Fluidd and Mainsail](16-fluidd-and-mainsail.md) says how to run it and what
 does not work.
 
 Kiseki also has a [web interface](07-web-interface.md) and a
-[touchscreen interface](17-touchscreen-interface.md) of its own.
+[touchscreen interface](09-touchscreen-interface.md) of its own.
 
 ## Going back to Klipper
 
@@ -492,8 +478,8 @@ Kiseki also has a [web interface](07-web-interface.md) and a
    ks-fw restore
    ```
 
-   [Restoring a backup](05-flashing.md#restoring-a-backup) has the
-   details. A board without a backup is skipped: flash it with your own
+   [Restoring a backup](05a-backing-up-firmware.md#restoring-a-backup) has
+   the details. A board without a backup is skipped: flash it with your own
    Klipper image.
 
 3. Start Klipper again:

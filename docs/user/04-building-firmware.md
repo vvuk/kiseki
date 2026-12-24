@@ -7,9 +7,12 @@ a printer, and the options that change it. Read
 is built from a printer config.
 
 Writing an image to a board is the subject of the next chapter,
-[Flashing](05-flashing.md). Its `flash` command builds the image itself,
-so you seldom need to build one alone. This chapter is for when you want
-to see what will be built, keep an image, or change what goes into it.
+[Flashing](05-flashing.md). Its `flash` command builds the image itself, so
+you seldom need to build one alone. This chapter is for when you want to see
+what will be built, keep an image, or change what goes into it. The
+**Firmware** tab of [Setup](07-web-interface.md#firmware) in the web
+interface shows the same for each board: the build its config needs, and
+whether the board runs it.
 
 ## What an image is built from
 
@@ -84,7 +87,7 @@ built the same way in the same directory gives the same image id.
 | Mellow Fly SHT36 V3 | RP2040; linked by USB or by the board's CAN port, on CAN without its LED chain |
 
 The Sovol Zero toolhead has no status LED that Kiseki knows of, so its
-image has none. [Hardware status](14-hardware-status.md) lists the state
+image has none. [Hardware status](14e-hardware-status.md) lists the state
 of each board.
 
 ## Building from a printer config
@@ -96,13 +99,12 @@ ks-fw plan --config configs/printers/trident-manta-ebb36.kdl --device tool      
 ks-fw build --config configs/printers/trident-manta-ebb36.kdl --out images       # every device, into images/
 ```
 
-`--config FILE` names the printer config, and `--device NAME` the device
-to build. Without `--config`, `ks-fw` uses the printer config that
-`ks-printer` would find: the file named by `$KISEKI_CONFIG`, else
-`$XDG_CONFIG_HOME/kiseki/printer.kdl`, which is
-`~/.config/kiseki/printer.kdl` by default. `--board-dir DIR` and
-`--include-dir DIR` add directories to search for board files and
-included files, as they do for `ks-printer`.
+`--config FILE` names the printer config, and `--device NAME` the device to
+build. Without `--config`, `ks-fw` uses
+[the printer config that `ks-printer` would find](06-running-kiseki.md#which-printer-config),
+normally `~/.config/kiseki/printer.kdl`. `--board-dir DIR` and
+`--include-dir DIR` add directories to search for board files and included
+files, as they do for `ks-printer`.
 
 Without `--device`, `build` covers every device of the config in turn,
 in the config's order. A device on a simulated board or a `sim` link has
@@ -112,18 +114,11 @@ before anything is built, so an error in the config builds nothing. When
 a device's build fails, the devices after it are not built, and the error
 names the ones built before it.
 
-Every image of a run without `--device` comes out of the same cargo
-build directory, so `build` needs a place to keep them:
-
-* With `--out DIR`, each image is saved in `DIR` as
-  `<board>-<device>-<build hash>.elf`, with a `.uf2` file beside it for
-  an RP2040 and a `.key` file that records what went into the build.
-* In a release package without `--out`, the images are saved in the
-  [data directory](01-getting-started.md#the-data-directory), under
-  `firmware-builds/<YYYYMMDD>-<release id>/`. `ks-fw flash` finds them
-  there; see [Saved images in a release package](05-flashing.md#saved-images-in-a-release-package).
-* In a checkout without `--out`, the run is refused before anything is
-  built. Give `--out DIR`, or `--device NAME` for one image.
+In a release package, every image is saved in the
+[data directory](14d-installer.md#the-data-directory), where
+[`ks-fw flash` finds it](#saved-images). `--out DIR` puts the images in a
+directory of your choice instead, and is required in a checkout when you
+build every device.
 
 `ks-fw plan` builds nothing. It prints the resolved options, each with
 the config line it came from, the build hash and the cargo command that
@@ -166,7 +161,7 @@ config, such as a speed, a current or a heater's limits, does not.
 
 The Trident config in `configs/printers/` declares no accelerometer, so
 its toolhead image cannot read one. Before
-[measuring resonances](19e-accelerometer.md#measuring-resonances) on it,
+[measuring resonances](13e-accelerometer.md#measuring-resonances) on it,
 add these two lines to the config, then build and flash the toolhead
 again (`ks-fw flash ... --device tool`):
 
@@ -194,14 +189,14 @@ device "main" board="btt-skr-mini-e3-v3.0" {
 |---|---|
 | `log #true` or `#false` | Log lines over a debug probe. On by default, except on boards with 128 KiB of flash or less for the image, such as the EBB36 and the Sovol Zero toolhead, where it is off. |
 | `status-pin "PB9"` | Moves the status LED to another pin. |
-| `watchdog #false` | Builds without the hardware watchdog, for bench work. The build warns, and such an image refuses to heat unless the device has `heat-without-watchdog #true`; see [Safety and limits](02-safety-and-limits.md). |
+| `watchdog #false` | Builds without the hardware watchdog, for bench work. The build warns, and such an image refuses to heat unless the device has `heat-without-watchdog #true`; see [Safety and limits](14a-safety-and-limits.md). |
 | `step-output "burst"` | The default way of producing steps. |
 | `step-output "precise-dma"` | Precise step timing by DMA, on STM32H7 boards: the Sovol Zero main board and the Octopus H723. The Sovol Zero's config uses it. The image can then not use TIM5 or TIM8 for a fan's hardware PWM. |
 | `step-output "precise-pio"` | Precise step timing from the RP2040's PIO, on the SKR Pico (a board of at most four steppers). Each step at its own time instead of in groups at each motion tick; the tick then costs about the same at any speed. |
 | `step-output "precise-ring"` | Precise step timing from a ring of step events, on every STM32 board and the GD32F425 (the Sovol SV06 ACE main board). Experimental. On the STM32H7 and the STM32F103 its motion tick is half the usual (10 kHz and 5 kHz), so heaters and fans are also serviced at half the rate; on the STM32F4 and GD32F425 it is 10 kHz, as with `burst`. On an STM32F103 with 20 KiB of RAM it may not fit: `cargo fw plan` says so, and only the build's link can tell (the Sovol Zero toolhead does not fit, the SV08 toolhead does). |
 | `tick-in-ram`, `spare-pins`, `unused-motors`, `hardware-pwm`, `comm-pin-idle` | Rarely needed; see [`fw/README.md`](../../fw/README.md). |
 
-[Hardware status](14-hardware-status.md) lists the state of each step
+[Hardware status](14e-hardware-status.md) lists the state of each step
 output.
 
 An image built without logging shows a fault only on its status LED and
@@ -272,17 +267,11 @@ Cargo leaves each image in its build directory:
 In a release package the build directory is `fw-target/` in the data
 directory, not `fw/target/`, and the paths in the table start there.
 
-`--out DIR` with `--device` copies the image to a directory of your
-choice, as `<config>-<device>.elf`; in board mode the name is
-`<board>-<link>.elf`. Without `--device`, `--out DIR` holds every
-device's image under the names given above.
-
-In a release package, `ks-fw` also saves every image it builds under
-`firmware-builds/<YYYYMMDD>-<release id>/` in the data directory. The
-one exception is a run without `--device` that is given `--out DIR`: it
-saves the images in `DIR` instead. `ks-fw flash` uses a saved image when
-it matches the config exactly; see
-[Saved images in a release package](05-flashing.md#saved-images-in-a-release-package).
+`--out DIR` with `--device` copies the image to a directory of your choice,
+as `<config>-<device>.elf`; in board mode the name is `<board>-<link>.elf`.
+Without `--device`, the names are `<board>-<device>-<build hash>.elf`, with
+a `.key` file beside each that records what went into the build. An RP2040
+image also has a `.uf2` file.
 
 To flash an image by hand with Katapult's own tool, make a raw binary of
 it first:
@@ -290,6 +279,16 @@ it first:
 ```sh
 arm-none-eabi-objcopy -O binary fw/target/thumbv6m-none-eabi/release/kiseki-fw-stm32 kiseki.bin
 ```
+
+## Saved images
+
+`ks-fw` in a release package keeps every image it builds in
+`firmware-builds/` in the data directory. A later `flash` of exactly the
+same build uses the saved image and says so; a change of the config, the
+board file or the release builds a new one. `--force-rebuild` always builds.
+
+You may delete `firmware-builds/`, or old directories in it, at any time. A
+missing image is built again.
 
 ## Checks during the build
 
@@ -310,13 +309,10 @@ the build fails and tells you to run `rustup component add llvm-tools`.
 
 ## A printer that cannot build
 
-Building needs Rust and its compilers for the boards' chips. A printer's
-computer that cannot build, such as the Sovol Zero's, gets its images
-from another machine. The easiest way is a remote builder: run
-`ks-fw build --use-remote-builder` on the printer and
-`ks-fw remote-builder --printer HOST` on a desktop with Rust and the same
-release. [Building on another machine](05-flashing.md#building-on-another-machine)
-describes it and the other ways.
+Building needs Rust
+([Rust for firmware builds](14d-installer.md#rust-for-firmware-builds)). A
+computer without it gets its images from a desktop:
+[Building on another machine](04a-building-on-another-machine.md).
 
 ## The commands
 
@@ -324,20 +320,21 @@ describes it and the other ways.
 |---|---|
 | `build` | Builds the image; without `--device`, every device's. |
 | `flash` | Builds the image and writes it to the board; see [Flashing](05-flashing.md). |
-| `build-request`, `import`, `remote-builder` | Build on another machine; see [Building on another machine](05-flashing.md#building-on-another-machine). |
+| `backup`, `restore` | Save a board's firmware to a file, and write it back; see [Backing up and restoring firmware](05a-backing-up-firmware.md). |
+| `build-request`, `import`, `remote-builder` | Build on another machine; see [Building on another machine](04a-building-on-another-machine.md). |
 | `source-id` | Prints the firmware source id, the hash of the source that saved images are keyed on. `--files` lists every file's hash. |
 | `plan` | Shows the resolved options, the build hash and the cargo command, and builds nothing. Without `--device`, for every device. |
 | `clippy` | Runs the Rust linter on the image's code with the same options. Without `--device`, for every device. |
 | `debug-run` | Builds the image and runs it under a debug probe, printing its log; see [Flashing](05-flashing.md#debug-probe). |
 | `options-file PATH` | Writes the resolved options file, for an editor's view of the firmware code. |
 
-`ks-fw --help` lists the first four rows. The last four are developer
-commands; `ks-fw help plan` shows the help of one. `debug-run` and
+The last four are developer commands, which `ks-fw --help` does not list; `ks-fw help plan` shows the help of one. `debug-run` and
 `options-file` build one image, so they need `--device` when the config
 has more than one device.
 
-The exit status is 0 when the command succeeded and 1 for a build error.
-The statuses of `flash` are in [Flashing](05-flashing.md#exit-status).
+The exit status is 0 when the command succeeded and 1 for a build error. The
+statuses of `flash` are in
+[Other command line tools](14c-other-command-line-tools.md#ks-fw).
 
 ## Test configs and bench images
 

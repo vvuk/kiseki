@@ -122,7 +122,7 @@ export const LINK_LOST_NOTE =
   'The connection to the daemon was lost while ks-fw ran. If the daemon was stopped or restarted, the flash was most likely interrupted (the shipped systemd unit stops ks-fw with it): once the page reconnects, the job shows what the daemon found.';
 
 /** How to flash the board again by hand when it may hold a partial image
- *  (`05-flashing.md`, "What can go wrong" per method). Never a plain power
+ *  (`05-flashing.md`, "An interrupted flash"). Never a plain power
  *  cycle for Katapult: with a partial image it may not come back to
  *  Katapult by itself. */
 function partialWayBack(method: string): string[] {

@@ -1,4 +1,4 @@
-# 2. Safety and limits
+# 14a. Safety and limits
 
 This chapter says what Kiseki does to keep a printer safe, what it cannot
 protect against, and the limits of the firmware. Read it before you
@@ -7,7 +7,7 @@ connect a motor or a heater to a board running Kiseki.
 Kiseki is an early project, so stay near the printer while it runs.
 Printing unattended also needs a thermal fuse or another hardware cut-off
 on every heater, as with any firmware.
-[Hardware status](14-hardware-status.md) lists the state of each board and
+[Hardware status](14e-hardware-status.md) lists the state of each board and
 feature.
 
 ## Faults
@@ -109,16 +109,15 @@ rule and the heater. Their settings are in the `runaway` node
 of each heater ([Runaway rules](03g-heaters-fans-and-lights.md#runaway-rules)).
 
 **Cold extrusion.** The host refuses to extrude below the extruder's
-`min-extrude-temp`, 170 °C by default, read on the toolhead's heater. It also refuses once the hotend's
-target has been lowered below that temperature, by `M104 S0`,
-`TURN_OFF_HEATERS` or a fault followed by `recover`, even while the
-nozzle is still hot. A print job then ends as failed at that line. Set a
-target at or above `min-extrude-temp` again before you extrude. A
-retraction needs only a hot enough reading, so the retraction in a
-file's end G-code still runs after `M104 S0`. If the
-target drops while extruding moves are already queued, as with an
-`M104 S0` in the middle of a file, those moves stop with a fault
-instead.
+`min-extrude-temp`, 170 °C by default, read on the toolhead's heater. It
+also refuses once the hotend's target has been lowered below that
+temperature, by `M104 S0`, `TURN_OFF_HEATERS` or a fault followed by
+`recover`, even while the nozzle is still hot. A print job then ends as
+failed at that line. Set a target at or above `min-extrude-temp` again
+before you extrude. A retraction needs only a hot enough reading, so the
+retraction in a file's end G-code still runs after `M104 S0`. If the target
+drops while extruding moves are already queued, as with an `M104 S0` in the
+middle of a file, those moves stop with a fault instead.
 
 ### The watchdog
 

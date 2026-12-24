@@ -1,4 +1,4 @@
-# 19e. Accelerometer
+# 13e. Accelerometer
 
 An *accelerometer* measures how the toolhead or the bed shakes. Kiseki
 uses it to find the frequencies at which each axis rings, and suggests
@@ -12,9 +12,9 @@ You need the sensor only for that measurement. Without one, print the
 ## What you need
 
 * An ADXL345 or an ST LIS2DW12.
-* A place for it: on a board with an STM32G0 or STM32F103 chip, such as
-  the EBB36 or the toolheads of the Sovol Zero and SV06 ACE, or on the
-  SPI pins of the
+* A place for it: on a board with an STM32G0 or STM32F103 chip, such as the
+  EBB36 or the toolheads of the Sovol Zero and SV06 ACE, or on the SPI pins
+  of the
   [printer's own computer](03e-devices-and-links.md#a-sensor-on-the-printers-own-computer).
   A board takes one accelerometer.
 * The sensor fixed firmly to the part that moves. On a printer whose bed
@@ -77,8 +77,8 @@ every detail.
 
 ## Checking the sensor
 
-Record the sensor for a few seconds with the printer at rest. Nothing
-moves:
+Record the sensor for a few seconds with the printer at rest. This is a
+command only, and nothing moves:
 
 ```sh
 ks accel record toolhead --seconds 3
@@ -116,6 +116,11 @@ of where it starts, up to 25 mm with the shaking and the margins. Near an
 end of the axis, where that has no room, it travels the whole 40 mm to the
 side with more room instead. It needs about 46 mm in all. Keep that path
 clear.
+
+In the web interface, the **Input shaper** tool of the **Calibrate** tab
+does all of this, one axis at a time
+([Input shaper](07-web-interface.md#input-shaper)). The rest of this section
+uses the `ks` commands, and explains the result for both.
 
 First ask what the measurement would do. This moves nothing:
 
@@ -219,7 +224,8 @@ looking clean.
 
 ### Keeping it
 
-A measurement changes nothing by itself. To use a shaper:
+A measurement changes nothing by itself. To use a shaper, press **Apply**
+beside it on the page, or run:
 
 ```sh
 ks resonance apply x          # the suggested one
@@ -234,7 +240,7 @@ refused during a print. It uses the latest measurement of the axis:
 * If that measurement gave no result, because it was stopped or refused,
   `apply` is refused. It does not fall back to an older one; measure
   again.
-* If the glide was [too slow](#the-config) for the shaking, friction may
+* If the glide was [too slow](#setting-it-up) for the shaking, friction may
   have shifted the result, and `apply` is refused with the run to do
   instead.
 * If the resonance frequency is not clear, or was found from the height of
@@ -254,13 +260,14 @@ restarts. `last` and `apply` then say that the result was cleared.
 
 ### Stopping it
 
-* `ks abort`, from a second terminal, stops the shaking within about
-  1.5 s (0.7 s with the default glide). The toolhead stays where the stop leaves it, at most as far from
-  the start as the travel that `check` shows, and the message says how far. The
-  axes stay homed, there is no fault, and there is no result. If the
-  sweep had already finished, the toolhead is back at its start; the
-  recording runs on for 2 s after that, and an abort then only ends it
-  early, so you still get the result. **Stop the measurement** on the web page does the same.
+* `ks abort`, from a second terminal, stops the shaking within about 1.5 s
+  (0.7 s with the default glide). The toolhead stays where the stop leaves
+  it, at most as far from the start as the travel that `check` shows, and
+  the message says how far. The axes stay homed, there is no fault, and
+  there is no result. If the sweep had already finished, the toolhead is
+  back at its start; the recording runs on for 2 s after that, and an abort
+  then only ends it early, so you still get the result. **Stop the
+  measurement** on the web page does the same.
 * `ks estop` stops everything at once. Run `ks recover` afterwards.
 * Closing the client does not stop the measurement. It belongs to the
   daemon, and a second client sees it too.
@@ -327,7 +334,7 @@ empty where there is no value.
 | `ks resonance last [X\|Y]` | Shows the latest results again. |
 | `ks resonance save X\|Y FILE` | Writes the samples of the axis's latest sweep to a CSV file. |
 | `ks resonance apply X\|Y [SHAPER]` | Uses a measured shaper from now on and saves it. |
-| `SET_INPUT_SHAPER` | Sets a shaper by hand ([Motion tuning](11-supported-gcode.md#motion-tuning)). |
+| `SET_INPUT_SHAPER` | Sets a shaper by hand ([Motion tuning](14b-supported-gcode.md#motion-tuning)). |
 
 In the console, type the `accel` and `resonance` commands without `ks`
 and in lower case. They are not G-code: a print file or a macro cannot

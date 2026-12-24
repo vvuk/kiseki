@@ -416,7 +416,7 @@ toolheads' state, and set the junction limit `instantaneous-velocity`
 of the new extruder; none of it is built. In G-code the one toolhead's
 number (its `tool=`, `T0` when left out) is accepted with no motion and
 any other tool number is refused
-([Supported G-code](user/11-supported-gcode.md#tools)).
+([Supported G-code](user/14b-supported-gcode.md#tools)).
 
 ### Moves
 
@@ -2025,7 +2025,7 @@ the job ends Done).
   as a cancel. Files are decoded lossily; a line over 64 KiB ends the job.
   Exit codes 0 done, 1 failed, 2 cancelled. Every end restores the
   config's toolhead limits and the shapers in force at the job's start.
-* Command line use: [user/10-other-commands.md](user/10-other-commands.md).
+* Command line use: [user/14c-other-command-line-tools.md](user/14c-other-command-line-tools.md).
   G28 is not interruptible until it returns; the executed view lags at
   most 25 lines.
 

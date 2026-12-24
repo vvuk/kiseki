@@ -39,7 +39,7 @@ without needing to run on hardware.
 Kiseki supports the Katapult bootloader, meaning it is easy to switch back and forth
 between Kiseki and Klipper/Kalico.
 
-Check out [Hardware status](https://vvuk.github.io/kiseki/user/14-hardware-status.html) for more information.
+Check out [Hardware status](https://vvuk.github.io/kiseki/user/14e-hardware-status.html) for more information.
 
 ## Install
 
@@ -53,8 +53,9 @@ curl -fsSL https://raw.githubusercontent.com/vvuk/kiseki/main/scripts/install.sh
 This installs the latest release into `~/kiseki` and puts `~/kiseki/bin`
 on your `PATH`; open a new shell afterwards. To install a particular
 release or a pre-release, add `KISEKI_VERSION=<tag>` before `bash`.
-[Getting started](https://vvuk.github.io/kiseki/user/01-getting-started.html) explains the rest,
-including how to set up a real printer.
+[Getting started](https://vvuk.github.io/kiseki/user/01-getting-started.html) explains the rest, and
+[Setting up your printer](https://vvuk.github.io/kiseki/user/02-setting-up-your-printer.html)
+goes through a real one.
 
 ## Try it on the simulator
 
@@ -72,9 +73,8 @@ terminal; Ctrl-C stops it.
 
 Then open the web interface at `http://127.0.0.1:8780/` in a browser on
 the same computer, or at `http://<this computer>:8780/` from another
-one. The password is `kiseki` until you set your own. Type `M17` in the
-Console panel to enable the motors, then press **Home all** in the
-Toolhead panel. After that you can move the toolhead, heat, and upload
+one. The password is `kiseki` until you set your own. Press
+**Home all** in the Toolhead panel. After that you can move the toolhead, heat, and upload
 and print a G-code file.
 
 The same printer answers on the command line. In a second terminal, try
@@ -102,10 +102,8 @@ cargo fw build --config configs/printers/ender3-skr-mini-eddy.kdl --device main
 ```
 
 The programs are then in `target/release/`, and `cargo fw` builds and
-flashes firmware. [Building from source](https://vvuk.github.io/kiseki/user/01-getting-started.html#building-from-source)
-lists what firmware and the web interface need, and
-[`docs/development.md`](docs/development.md) explains the checks and
-tests.
+flashes firmware. [`docs/development.md`](docs/development.md) lists what firmware and the
+web interface need, and explains the checks and tests.
 
 ## Licence
 

@@ -14,7 +14,7 @@
 //   * `run-current` against the motor's rated current (and `max-current`
 //     to the rating): too high overheats motor and driver.
 //   * the probe (`eddy-probe "eddy"` below): every VERIFY there, then the
-//     calibration (docs/user/19a-eddy-probe.md, "Calibrating the eddy
+//     calibration (docs/user/13a-eddy-probe.md, "Calibrating the eddy
 //     probe"). Without a saved calibration Z homing refuses.
 //     (Several tests count this file's lines: keep their number.)
 format-version 1

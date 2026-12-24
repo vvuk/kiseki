@@ -1284,8 +1284,9 @@ log in with a password it knows. A page of another service on the same
 host is same-site, and can ride the browser's cookie. Both are accepted
 in [`docs/decisions.md`](../decisions.md).
 
-How a user sets this up, and the details above, are in "Access" in
-[Running Kiseki](../user/06-running-kiseki.md#access).
+How a user sets this up is in "Access" in
+[Running Kiseki](../user/06-running-kiseki.md#access), and the details above
+are in [Access in detail](../user/06a-access-in-detail.md).
 
 ### Files, uploads and the job journal
 

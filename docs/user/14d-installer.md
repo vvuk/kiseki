@@ -1,0 +1,270 @@
+# 14d. Installer
+
+This page describes the installer in full: the settings it takes, what it
+does, what a release package holds, and where Kiseki keeps its files. To
+install Kiseki for the first time, follow
+[Getting started](01-getting-started.md#installing).
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/vvuk/kiseki/main/scripts/install.sh | bash
+```
+
+## Settings
+
+The installer reads its questions' answers from the terminal; without a
+terminal every answer is no. These environment variables answer or
+override them. `install.sh --help` lists them too.
+
+| variable | effect |
+|---|---|
+| `KISEKI_VERSION=<tag>` | install this release instead of the latest |
+| `KISEKI_DIR=<path>` | install here instead of `~/kiseki`. No `.` or `..` components. The unit is written only for a path without white space or any of `% $ \ " '`. |
+| `KISEKI_SERVICE=yes\|no` | install the service, or not, without asking |
+| `KISEKI_RUST=yes\|no` | set up Rust for firmware builds, or not, without asking |
+| `KISEKI_YES=1` | answer every question yes |
+| `KISEKI_FORCE=1` | reinstall the release that is already installed |
+| `KISEKI_NO_MODIFY_PATH=1` | leave the shell profiles alone |
+
+The variables go before `bash`. This installs one particular release, or a
+pre-release, which "latest" never picks:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/vvuk/kiseki/main/scripts/install.sh | KISEKI_VERSION=<tag> bash
+```
+
+## What the installer does
+
+`scripts/install.sh` picks the package for the machine and checks it
+before it changes anything. It refuses an existing `~/kiseki` that is not
+a release install, such as a checkout or a `deploy.sh` tree. The
+releases carry no checksum: the download is trusted on HTTPS alone.
+
+### Upgrades
+
+An upgrade, or a downgrade, moves the old tree to `~/kiseki.prev`, and the
+next upgrade replaces that. Copy out anything else you keep in `~/kiseki`.
+If `~/kiseki.prev` exists and is not a release install, the upgrade stops
+before it changes anything.
+
+The installer carries your files in `configs/` into the new tree:
+
+* a file or link the release does not ship is copied over (empty
+  directories are not);
+* a file the release ships and you changed stays yours, and the
+  release's copy is written beside it as `<name>.new`. The installer
+  lists these at the end, for you to merge. It tells your changes from
+  the shipped files by `CONFIGS.sha256`; an old install without that
+  list counts any file that differs as changed;
+* a file you did not change takes the release's copy.
+
+Saved firmware images, the firmware build cache and print files live in the
+[data directory](#the-data-directory), which an upgrade leaves alone. A
+`builds/` or `fw/target/` directory of an older install is not carried over.
+
+A running `kiseki` service is stopped only after the installer asks,
+because that cancels a print. It is started again afterwards, also when
+the install fails. A `ks-printer serve` you started by hand is not
+stopped; the installer warns about it.
+
+> **Note:** older releases kept the daemon on its own computer unless
+> told otherwise. The daemon now listens on every address of the
+> computer. After an upgrade from such a release,
+> [set your own password](06-running-kiseki.md#access), or add
+> `--listen 127.0.0.1` to the service's `ExecStart` line.
+
+### The PATH
+
+The installer appends one line, marked `# kiseki-install`, to each of
+`~/.profile`, `~/.bash_profile` and `~/.bashrc` that exists, creating
+`~/.profile` when none does. It adds the line to zsh's `.zshenv` (in
+`$ZDOTDIR` when that is set) when your login shell is zsh or the file
+exists. The line adds `~/kiseki/bin` only when `PATH` does not have it yet,
+so a profile read twice does not grow `PATH`. Details:
+
+* a rerun changes nothing, and an install into another `KISEKI_DIR`
+  rewrites the marked line;
+* a profile that already names the directory is left alone, and a
+  symbolic link to a profile is written through;
+* a `KISEKI_DIR` with characters other than letters, digits and
+  `. _ / + @ , -` is not written into a profile, and the installer says
+  so.
+
+The installer names the files it changed. Open a new shell, or run
+`. ~/.profile`, and `ks-printer`, `ks`, `ks-tui`, `ks-fw`, `ks-device`,
+`ks-moonraker` and, on Linux, `ks-gui` run by name.
+
+### The printer config
+
+Every program reads `~/.config/kiseki/printer.kdl` (under `$XDG_CONFIG_HOME`
+when that is set) when given no `--config`. When the file does not exist,
+the installer creates it and its directory, on every platform. It holds a
+few comment lines, `format-version 1` and the line
+`// include "printers/<name>.kdl"`, and no printer. `ks-printer check` then
+answers that no printer is configured yet, and says how to fix it. An
+existing file, or a symbolic link, is never touched.
+
+The package's programs look for included files in its `configs/`
+directory, and for board files in `configs/boards/`, by themselves.
+
+### The service
+
+The unit, `~/.config/systemd/user/kiseki.service`, runs `ks-printer serve`
+with `KISEKI_CONFIG` set to the printer config and no other option. It also
+sets `KISEKI_DATA` to the data directory the installer found
+([The data directory](#the-data-directory)).
+
+While the printer config has no printer in it (nothing but comments,
+blank lines and a `format-version` line, as the installer wrote it), the
+service is enabled but not started, and the installer prints how to
+start it. An enabled service also starts at your next login, or at boot
+with lingering. It then waits, showing the "no printer is configured
+yet" error, until you configure the file.
+
+The installer writes the unit only when there is none. An existing unit,
+whoever wrote it, is kept on every upgrade, like your printer config. A
+unit of an older install that passes `--board-dir` keeps working. To have
+the next install write a new unit (after changing `KISEKI_DIR`, for
+example), remove the old one. When the systemd user manager cannot be
+reached, as under `sudo` or over `ssh` without a login session, the
+installer skips the service with a warning.
+
+### Rust
+
+Last, the installer checks what a firmware build on this computer needs
+([below](#rust-for-firmware-builds)): `rustup`, Rust 1.95 or newer, the
+three firmware targets and `llvm-tools`. It checks the toolchain `ks-fw`
+will build with, which is the one `cargo` picks in the package's `fw/`
+directory: your default toolchain unless an override says otherwise.
+`rustup show active-toolchain` in that directory names it, and so does the
+installer.
+
+If something is missing, the installer says what, says that this step is
+optional, and offers to install it into your home directory. If you
+agree, it:
+
+* installs `rustup` with its official installer (from
+  `https://sh.rustup.rs`, run with `-y`) when there is none;
+* runs `rustup default stable` when no toolchain is active, and installs
+  the active toolchain when it is named but missing;
+* runs `rustup update` on the toolchain only when it is a stable one
+  that is too old;
+* adds the missing targets and `llvm-tools` to that toolchain.
+
+An active toolchain older than 1.95 that an update does not bring
+forward, such as a pinned `1.85.0` or an old dated nightly, is only
+reported, with the commands to switch to stable. When `cargo` is in
+`~/.cargo/bin` but not on the shell's `PATH`, the installer says so:
+open a new shell, or run `. ~/.cargo/env`. It never uses `sudo`, so a
+missing C compiler is only reported, with the command that installs it.
+
+A failure in this step leaves the installed package as it is, exits with
+status 0 and prints the commands to finish by hand. A rerun of the same
+release stops before this step. To be offered Rust again later, run the
+installer with `KISEKI_FORCE=1 KISEKI_RUST=yes`.
+
+## Release packages
+
+A *release package* is a single archive that holds the programs, the
+shipped configs, the web interface and the firmware source. It holds no
+firmware images: firmware is built for your printer, on the printer's
+computer or elsewhere.
+
+Every tagged release (`v*`) has packages on its GitHub releases page:
+
+| package | for |
+|---|---|
+| `kiseki-<tag>-x86_64-unknown-linux-gnu.2.31.tar.gz` | 64-bit x86 Linux |
+| `kiseki-<tag>-aarch64-unknown-linux-gnu.2.31.tar.gz` | 64-bit ARM Linux, such as a Raspberry Pi |
+| `kiseki-<tag>-aarch64-apple-darwin.tar.gz` | macOS on Apple silicon |
+
+The Linux programs run with glibc 2.31 or newer (Debian 11 or newer). On
+macOS, plugin programs and motion stages, CAN, sensors wired to the
+computer itself (`link "process"`) and flashing an RP2040 through its ROM
+bootloader are not available. There is no Windows package.
+
+### What a package holds
+
+A package unpacks to a directory `kiseki/`:
+
+| path | contents |
+|---|---|
+| `bin/` | `ks-printer`, `ks`, `ks-tui`, `ks-device`, `ks-fw`, `ks-moonraker`, and in a Linux package `ks-gui` |
+| `configs/` | the shipped configs. The programs search it for included files, and `configs/boards/` for board files, after every other place, so `include "printers/<name>.kdl"` works from a config anywhere. |
+| `web/dist/` | the web interface |
+| `fw/`, `crates/`, `Cargo.toml` | the firmware source, and the host crates it uses |
+| `.cargo/config.toml` | in a package with vendored sources: tells cargo to take the crates.io dependencies from `fw/vendor/` |
+| `CONFIGS.sha256` | the SHA-256 of every file under `configs/`; an upgrade tells your changes from shipped files by it |
+| `RELEASE` | the version, the target, the commit, and whether the sources are vendored |
+| `LICENSE` | the Mozilla Public License 2.0: the licence of Kiseki's source and of every program but `ks-gui` |
+| `NOTICE` | which licence covers what. `ks-gui` links the Slint toolkit, which it uses under the GNU General Public License version 3, so the `ks-gui` binary is distributed under that licence; its source is the Kiseki repository at the commit `RELEASE` names. |
+| `licences/` | `GPL-3.0.txt` (the licence of `ks-gui`) and `Inter-OFL.txt` (the licence of the font built into it), in a Linux package; `THIRD-PARTY-<program>.txt` for every program in `bin/`: the crates it is built from, their licences and licence texts |
+
+## Rust for firmware builds
+
+To build firmware on a computer you need:
+
+* Rust from `rustup`, stable 1.95 or newer;
+* a C toolchain for the host (`apt install build-essential`, or your
+  distribution's `gcc`);
+* the three firmware targets and the LLVM tools:
+
+  ```sh
+  rustup target add thumbv6m-none-eabi thumbv7em-none-eabihf thumbv7m-none-eabi
+  rustup component add llvm-tools
+  ```
+
+The installer offers all of these but the C toolchain. The package holds the
+firmware's dependencies in `fw/vendor/`, so a build needs no network.
+
+`ks-fw` finds `fw/` and `configs/` beside its own `bin/` directory. To run
+it from somewhere else, make a symbolic link to it; a copy does not find
+them.
+
+## The data directory
+
+Kiseki keeps what it makes at run time in one *data directory*:
+
+* `$KISEKI_DATA`, when it is set;
+* otherwise `$XDG_DATA_HOME/kiseki`;
+* otherwise `~/.local/share/kiseki`.
+
+A variable set to the empty string counts as unset, and a relative path
+is taken from the current directory. `ks-printer --data DIR` gives one
+daemon another data directory.
+
+| path | contents |
+|---|---|
+| `files/` | the print files, shared by every printer. Uploads land here. |
+| `state/<printer>/` | one printer's state, named after its config file: API tokens, the emergency-stop latch, the job journal, firmware upload staging |
+| `firmware-builds/` | every image a release package's `ks-fw` builds, kept for a later flash, one directory per release |
+| `fw-target/` | a release package's firmware build cache. A checkout uses `fw/target/` instead. |
+
+**The service must see the same data directory as your shell.** The
+systemd user manager reads no shell profile, so a `KISEKI_DATA` set in
+`~/.profile` does not reach it. The installer writes the data directory
+it found into the unit, as `Environment=KISEKI_DATA=...`. If you set or
+change `KISEKI_DATA` later, change the unit as well, or set the variable
+for the user manager in `~/.config/environment.d/`.
+
+A mismatch cannot make a one-shot command skip the daemon's emergency
+stop: `ks-printer exec` or `run` on real devices, without `--data`,
+refuses to start if the latch is set in any of the three places above.
+But uploads, tokens and saved firmware images would be split between two
+directories.
+
+### Files from older versions
+
+Older versions kept these files elsewhere: the state in `<printer>/`,
+print files in `<printer>/gcode/`, and a package's `builds/` and
+`fw/target/`. Nothing is moved from there. Move print files into
+`files/`, and a `tokens` file into `state/<printer>/`, by hand if you
+want them. The daemon and `ks-printer token` warn when they see an old
+`tokens` file and the new place has none.
+
+An old emergency-stop latch still counts. An older daemon kept it at
+`<printer>/estop-latched` in the data directory, or at
+`DIR/estop-latched` when it ran with `--data DIR` (with `-sim` appended
+for the simulator). A daemon that finds a latch in either place comes up
+latched, and says so at every start, until you delete the old file (or
+move it into `state/<printer>/`) and run `ks recover`. A one-shot command
+on real devices refuses to start on it, as on the current latch.

@@ -5,7 +5,7 @@
 
 # Installs (or upgrades) a Kiseki release package into ~/kiseki:
 #   curl -fsSL https://raw.githubusercontent.com/vvuk/kiseki/main/scripts/install.sh | bash
-# docs/user/01-getting-started.md "Installing from a release package".
+# docs/user/14d-installer.md.
 # Everything is inside main, called on the last line: a truncated
 # download runs nothing.
 set -euo pipefail
@@ -263,8 +263,7 @@ EOF
 }
 
 # What a firmware build on this computer needs
-# (docs/user/01-getting-started.md, "Building firmware on the printer's
-# computer").
+# (docs/user/14d-installer.md, "Rust for firmware builds").
 RUST_MIN=1.95
 RUST_TARGETS="thumbv6m-none-eabi thumbv7em-none-eabihf thumbv7m-none-eabi"
 

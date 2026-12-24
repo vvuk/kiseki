@@ -1,4 +1,4 @@
-# 19f. Temperature sensors
+# 13f. Temperature sensors
 
 Kiseki reads thermistors and PT1000 sensors on the analogue inputs of the
 printer's boards. A sensor either belongs to a heater, which cannot run

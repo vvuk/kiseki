@@ -178,7 +178,7 @@ the `max-extrude-only-` pair during a retraction or a purge.
 Kiseki refuses to extrude while the toolhead's heater is below the
 extruder's `min-extrude-temp`, 170 °C unless you set it, or once the
 heater's target has been turned down below that temperature.
-[Safety and limits](02-safety-and-limits.md) describes the rule
+[Safety and limits](14a-safety-and-limits.md) describes the rule
 in full. `allow-cold-extrusion #true` on the extruder turns the check
 off, for running the extruder with no filament loaded.
 
@@ -243,10 +243,10 @@ it:
 
 | endstop | homes against |
 |---|---|
-| `endstop "main:X-STOP" trigger="high"` | [A switch](19c-endstops-and-switch-probes.md) on a board input. |
-| `endstop stall="stepper-x" threshold=80` | The stall output of the stepper's TMC2209: [sensorless homing](19d-sensorless-homing.md). |
-| `endstop eddy-probe="eddy"` | An [eddy probe](19a-eddy-probe.md). Z only. |
-| `endstop load-cell="nozzle"` | A [load cell](19b-load-cell.md) at the nozzle. Z only. |
+| `endstop "main:X-STOP" trigger="high"` | [A switch](13c-endstops-and-switch-probes.md) on a board input. |
+| `endstop stall="stepper-x" threshold=80` | The stall output of the stepper's TMC2209: [sensorless homing](13d-sensorless-homing.md). |
+| `endstop eddy-probe="eddy"` | An [eddy probe](13a-eddy-probe.md). Z only. |
+| `endstop load-cell="nozzle"` | A [load cell](13b-load-cell.md) at the nozzle. Z only. |
 
 ## Homing
 
@@ -288,6 +288,6 @@ To find the frequency, print the ringing tower described in
 [Macros](12-macros.md#ringing-tower); its `RINGING_RESULT` command
 prints the `input-shaper` line for you. With an accelerometer you can
 measure it instead; see
-[Measuring resonances](19e-accelerometer.md#measuring-resonances).
+[Measuring resonances](13e-accelerometer.md#measuring-resonances).
 `SET_INPUT_SHAPER` changes the shaper at run time. A change made inside a
 print job lasts until the job ends.

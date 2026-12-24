@@ -54,12 +54,12 @@ axis "z" {
 The `axis "z"` node here merges into the included one. It changes the
 homing position and leaves every other value of the axis as it was.
 
-With a [release package](01-getting-started.md#installing-from-a-release-package)
-installed, your printer's file is `~/.config/kiseki/printer.kdl`. Every
-program reads that file when you give it no `--config`, and the installer
-creates it empty. The programs of a package also find the package's own
-configs and board files by themselves, so your file names a shipped
-config by its path inside the package's `configs/` directory:
+With a [release package](14d-installer.md#release-packages) installed, your
+printer's file is `~/.config/kiseki/printer.kdl`. Every program reads that
+file when you give it no `--config`, and the installer creates it empty. The
+programs of a package also find the package's own configs and board files by
+themselves, so your file names a shipped config by its path inside the
+package's `configs/` directory:
 
 ```kdl
 format-version 1

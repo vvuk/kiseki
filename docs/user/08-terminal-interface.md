@@ -368,7 +368,7 @@ moves run. Then `h` homes Z with the result.
 the last two readings stay on the screen, so you can press the nozzle up
 and compare. Then home, and `m` measures the delay. The nozzle touches
 the bed several times: it must be cold and clean. Z must be homed again
-after it. [Load cell](19b-load-cell.md) explains the numbers.
+after it. [Load cell](13b-load-cell.md) explains the numbers.
 
 If homing Z was refused because the nozzle may be resting on the bed, the
 refusal stays on the screen of every tool that homes Z, and `u` lifts Z by

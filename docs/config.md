@@ -705,7 +705,7 @@ on the main board, on a toolhead board, or split.
   configs use `t0`. The daemon API's id is `toolheads.t<n>` by this
   number, with the toolhead's name and its parts by id
   ([dev guide](dev/09-host.md#the-object-model)); `ks-moonraker` reports
-  its heater as `extruder` ([Moonraker shim](user/16-moonraker-shim.md)).
+  its heater as `extruder` ([Moonraker shim](user/16-fluidd-and-mainsail.md)).
 * `heater "<heater>"`: required with an extruder. M104/M109 address it,
   whatever its name. The heater is of kind `hotend` unless it writes a
   kind; another written kind is refused, and so is a heater without
@@ -768,7 +768,7 @@ or safety: `M73`, `M117`, `M118`, `M300`, `M75`, `M77`, `M31`, `M115`,
 `warn` and `ignore=` never skip them. CLI `--unknown error` (every unknown
 is an error), `ignore=M...` (adds names), `warn` (skips everything:
 unsafe on a real printer). Supported commands:
-[user/11-supported-gcode.md](user/11-supported-gcode.md).
+[user/14b-supported-gcode.md](user/14b-supported-gcode.md).
 
 ### Value ranges
 
@@ -1228,7 +1228,7 @@ load-cell "nozzle" from="toolhead:HX711" {
 
 The daemon configures the load cell at bring-up and at every recover;
 until then the device reads nothing (PD_SCK stays low). `LOAD_CELL_READ`
-summarises its raw readings ([user/19b-load-cell.md](user/19b-load-cell.md)).
+summarises its raw readings ([user/13b-load-cell.md](user/13b-load-cell.md)).
 The readings of reads and approaches are on the monitor feed and in
 recordings: the web's Load cell panel charts them
 ([monitor.md](monitor.md)). A sequence that holds the machine longer
@@ -1280,7 +1280,7 @@ axis "z" {
 ### Accelerometer and resonance test
 
 For `resonance.check` and `resonance.measure`
-([user/19e-accelerometer.md](user/19e-accelerometer.md#measuring-resonances),
+([user/13e-accelerometer.md](user/13e-accelerometer.md#measuring-resonances),
 [host-architecture.md](host-architecture.md) "Resonance excitation").
 
 ```kdl
@@ -1992,7 +1992,7 @@ open").
 The crate `kiseki-ext` (`crates/kiseki-ext`, MPL-2.0) is the program's
 side. Its documentation describes sessions, cancelling and time.
 `examples/plugins/lag-compensation` is a complete plugin to copy, and
-[Writing a plugin](user/18-writing-a-plugin.md) walks through it.
+[Writing a plugin](user/15-writing-a-plugin.md) walks through it.
 
 1. Make a cargo project of your own that depends on the crate, in the
    version of your daemon:
@@ -2066,7 +2066,7 @@ let (samples, lost) = p.with_stream(of, |p, s| {
 `Printer::gcode_moves` runs a line of G-code or a macro and returns a handle
 for all its moves. `Printer::positions_at` gives the toolhead and every motor
 at any past time, also while they speed up or slow down
-([Where the toolhead was](user/18-writing-a-plugin.md#where-the-toolhead-was)).
+([Where the toolhead was](user/15-writing-a-plugin.md#where-the-toolhead-was)).
 
 - A stream opens only at rest and only in a session that is not a print's.
   It runs for 120 s at most and ends with the session, whatever ends that.

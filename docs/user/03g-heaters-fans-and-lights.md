@@ -4,7 +4,7 @@ This page describes the nodes for everything a board switches or
 measures that is not a motor: `heater`, `fan`, `temperature-sensor`,
 `led` and `neopixel`. Read
 [Boards and printers](03-printer-configuration.md#boards-and-printers)
-first, and [Safety and limits](02-safety-and-limits.md) before you
+first, and [Safety and limits](14a-safety-and-limits.md) before you
 connect a heater. The snippets come from
 `configs/printers/ender3-skr-mini-test-fixture.kdl` unless the text says
 otherwise.
@@ -48,7 +48,7 @@ mains relay wants 1000.
 `sensor-type` names the thermistor: a part that Kiseki knows, such as
 `ntc-100k-3950` or `epcos-b57560g104f`, or a model with numbers of your
 own. The list is in
-[Temperature sensors](19f-temperature-sensors.md#sensor-types).
+[Temperature sensors](13f-temperature-sensors.md#sensor-types).
 
 ### Control
 
@@ -56,7 +56,7 @@ own. The list is in
 around the target, `"model"`, which regulates from a model of the heater,
 or `"pid"`, plain PID control. `ks heater calibrate` measures the model's
 parameters or the PID gains; see
-[Heaters](09-calibration.md#heaters) in the calibration chapter.
+[Heaters](11-calibration.md#heaters) in the calibration chapter.
 
 ### Which heater G-code sets
 
@@ -145,7 +145,7 @@ temperature-sensor "bay" sensor="main:T2" { sensor-type "ntc-100k-3950"; }
 
 A `temperature-sensor` is a thermistor without a heater, for a chamber or
 an electronics bay; see
-[Temperature sensors](19f-temperature-sensors.md#a-sensor-of-its-own).
+[Temperature sensors](13f-temperature-sensors.md#a-sensor-of-its-own).
 
 ## Lights
 

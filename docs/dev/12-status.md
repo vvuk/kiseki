@@ -139,12 +139,12 @@ Image sizes and their budgets are in "Size" in
 | queue-time segment budget per motor; device queues of 127 segments (64 on the STM32F103, which runs dense curves slower) | built | `docs/host-architecture.md` "Segment rate limits" |
 | input shaping (zv, mzv, zvd) | built | `docs/host-architecture.md` |
 | pressure advance | built | `docs/host-architecture.md` |
-| arcs (`G2`, `G3`) | built | user guide, [Supported G-code](../user/11-supported-gcode.md) |
+| arcs (`G2`, `G3`) | built | user guide, [Supported G-code](../user/14b-supported-gcode.md) |
 | firmware retraction (`G10`, `G11`) | built | `docs/config.md` "Firmware retraction" |
 | velocity limits, speed and flow factors | built | `docs/host-architecture.md` |
 | live G-code offset | tested | `docs/config.md` |
-| excluding an object | built | user guide, [Supported G-code](../user/11-supported-gcode.md) |
-| resonance measurement and shaper suggestion | built | user guide, [Accelerometer](../user/19e-accelerometer.md) |
+| excluding an object | built | user guide, [Supported G-code](../user/14b-supported-gcode.md) |
+| resonance measurement and shaper suggestion | built | user guide, [Accelerometer](../user/13e-accelerometer.md) |
 
 ## Homing and probing
 
@@ -184,12 +184,12 @@ Image sizes and their budgets are in "Size" in
 | feature | state | read |
 |---|---|---|
 | daemon: bring-up, emergency stop, recover, reconnect, shutdown | tested | [chapter 9](09-host.md) |
-| daemon as a systemd user unit | tested | user guide, [Getting started](../user/01-getting-started.md) |
+| daemon as a systemd user unit | tested | user guide, [Running Kiseki](../user/06-running-kiseki.md) |
 | print jobs: upload, print, pause, cancel, the job journal | tested | [chapter 9](09-host.md) |
 | console lines during a print | tested | [chapter 9](09-host.md) |
 | config reload | tested | [chapter 9](09-host.md) |
 | idle timeout: motors released, heaters and free fans off (`idle-timeout`) | built | `docs/host-architecture.md` "Idle timeout" |
-| one-shot modes `check`, `run`, `exec` | tested | user guide, [Other commands](../user/10-other-commands.md) |
+| one-shot modes `check`, `run`, `exec` | tested | user guide, [Other command line tools](../user/14c-other-command-line-tools.md) |
 | macros | built | user guide, [Macros](../user/12-macros.md) |
 | API object model; macro names from it | tested | [chapter 9](09-host.md) "The object model" |
 | actions that do not wait for the queue (heater and fan targets, factors) | built | [chapter 9](09-host.md) "Typed methods for the panels" |
@@ -200,21 +200,21 @@ Image sizes and their budgets are in "Size" in
 | sessions: a series of moves and G-code from one API client (`session.*`, `motion.position`) | built | [chapter 9](09-host.md) |
 | motion history: the toolhead and every motor at a past time (`motion.history`) | built | `docs/host-architecture.md` "Motion history" |
 | plugins | partly built: manifests are read and checked at config load, and the daemon serves a plugin's commands through an extension host with its `needs` enforced. The daemon starts and supervises a plugin's program (`extension exec=`), and a program in Rust uses the crate `kiseki-ext`. A plugin's `motor-offset` motion stage is loaded from its shared library, and the plugin's program configures, clears and controls it (simulator only). A command that promises not to move runs during a print without a stop. `examples/plugins/lag-compensation` is a complete example. A phase correction plugin, built outside this repository on the same interface, calibrates and corrects on the simulator. A plugin samples an accelerometer while its session moves, gets the print times of its moves and the position at any past time, has a data directory, and sets its own state (simulator only). A plugin's methods are not built | `docs/proposals/plugin-interface-proposal.md`, [chapter 9](09-host.md), `docs/host-architecture.md` "Motor-offset stages" |
-| what the printer can do, reported in the API (the `capabilities` object, probe kinds, accelerometers, how each axis homes) | built: the daemon and API side (the `capabilities` object, the static facts on the objects, the machine's refusals sharing its rules); the web interface disables Measure mesh, Level Z, the resonance check and measurement per axis and an axis's Home with the daemon's reason, and takes heater roles from their kind; `ks-gui`'s Calibrate lists only the pages the config allows, with Measure per axis; `ks-tui`'s Calibrate keys are dimmed with the reason | `docs/dev/09-host.md` "The object model", `docs/user/07-web-interface.md`, `docs/user/17-touchscreen-interface.md`, `docs/user/08-terminal-interface.md` |
+| what the printer can do, reported in the API (the `capabilities` object, probe kinds, accelerometers, how each axis homes) | built: the daemon and API side (the `capabilities` object, the static facts on the objects, the machine's refusals sharing its rules); the web interface disables Measure mesh, Level Z, the resonance check and measurement per axis and an axis's Home with the daemon's reason, and takes heater roles from their kind; `ks-gui`'s Calibrate lists only the pages the config allows, with Measure per axis; `ks-tui`'s Calibrate keys are dimmed with the reason | `docs/dev/09-host.md` "The object model", `docs/user/07-web-interface.md`, `docs/user/09-touchscreen-interface.md`, `docs/user/08-terminal-interface.md` |
 | extensions in Python | designed | `docs/proposals/extensions-proposal.md` |
 
 ## Front ends
 
 | feature | state | read |
 |---|---|---|
-| `ks`, `ks console` | tested | user guide, [Running Kiseki](../user/06-running-kiseki.md) |
+| `ks`, `ks console` | tested | user guide, [The ks tool](../user/10-ks-tool.md) |
 | web interface: Dashboard, Monitor and Calibrate tabs, your own tabs, phone layout, camera panel | built | `web/README.md`, user guide, [The web interface](../user/07-web-interface.md) |
 | Setup: a web page that writes the printer config and board files (tree, forms, raw KDL, printer builder) and flashes the devices | partly built: the daemon's side (the config's state with structured diagnostics, `serve` with no config, the `setup.*` file API, validation of drafts, lossless edits), the schema files with their drift tests and the API methods `setup.schema` and `setup.board_resources`, and the page at `/setup/` (home, tree, form and raw KDL editor, saving and applying, the printer builder: components, checklist, board-aware pickers, new printer from a board; the board editor: the chip picker and what follows from the chip, pin pickers over the pins Kiseki's chip tables know with each pin's users on the board, the board hash and build target, boards based on a shipped board (each base and the file it came from), blank boards with the required nodes; `setup.chips`, `setup.chip_pins`), and its Firmware tab (per device the build the config needs, what the device ran at bring-up, saved images, the request and images zips, the commands for flashing by hand; `serve --fw-tool`), and flashing a device from the page as a daemon job (Katapult USB and CAN, RP2040 ROM: dry run, typed confirmation, the tool's log, the session ended and brought back, what the board was left in and the way back per method; built, not run on hardware: before a user is told it works, each method must flash and come back matching, the heater outputs must be measured off from the session's end until it is back, a failure in the middle of the write must be recovered by the page's text alone (USB, CAN, RP2040), a board already in its bootloader and a CAN board that does not answer after its reset must be shown as they are, a `systemctl restart` during the write must end as the docs say, and an emergency stop during the write must be taken with the session back halted); building on the host is designed | `docs/config.md` "Editing the config over the API", `web/README.md` "Setup", `docs/proposals/config-ui-proposal.md` |
 | `ks-tui` | built: the shell, the emergency stop (Ctrl-\ twice, or the STOP chip clicked twice), every tab, layouts from 200 x 60 down to the compact view, light and dark themes, 24-bit, 256, 16 and no colour, ASCII, the mouse, the `tui.kdl` settings file, Sixel, kitty and iTerm2 pictures of the mesh and the zoomed charts (untested on a graphics terminal) | user guide, [The terminal interface](../user/08-terminal-interface.md) |
-| `ks-gui`, the touchscreen front end on the Linux framebuffer, built on Slint | tested: the session with reconnection, the glance (from 120 x 120), small, medium, large and strip layouts, the settings file's `layout` block with panel sizes measured and `--check-settings` against the display, rotation by quarter turns for the picture and the touches, a BGR channel order, the performance levels, Home, Heat with the number pad and presets, Move, the live tune, Files, the macros, More, Calibrate, the settings file `gui.kdl`, the questions, the two-tap emergency stop on its own thread and connection with a guard over the controls near it, the halt banner, dimming, touch input from an input event device, the release package with its licences and the service unit. Tested on a 480 x 272 panel with a touch panel: the framebuffer, touch input, rotation, the stop, dimming and the backlight, reconnection, the user unit. Not run on hardware: the BGR channel order, scrolling by finger, the system unit and the text console, the packaged aarch64 binary, frame times on a Raspberry Pi | `crates/kiseki-gui/README.md`, `docs/user/17-touchscreen-interface.md` |
+| `ks-gui`, the touchscreen front end on the Linux framebuffer, built on Slint | tested: the session with reconnection, the glance (from 120 x 120), small, medium, large and strip layouts, the settings file's `layout` block with panel sizes measured and `--check-settings` against the display, rotation by quarter turns for the picture and the touches, a BGR channel order, the performance levels, Home, Heat with the number pad and presets, Move, the live tune, Files, the macros, More, Calibrate, the settings file `gui.kdl`, the questions, the two-tap emergency stop on its own thread and connection with a guard over the controls near it, the halt banner, dimming, touch input from an input event device, the release package with its licences and the service unit. Tested on a 480 x 272 panel with a touch panel: the framebuffer, touch input, rotation, the stop, dimming and the backlight, reconnection, the user unit. Not run on hardware: the BGR channel order, scrolling by finger, the system unit and the text console, the packaged aarch64 binary, frame times on a Raspberry Pi | `crates/kiseki-gui/README.md`, `docs/user/09-touchscreen-interface.md` |
 | `ks monitor` | built (on a terminal it starts `ks-tui`'s Monitor tab) | `docs/monitor.md` |
-| `ks-moonraker` | built | user guide, [Fluidd and Mainsail](../user/16-moonraker-shim.md) |
-| `ks-device` | tested, except `home`, `sync-toggle` and CAN | user guide, [Talking to a device](../user/13-talking-to-a-device.md) |
+| `ks-moonraker` | built | user guide, [Fluidd and Mainsail](../user/16-fluidd-and-mainsail.md) |
+| `ks-device` | tested, except `home`, `sync-toggle` and CAN | user guide, [Other command line tools](../user/14c-other-command-line-tools.md) |
 
 ## Building and flashing
 
@@ -230,9 +230,9 @@ Image sizes and their budgets are in "Size" in
 | flashing through the RP2040 ROM bootloader | tested | user guide, [Flashing](../user/05-flashing.md) |
 | flashing with a debug probe; `--uf2-dir` | built | user guide, [Flashing](../user/05-flashing.md) |
 | flashing every device of a printer in one run | built | user guide, [Flashing](../user/05-flashing.md) |
-| saved images; images built on another machine | built | user guide, [Flashing](../user/05-flashing.md) |
-| reading a board's firmware through Katapult into a file (`ks-fw backup`), and before `ks-fw flash` writes a board that does not run Kiseki; writing such a backup back (`ks-fw restore`); every device of a printer in one run | built | user guide, [Flashing](../user/05-flashing.md) |
-| release package and installer | built | user guide, [Getting started](../user/01-getting-started.md) |
+| saved images; images built on another machine | built | user guide, [Building on another machine](../user/04a-building-on-another-machine.md) |
+| reading a board's firmware through Katapult into a file (`ks-fw backup`), and before `ks-fw flash` writes a board that does not run Kiseki; writing such a backup back (`ks-fw restore`); every device of a printer in one run | built | user guide, [Backing up and restoring firmware](../user/05a-backing-up-firmware.md) |
+| release package and installer | built | user guide, [Installer](../user/14d-installer.md) |
 | host programs cross-built for a Raspberry Pi | built | `docs/development.md` |
 
 ## Designed, not built

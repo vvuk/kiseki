@@ -1,48 +1,39 @@
-# 9. Calibration
+# 11. Calibration
 
 A printer described correctly in its config still has a few numbers that
 only a measurement can give: how quickly each heater warms, what the eddy
-probe reads at each height, how the bed lies under the nozzle, and at
-what frequency each axis rings. This chapter describes the measurements
-Kiseki makes for you. It assumes that the daemon is running and that you
-know the `ks` command ([Running Kiseki](06-running-kiseki.md)).
+probe reads at each height, how the bed lies under the nozzle, and at what
+frequency each axis rings. This chapter describes the measurements Kiseki
+makes for you. It assumes that the daemon is running
+([Running Kiseki](06-running-kiseki.md)).
+
+Most of them are in the **Calibrate** tab of the web interface, which goes
+through each one step by step
+([The Calibrate tab](07-web-interface.md#the-calibrate-tab)). The `ks`
+commands here do the same from a terminal ([The ks tool](10-ks-tool.md)).
 
 ## What to calibrate, and in what order
 
 Not every printer needs every procedure. Take them in this order, and
 skip the ones that do not apply:
 
-1. **Heaters**, if you want model or PID control for a heater. Run
-   [`heater calibrate`](#heaters) once per heater, with the heater cold.
-2. **The eddy probe**, if Z homes with one. The probe cannot home Z until
-   it is [calibrated](19a-eddy-probe.md#calibrating-the-eddy-probe).
-3. **Z tilt**, if the bed is carried by three or more Z motors, or the
-   gantry by two. Run
-   [`Z_TILT_ADJUST`](#z-tilt-and-bed-mesh) at the start of each print.
-4. **Bed mesh**, if the bed is not flat enough to print without one. Run
-   [`BED_MESH_CALIBRATE`](#bed-mesh) at the start of a print, after Z
-   tilt.
-5. **Input shaping**, with an accelerometer if the printer has one
-   ([Accelerometer](19e-accelerometer.md#measuring-resonances)); otherwise with the
-   ringing tower.
-6. **Pressure advance**, with the pressure-advance tower.
+| | what | when you need it | in the web interface | command |
+|---|---|---|---|---|
+| 1 | [Heaters](#heaters) | for model or PID control | **Calibrate**, **Heaters** | `ks heater calibrate` |
+| 2 | [Eddy probe](13a-eddy-probe.md#calibrating-the-eddy-probe) | if Z homes with one; it cannot home before | **Calibrate**, **Eddy probe** | `ks eddy start` |
+| 2 | [Load cell delay](13b-load-cell.md#calibrating-the-delay) | optional, with a load cell | **Calibrate**, **Load cell** | `LOAD_CELL_CALIBRATE_DELAY` |
+| 3 | [Z tilt](#z-tilt) | if several Z motors can level the bed or the gantry | **Calibrate**, **Bed mesh**, **Level Z** | `Z_TILT_ADJUST` |
+| 4 | [Bed mesh](#bed-mesh) | if the bed is not flat enough without one | **Calibrate**, **Bed mesh** | `BED_MESH_CALIBRATE` |
+| 5 | [Input shaping](#measuring-resonances) | to print fast without ringing | **Calibrate**, **Input shaper** | `ks resonance measure` |
+| 6 | [Pressure advance](12-macros.md#pressure-advance-tower) | for sharp corners | the **Macros** panel, `PA_TOWER` | `ks print --run PA_TOWER` |
 
-The ringing tower and the pressure-advance tower are test prints made by
-macros, and [Macros](12-macros.md) describes both.
+Z tilt and the bed mesh are measured at the start of each print, from the
+slicer's start G-code. The others are measured once.
 
-The procedures differ in where their result goes. The eddy probe
-calibration, the load cell's delay, a heater's calibration and an input
-shaper you apply are saved by the printer, in the config's *saved data*: a file
-`<printer>.saved-data.kdl` beside the printer config, loaded after it, so
-that its values win. Under `--sim` the file is
-`$TMPDIR/kiseki-sim-<printer>.saved-data.kdl` instead. You never have to
-edit it, though you may. There is nothing to paste. A value you read off a
-test print (the towers) you write into your config yourself. The
-[config reference](../config.md#board-and-include-search), "Saved data",
-describes the file in full.
-
-Most of these procedures can also be run from the **Calibrate** tab of the
-web interface ([The Calibrate tab](07-web-interface.md#the-calibrate-tab)).
+Their results are saved by the printer, in the config's
+[saved data](03d-your-own-printers-file.md#saved-data), and used at once:
+there is nothing to paste. Only a value that you read off a test print, such
+as pressure advance, you write into your config yourself.
 
 ## Heaters
 
@@ -57,7 +48,10 @@ heater's `max-target`, and, if a fan blows on the heater, the name of that
 fan. The fan must be one you set by hand: a fan driven by a `with-motors`
 or `cool` rule, or linked to a heater, is refused.
 
-*The steps.*
+*The steps.* In the web interface, open the **Calibrate** tab and its
+**Heaters** tool. Choose the heater and **Model**, set the target and, if
+there is one, the fan, and press **Calibrate**
+([Heaters](07-web-interface.md#heaters)). Or in a terminal:
 
 ```sh
 ks heater calibrate hotend 210 part
@@ -70,8 +64,8 @@ time, then holds that level for at least 60 s. With a fan named, it holds
 the level once more with the fan at full. The safety rules of the
 firmware and the host stay active throughout.
 
-*Reading the result.* At the end it prints what it measured. On
-the simulated Ender 3:
+*Reading the result.* The page shows the measured figures. The command
+prints them. On the simulated Ender 3:
 
 ```text
 calibrating hotend at 210 °C (several minutes; abort ends it with the heater off)
@@ -100,12 +94,12 @@ If the save fails at the end, `ks` says why, prints the result and exits
 
 *What it refuses.* A heater that is not cold and steady is refused with
 "calibration needs a steady reading to start from (let the heater cool
-down)". A target above `max-target`, an unknown fan and a fan set by a
-rule are refused before anything heats. While the calibration runs, its
-heater and its fan cannot be set by any other command. `ks abort` ends it
-and leaves the heater off. A fault or an emergency stop ends it too. A
-run that is ended saves nothing, unless the stop comes just as it
-finishes: then the result may be saved, with the heater off. A target
+down)". A target above `max-target`, an unknown fan and a fan set by a rule
+are refused before anything heats. While the calibration runs, its heater
+and its fan cannot be set by any other command. **Stop** on the page, or
+`ks abort`, ends it and leaves the heater off. A fault or an emergency stop
+ends it too. A run that is ended saves nothing, unless the stop comes just
+as it finishes: then the result may be saved, with the heater off. A target
 that was still waiting in the queue when the run ended is dropped.
 [`docs/thermal.md`](../thermal.md), "Calibration (model identification)",
 describes the fit.
@@ -117,16 +111,18 @@ temperature about as steadily as the model. It does not know the fan, so
 the temperature dips a little when the fan starts, and Kiseki cannot
 notice a sensor that reads wrong. Prefer the model for a hotend.
 
+Choose **PID** in the same tool of the **Calibrate** tab, or run:
+
 ```sh
 ks heater calibrate hotend 210 --pid
 ```
 
-Give the temperature you print at. The heater heats up to it, then
-switches between full power and off around it until the swings are even,
-a few minutes in all. The first swing goes a few degrees past the target,
-more with a slow sensor. If that reaches `max-temp` the board shuts the
-heater down, so leave room below it. The heater may start warm. It takes no fan. On the simulated
-Ender 3:
+Give the temperature you print at. The heater heats up to it, then switches
+between full power and off around it until the swings are even, a few
+minutes in all. The first swing goes a few degrees past the target, more
+with a slow sensor. If that reaches `max-temp` the board shuts the heater
+down, so leave room below it. The heater may start warm. It takes no fan. On
+the simulated Ender 3:
 
 ```text
 calibrating hotend at 210 °C (several minutes; abort ends it with the heater off)
@@ -141,9 +137,10 @@ done in 134 s (period 11.1 s, swing 3.5 °C); heater "hotend" now runs with this
     control "pid" { kp 0.1673; ki 0.006861; kd 0.294; }
 ```
 
-The last line is saved and in force, as for a model. It hardly
-overshoots. If the temperature then sags too long when the fan starts, try
-the more aggressive gains from the same measurement:
+The last line is saved and in force, as for a model. It hardly overshoots.
+If the temperature then sags too long when the fan starts, try the more
+aggressive gains from the same measurement. The result page has a button for
+each set, or:
 
 ```sh
 ks heater apply hotend --aggressive
@@ -159,16 +156,6 @@ weak control heats at part power, at which Kiseki cannot tell that the
 sensor has come loose. The config refuses a `kp` below 0.05 times
 `max-power`.
 
-## Calibrating the eddy probe
-
-An eddy probe cannot home Z until it has been calibrated. The probe's own
-page says when and how:
-[Calibrating the eddy probe](19a-eddy-probe.md#calibrating-the-eddy-probe).
-
-A load cell needs no calibration. An optional measurement of its delay
-makes it more exact; see
-[Calibrating the delay](19b-load-cell.md#calibrating-the-delay).
-
 ## Z tilt and bed mesh
 
 A bed carried by several Z motors can be levelled by the motors
@@ -181,10 +168,17 @@ Both need a Z probe, a switch, a load cell or an eddy probe, and X, Y and Z home
 config's `z-tilt` and `bed-mesh` nodes say where to probe
 ([Probes and bed levelling](03h-probes-and-bed-levelling.md)).
 
+In the web interface, the **Bed mesh** tool of the **Calibrate** tab goes
+through both: home, **Level Z**, measure, and look at the map
+([Bed mesh](07-web-interface.md#bed-mesh)). The **Bed mesh** panel, which
+you can add to any tab, has the same buttons. In the slicer's start G-code,
+use the commands below.
+
 ### Measuring one point
 
-`ks probe-at X Y` measures the bed under the probe with the nozzle at X,
-Y. It moves to the point, measures and prints the result:
+This is a command only. `ks probe-at X Y` measures the bed under the probe
+with the nozzle at X, Y. It moves to the point, measures and prints the
+result:
 
 ```text
 probe at X150.000 Y125.000 (nozzle X150 Y100, switch probe): bed z=-0.0420 mm, samples -0.0418 -0.0422, spread 0.0004 mm
@@ -198,8 +192,9 @@ without coming down further. `probe-at` refuses, before it moves, a
 
 ### Z tilt
 
-`Z_TILT_ADJUST` probes the bed and levels it with the Z motors. It
-repeats until the spread is small enough, then homes Z again:
+**Level Z**, or the command `Z_TILT_ADJUST`, probes the bed and levels it
+with the Z motors. It repeats until the spread is small enough, then homes Z
+again:
 
 ```text
 z-tilt: probe pass 0 (switch probe): X10.0 Y40.0 z=0.1095, X150.0 Y240.0 z=0.0698, X290.0 Y40.0 z=-0.1702 -> spread 0.2797 mm
@@ -262,7 +257,7 @@ the run stops with a message about the pivots; Z stays homed. The usual
 causes are pivots in the wrong order or the wrong place, and a motor that
 runs the wrong way. With the eddy probe, the travels after a coarse step
 run at 50 mm/s, so that a stop by the
-[travel guard](19a-eddy-probe.md#the-eddy-travel-guard) keeps X and Y
+[travel guard](13a-eddy-probe.md#the-eddy-travel-guard) keeps X and Y
 homed and the undo can run.
 
 A bed that needs more than the limits allow is refused before any Z motor
@@ -272,11 +267,16 @@ motors, turn the screws, then home with `G28` and run Z tilt again.
 
 ### Bed mesh
 
-`BED_MESH_CALIBRATE` (or `G29`, or `ks mesh calibrate`) probes the grid
-of the config's `bed-mesh` node and applies the result to every later
-move. `BED_MESH_CLEAR` (or `ks mesh clear`) drops it, and `ks mesh` shows
-the mesh held. The correction fades out between the heights `fade-start`
-and `fade-end`.
+`BED_MESH_CALIBRATE` probes the grid of the config's `bed-mesh` node and
+applies the result to every later move. `BED_MESH_CLEAR` drops it.
+
+| to | in the web interface | command |
+|---|---|---|
+| measure | **Measure mesh** | `BED_MESH_CALIBRATE`, `G29` or `ks mesh calibrate` |
+| see the mesh | the map in the **Bed mesh** panel or tool | `ks mesh` |
+| drop it | **Clear mesh** | `BED_MESH_CLEAR` or `ks mesh clear` |
+
+The correction fades out between the heights `fade-start` and `fade-end`.
 
 `BED_MESH_CALIBRATE MESH_MIN=120,80 MESH_MAX=180,120` measures only the
 rectangle you name. Outside the measured area, moves use the values at its
@@ -288,14 +288,9 @@ unhomed, and it is never saved. Measure it at the start of each print,
 after `G28` and Z tilt. A run that fails applies nothing and keeps the
 mesh held before it.
 
-On the web page, the **Bed mesh** tool of the **Calibrate** tab does it
-step by step ([Bed mesh](07-web-interface.md#bed-mesh)). The **Bed mesh**
-panel, for any tab, draws the mesh and has the same buttons
-([The Dashboard](07-web-interface.md#the-dashboard)).
-
 ### Scanning the bed
 
-With an [eddy probe](19a-eddy-probe.md), `BED_MESH_CALIBRATE METHOD=scan`
+With an [eddy probe](13a-eddy-probe.md), `BED_MESH_CALIBRATE METHOD=scan`
 measures without stopping: the toolhead runs along each row of the grid in
 one move and reads the bed on the way. This saves the most time on a grid
 with many points in a row. It works together with `MESH_MIN` and
@@ -351,19 +346,24 @@ Three things to know:
 
 With an eddy probe, a travel between points can end with "travel stopped
 by the eddy travel guard"; see
-[The eddy travel guard](19a-eddy-probe.md#the-eddy-travel-guard).
+[The eddy travel guard](13a-eddy-probe.md#the-eddy-travel-guard).
 
 ## Measuring resonances
 
 Input shaping needs the frequency at which each axis rings. With an
-accelerometer Kiseki measures it in about a minute per axis and suggests
-an `input-shaper` line for the config:
+accelerometer Kiseki measures it in about a minute per axis and suggests a
+shaper.
+
+Use the **Input shaper** tool of the **Calibrate** tab, once for each axis:
+home, **Check**, **Measure**, and **Apply** the suggestion
+([Input shaper](07-web-interface.md#input-shaper)). Or in a terminal:
 
 ```sh
 ks resonance check x       # says what it would do; moves nothing
 ks resonance measure x
+ks resonance apply x       # use the suggested shaper and save it
 ```
 
-[Accelerometer](19e-accelerometer.md#measuring-resonances) describes the
+[Accelerometer](13e-accelerometer.md#measuring-resonances) describes the
 sensor, the measurement and how to read its result. Without a sensor,
 print the [ringing tower](12-macros.md#ringing-tower) instead.

@@ -114,10 +114,10 @@ kinematics "cartesian" {
 }
 ```
 
-`kinematics` says what kind of machine this is and gives each stepper
-its *role*. On a cartesian printer the roles are `x`, `y` and `z`. The
-extruder's motor is not here: the toolhead names it. The names on the right are the `stepper` nodes that
-follow.
+`kinematics` says what kind of machine this is and gives each stepper its
+*role*. On a cartesian printer the roles are `x`, `y` and `z`. The
+extruder's motor is not here: the toolhead names it. The names on the right
+are the `stepper` nodes that follow.
 
 `max-velocity` and `max-accel` limit the toolhead, in mm/s and mm/s².
 No move runs faster, whatever the G-code asks for. The values here are
@@ -305,13 +305,13 @@ The Eddy USB's board file already describes the sensor, under the name
 `from=`. The bus must be declared even though the board file knows it: a
 device's firmware opens only the buses that the config declares.
 
-In the `eddy-probe` node, the first five lines are settings of the
-sensor chip, and they are the right ones for this board. `offset` is
-where the coil sits relative to the nozzle: 40 mm to the left and 10 mm
-in front. `home-trigger-height` is the height above the bed at which the
-probe stops the Z descent; Z then backs off by `retract`. `calibration-xy` and the `calibrate` block say where and
-over what range of heights the probe is calibrated, which you do once
-before Z can home.
+In the `eddy-probe` node, the first five lines are settings of the sensor
+chip, and they are the right ones for this board. `offset` is where the coil
+sits relative to the nozzle: 40 mm to the left and 10 mm in front.
+`home-trigger-height` is the height above the bed at which the probe stops
+the Z descent; Z then backs off by `retract`. `calibration-xy` and the
+`calibrate` block say where and over what range of heights the probe is
+calibrated, which you do once before Z can home.
 
 `probing` holds the settings for measuring the bed at a point. With an
 eddy probe the toolhead travels with the coil at `scan-height` above the
@@ -320,7 +320,8 @@ bed and reads the height there, without descending.
 This config has no `bed-mesh` node, so the printer measures single
 points but does not compensate for an uneven bed.
 
-More: [Eddy probe](19a-eddy-probe.md) and [Probing](03h-probes-and-bed-levelling.md#probing).
+More: [Eddy probe](13a-eddy-probe.md) and
+[Probing](03h-probes-and-bed-levelling.md#probing).
 
 ## The heaters
 
@@ -476,4 +477,4 @@ eddy-probe "probe" { offset x=-38 y=-12; }
 such a file works. The next steps are to build the firmware for each
 device ([Building firmware](04-building-firmware.md)), write it to the
 boards ([Flashing](05-flashing.md)) and calibrate the probe
-([Calibrating the eddy probe](19a-eddy-probe.md#calibrating-the-eddy-probe)).
+([Calibrating the eddy probe](13a-eddy-probe.md#calibrating-the-eddy-probe)).

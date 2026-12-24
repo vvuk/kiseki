@@ -22,7 +22,7 @@ exclude-object { retraction-correction #true; }
 ```
 
 When a print skips an
-[excluded object](11-supported-gcode.md#object-labels-and-excluding-an-object),
+[excluded object](14b-supported-gcode.md#object-labels-and-excluding-an-object),
 Kiseki replays the file's retractions around the skipped part, so that
 the filament ends up retracted or not, as the file expects. This is the
 default, with or without the node.
@@ -71,7 +71,7 @@ resonance-test {
 An accelerometer lets Kiseki measure the frequencies that input shaping
 needs. `accelerometer` names the sensor, and `resonance-test` says which
 sensor measures which axis and bounds the test. They are described in
-[Accelerometer](19e-accelerometer.md#setting-it-up).
+[Accelerometer](13e-accelerometer.md#setting-it-up).
 
 ## Mirror pins for a logic analyser
 
@@ -99,8 +99,9 @@ A `plugin` node names a plugin's directory and sets the options that the
 plugin declares. Kiseki reads the plugin's description, checks the config
 and the macros against it, and starts the plugin's program. A plugin can
 move the machine and runs as the same user as Kiseki, with all of Kiseki's
-environment variables, so install only one that you trust. Plugins written in Python do not run yet.
-Plugin programs and motion stages run on Linux only.
+environment variables, so install only one that you trust. Plugins written
+in Python do not run yet. Plugin programs and motion stages run on Linux
+only.
 
 Some plugins also contain a motion stage, a library that corrects the
 position of a motor while the printer prints. It runs inside Kiseki itself,
@@ -110,6 +111,6 @@ so a crash in it ends Kiseki and stops the print.
 and whether the libraries of its motion stages are there.
 A program that stops by itself is started again, up to five times within
 10 minutes. After that, correct what the event log reports and reload the
-config. [Writing a plugin](18-writing-a-plugin.md) shows how to make one,
+config. [Writing a plugin](15-writing-a-plugin.md) shows how to make one,
 and "Plugins" in [`docs/config.md`](../config.md#plugins) has every detail
 of the files.

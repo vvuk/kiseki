@@ -121,9 +121,9 @@ When you change an id, add `previous-id="<old id>"` to the link. A board
 that still runs the old firmware is then reported as needing new
 firmware, not as missing.
 
-Several identical boards, such as the toolheads of a toolchanger, can
-share one firmware image; see
-[Identical boards with one image](05-flashing.md#identical-boards-with-one-image-toolchangers).
+Several identical boards, such as the toolheads of a toolchanger, can share
+one firmware image; see
+[Identical boards with one image](05-flashing.md#several-boards-with-one-image).
 
 ## Jumpers
 
@@ -138,7 +138,7 @@ The board file lists the jumpers a board has; see
 
 | setting | meaning |
 |---|---|
-| `host-loss-timeout` | Seconds without word from the host before the device stops and releases its motors: 1 to 86400, or `"off"`. The default is 5. See [Safety and limits](02-safety-and-limits.md). |
+| `host-loss-timeout` | Seconds without word from the host before the device stops and releases its motors: 1 to 86400, or `"off"`. The default is 5. See [Safety and limits](14a-safety-and-limits.md). |
 | `max-clock-uncertainty-us` | Moves and homing wait, and are then refused, while the host's estimate of this board's clock is less certain than this many microseconds: 50 to 5000, default 350. Raise it for a board on a noisy link. |
 | `heat-without-watchdog #true` | Allows heating with a firmware image built without the watchdog. |
 | `firmware { }` | Options of the board's firmware image; see [Firmware options](04-building-firmware.md#firmware-options). |
@@ -183,7 +183,7 @@ A device's firmware opens an I2C or SPI bus only when the config
 declares it. Two nodes do that.
 
 `i2c-bus` declares an I2C bus, which an
-[eddy probe](19a-eddy-probe.md) needs. It
+[eddy probe](13a-eddy-probe.md) needs. It
 names the bus by its two pins, or takes a bus that the board file
 describes:
 
@@ -201,7 +201,7 @@ without pull-up resistors, and `internal-pull-ups`, which turns on the
 chip's weak pull-ups, are set at run time and need no new firmware.
 
 `spi-bus` declares an SPI bus, for TMC5160 stepper drivers or for an
-[accelerometer](19e-accelerometer.md):
+[accelerometer](13e-accelerometer.md):
 
 ```kdl
 spi-bus "accel" from="tool:SPI2-BUS"
@@ -224,7 +224,7 @@ optional, and so is each of its children.
 
 | setting | meaning |
 |---|---|
-| `faulted-release-timeout` | Seconds a faulted machine keeps its motor drivers enabled before the host releases them: 1 to 86400, or `"off"` to keep them enabled until you act. The default is 600. See [Faults](02-safety-and-limits.md#faults). |
+| `faulted-release-timeout` | Seconds a faulted machine keeps its motor drivers enabled before the host releases them: 1 to 86400, or `"off"` to keep them enabled until you act. The default is 600. See [Faults](14a-safety-and-limits.md#faults). |
 | `idle-timeout` | Seconds without activity after which an idle machine releases its motors and switches its heaters and free fans off: 1 or more, or `"off"` (the default). See [Releasing an idle printer](#releasing-an-idle-printer). |
 | `password` | The password of the daemon's network port. The default is `"kiseki"`. `#false` turns the password off, so that only API tokens are accepted. See [Access](06-running-kiseki.md#access). |
 | `realtime-priority` | `#false` stops the host asking the operating system for real-time priority for the threads that pass a probe's trigger between boards. The default is `#true`. |

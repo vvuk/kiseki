@@ -568,8 +568,8 @@ running Cargo.
 
 The zip reader never extracts by name and enforces limits on sizes,
 entry counts and names; `fw/README.md`, "The build tool", lists them. The
-user's side of all this is in [Flashing](../user/05-flashing.md),
-"Building on another machine".
+user's side of all this is in
+[Building on another machine](../user/04a-building-on-another-machine.md).
 
 ## Flashing
 

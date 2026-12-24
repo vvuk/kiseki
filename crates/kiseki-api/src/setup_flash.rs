@@ -8,7 +8,7 @@
 //! `setup.flash.job` (the job and its log, read from a line number on) and
 //! `setup.flash.cancel` (only before the tool runs). One job at a time;
 //! the job does not depend on the client that started it
-//! (`docs/user/05-flashing.md`, "From the Setup page").
+//! (`docs/user/05-flashing.md`, "Flashing from the Setup page").
 
 use serde::{Deserialize, Serialize};
 

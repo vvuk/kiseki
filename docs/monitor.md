@@ -27,7 +27,7 @@ The tap is a **diagnostic stream, not the host's public API**: fields may change
 ## Running
 
 Commands, options and keys (`ks monitor`, `--plain`, `--record`,
-`ks-printer replay`, `--sim-pace`): [user/10-other-commands.md](user/10-other-commands.md)
+`ks-printer replay`, `--sim-pace`): [user/14c-other-command-line-tools.md](user/14c-other-command-line-tools.md)
 "Telemetry and the monitor". Facts the feed relies on: a virtual-time
 simulation without `--sim-pace N` runs as fast as the CPU allows, so the
 feed sees snapshots every 50 ms of *virtual* time and drops what a client

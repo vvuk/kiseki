@@ -7,7 +7,7 @@ calibration that records the frequency to height map, and static readings
 for bed measurements; no tap detection or temperature compensation. The
 bed mesh can also be scanned while the toolhead moves (user decision
 2026-12-22). The user procedure is in
-[user/06-running-kiseki.md](user/06-running-kiseki.md) "Calibrating the
+[user/13a-eddy-probe.md](user/13a-eddy-probe.md) "Calibrating the
 eddy probe", the config keys in [config.md](config.md) "Eddy-current
 probe". The probe runs on an I2C bus of any device: a header of the
 mainboard or toolhead, or the BTT Eddy USB as its own device

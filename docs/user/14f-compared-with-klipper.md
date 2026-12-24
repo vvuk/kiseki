@@ -1,10 +1,10 @@
-# 15. Kiseki compared with Klipper
+# 14f. Kiseki compared with Klipper
 
 This chapter is for readers who know Klipper or Kalico and want to know
 how Kiseki differs underneath. It compares design, not features; for
-what Kiseki can do today, see [Hardware status](14-hardware-status.md),
+what Kiseki can do today, see [Hardware status](14e-hardware-status.md),
 and to move a printer over, see
-[Migrating from Klipper](20-migrating-from-klipper.md).
+[Migrating from Klipper](02a-migrating-from-klipper.md).
 
 The [developer guide](../dev/README.md) describes Kiseki's design in full.
 
@@ -50,13 +50,13 @@ delta. Klipper, which solves for each step's time, does not need it.
 
 An unknown G-code command stops a Kiseki print unless it is on a short
 list of harmless ones
-([Supported G-code](11-supported-gcode.md#everything-else-the-unknown-command-policy)).
+([Supported G-code](14b-supported-gcode.md#everything-else-the-unknown-command-policy)).
 
 ## Heat
 
 Both hosts turn readings into temperatures and run the control loop.
 They differ in how much the board enforces alone
-([Safety and limits](02-safety-and-limits.md)).
+([Safety and limits](14a-safety-and-limits.md)).
 
 | | Klipper | Kiseki |
 |---|---|---|
@@ -91,7 +91,7 @@ not move the reference and the board keeps no step history.
 | | Klipper | Kiseki |
 |---|---|---|
 | host process | Python, with C for step generation | Rust; commands and motion on separate threads, split at the planner |
-| API | the host's socket, with Moonraker in front for web front ends | a typed JSON API in the daemon (Unix socket, WebSocket); each method is queued, immediate or a read, and G-code is one client of the same calls. `ks-moonraker` serves a Moonraker-compatible API in front of it ([Fluidd and Mainsail](16-moonraker-shim.md)). |
+| API | the host's socket, with Moonraker in front for web front ends | a typed JSON API in the daemon (Unix socket, WebSocket); each method is queued, immediate or a read, and G-code is one client of the same calls. `ks-moonraker` serves a Moonraker-compatible API in front of it ([Fluidd and Mainsail](16-fluidd-and-mainsail.md)). |
 | macros, extensions | macros with templates; Python modules in the host | macros with typed parameters and expressions ([Macros](12-macros.md)); plugins are programs of their own that the daemon starts ([Plugins](03i-other-settings.md#plugins)); Python plugins do not run yet |
 | languages, licence | Python and C; GPL-3.0 | Rust on host and board; MPL-2.0 |
 
@@ -136,7 +136,7 @@ most of it is tested without a board:
 * The build fails if the motion tick's code grows past its limit or an
   image outgrows its share of the flash.
 * A claim that needs real hardware is recorded as a hardware test;
-  [Hardware status](14-hardware-status.md) summarises them.
+  [Hardware status](14e-hardware-status.md) summarises them.
 
 The developer guide's
 [Simulator and tests](../dev/10-simulator-and-tests.md) chapter has the

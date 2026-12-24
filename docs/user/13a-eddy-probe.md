@@ -1,4 +1,4 @@
-# 19a. Eddy probe
+# 13a. Eddy probe
 
 An *eddy-current probe* measures the distance to a metal bed with a coil,
 without touching it. Kiseki uses it to home Z, to level the bed with the
@@ -133,6 +133,10 @@ You need X and Y homed and a clean nozzle: you will lower it until it
 just touches the bed. You mark Z = 0 by hand, and the printer does the
 rest.
 
+In the web interface, the **Eddy probe** tool of the **Calibrate** tab goes
+through it, with buttons that lower Z in small steps
+([Eddy probe](07-web-interface.md#eddy-probe)). In a terminal:
+
 ```sh
 ks home x y            # turns the motors on first if they are released
 ks eddy start          # moves the coil to the calibration X/Y; Z is not homed
@@ -165,7 +169,7 @@ ends it too, and so does the config's
 
 You can also calibrate from the **Calibrate** tab of the
 [web interface](07-web-interface.md#the-calibrate-tab) or on the
-[touchscreen](17-touchscreen-interface.md#calibration), with buttons for
+[touchscreen](09-touchscreen-interface.md#calibration), with buttons for
 the Z moves.
 
 ## Homing Z
@@ -187,14 +191,14 @@ instead: `G28 X Y`, a `G1` that puts the coil over the bed, then
 
 ## Measuring the bed
 
-With an eddy probe, [Z tilt](09-calibration.md#z-tilt),
-[the bed mesh](09-calibration.md#bed-mesh) and
-[`probe-at`](09-calibration.md#measuring-one-point) move the coil over
+With an eddy probe, [Z tilt](11-calibration.md#z-tilt),
+[the bed mesh](11-calibration.md#bed-mesh) and
+[`probe-at`](11-calibration.md#measuring-one-point) move the coil over
 each point at `scan-height` and read there without coming down. All
 three need an `xy-position` in the Z axis's `homing`.
 
 The bed mesh can also be read while the toolhead moves, one row at a time:
-[Scanning the bed](09-calibration.md#scanning-the-bed). A scan needs the
+[Scanning the bed](11-calibration.md#scanning-the-bed). A scan needs the
 travel guard below.
 
 ## The eddy travel guard

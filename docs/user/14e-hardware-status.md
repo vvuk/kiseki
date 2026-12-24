@@ -1,4 +1,4 @@
-# 14. Hardware status
+# 14e. Hardware status
 
 This chapter gives the state of the boards and features that Kiseki
 supports. Read it before you choose a board.
@@ -150,7 +150,7 @@ Seven notes on these boards:
 
 Thermal faults are how the firmware protects a heater: it turns the
 heater off when a sensor fails, a temperature leaves its limits or the
-host goes silent ([Safety and limits](02-safety-and-limits.md)). Stay near
+host goes silent ([Safety and limits](14a-safety-and-limits.md)). Stay near
 the printer while it runs.
 
 ### Programs

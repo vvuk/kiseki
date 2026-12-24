@@ -1,5 +1,5 @@
 # Example systemd user unit for ks-gui on a framebuffer display
-# (docs/user/17-touchscreen-interface.md). Like kiseki.service, and the
+# (docs/user/09-touchscreen-interface.md). Like kiseki.service, and the
 # one to pick when ks-gui is updated often: an update needs only
 #   systemctl --user restart ks-gui
 # with no sudo. ks-gui.service (a system unit) is the other choice; it

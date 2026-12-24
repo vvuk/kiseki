@@ -33,7 +33,7 @@ WorkingDirectory=%h/kiseki
 ExecStart=%h/kiseki/target/release/ks-printer serve --config configs/printers/my-printer.kdl
 # The data directory (print files, latch, tokens, saved firmware): the
 # user manager reads no shell profile, so if your shell sets KISEKI_DATA,
-# set the same value here (docs/user/01-getting-started.md).
+# set the same value here (docs/user/14d-installer.md).
 #   Environment=KISEKI_DATA=%h/.local/share/kiseki
 # SIGTERM: a running job is cancelled, the machine shut down (heaters
 # off, every device halted, motors released), the socket removed. The

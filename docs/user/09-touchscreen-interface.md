@@ -1,4 +1,4 @@
-# 17. The touchscreen interface
+# 9. The touchscreen interface
 
 `ks-gui` shows a running `ks-printer` on a display attached to the
 printer's computer, and lets you work the printer from it with your
@@ -246,7 +246,7 @@ need are not homed.
 ### Heaters
 
 Model suits a hotend and starts cold; PID may start warm
-([Heaters](09-calibration.md#heaters) compares them). The target starts
+([Heaters](11-calibration.md#heaters) compares them). The target starts
 at the first preset's temperature for the hotend and the bed, and at 60°
 for another heater; − and + move it by 5°, from 30° up to what the
 heater allows.
@@ -265,7 +265,7 @@ again, for as long as `ks-printer` keeps it.
 
 **Read** moves nothing and asks nothing. Read once at rest, then again
 while you press the nozzle up gently: the second reading shows the change
-in brackets. [Load cell](19b-load-cell.md) says what the numbers should
+in brackets. [Load cell](13b-load-cell.md) says what the numbers should
 be. A load cell command started from another interface shows as a running
 command, without an Abort; the STOP works as always.
 
@@ -276,7 +276,7 @@ before you home with it.
 
 A printer that homes Z on a load cell refuses to home when the nozzle
 seems to press on the bed already, but
-[only once](19b-load-cell.md#homing-z). After such a refusal of something
+[only once](13b-load-cell.md#homing-z). After such a refusal of something
 started on this display, Load cell, Level Z, Bed mesh and Input shaper
 offer **Lift Z 2 mm** first. It asks, and moves Z up only. Then home
 again.
@@ -301,7 +301,7 @@ first page. A daemon that does not say what the printer can do, or a
 config that does not load, leaves the others listed; Eddy probe and Load
 cell appear only once the daemon reports that probe.
 
-[Calibration](09-calibration.md) says what each procedure does.
+[Calibration](11-calibration.md) says what each procedure does.
 
 The glance layout has no Calibrate.
 

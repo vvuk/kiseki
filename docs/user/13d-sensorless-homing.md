@@ -1,4 +1,4 @@
-# 19d. Sensorless homing
+# 13d. Sensorless homing
 
 *Sensorless homing* finds the end of an axis without a switch. The axis
 moves until the carriage meets the end of its travel, and the stepper
@@ -46,10 +46,11 @@ The right threshold depends on the motor, the speed and the current, so
 set `speed` and `current` first and tune afterwards.
 
 1. Put a value such as 80 in the config and start the printer.
-2. Move the carriage by hand to the middle of the axis, then turn the
-   motors on with `ks enable`.
-3. Run the tuning command with a distance that stays well inside the free
-   travel. A negative distance moves the other way:
+2. Move the carriage by hand to the middle of the axis, then turn the motors
+   on with `M17`.
+3. In the web interface's Console panel, or in `ks console`, run the tuning
+   command with a distance that stays well inside the free travel. A
+   negative distance moves the other way:
 
    ```text
    STALLGUARD_TUNE AXIS=X DISTANCE=80
@@ -58,8 +59,8 @@ set `speed` and `current` first and tune afterwards.
    It moves the axis at the homing speed and current, prints the lowest,
    highest and mean stall readings, and suggests a `threshold`: a quarter
    of the lowest reading.
-4. Put the suggested value in the config, `ks reload`, and home a few
-   times.
+4. Put the suggested value in the config, reload it (**Reload config** in
+   the Machine panel, or `ks reload`), and home a few times.
 5. If the axis stops before the end, lower the threshold. If it pushes
    against the end, raise it.
 

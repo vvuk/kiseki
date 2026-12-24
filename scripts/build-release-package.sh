@@ -12,7 +12,7 @@
 # NOTICE and carries the GPL-3.0 text, the font's OFL and, for every
 # program, its third-party crates and their licence texts
 # (scripts/third-party-notices.py).
-# docs/user/01-getting-started.md "Installing from a release package".
+# docs/user/14d-installer.md "Release packages".
 set -eu
 # POSIX sh has no pipefail in older shells; use it where there is one.
 # shellcheck disable=SC3040

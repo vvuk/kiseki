@@ -1,5 +1,45 @@
 # Development
 
+## Building from source
+
+The host programs and the simulator need Linux and stable Rust 1.95 or
+newer, from `rustup`. On x86_64 Linux the repository links host programs
+with `mold` (set in `.cargo/config.toml`), so `mold` must be on your
+`PATH`. Building firmware and the web interface needs more:
+
+| to | you need |
+|---|---|
+| build firmware | the Rust targets `thumbv6m-none-eabi` (STM32G0, RP2040), `thumbv7em-none-eabihf` (STM32H723, STM32H743, STM32H750) and `thumbv7m-none-eabi` (STM32F103) |
+| make a `.bin` file to flash by hand | `arm-none-eabi-objcopy`, `llvm-objcopy` or `rust-objcopy` |
+| build the web interface | Node 22 |
+
+```sh
+rustup target add thumbv6m-none-eabi thumbv7em-none-eabihf thumbv7m-none-eabi
+```
+
+Build the programs:
+
+```sh
+cargo build --release -p kiseki-printer -p kiseki-cli -p kiseki-tui -p kiseki-device
+```
+
+The
+[first session on the simulator](user/01-getting-started.md#a-first-session-on-the-simulator)
+works the same from the repository root:
+
+```sh
+target/release/ks-printer serve --config configs/printers/sovol-zero.kdl --sim
+```
+
+The daemon serves the web interface once it is built:
+
+```sh
+(cd web && npm ci && npm run build)
+```
+
+Firmware is built with `cargo fw` from the repository root
+([Building firmware](user/04-building-firmware.md)).
+
 ## Checks
 
 The checks are scripts (each step under `timeout 600`, stopping at the
@@ -650,7 +690,7 @@ With `--sim`, the one-shots (`check`, `run`, `exec`) run in **virtual
 time** (as fast as the CPU allows; `--sim-seed N` seeds the simulated link
 jitter; `--sim-pace N` holds it to N times real time); the daemon, `--sim-pty`
 and `--sim-realtime` run in real time (`--sim-scale` applies there only).
-`docs/user/10-other-commands.md` and `06-running-kiseki.md` have the full grammar.
+`docs/user/14c-other-command-line-tools.md` has the full grammar.
 
 Firmware: images are built only with `cargo fw` from the top directory
 (`docs/user/04-building-firmware.md`); every checked image is a test
@@ -891,6 +931,12 @@ ssh -t bigfoot 'cd ~/kiseki-dev/current && ./bin/ks tui'
 
 The binaries need glibc 2.30 at most (`aarch64-linux-gnu-objdump -T
 bin/ks-printer | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1`).
+
+The programs find the deploy's own `configs/` by themselves, so a printer
+config kept elsewhere, such as `~/.config/kiseki/printer.kdl`, needs no
+`--board-dir` or `--include-dir`. A deployed image is flashed with
+`~/kiseki-dev/current/bin/ks-fw flash --device NAME`, which asks before it
+uses the image.
 
 **Release package** (`scripts/build-release-package.sh TARGET
 [--no-vendor] [--id ID] [--bin-dir DIR]`, `--help`; K-722): the same

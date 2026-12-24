@@ -1,4 +1,4 @@
-# 11. Supported G-code
+# 14b. Supported G-code
 
 This chapter lists every G-code command Kiseki accepts: its parameters,
 what it does and what it refuses. The console and printing are explained
@@ -84,10 +84,10 @@ homed. Each axis loses its `G92` offset, and Z also its z-hop. A `G28`
 refused before anything moved changes nothing.
 
 With an eddy probe and no `xy-position` for Z homing, `G28 Z` is refused
-while the coil is outside the bed. A bare `G28` there homes X and Y,
-then fails at Z and unhomes every axis. Run `G28 X Y`, move the coil over
-the bed, then `G28 Z`. Homing itself is described in
-[Running Kiseki](06-running-kiseki.md#homing).
+while the coil is outside the bed. A bare `G28` there homes X and Y, then
+fails at Z and unhomes every axis. Run `G28 X Y`, move the coil over the
+bed, then `G28 Z`. Homing itself is described in
+[Running Kiseki](13-sensors.md#homing).
 
 ### Firmware retraction
 
@@ -267,7 +267,7 @@ After `TURN_OFF_HEATERS` or `M104 S0` the hotend has no target, and an
 extruding move is refused even while the nozzle is hot; a retraction is
 not. Set a target at or above the extruder's `min-extrude-temp` first. An `M104 S0`
 queued ahead of extruding moves stops them with a fault when they run.
-[Safety and limits](02-safety-and-limits.md) describes the cold
+[Safety and limits](14a-safety-and-limits.md) describes the cold
 extrusion rule.
 
 ```text
@@ -339,8 +339,8 @@ the first layer while it prints.
 ## Levelling and probing
 
 These commands first wait for the queued moves to finish. Their settings
-are in the printer config. [Calibration](09-calibration.md) explains Z
-tilt and the bed mesh, and [Sensors](19-sensors.md) has a page for each
+are in the printer config. [Calibration](11-calibration.md) explains Z
+tilt and the bed mesh, and [Sensors](13-sensors.md) has a page for each
 kind of probe.
 
 | command | parameters | effect |
@@ -364,7 +364,7 @@ of any file.
 `STALLGUARD_TUNE` needs `DISTANCE` when the axis is not homed; a
 negative distance moves the other way. `AXIS=Z` moves only Z. The axis is
 unhomed afterwards.
-[Sensorless homing](19d-sensorless-homing.md#finding-the-threshold)
+[Sensorless homing](13d-sensorless-homing.md#finding-the-threshold)
 explains how to use it.
 
 ### Load cells
@@ -383,7 +383,7 @@ console during a print.
 `LOAD_CELL_CALIBRATE_DELAY` needs X, Y and Z homed, with Z homed through
 the load cell. Z is no longer homed afterwards.
 
-[Load cell](19b-load-cell.md) explains the summary, the calibration and
+[Load cell](13b-load-cell.md) explains the summary, the calibration and
 what to do when a reading fails.
 
 ## Object labels and excluding an object
@@ -402,9 +402,8 @@ Cura's `;MESH:` comments are ignored, and `M486` stops the print as an
 unknown command.
 
 During the print, use `ks objects` and `ks exclude NAME`
-([Excluding an object](06-running-kiseki.md#excluding-an-object)), or
-the web interface's **Objects** panel. On the console the same is done
-with G-code:
+([Excluding an object](10-ks-tool.md#excluding-an-object)), or the web
+interface's **Objects** panel. On the console the same is done with G-code:
 
 | line | effect |
 |---|---|

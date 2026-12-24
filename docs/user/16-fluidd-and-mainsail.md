@@ -157,7 +157,7 @@ force, the bed mesh once one has been measured, and the config's macros
 with their descriptions. The front end's macro buttons and its `HELP`
 list show those macros and the translated commands below. Kiseki's own
 G-code is not in that list; it is in
-[Supported G-code](11-supported-gcode.md).
+[Supported G-code](14b-supported-gcode.md).
 
 **The configuration page** shows the `.kdl` file the daemon loaded and
 the files it includes, to read and download. They cannot be edited
@@ -171,7 +171,7 @@ outlines and which of them are excluded are all reported, and the front
 end's "cancel object" excludes one. Klipper's `RESET=` and `CURRENT=`
 forms are refused, because Kiseki cannot put an excluded object back
 and needs the object named
-([Supported G-code](11-supported-gcode.md#object-labels-and-excluding-an-object)).
+([Supported G-code](14b-supported-gcode.md#object-labels-and-excluding-an-object)).
 
 **The bed mesh** is shown as one profile called `default`, because
 Kiseki holds one mesh and keeps no named profiles. Measuring it

@@ -25,7 +25,7 @@ execute per-motor polynomial segments, pin schedules and sensors over a
 transport-abstract protocol (USB, CAN). Everything runs end to end on the
 simulator in deterministic virtual time.
 
-Hardware status: `docs/user/14-hardware-status.md`, `docs/dev/12-status.md`.
+Hardware status: `docs/user/14e-hardware-status.md`, `docs/dev/12-status.md`.
 A hardware claim counts as tested only when its hwtest issue says it ran.
 Hardware target order: Ender 3 (SKR Mini E3 V3.0), Voron Trident (Manta M8P
 V2.0 + EBB36), Sovol Zero; the Octopus H723 stays a supported board without

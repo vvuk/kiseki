@@ -1,4 +1,4 @@
-# 19c. Endstops and switch probes
+# 13c. Endstops and switch probes
 
 An *endstop* is what an axis moves against to find its position. The
 simplest one is a switch. A *switch probe* is a switch that the bed
@@ -39,7 +39,9 @@ No firmware needs to be built when you add or change a switch.
 
 ### Checking it
 
-Check every switch before the first homing:
+Check every switch before the first homing. In the web interface, open the
+**Advanced** view of the Toolhead panel, hold a switch down and press
+**Read** beside **Endstops**. In a terminal:
 
 ```sh
 ks endstops
@@ -50,10 +52,10 @@ endstop X (main:X-STOP, MCU pull none (board default), board pull up): low -> op
 endstop Y (main:Y-STOP, MCU pull none (board default), board pull up): low -> open
 ```
 
-Press each switch by hand and run it again. The switch you press must
-show `TRIGGERED`, and the others `open`. If it is the other way round,
-change `trigger`. If nothing changes, the switch is on another input or a
-wire is broken.
+Hold each switch down in turn and read again. The switch you press must show
+`TRIGGERED`, and the others `open`. If it is the other way round, change
+`trigger`. If nothing changes, the switch is on another input or a wire is
+broken.
 
 With the wrong `trigger`, homing either refuses to start, because the
 switch "stays triggered", or drives the axis into the far end of its
@@ -99,22 +101,23 @@ the touch. For a probe that triggers before the nozzle reaches the bed,
 
 To find it:
 
-1. Home Z, then lower the nozzle in small steps until a sheet of paper
-   just drags under it. The nozzle is now one paper thickness, about
-   0.1 mm, above the bed.
+1. Home Z, then lower the nozzle in small steps, with the jog buttons of the
+   Toolhead panel, until a sheet of paper just drags under it. The nozzle is
+   now one paper thickness, about 0.1 mm, above the bed.
 2. Compare the Z position shown with that thickness. If it shows 0.25,
    the bed is 0.15 mm higher than Kiseki believes. If it shows −0.05, the
    bed is 0.15 mm lower.
 3. Correct `position` by the difference: subtract 0.15 in the first case,
-   add 0.15 in the second. Then `ks reload` and home again.
+   add 0.15 in the second. Then reload the config and home again.
 
 Z cannot go below the axis's `position-min`, so set that a little below
 `position`. The Trident's is −0.5.
 
-For a last correction while a first layer prints, use the
-[live G-code offset](11-supported-gcode.md#the-live-g-code-offset). To
-keep it, change `position` by the opposite amount: an offset of −0.05
-means that you add 0.05.
+For a last correction while a first layer prints, use the Z offset in the
+**Live tune** panel, which sets the
+[live G-code offset](14b-supported-gcode.md#the-live-g-code-offset). To keep
+it, change `position` by the opposite amount: an offset of −0.05 means that
+you add 0.05.
 
 > **Warning:** Set the offset back to 0 with `SET_GCODE_OFFSET Z=0` after
 > you change `position`. It survives a reload, and otherwise the
@@ -122,9 +125,9 @@ means that you add 0.05.
 
 ### Measuring the bed
 
-With a `probe-offset`, [Z tilt](09-calibration.md#z-tilt),
-[the bed mesh](09-calibration.md#bed-mesh) and
-[`probe-at`](09-calibration.md#measuring-one-point) lower the probe onto
+With a `probe-offset`, [Z tilt](11-calibration.md#z-tilt),
+[the bed mesh](11-calibration.md#bed-mesh) and
+[`probe-at`](11-calibration.md#measuring-one-point) lower the probe onto
 the bed at each point. These settings of the
 [`probing`](03h-probes-and-bed-levelling.md#probing) node apply:
 

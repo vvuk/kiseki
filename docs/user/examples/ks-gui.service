@@ -1,5 +1,5 @@
 # Example systemd system unit for ks-gui on a framebuffer display
-# (docs/user/17-touchscreen-interface.md).
+# (docs/user/09-touchscreen-interface.md).
 #
 # UNTRIED ON HARDWARE: the console handling and the screen clearing
 # below have not run on a display yet.

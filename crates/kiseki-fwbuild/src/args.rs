@@ -910,7 +910,7 @@ Examples:
   cargo fw plan --board btt-skr-mini-e3-v3.0 --config-node 'link \"usb\" id=\"eddy\"'
   cargo fw plan --test-config fw/test-configs/skr.kdl
 
-A printer without Rust (docs/user/05-flashing.md, \"Building on another machine\"):
+A printer without Rust (docs/user/04a-building-on-another-machine.md):
   ks-fw build-request --config printer.kdl --out req.zip    (on the printer)
   ks-fw build req.zip --out images.zip                       (on a machine with Rust)
   ks-fw import images.zip                                    (on the printer, then ks-fw flash)

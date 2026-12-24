@@ -7,7 +7,7 @@ to be. This makes up for a drive that follows its command late by that
 time.
 
 The chapter
-[Writing a plugin](../../../docs/user/18-writing-a-plugin.md) of the user
+[Writing a plugin](../../../docs/user/15-writing-a-plugin.md) of the user
 guide walks through the files.
 
 | file | contents |

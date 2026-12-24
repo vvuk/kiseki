@@ -11,7 +11,7 @@ This chapter first builds a small macro step by step, then gives the
 language in full, and ends with two calibration macros as worked
 examples. It assumes you know the printer config
 ([Printer configuration](03-printer-configuration.md)) and the G-code
-commands ([Supported G-code](11-supported-gcode.md)).
+commands ([Supported G-code](14b-supported-gcode.md)).
 
 Watch the first run of a new macro that moves the toolhead.
 
@@ -102,7 +102,7 @@ config. It is convenient to keep your macros in a file of their own and
 A macro's name consists of upper-case letters, digits and `_`, and
 starts with a letter. It may not look like a numbered G-code command
 (`G29`, `M900`), be the name of a command in
-[Supported G-code](11-supported-gcode.md), or be a control word (`IF`,
+[Supported G-code](14b-supported-gcode.md), or be a control word (`IF`,
 `ELSEIF`, `ELSE`, `END`, `WHILE`, `LET`, `ECHO`, `ABORT`, `PROGRESS`).
 
 A macro may take a name from the harmless list, such as
@@ -346,10 +346,10 @@ A name that contains a `-` is written with brackets and quotes:
 ### Finding the names
 
 `ks model list` shows the ids of your printer's objects, and
-`ks model get heaters.bed` shows one object's fields with their values.
-The API's `objects.list` and `objects.schema` give the same, with types,
-units and a one-line description of each field
-([Running Kiseki](06-running-kiseki.md#scripting)).
+`ks model get heaters.bed` shows one object's fields with their values. The
+API's `objects.list` and `objects.schema` give the same, with types, units
+and a one-line description of each field
+([The API](14g-api.md#the-state)).
 
 A macro can read any field whose type is a number, an integer, a bool or
 a string. A structure is read one member at a time:
@@ -498,16 +498,15 @@ macro left them.
   directly or through others, is a load error.
 * Cancel, pause, a fault and an emergency stop take effect before the
   next line of a macro, also inside a loop that moves nothing.
-* During a print, a macro typed on the console may contain only the
-  lines the console accepts during a print
-  ([What the console accepts during a print](06-running-kiseki.md#what-the-console-accepts-during-a-print)).
-  The print waits while
-  the macro runs.
+* During a print, a macro typed on the console may contain only the lines
+  the console accepts during a print
+  ([What the console accepts during a print](10-ks-tool.md#what-the-console-accepts-during-a-print)).
+  The print waits while the macro runs.
 
 ## Plugin commands
 
 A plugin declares its commands in its `plugin.kdl`, with parameters
-written as a macro's ([Writing a plugin](18-writing-a-plugin.md)). A macro calls one
+written as a macro's ([Writing a plugin](15-writing-a-plugin.md)). A macro calls one
 as it calls another macro, and the call is checked when the config loads
 in the same way: `EXAMPLE_SWEEP AXIS=x FREQ_END=500` is a load error when
 the plugin declares `FREQ_END` with `max=200`. A macro reads the plugin's
@@ -569,9 +568,11 @@ which the corners look best tells you the value to use.
 The defaults suit a Bowden extruder. For direct drive, use an `END` of
 about 0.1.
 
-The macro refuses to start if the tower and its prime line do not fit
-the bed, if the tower is taller than the Z travel, or if the hotend is
-below 170 °C. Heating and homing are up to you:
+The macro refuses to start if the tower and its prime line do not fit the
+bed, if the tower is taller than the Z travel, or if the hotend is below 170
+°C. Heating and homing are up to you. Heat in the Temperatures panel, press
+**Home all**, then start `PA_TOWER` from the **Macros** panel, which asks
+for the parameters. Or on a console:
 
 ```text
 ks console
