@@ -148,6 +148,8 @@ Everything you print stays in your context, and some source files are over
   `docs/writing.md`: no issue numbers, slice names, dates or test evidence
   in a manual. In the status chapters a feature has one row; change the
   row, never append an account of the work.
+- **Release notes** follow `docs/writing.md` too. Read it before writing
+  them; "No maturity disclaimers" applies.
 - **Decisions.** `docs/decisions.md` holds only what constrains future
   work: user decisions on direction, safety or architecture (with their
   date), standing rules, the `unsafe` register, open questions. Your own

@@ -1,10 +1,10 @@
 # Writing Kiseki's documentation
 
 This is the house style for everything under `docs/`, for `README.md`,
-`fw/README.md` and `web/README.md`. The models are the classic system
-manuals, Apple's *Inside Macintosh* above all: books that explain a
-system completely, in plain sentences, to a reader who is assumed to be
-intelligent and new to it.
+`fw/README.md` and `web/README.md`, and for the notes of a GitHub
+release. The models are the classic system manuals, Apple's *Inside
+Macintosh* above all: books that explain a system completely, in plain
+sentences, to a reader who is assumed to be intelligent and new to it.
 
 ## The reader
 
@@ -26,9 +26,10 @@ A document describes the system as it is today.
 **No history.** Issue numbers, slice and stage names, dates, review
 rounds and "since" clauses belong to the tracker and the commit log. The
 reader does not need to know that a feature arrived in three slices, only
-what it does. Two places are exempt: `docs/decisions.md`, which records
-decisions with their dates, and a list of known problems, which may give
-each problem's issue number.
+what it does. Three places are exempt: `docs/decisions.md`, which records
+decisions with their dates; a list of known problems, which may give
+each problem's issue number; and release notes, which say what changed
+since the last release, still without issue numbers or slice names.
 
 **No test evidence.** How a feature was verified is the business of its
 tests and its hardware-test issue. Do not write "component tests only" or
