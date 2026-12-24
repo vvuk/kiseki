@@ -1440,19 +1440,54 @@ mod tests {
     use kiseki_link::mem::{MemError, MemLink, MemRx, link_pair};
     use kiseki_link::vlink::{VirtualLink, VirtualRx, VirtualTx};
 
+    /// Holds the writes of a [`Slow`] link while `closed`.
+    #[derive(Default)]
+    struct Gate {
+        closed: AtomicBool,
+        /// A write is being held: it has begun, nothing can go ahead of it.
+        holding: AtomicBool,
+    }
+    impl Gate {
+        fn close(&self) {
+            self.closed.store(true, Ordering::Relaxed);
+        }
+        fn open(&self) {
+            self.closed.store(false, Ordering::Relaxed);
+        }
+        fn wait_holding(&self) {
+            until("write held at the gate", || {
+                self.holding.load(Ordering::Relaxed)
+            });
+        }
+    }
+
+    /// Wait for a step of the threads under test. The bound is only for a
+    /// failing test: how long a step takes is up to the machine's load.
+    fn until(what: &str, done: impl Fn() -> bool) {
+        let t0 = Instant::now();
+        while !done() {
+            assert!(t0.elapsed() < Duration::from_secs(10), "no {what}");
+            std::thread::sleep(Duration::from_micros(100));
+        }
+    }
+
     /// Writes taking `delay` each, or blocking while `gate` is closed.
     struct Slow {
         delay: Duration,
-        gate: Arc<AtomicBool>,
+        gate: Arc<Gate>,
         log: Log,
     }
     impl LinkTx for Slow {
         type Error = MemError;
         fn send(&mut self, m: &[u8]) -> Result<(), MemError> {
             let t0 = Instant::now();
-            while self.gate.load(Ordering::Relaxed) && t0.elapsed() < Duration::from_secs(3) {
+            // Bounded, so that a failing test still joins this writer.
+            while self.gate.closed.load(Ordering::Relaxed) && t0.elapsed() < Duration::from_secs(20)
+            {
+                self.gate.holding.store(true, Ordering::Relaxed);
                 std::thread::sleep(Duration::from_micros(100));
             }
+            self.gate.holding.store(false, Ordering::Relaxed);
             // Test marker: a 1 ns delay makes stop writes panic.
             if self.delay == Duration::from_nanos(1) && is_stop(m) {
                 panic!("injected writer panic");
@@ -1497,10 +1532,10 @@ mod tests {
 
     /// A hub link with the given write behaviour; returns the device end
     /// (to inject device -> host messages), the gate and the write log.
-    fn fake(hub: &mut Hub, delay: Duration) -> (HubLink, MemLink, Arc<AtomicBool>, Log) {
+    fn fake(hub: &mut Hub, delay: Duration) -> (HubLink, MemLink, Arc<Gate>, Log) {
         let (h, d) = link_pair(255);
         let (_, rx) = h.split();
-        let gate = Arc::new(AtomicBool::new(false));
+        let gate = Arc::new(Gate::default());
         let log: Log = Arc::default();
         let l = hub
             .attach(Fake {
@@ -1721,56 +1756,46 @@ mod tests {
         assert!(hub.link_stats(1).unwrap().prio_max_wait >= Duration::from_millis(50));
     }
 
+    /// The order of the writes, not their times: a stop queued while a bulk
+    /// message is being written is the very next write, whether the client
+    /// goes on streaming or falls silent (then only the priority writer can
+    /// send it).
     #[test]
     fn a_stop_waits_behind_at_most_one_bulk_message() {
-        const MSG: Duration = Duration::from_millis(20);
-        let mut hub = Hub::new();
-        let (mut l0, _d0, _, log0) = fake(&mut hub, MSG);
-        let (_l1, mut d1, _, _) = fake(&mut hub, Duration::ZERO);
-        let g = GroupRef { group: 2, seq: 1 };
-        hub.install(Route::new(1, g, vec![0]).unwrap());
-        let busy = Arc::new(AtomicBool::new(true));
-        let b2 = busy.clone();
-        // A client streaming bulk messages back to back on link 0.
-        let bulk = std::thread::spawn(move || {
-            while b2.load(Ordering::Relaxed) {
-                l0.send(&[0xAA; 200]).unwrap();
-            }
-        });
-        let mut worst = Duration::ZERO;
-        for i in 0..5 {
-            std::thread::sleep(MSG / 3 + MSG * i / 7);
-            let before = log0.lock().unwrap().len();
-            let t = trigger(&mut d1, GroupRef { group: 2, seq: 1 });
-            let s = loop {
-                let l = log0.lock().unwrap();
-                if let Some((k, (w, _))) = l
-                    .iter()
-                    .enumerate()
-                    .skip(before)
-                    .find(|(_, (_, m))| is_stop(m))
-                {
-                    // Bulk messages completed between the trigger and
-                    // the stop: only the one in flight.
-                    assert!(k - before <= 1, "stop behind {} messages", k - before);
-                    break *w;
-                }
-                drop(l);
-                assert!(t.elapsed() < Duration::from_secs(1));
-                std::thread::sleep(Duration::from_micros(100));
-            };
-            worst = worst.max(s.duration_since(t));
-            // Next round: a fresh arming (the route resends otherwise).
-            hub.remove(GroupRef { group: 2, seq: 1 });
+        for streaming in [true, false] {
+            let mut hub = Hub::new();
+            let (mut l0, _d0, gate0, log0) = fake(&mut hub, Duration::from_millis(1));
+            let (_l1, mut d1, _, _) = fake(&mut hub, Duration::ZERO);
+            let g = GroupRef { group: 2, seq: 1 };
             hub.install(Route::new(1, g, vec![0]).unwrap());
+            gate0.close();
+            let busy = Arc::new(AtomicBool::new(streaming));
+            let b2 = busy.clone();
+            // A client sending bulk messages back to back on link 0, or one.
+            let bulk = std::thread::spawn(move || {
+                loop {
+                    l0.send(&[0xAA; 200]).unwrap();
+                    if !b2.load(Ordering::Relaxed) {
+                        break;
+                    }
+                }
+            });
+            gate0.wait_holding();
+            trigger(&mut d1, g);
+            // The bulk message holds the send lock: the stop stays queued.
+            let port = hub.shared.port(0).unwrap();
+            until("queued stop", || port.has_prio());
+            gate0.open();
+            assert!(first_stop(&log0, Duration::from_secs(10)).is_some());
+            // Nothing confirms the stop here. End its resends: on a slow
+            // machine they could keep the bulk send draining forever.
+            hub.remove(g);
+            busy.store(false, Ordering::Relaxed);
+            bulk.join().unwrap();
+            let k = log0.lock().unwrap().iter().position(|(_, m)| is_stop(m));
+            // Only the message that was already being written is ahead.
+            assert_eq!(k, Some(1), "messages ahead, streaming: {streaming}");
         }
-        busy.store(false, Ordering::Relaxed);
-        bulk.join().unwrap();
-        // One in-flight message (MSG) plus the stop's own write (MSG).
-        assert!(
-            worst <= MSG * 2 + Duration::from_millis(5),
-            "worst {worst:?}"
-        );
     }
 
     #[test]
@@ -1814,23 +1839,22 @@ mod tests {
         for &g in &groups {
             hub.install(Route::new(1, g, vec![0]).unwrap());
         }
-        gate0.store(true, Ordering::Relaxed);
-        for &g in &groups {
+        gate0.close();
+        // The first alive is in flight, blocked, before the others come.
+        alive(&mut d1, groups[0]);
+        gate0.wait_holding();
+        for &g in &groups[1..] {
             alive(&mut d1, g);
         }
-        // All 12 alives seen by the relay (one is in flight, blocked).
-        let t0 = Instant::now();
-        while hub.alive_forwarded() < 12 {
-            assert!(t0.elapsed() < Duration::from_secs(1));
-            std::thread::sleep(Duration::from_micros(200));
-        }
-        std::thread::sleep(Duration::from_millis(5));
         trigger(&mut d1, groups[4]);
-        std::thread::sleep(Duration::from_millis(5));
+        // The relay takes them in order: the stop comes after all alives.
+        let port = hub.shared.port(0).unwrap();
+        until("queued stop", || port.prio.lock().iter().any(|p| p.stop));
+        assert_eq!(hub.alive_forwarded(), 12);
         let st = hub.link_stats(0).unwrap();
         assert_eq!(st.stop_dropped, 0, "{st:?}");
-        gate0.store(false, Ordering::Relaxed);
-        assert!(first_stop(&log0, Duration::from_secs(1)).is_some());
+        gate0.open();
+        assert!(first_stop(&log0, Duration::from_secs(10)).is_some());
         let l = log0.lock().unwrap();
         let k = l.iter().position(|(_, m)| is_stop(m)).unwrap();
         // Only the alive that was already being written is ahead of it.
@@ -1852,17 +1876,17 @@ mod tests {
         let mut hub = Hub::new();
         let (_l0, _d0, gate0, _log0) = fake(&mut hub, Duration::ZERO);
         let (_l1, mut d1, _, _) = fake(&mut hub, Duration::ZERO);
-        gate0.store(true, Ordering::Relaxed);
+        gate0.close();
         for g in 1..=(PRIO_QUEUE as u8 + 3) {
             let g = GroupRef { group: g, seq: 1 };
             hub.install(Route::new(1, g, vec![0]).unwrap());
             trigger(&mut d1, g);
         }
-        std::thread::sleep(Duration::from_millis(20));
         // One in flight + PRIO_QUEUE queued; the rest dropped (and resent).
-        let st = hub.link_stats(0).unwrap();
-        assert!(st.stop_dropped >= 2, "{st:?}");
-        gate0.store(false, Ordering::Relaxed);
+        until("dropped stops", || {
+            hub.link_stats(0).unwrap().stop_dropped >= 2
+        });
+        gate0.open();
     }
 
     #[test]
