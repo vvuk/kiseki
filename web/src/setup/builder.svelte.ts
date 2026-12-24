@@ -9,11 +9,19 @@
 import { SvelteMap } from 'svelte/reactivity';
 import { argOf, type Layer } from './builder';
 import type { Session } from './session.svelte';
-import type { BoardResources, OutlineNode } from './types';
+import type { BoardResources, FileId, OutlineNode } from './types';
 
-export type Included = { nodes: OutlineNode[]; text: string } | { error: string };
+/** An include as read (`id`: the file found), or why not. */
+export type Included = { id: FileId; nodes: OutlineNode[]; text: string } | { error: string };
+
+/** The key of an include in `BuilderData.includes`: a name means another
+ *  file in another including file. `from`: that file, null for the config. */
+export const includeKey = (from: FileId | null, name: string): string => (from ? `${pathOf(from)} > ${name}` : name);
+
+const pathOf = (id: FileId): string => id.slice('include:'.length);
 
 export class BuilderData {
+  /** By `includeKey`. */
   readonly includes = new SvelteMap<string, Included>();
   /** Per board id; null: it could not be read. */
   readonly boards = new SvelteMap<string, BoardResources | null>();
@@ -24,26 +32,26 @@ export class BuilderData {
 
   /** Read what `nodes` (the draft's top level) needs and is not read. */
   sync(includes: string[], boards: string[]): void {
-    for (const name of includes) this.loadInclude(name);
+    for (const name of includes) this.loadInclude(null, name);
     for (const b of boards) this.loadBoard(b);
   }
 
-  private loadInclude(name: string): void {
-    const k = `include:${name}`;
-    if (this.asked.has(k)) return;
-    this.asked.add(k);
+  private loadInclude(from: FileId | null, name: string): void {
+    const key = includeKey(from, name);
+    if (this.asked.has(`include:${key}`)) return;
+    this.asked.add(`include:${key}`);
     void (async () => {
       let v: Included;
       try {
-        const r = await this.session.api.read(k);
+        const r = await this.session.api.read(`include:${name}`, undefined, from ?? 'printer');
         const o = await this.session.api.outline(r.text, 'include');
-        v = 'nodes' in o ? { nodes: o.nodes, text: r.text } : { error: o.parse_error.message };
+        v = 'nodes' in o ? { id: r.info.id, nodes: o.nodes, text: r.text } : { error: o.parse_error.message };
       } catch (e) {
         v = { error: e instanceof Error ? e.message : String(e) };
       }
-      this.includes.set(name, v);
+      this.includes.set(key, v);
       // An include's own includes come before it.
-      if ('nodes' in v) for (const n of v.nodes) if (n.name === 'include' && argOf(n)) this.loadInclude(argOf(n)!);
+      if ('nodes' in v) for (const n of v.nodes) if (n.name === 'include' && argOf(n)) this.loadInclude(v.id, argOf(n)!);
     })();
   }
 
@@ -71,19 +79,23 @@ export function layersOf(own: OutlineNode[], includes: ReadonlyMap<string, Inclu
   const out: Layer[] = [];
   // eslint-disable-next-line svelte/prefer-svelte-reactivity -- local to the walk
   const seen = new Set<string>();
-  const walk = (nodes: OutlineNode[]) => {
+  const walk = (nodes: OutlineNode[], from: FileId | null) => {
     for (const n of nodes) {
       const name = n.name === 'include' ? argOf(n) : null;
-      if (!name || seen.has(name)) continue;
-      seen.add(name);
-      const inc = includes.get(name);
-      if (inc && 'nodes' in inc) {
-        walk(inc.nodes);
-        out.push({ from: name, nodes: inc.nodes });
-      }
+      const inc = name ? includes.get(includeKey(from, name)) : undefined;
+      if (!inc || !('nodes' in inc) || seen.has(inc.id)) continue;
+      seen.add(inc.id);
+      walk(inc.nodes, inc.id);
+      out.push({ from: pathOf(inc.id), nodes: inc.nodes });
     }
   };
-  walk(own);
+  walk(own, null);
   out.push({ from: null, nodes: own });
   return out;
+}
+
+/** The text of the included file a layer is from (`Layer.from`). */
+export function includeText(includes: ReadonlyMap<string, Included>, from: string): string | null {
+  for (const v of includes.values()) if ('id' in v && pathOf(v.id) === from) return v.text;
+  return null;
 }

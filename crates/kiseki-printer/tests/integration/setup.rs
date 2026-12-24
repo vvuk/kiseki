@@ -223,6 +223,7 @@ fn a_printer_written_through_the_api_comes_up_on_the_simulator() {
         SetupCall::Read(ReadParams {
             id: "printer".into(),
             backup: None,
+            from: None,
         }),
     )
     .unwrap();
@@ -457,6 +458,7 @@ fn writes_back_up_conflict_and_keep_the_newest_backups() {
         .read(&ReadParams {
             id: "include:parts/extra.kdl".into(),
             backup: Some(b.backups[0].name.clone()),
+            from: None,
         })
         .unwrap();
     assert_eq!(newest.text, format!("// {}\n", BACKUPS_KEPT));
@@ -503,6 +505,7 @@ fn file_ids_stay_inside_their_directories() {
         s.read(&ReadParams {
             id: id.into(),
             backup: None,
+            from: None,
         })
         .map(|r| r.text)
     };
@@ -548,6 +551,7 @@ fn file_ids_stay_inside_their_directories() {
         .read(&ReadParams {
             id: "printer".into(),
             backup: Some("../../printer.kdl".into()),
+            from: None,
         })
         .unwrap_err();
     assert_eq!(e.code, ErrorCode::BadRequest);
@@ -813,6 +817,7 @@ fn include_ids_do_not_alias_the_config_boards_or_data() {
             .read(&ReadParams {
                 id: id.into(),
                 backup: None,
+                from: None,
             })
             .unwrap_err();
         assert!(
@@ -1498,5 +1503,101 @@ fn a_draft_reads_from_the_shipped_configs_above() {
             .unwrap_or_else(|| panic!("{config}: {files:?}"));
         assert!(!f.writable, "{f:?}");
     }
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// An include of an included file is read as the loader finds it: beside
+/// the file that names it, in a deployed `configs/` too.
+#[test]
+fn an_include_is_read_from_the_file_that_names_it() {
+    let d = temp_dir("read-from");
+    let c = d.join("deploy/configs");
+    for child in ["boards", "macros", "machines", "printers"] {
+        std::fs::create_dir_all(c.join(child)).unwrap();
+    }
+    let home = d.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(c.join("macros/all.kdl"), "include \"printing.kdl\"\n").unwrap();
+    std::fs::write(c.join("macros/printing.kdl"), "// beside\n").unwrap();
+    std::fs::write(c.join("printers/base.kdl"), "// base\n").unwrap();
+    std::fs::write(d.join("secret.kdl"), "// secret\n").unwrap();
+    std::fs::write(home.join("printer.kdl"), "include \"macros/all.kdl\"\n").unwrap();
+    let s = Setup::new(
+        SetupOptions {
+            deploy: Some(d.join("deploy")),
+            config: home.join("printer.kdl"),
+            board_dirs: vec![],
+            include_dirs: vec![],
+            package: None,
+            data: d.join("data"),
+            fw_tool: false,
+            named: true,
+        },
+        Box::new(|c| c),
+    );
+    let read = |name: &str, from: &str| {
+        s.read(&ReadParams {
+            id: format!("include:{name}"),
+            backup: None,
+            from: Some(from.into()),
+        })
+    };
+    let all = read("macros/all.kdl", "printer").unwrap();
+    assert_eq!(all.info.id, "include:macros/all.kdl");
+    let p = read("printing.kdl", &all.info.id).unwrap();
+    assert_eq!(
+        (p.info.id.as_str(), p.text.as_str()),
+        ("include:macros/printing.kdl", "// beside\n")
+    );
+    let b = read("../printers/base.kdl", &all.info.id).unwrap();
+    assert_eq!(b.info.id, "include:printers/base.kdl");
+    // Not beside the config, and nothing outside the include directories.
+    assert_eq!(
+        read("printing.kdl", "printer").unwrap_err().code,
+        ErrorCode::NotFound
+    );
+    let code = |name: &str| read(name, "printer").unwrap_err().code;
+    assert_eq!(code("../secret.kdl"), ErrorCode::Refused);
+    assert_eq!(code("../absent.kdl"), ErrorCode::NotFound);
+    // The loader's file is outside: not the shipped one that a later
+    // directory has under that name.
+    std::fs::create_dir_all(d.join("macros")).unwrap();
+    std::fs::write(d.join("macros/all.kdl"), "// outside\n").unwrap();
+    let nested = Setup::new(
+        SetupOptions {
+            deploy: Some(d.join("deploy")),
+            config: home.join("printer.kdl"),
+            board_dirs: vec![],
+            include_dirs: vec![c.join("machines")],
+            package: None,
+            data: d.join("data"),
+            fw_tool: false,
+            named: true,
+        },
+        Box::new(|c| c),
+    );
+    let e = nested
+        .read(&ReadParams {
+            id: "include:../macros/all.kdl".into(),
+            backup: None,
+            from: Some("printer".into()),
+        })
+        .unwrap_err();
+    assert_eq!(e.code, ErrorCode::Refused, "{e}");
+    // `..` after a link leads beside the link's target, not beside the link.
+    std::fs::create_dir_all(d.join("else/deep")).unwrap();
+    std::fs::write(d.join("else/x.kdl"), "// else\n").unwrap();
+    std::fs::write(home.join("x.kdl"), "// home\n").unwrap();
+    std::os::unix::fs::symlink(d.join("else/deep"), home.join("link")).unwrap();
+    assert_eq!(code("link/../x.kdl"), ErrorCode::Refused);
+    let abs = d.join("secret.kdl").display().to_string();
+    assert_eq!(read(&abs, "printer").unwrap_err().code, ErrorCode::Refused);
+    // A user's file of the same id would be shown in its place: refused.
+    std::fs::create_dir_all(home.join("macros")).unwrap();
+    std::fs::write(home.join("macros/printing.kdl"), "// mine\n").unwrap();
+    assert_eq!(
+        read("printing.kdl", &all.info.id).unwrap_err().code,
+        ErrorCode::Refused
+    );
     let _ = std::fs::remove_dir_all(&d);
 }

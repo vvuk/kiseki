@@ -39,7 +39,7 @@
   import ComponentPage from './ComponentPage.svelte';
   import DocDialog from './DocDialog.svelte';
   import { componentKey, components, devicesOf, GUIDED, mergeLayers, newComponentText, propOf, str, type CatalogueEntry, type Component } from '../builder';
-  import { BuilderData, layersOf } from '../builder.svelte';
+  import { BuilderData, includeText, layersOf } from '../builder.svelte';
   import { checklist, type Action, type Marks as CheckMarks } from '../checklist';
   import { pickerFor, socketFacts, type PickContext } from '../pickers';
   import type { FormField } from '../form';
@@ -527,10 +527,7 @@
         own={openComp.path ? nodeAt(draft.nodes, openComp.path) : null}
         nodes={draft.nodes}
         text={draft.outlineText}
-        includeText={openComp.from ? (() => {
-          const v = bdata?.includes.get(openComp.from);
-          return v && 'text' in v ? v.text : null;
-        })() : null}
+        includeText={openComp.from && bdata ? includeText(bdata.includes, openComp.from) : null}
         {schema}
         {placed}
         facts={openFacts}

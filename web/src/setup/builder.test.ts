@@ -5,7 +5,8 @@
 import { describe, expect, it } from 'vitest';
 import { parseKdl } from './mock/kdl';
 import { axisText, catalogue, components, freeSocket, groupOf, mergeLayers, newComponentText, socketUses, stepperNodes, summaryOf, type BuildContext } from './builder';
-import { layersOf } from './builder.svelte';
+import { BuilderData, includeText, layersOf } from './builder.svelte';
+import type { Session } from './session.svelte';
 import printerSchema from './mock/fixtures/schema-printer.json';
 import skrMini from './mock/fixtures/board-resources-skr-mini.json';
 import type { BoardResources, OutlineNode, Schema } from './types';
@@ -36,7 +37,7 @@ axis "x" { position-min 0; position-max 200; endstop "main:X-STOP" trigger="low"
 
 describe('components', () => {
   const nodes = outline(CONFIG);
-  const merged = mergeLayers(schema, layersOf(nodes, new Map([['printers/base.kdl', { nodes: outline(BASE), text: BASE }]])));
+  const merged = mergeLayers(schema, layersOf(nodes, new Map([['printers/base.kdl', { id: 'include:printers/base.kdl', nodes: outline(BASE), text: BASE }]])));
 
   it('groups every top-level node, unknown ones too', () => {
     const cs = components(merged, new Map());
@@ -68,8 +69,32 @@ describe('components', () => {
 
   it('a remove takes an included node out', () => {
     const own = outline('include "printers/base.kdl"\nremove stepper "stepper-y"\n');
-    const m = mergeLayers(schema, layersOf(own, new Map([['printers/base.kdl', { nodes: outline(BASE), text: BASE }]])));
+    const m = mergeLayers(schema, layersOf(own, new Map([['printers/base.kdl', { id: 'include:printers/base.kdl', nodes: outline(BASE), text: BASE }]])));
     expect(m.some((x) => x.name === 'stepper' && x.arg === 'stepper-y')).toBe(false);
+  });
+
+  it('an include’s own include is read from the file that names it', async () => {
+    const files: Record<string, [string, string]> = {
+      'printer include:macros/all.kdl': ['include:macros/all.kdl', 'include "printing.kdl"\n'],
+      'include:macros/all.kdl include:printing.kdl': ['include:macros/printing.kdl', 'fan "part"\n'],
+    };
+    const api = {
+      read: async (id: string, _backup: undefined, from: string) => {
+        const f = files[`${from} ${id}`];
+        if (!f) throw new Error('not there');
+        return { info: { id: f[0] }, text: f[1] };
+      },
+      outline: async (t: string) => ({ nodes: outline(t) }),
+    };
+    const b = new BuilderData({ api } as unknown as Session);
+    b.sync(['macros/all.kdl'], []);
+    await expect.poll(() => b.includes.size).toBe(2);
+    const layers = layersOf(outline('include "macros/all.kdl"\n'), b.includes);
+    expect(layers.map((l) => l.from)).toEqual(['macros/printing.kdl', 'macros/all.kdl', null]);
+    expect(includeText(b.includes, layers[0].from!)).toBe('fan "part"\n');
+    // The same name in the config itself is another file.
+    b.sync(['printing.kdl'], []);
+    await expect.poll(() => b.includes.get('printing.kdl')).toEqual({ error: 'not there' });
   });
 
   it('marks come from this file’s diagnostics', () => {

@@ -712,6 +712,60 @@ impl Setup {
         ))
     }
 
+    /// The file that `id`, `include:<name as written>`, means in the file
+    /// `from`: the one the loader reads, or an error, never another file.
+    /// One without an include id of its own (outside the directories this
+    /// page reads) is refused.
+    fn resolve_from(&self, id: &str, from: &str) -> Result<Target, ApiError> {
+        let Some(name) = id.strip_prefix("include:") else {
+            return Err(err(
+                ErrorCode::BadRequest,
+                format!("`{id}`: `from` goes with an `include:` id"),
+            ));
+        };
+        // The loader takes the config's directory as named, before a
+        // symbolic link of the file itself is followed.
+        let dir = if from == "printer" {
+            self.dir.clone()
+        } else {
+            let f = self.resolve(from)?;
+            f.path.parent().map(Path::to_path_buf).unwrap_or_default()
+        };
+        let places = self.options(Default::default()).include_places(&dir);
+        let found = kiseki_config::search::include_file_in(name, &places, &|p| p.is_file())
+            .map_err(|e| match e {
+                kiseki_config::search::NotFound::Absolute => err(
+                    ErrorCode::Refused,
+                    format!("`{name}`: an include is a relative path"),
+                ),
+                kiseki_config::search::NotFound::Places(_) => err(
+                    ErrorCode::NotFound,
+                    format!("not in {}, nor in an include directory", dir.display()),
+                ),
+            })?;
+        let Some(fid) = self.id_of(&found).filter(|i| i.starts_with("include:")) else {
+            return Err(err(
+                ErrorCode::Refused,
+                format!("`{name}` is outside the directories this page reads"),
+            ));
+        };
+        let t = self.resolve(&fid)?;
+        // An id folds `..` by name and takes the first directory that has
+        // the file; the loader's file may be another one.
+        let real = |p: &Path| std::fs::canonicalize(p).ok();
+        if real(&found).is_none() || real(&found) != real(&t.path) {
+            return Err(err(
+                ErrorCode::Refused,
+                format!(
+                    "{}: this page cannot show it, `{fid}` is {}",
+                    found.display(),
+                    t.path.display()
+                ),
+            ));
+        }
+        Ok(t)
+    }
+
     /// A file's [`ConfigFile`], reading it for its size and hash.
     fn info(&self, t: &Target) -> ConfigFile {
         let bytes = std::fs::read(&t.path).ok();
@@ -825,7 +879,10 @@ impl Setup {
 
     /// `setup.read`.
     pub fn read(&self, p: &ReadParams) -> Result<ReadResult, ApiError> {
-        let t = self.resolve(&p.id)?;
+        let t = match &p.from {
+            Some(from) => self.resolve_from(&p.id, from)?,
+            None => self.resolve(&p.id)?,
+        };
         let text = match &p.backup {
             Some(name) => {
                 if !backup_name_ok(name) {

@@ -186,8 +186,12 @@ export class MockSetupApi implements SetupApi {
     return this.wait(() => this.files_());
   }
 
-  read(id: FileId, backup?: string): Promise<ReadResult> {
+  read(id: FileId, backup?: string, from?: FileId): Promise<ReadResult> {
     return this.wait(() => {
+      // Beside the including file first.
+      const dir = from?.startsWith('include:') ? from.slice(0, from.lastIndexOf('/') + 1) : '';
+      const beside = dir + id.slice('include:'.length);
+      if (dir && this.store.has(beside)) id = beside;
       const f = this.file(id);
       if (backup !== undefined) {
         const b = (this.backupStore.get(id) ?? []).find((x) => x.name === backup);

@@ -97,7 +97,7 @@ describe('checklist rules', () => {
 
   it('sees nodes an include defines', () => {
     const inc = 'kinematics "cartesian" { max-velocity 1; max-accel 1; }\n';
-    const ctx = ctxOf(`${DEV}include "printers/k.kdl"\n`, new Map([['printers/k.kdl', { nodes: outline(inc), text: inc }]]));
+    const ctx = ctxOf(`${DEV}include "printers/k.kdl"\n`, new Map([['printers/k.kdl', { id: 'include:printers/k.kdl', nodes: outline(inc), text: inc }]]));
     expect(state(checklist(ctx, new Map(), { formatVersion: true })).kinematics).toBe('ok');
   });
 });

@@ -332,6 +332,11 @@ pub struct ReadParams {
     /// A backup's name (`setup.backups`) to read instead of the file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backup: Option<String>,
+    /// The id of the file whose `include` names `id`: `id` is then
+    /// `include:<name as written there>` (`..` allowed), looked for as the
+    /// loader does, and the result's `info.id` is the id of the file found.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
 }
 
 /// `setup.read`'s result.

@@ -31,8 +31,9 @@ import type {
 export interface SetupApi {
   state(): Promise<SetupState>;
   files(): Promise<FileInfo[]>;
-  /** A file, or one of its backups (`backup`: a name from `backups`). */
-  read(id: FileId, backup?: string): Promise<ReadResult>;
+  /** A file, or one of its backups (`backup`: a name from `backups`).
+   *  `from`: the file whose `include` names `id` (`include:<as written>`). */
+  read(id: FileId, backup?: string, from?: FileId): Promise<ReadResult>;
   validate(target: FileId, drafts: Record<FileId, string>): Promise<ValidateResult>;
   write(id: FileId, text: string, baseHash: string | null, allowErrors?: boolean): Promise<WriteResult>;
   remove(id: FileId, baseHash: string | null): Promise<void>;
@@ -111,8 +112,8 @@ export class WsSetupApi implements SetupApi {
   async files(): Promise<FileInfo[]> {
     return (await this.c<{ files: FileInfo[] }>('setup.files', {})).files;
   }
-  read(id: FileId, backup?: string): Promise<ReadResult> {
-    return this.c('setup.read', backup === undefined ? { id } : { id, backup });
+  read(id: FileId, backup?: string, from?: FileId): Promise<ReadResult> {
+    return this.c('setup.read', { id, ...(backup === undefined ? {} : { backup }), ...(from === undefined ? {} : { from }) });
   }
   validate(target: FileId, drafts: Record<FileId, string>): Promise<ValidateResult> {
     return this.c('setup.validate', { target, drafts });

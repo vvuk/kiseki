@@ -62,6 +62,7 @@ describe('setup API client', () => {
       [api.reload(), 'config.reload', {}],
       [api.state(), 'setup.state', {}],
       [api.files(), 'setup.files', {}],
+      [api.read('include:b.kdl', undefined, 'include:m/a.kdl'), 'setup.read', { id: 'include:b.kdl', from: 'include:m/a.kdl' }],
     ];
     const reqs = sock.sent.filter((r) => r.method !== 'subscribe');
     expect(reqs.map((r) => [r.method, r.params])).toEqual(calls.map(([, m, p]) => [m, p]));
