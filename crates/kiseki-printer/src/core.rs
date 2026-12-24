@@ -3380,18 +3380,35 @@ fn log_page(s: &Shared, p: &LogGetParams) -> LogResult {
     }
 }
 
-/// Whether two loaded configs are the same printer: everything but the
-/// warnings (whose positions move with comments and blank lines) compared
-/// through `Debug` (`PrinterConfig` has no `PartialEq`), without the board
-/// files' `origins` maps (where each board item was written: diagnostics
-/// only, and a `HashMap`, whose order differs between two loads). Errs
+/// The state's `config` after a reload whose file loads with `warnings`.
+/// Returns the structured diagnostics.
+fn config_loaded(s: &Shared, warnings: Vec<String>) -> Vec<kiseki_api::setup::Diagnostic> {
+    let diagnostics = s
+        .setup
+        .as_ref()
+        .map(|x| x.status().diagnostics)
+        .unwrap_or_default();
+    let mut c = lock(&s.config);
+    c.ok = true;
+    c.errors = warnings;
+    c.kind = kiseki_api::setup::ConfigKind::Ok;
+    c.diagnostics.clone_from(&diagnostics);
+    diagnostics
+}
+
+/// Whether two loaded configs are the same printer: compared through
+/// `Debug` (`PrinterConfig` has no `PartialEq`), without what only
+/// diagnostics use: the warnings and the positions, which move with comments, blank lines and the length of a
+/// value (each `Origin` and `Spots`, and the board files' `origins` maps,
+/// `HashMap`s whose order differs between two loads). A macro's line
+/// numbers do count: the running machine reports them. Errs
 /// towards "changed", which only costs a session restart: when the text
 /// cannot be cut cleanly the configs count as different.
 fn same_config(a: &PrinterConfig, b: &PrinterConfig) -> bool {
     let text = |c: &PrinterConfig| {
         let mut c = c.clone();
         c.warnings.clear();
-        without_maps(&format!("{c:?}"), " origins: {")
+        without_blocks(&format!("{c:?}"), POSITIONS)
     };
     match (text(a), text(b)) {
         (Some(x), Some(y)) => x == y,
@@ -3399,16 +3416,19 @@ fn same_config(a: &PrinterConfig, b: &PrinterConfig) -> bool {
     }
 }
 
-/// `text` without every `{...}` that follows `key` (which ends in the
-/// opening brace). Aware of the string literals `Debug` prints (quotes
+/// What `Debug` prints before a block of positions.
+const POSITIONS: &[&str] = &[" origins: {", "Origin {", "Spots {"];
+
+/// `text` without every `{...}` that follows one of `keys` (each ends in
+/// the opening brace). Aware of the string literals `Debug` prints (quotes
 /// escaped inside), so a brace or the key itself inside a user string
 /// counts for nothing. `None` when the text is not cleanly cut (an
 /// unterminated string or an unbalanced brace).
-fn without_maps(text: &str, key: &str) -> Option<String> {
+fn without_blocks(text: &str, keys: &[&str]) -> Option<String> {
     let mut out = String::with_capacity(text.len());
     let mut in_str = false;
     let mut esc = false;
-    // Brace depth inside a map being skipped (0: not skipping).
+    // Brace depth inside a block being skipped (0: not skipping).
     let mut depth = 0usize;
     let mut i = 0;
     while i < text.len() {
@@ -3423,8 +3443,10 @@ fn without_maps(text: &str, key: &str) -> Option<String> {
             } else if ch == '"' {
                 in_str = false;
             }
-        } else if depth == 0 && rest.starts_with(key) {
-            // The key's last character is the brace that opens the map.
+        } else if depth == 0
+            && let Some(key) = keys.iter().find(|k| rest.starts_with(**k))
+        {
+            // The key's last character is the brace that opens the block.
             depth = 1;
             i += key.len();
             continue;
@@ -6396,6 +6418,10 @@ impl CommandThread {
             s.event(Level::Info, "config reload: unchanged");
             // A host that was given up is tried again.
             ext::supervise_all(&s, &new.plugins);
+            // The same printer; its positions may have moved, in the
+            // warnings the state shows too.
+            self.cfg = Some(new);
+            config_loaded(&s, warnings);
             return to_value(&ReloadResult {
                 outcome: ReloadOutcome::Unchanged,
                 errors: Vec::new(),
@@ -6417,18 +6443,7 @@ impl CommandThread {
         *lock(&s.statics) = Arc::new(model::Statics::of(Some(&new)));
         self.reload_plugins(&new);
         self.cfg = Some(new);
-        let diagnostics = s
-            .setup
-            .as_ref()
-            .map(|x| x.status().diagnostics)
-            .unwrap_or_default();
-        {
-            let mut c = lock(&s.config);
-            c.ok = true;
-            c.errors = warnings.clone();
-            c.kind = kiseki_api::setup::ConfigKind::Ok;
-            c.diagnostics = diagnostics.clone();
-        }
+        let diagnostics = config_loaded(&s, warnings.clone());
         s.config_ok.store(true, Ordering::SeqCst);
         lock(&s.live).last_error = None;
         self.it = Interpreter {
@@ -7731,25 +7746,25 @@ fn gcode_error(m: &Machine, e: &GcodeError) -> ApiError {
 
 #[cfg(test)]
 mod tests {
-    use super::{same_config, without_maps};
+    use super::{same_config, without_blocks};
     use kiseki_config::{LoadOptions, PrinterConfig};
     use std::path::{Path, PathBuf};
 
-    const KEY: &str = " origins: {";
+    const KEY: &[&str] = &[" origins: {"];
 
     #[test]
     fn maps_after_the_key_are_left_out() {
         assert_eq!(
-            without_maps(
+            without_blocks(
                 "a { origins: {(x): O { l: 1 }, (y): O { l: 2 }} }, b: 1",
                 KEY
             )
             .as_deref(),
             Some("a { }, b: 1")
         );
-        assert_eq!(without_maps("no maps", KEY).as_deref(), Some("no maps"));
+        assert_eq!(without_blocks("no maps", KEY).as_deref(), Some("no maps"));
         assert_eq!(
-            without_maps("o origins: {1} x origins: {2}", KEY).as_deref(),
+            without_blocks("o origins: {1} x origins: {2}", KEY).as_deref(),
             Some("o x")
         );
     }
@@ -7759,12 +7774,12 @@ mod tests {
         // A string that holds the key, an unbalanced brace and a quote.
         let t = r#"P { file: "a origins: {\" }", n: 1 }, m { origins: {"}": 1} }"#;
         assert_eq!(
-            without_maps(t, KEY).as_deref(),
+            without_blocks(t, KEY).as_deref(),
             Some(r#"P { file: "a origins: {\" }", n: 1 }, m { }"#)
         );
         // Unbalanced or unterminated: not cleanly cut.
-        assert_eq!(without_maps("a { origins: {{1}", KEY), None);
-        assert_eq!(without_maps("a \"open", KEY), None);
+        assert_eq!(without_blocks("a { origins: {{1}", KEY), None);
+        assert_eq!(without_blocks("a \"open", KEY), None);
     }
 
     fn config() -> PrinterConfig {
@@ -7776,6 +7791,62 @@ mod tests {
             },
         )
         .unwrap()
+    }
+
+    /// Text that moves (a comment, a longer line) is no change. A value is:
+    /// an edit of one digit moves nothing, so whatever it changes in the
+    /// uncut text must count.
+    #[test]
+    fn positions_are_no_change() {
+        let dir = std::env::temp_dir().join(format!("kiseki-same-config-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let text =
+            std::fs::read_to_string(root.join("configs/printers/ender3-skr-mini-test-fixture.kdl"))
+                .unwrap();
+        let load = |text: &str| {
+            let file = dir.join("p.kdl");
+            std::fs::write(&file, text).unwrap();
+            let opts = LoadOptions {
+                board_dirs: vec![root.join("configs/boards")],
+                ..Default::default()
+            };
+            PrinterConfig::load(&file, &opts)
+        };
+        let was = "hysteresis 2;";
+        assert!(text.contains(was));
+        let a = load(&text).unwrap();
+        let moved = text
+            .replacen("\naxis \"x\"", "\n// a comment\n\naxis \"x\"", 1)
+            .replacen(was, "  hysteresis   2;", 1);
+        assert_ne!(moved.len(), text.len());
+        assert!(same_config(&a, &load(&moved).unwrap()));
+        let uncut = |c: &PrinterConfig| {
+            let mut c = c.clone();
+            c.warnings.clear();
+            without_blocks(&format!("{c:?}"), KEY).unwrap()
+        };
+        let before = uncut(&a);
+        let mut changed = 0;
+        let mut start = 0;
+        for line in text.split_inclusive('\n') {
+            // The line's last digit outside a comment.
+            let code = line.split("//").next().unwrap_or_default();
+            if let Some(i) = code.rfind(|c: char| c.is_ascii_digit()) {
+                let i = start + i;
+                let digit = if &text[i..=i] == "1" { "2" } else { "1" };
+                let edited = format!("{}{digit}{}", &text[..i], &text[i + 1..]);
+                if let Ok(b) = load(&edited)
+                    && uncut(&b) != before
+                {
+                    changed += 1;
+                    assert!(!same_config(&a, &b), "missed: {line}");
+                }
+            }
+            start += line.len();
+        }
+        assert!(changed > 40, "{changed}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -531,7 +531,9 @@ program.
 
 `ks reload`, or SIGHUP, reads the config file again.
 
-* If the file is unchanged, nothing happens.
+* If no setting changed, nothing happens: homing and temperatures stay.
+  Comments and layout do not count, except that an edit which moves a
+  `gcode-macro` to other lines is a change.
 * If it does not load, the errors are printed and the running printer is
   not touched. `ks reload` exits 1.
 * If it changed, the session ends as for `reconnect`, which releases the

@@ -1210,7 +1210,9 @@ SIGHUP's reload still waits in the queue, further SIGHUPs add nothing
 (it reads the file as it is when it runs), so a burst of signals queues
 one reload.
 
-* An unchanged file does nothing.
+* A file whose settings are unchanged leaves the session alone. Positions
+  do not count (`same_config`), except a macro's line numbers, which the
+  running machine reports.
 * A file that does not load changes nothing; the errors are answered.
 * A changed file ends the session through the reconnect path and starts
   a new one with the new config.
