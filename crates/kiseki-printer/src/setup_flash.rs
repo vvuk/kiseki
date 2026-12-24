@@ -8,7 +8,7 @@
 //!
 //! * Which devices: a device of the printer config **on disk** whose
 //!   method, as `ks-fw` chooses it, is one the tool drives without a
-//!   person: Katapult over USB or CAN and the RP2040 ROM bootloader
+//!   person: Katapult over USB, CAN or a UART and the RP2040 ROM bootloader
 //!   ([`DRIVEN`]); the board is found by its device id and its identity
 //!   checked by the tool. A debug probe (wiring, the heaters stay on), a
 //!   UF2 copy (a mounted drive), an SD card and a board without a method
@@ -71,7 +71,12 @@ use std::time::{Duration, Instant};
 /// The methods the daemon runs `ks-fw flash` for: the tool finds the
 /// board by its id and checks its identity, so `--yes` is the only answer
 /// it needs.
-pub const DRIVEN: [&str; 3] = ["katapult-usb", "katapult-can", "rp2040-rom"];
+pub const DRIVEN: [&str; 4] = [
+    "katapult-usb",
+    "katapult-can",
+    "katapult-uart",
+    "rp2040-rom",
+];
 
 /// A heater reading above this refuses a flash (°C; decision 8's
 /// recommendation).
@@ -841,6 +846,8 @@ pub fn plan_method(plan: &str) -> Option<&'static str> {
         .trim_start();
     Some(if v.starts_with("katapult over CAN") {
         "katapult-can"
+    } else if v.starts_with("katapult over UART") {
+        "katapult-uart"
     } else if v.starts_with("katapult (") && v.contains("USB") {
         "katapult-usb"
     } else if v.starts_with("rp2040-rom (") {
@@ -1498,10 +1505,12 @@ mod tests {
         let rp =
             "flash plan for eddy:\n  method        rp2040-rom (bootloader none, RP2040 on USB)\n";
         let can = "flash plan for tool:\n  method        katapult over CAN (bootloader katapult, CAN link)\n";
+        let uart = "flash plan for main:\n  method        katapult over UART (bootloader katapult, UART link)\n";
         let probe = "flash plan for main:\n  method        probe-rs (a debug probe)\n";
         assert_eq!(plan_method(usb), Some("katapult-usb"));
         assert_eq!(plan_method(rp), Some("rp2040-rom"));
         assert_eq!(plan_method(can), Some("katapult-can"));
+        assert_eq!(plan_method(uart), Some("katapult-uart"));
         assert_eq!(plan_method(probe), Some(""));
         assert_eq!(plan_method("board: x\n"), None);
     }

@@ -129,6 +129,10 @@ impl Env {
     /// Start a daemon (`name`: its socket and data directory); returns
     /// its index in `children` and its socket.
     fn daemon(&mut self, cfg: &Path, name: &str) -> (usize, PathBuf) {
+        self.daemon_with(cfg, name, &[])
+    }
+
+    fn daemon_with(&mut self, cfg: &Path, name: &str, args: &[&str]) -> (usize, PathBuf) {
         let sock = self.dir.join(format!("{name}.sock"));
         let child = Command::new(env!("CARGO_BIN_EXE_ks-printer"))
             .current_dir(root())
@@ -141,6 +145,7 @@ impl Env {
             .arg(&sock)
             .arg("--data")
             .arg(self.dir.join(format!("{name}-data")))
+            .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -444,6 +449,103 @@ fn the_owner_keeps_its_printer_through_reconnect_and_loses_it_only_by_exiting() 
     );
 }
 
+/// A flash from the daemon: the tool, another process, can lock the board
+/// while it runs, and the daemon owns it again afterwards, whether the
+/// flash succeeded or was refused.
+#[test]
+fn a_flash_hands_the_board_to_the_tool_and_takes_it_back() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mut env = Env::new("flash");
+    let link = env.dir.join("ttyKISEKI0");
+    let (cfg_path, cfg) = env.config(&link);
+    let (sim, links) = SimPrinter::spawn(
+        &cfg,
+        &SimOptions {
+            pty: true,
+            start: Some([100.0, 100.0, 10.0]),
+            ..SimOptions::default()
+        },
+    )
+    .unwrap();
+    drop(links);
+    std::os::unix::fs::symlink(sim.pty_path(0).unwrap(), &link).unwrap();
+    env.sim = Some(sim);
+
+    // The stand-in tool, but a flash first takes every device lock as
+    // ks-fw does, and is refused as ks-fw is when one is held.
+    let tool = env.dir.join("ks-fw");
+    let standin = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fw-standin.sh");
+    std::fs::write(
+        &tool,
+        format!(
+            r#"#!/bin/sh
+case "$*" in *--yes*)
+    n=0
+    for l in "$KISEKI_LOCK_DIR"/*.lock; do
+        n=$((n + 1))
+        if ! flock -n "$l" true; then
+            echo "error: main is owned by $(cat "$l")" >&2
+            echo "Nothing was touched." >&2
+            exit 2
+        fi
+    done
+    echo "locks free: $n"
+esac
+exec sh '{}' "$@"
+"#,
+            standin.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let (i, sock) = env.daemon_with(&cfg_path, "a", &["--fw-tool", tool.to_str().unwrap()]);
+    let pid = env.children[i].id();
+    let mut a = Conn::open(&sock);
+    let ready = |a: &mut Conn| {
+        wait_until(
+            "idle with every heater read",
+            Duration::from_secs(30),
+            || {
+                let s = a.state();
+                s["summary"] == "idle"
+                    && s["heaters"]
+                        .as_array()
+                        .is_some_and(|h| h.iter().all(|h| h["temp"].is_number()))
+            },
+        );
+    };
+    let mode = env.dir.join("a-data/fw-standin.mode");
+    for (m, want) in [("ok", "ok"), ("refuse", "refused")] {
+        ready(&mut a);
+        std::fs::write(&mode, m).unwrap();
+        let p = a.call("setup.flash.plan", Some(json!({"device": "main"})));
+        let hash = p["result"]["plan_hash"].clone();
+        assert!(hash.is_string(), "{p}");
+        let r = a.call(
+            "setup.flash.start",
+            Some(json!({"device": "main", "plan_hash": hash})),
+        );
+        assert!(r.get("error").is_none_or(Value::is_null), "{r}");
+        let mut j = Value::Null;
+        wait_until("the flash ends", Duration::from_secs(60), || {
+            j = a.call("setup.flash.job", Some(json!({"since": 0})))["result"].clone();
+            j["job"]["state"] != "running"
+        });
+        assert_eq!(j["job"]["state"], want, "{j}");
+        let lines = j["lines"].to_string();
+        assert!(
+            lines.contains("locks free: ") && !lines.contains("locks free: 0"),
+            "{j}"
+        );
+        // The board is the daemon's again.
+        ready(&mut a);
+        let o = env.dev(&["--serial", link.to_str().unwrap(), "identify"]);
+        assert!(!o.status.success());
+        assert!(in_use_by(&stderr(&o), pid, "ks-printer"), "{}", stderr(&o));
+    }
+}
+
 /// Helper run as a separate process by
 /// `the_daemon_keeps_a_usb_board_while_absent_and_across_re_enumeration`:
 /// another program opening a serial node by path.
@@ -529,7 +631,7 @@ fn the_daemon_keeps_a_usb_board_while_absent_and_across_re_enumeration() {
     let node0 = s0.name().unwrap();
     let node0_lock = locks.join(kiseki_link::owner::serial_lock_name(&node0).unwrap());
     std::os::unix::fs::symlink(&node0, &entry).unwrap();
-    let mut source = kiseki_printer::real_source(kiseki_machine::OpenOptions::default());
+    let (mut source, held) = kiseki_printer::real_source(kiseki_machine::OpenOptions::default());
     let links = source(&cfg, &kiseki_host::can_discovery::Progress::new(|_| {})).unwrap();
     assert!(foreign_locked(&id_lock) && foreign_locked(&node0_lock));
 
@@ -570,7 +672,23 @@ fn the_daemon_keeps_a_usb_board_while_absent_and_across_re_enumeration() {
     // The daemon's retry takes the board under its new node.
     let links = source(&cfg, &kiseki_host::can_discovery::Progress::new(|_| {})).unwrap();
     assert_eq!(links.links.len(), 1);
+    // A release waits for an open link, and says what is still held.
+    let clock = kiseki_time::Clock::real();
+    let e = held.release(&clock, Duration::from_millis(50)).unwrap_err();
+    assert!(e.iter().any(|l| Path::new(l) == id_lock), "{e:?}");
     drop(links);
+    assert!(!foreign_locked(&id_lock), "nothing keeps it now");
+    // With no session either: a failed attempt keeps the lock, the release
+    // frees it, the next attempt takes it again.
+    std::fs::remove_file(&entry).unwrap();
+    let progress = kiseki_host::can_discovery::Progress::new(|_| {});
+    assert!(source(&cfg, &progress).is_err());
+    assert!(foreign_locked(&id_lock));
+    held.release(&clock, Duration::from_secs(5)).unwrap();
+    assert!(!foreign_locked(&id_lock), "released for a flash");
+    assert!(source(&cfg, &progress).is_err());
+    assert!(foreign_locked(&id_lock), "taken again");
+    drop(held);
     drop(source);
     assert!(!foreign_locked(&id_lock), "released when the owner goes");
     drop(s0);

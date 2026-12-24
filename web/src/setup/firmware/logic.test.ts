@@ -95,6 +95,9 @@ describe('flashing by hand', () => {
     expect(can.needs[0]).toContain('(1 Mbit/s)');
     expect(can.needs[0]).toContain('sudo ip link set can0 up type can bitrate 1000000');
     expect(can.more[0].command).toBe(`${base} --katapult-uuid <uuid> --yes`);
+    const uart = methodGuide(st, main, { id: 'katapult-uart', auto: true });
+    expect(uart).toMatchObject({ title: 'Katapult over a UART', command: base });
+    expect(uart.more[0].command).toBe(`${base} --port <path> --yes`);
     const rom = methodGuide(st, eddy, eddy.methods[0]);
     expect(rom).toMatchObject({ title: 'RP2040 ROM bootloader', command: flashBase(st, eddy) });
     expect(methodGuide(st, eddy, eddy.methods[1]).command).toBe(`${flashBase(st, eddy)} --uf2-dir /media/you/RPI-RP2`);
@@ -123,7 +126,7 @@ describe('flashing by hand', () => {
     expect(probe).toContain('stays on');
     expect(probe).toContain('off first');
     expect(probe).not.toContain('turns its heaters off');
-    for (const id of ['katapult-usb', 'katapult-can', 'rp2040-rom']) {
+    for (const id of ['katapult-usb', 'katapult-can', 'katapult-uart', 'rp2040-rom']) {
       expect(heaterStep({ id })).toBe('The board resets into its bootloader, which turns its heaters off.');
     }
     expect(heaterStep({ id: 'uf2-copy' })).toContain('BOOTSEL');

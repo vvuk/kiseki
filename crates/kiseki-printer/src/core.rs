@@ -239,6 +239,9 @@ pub struct DaemonOptions {
     pub config: Result<PrinterConfig, Vec<String>>,
     /// Where the links come from.
     pub source: LinkSource,
+    /// The device locks `source` keeps between sessions, which a flash
+    /// job releases. `None`: it keeps none (a simulator).
+    pub locks: Option<crate::DeviceLocks>,
     /// The G-code directory.
     pub gcode_dir: PathBuf,
     /// Machine options.
@@ -299,6 +302,7 @@ impl DaemonOptions {
             config_file: String::new(),
             config,
             source,
+            locks: None,
             gcode_dir: gcode_dir.into(),
             machine: MachineOptions::default(),
             unknown: UnknownPolicy::Harmless,
@@ -1603,6 +1607,7 @@ impl Daemon {
             config_file,
             config,
             source,
+            locks,
             gcode_dir,
             machine,
             unknown,
@@ -1926,6 +1931,7 @@ impl Daemon {
                     on_close: None,
                     cfg,
                     source,
+                    locks,
                     mopts: machine,
                     retry,
                     loader: reload,
@@ -5278,6 +5284,8 @@ struct CommandThread {
     /// The config every bring-up starts from (`None`: `config-error`).
     cfg: Option<PrinterConfig>,
     source: LinkSource,
+    /// [`DaemonOptions::locks`].
+    locks: Option<crate::DeviceLocks>,
     mopts: MachineOptions,
     retry: Option<Duration>,
     /// Loads the config again for `config.reload`.

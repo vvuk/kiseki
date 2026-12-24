@@ -173,6 +173,14 @@ export function methodGuide(s: FirmwareStatus, d: FwDevice, m: FlashMethod): Met
         command: base,
         more: [{ text: 'A board already waiting in Katapult is named by its Katapult UUID:', command: `${base} --katapult-uuid <uuid> --yes` }],
       });
+    case 'katapult-uart':
+      return g({
+        title: 'Katapult over a UART',
+        doc: `${DOC}#katapult-over-a-uart`,
+        needs: ["Katapult installed on the board, and the board on the serial port of the config's link line."],
+        command: base,
+        more: [{ text: "A board already waiting in Katapult is found by itself; naming the port of the config's link line answers the question:", command: `${base} --port <path> --yes` }],
+      });
     case 'rp2040-rom':
       return g({
         title: 'RP2040 ROM bootloader',

@@ -314,15 +314,7 @@ pub fn methods(
     match (bootloader, link) {
         ("katapult", LinkClass::Usb) => out.push(m("katapult-usb", true)),
         ("katapult", LinkClass::Can) => out.push(m("katapult-can", true)),
-        ("katapult", LinkClass::Uart) => {
-            // The daemon holds the device's UART while it runs it, so the
-            // flash is `ks-fw flash` with the daemon stopped.
-            none = Some(
-                "Katapult on a UART link: stop the daemon and flash with `ks-fw flash` on the printer's host \
-                 (the daemon holds the port)"
-                    .to_string(),
-            );
-        }
+        ("katapult", LinkClass::Uart) => out.push(m("katapult-uart", true)),
         ("none", LinkClass::Usb) if rp2040 => {
             out.push(m("rp2040-rom", true));
             out.push(m("uf2-copy", false));
@@ -526,8 +518,8 @@ mod tests {
         assert_eq!(ids(&m), [("probe-rs", false)]);
         assert!(none.unwrap().contains("SD card"));
         let (m, none) = methods("katapult", LinkClass::Uart, "STM32F103RC", false, false);
-        assert!(m.is_empty());
-        assert!(none.unwrap().contains("UART"));
+        assert_eq!(ids(&m), [("katapult-uart", true)]);
+        assert!(none.is_none());
     }
 
     #[test]

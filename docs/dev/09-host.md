@@ -160,7 +160,12 @@ files are in `$KISEKI_LOCK_DIR`, or `/run/lock/kiseki` for root, or
 `$XDG_RUNTIME_DIR/kiseki`. All devices of a config are claimed before
 any is opened. A second daemon or `ks-device` is refused before it sends
 a byte. The kernel drops the lock when its owner exits, so no stale lock
-is ever left behind.
+is ever left behind. The daemon keeps the locks while it has no session,
+so that a board stays its own between two attempts to connect. Only a
+flash from the Setup page releases them: all of them, once the session has
+ended, because `ks-fw` is another process and claims the board itself. The
+bring-up after the flash takes them again, or a later retry if a device
+named by `path=` is missing at that moment.
 
 **Liveness.** Each device halts when its host-loss timer runs out
 ([chapter 3](03-wire-protocol.md)). The machine keeps the timer running

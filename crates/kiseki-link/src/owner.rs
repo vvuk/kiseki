@@ -824,6 +824,14 @@ fn held_by_us(held: &[(PathBuf, Weak<Held>)], lock: &Path) -> Option<Arc<Held>> 
         .and_then(|(_, w)| w.upgrade())
 }
 
+/// Whether this process holds the lock file `lock`, through any handle.
+pub fn held_here(lock: &Path) -> bool {
+    HELD.lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .iter()
+        .any(|(p, w)| p == lock && w.strong_count() > 0)
+}
+
 /// Create the lock directory if missing, then check it (always: an
 /// existing path is never trusted), `0755`: only its creator's processes
 /// use it (root's `/run/lock/kiseki`, a user's `$KISEKI_LOCK_DIR`).

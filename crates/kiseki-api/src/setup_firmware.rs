@@ -146,8 +146,8 @@ pub struct FwDevice {
 /// A way to flash one device.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FlashMethod {
-    /// `katapult-usb`, `katapult-can`, `rp2040-rom`, `uf2-copy`,
-    /// `probe-rs`.
+    /// `katapult-usb`, `katapult-can`, `katapult-uart`, `rp2040-rom`,
+    /// `uf2-copy`, `probe-rs`.
     pub id: String,
     /// `ks-fw`'s own choice for this board and link (else an
     /// alternative, named with `--flash-method` or a flag).

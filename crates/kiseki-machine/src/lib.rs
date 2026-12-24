@@ -112,7 +112,7 @@ pub use guard::{
 pub use history::{NoPosition, PastMotor, PastPosition};
 pub use homing::{Approach, HomingReport};
 pub use idle::BusyHold;
-pub use kiseki_link::owner::Ownership;
+pub use kiseki_link::owner::{Ownership, held_here};
 pub use machine::{
     AbortHold, ActionCheck, ActionSet, AdvanceLimits, BAUD_NOTE_PPM, BAUD_REFUSE_PPM, Calibration,
     ClearedFault, DeviceEnd, DeviceStatus, DrainTicket, EndstopStatus, FORCE_MOVE_SPEED,

@@ -78,8 +78,8 @@ The page shows the tool's output and the outcome, and closing the page does
 not stop the flash.
 
 The button is disabled, with the reason, for a board the daemon cannot flash
-by itself: one on a UART or behind a debug probe, or one whose image is
-neither saved nor can be built here. **How to flash** then gives the command
+by itself: one behind a debug probe, or one whose image is neither saved nor
+can be built here. **How to flash** then gives the command
 to run instead. The first flash of a board is also done by hand.
 
 The daemon refuses to flash while a print runs or is paused, and while a
@@ -422,13 +422,14 @@ is reset. If the pattern comes back after a reset, the cause is real;
 
 If a flash stops part way, the board normally waits in its bootloader with a
 partial image. Do not switch it off: Katapult may start the partial image.
-Run the flash again and name the waiting board, as the error message says:
+Stop the daemon if it runs, then run the flash again and name the waiting
+board, as the error message says:
 
 | board | add |
 |---|---|
 | Katapult on USB | `--port /dev/serial/by-id/usb-katapult_<...>` |
 | Katapult on CAN | `--katapult-uuid <uuid>` |
-| Katapult on a UART | nothing: it is found |
+| Katapult on a UART | nothing: it is found (`--port <path> --yes` answers the question) |
 | RP2040 | `--usb-path <path>` |
 
 If the board no longer waits in Katapult, press reset twice quickly. For an

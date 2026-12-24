@@ -11,7 +11,7 @@ import { heaterStep } from './logic';
 import type { FlashBoard, FlashJob, FlashJobResult, FlashPhase, FlashState, FwDevice } from './types';
 
 /** The methods the daemon runs `ks-fw flash` for (`setup_flash::DRIVEN`). */
-export const DRIVEN = ['katapult-usb', 'katapult-can', 'rp2040-rom'];
+export const DRIVEN = ['katapult-usb', 'katapult-can', 'katapult-uart', 'rp2040-rom'];
 
 /** The most log lines the page keeps (the daemon keeps as many). */
 export const LOG_LINES = 2000;
@@ -25,6 +25,7 @@ export function flashSteps(d: Pick<FwDevice, 'name' | 'board'>, method: string):
   const enter: Record<string, string> = {
     'katapult-usb': `ks-fw asks the running firmware of ${d.name} to enter Katapult and waits for Katapult on the same USB port.`,
     'katapult-can': `ks-fw asks the running firmware of ${d.name} to enter Katapult over CAN and finds it by the board's UUID.`,
+    'katapult-uart': `ks-fw asks the running firmware of ${d.name} to enter Katapult and waits for Katapult on the same serial port.`,
     'rp2040-rom': `ks-fw asks the running firmware of ${d.name} to reboot into the RP2040's ROM bootloader.`,
   };
   return [
@@ -130,17 +131,22 @@ function partialWayBack(method: string): string[] {
     case 'katapult-can':
       return [
         'Do not power-cycle the board to recover it: Katapult waits by itself only when the application area is empty, so a power cycle may start the partial image instead.',
-        'On the printer\'s computer, run the same flash by hand with --katapult-uuid <uuid> --yes, taking the UUID from the log (or from the list of nodes waiting on the bus that ks-fw prints; "Katapult over CAN").',
+        'On the printer\'s computer, stop the daemon and run the same flash by hand with --katapult-uuid <uuid> --yes, taking the UUID from the log (or from the list of nodes waiting on the bus that ks-fw prints; "Katapult over CAN").',
+      ];
+    case 'katapult-uart':
+      return [
+        'Do not power-cycle the board to recover it: Katapult waits by itself only when the application area is empty, so a power cycle may start the partial image instead.',
+        "On the printer's computer, stop the daemon and run the same flash by hand with --port <path> --yes, the path in the config's link line: ks-fw finds the waiting Katapult there.",
       ];
     case 'rp2040-rom':
       return [
         'The RP2040\'s bootloader is in ROM: it cannot be damaged.',
-        'If the board waits in BOOTSEL, run the same flash by hand with --usb-path <path> --yes, the path the log gives. If it does not, unplug it, hold BOOT while plugging it back in, and run that command ("RP2040 ROM bootloader").',
+        'Stop the daemon first: it owns the board. If the board waits in BOOTSEL, run the same flash by hand with --usb-path <path> --yes, the path the log gives. If it does not, unplug it, hold BOOT while plugging it back in, and run that command ("RP2040 ROM bootloader").',
       ];
     default:
       return [
         'Do not power-cycle the board to recover it: Katapult waits by itself only when the application area is empty, so a power cycle may start the partial image instead.',
-        'On the printer\'s computer, run the same flash by hand with --port /dev/serial/by-id/usb-katapult_<...> --yes, naming the Katapult port the log gives.',
+        'On the printer\'s computer, stop the daemon and run the same flash by hand with --port /dev/serial/by-id/usb-katapult_<...> --yes, naming the Katapult port the log gives.',
         'If no Katapult port is there, press the board\'s reset twice within half a second (a Katapult built with double reset then waits), and run that command.',
       ];
   }
@@ -153,17 +159,22 @@ function notWrittenWayBack(method: string): string[] {
     case 'katapult-can':
       return [
         'Nothing was written: the old image is intact. ks-fw had asked the board to reset into Katapult, where it may wait.',
-        'Power-cycle the board to start its old image, or flash it by hand with --katapult-uuid <uuid> --yes (ks-fw lists the nodes waiting on the bus in the log).',
+        'Power-cycle the board to start its old image, or stop the daemon and flash it by hand with --katapult-uuid <uuid> --yes (ks-fw lists the nodes waiting on the bus in the log).',
+      ];
+    case 'katapult-uart':
+      return [
+        'Nothing was written: the old image is intact. ks-fw had asked the board to enter Katapult, where it may wait.',
+        "Power-cycle the board to start its old image, or stop the daemon and flash it by hand with --port <path> --yes, the path in the config's link line.",
       ];
     case 'rp2040-rom':
       return [
         'Nothing was written: the old image is intact. The board may wait in BOOTSEL.',
-        'Unplug and replug it to start its old image, or flash it by hand with --usb-path <path> --yes.',
+        'Unplug and replug it to start its old image, or stop the daemon and flash it by hand with --usb-path <path> --yes.',
       ];
     default:
       return [
         'Nothing was written: the old image is intact. ks-fw had asked the board to enter Katapult, where it may wait.',
-        'Power-cycle the board to start its old image, or flash it by hand with --port /dev/serial/by-id/usb-katapult_<...> --yes.',
+        'Power-cycle the board to start its old image, or stop the daemon and flash it by hand with --port /dev/serial/by-id/usb-katapult_<...> --yes.',
       ];
   }
 }

@@ -13,7 +13,7 @@ export interface OptionSummary {
   from: string;
 }
 
-export type MethodId = 'katapult-usb' | 'katapult-can' | 'rp2040-rom' | 'uf2-copy' | 'probe-rs';
+export type MethodId = 'katapult-usb' | 'katapult-can' | 'katapult-uart' | 'rp2040-rom' | 'uf2-copy' | 'probe-rs';
 
 export interface FlashMethod {
   id: MethodId | string;

@@ -40,6 +40,7 @@ describe('the confirm dialog', () => {
     }
     expect(flashSteps(main, 'katapult-usb')[1]).toContain('same USB port');
     expect(flashSteps(main, 'katapult-can')[1]).toContain('UUID');
+    expect(flashSteps(main, 'katapult-uart')[1]).toContain('same serial port');
     expect(flashSteps(main, 'rp2040-rom')[1]).toContain('ROM bootloader');
   });
 
@@ -111,9 +112,19 @@ describe('the job', () => {
       const can = afterFailure(job({ state, board, method: 'katapult-can' })).join(' ');
       expect(can).toContain('--katapult-uuid');
       expect(can).toContain('Do not power-cycle');
+      const uart = afterFailure(job({ state, board, method: 'katapult-uart' })).join(' ');
+      expect(uart).toContain('--port <path> --yes');
+      expect(uart).not.toContain('/dev/serial/by-id');
+      expect(uart).toContain('Do not power-cycle');
       const rp = afterFailure(job({ state, board, method: 'rp2040-rom' })).join(' ');
       expect(rp).toContain('--usb-path');
       expect(rp).toContain('hold BOOT');
+    }
+    // The daemon owns the board again after a failed flash.
+    for (const method of DRIVEN) {
+      for (const board of ['partial', 'unknown', 'not-written'] as const) {
+        expect(afterFailure(job({ state: 'failed', board, method })).join(' ')).toMatch(/stop the daemon/i);
+      }
     }
     expect(afterFailure(job({ state: 'unknown', board: 'unknown' })).join(' ')).toContain('systemd');
     expect(afterFailure(job({ state: 'failed', board: 'unknown' })).join(' ')).toContain('partial image');

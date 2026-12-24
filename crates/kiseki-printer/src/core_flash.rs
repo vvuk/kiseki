@@ -18,11 +18,13 @@
 //!    machine itself, and the tool's dry run run again: its plan must be
 //!    the one the user confirmed (`conflict` otherwise).
 //! 3. **Ending the session** as `config.reload` does (calibration ended,
-//!    every device halted, heaters off, motors released, the links and
-//!    their locks closed). Every device must confirm it (each heater's
+//!    every device halted, heaters off, motors released, the links
+//!    closed). Every device must confirm it (each heater's
 //!    zero duty sent, each motor's release answered); one that does not
 //!    stops the flash, unless its link has failed and it is the device
-//!    being flashed or carries no motor ([`session_end_refusal`]).
+//!    being flashed or carries no motor ([`session_end_refusal`]). Then the
+//!    daemon gives up its locks on every device
+//!    ([`crate::DeviceLocks::release`]): `ks-fw` claims the board itself.
 //! 4. **Flashing**: under the `flash` lock, a cancel, an emergency stop
 //!    or the daemon's stop taken until now ends the job `cancelled`;
 //!    otherwise the phase becomes `flashing`, and from then on a cancel is
@@ -33,7 +35,8 @@
 //!    ([`setup_flash::watch`]).
 //! 5. **Bringing up**: the config on disk is applied (`config.reload`'s
 //!    path; the same config is brought up again when unchanged or broken)
-//!    and the device's build compared.
+//!    and the device's build compared. The
+//!    bring-up claims the devices again.
 //!
 //! Cancel ([`intake_cancel`]) is taken in phases 1 to 3 only; an
 //! emergency stop or a daemon shutdown before the tool starts cancels the
@@ -47,6 +50,10 @@ use super::*;
 use crate::setup_flash::{self, Found, LogTail, Proc, Record, Watched};
 use kiseki_api::setup::SetupCall;
 use kiseki_api::setup_flash::{FlashBoard, FlashJob, FlashPhase, FlashStartParams, FlashState};
+
+/// How long a flash waits for the ended session's links to let go of
+/// their device locks.
+const LOCK_RELEASE_LIMIT: Duration = Duration::from_secs(5);
 
 /// Why the heaters of a running session forbid a flash, if they do: a
 /// target, a reading above [`setup_flash::HEATER_LIMIT_C`], or no reading
@@ -95,6 +102,12 @@ pub(super) fn heaters_refusal(heaters: &[kiseki_machine::HeaterStatus]) -> Optio
 /// heat or force). A device whose link works but did not answer, and an
 /// unreachable device with motors (its drivers stay enabled until its
 /// host-loss timeout, which a config may turn off), refuse.
+///
+/// Only a running session is asked. After such a refusal the bring-up may
+/// fail on the same device, and a second flash then finds no session and
+/// goes ahead: the device out of reach acts on its own rules as above, the
+/// flash does not touch it, and `ks-fw` checks the drivers of the board it
+/// flashes.
 pub(super) fn session_end_refusal(
     ends: Option<&[kiseki_machine::DeviceEnd]>,
     flashed: &str,
@@ -637,6 +650,27 @@ impl CommandThread {
                     format!(
                         "the session's end was not confirmed: {e}. ks-fw was not started, nothing was \
                          touched; check that device's link and power and try again, or flash by hand"
+                    ),
+                ),
+            );
+        }
+        // ks-fw is another process and claims the board itself. The bring-up
+        // after the flash takes the locks again.
+        if let Some(Err(held)) = self
+            .locks
+            .as_ref()
+            .map(|l| l.release(&s.clock, LOCK_RELEASE_LIMIT))
+        {
+            s.flash_phase(FlashPhase::BringingUp);
+            self.after_flash();
+            return end(
+                FlashState::Refused,
+                ApiError::new(
+                    ErrorCode::Refused,
+                    format!(
+                        "the daemon could not let go of its devices (still locked: {}). ks-fw was not \
+                         started, nothing was touched; try again, or stop the daemon and flash by hand",
+                        held.join(", ")
                     ),
                 ),
             );

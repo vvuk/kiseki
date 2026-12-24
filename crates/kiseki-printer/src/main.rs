@@ -990,6 +990,7 @@ fn run(o: Opts) -> Result<i32, String> {
     mopts.queue.stop_at_corners = o.stop_at_corners;
     mopts.queue.merge_tolerance = o.merge_tolerance;
     let mut sim_mismatch: Option<kiseki_printer::SimMismatch> = None;
+    let mut locks = None;
     let source = if o.sim {
         let (source, _, names) =
             kiseki_printer::sim_source_flashable(so, o.sim_firmware_mismatch.clone());
@@ -1002,13 +1003,15 @@ fn run(o: Opts) -> Result<i32, String> {
         if rt && !o.no_rt {
             mopts.hub = kiseki_host::relay::HubConfig::realtime();
         }
-        kiseki_printer::real_source(kiseki_machine::OpenOptions {
+        let (source, held) = kiseki_printer::real_source(kiseki_machine::OpenOptions {
             force_can_reset: o.force_can_reset,
             // This very program, also after an update replaced its file.
             process_program: Some("/proc/self/exe".into()),
             process_priority: mopts.hub.rt_priority,
             ..Default::default()
-        })
+        });
+        locks = Some(held);
+        source
     };
     // The monitor's feed (the daemon with a TCP port, unless
     // `--no-telemetry`): its thread reads what the sampler's sink sends.
@@ -1048,6 +1051,7 @@ fn run(o: Opts) -> Result<i32, String> {
         .unwrap_or_else(|_| o.config.clone())
         .display()
         .to_string();
+    dopts.locks = locks;
     dopts.telemetry = telemetry;
     dopts.machine = mopts;
     if let Some(u) = &o.unknown {

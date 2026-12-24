@@ -232,7 +232,9 @@ time.
 
 **One owner per board.** `ks-printer` holds a lock on each of its boards
 for as long as it runs. Another `ks-printer`, `ks-device` or a flash on
-the same board is refused, with a message that names the owner. Run all
+the same board is refused, with a message that names the owner. A flash
+from the Setup page is the exception: the daemon releases its boards for
+it and takes them back afterwards. Run all
 Kiseki programs as the same user, without `sudo`. A system service
 without `XDG_RUNTIME_DIR` must set `KISEKI_LOCK_DIR` for every Kiseki
 program.

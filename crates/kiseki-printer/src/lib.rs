@@ -62,7 +62,45 @@ pub use crate::core::{
 use kiseki_machine::sim::{SimOptions, SimPrinter};
 use std::sync::{Arc, Mutex};
 
-/// A link source for the config's real devices: every bring-up opens
+/// The device locks a [`real_source`] keeps between sessions. A flash
+/// job, whose tool is another process and claims the board itself,
+/// releases them once the session has ended; the next bring-up takes
+/// them again.
+#[derive(Clone, Default)]
+pub struct DeviceLocks(Arc<Mutex<Vec<kiseki_machine::Ownership>>>);
+
+impl DeviceLocks {
+    fn set(&self, new: Vec<kiseki_machine::Ownership>) {
+        *self.0.lock().unwrap_or_else(|p| p.into_inner()) = new;
+    }
+
+    /// Drop every lock, then wait at most `limit` until this process holds
+    /// none of them: the links of the ended session share them, and go
+    /// with the last user of its machine. `Err`: the lock files still held.
+    pub fn release(
+        &self,
+        clock: &kiseki_time::Clock,
+        limit: std::time::Duration,
+    ) -> Result<(), Vec<String>> {
+        let old = std::mem::take(&mut *self.0.lock().unwrap_or_else(|p| p.into_inner()));
+        let mut left: Vec<std::path::PathBuf> =
+            old.iter().map(|o| o.lock_path().to_path_buf()).collect();
+        drop(old);
+        let t0 = clock.now();
+        loop {
+            left.retain(|p| kiseki_machine::held_here(p));
+            if left.is_empty() {
+                return Ok(());
+            }
+            if clock.elapsed(t0) >= limit {
+                return Err(left.iter().map(|p| p.display().to_string()).collect());
+            }
+            clock.sleep(std::time::Duration::from_millis(20));
+        }
+    }
+}
+
+/// A link source for the config's real devices, and the locks it keeps: every bring-up opens
 /// them anew with `kiseki_machine::open_links_with` (serial paths, USB
 /// devices by id under `/dev/serial/by-id`, CAN discovery on Linux). Dropping the links closes
 /// them; nothing runs at close.
@@ -81,7 +119,9 @@ use std::sync::{Arc, Mutex};
 /// blocked. Each attempt claims the config's devices before opening any;
 /// a refusal (another process owns a device) fails the attempt with that
 /// error, keeping the locks already held. A successful claim replaces the
-/// held set, so a reload that drops a device releases it.
+/// held set, so a reload that drops a device releases it. A flash job
+/// releases the whole set for as long as its tool runs
+/// ([`DeviceLocks::release`]).
 ///
 /// The CAN bring-up waits for the devices' previous host to time out
 /// (K-638), and the bring-up of UART devices stays silent on their ports
@@ -91,11 +131,12 @@ use std::sync::{Arc, Mutex};
 /// that came up and bounds the wait by the larger of it and the new
 /// config's. After a restart that is unknown: the new config's (and the
 /// default) bound it.
-pub fn real_source(opts: kiseki_machine::OpenOptions) -> LinkSource {
-    let mut held: Vec<kiseki_machine::Ownership> = Vec::new();
+pub fn real_source(opts: kiseki_machine::OpenOptions) -> (LinkSource, DeviceLocks) {
+    let locks = DeviceLocks::default();
+    let held = locks.clone();
     // Per CAN interface: the longest timeout of the last config that came up.
     let mut previous: Vec<(String, std::time::Duration)> = Vec::new();
-    Box::new(move |cfg, progress| {
+    let source: LinkSource = Box::new(move |cfg, progress| {
         let claimed = kiseki_machine::claim_devices(cfg).map_err(|e| e.to_string())?;
         // The node locks in `claimed` are held until the links have
         // their own; the old set goes only after the new one is held.
@@ -123,8 +164,7 @@ pub fn real_source(opts: kiseki_machine::OpenOptions) -> LinkSource {
                     .map(|t| ("uart".to_string(), t)),
             );
         }
-        held.clear();
-        held.extend(claimed.into_iter().filter(|o| o.persistent()));
+        held.set(claimed.into_iter().filter(|o| o.persistent()).collect());
         opened
             .map(|(links, notes)| Links {
                 links,
@@ -133,7 +173,8 @@ pub fn real_source(opts: kiseki_machine::OpenOptions) -> LinkSource {
                 sim: None,
             })
             .map_err(|e| e.to_string())
-    })
+    });
+    (source, locks)
 }
 
 /// `--sim-firmware-mismatch` names that are not devices of `cfg`, as the
