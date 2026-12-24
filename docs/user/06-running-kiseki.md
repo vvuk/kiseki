@@ -269,7 +269,9 @@ be reached in two ways:
 
 * **The TCP port** serves the web interface, the monitor and the API. By
   default it listens on port 8780 of every address of the computer, and asks
-  for the password.
+  for the password. Only an
+  [upload from a slicer](06a-access-in-detail.md#uploads-from-a-slicer),
+  which can start a print, needs none.
 * **The Unix socket** can be opened only by the user that runs the
   daemon. `ks` uses it, and it never asks for a login.
 

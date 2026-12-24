@@ -235,5 +235,12 @@ the TCP port, with a token or the password's hash where a
 curl -H "Authorization: Bearer $TOKEN" -OJ http://127.0.0.1:8780/api/files/benchy.gcode
 ```
 
+A slicer uploads with `POST /api/files/local` in OctoPrint's format, which
+needs no login ([Uploads from a slicer](06a-access-in-detail.md#uploads-from-a-slicer)):
+
+```sh
+curl -F file=@benchy.gcode -F print=true http://127.0.0.1:8780/api/files/local
+```
+
 The API is not stable yet (`"api":0`). Its message types are defined in
 `crates/kiseki-api`.

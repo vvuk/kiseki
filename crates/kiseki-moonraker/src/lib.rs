@@ -24,10 +24,9 @@
 //!   printer objects built from the daemon's object model), [`conf`]
 //!   (the `configfile` sections synthesised from it), [`subs`]
 //!   (per-client subscriptions and their deltas), [`script`] (G-code
-//!   script splitting and the intercepted commands), [`multipart`] (the
-//!   upload body), [`db`] (the key/value semantics), and the parsers of
-//!   [`procstats`] (`/proc`) and [`configroot`] (the config's
-//!   `include` lines).
+//!   script splitting and the intercepted commands), [`db`] (the
+//!   key/value semantics), and the parsers of [`procstats`] (`/proc`) and
+//!   [`configroot`] (the config's `include` lines).
 //! * One thread samples the host's figures once a second
 //!   ([`procstats::poll`]) and tells the clients only while there are
 //!   any.
@@ -71,7 +70,6 @@ pub mod meta;
 #[allow(clippy::disallowed_methods)]
 pub mod metastore;
 pub mod methods;
-pub mod multipart;
 pub mod options;
 /// Real time: `/proc` and `/sys`, and the one-second sampler thread.
 #[allow(clippy::disallowed_methods)]

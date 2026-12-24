@@ -30,7 +30,7 @@
 //! [`crate::auth`]): on a TCP port bound to an address that is not
 //! loopback, or with [`ServerOptions::require_token`], and not with
 //! [`ServerOptions::disable_token`], every request under
-//! `/api/` needs a valid token, as `Authorization: Bearer TOKEN` or the
+//! `/api/` (but the slicers' two, below) needs a valid token, as `Authorization: Bearer TOKEN` or the
 //! [`kiseki_api::TOKEN_COOKIE`] cookie a browser gets from `POST
 //! /api/login`. Open without one: the web app's files and
 //! [`kiseki_api::AUTH_PATH`], [`kiseki_api::LOGIN_PATH`],
@@ -60,6 +60,10 @@
 //! connection's thread (never on a core thread). Refused while `NAME` is
 //! the running job's file.
 //!
+//! Slicers ([`octoprint`]): `GET /api/version` and `POST /api/files/local`
+//! are the part of OctoPrint's protocol a slicer uploads and starts a print
+//! with. Both are open without a token (user, 2026-12-24).
+//!
 //! Firmware (K-788, [`crate::firmware`]): `GET /api/firmware/request` and
 //! `PUT /api/firmware/images` on the TCP port, behind the token like every
 //! `/api/` path and under the uploads' `Origin` rule; the package's
@@ -81,7 +85,8 @@ use crate::core::{ClientId, DaemonHandle, Sink};
 use crate::monitor::{HISTORY_PATH as MONITOR_HISTORY_PATH, WS_PATH as MONITOR_WS_PATH};
 use kiseki_api::{
     AUTH_PATH, ApiError, ErrorCode, FILES_PATH, FIRMWARE_IMAGES_PATH, FIRMWARE_REQUEST_PATH,
-    LOGIN_PATH, LOGOUT_PATH, Level, Notification, ServerMessage, TOKEN_COOKIE, WS_PATH,
+    LOGIN_PATH, LOGOUT_PATH, Level, Notification, OCTOPRINT_UPLOAD_PATH, OCTOPRINT_VERSION_PATH,
+    ServerMessage, TOKEN_COOKIE, WS_PATH,
 };
 use kiseki_httpd::tungstenite::{self, Message};
 use std::collections::VecDeque;
@@ -281,6 +286,8 @@ impl Sink for Outbox {
         self.cv.notify_all();
     }
 }
+
+mod octoprint;
 
 /// Where to listen.
 #[derive(Debug, Clone, Default)]
@@ -705,6 +712,7 @@ pub fn start(handle: &DaemonHandle, opts: ServerOptions) -> std::io::Result<Serv
             feed: opts.feed.clone(),
             any_origin: any_origin(required, opts.disable_token, &opts.allow_origins),
             firmware: opts.firmware.clone(),
+            slicers: kiseki_httpd::Limit::new(octoprint::MAX_UPLOADS),
         });
         if let (true, Some(tokens)) = (required, &opts.tokens) {
             server
@@ -1044,6 +1052,8 @@ struct HttpAuth {
     any_origin: bool,
     /// The firmware paths (`None`: `404 unavailable`).
     firmware: Option<Arc<crate::firmware::Firmware>>,
+    /// The slicers' uploads served at once.
+    slicers: Arc<kiseki_httpd::Limit>,
 }
 
 impl HttpAuth {
@@ -1418,6 +1428,15 @@ fn http_conn(
     // browser reached it on: this connection's local address.
     let mut allowed = own_origins(&s.local_addr()?);
     allowed.extend(extra_origins.iter().cloned());
+    // A slicer's two paths need no token. For that reason they come before
+    // `any_origin`: a page of another site must not start a print.
+    match req.path.as_str() {
+        OCTOPRINT_VERSION_PATH => return octoprint::version(s, &req.method, left),
+        OCTOPRINT_UPLOAD_PATH => {
+            return octoprint::upload(h, ctl, s, &allowed, &auth.slicers, left);
+        }
+        _ => {}
+    }
     // Every origin allowed (`--disable-web-auth`, or a port with a token
     // and no `--allow-origin`): the page may come from any name or
     // forwarded port the daemon is reached by.
@@ -1929,6 +1948,37 @@ fn download(
     s.flush()
 }
 
+/// The `Content-Length` of an upload: needed, and at most
+/// [`kiseki_api::MAX_UPLOAD`].
+fn upload_length(head: &Head) -> Result<u64, ApiError> {
+    if head.get("transfer-encoding").is_some() {
+        return Err(ApiError::new(
+            ErrorCode::BadRequest,
+            "chunked uploads are not taken: send a Content-Length",
+        ));
+    }
+    let len: u64 = head
+        .get("content-length")
+        .and_then(|v| v.parse().ok())
+        .ok_or_else(|| ApiError::new(ErrorCode::BadRequest, "a Content-Length is needed"))?;
+    if len > kiseki_api::MAX_UPLOAD {
+        return Err(crate::files::too_large(len));
+    }
+    Ok(len)
+}
+
+/// `100 Continue`, when the client waits for it before it sends the body.
+fn send_continue(s: &mut TcpStream, head: &Head) -> Result<(), ApiError> {
+    if head
+        .get("expect")
+        .is_some_and(|v| v.eq_ignore_ascii_case("100-continue"))
+    {
+        s.write_all(b"HTTP/1.1 100 Continue\r\n\r\n")
+            .map_err(|e| ApiError::new(ErrorCode::Io, e.to_string()))?;
+    }
+    Ok(())
+}
+
 /// `PUT /api/files/NAME`: the body (exactly `Content-Length` bytes, no
 /// chunked encoding) becomes `NAME` in the G-code directory. The same
 /// `Origin` rule as the WebSocket; refused while `NAME` is the running
@@ -1967,29 +2017,11 @@ fn upload(h: &DaemonHandle, mut s: TcpStream, allowed: &[String]) -> std::io::Re
             )
         })?;
         crate::files::check_writable_name(&name)?;
-        if head.get("transfer-encoding").is_some() {
-            return Err(ApiError::new(
-                ErrorCode::BadRequest,
-                "chunked uploads are not taken: send a Content-Length",
-            ));
-        }
-        let len: u64 = head
-            .get("content-length")
-            .and_then(|v| v.parse().ok())
-            .ok_or_else(|| ApiError::new(ErrorCode::BadRequest, "a Content-Length is needed"))?;
-        if len > kiseki_api::MAX_UPLOAD {
-            return Err(crate::files::too_large(len));
-        }
+        let len = upload_length(&head)?;
         if let Some(e) = h.file_in_use(&name) {
             return Err(e);
         }
-        if head
-            .get("expect")
-            .is_some_and(|v| v.eq_ignore_ascii_case("100-continue"))
-        {
-            s.write_all(b"HTTP/1.1 100 Continue\r\n\r\n")
-                .map_err(|e| ApiError::new(ErrorCode::Io, e.to_string()))?;
-        }
+        send_continue(&mut s, &head)?;
         // Bounded overall, not only per read: a client that drips its body
         // cannot hold a connection slot for ever.
         let mut body = Deadline::new(&mut r, upload_deadline(len));

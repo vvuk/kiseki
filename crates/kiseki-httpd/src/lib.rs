@@ -20,6 +20,7 @@
 //!   and a cap on inbound frames and messages.
 //! * [`Limit`] bounds connections served at once (the daemon's own
 //!   listeners use it; [`serve`] here has no bound).
+//! * [`multipart`] reads a `multipart/form-data` upload as a stream.
 //! * [`static_file`] serves a file from a directory (`index.html` for
 //!   `/`; files under `/assets/` carry a content hash in their name and
 //!   are cached for a year, everything else is revalidated; symbolic
@@ -37,6 +38,8 @@ use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 pub use tungstenite;
+
+pub mod multipart;
 
 /// A blocked client write longer than this fails (the caller disconnects
 /// the client).

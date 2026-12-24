@@ -2,10 +2,10 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The `multipart/form-data` body of Moonraker's upload endpoint
-//! (`POST /server/files/upload`), read as a stream: a G-code file is far
-//! too big to hold in memory, so each part's bytes are handed to a
-//! callback as they arrive (the caller spools the file to disk).
+//! A `multipart/form-data` body (the uploads of slicers and of Klipper web
+//! front ends), read as a stream: a G-code file is far too big to hold in
+//! memory, so each part's bytes are handed to a callback as they arrive
+//! (the caller spools the file to disk).
 //!
 //! Pure apart from the reader it is given: no sockets, no files.
 
@@ -230,12 +230,11 @@ fn part_of(head: &str) -> Part {
         if !name.trim().eq_ignore_ascii_case("content-disposition") {
             continue;
         }
-        for item in value.split(';') {
-            let item = item.trim();
+        for item in params(value) {
             let Some((k, v)) = item.split_once('=') else {
                 continue;
             };
-            let v = v.trim().trim_matches('"').to_string();
+            let v = unquote(v.trim());
             match k.trim().to_ascii_lowercase().as_str() {
                 "name" => part.name = v,
                 "filename" => part.filename = Some(v),
@@ -246,9 +245,67 @@ fn part_of(head: &str) -> Part {
     part
 }
 
+/// The `;`-separated items of a header value; a `;` between quotes is part
+/// of its item (`filename="a;b.gcode"`).
+fn params(value: &str) -> Vec<&str> {
+    let (mut out, mut start) = (Vec::new(), 0);
+    let (mut quoted, mut escaped) = (false, false);
+    for (i, c) in value.char_indices() {
+        match c {
+            _ if escaped => escaped = false,
+            '\\' if quoted => escaped = true,
+            '"' => quoted = !quoted,
+            ';' if !quoted => {
+                out.push(&value[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    out.push(&value[start..]);
+    out
+}
+
+/// A parameter's value without its quotes, `\"` and `\\` unescaped.
+fn unquote(v: &str) -> String {
+    let Some(inner) = v.strip_prefix('"') else {
+        return v.to_string();
+    };
+    let inner = inner.strip_suffix('"').unwrap_or(inner);
+    let mut out = String::with_capacity(inner.len());
+    let mut chars = inner.chars().peekable();
+    while let Some(c) = chars.next() {
+        match chars.peek() {
+            Some(&n @ ('"' | '\\')) if c == '\\' => {
+                out.push(n);
+                chars.next();
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_quoted_file_name_keeps_its_semicolon_and_quotes() {
+        let name = |v: &str| {
+            let p = part_of(&format!(
+                "Content-Disposition: form-data; name=\"file\"; filename={v}"
+            ));
+            assert_eq!(p.name, "file");
+            p.filename
+        };
+        assert_eq!(name(r#""a;b.gcode""#).as_deref(), Some("a;b.gcode"));
+        assert_eq!(
+            name(r#""a\"; x=\\.gcode""#).as_deref(),
+            Some(r#"a"; x=\.gcode"#)
+        );
+        assert_eq!(name("plain.gcode").as_deref(), Some("plain.gcode"));
+    }
 
     /// A reader that gives `n` bytes per read: every boundary lands in
     /// the middle of a read.

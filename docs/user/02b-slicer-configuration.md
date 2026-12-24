@@ -108,14 +108,25 @@ Keep your own names in the slicer, and check three things:
 Export the G-code file, drop it on the **Files** panel of the
 [web interface](07-web-interface.md) and press **Print**.
 
-To upload from OrcaSlicer itself, run
-[`ks-moonraker`](16-fluidd-and-mainsail.md) and let your computer
-[connect to it](16-fluidd-and-mainsail.md#who-may-connect). In OrcaSlicer's
-connection settings for the printer, choose the host type **Moonraker
-(Klipper)** and enter the address, such as `http://192.168.1.50:7125`. The
-host type **Octo/Klipper** does not work. If you changed the daemon's
-password, give it to `ks-moonraker` with `--daemon-token` or in
-`KISEKI_TOKEN`.
+To upload from OrcaSlicer itself, open its connection settings for the
+printer, choose the host type **Octo/Klipper** and enter the address of
+Kiseki's web interface with its port, such as `http://192.168.1.50:8780`.
+Leave the API key empty: Kiseki does not look at it. **Test** checks the
+connection. OrcaSlicer can then upload a file, or upload it and start the
+print.
+
+PrusaSlicer and other slicers that can send to OctoPrint work the same way,
+with the host type **OctoPrint**. Do not choose a folder for the upload:
+Kiseki's print files have none.
+
+If the printer is already printing, or stays busy with another command for
+5 seconds, the file is uploaded and the slicer shows that the print did not
+start. It does not start later by itself. A file with the name of the one being
+printed is refused.
+
+> **Warning:** An upload from a slicer needs no password. Anyone on your
+> network can start a print this way
+> ([Access in detail](06a-access-in-detail.md#what-needs-a-login)).
 
 ## If the print stops at the start
 

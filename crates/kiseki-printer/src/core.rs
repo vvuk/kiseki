@@ -392,6 +392,9 @@ enum Incoming {
     ExtRefused(ClientId, Option<u64>, ApiError),
     /// A client that owns the open session has left.
     Left(ClientId, String),
+    /// A client no longer waits for its `job.start`
+    /// ([`DaemonHandle::withdraw_start`]): behind the request itself.
+    Withdraw(ClientId, u64),
 }
 
 /// Requests for the files thread.
@@ -2384,6 +2387,18 @@ impl DaemonHandle {
         }
     }
 
+    /// Take back the `job.start` that `c` sent as request `id`, if it still
+    /// waits behind another command: it is then answered `timeout` and never
+    /// runs. One that has begun is answered as usual. Any thread; never
+    /// blocks.
+    pub fn withdraw_start(&self, c: ClientId, id: u64) {
+        let s = &self.shared;
+        s.inbox.lock().items.push_back(Incoming::Withdraw(c, id));
+        if s.clock.can_block() {
+            s.inbox.notify_all();
+        }
+    }
+
     /// Hand one received message (a line, a text frame) to the intake.
     /// Any thread; never blocks.
     pub fn submit_text(&self, c: ClientId, text: String) {
@@ -2630,7 +2645,8 @@ impl DaemonHandle {
             Incoming::GcodeEstop
             | Incoming::Note(..)
             | Incoming::ExtReturned(..)
-            | Incoming::Left(..) => return,
+            | Incoming::Left(..)
+            | Incoming::Withdraw(..) => return,
             // A stop is taken whatever waits (a line that only mentions
             // the word passes too: the bound is about memory, and this
             // errs towards taking a stop).
@@ -2663,7 +2679,8 @@ impl DaemonHandle {
                 | Incoming::SignalReload
                 | Incoming::Note(..)
                 | Incoming::ExtReturned(..)
-                | Incoming::Left(..) => None,
+                | Incoming::Left(..)
+                | Incoming::Withdraw(..) => None,
                 Incoming::Text(_, t) => match kiseki_api::parse_request(&t) {
                     Ok((id, _)) => Some(id),
                     Err((id, _)) => id,
@@ -3188,6 +3205,7 @@ fn intake_loop(s: &Arc<Shared>) {
                 Incoming::Note(level, text) => s.event(level, text),
                 Incoming::ExtReturned(c, r) => ext::returned(s, c, r),
                 Incoming::Left(c, why) => ext::client_left(s, c, &why),
+                Incoming::Withdraw(c, id) => withdraw_start(s, c, id),
             }
         }
     }
@@ -3357,6 +3375,28 @@ fn drop_waiting_job(s: &Shared, why: &str) -> bool {
     );
     s.refresh(false, None);
     true
+}
+
+/// [`DaemonHandle::withdraw_start`], on the intake thread.
+fn withdraw_start(s: &Shared, c: ClientId, id: u64) {
+    let dropped: Vec<Queued> = {
+        let mut q = s.queue.lock();
+        let at = q
+            .items
+            .iter()
+            .position(|i| i.client == c && i.id == id && matches!(i.call, Call::JobStart(_)));
+        at.and_then(|at| q.items.remove(at)).into_iter().collect()
+    };
+    if dropped.is_empty() {
+        return;
+    }
+    let why = "the printer is busy with another command";
+    answer_dropped(s, &dropped, ErrorCode::Timeout, why);
+    s.event(
+        Level::Warn,
+        format!("the job waiting to start was dropped: {why}"),
+    );
+    s.refresh(false, None);
 }
 
 /// The answers of [`drop_queued`]; returns how many.

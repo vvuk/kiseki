@@ -187,7 +187,9 @@ enter Katapult, if the board has it, or use the chip's ROM bootloader.
 * **Access from the network.** The daemon's port listens on every
   address of the printer's computer by default. On an address other than
   loopback it needs the printer config's password or an API token for
-  everything, the emergency stop included. The password is `kiseki`
+  everything, the emergency stop included, except an
+  [upload from a slicer](06a-access-in-detail.md#uploads-from-a-slicer):
+  anyone on your network can start a print. The password is `kiseki`
   until you set your own, and the daemon warns while it is. With the
   default password, a malicious web page opened in a browser on your
   network can reach the printer and control it, so set your own. With the

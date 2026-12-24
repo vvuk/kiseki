@@ -7,10 +7,10 @@ This page gives the exact rules for who may connect to the daemon.
 
 Every request under `/api/` and `/monitor/` needs the password or a
 token: the WebSocket, uploads and the monitor's feed. Only the login
-paths are open. Without a login the daemon answers `401` and nothing
-else: no connection, no upload, no state, and no emergency stop. The
-files of the web pages hold no printer data and are served to anyone, so
-that a browser can show the login form.
+paths and the two paths for slicers, below, are open. Without a login the
+daemon answers `401` to everything else: no connection, no state, and no
+emergency stop. The files of the web pages hold no printer data and are
+served to anyone, so that a browser can show the login form.
 
 While the default password is in force on a port that needs a login, the
 daemon warns on its standard error and in the event log, and again
@@ -19,6 +19,21 @@ whenever a reload brings the default back:
 ```text
 the default password "kiseki" opens 0.0.0.0:8780: set your own with `machine { password "..." }` in the printer config
 ```
+
+### Uploads from a slicer
+
+A slicer that sends to OctoPrint uses two paths that need no login, on any
+port the daemon listens on: `GET /api/version` and
+`POST /api/files/local`. Through them anyone who can reach the port can
+upload a print file, replace one that is not being printed, and start a
+print. They cannot read files or the printer's state, stop a print, or
+send other commands. A web page from another address is refused, unless
+you allow it with `--allow-origin`.
+
+No option of the daemon closes these paths, `--require-token` included. To
+keep others from them, listen on the printer's computer only
+(`--listen 127.0.0.1`). A reverse proxy in front of the daemon must then
+refuse both paths, or ask for a login of its own.
 
 ## Other web pages
 
@@ -53,7 +68,8 @@ drive the printer through the loopback port.
 
 For a printer on a network you do not trust, keep the daemon on its own
 computer and reach it through ssh, or through a TLS reverse proxy on the
-printer's computer with `--require-token`.
+printer's computer with `--require-token`. The proxy must also protect the
+[paths for slicers](#uploads-from-a-slicer), which the daemon leaves open.
 
 ## Logging in from a program
 

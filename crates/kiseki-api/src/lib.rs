@@ -77,6 +77,13 @@ pub const WS_PATH: &str = "/api/ws";
 /// [`UploadResult`], or an [`ApiError`] with an HTTP error status;
 /// `GET /api/files/NAME` answers the file itself (download).
 pub const FILES_PATH: &str = "/api/files/";
+/// `GET`: the version answer of the OctoPrint upload protocol, with which a
+/// slicer tests its connection. Open without a token.
+pub const OCTOPRINT_VERSION_PATH: &str = "/api/version";
+/// `POST`: a slicer's upload by the OctoPrint protocol
+/// (`multipart/form-data`: `file`, and `print` to start it). Open without a
+/// token.
+pub const OCTOPRINT_UPLOAD_PATH: &str = "/api/files/local";
 /// `GET`: whether this TCP port needs a token and whether the request had a
 /// valid one, an [`AuthStatus`]. Open without a token.
 pub const AUTH_PATH: &str = "/api/auth";

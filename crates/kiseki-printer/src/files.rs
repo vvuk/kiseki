@@ -100,18 +100,97 @@ pub fn percent_decode(s: &str) -> Option<String> {
 /// A hold on a name, released when dropped ([`store`]'s `reserve`).
 pub type Reservation = Box<dyn std::any::Any>;
 
-/// Write an upload: `len` bytes of `body` go to a temporary file in `dir`
-/// (a leading-dot name, never listed or opened as a job), which is synced
-/// and then renamed over `name`. A reader that ends early, a failed write
-/// or a refused `reserve(name)` at the moment of the rename leaves `dir`
-/// as it was. `dir` is created when missing.
-///
-/// `reserve(name)` is asked before anything is written (and its answer
-/// dropped at once) and again for the rename, held until the rename is
-/// done. The daemon's ([`crate::core::DaemonHandle::reserve_upload`])
-/// refuses the file of the queued or running job, and while it is held
-/// a `job.start` of the name is refused: the name always means what the
-/// running job prints.
+/// An upload being received: a temporary file in the G-code directory (a
+/// leading-dot name, never listed or opened as a job). [`Spool::commit`]
+/// gives it its name; dropped without that, it is removed and the directory
+/// is as it was.
+pub struct Spool {
+    file: std::fs::File,
+    tmp: PathBuf,
+    len: u64,
+}
+
+fn io_error(what: &str, e: &std::io::Error) -> ApiError {
+    ApiError::new(ErrorCode::Io, format!("{what}: {e}"))
+}
+
+impl Spool {
+    /// An empty temporary file in `dir`, which is created when missing.
+    pub fn create(dir: &Path) -> Result<Spool, ApiError> {
+        std::fs::create_dir_all(dir).map_err(|e| io_error(&dir.display().to_string(), &e))?;
+        static N: AtomicU64 = AtomicU64::new(0);
+        let tmp = dir.join(format!(
+            ".upload-{}-{}.part",
+            std::process::id(),
+            N.fetch_add(1, Ordering::SeqCst)
+        ));
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .map_err(|e| io_error(&tmp.display().to_string(), &e))?;
+        Ok(Spool { file, tmp, len: 0 })
+    }
+
+    /// Sync the file and rename it over `name` in its directory. A refused
+    /// `reserve(name)` leaves the directory as it was; what it answers is
+    /// held until the rename is done. The daemon's
+    /// ([`crate::core::DaemonHandle::reserve_upload`]) refuses the file of
+    /// the queued or running job, and while it is held a `job.start` of the
+    /// name is refused: the name always means what the running job prints.
+    pub fn commit(
+        mut self,
+        name: &str,
+        reserve: &dyn Fn(&str) -> Result<Reservation, ApiError>,
+    ) -> Result<UploadResult, ApiError> {
+        check_writable_name(name)?;
+        self.file.flush().map_err(|e| io_error(name, &e))?;
+        self.file.sync_all().map_err(|e| io_error(name, &e))?;
+        let _reserved = reserve(name)?;
+        let target = self.tmp.with_file_name(name);
+        let replaced = match std::fs::symlink_metadata(&target) {
+            Ok(md) if md.is_file() => true,
+            Ok(_) => {
+                return Err(ApiError::new(
+                    ErrorCode::Io,
+                    format!("`{name}` exists and is not a regular file (left untouched)"),
+                ));
+            }
+            Err(_) => false,
+        };
+        std::fs::rename(&self.tmp, &target).map_err(|e| io_error(name, &e))?;
+        Ok(UploadResult {
+            name: name.to_string(),
+            size: self.len,
+            replaced,
+        })
+    }
+}
+
+impl Write for Spool {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let n = self.file.write(buf)?;
+        self.len += n as u64;
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.file.flush()
+    }
+}
+
+impl Drop for Spool {
+    fn drop(&mut self) {
+        // After a commit the name is gone, and never used again.
+        let _ = std::fs::remove_file(&self.tmp);
+    }
+}
+
+/// Write an upload: `len` bytes of `body` go to a [`Spool`], which becomes
+/// `name`. A reader that ends early, a failed write or a refused
+/// `reserve(name)` leaves `dir` as it was. `reserve(name)` is asked before
+/// anything is written (and its answer dropped at once) and again by
+/// [`Spool::commit`].
 pub fn store(
     dir: &Path,
     name: &str,
@@ -124,53 +203,15 @@ pub fn store(
         return Err(too_large(len));
     }
     drop(reserve(name)?);
-    let io = |what: &str, e: std::io::Error| ApiError::new(ErrorCode::Io, format!("{what}: {e}"));
-    std::fs::create_dir_all(dir).map_err(|e| io(&dir.display().to_string(), e))?;
-    static N: AtomicU64 = AtomicU64::new(0);
-    let tmp = dir.join(format!(
-        ".upload-{}-{}.part",
-        std::process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    let r = (|| {
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)
-            .map_err(|e| io(&tmp.display().to_string(), e))?;
-        let n = std::io::copy(&mut body.take(len), &mut f).map_err(|e| io("upload", e))?;
-        if n != len {
-            return Err(ApiError::new(
-                ErrorCode::BadRequest,
-                format!("upload ended after {n} of {len} bytes"),
-            ));
-        }
-        f.flush().map_err(|e| io(name, e))?;
-        f.sync_all().map_err(|e| io(name, e))?;
-        drop(f);
-        let _reserved = reserve(name)?;
-        let target = dir.join(name);
-        let replaced = match std::fs::symlink_metadata(&target) {
-            Ok(md) if md.is_file() => true,
-            Ok(_) => {
-                return Err(ApiError::new(
-                    ErrorCode::Io,
-                    format!("`{name}` exists and is not a regular file (left untouched)"),
-                ));
-            }
-            Err(_) => false,
-        };
-        std::fs::rename(&tmp, &target).map_err(|e| io(name, e))?;
-        Ok(UploadResult {
-            name: name.to_string(),
-            size: len,
-            replaced,
-        })
-    })();
-    if r.is_err() {
-        let _ = std::fs::remove_file(&tmp);
+    let mut spool = Spool::create(dir)?;
+    let n = std::io::copy(&mut body.take(len), &mut spool).map_err(|e| io_error("upload", &e))?;
+    if n != len {
+        return Err(ApiError::new(
+            ErrorCode::BadRequest,
+            format!("upload ended after {n} of {len} bytes"),
+        ));
     }
-    r
+    spool.commit(name, reserve)
 }
 
 /// Remove upload temporaries (`.upload-<pid>-<n>.part`) a crashed daemon

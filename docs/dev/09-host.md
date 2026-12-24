@@ -1249,7 +1249,8 @@ On a port bound to an address that is not loopback, or with
 `--require-token`, every request under `/api/` and `/monitor/` needs a
 credential: `Authorization: Bearer TOKEN`, or the cookie a browser gets
 from `POST /api/login`. The web app's files and the paths `/api/auth`,
-`/api/login` and `/api/logout` are open. Anything else is answered `401`
+`/api/login` and `/api/logout` are open, and so are a slicer's
+`/api/version` and `/api/files/local` ("Slicers" below). Anything else is answered `401`
 after the request head, before any WebSocket upgrade or upload body. The
 check runs once per connection, so the messages of an open WebSocket,
 an `estop` among them, are not checked again. `--disable-web-auth` turns
@@ -1318,6 +1319,26 @@ sending side and drops what the client still sends, for at most 2 s and
 resets the connection, and the client can lose the answer. A client that
 is still sending at that limit can lose it all the same. A request that
 declares no body is closed at once.
+
+**Slicers** (`server/octoprint.rs`) use the smallest part of OctoPrint's
+protocol that tests a connection, uploads and prints:
+
+| request | answer |
+|---|---|
+| `GET /api/version` | `{"api", "server", "text"}`; a slicer accepts the printer when `text` begins with `OctoPrint` |
+| `POST /api/files/local`, `multipart/form-data`: `file`, `print` (`true` starts it), `path` (only empty) | `201` with `files.local.name` once the file is stored and, with `print`, its job has started; else an error status with an `ApiError` |
+
+The file goes through the same temporary file and rename as a `PUT`, and
+the start is an ordinary `job.start`. One that still waits behind another
+command after 5 s is withdrawn (`DaemonHandle::withdraw_start`), so that no
+print begins after the slicer was told of a failure. A file whose job did
+not start stays, and the message says so. At most four of these uploads are
+served at once, so that clients without a token cannot take every
+connection place. Both requests are handled
+before the token check, and `X-Api-Key` is ignored. Because a browser sends
+such a `POST` to another site without asking first, the upload always
+applies the `Origin` rule of a port without a token, whatever the port
+allows elsewhere.
 
 **Firmware.** A daemon that runs from a release package also serves
 `GET /api/firmware/request` and `PUT /api/firmware/images`, for images

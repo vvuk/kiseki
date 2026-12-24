@@ -689,6 +689,12 @@ How-to and flags: `docs/user/04-building-firmware.md`,
   A loopback port without a token keeps the `Origin` check (else any
   site in a local browser could drive the printer): an implementation
   safety rule of K-938, not a user decision.
+- Slicers upload and start prints over OctoPrint's protocol
+  (`GET /api/version`, `POST /api/files/local`) without a token or
+  password, on every port, for now (user, 2026-12-24; K-1429). Only these
+  two paths; a request with another site's `Origin` is refused even where
+  the port allows every origin (else any web page open on the LAN could
+  start a print): an implementation safety rule, not a user decision.
 - A password is accepted everywhere a token is: set in the printer config,
   on by default with the password `kiseki`, can be turned off (tokens
   only). Clients send hex(SHA-256(`kiseki-password:` + password)), which
