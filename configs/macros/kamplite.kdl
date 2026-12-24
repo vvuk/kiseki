@@ -29,8 +29,8 @@ gcode-macro "SMART_PARK" {
     gcode """
         LET low_x={max(0, printer.config.axes.x.min)}
         LET low_y={max(0, printer.config.axes.y.min)}
-        LET px={max({objects.all.x.min} - MARGIN, low_x)}
-        LET py={max({objects.all.y.min} - MARGIN, low_y)}
+        LET px={max(printer.job.objects.all.x.min - MARGIN, low_x)}
+        LET py={max(printer.job.objects.all.y.min - MARGIN, low_y)}
         IF {px > printer.config.axes.x.max or py > printer.config.axes.y.max}
           ABORT smart park point X{px} Y{py} is outside the axis limits
         END
@@ -65,10 +65,10 @@ gcode-macro "LINE_PURGE" {
         ; let a macro read that setting.
         LET low_x={max(0, printer.config.axes.x.min)}
         LET low_y={max(0, printer.config.axes.y.min)}
-        LET x_center={max({objects.all.x.center} - PURGE_AMOUNT / 2, low_x)}
-        LET y_center={max({objects.all.y.center} - PURGE_AMOUNT / 2, low_y)}
-        LET x_origin={max({objects.all.x.min} - PURGE_MARGIN, low_x)}
-        LET y_origin={max({objects.all.y.min} - PURGE_MARGIN, low_y)}
+        LET x_center={max(printer.job.objects.all.x.center - PURGE_AMOUNT / 2, low_x)}
+        LET y_center={max(printer.job.objects.all.y.center - PURGE_AMOUNT / 2, low_y)}
+        LET x_origin={max(printer.job.objects.all.x.min - PURGE_MARGIN, low_x)}
+        LET y_origin={max(printer.job.objects.all.y.min - PURGE_MARGIN, low_y)}
         LET speed={FLOW_RATE / 5 * 60}
         LET travel={printer.motion.velocity * 30}
         IF {not printer.toolhead.homed.all}

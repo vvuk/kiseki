@@ -1,4 +1,4 @@
-// Sovol Zero: CoreXY, 152 mm class, the bed moves in Z on one lead-screw
+// Sovol Zero: CoreXY, 153 mm class, the bed moves in Z on one lead-screw
 // motor. Main board: Sovol's H616 + STM32H750 board (`sovol-zero-main`) on
 // USB to the H616 host on the same PCB; its X/Y TMC5160s on a bit-banged
 // SPI bus, Z its TMC2209 on the PA6 line. The main board is also the host's
@@ -373,60 +373,6 @@ gcode-macro "END_PRINT" {
         END
         IF {printer.toolhead.homed.x and printer.toolhead.homed.y}
             G1 X{printer.config.axes.x.min + 10} Y{printer.config.axes.y.max - 10} F3000
-        END
-        """
-}
-
-// Load filament: 75 mm through the extruder. A hotend target already above
-// 150 °C is kept (and left as it is afterwards); otherwise the macro heats
-// to TEMP and turns the hotend off again when done.
-gcode-macro "LOAD_FILAMENT" {
-    description "Heat the hotend and feed 75 mm of filament"
-    param "TEMP" type="number" default=230 min=180 max=340 description="hotend target, °C, unless one above 150 °C is set already"
-    gcode """
-        M400
-        LET set_here={printer.heaters.hotend.target <= 150}
-        LET temp={set_here ? TEMP : printer.heaters.hotend.target}
-        ECHO LOAD_FILAMENT: heating to {temp} °C
-        M109 S{temp}
-        M17
-        G91
-        G1 E45 F300
-        G1 E30 F150
-        G90
-        M400
-        ECHO LOAD_FILAMENT: extrude finished
-        IF {set_here}
-            M104 S0
-        END
-        """
-}
-
-// Unload filament: the same heating rule as LOAD_FILAMENT; a short push,
-// a fast pull to break the tip off, a pause, then 50 mm out.
-gcode-macro "UNLOAD_FILAMENT" {
-    description "Heat the hotend and pull the filament out"
-    param "TEMP" type="number" default=230 min=180 max=340 description="hotend target, °C, unless one above 150 °C is set already"
-    gcode """
-        M400
-        LET set_here={printer.heaters.hotend.target <= 150}
-        LET temp={set_here ? TEMP : printer.heaters.hotend.target}
-        ECHO UNLOAD_FILAMENT: heating to {temp} °C
-        M109 S{temp}
-        M17
-        ECHO UNLOAD_FILAMENT: retracting
-        G91
-        G1 E25 F300
-        G1 E-10 F1500
-        G1 E-20 F600
-        M400
-        G4 P3000
-        G1 E-50 F300
-        G90
-        M400
-        ECHO UNLOAD_FILAMENT: retract finished
-        IF {set_here}
-            M104 S0
         END
         """
 }

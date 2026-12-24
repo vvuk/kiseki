@@ -1,5 +1,6 @@
 format-version 1
 
 include "printing.kdl"
+include "filament.kdl"
 include "calibration.kdl"
 
