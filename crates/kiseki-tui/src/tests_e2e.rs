@@ -2989,40 +2989,6 @@ fn an_eddy_calibration_by_keys_to_a_homed_z() {
     );
 }
 
-/// The nozzle pressed on the bed of a printer that homes on a load cell:
-/// the daemon's own refusal is recognised, `u` lifts Z, and `h` homes.
-#[test]
-fn a_nozzle_on_the_bed_is_lifted_before_homing() {
-    let r = Rig::load_cell(83);
-    let mut keys = Vec::new();
-    // Heaters, then Load cell (no eddy probe).
-    keys.push(at(1_000, KeyCode::Tab));
-    keys.extend(keys_at(2_000, "h"));
-    keys.extend(keys_at(20_000, "u"));
-    keys.extend(keys_at(20_700, "y"));
-    keys.extend(keys_at(25_000, "h"));
-    keys.extend(keys_at(200_000, "q"));
-    let o = r.tui(on_tab(
-        Tab::Calibrate,
-        (100, 30),
-        keys,
-        &[19_000, 24_000, 199_000],
-    ));
-    assert_eq!(o.res, Ok(EXIT_OK));
-    let s = &o.shots[0];
-    assert!(
-        kiseki_api::nozzle_on_bed(&o.log()),
-        "the daemon's words: {}",
-        o.log()
-    );
-    assert!(s.contains("u lifts Z 2 mm."), "{s}");
-    assert!(s.contains("u  lift Z 2 mm…"), "{s}");
-    assert!(!o.shots[1].contains("u  lift Z"), "{}", o.shots[1]);
-    let app = o.app.borrow();
-    let cx = app.screen.cx(app.clock().now());
-    assert!(cx.toolhead().unwrap().homed.z, "{}", o.log());
-}
-
 /// The load cell tool on the simulator: a good reading, the axes homed,
 /// the delay measured and Z homed with it; the daemon's own answers take
 /// each step on and are shown line by line.
@@ -3080,38 +3046,22 @@ fn the_load_cell_tool_from_the_reading_to_a_homed_z() {
     assert!(o.app.borrow().screen.extra.bed_press.is_none());
 }
 
-/// A `G28` typed on the tab's line and refused for a nozzle on the bed is
-/// kept like one from `h`; homed all the same, the first approach presses
-/// and its contact fit is refused, which is kept too; lifted, Z homes.
+/// A `G28` typed on the tab's line with the nozzle on the bed runs and
+/// fails: no lift is asked for. With Z raised, `h` homes at once.
 #[test]
-fn a_typed_homing_refused_on_the_bed_is_kept() {
+fn a_typed_homing_on_the_bed_fails_and_asks_for_no_lift() {
     let r = Rig::load_cell(93);
     let mut keys = vec![at(1_000, KeyCode::Tab)];
     keys.extend(colon(2_000, "G28"));
-    keys.extend(keys_at(30_000, "h"));
-    keys.extend(keys_at(31_000, "y"));
-    keys.extend(keys_at(60_000, "u"));
-    keys.extend(keys_at(61_000, "y"));
-    keys.extend(colon(66_000, "G28"));
+    keys.extend(colon(40_000, "FORCE_MOVE Z=2"));
+    keys.extend(keys_at(46_000, "h"));
     keys.extend(keys_at(200_000, "q"));
-    let o = r.tui(on_tab(
-        Tab::Calibrate,
-        (100, 30),
-        keys,
-        &[29_000, 30_500, 59_000, 65_000, 199_000],
-    ));
+    let o = r.tui(on_tab(Tab::Calibrate, (100, 30), keys, &[39_000]));
     assert_eq!(o.res, Ok(EXIT_OK));
-    let want = [
-        "the nozzle may be resting on the",
-        "Home without lifting it?",
-        "the contact fit was refused",
-    ];
-    for (s, w) in o.shots.iter().zip(want) {
-        assert!(s.contains(w), "{w}: {s}\n{}", o.log());
-        assert!(s.contains("u lifts Z 2 mm."), "{s}");
-    }
-    assert!(!o.shots[3].contains("u lifts"), "{}", o.shots[3]);
+    assert!(o.log().contains("to where it started"), "{}", o.log());
+    assert!(!o.shots[0].contains("u lifts"), "{}", o.shots[0]);
     let app = o.app.borrow();
+    assert!(app.screen.extra.bed_press.is_none());
     let cx = app.screen.cx(app.clock().now());
     assert!(cx.toolhead().unwrap().homed.z, "{}", o.log());
 }

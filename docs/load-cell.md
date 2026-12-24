@@ -420,15 +420,7 @@ bed mesh, the delay calibration). Each **approach**
    stamped from then on are collected until `tare-samples` of them are
    in (at most `tare-samples` + 15 periods and the batching slack). The
    tare is their mean, refused when one failed or they spread by more than
-   `tare-spread`. It is refused too when it lies the threshold or more
-   from the cell's last **free-air tare** (the tare of the last approach
-   whose fit passed, kept per cell since the start): the nozzle may be
-   resting on the bed. That refusal drops the kept tare, so a cell that
-   really drifted that far is not locked out: the next approach runs as
-   the first after the start. A client recognises this refusal, and the
-   others that ask for Z to be raised, with `ApiError::nozzle_on_bed`
-   (`kiseki-api`) or by the error's `data.nozzle_on_bed`, and should offer
-   to lift Z rather than to try again.
+   `tare-spread`.
 3. `TriggerCondition::LoadCell` armed with the config's direction,
    threshold, limit and count, and the approach planned at `probe-speed`
    and `probe-accel` and run as a triggered move (the stop relayed through
@@ -461,9 +453,9 @@ bed mesh, the delay calibration). Each **approach**
 6. The stream off on every exit.
 
 Any refusal ends the approach as an error and gives no height: a tare
-refused (failed, unsteady, or away from the free-air tare), the arm refused, no trigger within the travel ("did not
-trigger"), a fit refused (with the reason in words), a contact past the
-trigger, late steps on a motor device. The device itself stops the axis
+refused (failed or unsteady), the arm refused, no trigger within the
+travel ("did not trigger"), a fit refused (with the reason in words), a
+contact past the trigger, late steps on a motor device. The device itself stops the axis
 on the trigger, at the force limit and on a failed, frozen or missing
 reading; the last three and the force limit are device faults, which
 fault the machine.
@@ -496,15 +488,16 @@ again before anything moves. At the SV06's 2 mm/s and 50 mm/s² that is
 0.19 mm, 0.24 mm with the spare.
 
 The refusal of a contact too near the start says which case it is: a
-contact within two readings of the start is a nozzle that started on the
-bed (lift Z); one further on met the bed while the axis accelerated (the
-start too close: it names `retract`, `sample-retract` and `lift`, or a
-bed higher there than expected).
+contact within two readings of the start means that the force rose from
+the start (start higher); one further on met the bed while the axis
+accelerated (the start too close: it names `retract`, `sample-retract` and
+`lift`, or a bed higher there than expected).
 
 **A nozzle already on the bed.** The device's `limit` counts from the
 tare, which is taken where the nozzle stands, so with the nozzle resting
-on the bed it bounds the force added, not the absolute force. Four things
-cover it:
+on the bed it bounds the force added, not the absolute force. The tare is
+taken as it is: comparing it with an earlier one would mistake a cell
+shifted by the hotend's heat for a press. Two things cover it:
 
 - The free travel before the contact. Started pressed, the force rises
   from the start of the approach and has no free air before it; the
@@ -513,11 +506,6 @@ cover it:
   further on. Asking for the acceleration and six readings at full speed
   before the contact refuses that unless the delay is wrong by six
   conversion periods (a delay error is a fraction of a period).
-- The free-air tare above. Once one approach has passed since the start,
-  a tare the threshold or more away from it is refused before anything
-  moves, so the absolute force stays within the threshold plus `limit`
-  of free air.
-
 - **The move back.** An approach that triggered, or stopped by a fault,
   and gave no height (`Pressed`, `lc_back_off`) moves the Z motors back up
   before the error is reported (before homing unhomes the other axes): to
@@ -525,20 +513,24 @@ cover it:
   lies within that window before the trigger), to its start otherwise, at
   `probe-speed`. It is a move of known length, the reverse of the one just
   made, so a retry tares where the previous try began and presses no
-  further. The error ends "Z moved back up X mm, off the bed".
-- **The pressed marker.** When nothing can move (the approach faulted the
-  machine, the force limit for one) or the move back fails, the cell keeps
-  where its Z motors stopped and the position to move back to. The next
-  approach is refused before its tare until the lead Z motor stands at or
-  above that position, naming the distance (`FORCE_MOVE Z=<d>` with Z not
-  homed). It is runtime state, cleared at a passed approach or a restart.
+  further. The error ends "Z moved back up X mm, off the bed", or "to
+  where it started" when it went back to the start, which a nozzle
+  already on the bed rested on.
 
-What is left: with the nozzle resting on the bed when the daemon starts,
-the first approach runs, presses by the threshold above the resting
-force plus the stop's travel (about 0.17 mm at 2 mm/s on the SV06), is
-refused by the fit, and moves back to where it began; a retry presses no
-deeper. The absolute force of that one press is the resting force plus
-at most `limit`.
+What is left: with the nozzle resting on the bed when homing starts, the
+approach presses by the threshold above the resting force plus the stop's
+travel (about 0.17 mm at 2 mm/s on the SV06), is refused by the fit, and
+moves back to where it began; a retry presses no deeper. The absolute
+force of that press is the resting force plus at most `limit`. After a
+fault (the force limit, for one) nothing moves back, and the next approach
+tares where Z stands: with a trigger that never fires (a wrong
+`direction`) each round of recover and homing presses deeper by the whole
+`limit`. Raise Z first, as the fault says, or give Z a homing `hop`, which
+does it at every homing.
+
+Clients can still offer to lift Z on a refusal marked
+`data.nozzle_on_bed` (`ApiError::nozzle_on_bed` in `kiseki-api`). The
+daemon marks none.
 
 **Probe descents** run like a switch probe's (from `probing { lift }`,
 `samples` per point, down to the homing `position` less the probing depth

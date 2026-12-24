@@ -133,19 +133,12 @@ The first approach runs at `probe-speed` over the whole distance to the
 bed. From the top of a tall printer that can take two minutes. Each
 approach prints a line that says how far the nozzle pressed.
 
-If the nozzle already rests on the bed when homing starts, raise it
-first. Kiseki can miss it on the first homing after a start, because it
-has nothing to compare with. Later it notices and refuses, but only once.
-
-> **Warning:** Raise Z before you try again after such a refusal. The next
-> try is not refused, and would press the nozzle harder on the bed.
-
-On the touchscreen, a homing or measurement started there and refused for
-this makes **Lift Z 2 mm** the button to press. It asks, moves Z up only,
-and leaves Z not homed, so home again after it. See
-[When the nozzle may rest on the bed](09-touchscreen-interface.md#when-the-nozzle-may-rest-on-the-bed).
-In `ks-tui`, `u` on the Calibrate tab does the same, and `h` asks before it
-homes until then.
+The force at rest is taken as it is, whatever it was the last time: a hot
+nozzle shifts it. If the nozzle already rests on the bed when homing
+starts, it presses a little harder, homing fails, and Z moves back up. A
+`hop` in the Z axis's `homing` raises Z before every homing and avoids
+this. Without one, raise Z yourself (`FORCE_MOVE Z=2` if it is not homed)
+and home again.
 
 ## Measuring the bed
 
@@ -214,8 +207,8 @@ of the two `LOAD_CELL` commands.
 ## When something goes wrong
 
 A failed measurement gives no height and is never used. When the nozzle
-was already pressing, Z moves back up by itself, and the message ends
-with "off the bed".
+pressed on the bed, Z moves back up by itself, and the message says how
+far.
 
 | what you see | what to do |
 |---|---|
@@ -225,13 +218,11 @@ with "off the bed".
 | `stuck` failures | The reading does not change at all. Check the load cell's wires. |
 | "the readings at rest spread by ... counts, more than tare-spread" | Something moves or touches the toolhead: a cable, a fan, the bed. If the noise is normal for your printer, raise `tare-spread`. |
 | "the load cell did not trigger within ..." | There is no bed under the nozzle, `direction` is wrong, or `threshold` is too high. |
-| "the nozzle may be resting on the bed or something presses on it" | Raise Z, with `FORCE_MOVE Z=2` if it is not homed (**Lift Z 2 mm** on the web page and the touchscreen), and only then try again. |
-| "the nozzle started on the bed: lift Z" | The same. |
-| "the last approach ended pressed into the bed ..." | Z could not move back by itself. Raise it by the distance in the message. |
+| "Z moved back up ... to where it started" or "the force rose from the start" | The nozzle was probably on the bed already, whatever else the message says. Raise Z, with `FORCE_MOVE Z=2` if it is not homed, and home again. |
 | "the force in free air changed by ..." | A cable drags on the toolhead, or the load cell drifts. |
 | "a soft or moving contact" | The bed or its sheet gives way, or something soft lies between nozzle and bed. Clean the nozzle. |
 | The start of an approach is too close to the bed | Raise `retract` in the axis's `homing`, or `lift` or `sample-retract` in `probing`, as the message says. |
 | The config is refused because of `probe-speed` | The nozzle could press further than `max-overtravel`. Lower `probe-speed`. |
-| The printer faults with a force-limit error | The nozzle pressed with `limit` or more. Raise Z, then find out what it hit. |
+| The printer faults with a force-limit error | The nozzle pressed with `limit` or more, and stays there. Raise Z before you home again, or it presses deeper each time. Then find out what it hit, and check `direction`. |
 | The start-up warns that the firmware has no load-cell reader | Build and flash the board's firmware from this config. |
 | `M999` answers that the load cell could not be set up again | The printer runs without it, and Z cannot home. Check the wiring, then `ks reload`. |

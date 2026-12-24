@@ -556,49 +556,54 @@ fn a_start_pressed_into_the_bed_is_refused_by_the_free_travel() {
     assert!((g + 0.0094).abs() <= CONTACT_TOL, "gap at Z0 {g}");
 }
 
-/// The clients offer to lift Z for this error (`ks-gui`'s Calibrate): a
-/// message that changes must keep one of `kiseki_api::NOZZLE_ON_BED`.
-fn clients_offer_a_lift(e: &MachineError) -> bool {
-    kiseki_api::ApiError::new(kiseki_api::ErrorCode::Refused, e.to_string()).nozzle_on_bed()
+/// Nothing the machine says makes the clients ask for a lift
+/// (`kiseki_api::NOZZLE_ON_BED`).
+fn no_lift_asked(e: &MachineError) {
+    assert!(!kiseki_api::nozzle_on_bed(&e.to_string()), "{e}");
 }
 
-/// Each of the texts clients look for is still one of the messages (the
-/// fit's "started on the bed" is not reached in the simulation).
 #[test]
-fn the_texts_clients_look_for_are_in_the_messages() {
-    let src = include_str!("../../src/load_cell_probe.rs");
-    for t in kiseki_api::NOZZLE_ON_BED {
-        assert!(src.contains(t), "{t:?} is in no message");
+fn a_reading_shifted_since_the_last_homing_is_the_new_tare() {
+    // A hotend heating the cell between two homings: more than the
+    // threshold (34 000), either way.
+    let cfg = sv06_lc();
+    let (m, sim) = bring_up(&cfg, &so(SimLoadCellSpec::default()));
+    home(&m).unwrap();
+    let cell = sim.load_cells()[0].clone();
+    for shift in [63_000.0, -63_000.0] {
+        cell.lock().unwrap().heat_offset = shift;
+        m.home(&[Axis::Z]).unwrap();
+        let g = gap_at_z(&m, &sim, 0.0);
+        assert!(g.abs() <= CONTACT_TOL, "shift {shift}: gap at Z0 {g}");
     }
+    drop(m);
+    sim.stop();
 }
 
 #[test]
-fn a_nozzle_resting_on_the_bed_is_refused_before_it_is_pressed_further() {
-    // Homed (a free-air tare kept), then the nozzle lowered 0.3 mm into
-    // the bed with FORCE_MOVE: the tare reads the press, more than the
-    // threshold from the free-air one, so homing and probing refuse
-    // before they move: the press stays where FORCE_MOVE left it.
+fn a_nozzle_pressed_since_the_last_homing_is_pressed_by_the_trigger_at_most() {
+    // Homed, then the nozzle lowered 0.3 mm into the bed: homing tares on
+    // the press, stops at the threshold above it, and has no free air to
+    // fit a contact from.
     let cfg = sv06_lc();
     let (m, sim) = bring_up(&cfg, &so(SimLoadCellSpec::default()));
     home(&m).unwrap();
     m.move_to([Some(110.0), Some(110.0), Some(0.0)], 5.0)
         .unwrap();
     m.force_move([None, None, Some(-0.3)], Some(1.0)).unwrap();
-    let cell = sim.load_cells()[0].clone();
-    cell.lock().unwrap().max_penetration = 0.0;
     let pressed = -sim.bed_gap().unwrap();
     assert!(pressed > 0.25, "pressed {pressed}");
     let e = m.home(&[Axis::Z]).unwrap_err();
     println!("{e}");
-    assert!(e.to_string().contains("last tare taken in free air"), "{e}");
-    assert!(clients_offer_a_lift(&e), "{e}");
+    no_lift_asked(&e);
     assert!(!m.homed()[2]);
-    let pen = cell.lock().unwrap().max_penetration;
+    let pen = sim.load_cells()[0].lock().unwrap().max_penetration;
+    assert!(e.to_string().contains("to where it started"), "{e}");
     assert!(
-        pen <= pressed + 0.002,
-        "pressed further: {pen} mm (was {pressed})"
+        (pressed + 0.05..=pressed + 0.2).contains(&pen),
+        "{pen} mm (was {pressed})"
     );
-    // Lifted as the message says, homing finds the contact again.
+    // Lifted, homing finds the contact again.
     m.force_move([None, None, Some(2.0)], Some(5.0)).unwrap();
     home(&m).unwrap();
     let g = gap_at_z(&m, &sim, 0.0);
@@ -609,11 +614,9 @@ fn a_nozzle_resting_on_the_bed_is_refused_before_it_is_pressed_further() {
 
 #[test]
 fn a_first_approach_started_pressed_adds_at_most_the_trigger_press() {
-    // No free-air tare yet (just started), the nozzle resting 0.2 mm into
-    // the bed: the tare includes the press, the device stops at the
+    // Just started, the nozzle resting 0.2 mm into the bed: the tare includes the press, the device stops at the
     // threshold above it (34 000 counts at 340 000 counts/mm, 0.1 mm)
-    // plus the stop's travel, and the fit refuses. The residual case of
-    // the force limit counted from the tare.
+    // plus the stop's travel, and the fit refuses.
     let e = homes_from("lc-first-pressed", "", SimLoadCellSpec::default(), -0.2);
     println!("{e:?}");
     let e = e.unwrap_err();
@@ -621,22 +624,6 @@ fn a_first_approach_started_pressed_adds_at_most_the_trigger_press() {
         e.contains("from the start of the approach") || e.contains("contact fit was refused"),
         "{e}"
     );
-}
-
-#[test]
-fn clients_offer_a_lift_after_a_first_approach_started_pressed() {
-    // The next homing would press on the bed again. What the fit refuses
-    // depends on the speed: too few samples in free air, or pressed ones.
-    for (v, z) in [(0.5, -0.3), (1.0, -0.05), (2.0, -0.2), (2.0, 0.02)] {
-        let e = homes_from(
-            &format!("lc-lift-{v}-{z}"),
-            &format!("load-cell \"nozzle\" {{ probe-speed {v}; }}"),
-            SimLoadCellSpec::default(),
-            z,
-        )
-        .unwrap_err();
-        assert!(kiseki_api::nozzle_on_bed(&e), "{v} mm/s from {z}: {e}");
-    }
 }
 
 #[test]
@@ -662,7 +649,7 @@ fn retries_on_a_nozzle_started_pressed_do_not_press_further() {
         let gap = sim.bed_gap().unwrap();
         println!("try {k}: deepest press {pen:.3} mm, gap now {gap:.3}: {e}");
         assert!(e.to_string().contains("Z moved back up"), "{e}");
-        assert!(clients_offer_a_lift(&e), "try {k}: {e}");
+        no_lift_asked(&e);
         // Back where it started (0.2 mm in), not left at the stop.
         assert!((gap + 0.2).abs() < 0.01, "try {k}: gap {gap}");
         // Each try stops within a reading's travel (25 um at 2 mm/s) of
@@ -677,13 +664,12 @@ fn retries_on_a_nozzle_started_pressed_do_not_press_further() {
 }
 
 #[test]
-fn an_approach_stopped_by_a_fault_refuses_the_next_until_z_is_back_up() {
+fn an_approach_stopped_by_a_fault_does_not_refuse_the_next() {
     // The wrong `direction`: the device stops at the force limit and
-    // faults; nothing can move back. After recover, the next approach is
-    // refused before it tares on that press, until Z has moved up by the
-    // travel the faulted approach made.
+    // faults, and nothing moves back. After recover the next approach
+    // tares there and runs, to the limit again.
     let cfg = lc_with(
-        "lc-fault-marker",
+        "lc-after-fault",
         "load-cell \"nozzle\" { direction \"positive\"; }",
     );
     let (m, sim) = bring_up(
@@ -693,43 +679,15 @@ fn an_approach_stopped_by_a_fault_refuses_the_next_until_z_is_back_up() {
             ..Default::default()
         }),
     );
-    m.home(&[Axis::X, Axis::Y]).unwrap();
-    let e = m.home(&[Axis::Z]).unwrap_err();
-    assert!(e.to_string().contains("LoadCellForceLimit"), "{e}");
-    let cell = sim.load_cells()[0].clone();
-    let pen = cell.lock().unwrap().max_penetration;
-    m.recover().unwrap();
-    m.enable().unwrap();
-    m.home(&[Axis::X, Axis::Y]).unwrap();
-    let e = m.home(&[Axis::Z]).unwrap_err();
-    println!("{e}");
-    assert!(e.to_string().contains("ended pressed into the bed"), "{e}");
-    assert!(clients_offer_a_lift(&e), "{e}");
-    assert!(cell.lock().unwrap().max_penetration <= pen + 0.002);
-    // Up by a little: still refused.
-    m.force_move([None, None, Some(0.05)], Some(1.0)).unwrap();
-    m.home(&[Axis::X, Axis::Y]).unwrap();
-    let e = m.home(&[Axis::Z]).unwrap_err();
-    assert!(e.to_string().contains("ended pressed into the bed"), "{e}");
-    // Up by what it asks: the approach runs again (and stops at the
-    // limit again: the direction is still wrong), no deeper than before.
-    let left: f64 = e
-        .to_string()
-        .split("FORCE_MOVE Z=")
-        .nth(1)
-        .and_then(|t| t.split(')').next())
-        .unwrap()
-        .parse()
-        .unwrap();
-    m.force_move([None, None, Some(left)], Some(1.0)).unwrap();
-    m.home(&[Axis::X, Axis::Y]).unwrap();
-    let e = m.home(&[Axis::Z]).unwrap_err();
-    println!("{e}");
-    assert!(!e.to_string().contains("ended pressed into the bed"), "{e}");
-    assert!(!clients_offer_a_lift(&e), "{e}");
-    let pen2 = cell.lock().unwrap().max_penetration;
-    // Within a reading's travel (25 um at 2 mm/s): the stop's timing.
-    assert!(pen2 <= pen + 0.025, "pressed {pen2}, first {pen}");
+    for k in 1..=2 {
+        m.home(&[Axis::X, Axis::Y]).unwrap();
+        let e = m.home(&[Axis::Z]).unwrap_err();
+        assert!(e.to_string().contains("LoadCellForceLimit"), "try {k}: {e}");
+        assert!(e.to_string().contains("raise it before homing"), "{e}");
+        no_lift_asked(&e);
+        m.recover().unwrap();
+        m.enable().unwrap();
+    }
     drop(m);
     sim.stop();
 }

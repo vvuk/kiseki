@@ -135,14 +135,15 @@ session, the input shaper by axis); a missing object or a `null` field
 leaves it listed. The load cell's page is listed when the printer has a
 load cell probe. A command sent from here and refused because the nozzle
 may rest on the bed (`ApiError::nozzle_on_bed` in `kiseki-api`, the one
-place that knows the daemon's words) makes the pages that home or probe
-offer to lift Z first, and Home on the other screens go there. Every start that moves or heats asks first and says so;
-reading the load cell does neither and does not ask. A step's text too
-long for its display is shown in a shorter form, never cut. Abort is one
-tap and never asks, at a place of its own that is empty while nothing
-runs. A calibration started elsewhere is shown with its Abort; another
-client's ordinary command is shown without one. Apply sets exactly the
-result shown.
+place that knows the words; the daemon has no such refusal now) makes
+the pages that home or probe offer to lift Z first, and Home on the
+other screens go there. Every start that moves or heats asks first and
+says so; reading the load cell does neither and does not ask. A step's
+text too long for its display is shown in a shorter form, never cut.
+Abort is one tap and never asks, at a place of its own that is empty
+while nothing runs. A calibration started elsewhere is shown with its
+Abort; another client's ordinary command is shown without one. Apply
+sets exactly the result shown.
 
 The settings file `$XDG_CONFIG_HOME/kiseki/gui.kdl` (or `--settings
 FILE`) sets the display and touch devices and axes, the backlight's

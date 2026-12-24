@@ -706,7 +706,7 @@ fn a_failed_calibration_is_no_result() {
     assert!(!s.contains('✓'), "{s}");
 }
 
-const REFUSED: &str = "refused: probe: load cell `nozzle`: the nozzle started on the bed: lift Z (with Z not homed: FORCE_MOVE Z=2) and try again";
+const REFUSED: &str = "refused: probe: load cell `nozzle`: the nozzle may be resting on the bed: lift Z (with Z not homed: FORCE_MOVE Z=2) and try again";
 
 /// The daemon refuses a Z homing onto a pressed nozzle only once: until Z
 /// is lifted, every tool that homes Z keeps the refusal on the screen,
@@ -743,7 +743,10 @@ fn after_a_nozzle_on_the_bed_the_lift_comes_before_homing() {
         // Longer than a note stays.
         clock.sleep(Duration::from_secs(60));
         let s = screen(&mut a);
-        assert!(s.contains("the nozzle started on the bed"), "{id:?}: {s}");
+        assert!(
+            s.contains("the nozzle may be resting on the bed"),
+            "{id:?}: {s}"
+        );
         assert!(s.contains("u lifts Z 2 mm"), "{id:?}: {s}");
         let first = a.screen.board().unwrap().panel(id).unwrap();
         let now = clock.now();

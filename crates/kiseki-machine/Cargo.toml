@@ -38,8 +38,8 @@ kiseki-sim = { workspace = true, features = ["serial"] }
 # in tests/integration/accel_share.rs).
 kiseki-fw-core.workspace = true
 kiseki-fw-support = { path = "../../fw/kiseki-fw-support" }
-# How clients recognise "the nozzle may rest on the bed" (the messages are
-# held to it in tests/integration/load_cell_homing.rs).
+# How clients recognise "the nozzle may rest on the bed" (no message of the
+# load cell homing may say it: tests/integration/load_cell_homing.rs).
 kiseki-api.workspace = true
 # A pty as the bridging device's tty in the real bring-up test (tests/integration/bridge.rs).
 serialport.workspace = true

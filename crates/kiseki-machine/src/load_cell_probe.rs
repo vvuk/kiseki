@@ -95,29 +95,13 @@ impl LcApproach {
 /// window before the trigger) when it triggered, else to the start.
 #[derive(Debug, Clone)]
 pub(crate) struct Pressed {
-    /// Machine motor index, raw position to move back to, after the stop.
-    pub motors: Vec<(usize, RawPosition, RawPosition)>,
+    /// Machine motor index, raw position to move back to.
+    pub motors: Vec<(usize, RawPosition)>,
     /// Axis travel from there to the stop, mm.
     pub travel: f64,
-    /// How it ended, for the refusal of the next approach.
-    pub why: String,
-}
-
-impl Pressed {
-    /// The travel still to go back up, mm: how far the lead motor stands
-    /// below the position to move back to (0 at or above it). `raw` is
-    /// the machine's motor positions.
-    pub fn remaining(&self, raw: impl Fn(usize) -> RawPosition) -> f64 {
-        let Some(&(i, back, stop)) = self.motors.first() else {
-            return 0.0;
-        };
-        let span = (stop - back) as f64;
-        if span == 0.0 {
-            return 0.0;
-        }
-        // Share of the way from there toward the stop, 1 at the stop.
-        ((raw(i) - back) as f64 / span).max(0.0) * self.travel
-    }
+    /// That position is the start of the approach: a nozzle on the bed
+    /// then is on it again.
+    pub to_start: bool,
 }
 
 /// Why no fit: in words, for an error message.
@@ -292,10 +276,6 @@ impl Inner {
             (r, _) => r,
         };
         let mut a = r?;
-        if let Some(l) = self.load_cells.iter_mut().find(|l| l.cfg.name == name) {
-            l.free_tare = Some(a.tare);
-            l.pressed = None;
-        }
         if let Err(e) = off {
             // The approach is done and fitted; a stream left on only
             // costs link bandwidth, and the next approach or recover
@@ -310,42 +290,35 @@ impl Inner {
     /// moved, and gave no height (`e`): the Z motors back to where the
     /// approach started (a move of known length, not a blind one), so a
     /// retry does not tare on the press this one made and press further.
-    /// When the machine is faulted, or the move back fails, the cell keeps
-    /// the [`Pressed`] marker: the next approach is refused until Z has
-    /// moved back up by that travel.
+    /// A faulted machine moves nothing; the next approach then tares where
+    /// Z stands.
     fn lc_back_off(
         &mut self,
         c: &kiseki_config::load_cell::LoadCellConfig,
         p: Pressed,
         e: MachineError,
     ) -> MachineError {
-        let mark = |this: &mut Self, p: Pressed| {
-            if let Some(l) = this.load_cells.iter_mut().find(|l| l.cfg.name == c.name) {
-                l.pressed = Some(p);
-            }
-        };
         let MachineError::Probe(msg) = e else {
-            // Faulted (or another failure): nothing moves now. The marker
-            // refuses the next approach until Z is back up.
-            mark(self, p);
+            // Faulted (or another failure): nothing moves now.
             return e;
         };
         if p.travel <= 0.0 {
             return MachineError::Probe(msg);
         }
-        let targets: Vec<(usize, RawPosition)> =
-            p.motors.iter().map(|&(i, start, _)| (i, start)).collect();
-        match self.axis_move_to(Axis::Z, &targets, p.travel, c.probe_speed, c.probe_accel) {
+        match self.axis_move_to(Axis::Z, &p.motors, p.travel, c.probe_speed, c.probe_accel) {
+            Ok(()) if p.to_start => MachineError::Probe(format!(
+                "{msg}; Z moved back up {:.3} mm to where it started: if the nozzle was already on the bed, raise Z (with Z not homed: FORCE_MOVE Z=2)",
+                p.travel
+            )),
             Ok(()) => MachineError::Probe(format!(
                 "{msg}; Z moved back up {:.3} mm, off the bed",
                 p.travel
             )),
             Err(e2) => {
                 let tail = format!(
-                    "; moving Z back up {:.3} mm, off the bed, failed ({e2}): the nozzle may still press on the bed, and the next approach is refused until Z has moved up by that",
+                    "; moving Z back up {:.3} mm failed ({e2}): raise Z before the next approach",
                     p.travel
                 );
-                mark(self, p);
                 match e2 {
                     MachineError::Faulted(m) => MachineError::Faulted(format!("{msg}{tail} [{m}]")),
                     _ => MachineError::Probe(format!("{msg}{tail}")),
@@ -364,23 +337,6 @@ impl Inner {
         pressed: &mut Option<Pressed>,
     ) -> Result<LcApproach, MachineError> {
         let c = &lc.cfg;
-        // The last approach ended pressed and could not move back: refused
-        // until Z has moved back up by its travel (a tare there would
-        // count the limit from the press).
-        if let Some(p) = &lc.pressed {
-            let left = p.remaining(|i| self.motors[i].raw);
-            if left > self.z_half_microstep() * 2.0 {
-                return Err(probe_err(format!(
-                    "load cell `{}`: the last approach ended pressed into the bed ({}) and Z has not moved back up since: move Z up by at least {left:.3} mm first (with Z not homed: FORCE_MOVE Z={:.2})",
-                    c.name,
-                    p.why,
-                    (left * 100.0).ceil() / 100.0
-                )));
-            }
-            if let Some(l) = self.load_cells.iter_mut().find(|l| l.cfg.name == c.name) {
-                l.pressed = None;
-            }
-        }
         let speed = speed.unwrap_or(c.probe_speed);
         let (dev, idx) = (c.device, c.index);
         let period = 1.0 / f64::from(c.rate_sps.max(1));
@@ -426,24 +382,6 @@ impl Inner {
         })?;
         let at = clk.now();
         self.lc_tele_mark(&c.name, at, "tare", Some(tare));
-        // A tare the threshold or more from the last free-air one: the
-        // nozzle may rest on the bed, and the device's limit, counted from
-        // this tare, would not bound the absolute force.
-        // Refused once: the kept tare is dropped, so a cell that really
-        // drifted that far (heat, a cable) is not locked out; the next
-        // approach runs as the first after the start.
-        if let Some(free) = lc.free_tare {
-            let off = (i64::from(tare) - i64::from(free)).unsigned_abs();
-            if off >= u64::from(c.threshold) {
-                if let Some(l) = self.load_cells.iter_mut().find(|l| l.cfg.name == c.name) {
-                    l.free_tare = None;
-                }
-                return Err(probe_err(format!(
-                    "load cell `{}`: the reading at rest is {off} counts from the last tare taken in free air ({free}), at least the threshold {}: the nozzle may be resting on the bed or something presses on it; lift Z (with Z not homed: FORCE_MOVE Z=2) and try again (the next try takes the reading as it is)",
-                    c.name, c.threshold
-                )));
-            }
-        }
         // 3. Arm and approach.
         let cond = TriggerCondition::LoadCell {
             load_cell: idx,
@@ -513,7 +451,7 @@ impl Inner {
         }
         // Past the trigger (or stopped by a fault) the nozzle may press on
         // the bed: where the motors started and stopped, for the move back
-        // (or the marker) if this approach gives no height.
+        // if this approach gives no height.
         if !matches!(
             rep.outcome,
             Outcome::NotTriggered | Outcome::AlreadyTriggered
@@ -544,15 +482,11 @@ impl Inner {
                         let back = r.start_position
                             + ((r.planned_end - r.start_position) as f64 * frac).round()
                                 as RawPosition;
-                        (i, back, r.final_position)
+                        (i, back)
                     })
                     .collect(),
                 travel,
-                why: match &rep.outcome {
-                    Outcome::Fault(f) => format!("device fault {:?}", f.code),
-                    Outcome::Triggered => "triggered, no contact fitted".into(),
-                    _ => "stopped without a confirmed stop".into(),
-                },
+                to_start: back_to <= 0.0,
             });
         }
         let fail = |this: &mut Self, msg: String| {
@@ -583,7 +517,10 @@ impl Inner {
             Outcome::Fault(f) => {
                 return Err(fail(
                     self,
-                    format!("device fault {:?} on {:?}", f.code, f.source),
+                    format!(
+                        "device fault {:?} on {:?}; Z stands where it stopped: raise it before homing again (after the recover: FORCE_MOVE Z=2)",
+                        f.code, f.source
+                    ),
                 ));
             }
             Outcome::StopUnconfirmed(ds) => {
@@ -765,7 +702,8 @@ impl Inner {
             // Within two readings of the start: pressed from the start.
             // Further on: the bed met during the acceleration.
             let why = if contact.position <= 2.0 * step {
-                "the nozzle started on the bed: lift Z (with Z not homed: FORCE_MOVE Z=2) and try again".to_string()
+                "the force rose from the start: start higher (with Z not homed: FORCE_MOVE Z=2)"
+                    .to_string()
             } else {
                 format!(
                     "the bed was met while the axis still accelerated: the approach started too close to it (`retract` for homing's second approach, `sample-retract` between samples, `lift` for a probe descent), or the bed is higher here than expected; give at least {need:.3} mm, or raise `probe-accel`"

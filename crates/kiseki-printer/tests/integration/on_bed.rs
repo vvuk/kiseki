@@ -3,9 +3,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! A nozzle resting on the bed of a printer that homes on its load cell:
-//! the refusal carries `data.nozzle_on_bed` whatever homed (the API, a
-//! line, a macro), also in another client's console, and the event of a
-//! job that failed on it carries `nozzle_on_bed`.
+//! homing runs, and its failure is an ordinary refusal whatever homed (the
+//! API, a line, a macro, a job): nothing carries `nozzle_on_bed`.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
 use kiseki_api::{
@@ -33,7 +32,7 @@ fn press(c: &LocalClient) {
 }
 
 #[test]
-fn a_nozzle_on_the_bed_is_marked_in_answers_the_console_and_a_jobs_event() {
+fn a_nozzle_on_the_bed_is_marked_nowhere() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let dir = std::env::temp_dir().join(format!("kiseki-printer-on-bed-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -41,7 +40,8 @@ fn a_nozzle_on_the_bed_is_marked_in_answers_the_console_and_a_jobs_event() {
     std::fs::write(
         dir.join("top.kdl"),
         "format-version 1\ninclude \"sovol-sv06-ace-load-cell.kdl\"\n\
-         gcode-macro \"HOME_IT\" { gcode \"G28 Z\"; }\n",
+         gcode-macro \"HOME_IT\" { gcode \"G28 Z\"; }\n\
+         gcode-macro \"ON_BED\" { gcode \"ABORT the nozzle may be resting on the bed\"; }\n",
     )
     .unwrap();
     std::fs::write(dir.join("home.gcode"), "G28 Z\n").unwrap();
@@ -74,7 +74,6 @@ fn a_nozzle_on_the_bed_is_marked_in_answers_the_console_and_a_jobs_event() {
         }))
         .unwrap();
     c.call(Call::MachineEnable).unwrap();
-    let marked = Some(serde_json::json!({ "nozzle_on_bed": true }));
 
     press(&c);
     let e = c
@@ -85,15 +84,14 @@ fn a_nozzle_on_the_bed_is_marked_in_answers_the_console_and_a_jobs_event() {
             Duration::from_secs(300),
         )
         .unwrap_err();
-    assert_eq!((e.code, &e.data), (ErrorCode::Refused, &marked), "{e:?}");
+    assert_eq!((e.code, &e.data), (ErrorCode::Refused, &None), "{e:?}");
+    assert!(e.message.contains("Z moved back up"), "{e:?}");
     for l in ["G28 Z", "HOME_IT"] {
         press(&c);
         let e = run(&c, l).unwrap_err();
-        assert_eq!((e.code, &e.data), (ErrorCode::Refused, &marked), "{e:?}");
+        assert_eq!((e.code, &e.data), (ErrorCode::Refused, &None), "{e:?}");
+        assert!(e.message.contains("Z moved back up"), "{e:?}");
     }
-    // Another refusal is not marked.
-    let e = run(&c, "BED_MESH_NONSENSE").unwrap_err();
-    assert_eq!(e.data, None, "{e:?}");
 
     press(&c);
     c.call(Call::JobStart(JobStartParams {
@@ -109,16 +107,26 @@ fn a_nozzle_on_the_bed_is_marked_in_answers_the_console_and_a_jobs_event() {
     let (mut lines, mut events) = (Vec::new(), Vec::new());
     while let Some(n) = other.next_notification(Duration::from_secs(1)) {
         match n {
-            Notification::Console(e) if e.error.as_ref().is_some_and(|e| e.data == marked) => {
+            Notification::Console(e) if e.error.is_some() => {
+                assert_eq!(e.error.unwrap().data, None, "{}", e.line);
                 lines.push(e.line);
             }
-            Notification::Event(e) if e.nozzle_on_bed => events.push(e.message),
+            Notification::Event(e) if e.message.starts_with("job home.gcode: failed") => {
+                assert!(!e.nozzle_on_bed, "{}", e.message);
+                events.push(e.message);
+            }
             _ => {}
         }
     }
     assert_eq!(lines, ["G28 Z", "HOME_IT"]);
     assert_eq!(events.len(), 1, "{events:?}");
-    assert!(events[0].starts_with("job home.gcode: "), "{events:?}");
+    // The mark still works, for a check that says these words.
+    let e = run(&c, "ON_BED").unwrap_err();
+    assert_eq!(
+        e.data,
+        Some(serde_json::json!({ "nozzle_on_bed": true })),
+        "{e:?}"
+    );
     daemon.shutdown();
     let _ = std::fs::remove_dir_all(&dir);
 }

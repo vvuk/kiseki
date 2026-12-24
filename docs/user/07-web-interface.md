@@ -357,20 +357,6 @@ calibration moves run. Then press **Home Z**. See
 [Load cells](13b-load-cell.md#checking-it-and-choosing-the-threshold)
 says how to judge the reading.
 
-#### When the nozzle rests on the bed
-
-If the printer refused to home or probe because the nozzle may be resting
-on the bed, the refusal stays on the page, with **Lift Z 2 mm**. Do that
-first. The daemon may refuse only once, and the next try would press the
-nozzle harder on the bed. Until Z was lifted or homed, everything that
-brings Z down asks and says so: the home buttons, the delay, **Level Z**
-and **Measure mesh**, in the Calibrate tab and in the Toolhead and Bed
-mesh panels.
-
-It does not matter what homed or probed: a button, a typed line, a macro,
-a job, or a line sent by another client. Only a refusal that another
-client got for its own home button is not shown here.
-
 ### Bed mesh
 
 Home all axes, level Z if the config has a `z-tilt` section (you can

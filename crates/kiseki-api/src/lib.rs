@@ -415,22 +415,12 @@ pub struct ApiError {
     pub data: Option<Value>,
 }
 
-/// What a refusal says when a load-cell approach did not run, or gave no
-/// height, because the nozzle may already press on the bed: Z must be
-/// lifted before the next one. It has no code of its own
-/// ([`ErrorCode::Refused`]), so [`ApiError::nozzle_on_bed`] looks for one
-/// of these; the machine's load-cell homing tests hold its messages to
-/// them.
-pub const NOZZLE_ON_BED: [&str; 5] = [
-    "the nozzle may be resting on the bed",
-    "the nozzle started on the bed",
-    "the last approach ended pressed into the bed",
-    // The contact fit of an approach that started pressed, the first after
-    // a start (there is no earlier reading to compare with): which one
-    // depends on the speed.
-    "samples in free air before the contact",
-    "samples pressed after the contact",
-];
+/// What a refusal says when the nozzle may already press on the bed and Z
+/// must be lifted first. Nothing in the daemon says it now: a load-cell
+/// approach tares on whatever the cell reads at its start. The words, the
+/// marks made from them and the clients' lift step are kept for a check
+/// that may come back.
+pub const NOZZLE_ON_BED: [&str; 1] = ["the nozzle may be resting on the bed"];
 
 /// `text`, the daemon's words for a command that failed, says that the
 /// nozzle may rest on the bed ([`NOZZLE_ON_BED`]); for a client that has
@@ -441,9 +431,8 @@ pub fn nozzle_on_bed(text: &str) -> bool {
 
 impl ApiError {
     /// The refusal says that the nozzle may rest on the bed
-    /// ([`NOZZLE_ON_BED`]), whichever command homed or probed. The daemon
-    /// may refuse this only once: a client offers to lift Z, not the same
-    /// command again.
+    /// ([`NOZZLE_ON_BED`]), whichever command homed or probed: a client
+    /// offers to lift Z, not the same command again.
     pub fn nozzle_on_bed(&self) -> bool {
         self.code == ErrorCode::Refused && nozzle_on_bed(&self.message)
     }

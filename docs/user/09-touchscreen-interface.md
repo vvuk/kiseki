@@ -272,22 +272,6 @@ command, without an Abort; the STOP works as always.
 When readings fail, the page stays at the first step: check the load cell
 before you home with it.
 
-### When the nozzle may rest on the bed
-
-A printer that homes Z on a load cell refuses to home when the nozzle
-seems to press on the bed already, but
-[only once](13b-load-cell.md#homing-z). After such a refusal of something
-started on this display, Load cell, Level Z, Bed mesh and Input shaper
-offer **Lift Z 2 mm** first. It asks, and moves Z up only. Then home
-again.
-
-Until Z has been lifted from here or homed, Home on the other screens
-opens the Load cell page instead of homing. **Home X and Y** on Move
-still homes them. On the glance layout, and when `screens` leaves
-Calibrate out, Home only says to raise Z: do that, and home, from another
-interface. A refusal of something another interface started does not
-show here.
-
 ### What is listed
 
 Calibrate lists only what the printer can do, as the daemon reports it:

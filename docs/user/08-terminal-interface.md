@@ -370,13 +370,6 @@ and compare. Then home, and `m` measures the delay. The nozzle touches
 the bed several times: it must be cold and clean. Z must be homed again
 after it. [Load cell](13b-load-cell.md) explains the numbers.
 
-If homing Z was refused because the nozzle may be resting on the bed, the
-refusal stays on the screen of every tool that homes Z, and `u` lifts Z by
-2 mm. Do that first: the daemon refuses only once, and the next try would
-press the nozzle harder on the bed. `h` asks before it homes until then,
-here and on the Dashboard. A homing typed on the `/` line or started by a
-macro counts too. A refusal that another client got is not shown here.
-
 **Bed mesh.** Home, level Z if the printer has `z-tilt` (you can skip
 it), and measure. The map shows with its figures beside it.
 

@@ -2,10 +2,10 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// "The nozzle may be resting on the bed": what a printer that homes on a
-// load cell says when it refuses to home or probe. The daemon may refuse
-// only once, and the next try presses harder, so the page keeps it until
-// Z was lifted or homed.
+// "The nozzle may be resting on the bed": a refusal to home or probe until Z
+// was lifted; the page keeps it until Z was lifted or homed. The daemon has
+// no check that refuses for this now; this is kept for one that may come
+// back.
 //
 // It is set by any answer, console entry or event the daemon marks
 // (`nozzle_on_bed`), and cleared by the page's own lift and by Z's

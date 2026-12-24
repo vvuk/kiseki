@@ -340,6 +340,10 @@ representative and machine configs, `PROTOCOL_VERSION`).
   its STM32F103 single-wire bus is driven high between datagrams as a
   board-file fact (`uart-bus ... { idle "driven" }`). `docs/tmc2209.md`
   "Single wire on the STM32F103".
+- A load-cell approach tares on whatever the cell reads at its start: no
+  comparison with an earlier tare and no refusal because the nozzle may
+  already press on the bed (user, 2026-12-24). The trigger and the force
+  limit count from that tare.
 - Sensorless homing on Z is accepted like on X and Y (user, 2026-12-06).
   A driver change on a Z motor that fails after its first register write
   releases that motor and faults the machine, as any driver fault

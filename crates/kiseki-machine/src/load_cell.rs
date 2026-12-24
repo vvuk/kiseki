@@ -30,16 +30,6 @@ pub(crate) struct LoadCellRt {
     /// The last configuration's result (bring-up or recover), or why it
     /// failed.
     pub ready: Result<(), String>,
-    /// The tare of the last approach whose contact fit passed: taken in
-    /// free air (a fit passes only with free travel before the contact).
-    /// An approach whose tare lies the threshold or more from it is
-    /// refused before it moves (the nozzle may rest on the bed). `None`
-    /// until the first such approach since the start.
-    pub free_tare: Option<i32>,
-    /// The last approach ended pressed into the bed and Z could not move
-    /// back (a fault, or the move back failed): the next approach is
-    /// refused until Z has moved back up by its travel.
-    pub pressed: Option<crate::load_cell_probe::Pressed>,
 }
 
 /// The wire configuration of `c` for a device ticking at `tick_rate_hz`.
@@ -92,8 +82,6 @@ where
             cfg: c.clone(),
             wire,
             ready,
-            free_tare: None,
-            pressed: None,
         });
     }
     out

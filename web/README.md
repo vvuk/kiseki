@@ -480,7 +480,8 @@ is it alone with fit rows, 8). It shows one tool at a time:
   Z's `homed` event, the newest by the daemon's clock winning, and kept in
   `sessionStorage`. `control/BedRest.svelte` shows it with the lift;
   `control/homing.ts` has the words of the questions. A new control that
-  homes or probes Z uses both.
+  homes or probes Z uses both. The daemon has no check that refuses for
+  this now.
 - A calibration's config text shows only when it could not be saved
   (`ConfigText.svelte`).
 
