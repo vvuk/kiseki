@@ -4,7 +4,8 @@
 
 //! Board and include search: `--board-dir` directories, the config's own
 //! directory, `boards/` beside it and `../boards/`; includes beside the
-//! including file, then `--include-dir`; a release package's `configs/`
+//! including file, then `--include-dir`, then the shipped `configs/` the
+//! including file is in a child directory of; a release package's `configs/`
 //! and `configs/boards/` last.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
@@ -220,6 +221,144 @@ fn includes_try_the_including_file_then_include_dirs_and_refuse_absolute() {
     .unwrap();
     let e = first_error(load(&d.join("cfg/q.kdl"), vec![]));
     assert!(e.contains("absolute path"), "{e}");
+}
+
+/// A directory `<at>/configs` with the four children that make it a
+/// shipped one, `limits.kdl` with the axes in its `printers/`.
+fn shipped_configs(at: &Path) -> PathBuf {
+    let c = at.join("configs");
+    for child in ["boards", "macros", "machines", "printers"] {
+        std::fs::create_dir_all(c.join(child)).unwrap();
+    }
+    put_board(&c.join("boards"), SKR);
+    std::fs::write(
+        c.join("printers/limits.kdl"),
+        format!("format-version 1\n{AXES}"),
+    )
+    .unwrap();
+    c
+}
+
+/// The directory above the including file's is searched when it is a
+/// shipped `configs/`: from the config, and from an included file reached
+/// by `..`.
+#[test]
+fn an_include_is_found_from_the_shipped_configs_above() {
+    let c = shipped_configs(&dir("configs-above"));
+    let m = c.join("machines/m.kdl");
+    std::fs::write(&m, config(SKR, "include \"printers/limits.kdl\"")).unwrap();
+    load(&m, vec![]).map_err(|e| e.to_string()).unwrap();
+    assert_eq!(
+        PrinterConfig::files(&m, &none())[1],
+        c.join("printers/limits.kdl")
+    );
+    std::fs::write(
+        c.join("macros/all.kdl"),
+        "format-version 1\ninclude \"printers/limits.kdl\"\n",
+    )
+    .unwrap();
+    std::fs::write(&m, config(SKR, "include \"../macros/all.kdl\"")).unwrap();
+    load(&m, vec![]).map_err(|e| e.to_string()).unwrap();
+}
+
+/// The rule holds for the config as it is typed: a bare name, `./` and
+/// longer relative paths, and through a symlinked directory.
+#[test]
+fn the_shipped_configs_above_is_found_from_relative_and_symlinked_paths() {
+    let d = dir("configs-relative").canonicalize().unwrap();
+    let c = shipped_configs(&d);
+    std::fs::write(
+        c.join("machines/m.kdl"),
+        config(SKR, "include \"printers/limits.kdl\""),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(c.join("machines"), d.join("link")).unwrap();
+    let back = std::env::current_dir().unwrap();
+    let mut results = Vec::new();
+    for (cwd, path) in [
+        (c.join("machines"), "m.kdl"),
+        (c.join("machines"), "./m.kdl"),
+        (c.clone(), "machines/m.kdl"),
+        (d.clone(), "configs/machines/m.kdl"),
+        (d.clone(), "configs/printers/../machines/m.kdl"),
+        (d.clone(), "link/m.kdl"),
+    ] {
+        std::env::set_current_dir(cwd).unwrap();
+        let r = load(Path::new(path), vec![c.join("boards")]);
+        results.push((path, r.map(|_| ()).map_err(|e| e.to_string())));
+    }
+    std::env::set_current_dir(back).unwrap();
+    for (path, r) in results {
+        assert_eq!(r, Ok(()), "{path}");
+    }
+}
+
+/// A place that is both above the config and the package's is named once.
+#[test]
+fn a_place_is_listed_once() {
+    let d = dir("configs-once");
+    let c = shipped_configs(&d);
+    let o = LoadOptions {
+        package: Some(d.clone()),
+        ..Default::default()
+    };
+    assert_eq!(
+        o.include_places(&c.join("machines")),
+        [c.join("machines"), c.clone()]
+    );
+}
+
+/// Any other parent is not searched: another name, a child directory
+/// missing, or `configs/` two levels up.
+#[test]
+fn only_a_shipped_configs_directly_above_is_searched() {
+    let text = config(SKR, "include \"printers/limits.kdl\"");
+    let refused = |p: PathBuf| {
+        std::fs::write(&p, &text).unwrap();
+        let e = first_error(load(&p, vec![]));
+        assert!(e.contains("not found"), "{e}");
+        let first = p.parent().unwrap().join("printers/limits.kdl");
+        assert!(
+            e.contains(&format!("searched, in order: {}\n", first.display()))
+                || e.ends_with(&format!("searched, in order: {}", first.display())),
+            "{e}"
+        );
+    };
+    for child in ["boards", "macros", "machines", "printers"] {
+        let c = shipped_configs(&dir(&format!("configs-without-{child}")));
+        std::fs::create_dir_all(c.join("mine")).unwrap();
+        std::fs::rename(c.join(child), c.join("gone")).unwrap();
+        refused(c.join("mine/m.kdl"));
+    }
+    let d = dir("configs-named");
+    let c = shipped_configs(&d);
+    std::fs::create_dir_all(c.join("machines/deep")).unwrap();
+    refused(c.join("machines/deep/m.kdl"));
+    std::fs::rename(&c, d.join("config")).unwrap();
+    refused(d.join("config/machines/m.kdl"));
+}
+
+/// The order: beside the file, `--include-dir`, the `configs/` above, the
+/// release package's.
+#[test]
+fn the_shipped_configs_above_comes_after_include_dirs_and_before_the_package() {
+    let d = dir("configs-order");
+    let c = shipped_configs(&d);
+    let pkg = shipped_configs(&d.join("pkg"));
+    let shared = shipped_configs(&d.join("shared"));
+    let m = c.join("machines/m.kdl");
+    std::fs::write(&m, config(SKR, "include \"printers/limits.kdl\"")).unwrap();
+    let mut o = LoadOptions {
+        include_dirs: vec![shared.clone()],
+        package: Some(d.join("pkg")),
+        ..Default::default()
+    };
+    let found = |o: &LoadOptions| PrinterConfig::files(&m, o)[1].clone();
+    assert_eq!(found(&o), shared.join("printers/limits.kdl"));
+    o.include_dirs.clear();
+    assert_eq!(found(&o), c.join("printers/limits.kdl"));
+    std::fs::remove_file(c.join("printers/limits.kdl")).unwrap();
+    assert_eq!(found(&o), pkg.join("printers/limits.kdl"));
 }
 
 /// A board's `based-on` base is looked for in the config's board search

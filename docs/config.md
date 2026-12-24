@@ -242,8 +242,14 @@ or a deploy tree, that tree's `configs/boards/`.
   by the firmware tool.
 
 **Includes.** `include "<file>"` is a file name relative to the including
-file, then each `--include-dir DIR`, then the `configs/` of the release
-package or deploy tree (above); absolute paths are refused. Cycles and a depth above 16 are refused.
+file, then each `--include-dir DIR`, then the directory above the
+including file's, if that is a shipped `configs/` (named `configs`, with
+`boards/`, `macros/`, `machines/` and `printers/` in it; its real name,
+symbolic links followed, and above the link for a symlinked config file),
+then the
+`configs/` of the release package or deploy tree (above); absolute paths
+are refused. So `include "printers/sovol-zero.kdl"` works in a file of
+`configs/machines/` in a checkout too. Cycles and a depth above 16 are refused.
 A file may be included once per config: a second `include` of the same
 file, through another file too (`a.kdl` and `b.kdl` both including
 `common.kdl`), is an error ("included a second time"; include each file
@@ -2396,7 +2402,7 @@ effect with `config.reload`, whose result carries the diagnostics too.
 | id | file | written |
 |---|---|---|
 | `printer` | the daemon's config file (through a symbolic link, the file it names, wherever it is) | yes, unless it is in a shipped directory (below) |
-| `include:<path>` | a `.kdl` file at a relative path of plain names, looked for in the config's directory, then the include directories; never the printer config itself, a file in the user board directory or one in the data directory | only in the config's directory |
+| `include:<path>` | a `.kdl` file at a relative path of plain names, looked for in the config's directory, then the other places an `include` in it is looked for; never the printer config itself, a file in the user board directory or one in the data directory | only in the config's directory |
 | `board:<id>` | the board file the board search finds (`<id>`: letters, digits, `.`, `-`, `_`) | only in `boards/` beside the config (the *user board directory*), and only when no `--board-dir` or the config's directory has the id first |
 | `template:<name>` | `printers/<name>.kdl` in an include directory | never |
 
@@ -2415,8 +2421,9 @@ a shipped one hides it; `setup.files` lists the hidden file as
 `shadows`.
 
 A draft's `include` (in `setup.validate` and in a write's check) reads
-only the config's directory, the include and board directories, and
-files the saved config reads already. One load, at start, at a reload or
+only the config's directory, the include and board directories, a
+shipped `configs/` directly above the config's or an include directory,
+and files the saved config reads already. One load, at start, at a reload or
 of drafts, reads at most 128 files and 8 MiB; a file included a second
 time in one config is an error. Text from a client or a file is
 refused before parsing when it nests deeper than 32 levels or would

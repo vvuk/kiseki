@@ -112,7 +112,9 @@ The rules, in short:
 * The same node may be written twice in one file. The later one merges
   into the earlier in the same way.
 * An included file is looked for beside the including file, then in each
-  `--include-dir DIR`, and last, for a program run from a release
+  `--include-dir DIR`, then in the directory above the including file's
+  if that is Kiseki's own `configs/` (it holds `boards/`, `macros/`,
+  `machines/` and `printers/`), and last, for a program run from a release
   package or a `deploy.sh` tree, in that tree's `configs/`.
 * Each file may be included once in a config. When two of your files
   both include `common.kdl`, the second include is an error: include it

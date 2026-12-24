@@ -25,8 +25,9 @@
 //!
 //! **Includes.** `include "<file>"` is a relative file name, resolved
 //! against the including file's directory, then each `--include-dir DIR`,
-//! then `configs/` of the release package or deploy tree the program runs
-//! from. Absolute paths are refused.
+//! then the shipped `configs/` that directory is a child of
+//! ([`configs_above`]), then `configs/` of the release package or deploy
+//! tree the program runs from. Absolute paths are refused.
 
 use std::path::{Path, PathBuf};
 
@@ -232,35 +233,58 @@ pub enum NotFound {
     Places(Vec<PathBuf>),
 }
 
-/// The file an `include` names: beside the including file (`from_dir`), then
-/// in each of `include_dirs` (the loader appends the `configs/` of the
-/// release package or deploy tree to them, [`package_include_dir`]).
-pub fn include_file(
-    reference: &str,
-    from_dir: &Path,
-    include_dirs: &[PathBuf],
-) -> Result<PathBuf, NotFound> {
-    include_file_in(reference, from_dir, include_dirs, &|p| p.is_file())
+/// The child directories that tell a shipped `configs/` from a directory
+/// that only has its name ([`configs_above`]).
+const CONFIGS_CHILDREN: [&str; 4] = ["boards", "macros", "machines", "printers"];
+
+/// The shipped `configs/` directory that `from_dir`, an including file's
+/// directory, is a direct child of: the directory above it, when that is
+/// named `configs` and holds every one of `boards/`, `macros/`,
+/// `machines/` and `printers/`. So a config of a checkout's
+/// `configs/machines/` includes `printers/x.kdl` as one in a release
+/// package does. Any other parent is not searched.
+///
+/// `from_dir` is resolved first (a relative path, `..`, a symlinked
+/// directory). The answer is written as `from_dir`'s own parent when that
+/// is the same directory, for readable messages.
+pub fn configs_above(from_dir: &Path) -> Option<PathBuf> {
+    let real = from_dir.join("..").canonicalize().ok()?;
+    if real.file_name()? != "configs" || !CONFIGS_CHILDREN.iter().all(|c| real.join(c).is_dir()) {
+        return None;
+    }
+    let written = from_dir.parent().map(Path::to_path_buf);
+    Some(
+        written
+            .filter(|p| p.canonicalize().is_ok_and(|c| c == real))
+            .unwrap_or(real),
+    )
 }
 
-/// [`include_file`] with `exists` saying whether a file is there (a draft
-/// of `LoadOptions::overrides` counts).
+/// Add `dir` to `dirs` unless the same directory is there already, symlinks
+/// followed.
+pub fn push_new_dir(dirs: &mut Vec<PathBuf>, dir: PathBuf) {
+    let canon = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    let c = canon(&dir);
+    if !dirs.iter().any(|d| canon(d) == c) {
+        dirs.push(dir);
+    }
+}
+
+/// The file an `include` names: the first of `places`
+/// (`LoadOptions::include_places`) that has it, `exists` saying whether a
+/// file is there (a draft of `LoadOptions::overrides` counts).
 pub fn include_file_in(
     reference: &str,
-    from_dir: &Path,
-    include_dirs: &[PathBuf],
+    places: &[PathBuf],
     exists: &dyn Fn(&Path) -> bool,
 ) -> Result<PathBuf, NotFound> {
     if Path::new(reference).is_absolute() {
         return Err(NotFound::Absolute);
     }
-    let places: Vec<PathBuf> = std::iter::once(from_dir)
-        .chain(include_dirs.iter().map(PathBuf::as_path))
-        .map(|d| d.join(reference))
-        .collect();
-    match places.iter().find(|p| exists(p)) {
+    let files: Vec<PathBuf> = places.iter().map(|d| d.join(reference)).collect();
+    match files.iter().find(|p| exists(p)) {
         Some(p) => Ok(p.clone()),
-        None => Err(NotFound::Places(places)),
+        None => Err(NotFound::Places(files)),
     }
 }
 

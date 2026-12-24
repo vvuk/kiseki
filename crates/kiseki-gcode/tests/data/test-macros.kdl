@@ -1,0 +1,48 @@
+format-version 1
+
+// The macros of `tests/integration/macros.rs`. They belong to that test:
+// no shipped macro is used there, so those can change freely.
+
+// A long macro job: a prime line, then a square per layer, the pressure
+// advance rising linearly from START to END. It neither heats nor homes.
+gcode-macro "TEST_TOWER" {
+    param "START" type="number" default=0 min=0 max=2
+    param "END" type="number" default=1 min=0 max=2
+    param "HEIGHT" type="number" default=4
+    param "SIZE" type="number" default=20
+    param "LAYER" type="number" default=0.2
+    param "WIDTH" type="number" default=0.45
+    param "FEED" type="number" default=40
+    param "X" type="number" default="{(printer.config.axes.x.min + printer.config.axes.x.max) / 2}"
+    param "Y" type="number" default="{(printer.config.axes.y.min + printer.config.axes.y.max) / 2}"
+    gcode """
+        LET h={SIZE / 2}
+        LET layers={floor(HEIGHT / LAYER + 0.5)}
+        LET d={printer.toolhead.filament_diameter}
+        LET de={SIZE * WIDTH * LAYER / (pi * d * d / 4)}   ; filament per side, mm
+        G90
+        M83
+        G1 Z{LAYER + 5} F600
+        G1 X{X - h} Y{Y - h - 5} F3000
+        G1 Z{LAYER} F300
+        G1 X{X + h} E{2 * de} F1200
+        G1 Z{LAYER + 0.5} F300
+        G1 X{X - h} Y{Y - h} F3000
+        LET n=0
+        WHILE {n < layers}
+          LET pa={START + (END - START) * n / max(layers - 1, 1)}
+          LET f={(n == 0 ? 20 : FEED) * 60}
+          SET_PRESSURE_ADVANCE ADVANCE={pa}
+          G1 Z{LAYER * (n + 1)} F300
+          G1 X{X + h} Y{Y - h} E{de} F{f}
+          G1 X{X + h} Y{Y + h} E{de}
+          G1 X{X - h} Y{Y + h} E{de}
+          G1 X{X - h} Y{Y - h} E{de}
+          PROGRESS {(n + 1) / layers} layer {n + 1}/{layers}, PA {round(pa, 4)}
+          LET n={n + 1}
+        END
+        G1 Z{LAYER * layers + 10} F300
+        M400
+        ECHO tower done: {layers} layers, PA {START} at Z{LAYER} to {END} at Z{LAYER * layers}
+        """
+}

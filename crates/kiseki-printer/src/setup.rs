@@ -442,16 +442,18 @@ impl Setup {
         None
     }
 
-    /// Where includes are looked for: the config's directory, then the
-    /// include directories (normalized).
+    /// Where the config's includes are looked for, in order, the config's
+    /// directory first; then the shipped `configs/` above an include
+    /// directory, where the includes of the files in it are looked for
+    /// (normalized).
     fn include_roots(&self) -> Vec<PathBuf> {
-        std::iter::once(self.dir.clone())
-            .chain(
-                PrinterConfig::include_dirs(&self.options(Default::default()))
-                    .iter()
-                    .map(|d| kiseki_kdl::normalize_path(d)),
-            )
-            .collect()
+        let mut dirs = self.options(Default::default()).include_places(&self.dir);
+        for d in &self.o.include_dirs {
+            if let Some(c) = kiseki_config::search::configs_above(d) {
+                kiseki_config::search::push_new_dir(&mut dirs, c);
+            }
+        }
+        dirs.iter().map(|d| kiseki_kdl::normalize_path(d)).collect()
     }
 
     fn board_dirs(&self) -> Vec<PathBuf> {
@@ -879,7 +881,8 @@ impl Setup {
             }
         }
         // A draft's includes name files the client chose: only the
-        // config's directory and the include directories, and what the
+        // config's directory and the include directories (with a shipped
+        // `configs/` above one of them), and what the
         // saved config reads already (an include of `../shared.kdl` that
         // loads today checks too).
         let (roots, also) = self.draft_places();
@@ -887,7 +890,8 @@ impl Setup {
     }
 
     /// Where a draft's includes may read: the config's directory, the
-    /// include and board directories; and, outside them, the files the
+    /// include and board directories, a shipped `configs/` above one of
+    /// them ([`Self::include_roots`]); and, outside them, the files the
     /// saved config reads already (an include of `../shared.kdl` that
     /// loads today checks too).
     fn draft_places(&self) -> (Vec<PathBuf>, Vec<PathBuf>) {

@@ -151,7 +151,8 @@ fn typed(path: &Path) -> String {
 #[test]
 fn every_config_prints_to_text_that_loads_the_same() {
     let d = fresh("all");
-    let (a, b) = (d.join("a"), d.join("b"));
+    // Named `configs`: an include may be found by that name.
+    let (a, b) = (d.join("a/configs"), d.join("b/configs"));
     copy_dir(&root().join("configs"), &a);
     copy_dir(&root().join("configs"), &b);
     let mut n = 0;

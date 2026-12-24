@@ -1,0 +1,59 @@
+format-version 1
+
+// The macros of `tests/integration/macros.rs`. They belong to that test:
+// no shipped macro is used there, so those can change freely.
+
+// A job with moves, extrusion and progress: LAYERS squares, one above the
+// other. It neither heats nor homes: its first move is refused unhomed.
+gcode-macro "TEST_SQUARES" group="test-job" {
+    description "Squares, one per layer"
+    param "START" type="number" default=0 min=0 max=2 description="Pressure advance at the first layer, s"
+    param "LAYERS" type="number" default=10 min=1 max=50 description="Number of layers"
+    param "SIZE" type="number" default=20 min=10 max=150 description="Side of the square, mm"
+    param "X" type="number" default="{(printer.config.axes.x.min + printer.config.axes.x.max) / 2}" description="Centre X, mm"
+    param "Y" type="number" default="{(printer.config.axes.y.min + printer.config.axes.y.max) / 2}" description="Centre Y, mm"
+    gcode """
+        LET h={SIZE / 2}
+        G90
+        M83
+        G1 X{X - h} Y{Y - h} F3000
+        LET n=0
+        WHILE {n < LAYERS}
+          SET_PRESSURE_ADVANCE ADVANCE={START + 0.01 * n}
+          G1 Z{0.3 * (n + 1)} F300
+          G1 X{X + h} Y{Y - h} E0.5 F2400
+          G1 X{X + h} Y{Y + h} E0.5
+          G1 X{X - h} Y{Y + h} E0.5
+          G1 X{X - h} Y{Y - h} E0.5
+          LET n={n + 1}
+          PROGRESS {n / LAYERS} layer {n}/{LAYERS}
+        END
+        M400
+        ECHO squares done: {LAYERS} layers
+        """
+}
+
+gcode-macro "SAY" {
+    param "T" type="string" required=#true description="What to say"
+    gcode "ECHO {T}"
+}
+
+gcode-macro "SPIN" visible=#false group="test" {
+    gcode """
+        LET i=0
+        WHILE {i < 5000}
+          G4 P100
+          LET i={i + 1}
+        END
+        """
+}
+
+gcode-macro "GUARD" visible=#false group="test" {
+    param "STOP" type="number" default=0
+    gcode """
+        IF {STOP > 0}
+          M112
+        END
+        ECHO went on
+        """
+}

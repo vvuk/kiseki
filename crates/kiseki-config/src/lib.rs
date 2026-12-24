@@ -1514,8 +1514,24 @@ impl LoadOptions {
         self.package.as_deref().or(self.deploy.as_deref())
     }
 
-    /// Every directory an `include` is looked for in after the including
-    /// file's: `include_dirs`, then the `configs/` of [`Self::tree`].
+    /// Every directory an `include` in a file of `from_dir` is looked for
+    /// in, in order: `from_dir`, `include_dirs`, the shipped `configs/`
+    /// that `from_dir` is a child of ([`search::configs_above`]), then the
+    /// `configs/` of [`Self::tree`]. A directory is listed once.
+    pub fn include_places(&self, from_dir: &Path) -> Vec<PathBuf> {
+        let mut v = vec![from_dir.to_path_buf()];
+        v.extend(self.include_dirs.iter().cloned());
+        for d in search::configs_above(from_dir)
+            .into_iter()
+            .chain(self.tree().map(search::package_include_dir))
+        {
+            search::push_new_dir(&mut v, d);
+        }
+        v
+    }
+
+    /// The include directories that do not depend on the including file:
+    /// `include_dirs`, then the `configs/` of [`Self::tree`].
     fn all_include_dirs(&self) -> Vec<PathBuf> {
         let mut v = self.include_dirs.clone();
         v.extend(self.tree().map(search::package_include_dir));
@@ -1757,17 +1773,16 @@ impl PrinterConfig {
         let _ = read_files(
             path.as_ref(),
             &mut Vec::new(),
-            &opts.all_include_dirs(),
-            &opts.overrides,
+            opts,
             &mut map,
             &mut Vec::new(),
         );
         map.files().iter().map(|f| f.file.clone()).collect()
     }
 
-    /// The include directories after the including file's own:
+    /// The include directories that do not depend on the including file:
     /// `--include-dir`s, then the `configs/` of the release package or
-    /// deploy tree.
+    /// deploy tree ([`LoadOptions::include_places`] has every place).
     pub fn include_dirs(opts: &LoadOptions) -> Vec<PathBuf> {
         opts.all_include_dirs()
     }
@@ -1786,14 +1801,7 @@ impl PrinterConfig {
         check_dirs(path, opts)?;
         let mut map = kiseki_kdl::SourceMap::new();
         let mut layers = Vec::new();
-        read_files(
-            path,
-            &mut Vec::new(),
-            &opts.all_include_dirs(),
-            &opts.overrides,
-            &mut map,
-            &mut layers,
-        )?;
+        read_files(path, &mut Vec::new(), opts, &mut map, &mut layers)?;
         let saved = read_saved_data(path, &opts.overrides, &mut map)?;
         let has_saved = saved.is_some();
         let mut ctx = Ctx::with_map(map.clone());
@@ -2253,14 +2261,7 @@ type Resolved = (Vec<Item>, Vec<Diagnostic>, Vec<String>);
 fn resolve(path: &Path, mode: parse::Mode, opts: &LoadOptions) -> Result<Resolved, Error> {
     let mut map = kiseki_kdl::SourceMap::new();
     let mut layers = Vec::new();
-    read_files(
-        path,
-        &mut Vec::new(),
-        &opts.all_include_dirs(),
-        &opts.overrides,
-        &mut map,
-        &mut layers,
-    )?;
+    read_files(path, &mut Vec::new(), opts, &mut map, &mut layers)?;
     let saved = read_saved_data(path, &opts.overrides, &mut map)?;
     merge_and_parse(map, layers, saved, mode, "the included files")
 }
@@ -2392,12 +2393,11 @@ fn merge_and_parse(
 fn read_files(
     path: &Path,
     stack: &mut Vec<PathBuf>,
-    include_dirs: &[PathBuf],
-    overrides: &kiseki_kdl::Overrides,
+    opts: &LoadOptions,
     map: &mut kiseki_kdl::SourceMap,
     layers: &mut Vec<Vec<kiseki_kdl::kdl::KdlNode>>,
 ) -> Result<(), Error> {
-    let src = overrides.read_to_string(path).map_err(|e| {
+    let src = opts.overrides.read_to_string(path).map_err(|e| {
         Error(vec![Diagnostic::file(
             path,
             format!("cannot read printer config: {e}"),
@@ -2416,8 +2416,9 @@ fn read_files(
         return Err(Error(ctx.errors));
     }
     let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
+    let places = opts.include_places(&dir);
     for (inc, off) in &includes {
-        let p = match search::include_file_in(inc, &dir, include_dirs, &|p| overrides.is_file(p)) {
+        let p = match search::include_file_in(inc, &places, &|p| opts.overrides.is_file(p)) {
             Ok(p) => p,
             Err(search::NotFound::Absolute) => {
                 ctx.err_help(
@@ -2470,7 +2471,7 @@ fn read_files(
             return Err(Error(ctx.errors));
         }
         stack.push(canon.clone());
-        let below = read_files(&p, stack, include_dirs, overrides, map, layers);
+        let below = read_files(&p, stack, opts, map, layers);
         stack.pop();
         below?;
     }

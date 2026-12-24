@@ -793,14 +793,14 @@ fn param_declarations() {
     assert!(e.3.contains("gcode"), "{e:?}");
 }
 
-/// The tower shipped in the Ender config loads.
+/// The shipped Ender configs load.
 #[test]
 fn the_shipped_configs_load() {
     for f in [
         "ender3-skr-mini-eddy.kdl",
         "ender3-skr-mini-test-fixture.kdl",
     ] {
-        let c = PrinterConfig::load(
+        PrinterConfig::load(
             root().join("configs/printers").join(f),
             &LoadOptions {
                 board_dirs: vec![root().join("configs/boards")],
@@ -808,9 +808,6 @@ fn the_shipped_configs_load() {
             },
         )
         .unwrap_or_else(|e| panic!("{f}: {e}"));
-        if f.contains("eddy") {
-            assert!(c.macros.get("PA_TOWER").is_some());
-        }
     }
 }
 

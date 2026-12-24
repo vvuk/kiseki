@@ -1407,3 +1407,96 @@ fn a_job_start_is_refused_while_a_config_file_is_written() {
     wait(&c, 30, |d| d.summary == Summary::Printing);
     c.call(Call::JobCancel).unwrap();
 }
+
+/// A config run from a checkout's `configs/machines/` with no
+/// `--include-dir`: a file found through the `configs/` above has its id
+/// and is listed, read-only, as one in an include directory is.
+#[test]
+fn an_include_from_the_shipped_configs_above_is_listed_read_only() {
+    let d = temp_dir("configs-above");
+    let c = d.join("configs");
+    for child in ["boards", "macros", "machines", "printers"] {
+        std::fs::create_dir_all(c.join(child)).unwrap();
+    }
+    std::fs::write(c.join("printers/base.kdl"), fixture()).unwrap();
+    std::fs::write(
+        c.join("machines/printer.kdl"),
+        "format-version 1\ninclude \"printers/base.kdl\"\n",
+    )
+    .unwrap();
+    let s = Setup::new(
+        SetupOptions {
+            deploy: None,
+            config: c.join("machines/printer.kdl"),
+            board_dirs: vec![root().join("configs/boards")],
+            include_dirs: vec![],
+            package: None,
+            data: d.join("data"),
+            fw_tool: false,
+            named: true,
+        },
+        Box::new(|c| c),
+    );
+    s.load().map_err(|e| e.to_string()).unwrap();
+    let files = s.files().files;
+    let f = files
+        .iter()
+        .find(|f| f.id == "include:printers/base.kdl")
+        .unwrap_or_else(|| panic!("{files:?}"));
+    assert!(f.exists && !f.writable, "{f:?}");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// A draft may newly include what the loader finds through a shipped
+/// `configs/`: the one above the config, and the one above an include
+/// directory (reached by a file in it).
+#[test]
+fn a_draft_reads_from_the_shipped_configs_above() {
+    let d = temp_dir("configs-draft");
+    let c = d.join("configs");
+    for child in ["boards", "macros", "machines", "printers"] {
+        std::fs::create_dir_all(c.join(child)).unwrap();
+    }
+    std::fs::create_dir_all(d.join("home")).unwrap();
+    std::fs::write(c.join("macros/real.kdl"), fixture()).unwrap();
+    std::fs::write(
+        c.join("printers/base.kdl"),
+        "format-version 1\ninclude \"macros/real.kdl\"\n",
+    )
+    .unwrap();
+    for (config, include_dirs, include) in [
+        ("configs/machines/printer.kdl", vec![], "printers/base.kdl"),
+        ("home/printer.kdl", vec![c.join("printers")], "base.kdl"),
+    ] {
+        std::fs::write(d.join(config), "format-version 1\n").unwrap();
+        let s = Setup::new(
+            SetupOptions {
+                deploy: None,
+                config: d.join(config),
+                board_dirs: vec![root().join("configs/boards")],
+                include_dirs,
+                package: None,
+                data: d.join("data"),
+                fw_tool: false,
+                named: true,
+            },
+            Box::new(|c| c),
+        );
+        let text = format!("format-version 1\ninclude \"{include}\"\n");
+        let v = s
+            .validate(&ValidateParams {
+                target: "printer".into(),
+                drafts: [("printer".to_string(), text.clone())].into(),
+            })
+            .unwrap();
+        assert!(v.loads, "{config}: {:?}", v.diagnostics);
+        std::fs::write(d.join(config), text).unwrap();
+        let files = s.files().files;
+        let f = files
+            .iter()
+            .find(|f| f.id == "include:macros/real.kdl")
+            .unwrap_or_else(|| panic!("{config}: {files:?}"));
+        assert!(!f.writable, "{f:?}");
+    }
+    let _ = std::fs::remove_dir_all(&d);
+}

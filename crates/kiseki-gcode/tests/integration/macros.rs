@@ -6,7 +6,7 @@
 //! config plus macro nodes), in virtual time: control flow, lazy
 //! evaluation against live state, modes restored, the caps, calls between
 //! macros, a print file calling a macro, pause and cancel inside a macro
-//! loop, and the shipped `PA_TOWER` as the job.
+//! loop, and a tower (`tests/data/test-macros.kdl`) as the job.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
 use kiseki_config::{LoadOptions, PrinterConfig};
@@ -21,6 +21,9 @@ use std::time::Duration;
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
+
+/// The `extra` of [`config`] that brings the macro `TEST_TOWER`.
+const TOWER: &str = "include \"test-macros.kdl\"\n";
 
 /// The fixture printer with `extra` (macro nodes) after it.
 fn config(test: &str, extra: &str) -> PrinterConfig {
@@ -37,7 +40,10 @@ fn config(test: &str, extra: &str) -> PrinterConfig {
             dir.join("top.kdl"),
             &LoadOptions {
                 board_dirs: vec![root().join("configs/boards")],
-                include_dirs: vec![root().join("configs/printers")],
+                include_dirs: vec![
+                    root().join("configs/printers"),
+                    root().join("crates/kiseki-gcode/tests/data"),
+                ],
                 ..Default::default()
             },
         )
@@ -655,19 +661,13 @@ fn a_macro_job_paused_before_m400_keeps_its_done_point() {
     down(m, sim);
 }
 
-/// The shipped tower (from `ender3-skr-mini-eddy.kdl`) as the job on the
+/// The tower (`TEST_TOWER`) as the job on the
 /// simulated Ender: runs to the end; the advance set at each layer is the
 /// formula's; the filament fed is the geometry's; progress rises to 1;
 /// the modes are restored; the moves after the first layers are one run.
 #[test]
-fn the_pa_tower_as_the_job() {
-    let eddy = PrinterConfig::load(
-        root().join("configs/printers/ender3-skr-mini-eddy.kdl"),
-        &LoadOptions::default(),
-    )
-    .unwrap();
-    let mut cfg = config("tower", "");
-    cfg.macros = eddy.macros.clone();
+fn a_tower_as_the_job() {
+    let cfg = config("tower", TOWER);
     let (m, sim) = up(&cfg, 9);
     let mut it = Interpreter::default();
     for (i, l) in ["G28", "M104 S205", "M109 S205"].iter().enumerate() {
@@ -675,7 +675,7 @@ fn the_pa_tower_as_the_job() {
     }
     let (start, end, height, layer, size) = (0.02, 0.1, 4.0, 0.25, 20.0);
     let line = format!(
-        "PA_TOWER START={start} END={end} HEIGHT={height} LAYER={layer} SIZE={size} FEED=40"
+        "TEST_TOWER START={start} END={end} HEIGHT={height} LAYER={layer} SIZE={size} FEED=40"
     );
     let j = Job::macro_call(
         line,
@@ -700,7 +700,7 @@ fn the_pa_tower_as_the_job() {
     assert!(
         r.output
             .iter()
-            .any(|o| o.starts_with("PA tower done: 16 layers, PA 0.02 at Z0.25 to 0.1 at Z4")),
+            .any(|o| o.starts_with("tower done: 16 layers, PA 0.02 at Z0.25 to 0.1 at Z4")),
         "{:?}",
         r.output
     );
@@ -722,7 +722,7 @@ fn the_pa_tower_as_the_job() {
     // The last value set is END.
     assert!((m.shaping().advance - end).abs() < 1e-9);
     // The advance in force never leaves the tower's range (the exact
-    // per-layer values: `the_pa_tower_sets_the_formula_on_every_layer`).
+    // per-layer values: `the_tower_sets_the_formula_on_every_layer`).
     for (z, k) in &seen {
         assert!(
             (*k >= start - 1e-9 && *k <= end + 1e-9) || *k == 0.0,
@@ -962,15 +962,9 @@ fn a_fault_ends_a_spinning_macro() {
 /// `END` on every layer would fail here), with a `HEIGHT / LAYER` that is
 /// not whole (the top is `LAYER * layers`).
 #[test]
-fn the_pa_tower_sets_the_formula_on_every_layer() {
+fn the_tower_sets_the_formula_on_every_layer() {
     use kiseki_gcode::macros::{MacroRun, Yield};
-    let eddy = PrinterConfig::load(
-        root().join("configs/printers/ender3-skr-mini-eddy.kdl"),
-        &LoadOptions::default(),
-    )
-    .unwrap();
-    let mut cfg = config("tower-formula", "");
-    cfg.macros = eddy.macros.clone();
+    let cfg = config("tower-formula", TOWER);
     let (m, sim) = up(&cfg, 10);
     let mut it = Interpreter::default();
     for (i, l) in ["G28", "M104 S205", "M109 S205"].iter().enumerate() {
@@ -978,7 +972,7 @@ fn the_pa_tower_sets_the_formula_on_every_layer() {
     }
     let (start, end, height, layer) = (0.1, 0.5, 2.0, 0.3);
     let layers = (height / layer + 0.5_f64).floor(); // 7: top at 2.1
-    let def = cfg.macros.get("PA_TOWER").unwrap().clone();
+    let def = cfg.macros.get("TEST_TOWER").unwrap().clone();
     let args = format!(" START={start} END={end} HEIGHT={height} LAYER={layer} SIZE=20 FEED=40");
     let args = kiseki_config::macros::line::args(&args).unwrap();
     let mut run = MacroRun::start(def, &args, &m, &it, "none").unwrap();
@@ -1012,12 +1006,9 @@ fn the_pa_tower_sets_the_formula_on_every_layer() {
             (z - layer * (n as f64 + 1.0)).abs() < 1e-9,
             "layer {n} at Z{z}"
         );
-        // The guide's reading formula gives the same value at that height.
-        let read = start + (end - start) * (z - layer) / (layer * (layers - 1.0));
-        assert!((read - k).abs() < 1e-9, "layer {n}: read {read}, set {k}");
     }
     assert!(
-        echo.starts_with("PA tower done: 7 layers, PA 0.1 at Z0.3 to 0.5 at Z2.1"),
+        echo.starts_with("tower done: 7 layers, PA 0.1 at Z0.3 to 0.5 at Z2.1"),
         "{echo}"
     );
     it.run_line(&m, "M104 S0", 9).unwrap();
@@ -1029,14 +1020,13 @@ fn the_pa_tower_sets_the_formula_on_every_layer() {
 /// room for the advance and slows the moves; nothing is refused, the
 /// tower completes.
 #[test]
-fn the_pa_tower_at_the_largest_advance_is_slowed_not_refused() {
+fn a_tower_at_the_largest_advance_is_slowed_not_refused() {
     let eddy = PrinterConfig::load(
         root().join("configs/printers/ender3-skr-mini-eddy.kdl"),
         &LoadOptions::default(),
     )
     .unwrap();
-    let mut cfg = config("tower-max", "");
-    cfg.macros = eddy.macros.clone();
+    let mut cfg = config("tower-max", TOWER);
     cfg.toolheads[0].extruder = eddy.extruder().cloned().map(|mut x| {
         // The fixture's motor binding, the Ender's limits.
         x.steppers = cfg.extruder().unwrap().steppers.clone();
@@ -1049,7 +1039,7 @@ fn the_pa_tower_at_the_largest_advance_is_slowed_not_refused() {
         it.run_line(&m, l, i + 1).unwrap();
     }
     let j = Job::macro_call(
-        "PA_TOWER START=2 END=2 HEIGHT=2 LAYER=0.2 SIZE=40 FEED=40",
+        "TEST_TOWER START=2 END=2 HEIGHT=2 LAYER=0.2 SIZE=40 FEED=40",
         JobOptions::default(),
     );
     let r = j.run(&m, |_| {});

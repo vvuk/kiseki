@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Extended G-code macros under the daemon on the simulated Ender 3, in
-//! virtual time: the shipped `PA_TOWER` as the job (`job.start {run}`)
+//! virtual time: a macro (`tests/data/test-macros.kdl`) as the job (`job.start {run}`)
 //! with its progress, a macro from the console, `machine.abort` reaching a
 //! console macro between its lines, and `job.start {run}` refusals; the
 //! builtin heater commands (`SET_HEATER_TEMPERATURE`, `TEMPERATURE_WAIT`,
@@ -27,8 +27,7 @@ fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// The test fixture Ender with the macros of `ender3-skr-mini-eddy.kdl`
-/// (the shipped tower) and a test loop.
+/// The test fixture Ender with the macros of `tests/data/test-macros.kdl`.
 fn config(tag: &str) -> PrinterConfig {
     let dir = std::env::temp_dir().join(format!(
         "kiseki-printer-macros-{tag}-{}",
@@ -38,49 +37,22 @@ fn config(tag: &str) -> PrinterConfig {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         dir.join("top.kdl"),
-        r#"format-version 1
-include "ender3-skr-mini-test-fixture.kdl"
-gcode-macro "SAY" {
-    param "T" type="string" required=#true description="What to say"
-    gcode "ECHO {T}"
-}
-gcode-macro "SPIN" visible=#false group="test" {
-    gcode """
-        LET i=0
-        WHILE {i < 5000}
-          G4 P100
-          LET i={i + 1}
-        END
-        """
-}
-gcode-macro "GUARD" visible=#false group="test" {
-    param "STOP" type="number" default=0
-    gcode """
-        IF {STOP > 0}
-          M112
-        END
-        ECHO went on
-        """
-}
-"#,
+        "format-version 1\ninclude \"ender3-skr-mini-test-fixture.kdl\"\ninclude \"test-macros.kdl\"\n",
     )
     .unwrap();
-    let mut cfg = PrinterConfig::load(
+    let cfg = PrinterConfig::load(
         dir.join("top.kdl"),
         &LoadOptions {
             board_dirs: vec![root().join("configs/boards")],
-            include_dirs: vec![root().join("configs/printers")],
+            include_dirs: vec![
+                root().join("configs/printers"),
+                root().join("crates/kiseki-printer/tests/data"),
+            ],
             ..Default::default()
         },
     )
     .unwrap();
     let _ = std::fs::remove_dir_all(&dir);
-    let eddy = PrinterConfig::load(
-        root().join("configs/printers/ender3-skr-mini-eddy.kdl"),
-        &LoadOptions::default(),
-    )
-    .unwrap();
-    cfg.macros.list.extend(eddy.macros.list.iter().cloned());
     kiseki_machine::sim::with_model_calibration(cfg)
 }
 
@@ -170,8 +142,8 @@ fn run(line: &str) -> Call {
 }
 
 #[test]
-fn the_pa_tower_runs_as_the_job_under_the_daemon() {
-    let (_r, c) = Rig::up(11, "tower");
+fn a_macro_runs_as_the_job_under_the_daemon() {
+    let (_r, c) = Rig::up(11, "job");
     c.call(Call::MachineEnable).unwrap();
     for l in ["G28", "M104 S205", "M109 S205"] {
         gcode(&c, l).unwrap();
@@ -180,7 +152,7 @@ fn the_pa_tower_runs_as_the_job_under_the_daemon() {
         topics: vec![Topic::Job],
     }))
     .unwrap();
-    let line = "PA_TOWER START=0.02 END=0.1 HEIGHT=3 LAYER=0.3 SIZE=20 FEED=40";
+    let line = "TEST_SQUARES START=0.02 LAYERS=10";
     c.call(run(line)).unwrap();
     let d = c.state().unwrap();
     assert_eq!(d.summary, Summary::Printing, "{d:?}");
@@ -192,7 +164,7 @@ fn the_pa_tower_runs_as_the_job_under_the_daemon() {
     assert!(
         last.output
             .iter()
-            .any(|o| o.starts_with("PA tower done: 10 layers")),
+            .any(|o| o.starts_with("squares done: 10 layers")),
         "{:?}",
         last.output
     );
@@ -215,16 +187,16 @@ fn the_pa_tower_runs_as_the_job_under_the_daemon() {
 fn a_macro_from_the_console_and_job_start_refusals() {
     let (_r, c) = Rig::up(12, "console");
     c.call(Call::MachineEnable).unwrap();
-    // Heating and homing are the caller's: unhomed, the tower's first
+    // Heating and homing are the caller's: unhomed, the macro's first
     // move is refused, with the macro's location in the message.
-    let e = gcode(&c, "PA_TOWER HEIGHT=2").unwrap_err();
+    let e = gcode(&c, "TEST_SQUARES LAYERS=2").unwrap_err();
     assert_eq!(e.code, ErrorCode::Refused, "{e:?}");
     assert!(
-        e.message.contains("PA_TOWER (") && e.message.contains("ender3-skr-mini-eddy.kdl:"),
+        e.message.contains("TEST_SQUARES (") && e.message.contains("test-macros.kdl:"),
         "{}",
         e.message
     );
-    let e = gcode(&c, "PA_TOWER SIZE=400").unwrap_err();
+    let e = gcode(&c, "TEST_SQUARES SIZE=400").unwrap_err();
     assert!(e.message.contains("above its maximum"), "{}", e.message);
     // `run` takes one macro call.
     let e = c.call(run("G28")).unwrap_err();
@@ -232,7 +204,7 @@ fn a_macro_from_the_console_and_job_start_refusals() {
     let e = c
         .call(Call::JobStart(JobStartParams {
             file: "a.gcode".into(),
-            run: Some("PA_TOWER".into()),
+            run: Some("TEST_SQUARES".into()),
         }))
         .unwrap_err();
     assert_eq!(e.code, ErrorCode::BadRequest, "{e:?}");
@@ -243,9 +215,9 @@ fn a_macro_from_the_console_and_job_start_refusals() {
     let spin = l.macros.iter().find(|m| m.name == "SPIN").unwrap();
     assert!(!spin.visible);
     assert_eq!(spin.group.as_deref(), Some("test"));
-    let t = l.macros.iter().find(|m| m.name == "PA_TOWER").unwrap();
+    let t = l.macros.iter().find(|m| m.name == "TEST_SQUARES").unwrap();
     assert!(t.visible);
-    assert_eq!(t.group.as_deref(), Some("calibration"));
+    assert_eq!(t.group.as_deref(), Some("test-job"));
     let start = &t.params[0];
     assert_eq!(
         (

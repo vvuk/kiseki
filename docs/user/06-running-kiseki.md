@@ -345,7 +345,9 @@ you write a config, on the
 reload.
 
 Inside the config, an `include "<file>"` is looked for beside the including
-file, then in each `--include-dir`. A board file is looked for in each
+file, then in each `--include-dir`, then in the directory above the
+including file's if that is Kiseki's own `configs/` (a directory of that
+name with `boards/`, `macros/`, `machines/` and `printers/` in it). A board file is looked for in each
 `--board-dir`, then in the config's directory, in `boards/` beside it and in
 `../boards/`. An installed release then also searches its own `configs/` and
 `configs/boards/`, so `include "printers/sovol-zero.kdl"` works from a

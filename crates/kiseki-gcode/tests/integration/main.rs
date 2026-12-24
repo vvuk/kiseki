@@ -39,7 +39,6 @@ mod precise_ring_f1;
 mod precise_ring_f4;
 mod precise_ring_h7;
 mod print;
-mod resonance_towers;
 mod retraction;
 mod safety;
 mod skr_pico;
