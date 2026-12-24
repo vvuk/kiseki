@@ -26,7 +26,7 @@ import Resonance from './Resonance.svelte';
 import type { ResonanceView } from './resonance-view.svelte';
 import type { ResonanceLastResult, ResonanceResult } from '../api/types';
 import { pctText } from './resonance-view.svelte';
-import { checked, configured, delta, events, flagged, lastWith, measuring, refusal, replay, result, reconnect, rig, serve, state, tick, unresolved } from './resonance-kit';
+import { ESTIMATE, checked, configured, delta, estimated, events, flagged, lastWith, measuring, refusal, replay, result, reconnect, rig, serve, state, tick, unresolved } from './resonance-kit';
 
 // What a press sends is tested without the guard time (`Steps.svelte`).
 askGuard.ms = 0;
@@ -403,7 +403,7 @@ describe('resonance section', () => {
   });
 
   it('by magnitude: why it is not applied, and the config text to paste', async () => {
-    const r = { ...unresolved(), by_magnitude: true };
+    const r = { ...unresolved(), advice: undefined, by_magnitude: true };
     const p = await page(await rig(state(), lastWith({ result: r })));
     expect(p.q('unresolved-x')!.textContent).toContain('height of the response alone');
     const shown = [...document.querySelectorAll('input, textarea')].map((e) => (e as HTMLInputElement).value);
@@ -418,10 +418,29 @@ describe('resonance section', () => {
     expect(p.q(`apply-x-${r.candidates[r.suggested].shaper}`)).toBeNull();
   });
 
+  it('a clear frequency with a shape that is not ideal: warned, estimates marked, apply offered', async () => {
+    const r = estimated();
+    const best = r.candidates[r.suggested];
+    const p = await page(await rig(state(), lastWith({ result: r })));
+    expect(p.q('estimate-x')!.textContent).toBe(`${ESTIMATE} Check with a test print.`);
+    expect(p.q('unresolved-x')).toBeNull();
+    const bound = `${Math.max(Math.ceil(best.worst * 100 - 1e-9), 1)} %`;
+    expect(p.q('suggested-x')!.textContent).toContain(`probably under ${bound} of the ringing left`);
+    const cells = [...p.q('candidates-x')!.querySelector('tr.suggested')!.querySelectorAll('td')].map((td) => td.textContent);
+    expect(cells.slice(2, 4)).toEqual(['–', `<${bound}`]);
+    expect(p.q('candidates-x')!.textContent).toContain('Worst ±10 %');
+    expect(p.b(`apply-x-${best.shaper}`)!.disabled).toBe(false);
+  });
+
+  it('an unresolved result of an older daemon, without advice: said in plain words', async () => {
+    const p = await page(await rig(state(), lastWith({ result: { ...unresolved(), advice: undefined } })));
+    expect(p.q('unresolved-x')!.textContent).toContain('The resonance frequency is not clear, so no shaper is offered');
+  });
+
   it('unresolved: no figure claimed, no apply', async () => {
     const p = await page(await rig(state(), lastWith({ result: unresolved() })));
-    expect(p.q('unresolved-x')!.textContent).toContain('poorly resolved: the remaining vibration is not known, so no shaper is offered');
-    expect(p.q('modes-x')!.textContent).toContain('(poorly resolved)');
+    expect(p.q('unresolved-x')!.textContent).toContain('No shaper is offered to apply: the resonance frequency is not clear: the strongest peak is near 48.0 Hz');
+    expect(p.q('modes-x')!.textContent).toContain('(frequency not clear)');
     expect(p.q('candidates-x')!.textContent).toContain('not known');
     expect(p.q('candidates-x')!.querySelectorAll('button').length).toBe(0);
     expect(p.target.querySelector('[data-testid^="apply-x-"]')).toBeNull();

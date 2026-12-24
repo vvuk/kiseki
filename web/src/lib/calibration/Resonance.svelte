@@ -16,7 +16,7 @@
   import ConfigText from './ConfigText.svelte';
   import ResonancePlot from './ResonancePlot.svelte';
   import { hasMissing, plotModel, responseModel } from './resonance-plot';
-  import { AXES, CHECK_TTL_MS, GLIDE_MM, SWEEP_HZ, lastView, pctText, type Axis, type ResonanceView } from './resonance-view.svelte';
+  import { AXES, CHECK_TTL_MS, GLIDE_MM, SWEEP_HZ, lastView, leftText, oneLeft, type Axis, type ResonanceView } from './resonance-view.svelte';
   import Steps, { type Done } from './Steps.svelte';
 
   let { view }: { view: ResonanceView } = $props();
@@ -104,7 +104,7 @@
     return m && !homed(x) ? 'not homed' : 'not measured';
   }
   const damping = (md: ResonanceResult['modes'][number]) => (md.damping_unresolved ? 'at most 0.02' : fmt(md.damping, 3));
-  const left = (x: ResonanceCandidate) => `${pctText(x.remaining)} of the ringing left, ${pctText(x.worst)} at worst`;
+  const left = (r: ResonanceResult, x: ResonanceCandidate) => r.warning && !r.unresolved ? `${oneLeft(r, x)} of the ringing left` : `${leftText(r, x.remaining, true)} of the ringing left, ${leftText(r, x.worst)} at worst`;
 </script>
 
 {#snippet differ()}
@@ -238,17 +238,21 @@
         {#if old}<p class="muted" data-testid={`older-${a}`}>Below is an earlier run of {U(a)}, measured at {fmt(r.t_s, 0)} s. It cannot be applied: measure again.</p>{/if}
         {#if hasMissing(r)}<p class="banner warn" role="status" data-testid={`missing-${a}`}>Some values in the daemon's result are not numbers: they show as – and their points are left out of the plot.</p>{/if}
         {#if r.unresolved}
-          <p class="banner warn" role="status" data-testid={`unresolved-${a}`}>{#if r.advice}No shaper is offered to apply: {r.advice}.{:else if r.by_magnitude}The resonances were found from the height of the response alone, because the sample times or the phase could not be used. That cannot show a sensor that clips or a resonance above the range, so no shaper is offered to apply. Measure again, or put the config text below in your config and check with a test print.{:else}The resonances are poorly resolved: the remaining vibration is not known, so no shaper is offered. Check the accelerometer's mounting and measure again.{/if}</p>
-        {:else if r.flagged}
+          <p class="banner warn" role="status" data-testid={`unresolved-${a}`}>{#if r.advice}No shaper is offered to apply: {r.advice}.{:else if r.by_magnitude}The resonances were found from the height of the response alone, because the sample times or the phase could not be used. That cannot show a sensor that clips or a resonance above the range, so no shaper is offered to apply. Measure again, or put the config text below in your config and check with a test print.{:else}The resonance frequency is not clear, so no shaper is offered. Check the accelerometer's mounting and measure again.{/if}</p>
+        {/if}
+        {#if r.warning && !r.unresolved}
+          <p class="banner warn" role="status" id={`${uid}-estimate`} data-testid={`estimate-${a}`}>{r.warning} Check with a test print.</p>
+        {/if}
+        {#if r.flagged && !r.unresolved}
           <p class="banner warn" role="status" data-testid={`flagged-${a}`}>No shaper reaches the 10 % target: the one with the least worst case is suggested. It is the best available, not a good one.</p>
         {/if}
         <ul class="modes" data-testid={`modes-${a}`}>
           {#each r.modes as md, i (i)}
-            <li>Resonance <strong class="num">{fmt(md.frequency, 1)} Hz</strong>, damping <span class="num">{damping(md)}</span> {#if md.poorly_resolved}<em>(poorly resolved)</em>{/if}</li>
+            <li>Resonance <strong class="num">{fmt(md.frequency, 1)} Hz</strong>, damping <span class="num">{damping(md)}</span> {#if md.poorly_resolved}<em>(frequency not clear)</em>{/if}</li>
           {/each}
         </ul>
         {#if best && !r.unresolved}
-          <p data-testid={`suggested-${a}`}>{old ? 'It suggested' : 'Suggested'}: <strong>{best.shaper} at {fmt(best.frequency, 1)} Hz</strong> ({left(best)} if the frequency is up to {fmt(r.tolerance * 100, 0)} % off).</p>
+          <p data-testid={`suggested-${a}`}>{old ? 'It suggested' : 'Suggested'}: <strong>{best.shaper} at {fmt(best.frequency, 1)} Hz</strong> ({left(r, best)} if the frequency is up to {fmt(r.tolerance * 100, 0)} % off).</p>
         {/if}
       {/if}
       {#if ap?.ok}
@@ -265,7 +269,7 @@
       {/if}
       <div class="row">
         {#if r && best && !old && !r.unresolved}
-          <button class="btn primary big" data-testid={`apply-${a}-${best.shaper}`} disabled={!free || blocked !== null} aria-describedby={`${uid}-apply`} onclick={() => view.apply(a, best.shaper)}>Apply {best.shaper} to {U(a)}</button>
+          <button class="btn primary big" data-testid={`apply-${a}-${best.shaper}`} disabled={!free || blocked !== null} aria-describedby={r.warning ? `${uid}-estimate ${uid}-apply` : `${uid}-apply`} onclick={() => view.apply(a, best.shaper)}>Apply {best.shaper} to {U(a)}</button>
           <button class="btn" data-testid={`again-${a}`} onclick={() => { again[a] = true; if (stuck) rangeOpen = true; }}>Measure again</button>
         {:else}
           <button class="btn primary big" data-testid={`again-${a}`} onclick={() => { again[a] = true; if (stuck) rangeOpen = true; }}>Measure again</button>
@@ -289,8 +293,8 @@
                       <th scope="row">{k.shaper} {#if i === r.suggested}<span class="tag">← suggested</span>{/if}</th>
                       <td class="num">{fmt(k.frequency, 1)}</td>
                       <td class="num">{fmt(k.damping, 2)}</td>
-                      <td class="num">{r.unresolved ? 'not known' : pctText(k.remaining)}</td>
-                      <td class="num">{r.unresolved ? 'not known' : pctText(k.worst)}</td>
+                      <td class="num">{leftText(r, k.remaining, true)}</td>
+                      <td class="num">{leftText(r, k.worst)}</td>
                       <td>{r.unresolved ? 'not known' : k.passes ? '✓ meets' : '✗ above'}</td>
                       <td class="num">{fmt(k.length_ms, 1)} ms</td>
                       <td class="num">{fmt(k.corner_cut_mm, 3)} mm</td>

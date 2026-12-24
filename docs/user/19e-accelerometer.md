@@ -187,17 +187,35 @@ This run is from the simulator, with `--from 20 --to 70`.
 |---|---|
 | resonance | each ringing frequency found, with its damping |
 | remaining | the ringing predicted to remain after a corner, compared with no shaper |
-| worst ±5% | the same if the real frequency is up to 5 % off |
+| worst ±5% | the same if the real frequency is up to 5 % off (10 % when the result is an estimate) |
 | length, corner | how long the shaper is and how much it rounds a corner; shorter is better |
 | `<- suggested` | the shortest shaper whose remaining and worst figures are both 10 % or less |
 | "no shaper reaches the 10 % target" | none does; the one with the smallest worst case is suggested |
 | `sample times within` | how far the time of a sample can be off at worst, what it is made of and when in the sweep that was |
 | `the sample times are in doubt`, `the phase of the response did not fit` | the resonances were found from the height of the response alone. The frequencies are usually right, but a sensor that clips or a resonance above the range would not show, so `apply` is refused: measure again, or judge the line yourself with a test print |
-| "(poorly resolved)" | a resonance the fit cannot pin down; if the prediction is then unknown the output says so, and a test print decides |
+| "Resonance frequency is clear, but shape is not ideal: remaining vibration is an estimate." | you can use the suggested shaper; see [below](#when-the-shape-is-not-ideal) |
+| `<8 %`, "probably under 8 %" | an estimate: the worst case within ±10 %, rounded up. It can be a point or two more, and more with a second resonance that the measurement did not see |
+| `-` under remaining | the result is an estimate: the figure for an ideal resonance would read as a promise, so only the worst case is given |
+| "The small peak near ... is uncertain and is not counted" | the shaper is made for the main peak only; the small one rings too little to matter much |
+| "(frequency not clear)", "the resonance frequency is not clear" | there is a peak, but the real frequency may be another. The figures read `not known` and `apply` is refused. The message names the peak it found and the next thing to do, for example to measure with the glide |
 
 The predicted vibration leaves out the ringing that comes from moving in
 whole microsteps, which no shaper removes. More microsteps make it
 smaller.
+
+### When the shape is not ideal
+
+The measurement compares your printer with an ideal resonance, a single
+smooth peak. Real printers have some play and friction, so the peak can be
+rough or flattened even when it is clear where it is. The shaper is then
+made for the right frequency, but how much ringing it leaves can only be
+estimated. Kiseki suggests a shaper that forgives a frequency up to 10 %
+off, usually `mzv`, instead of the shortest one. Apply it, then look at the
+corners of a test print. If they still ring, try `zvd`.
+
+Only a run with the glide, at its default speed or faster, can give this
+result. Without the glide, friction can move the peak and still leave it
+looking clean.
 
 ### Keeping it
 
@@ -219,10 +237,13 @@ refused during a print. It uses the latest measurement of the axis:
 * If the glide was [too slow](#the-config) for the shaking, friction may
   have shifted the result, and `apply` is refused with the run to do
   instead.
-* If the resonances were poorly resolved, or found from the height of the
-  response alone, no figure backs the suggestion
-  and `apply` is refused. Judge the line that `resonance last` shows, and
+* If the resonance frequency is not clear, or was found from the height of
+  the response alone, no figure backs the suggestion
+  and `apply` is refused. Do what the message says and measure again. Or
+  judge the line that `resonance last` shows with a test print, and
   write it into your config yourself if you want it.
+* If the frequency is clear but the shape is not ideal, `apply` sets the
+  shaper and repeats that the remaining vibration is an estimate.
 * If no shaper reaches the 10 % target, `apply` sets the best one and says
   that it is above the target, with its figures.
 

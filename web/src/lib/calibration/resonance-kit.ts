@@ -59,6 +59,9 @@ export function state(
 }
 export const measuring = () => state({ running: 'resonance.measure' });
 
+/** The daemon's sentence (`ESTIMATE` in crates/kiseki-machine/src/resonance/mod.rs). */
+export const ESTIMATE = 'Resonance frequency is clear, but shape is not ideal: remaining vibration is an estimate.';
+
 /** The daemon's `config_text` and `output` for a result's figures: the
  *  format strings of `AxisResult::config_text`
  *  (crates/kiseki-machine/src/resonance/mod.rs) and `resonance_result`
@@ -68,24 +71,29 @@ export function daemonText(r: ResonanceResult): Pick<ResonanceResult, 'config_te
   const s = r.candidates[r.suggested];
   const percent = (x: number) => (x * 100 < 0.5 ? 'under 1 %' : `${(x * 100).toFixed(0)} %`);
   const pct = (x: number) => (x < 0.01 ? '<1 %' : `${(x * 100).toFixed(0)} %`);
+  const under = (x: number) => `${Math.max(Math.ceil(x * 100 - 1e-9), 1)} %`;
+  const left = (x: number, worst: boolean) => (r.unresolved ? 'not known' : !r.warning ? pct(x) : worst ? `<${under(x)}` : '-');
   const what = r.unresolved
-    ? '; the resonances are poorly resolved, the remaining vibration is not known: check with a test print'
-    : `, remaining vibration ${percent(s.remaining)}, at most ${percent(s.worst)} if the resonances are up to ${(r.tolerance * 100).toFixed(0)} % off${r.flagged ? '; above the 10 % target' : ''}`;
+    ? '; the resonance frequency is not clear, so this shaper may be wrong: check with a test print'
+    : r.warning
+      ? `; ${ESTIMATE.slice(0, -1)}, probably under ${under(s.worst)}: check with a test print`
+      : `, remaining vibration ${percent(s.remaining)}, at most ${percent(s.worst)} if the resonances are up to ${(r.tolerance * 100).toFixed(0)} % off${r.flagged ? '; above the 10 % target' : ''}`;
   const A = r.axis.toUpperCase();
   const col = (v: string, n: number) => v.padStart(n);
   const output = [
     ...r.modes.map(
       (m) =>
-        `${A}: resonance ${m.frequency.toFixed(1)} Hz, damping ${m.damping_unresolved ? 'at most 0.02' : m.damping.toFixed(3)}, peak gain ${m.peak_gain.toFixed(1)}${m.poorly_resolved ? ' (poorly resolved)' : ''}`,
+        `${A}: resonance ${m.frequency.toFixed(1)} Hz, damping ${m.damping_unresolved ? 'at most 0.02' : m.damping.toFixed(3)}, peak gain ${m.peak_gain.toFixed(1)}${m.poorly_resolved ? ' (frequency not clear)' : ''}`,
     ),
-    ['type', col('Hz', 8), col('damping', 8), col('remaining', 10), col('worst ±5%', 10), col('length', 9), col('corner', 9)].join(' '),
+    ['type', col('Hz', 8), col('damping', 8), col('remaining', 10), col(`worst ±${(r.tolerance * 100).toFixed(0)}%`, 10), col('length', 9), col('corner', 9)].join(' '),
     ...r.candidates.map(
       (c, i) =>
-        `${c.shaper.padEnd(4)} ${col(c.frequency.toFixed(1), 8)} ${col(c.damping.toFixed(2), 8)} ${col(pct(c.remaining), 10)} ${col(pct(c.worst), 10)} ${col(c.length_ms.toFixed(1), 6)} ms ${col(c.corner_cut_mm.toFixed(3), 6)} mm${i === r.suggested ? '  <- suggested' : ''}`,
+        `${c.shaper.padEnd(4)} ${col(c.frequency.toFixed(1), 8)} ${col(c.damping.toFixed(2), 8)} ${col(left(c.remaining, false), 10)} ${col(left(c.worst, true), 10)} ${col(c.length_ms.toFixed(1), 6)} ms ${col(c.corner_cut_mm.toFixed(3), 6)} mm${i === r.suggested ? '  <- suggested' : ''}`,
     ),
   ];
-  if (r.unresolved) output.push('the resonances are poorly resolved: the remaining vibration is not known; check with a test print');
-  else if (r.flagged) output.push('no shaper reaches the 10 % target: the one with the least worst case is suggested');
+  if (r.unresolved && r.advice) output.push(r.advice);
+  if (r.warning) output.push(`${r.warning} Check with a test print.`);
+  if (r.flagged && !r.unresolved) output.push('no shaper reaches the 10 % target: the one with the least worst case is suggested');
   output.push(
     `${r.samples} samples, ${r.lost} lost, ${r.overflows} FIFO overflows, alignment within ${r.alignment_ms.toFixed(1)} ms, scale ${r.scale.toFixed(2)}`,
     r.unresolved ? 'not in force; as config text:' : `not in force yet: \`resonance apply ${r.axis}\` uses the suggested shaper and saves it. As config text:`,
@@ -95,7 +103,7 @@ export function daemonText(r: ResonanceResult): Pick<ResonanceResult, 'config_te
 
 /** The recorded X result as the daemon would send it for plants the sim
  *  does not have: no candidate reaches the target (the least worst case is
- *  suggested), or the resonances are poorly resolved. */
+ *  suggested), or the frequency is not clear. */
 export function flagged(): ResonanceResult {
   const r = result<ResonanceResult>('measure-x');
   r.flagged = true;
@@ -107,7 +115,17 @@ export function unresolved(): ResonanceResult {
   const r = result<ResonanceResult>('measure-x');
   r.unresolved = true;
   r.flagged = true;
+  r.advice = 'the resonance frequency is not clear: the strongest peak is near 48.0 Hz, but the response around it does not fit a resonance there, so the real frequency may be another. Measure again with the glide';
   r.modes = r.modes.map((m) => ({ ...m, poorly_resolved: true }));
+  return { ...r, ...daemonText(r) };
+}
+/** A clear frequency with a shape that is not ideal: applied, with the
+ *  daemon's warning. */
+export function estimated(): ResonanceResult {
+  const r = result<ResonanceResult>('measure-x');
+  r.warning = ESTIMATE;
+  r.tolerance = 0.1;
+  r.suggested = 1;
   return { ...r, ...daemonText(r) };
 }
 export function lastWith(x: Partial<ResonanceLastResult['x']>): ResonanceLastResult {

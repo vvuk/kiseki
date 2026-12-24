@@ -1538,7 +1538,7 @@ impl ShaperPanel {
         }
     }
 
-    fn table(&self, cx: &Cx, r: &ResonanceResult, w: usize) -> Vec<Line<'static>> {
+    pub(crate) fn table(&self, cx: &Cx, r: &ResonanceResult, w: usize) -> Vec<Line<'static>> {
         let th = cx.th;
         let names = Self::names(Some(r));
         let sel = self.sel.idx(&names);
@@ -1549,6 +1549,14 @@ impl ShaperPanel {
             ),
             th.fg(theme::TEXT_3),
         )];
+        // Of an estimate only the worst case is given: the nominal figure is
+        // that of an ideal resonance.
+        let left = |x: f64, worst: bool| match (r.unresolved && !r.by_magnitude, &r.warning) {
+            (true, _) => "?".into(),
+            (_, Some(_)) if worst => format!("<{:.0}%", (x * 100.0 - 1e-9).ceil().max(1.0)),
+            (_, Some(_)) => "-".into(),
+            _ => pct(x),
+        };
         for (i, c) in r.candidates.iter().enumerate() {
             let on = Some(i) == sel;
             let mut tags = String::new();
@@ -1563,8 +1571,8 @@ impl ShaperPanel {
                 if on { "▸" } else { " " },
                 fit(&clean(&c.shaper), 6),
                 num(Some(c.frequency), 1),
-                pct(c.remaining),
-                pct(c.worst),
+                left(c.remaining, false),
+                left(c.worst, true),
                 num(Some(c.length_ms), 1),
                 num(Some(c.corner_cut_mm), 3),
                 tags
@@ -1590,10 +1598,10 @@ impl ShaperPanel {
                 th.fg(theme::WARN),
             ));
         }
-        if let Some(advice) = &r.advice {
-            // In full, over as many lines as it takes: it ends in a command.
+        if let Some(text) = r.advice.as_ref().or(r.warning.as_ref()) {
+            // In full, over as many lines as it takes.
             let mut line = String::from(" ");
-            for word in advice.split_whitespace() {
+            for word in text.split_whitespace() {
                 if line.len() > 1 && line.chars().count() + word.chars().count() + 2 > w {
                     v.push(Line::styled(line, th.fg(theme::WARN)));
                     line = String::from(" ");
@@ -1605,7 +1613,11 @@ impl ShaperPanel {
         } else if r.unresolved {
             v.push(Line::styled(
                 fit(
-                    "  the resonances are poorly resolved: what is left is uncertain",
+                    if r.by_magnitude {
+                        "  found from the height of the response alone: not certain"
+                    } else {
+                        "  the resonance frequency is not clear: measure again"
+                    },
                     w,
                 ),
                 th.fg(theme::WARN),
@@ -1837,10 +1849,10 @@ impl Panel for ShaperPanel {
                 Some("The latest run gave no result: measure again".into())
             }
             Some(r) if r.advice.is_some() => {
-                Some("The glide was too slow for this shaking: measure again".into())
+                Some("The resonance frequency is not clear: do what the result says".into())
             }
             Some(r) if r.unresolved => {
-                Some("No figure backs a shaper: check with a test print".into())
+                Some("The resonance frequency is not clear: measure again".into())
             }
             Some(_) if names.is_empty() => Some("The result has no candidates".into()),
             Some(_) if self.sel.idx(&names).is_none() => Some(format!(
@@ -1925,8 +1937,11 @@ impl Panel for ShaperPanel {
                     panel: PanelId::Shaper,
                     key: 'a',
                     text: format!(
-                        "Apply {s} at {} Hz to {a} now? It is in force from then on and saved in the saved data.",
-                        num(Some(c.frequency), 1)
+                        "Apply {s} at {} Hz to {a} now? It is in force from then on and saved in the saved data.{}",
+                        num(Some(c.frequency), 1),
+                        r.warning
+                            .as_ref()
+                            .map_or(String::new(), |w| format!(" {}", clean(w)))
                     ),
                     yes: format!("apply {s}"),
                     no: "keep".into(),

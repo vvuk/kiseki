@@ -6549,7 +6549,8 @@
           "suggested": 0,
           "t_s": 812.5,
           "tolerance": 0.05,
-          "unresolved": true
+          "unresolved": true,
+          "warning": "shape is not ideal"
         },
         "samples": 100000
       },
@@ -6684,7 +6685,8 @@
           "suggested": 0,
           "t_s": 812.5,
           "tolerance": 0.05,
-          "unresolved": true
+          "unresolved": true,
+          "warning": "shape is not ideal"
         },
         "samples": 100000
       }
@@ -6784,7 +6786,8 @@
       "suggested": 0,
       "t_s": 812.5,
       "tolerance": 0.05,
-      "unresolved": true
+      "unresolved": true,
+      "warning": "shape is not ideal"
     },
     "session.call": {
       "machine": "ready (motors enabled)",

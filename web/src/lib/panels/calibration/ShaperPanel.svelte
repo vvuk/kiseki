@@ -18,7 +18,7 @@
   import { untrack } from 'svelte';
   import ResonancePlot from '../../calibration/ResonancePlot.svelte';
   import { plotModel, responseModel } from '../../calibration/resonance-plot';
-  import { lastView, pctText, type Axis, type LastView } from '../../calibration/resonance-view.svelte';
+  import { lastView, leftText, oneLeft, type Axis, type LastView } from '../../calibration/resonance-view.svelte';
   import { capabilityWhy } from '../../control/capabilities';
   import { clock, dash, fmt } from '../../monitor/format';
   import type { PanelProps } from '../types';
@@ -113,11 +113,12 @@
     <p class="sugg" data-testid={`sugg-${a}`}>
       <span class="lbl">Suggested</span>
       <b class="m">{c.shaper.toUpperCase()} · {fmt(c.frequency, 1, 'Hz')}</b>
-      <span class="hint m">{pctText(c.remaining)} left · {c.passes ? 'passes' : 'does not pass'} · {fmt(c.length_ms, 1, 'ms')}</span>
+      <span class="hint m">{oneLeft(r, c)} left · {c.passes ? 'passes' : 'does not pass'} · {fmt(c.length_ms, 1, 'ms')}</span>
     </p>
   {/if}
-  {#if r.unresolved}<p class="hint warn">{r.by_magnitude ? 'Found from the height of the response alone' : 'The resonances are poorly resolved'}: the remaining vibration is uncertain.</p>
-  {:else if r.flagged}<p class="hint warn">Nothing passes the 10 % target: the least bad is suggested.</p>{/if}
+  {#if r.unresolved}<p class="hint warn">{r.by_magnitude ? 'Found from the height of the response alone' : 'The resonance frequency is not clear'}: not to be applied.</p>
+  {:else if r.warning}<p class="hint warn" data-testid={`estimate-${a}`}>{r.warning}</p>{/if}
+  {#if r.flagged && !r.unresolved}<p class="hint warn">Nothing passes the 10 % target: the least bad is suggested.</p>{/if}
 {/snippet}
 
 {#snippet axisState(a: Axis)}
@@ -199,8 +200,8 @@
                   <tr class:sel={i === r.suggested}>
                     <th scope="row">{c.shaper.toUpperCase()}{i === r.suggested ? ' ★' : ''}</th>
                     <td>{fmt(c.frequency, 1)}</td>
-                    <td>{pctText(c.remaining)}</td>
-                    <td>{pctText(c.worst)}</td>
+                    <td>{leftText(r, c.remaining, true)}</td>
+                    <td>{leftText(r, c.worst)}</td>
                     <td>{c.passes ? 'yes' : 'no'}</td>
                     <td>{fmt(c.length_ms, 1, 'ms')}</td>
                   </tr>

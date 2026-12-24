@@ -7160,11 +7160,13 @@ impl CommandThread {
             return Err(ApiError::new(
                 ErrorCode::Refused,
                 format!(
-                    "resonance.apply: the resonances of {name} were {}, so no figure backs a shaper; the config line is still shown by `resonance last {}` for you to judge and paste by hand",
+                    "resonance.apply: {}, so no figure backs a shaper: measure again; the config line is still shown by `resonance last {}` for you to judge and paste by hand",
                     if r.by_magnitude {
-                        "found from the height of the response alone"
+                        format!(
+                            "the resonances of {name} were found from the height of the response alone"
+                        )
                     } else {
-                        "poorly resolved"
+                        format!("the resonance frequency of {name} is not clear")
                     },
                     p.axis.to_lowercase()
                 ),
@@ -7214,12 +7216,27 @@ impl CommandThread {
             "{name}: {} in force now and saved to {file}",
             c.config_line
         )];
+        if let Some(w) = &r.warning {
+            output.push(format!("{name}: {w} Check with a test print."));
+        }
         if !c.passes {
+            // Of an estimate only the worst case is given.
+            let leaves = if r.warning.is_some() {
+                format!(
+                    "probably under {} of the vibration is left with the resonances up to ±{:.0} % off",
+                    kiseki_machine::resonance::under(c.worst),
+                    r.tolerance * 100.0
+                )
+            } else {
+                format!(
+                    "this shaper leaves {:.0} % of the vibration predicted ({:.0} % at worst within ±{:.0} % of the frequency)",
+                    c.remaining * 100.0,
+                    c.worst * 100.0,
+                    r.tolerance * 100.0
+                )
+            };
             output.push(format!(
-                "{name}: above the 10 % target: this shaper leaves {:.0} % of the vibration predicted ({:.0} % at worst within ±{:.0} % of the frequency){}",
-                c.remaining * 100.0,
-                c.worst * 100.0,
-                r.tolerance * 100.0,
+                "{name}: above the 10 % target: {leaves}{}",
                 if r.flagged {
                     "; no candidate reaches the target, this is the best"
                 } else {

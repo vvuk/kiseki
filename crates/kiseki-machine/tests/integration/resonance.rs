@@ -1721,3 +1721,47 @@ fn a_slow_glide_is_not_trusted() {
         res.result.modes
     );
 }
+
+/// A frequency that is not clear, here two modes closer than their widths:
+/// the result says which peak it found and what to do next. After a run
+/// without a glide that is the glide; after one with a good glide, what to
+/// look at on the head.
+#[test]
+fn a_frequency_that_is_not_clear_says_what_to_do_next() {
+    let w = std::f64::consts::TAU * 42.0;
+    let (m1, m2, zeta) = (1.0, 0.01, 0.05);
+    let r = rig_with(
+        SimPlantSpec {
+            x: AxisPlant::TwoMass {
+                m1,
+                m2,
+                k1: m1 * w * w,
+                k2: m2 * w * w,
+                c1: 2.0 * zeta * w * m1,
+                c2: 2.0 * zeta * w * m2,
+            },
+            ..SimPlantSpec::default()
+        },
+        SimAccelSpec::default(),
+        false,
+    );
+    let q = req(Axis::X, (20.0, 70.0));
+    for (q, next) in [
+        (
+            q.clone(),
+            "Check that the accelerometer sits firmly, that nothing on the head is loose and that the belts are tight, then measure again: `ks resonance measure x --from 20 --to 70`",
+        ),
+        (no_glide(q), "Measure again with the glide"),
+    ] {
+        let res = r.m.resonance_measure(&q, &mut |_| {}).unwrap();
+        eprintln!("{:?} {:?}", res.advice, res.result.modes);
+        assert!(res.result.unresolved && !res.result.by_magnitude && !res.result.estimate);
+        let advice = res.advice.unwrap();
+        assert!(
+            advice
+                .starts_with("the resonance frequency is not clear: the strongest peak is near 4")
+                && advice.contains(next),
+            "{advice}"
+        );
+    }
+}

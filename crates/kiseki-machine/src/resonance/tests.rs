@@ -469,8 +469,8 @@ fn show(r: &AxisResult) {
     );
     for m in &r.modes {
         println!(
-            "mode {:.2} Hz zeta {:.4} peak {:.2} hp {:?} poor {}",
-            m.frequency, m.damping, m.peak_gain, m.damping_half_power, m.poorly_resolved
+            "mode {:.2} Hz zeta {:.4} peak {:.2} hp {:?} {:?}",
+            m.frequency, m.damping, m.peak_gain, m.damping_half_power, m.clarity
         );
     }
     for c in &r.candidates {
@@ -561,7 +561,7 @@ fn h1_matches_the_analytic_response() {
 /// proportional, so the model is close rather than exact): `f_n` errors
 /// seen 0.04 % and 0.27 %, damping within 0.01 absolute (tighter than
 /// section 5's 0.03 for single modes, five times the error seen, 0.0021),
-/// neither flagged as poorly resolved.
+/// both good.
 #[test]
 fn finds_both_modes_of_a_two_mass_plant() {
     let plant = Plant::two_mass();
@@ -577,7 +577,7 @@ fn finds_both_modes_of_a_two_mass_plant() {
     assert!(r.modes[0].peak_gain > r.modes[1].peak_gain);
     for (m, t) in r.modes.iter().zip(&truth) {
         assert!((m.damping - t.1).abs() < 0.01, "{m:?} vs {t:?}");
-        assert!(!m.poorly_resolved);
+        assert!(m.clarity == Clarity::Good);
     }
     assert!(
         (0.95..=1.05).contains(&r.orientation.scale),
@@ -1205,7 +1205,7 @@ fn config_text_round_trips_through_the_loader() {
 
 /// The half-power cross-check: an exact single-mode response is not
 /// flagged; the same response with its top flattened (as two close modes
-/// or a peak smeared by the sweep would look) is "poorly resolved".
+/// or a peak smeared by the sweep would look) is not clear.
 #[test]
 fn half_power_cross_check_flags_a_bad_peak() {
     let (f, zeta) = (48.0, 0.05);
@@ -1231,11 +1231,11 @@ fn half_power_cross_check_flags_a_bad_peak() {
     let clean = find_modes(&mk(false), &o, 8.0);
     println!("{clean:?}");
     assert_eq!(clean.modes.len(), 1);
-    assert!(!clean.modes[0].poorly_resolved && !clean.unresolved);
+    assert!(clean.modes[0].clarity == Clarity::Good && !clean.merged);
     let flat = find_modes(&mk(true), &o, 8.0);
     println!("{flat:?}");
     assert!(
-        flat.modes.len() == 1 && flat.modes[0].poorly_resolved && flat.unresolved,
+        flat.modes.len() == 1 && flat.modes[0].clarity == Clarity::NotClear,
         "{flat:?}"
     );
 }
@@ -1301,7 +1301,7 @@ fn assert_modes(r: &AxisResult, plant: Plant, f_tol: f64, z_tol: f64) {
     for (m, t) in found.iter().zip(&truth) {
         assert!(rel(m.frequency, t.0) < f_tol, "{m:?} vs {t:?}");
         assert!((m.damping - t.1).abs() < z_tol, "{m:?} vs {t:?}");
-        assert!(!m.poorly_resolved, "{m:?}");
+        assert!(m.clarity == Clarity::Good, "{m:?}");
     }
     assert_eq!(r.unresolved, r.by_magnitude);
 }
@@ -1464,7 +1464,7 @@ fn unresolved_results_say_so() {
         let text = r.config_text(Some("2026-12-06"));
         assert!(!text.contains('%'), "{text}");
         assert!(
-            text.contains("poorly resolved") && text.contains("test print"),
+            text.contains("frequency is not clear") && text.contains("test print"),
             "{text}"
         );
         assert!(text.contains("measured 2026-12-06;"), "{text}");
@@ -1612,7 +1612,7 @@ fn record_late(plant: Plant, late: &dyn Fn(f64) -> f64) -> Rec {
 /// smaller wander within a sweep whose times are trusted ends there by
 /// itself, the phase not fitting; but not next to a peak so sharp that the
 /// segments' length blurs it, whose magnitudes do not fit much better: that
-/// stays poorly resolved.
+/// stays not clear.
 #[test]
 fn wandering_sample_times_leave_the_magnitude_fit() {
     use std::f64::consts::TAU;
@@ -2293,4 +2293,300 @@ fn the_sensor_at_rest_decides_who_is_to_blame() {
         );
     }
     wide(&resting(head.sweep(WIDE, 75.0, None), 1.0)).unwrap();
+}
+
+/// [`wide`] of a run whose glide is trusted.
+fn wide_glided(r: &Rec) -> Result<AxisResult, Refusal> {
+    analyse(Axis::X, &r.rec(), &Options::new(WIDE.0, WIDE.1).glided())
+}
+
+/// With a trusted glide a clear result is right: within 3 % of the same plant
+/// without friction, with a belt that gives way and without, at the default
+/// strength and at the strongest the default glide serves. The same recordings
+/// are never clear when the analysis is not told of the glide.
+#[test]
+fn a_clear_frequency_is_right_after_a_trusted_glide() {
+    let mut clear = 0;
+    // A grid, and two plants of other damping and friction.
+    let mut plants = Vec::new();
+    for slope in [75.0, 107.0] {
+        for f in [30.0, 62.0, 120.0] {
+            for slip in [None, Some((0.2, 3000.0))] {
+                plants.push((slope, f, 0.03, 5400.0, slip));
+            }
+        }
+    }
+    plants.push((107.0, 50.0, 0.02, 3000.0, None));
+    plants.push((75.0, 105.0, 0.12, 9000.0, Some((0.5, 8000.0))));
+    for (slope, f, zeta, friction, slip) in plants {
+        let head = |fc: f64| Sticky { f, zeta, fc, slip };
+        let r = head(friction).sweep(WIDE, slope, DEFAULT_GLIDE);
+        let a = wide_glided(&r).unwrap();
+        let untold = wide(&r).unwrap();
+        assert!(!untold.estimate && (untold.unresolved || !a.estimate));
+        if a.unresolved {
+            continue;
+        }
+        let truth = match slip {
+            None => f,
+            Some(_) => {
+                let free = head(1e-3).sweep(WIDE, slope, DEFAULT_GLIDE);
+                wide(&free).unwrap().modes[0].frequency
+            }
+        };
+        let off = rel(a.modes[0].frequency, truth);
+        println!("{slope} {f} {slip:?}: {:?} {off:.4}", a.modes[0].clarity);
+        assert!(off < 0.03, "{slope} {f} {slip:?}: {off}");
+        clear += u32::from(a.estimate);
+    }
+    assert!(clear >= 3, "{clear}");
+}
+
+/// Why a glide is asked for: without one every estimate agrees on a frequency
+/// that friction moved by over 15 %. Told that this run had a trusted glide,
+/// the analysis would call it clear.
+#[test]
+fn without_a_glide_agreement_proves_nothing() {
+    let head = |fc: f64| Sticky {
+        f: 90.0,
+        zeta: 0.03,
+        fc,
+        slip: Some((0.4, 6000.0)),
+    };
+    let free = wide(&head(1e-3).sweep(WIDE, 150.0, None)).unwrap();
+    let r = head(5400.0).sweep(WIDE, 150.0, None);
+    let a = wide(&r).unwrap();
+    show(&a);
+    assert!(rel(a.modes[0].frequency, free.modes[0].frequency) > 0.15);
+    assert!(a.unresolved && !a.estimate && a.warning().is_none());
+    assert!(wide_glided(&r).unwrap().estimate);
+}
+
+/// What is wrong with a recording besides friction: two close modes, a sensor
+/// that clips and sample times that wander. A clear result names a real mode
+/// within 3 %, the stronger of two, and its shaper really leaves less than a
+/// quarter of the ringing of both.
+#[test]
+fn a_clear_frequency_is_right_on_imperfect_recordings() {
+    let mut clear = [0; 3];
+    let mut check = |kind: usize, what: String, plant: &[(f64, f64, f64)], r: &Rec| {
+        let Ok(a) = analyse(Axis::X, &r.rec(), &opts().glided()) else {
+            return;
+        };
+        if !a.estimate {
+            return;
+        }
+        clear[kind] += 1;
+        let strong = plant
+            .iter()
+            .max_by(|a, b| (a.2 / a.1).total_cmp(&(b.2 / b.1)))
+            .unwrap();
+        let truth: Vec<score::Weighted> = plant
+            .iter()
+            .map(|&(f, zeta, c)| score::Weighted {
+                f,
+                zeta,
+                w: (c / (f * f)).powi(2) / (zeta * f),
+            })
+            .collect();
+        let left = score::predicted(&impulses(&a.suggestion.shaper), &truth, 1.0);
+        let off = rel(a.modes[0].frequency, strong.0);
+        println!("{what}: {off:.4}, really left {left:.3}");
+        assert!(off < 0.03, "{what}: {off}");
+        assert!(left < 0.25, "{what}: {left}");
+    };
+    for second in [55.0, 57.5, 65.0] {
+        for (c1, c2) in [(0.7, 0.3), (0.3, 0.7), (0.8, 0.15)] {
+            for zeta in [0.06, 0.1] {
+                let modes = [(50.0, zeta, c1), (second, zeta, c2)];
+                let r = record(
+                    Plant::modal(&modes),
+                    &Chirp::default_sweep(),
+                    &Sensor::default(),
+                );
+                check(0, format!("{modes:?}"), &modes, &r);
+            }
+        }
+    }
+    for f in [48.0, 95.0] {
+        for zeta in [0.03, 0.08] {
+            let plant = Plant::Single { f, zeta };
+            let modes = [(f, zeta, 1.0)];
+            for part in [0.5, 0.7] {
+                let mut r = record(plant, &Chirp::default_sweep(), &Sensor::default());
+                let peak = r.accel.iter().map(|a| a[0].abs()).fold(0.0, f64::max);
+                for a in &mut r.accel {
+                    a[0] = a[0].clamp(-part * peak, part * peak);
+                }
+                check(1, format!("{f} {zeta} clipped at {part}"), &modes, &r);
+            }
+            for ms in [0.5, 1.0] {
+                let late = |t: f64| ms * 1e-3 * (std::f64::consts::TAU * t / 20.0).sin();
+                let r = record_late(plant, &late);
+                check(2, format!("{f} {zeta} late by {ms} ms"), &modes, &r);
+            }
+        }
+    }
+    println!("{clear:?}");
+    assert!(clear.iter().all(|n| *n > 0), "{clear:?}");
+}
+
+/// Noise puts single bins well above a fit that is right; that is not a second
+/// mode, and a trusted glide's result stays clear. A bump as wide as a mode is
+/// one, and never clear.
+#[test]
+fn a_noisy_bin_is_not_a_merged_mode() {
+    let df = 1600.0 / 2048.0;
+    let mk = |seed: u64, bump: &dyn Fn(usize) -> f64| -> Vec<Point> {
+        let mut rng = Rng(seed);
+        (7..=166)
+            .map(|k| {
+                let f = k as f64 * df;
+                let off = 1.0 + bump(k) + 0.06 * rng.normal();
+                let h = fit::model(f, 62.0, 0.1).scale(off);
+                Point {
+                    k,
+                    f,
+                    gain: h.abs(),
+                    h,
+                }
+            })
+            .collect()
+    };
+    let told = opts().glided();
+    let mut only_noise = 0;
+    for seed in 1..=40 {
+        let noisy = mk(seed, &|_| 0.0);
+        let (before, a) = (
+            find_modes(&noisy, &opts(), 8.0),
+            find_modes(&noisy, &told, 8.0),
+        );
+        let clear = !a.merged && a.modes[0].clarity == Clarity::Clear;
+        if clear {
+            assert!(
+                rel(a.modes[0].frequency, 62.0) < 0.03,
+                "{seed}: {:?}",
+                a.modes
+            );
+        }
+        only_noise += u32::from(clear && before.merged);
+        // Bin 68 is 53 Hz, on the flank.
+        let wide = mk(seed, &|k| if k.abs_diff(68) <= 4 { 0.35 } else { 0.0 });
+        let b = find_modes(&wide, &told, 8.0);
+        assert!(
+            b.merged || b.modes.iter().any(|m| m.clarity == Clarity::NotClear),
+            "{seed}: {:?}",
+            b.modes
+        );
+    }
+    println!("{only_noise}");
+    assert!(only_noise >= 3, "{only_noise}");
+}
+
+/// Two modes: a small one that is not clear is left out and named; one that
+/// rings enough to matter, or the main one, keeps the result from being clear.
+#[test]
+fn one_mode_that_is_not_clear() {
+    use Clarity::{Clear, Good, NotClear};
+    let mode = |frequency: f64, participation: f64, clarity: Clarity| Mode {
+        frequency,
+        damping: 0.06,
+        peak_gain: participation / 0.12,
+        damping_half_power: None,
+        clarity,
+        participation,
+    };
+    let main = |c| mode(47.0, 1.0, c);
+    let of = |modes: &[Mode]| {
+        let v = verdict(modes, false, true);
+        (v.unresolved, v.estimate, v.counted.len())
+    };
+    assert_eq!(of(&[main(Good), mode(70.0, 0.4, Good)]), (false, false, 2));
+    assert_eq!(of(&[main(Clear), mode(70.0, 0.4, Clear)]), (false, true, 2));
+    assert_eq!(
+        of(&[main(Clear), mode(70.0, 0.1, NotClear)]),
+        (false, true, 1)
+    );
+    assert_eq!(
+        of(&[main(Good), mode(70.0, 0.1, NotClear)]),
+        (false, true, 1)
+    );
+    assert_eq!(
+        of(&[main(Clear), mode(70.0, 0.4, NotClear)]),
+        (true, false, 2)
+    );
+    assert_eq!(
+        of(&[main(NotClear), mode(70.0, 0.1, Clear)]),
+        (true, false, 2)
+    );
+    assert!(verdict(&[main(Good)], true, true).unresolved);
+    assert!(verdict(&[], false, true).unresolved);
+    // Without a trusted glide a small one counts too.
+    assert!(verdict(&[main(Good), mode(70.0, 0.1, NotClear)], false, false).unresolved);
+    assert!(!verdict(&[main(Good)], false, false).unresolved);
+
+    let mut a = analysed(Plant::modal(&[(47.0, 0.06, 0.7), (70.0, 0.05, 0.3)]));
+    assert_eq!(a.warning(), None);
+    a.estimate = true;
+    assert_eq!(a.warning().unwrap(), ESTIMATE);
+    a.modes[1].clarity = NotClear;
+    let w = a.warning().unwrap();
+    assert!(
+        w.starts_with(ESTIMATE)
+            && w.contains("the main peak at 47.0 Hz")
+            && w.contains("The small peak near 70.")
+            && w.ends_with("is uncertain and is not counted."),
+        "{w}"
+    );
+    (a.estimate, a.unresolved) = (false, true);
+    let w = a.why_not_clear();
+    assert!(
+        w.contains("the main peak at 47.0 Hz is, but another near 70."),
+        "{w}"
+    );
+    // A small one (without a trusted glide it still counts) is not "too
+    // strong to leave out".
+    assert!(w.contains("too strong to leave out"), "{w}");
+    a.modes[1].participation = 0.01;
+    let w = a.why_not_clear();
+    assert!(
+        w.ends_with("could not be pinned down") && !w.contains("too strong"),
+        "{w}"
+    );
+    a.modes[0].clarity = NotClear;
+    let w = a.why_not_clear();
+    assert!(w.contains("the strongest peak is near 47.0 Hz"), "{w}");
+}
+
+/// An estimate suggests a shaper that forgives a frequency 10 % off, not
+/// `zv`, and its config text names no more than is known.
+#[test]
+fn an_estimate_suggests_a_tolerant_shaper() {
+    let head = Sticky {
+        f: 50.0,
+        zeta: 0.02,
+        fc: 3000.0,
+        slip: None,
+    };
+    let a = wide_glided(&head.sweep(WIDE, 107.0, DEFAULT_GLIDE)).unwrap();
+    show(&a);
+    assert!(a.estimate && !a.unresolved && !a.flagged);
+    assert_eq!(a.tolerance, 0.10);
+    assert_eq!(a.suggestion.shaper.kind, ShaperKind::Mzv);
+    assert!(!a.candidates[0].passes && a.suggestion.worst <= 0.10);
+    let text = a.config_text(None);
+    assert!(
+        text.contains("Resonance frequency is clear, but shape is not ideal: remaining vibration is an estimate, probably under ")
+            && text.ends_with("%: check with a test print"),
+        "{text}"
+    );
+    let n = under(a.suggestion.worst);
+    assert!(
+        text.ends_with(&format!("probably under {n}: check with a test print")),
+        "{text}"
+    );
+    assert_eq!(
+        (under(0.0), under(0.07), under(0.071)),
+        ("1 %".into(), "7 %".into(), "8 %".into())
+    );
 }

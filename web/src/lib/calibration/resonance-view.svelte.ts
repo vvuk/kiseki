@@ -243,6 +243,25 @@ export function pctText(v: number): string {
   return v < 0.01 ? '<1 %' : `${(v * 100).toFixed(0)} %`;
 }
 
+/** The bound of an estimated fraction, to say "probably under" with (the
+ *  daemon's `under`): whole percent, rounded up, at least 1 %. */
+export function under(v: number): string {
+  return `${Math.max(Math.ceil(v * 100 - 1e-9), 1)} %`;
+}
+
+/** "remaining" (`ideal`) or "worst" as far as the result knows it: of an
+ *  estimate only the worst case is given, as a bound. */
+export function leftText(r: ResonanceResult, v: number, ideal = false): string {
+  if (r.unresolved) return 'not known';
+  if (!r.warning || !Number.isFinite(v)) return pctText(v);
+  return ideal ? '–' : `<${under(v)}`;
+}
+
+/** The one figure shown for a shaper. */
+export function oneLeft(r: ResonanceResult, c: { remaining: number; worst: number }): string {
+  return r.warning && !r.unresolved && Number.isFinite(c.worst) ? `probably under ${under(c.worst)}` : leftText(r, c.remaining, true);
+}
+
 function moved(a: NonNullable<Seen['machine']>, b: NonNullable<Seen['machine']>): boolean {
   return a.homed.join() !== b.homed.join() || a.position.join() !== b.position.join();
 }

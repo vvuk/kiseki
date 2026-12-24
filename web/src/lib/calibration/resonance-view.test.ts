@@ -330,7 +330,7 @@ describe('the result as shown', () => {
     expect(f.config_text).toContain(f.candidates[f.suggested].config_line);
     expect(f.config_text).toMatch(/at most \d+ % if .*; above the 10 % target$/);
     expect(f.candidates.every((c) => !c.passes && c.worst > 0.1)).toBe(true);
-    expect(unresolved().config_text).toMatch(/the remaining vibration is not known: check with a test print$/);
+    expect(unresolved().config_text).toMatch(/the resonance frequency is not clear, so this shaper may be wrong: check with a test print$/);
     expect(unresolved().config_text).not.toContain('%');
   });
 });

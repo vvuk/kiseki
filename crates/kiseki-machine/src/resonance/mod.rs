@@ -34,9 +34,13 @@
 //!    started from the single-mode fit over its ±30 % window, then all
 //!    fitted jointly with the composite modal model on the complex H1
 //!    over the union of the windows (`modal`). The half-power bandwidth
-//!    of each mode's isolated response is the cross-check; a poor joint
-//!    fit, a mode failing the cross-check, or a merged peak the model
-//!    does not explain make the result `unresolved`.
+//!    of each mode's isolated response is the cross-check. A mode of a
+//!    good fit that passes it is [`Clarity::Good`]; another is
+//!    [`Clarity::Clear`] when the run's glide kept friction out and
+//!    independent estimates of its frequency agree ([`clear`]), else
+//!    [`Clarity::NotClear`]. The result is `unresolved` when its main
+//!    mode, or one that rings enough to matter, is not clear, or when a
+//!    merged peak is not explained by the model.
 //!    When the sample times are in doubt, or that fit is poor, the model
 //!    is fitted to `|H|` alone, which the times hardly touch; such a result
 //!    is always `unresolved`, since only the phase shows a sensor that clips
@@ -50,7 +54,8 @@
 //!    after a corner on the fitted modes (each weighted by its share of the
 //!    unshaped ringing) as a fraction of the unshaped ringing, computed
 //!    with [`crate::shaping::residual`]; and its worst case with every
-//!    mode's frequency moved by a common factor within ±5 %. The
+//!    mode's frequency moved by a common factor within ±5 % (±10 % when
+//!    the result is an `estimate`). The
 //!    **suggestion**: the shortest shaper whose nominal and
 //!    worst-case values are both at most 10 %; flagged when none is, or
 //!    when the modes are unresolved.
@@ -115,6 +120,8 @@ pub struct Options {
     max_modes: usize,
     /// Fit the modes to the complex response; else to its magnitude.
     phase: bool,
+    /// The run had a glide that kept friction from shifting the modes.
+    glided: bool,
 }
 
 impl Options {
@@ -135,7 +142,16 @@ impl Options {
             suggest_limit: 0.10,
             max_modes: 4,
             phase: true,
+            glided: false,
         }
+    }
+
+    /// The axis glided fast enough for its shaking
+    /// ([`crate::excite::Glide::sure`]): only then can a mode with an
+    /// imperfect fit be [`Clarity::Clear`].
+    pub fn glided(mut self) -> Self {
+        self.glided = true;
+        self
     }
 
     /// Fit by magnitude: for a recording whose sample times cannot be
@@ -211,6 +227,29 @@ pub(crate) const DAMPING_RESOLUTION: f64 = 0.02;
 /// the data's rms there. Fits of the test plants with 4 mg noise stay
 /// under 0.03; the poorly fitted cases of the review were over 0.1.
 pub(crate) const MISFIT_MAX: f64 = 0.06;
+
+/// Up to this misfit a mode can still be [`Clarity::Clear`]. Two runs of a
+/// real axis that agree within 0.5 % had 0.069 and 0.075; two that friction
+/// bent 0.18 and 0.23. With a trusted glide the friction plants are within
+/// 1.2 % of the frequency even at twice this limit.
+pub(crate) const CLEAR_MISFIT_MAX: f64 = 0.10;
+
+/// The estimates of a [`Clarity::Clear`] mode's frequency lie within this
+/// fraction of the fit (or one bin, the peak's resolution). The two runs of
+/// that axis: at most 1.7 %, the peak, which the noise moves by a bin or two.
+/// This does not bound the error: two close modes can fit as one clear mode
+/// up to 4.2 % from the nearer one (seen on test plants), within what the
+/// suggestion allows for ([`TOLERANCE_ESTIMATE`]).
+pub(crate) const CLEAR_AGREE: f64 = 0.03;
+
+/// Modes that are not clear are left out of the scoring when together they
+/// have at most this share of the unshaped ringing (amplitude): even a shaper
+/// that does nothing for them then stays within the 10 % target there.
+pub(crate) const SMALL_SHARE: f64 = 0.1;
+
+/// What a result with [`AxisResult::estimate`] says, everywhere.
+pub const ESTIMATE: &str =
+    "Resonance frequency is clear, but shape is not ideal: remaining vibration is an estimate.";
 
 /// The same for a fit to `|H|` alone, which leaves less to be off: on the
 /// test plants under 0.02 with sample times that wander by 3 ms, 0.039 for a
@@ -590,6 +629,18 @@ pub struct Orientation {
     pub scale: f64,
 }
 
+/// How well a mode's frequency is known.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Clarity {
+    /// The fit is good and the half-power damping agrees with it.
+    Good,
+    /// The response is not that of an ideal resonance, but its frequency is
+    /// clear ([`clear`]).
+    Clear,
+    /// The frequency may be wrong.
+    NotClear,
+}
+
 /// One fitted mode.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Mode {
@@ -601,9 +652,10 @@ pub struct Mode {
     pub peak_gain: f64,
     /// Damping from the half-power bandwidth, when both points are usable.
     pub damping_half_power: Option<f64>,
-    /// The half-power damping of the mode's isolated response disagrees
-    /// with the fitted damping by over 30 %, or the joint fit is poor.
-    pub poorly_resolved: bool,
+    /// How well the frequency is known. Not [`Clarity::Good`] when the
+    /// half-power damping of the mode's isolated response disagrees with the
+    /// fitted damping by over 30 %, or the joint fit is poor.
+    pub clarity: Clarity,
     /// Participation `c_i / a0` in the modal model.
     pub(crate) participation: f64,
 }
@@ -682,16 +734,22 @@ pub struct AxisResult {
     /// The suggested candidate.
     pub suggestion: Candidate,
     /// The frequency tolerance the candidates' `worst` holds within, as a
-    /// fraction (0.05: ±5 %; the value is PROPOSED).
+    /// fraction (0.05: ±5 %, the value is PROPOSED; 0.1 for an `estimate`,
+    /// so that the suggestion forgives a frequency that is a little off).
     pub tolerance: f64,
     /// The suggestion is not backed by the target: no candidate passes
     /// (the suggestion is the one of least worst case), or the
     /// modes are `unresolved`.
     pub flagged: bool,
-    /// A mode is poorly resolved, the joint fit is poor, or a merged peak
-    /// is not explained by the model: the remaining vibration is not
-    /// known (the config text says so instead of giving a number).
+    /// The frequency is not clear: the main mode's is not, or that of
+    /// another that rings enough to matter ([`SMALL_SHARE`]), or a merged
+    /// peak is not explained by the model. No shaper is to be set from it
+    /// (the config text says so instead of giving a number).
     pub unresolved: bool,
+    /// The frequency is clear but the response is not that of an ideal
+    /// resonance: the shaper can be used, the remaining vibration is an
+    /// estimate ([`AxisResult::warning`]). Never with `unresolved`.
+    pub estimate: bool,
     /// The modes were fitted to `|H|` alone: the sample times were in doubt,
     /// or the phase did not fit. Then `unresolved` is set too: a sensor that
     /// clips, or a mode above the range, would go unnoticed.
@@ -711,6 +769,54 @@ impl AxisResult {
         shaper_line(&self.suggestion.shaper)
     }
 
+    /// What to say with an `estimate`: [`ESTIMATE`], and which peak it is
+    /// about when a small one is not clear.
+    pub fn warning(&self) -> Option<String> {
+        if !self.estimate {
+            return None;
+        }
+        let small: Vec<String> = self.not_clear().map(|m| hz(m.frequency)).collect();
+        Some(match self.modes.first() {
+            Some(main) if !small.is_empty() => format!(
+                "{ESTIMATE} This is about the main peak at {}. The small peak near {} is uncertain and is not counted.",
+                hz(main.frequency),
+                small.join(" and ")
+            ),
+            _ => ESTIMATE.to_string(),
+        })
+    }
+
+    /// Why the frequency of an `unresolved` result is not clear, for people:
+    /// what was found, without what to do next.
+    pub fn why_not_clear(&self) -> String {
+        const NOT: &str = "the resonance frequency is not clear";
+        let Some(main) = self.modes.first() else {
+            return NOT.into();
+        };
+        let at = hz(main.frequency);
+        let others: Vec<String> = self.not_clear().map(|m| hz(m.frequency)).collect();
+        if main.clarity != Clarity::NotClear && !others.is_empty() {
+            // A small one is left out after a trusted glide only.
+            let why = if small_enough(&self.modes) {
+                ""
+            } else {
+                "is too strong to leave out and "
+            };
+            format!(
+                "{NOT}: the main peak at {at} is, but another near {} {why}could not be pinned down",
+                others.join(" and ")
+            )
+        } else {
+            format!(
+                "{NOT}: the strongest peak is near {at}, but the response around it does not fit a resonance there, so the real frequency may be another"
+            )
+        }
+    }
+
+    fn not_clear(&self) -> impl Iterator<Item = &Mode> {
+        self.modes.iter().filter(|m| m.clarity == Clarity::NotClear)
+    }
+
     /// The config text of section 3.6: the axis block with the line and a
     /// comment with the predicted remaining vibration and its worst case
     /// within the tolerance; `note` (a date, say) goes into the comment.
@@ -724,7 +830,13 @@ impl AxisResult {
         } else if self.slow_glide {
             "; the glide was too slow for this shaking, so friction may have shifted the result: measure again".to_string()
         } else if self.unresolved {
-            "; the resonances are poorly resolved, the remaining vibration is not known: check with a test print".to_string()
+            "; the resonance frequency is not clear, so this shaper may be wrong: check with a test print".to_string()
+        } else if self.estimate {
+            format!(
+                "; {}, probably under {}: check with a test print",
+                ESTIMATE.trim_end_matches('.'),
+                under(c.worst)
+            )
         } else {
             let above = if self.flagged {
                 "; above the 10 % target"
@@ -744,6 +856,17 @@ impl AxisResult {
             self.config_line()
         )
     }
+}
+
+fn hz(f: f64) -> String {
+    format!("{f:.1} Hz")
+}
+
+/// The bound of an estimated fraction, to say "probably under" with: whole
+/// percent, rounded up, at least 1 %. Give it the worst case
+/// ([`Candidate::worst`]): the nominal figure is the ideal one.
+pub fn under(x: f64) -> String {
+    format!("{:.0} %", (x * 100.0 - 1e-9).ceil().max(1.0))
 }
 
 /// A fraction as whole percent; under 0.5 % reads "under 1 %" (not 0 %).
@@ -1096,13 +1219,23 @@ fn analyse_sensor(
     }
 
     // Step 7: scoring and suggestion.
-    let weighted = score::weighted(&modes);
+    let Verdict {
+        unresolved,
+        estimate,
+        counted,
+    } = verdict(&modes, found.merged || !joint.phase, opts.glided);
+    let tolerance = if estimate {
+        score::TOLERANCE_ESTIMATE
+    } else {
+        score::TOLERANCE
+    };
+    let weighted = score::weighted(&counted);
     let damping = score::shaper_damping(main.damping);
     let candidates: Vec<Candidate> = ShaperKind::ALL
         .iter()
         .map(|(kind, _)| {
             let (shaper, remaining, worst) =
-                score::best_of(*kind, main.frequency, damping, &weighted);
+                score::best_of(*kind, main.frequency, damping, &weighted, tolerance);
             let length = impulses(&shaper).iter().map(|i| i.1).fold(0.0, f64::max);
             Candidate {
                 shaper,
@@ -1118,9 +1251,6 @@ fn analyse_sensor(
         .map(|c| (c.remaining, c.worst, c.length))
         .collect();
     let (suggested, above_target) = suggest(&vs, opts.suggest_limit).unwrap_or((0, true));
-    // `|H|` alone cannot tell a sensor that clips or saturates, or a mode
-    // above the range, from a clean damped mode: only the phase shows them.
-    let unresolved = found.unresolved || !joint.phase;
     let flagged = above_target || unresolved;
     let Some(suggestion) = candidates.get(suggested).copied() else {
         return Err(Refusal::NoResonance {
@@ -1159,13 +1289,73 @@ fn analyse_sensor(
         candidates,
         suggested,
         suggestion,
-        tolerance: score::TOLERANCE,
+        tolerance,
         flagged,
         unresolved,
+        estimate,
         by_magnitude: !joint.phase,
         slow_glide: false,
         plot,
     })
+}
+
+/// Whether the modes that are not clear are small enough to leave out
+/// ([`SMALL_SHARE`]).
+fn small_enough(modes: &[Mode]) -> bool {
+    let clear: Vec<Mode> = modes
+        .iter()
+        .filter(|m| m.clarity != Clarity::NotClear)
+        .copied()
+        .collect();
+    let energy = |m: &[Mode]| score::weighted(m).iter().map(|w| w.w).sum::<f64>();
+    at_most(
+        1.0 - energy(&clear) / energy(modes),
+        SMALL_SHARE * SMALL_SHARE,
+    )
+}
+
+/// What the modes' clarity makes of a result.
+struct Verdict {
+    /// See [`AxisResult::unresolved`].
+    unresolved: bool,
+    /// See [`AxisResult::estimate`].
+    estimate: bool,
+    /// The modes the shapers are scored on.
+    counted: Vec<Mode>,
+}
+
+/// A mode that is not clear is left out when it rings too little to matter
+/// ([`SMALL_SHARE`]) and is not the main one, the first; otherwise nothing is
+/// clear. `doubt`: something else keeps the result from being clear, a merged
+/// peak or a fit by magnitude (`|H|` alone cannot tell a sensor that clips or
+/// saturates, or a mode above the range, from a clean damped mode). `glided`:
+/// see [`Options::glided`]; without it no mode is left out.
+fn verdict(modes: &[Mode], doubt: bool, glided: bool) -> Verdict {
+    let clear: Vec<Mode> = modes
+        .iter()
+        .filter(|m| m.clarity != Clarity::NotClear)
+        .copied()
+        .collect();
+    let main = modes
+        .first()
+        .is_some_and(|m| m.clarity != Clarity::NotClear);
+    let small = if glided {
+        small_enough(modes)
+    } else {
+        clear.len() == modes.len()
+    };
+    if doubt || !main || !small {
+        return Verdict {
+            unresolved: true,
+            estimate: false,
+            counted: modes.to_vec(),
+        };
+    }
+    Verdict {
+        unresolved: false,
+        estimate: modes.iter().any(|m| m.clarity != Clarity::Good),
+        counted: clear,
+    }
 }
 
 /// The principal eigenvector (unit) and eigenvalue of a symmetric
@@ -1229,9 +1419,12 @@ pub(crate) struct Found {
     pub modes: Vec<Mode>,
     /// The joint fit (`None` exactly when there is no mode).
     pub joint: Option<modal::Joint>,
-    /// A mode poorly resolved, the joint fit poor, two modes collapsed
-    /// onto one, or a merged peak not explained by the model.
-    pub unresolved: bool,
+    /// Two modes collapsed onto one, or a merged peak not explained by the
+    /// model.
+    pub merged: bool,
+    /// The same, but a peak above the model for a bin or so does not count:
+    /// that is noise, a mode is wider.
+    pub merged_wide: bool,
     /// The joint fit is poor, or there is none.
     pub poor_fit: bool,
 }
@@ -1336,7 +1529,8 @@ fn find_modes_by(used: &[Point], opts: &Options, low: f64, phase: bool) -> Found
         return Found {
             modes: Vec::new(),
             joint: None,
-            unresolved: false,
+            merged: false,
+            merged_wide: false,
             poor_fit: true,
         };
     };
@@ -1364,21 +1558,36 @@ fn find_modes_by(used: &[Point], opts: &Options, low: f64, phase: bool) -> Found
                 damping: m.zeta,
                 peak_gain: used[*peak].gain,
                 damping_half_power: hp_z,
-                poorly_resolved: poor_fit
-                    || hp_z.is_some_and(|z| (z - m.zeta).abs() > 0.3 * m.zeta),
+                clarity: if poor_fit || hp_z.is_some_and(|z| (z - m.zeta).abs() > 0.3 * m.zeta) {
+                    Clarity::NotClear
+                } else {
+                    Clarity::Good
+                },
                 participation: if j.a0 != 0.0 { m.c / j.a0 } else { 0.0 },
             }
         })
         .collect();
     // A merged peak the model still does not explain.
     let merged = collapsed || skipped.iter().any(|s| excess(&j, *s));
-    let unresolved = merged || modes.iter().any(|m| m.poorly_resolved);
+    // The mean over the five bins a peak is the highest of: near a mode the
+    // noise puts single bins 16 % above a fit that is right (seen), and a mode
+    // cannot be narrower than the segments resolve, about three bins.
+    let wide = |s: usize| {
+        let (mut sum, mut n) = (0.0, 0.0);
+        for u in used.iter().filter(|u| u.k.abs_diff(used[s].k) <= 2) {
+            sum += u.gain / j.model(u.f);
+            n += 1.0;
+        }
+        !at_most(sum / n, 1.0 + MERGED_EXCESS)
+    };
+    let merged_wide = collapsed || skipped.iter().any(|s| wide(*s));
     let mut modes = modes;
     modes.sort_by(|a, b| b.peak_gain.total_cmp(&a.peak_gain));
     Found {
         modes,
         joint: Some(j),
-        unresolved,
+        merged,
+        merged_wide,
         poor_fit,
     }
 }
@@ -1387,25 +1596,82 @@ fn find_modes_by(used: &[Point], opts: &Options, low: f64, phase: bool) -> Found
 /// say by magnitude. Where the complex fit is poor or finds nothing, the
 /// sample times may have wandered by a fraction of a period during the
 /// sweep, which bends the phase only: then the fit by magnitude is taken, if
-/// it is a good one and the phase is to blame ([`PHASE_TO_BLAME`]).
+/// it is a good one and the phase is to blame ([`PHASE_TO_BLAME`]). A mode of
+/// the complex fit that is not good is then looked at once more ([`clear`]).
 pub(crate) fn find_modes(used: &[Point], opts: &Options, low: f64) -> Found {
     if !opts.phase {
         return find_modes_by(used, opts, low, false);
     }
-    let found = find_modes_by(used, opts, low, true);
-    if !found.poor_fit {
+    let mut found = find_modes_by(used, opts, low, true);
+    let good = |f: &Found| !f.merged && f.modes.iter().all(|m| m.clarity == Clarity::Good);
+    if good(&found) {
         return found;
     }
     let misfit = |f: &Found| f.joint.as_ref().map_or(f64::INFINITY, |j| j.misfit);
     let other = find_modes_by(used, opts, low, false);
-    if !other.modes.is_empty()
-        && !other.unresolved
+    if found.poor_fit
+        && !other.modes.is_empty()
+        && good(&other)
         && misfit(&other) <= PHASE_TO_BLAME * misfit(&found)
     {
-        other
-    } else {
-        found
+        return other;
     }
+    if opts.glided
+        && !found.merged_wide
+        && let Some(j) = &found.joint
+        && at_most(j.misfit, CLEAR_MISFIT_MAX)
+    {
+        let height: Vec<f64> = other.modes.iter().map(|m| m.frequency).collect();
+        for m in &mut found.modes {
+            if m.clarity == Clarity::NotClear || found.merged {
+                let i = j.modes.iter().position(|f| f.f == m.frequency);
+                m.clarity = if i.is_some_and(|i| clear(used, j, i, &height)) {
+                    Clarity::Clear
+                } else {
+                    Clarity::NotClear
+                };
+            }
+        }
+        found.merged = false;
+    }
+    found
+}
+
+/// Whether the frequency of mode `i` of the complex fit `j` is clear although
+/// its shape is not ideal: three more estimates of it lie within
+/// [`CLEAR_AGREE`]. They are the fit to the height alone (`height`: its modes),
+/// the highest measured point against the highest of the model, and where the
+/// mode's own part of the response passes -90 degrees.
+///
+/// Without a glide they prove nothing: on the friction plants all of them
+/// agree on a frequency that friction shifted by 20 %, so [`find_modes`] asks
+/// only after a trusted one.
+fn clear(used: &[Point], j: &modal::Joint, i: usize, height: &[f64]) -> bool {
+    let f = j.modes[i].f;
+    // A tenth to each side holds the peak up to a damping of 0.35.
+    let near: Vec<&Point> = used.iter().filter(|u| (u.f - f).abs() <= 0.1 * f).collect();
+    let bin = near
+        .windows(2)
+        .map(|w| w[1].f - w[0].f)
+        .fold(f64::INFINITY, f64::min);
+    let agrees = |a: f64, b: f64, least: f64| (a - b).abs() <= (CLEAR_AGREE * f).max(least);
+    let top = |gain: &dyn Fn(&Point) -> f64| {
+        let k = (0..near.len()).max_by(|a, b| gain(near[*a]).total_cmp(&gain(near[*b])))?;
+        // One at the edge is a neighbour's flank.
+        (k > 0 && k + 1 < near.len()).then(|| near[k].f)
+    };
+    let peak = top(&|u| u.gain)
+        .zip(top(&|u| j.model(u.f)))
+        .is_some_and(|(a, b)| agrees(a, b, 1.01 * bin));
+    let own: Vec<(f64, f64)> = near
+        .iter()
+        .filter_map(|u| Some((u.f, j.isolated(i, u.f, u.h)?.re - 1.0)))
+        .collect();
+    let phase = own.windows(2).any(|w| {
+        let ((f0, a), (f1, b)) = (w[0], w[1]);
+        a > 0.0 && b <= 0.0 && agrees(f0 + (f1 - f0) * a / (a - b), f, 0.0)
+    });
+    peak && phase && height.iter().any(|h| agrees(*h, f, 0.0))
 }
 
 /// The joint fit from the given starts and, when that is poor, from the

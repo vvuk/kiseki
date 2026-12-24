@@ -520,8 +520,8 @@ const GOLDEN: &[(&str, &str, usize, u64, &str)] = &[
         "corexy_accel",
         "events",
         6,
-        0x899fb1a05b56441a,
-        "f8b1c02ad11b578ea19f441a",
+        0x4a882a9145e25995,
+        "f8b1c02ad11b578ec9f85995",
     ),
     (
         "corexy_accel",

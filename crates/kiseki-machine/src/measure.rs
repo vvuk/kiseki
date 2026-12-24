@@ -872,6 +872,16 @@ fn friction_too(r: &resonance::Refusal) -> bool {
 /// What to look at when the next run does not help.
 const STILL_STUCK: &str = "If this message stays, check that the head starts moving without a firm push (a dry or tight rail holds it) and that the belts are tight";
 
+/// What to do after a run with a good glide whose frequency is not clear: the
+/// shaking was right, so something moves that should not.
+fn look_and_repeat(axis: Axis, req: &MeasureRequest) -> String {
+    format!(
+        "Check that the accelerometer sits firmly, that nothing on the head is loose and that the belts are tight, then measure again: `{}`. If this message stays, try the shaper that `ks resonance last {}` shows for this peak in your config, and judge it by a test print",
+        measure_command(axis, req),
+        axis.name()
+    )
+}
+
 /// The advice to measure `next`, with a glide or a faster one.
 fn glide_text(next: &MeasureRequest, run: &MeasureCheck, weaker: bool) -> String {
     let command = measure_command(run.axis, next);
@@ -1401,6 +1411,15 @@ impl Machine {
         if !timing.trusted() {
             opts = opts.by_magnitude();
         }
+        let glide = Glide {
+            distance: check.glide_distance,
+            accel: check.glide_accel,
+            centred: true,
+        };
+        let sure = glide.sure(check.accel_per_hz);
+        if check.glide_distance > 0.0 && sure {
+            opts = opts.glided();
+        }
         let mut response = None;
         let result = resonance::analyse_keeping(check.axis, &rec_ref, &opts, &mut response);
         if let Some(plot) = response {
@@ -1430,16 +1449,19 @@ impl Machine {
             }
             r => with_hint(r.to_string()),
         })?;
-        let glide = Glide {
-            distance: check.glide_distance,
-            accel: check.glide_accel,
-            centred: true,
-        };
-        let advice = if check.glide_distance > 0.0 && !glide.sure(check.accel_per_hz) {
+        let advice = if check.glide_distance > 0.0 && !sure {
             result.slow_glide = true;
             result.unresolved = true;
             result.flagged = true;
             Some(self.inner.lock().glide_faster(req, &check))
+        } else if result.unresolved && !result.by_magnitude {
+            let at = result.modes.first().map_or(check.band.0, |m| m.frequency);
+            let next = if check.glide_distance > 0.0 {
+                look_and_repeat(check.axis, req)
+            } else {
+                self.inner.lock().shake_harder(req, &check, (at, at))
+            };
+            Some(format!("{}. {next}", result.why_not_clear()))
         } else {
             None
         };

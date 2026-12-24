@@ -631,6 +631,23 @@ pub(crate) fn resonance_result(
     let axis = axis_name(a.axis);
     let candidates: Vec<_> = a.candidates.iter().map(|c| candidate(c, scv)).collect();
     let config_text = a.config_text(None);
+    let warning = a.warning();
+    // What is known of a predicted vibration. Of an estimate only the worst
+    // case is given: the nominal figure is that of an ideal resonance.
+    let left = |v: f64, worst: bool| {
+        if a.unresolved && !a.by_magnitude {
+            "not known".to_string()
+        } else if !a.estimate {
+            pct(v)
+        } else if worst {
+            format!("<{}", kiseki_machine::resonance::under(v))
+        } else {
+            "-".to_string()
+        }
+    };
+    let not_clear = |m: &kiseki_machine::resonance::Mode| {
+        m.clarity == kiseki_machine::resonance::Clarity::NotClear
+    };
     let mut output = Vec::new();
     for m in &a.modes {
         let damping = if m.damping_unresolved() {
@@ -643,8 +660,8 @@ pub(crate) fn resonance_result(
             axis.to_uppercase(),
             m.frequency,
             m.peak_gain,
-            if m.poorly_resolved {
-                " (poorly resolved)"
+            if not_clear(m) {
+                " (frequency not clear)"
             } else {
                 ""
             }
@@ -652,7 +669,13 @@ pub(crate) fn resonance_result(
     }
     output.push(format!(
         "{:<4} {:>8} {:>8} {:>10} {:>10} {:>9} {:>9}",
-        "type", "Hz", "damping", "remaining", "worst ±5%", "length", "corner"
+        "type",
+        "Hz",
+        "damping",
+        "remaining",
+        format!("worst ±{:.0}%", a.tolerance * 100.0),
+        "length",
+        "corner"
     ));
     for (i, c) in candidates.iter().enumerate() {
         output.push(format!(
@@ -660,8 +683,8 @@ pub(crate) fn resonance_result(
             c.shaper,
             c.frequency,
             c.damping,
-            pct(c.remaining),
-            pct(c.worst),
+            left(c.remaining, false),
+            left(c.worst, true),
             c.length_ms,
             c.corner_cut_mm,
             if i == a.suggested {
@@ -676,10 +699,12 @@ pub(crate) fn resonance_result(
             "found from the height of the response alone, which cannot show a sensor that clips or a resonance above the range: the remaining vibration is not certain; check with a test print"
                 .into()
         } else {
-            "the resonances are poorly resolved: the remaining vibration is not known; check with a test print"
-                .into()
+            a.why_not_clear()
         });
-    } else if a.flagged && !a.unresolved {
+    } else if let Some(w) = &warning {
+        output.push(format!("{w} Check with a test print."));
+    }
+    if a.flagged && !a.unresolved {
         output.push(
             "no shaper reaches the 10 % target: the one with the least worst case is suggested"
                 .into(),
@@ -718,13 +743,14 @@ pub(crate) fn resonance_result(
                 damping: m.damping,
                 peak_gain: m.peak_gain,
                 damping_unresolved: m.damping_unresolved(),
-                poorly_resolved: m.poorly_resolved,
+                poorly_resolved: not_clear(m),
             })
             .collect(),
         candidates,
         suggested: a.suggested,
         flagged: a.flagged,
         unresolved: a.unresolved,
+        warning,
         tolerance: a.tolerance,
         config_text,
         direction: a.orientation.direction,
@@ -968,6 +994,128 @@ mod tests {
     use kiseki_gcode::job::JobState;
     use kiseki_machine::State;
     use std::collections::BTreeSet;
+
+    /// A sweep of a 48 Hz head whose sensor flattens the peak a little: its
+    /// frequency is clear, its shape not ideal. `glided`: after a trusted
+    /// glide; else the same data are not clear.
+    fn imperfect(glided: bool) -> kiseki_machine::MeasureResult {
+        use kiseki_machine::resonance::{Options, Recording, analyse};
+        const OVER: usize = 16;
+        let (w, zeta) = (std::f64::consts::TAU * 48.0, 0.08);
+        let h = 1.0 / (1600.0 * OVER as f64);
+        let at = |t: f64| {
+            let f = 5.0 + 2.0 * t;
+            75.0 * f * (std::f64::consts::TAU * (5.0 * t + t * t)).sin()
+        };
+        let times: Vec<f64> = (0..100_000).map(|i| f64::from(i) / 1600.0).collect();
+        let commanded: Vec<f64> = times.iter().map(|t| at(*t)).collect();
+        // The head's place and speed against the motors'.
+        let (mut x, mut v) = (0.0, 0.0);
+        let mut head = Vec::new();
+        for t in &times {
+            head.push(-w * w * x - 2.0 * zeta * w * v);
+            for j in 0..OVER {
+                v += (-w * w * x - 2.0 * zeta * w * v - at(t + j as f64 * h)) * h;
+                x += v * h;
+            }
+        }
+        let top = 0.7 * head.iter().fold(0.0f64, |m, a| m.max(a.abs()));
+        let accel: Vec<[f64; 3]> = head
+            .iter()
+            .map(|a| [a.clamp(-top, top), 0.0, 9806.65])
+            .collect();
+        let rec = Recording {
+            times: &times,
+            accel: &accel,
+            commanded: &commanded,
+        };
+        let opts = Options::new(5.0, 130.0);
+        let opts = if glided { opts.glided() } else { opts };
+        let result = analyse(kiseki_config::Axis::X, &rec, &opts).unwrap();
+        kiseki_machine::MeasureResult {
+            check: kiseki_machine::MeasureCheck {
+                axis: kiseki_config::Axis::X,
+                accel: "a".into(),
+                device: "d".into(),
+                sample_rate: 1600,
+                band: (5.0, 130.0),
+                max_accel: 10_000.0,
+                accel_per_hz: 75.0,
+                glide_distance: 40.0,
+                glide_accel: 400.0,
+                peak_velocity: 0.0,
+                travel: (0.0, 0.0),
+                start: 0.0,
+                duration: 62.5,
+                segment_rate: (0.0, 0.0),
+                min_lobe_usteps: 1.0,
+                stream_seconds: 70,
+                chip_id: None,
+            },
+            samples: times.len(),
+            lost: 0,
+            overflows: 0,
+            alignment_ms: 0.5,
+            timing: kiseki_machine::SweepTiming {
+                align: kiseki_machine::AlignBound {
+                    bound_ms: 0.5,
+                    fit_ms: 0.5,
+                    clock_ms: 0.0,
+                    motion_ms: 0.0,
+                    motion_device: None,
+                    stretch_from: None,
+                    worst: None,
+                },
+                device: "d".into(),
+                worst: None,
+                clock: None,
+                motion: None,
+                remedy: None,
+            },
+            result,
+            advice: None,
+        }
+    }
+
+    /// What `ks` prints of the two: of an estimate the worst case as a bound; no figure at all where the frequency is not clear.
+    #[test]
+    fn a_resonance_result_says_how_sure_it_is() {
+        let r = super::resonance_result(&imperfect(true), 0.0, 5.0);
+        let text = r.output.join("\n");
+        let warning = kiseki_machine::resonance::ESTIMATE;
+        assert_eq!(r.warning.as_deref(), Some(warning));
+        assert!(!r.unresolved && !r.modes[0].poorly_resolved && r.tolerance == 0.10);
+        assert_eq!(r.candidates[r.suggested].shaper, "mzv");
+        assert!(text.contains(&format!("{warning} Check with a test print.")));
+        // Of an estimate only the worst case, as a bound.
+        let c = &r.candidates[r.suggested];
+        let n = kiseki_machine::resonance::under(c.worst);
+        let row = r
+            .output
+            .iter()
+            .find(|l| l.ends_with("<- suggested"))
+            .unwrap();
+        let cells: Vec<&str> = row.split_whitespace().collect();
+        assert!(text.contains("worst ±10%") && text.contains("resonance apply x"));
+        assert_eq!(
+            cells[3..6],
+            ["-", &format!("<{}", n.split(' ').next().unwrap()), "%"],
+            "{row}"
+        );
+        assert!(!text.contains('~'), "{text}");
+        assert!(
+            r.config_text
+                .contains(&format!("probably under {n}: check"))
+        );
+        let r = super::resonance_result(&imperfect(false), 0.0, 5.0);
+        let text = r.output.join("\n");
+        assert!(r.unresolved && r.warning.is_none() && r.modes[0].poorly_resolved);
+        assert!(text.contains("(frequency not clear)") && text.contains("not known"));
+        assert!(
+            text.contains("the resonance frequency is not clear: the strongest peak is near 4")
+        );
+        assert!(!text.contains("<1 %") && text.contains("not in force; as config text"));
+    }
 
     /// The enum values the schema serves for a field.
     fn values(kind: Kind, path: &str) -> BTreeSet<String> {

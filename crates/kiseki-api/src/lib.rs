@@ -2157,7 +2157,7 @@ pub struct ResonanceMode {
     pub peak_gain: f64,
     /// Below the resolution of the measurement (reported as at most 0.02).
     pub damping_unresolved: bool,
-    /// The fit and the half-power width disagree, or the fit is poor.
+    /// Its frequency is not clear: it may be wrong.
     pub poorly_resolved: bool,
 }
 
@@ -2216,10 +2216,17 @@ pub struct ResonanceResult {
     pub suggested: usize,
     /// Nothing passes the 10 % target (the least worst case is suggested).
     pub flagged: bool,
-    /// The resonances are poorly resolved: the remaining vibration is not
-    /// known.
+    /// The resonance frequency is not clear: `resonance.apply` refuses it.
     pub unresolved: bool,
-    /// The frequency tolerance of `worst` (0.05).
+    /// The frequency is clear but the shape of the response is not ideal, so
+    /// the figures of the candidates are estimates: this says so, to show with
+    /// the result and before applying it. Of such a result only `worst` is to
+    /// be shown, as a bound ("probably under N %", rounded up): `remaining`
+    /// is the figure for an ideal resonance. Never with `unresolved`; absent for
+    /// a good result and from a daemon that does not know this state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
+    /// The frequency tolerance of `worst` (0.05; 0.1 with a `warning`).
     pub tolerance: f64,
     /// The suggested shaper as config text (the axis node).
     pub config_text: String,
@@ -2242,8 +2249,9 @@ pub struct ResonanceResult {
     /// `unresolved` is set too.
     #[serde(default)]
     pub by_magnitude: bool,
-    /// Why the result cannot be trusted and what to run instead: the glide
-    /// was too slow for the shaking. Then `unresolved` and `flagged` are set.
+    /// Why the result cannot be trusted and what to do instead: the frequency
+    /// is not clear, or the glide was too slow for the shaking. Then
+    /// `unresolved` and `flagged` are set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub advice: Option<String>,
     /// Plot data.

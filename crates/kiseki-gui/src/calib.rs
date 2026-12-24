@@ -130,7 +130,9 @@ pub fn suggestion(last: &ResonanceLastResult, i: usize) -> Result<(String, f64),
         return Err(format!("The {n} result is not applied: {advice}"));
     }
     if r.unresolved {
-        return Err(format!("The {n} result is poorly resolved: not applied."));
+        return Err(format!(
+            "The {n} resonance frequency is not clear: not applied. Measure again."
+        ));
     }
     r.candidates
         .get(r.suggested)
@@ -757,7 +759,7 @@ mod tests {
         assert!(
             suggestion(&r(47.9, None, true), 0)
                 .unwrap_err()
-                .contains("poorly")
+                .contains("not clear")
         );
         // The check before an apply: exactly the kind and frequency shown.
         assert_eq!(

@@ -173,6 +173,13 @@ impl St {
         }
     }
 
+    /// What to say before the shaper of axis `i` is applied.
+    fn shaper_warning(&self, i: usize) -> Option<&str> {
+        let last = self.resonance.as_ref()?;
+        let axis = if i == 0 { &last.x } else { &last.y };
+        axis.result.as_ref()?.warning.as_deref()
+    }
+
     /// The reasons for the Calibrate screen's controls.
     pub(super) fn cal_why(&self) -> calib::CalWhy {
         let run = self.cal_running();
@@ -381,7 +388,12 @@ impl St {
                     .shaper_result(axis_of(t))
                     .map_or((String::new(), 0.0), |(s, f)| (s.to_uppercase(), f));
                 (
-                    format!("Use {s} {f:.1} Hz on {axis} from now on? It is saved."),
+                    match self.shaper_warning(axis_of(t)) {
+                        Some(w) => {
+                            format!("Use {s} {f:.1} Hz on {axis} from now on? It is saved. {w}")
+                        }
+                        None => format!("Use {s} {f:.1} Hz on {axis} from now on? It is saved."),
+                    },
                     format!("Use {s} {f:.1} Hz?"),
                 )
             }

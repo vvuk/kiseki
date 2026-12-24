@@ -457,6 +457,12 @@ fn steps_fit(w: u32, h: u32) {
         cal::resonance(),
     ))));
     look(&mut r, "shaper 4, X");
+    let mut l = cal::resonance();
+    if let Some(x) = &mut l.x.result {
+        x.warning = Some("Resonance frequency is clear, but shape is not ideal: remaining vibration is an estimate.".into());
+    }
+    r.g.message(UiMsg::Session(SessionUi::Resonance(Box::new(l))));
+    look(&mut r, "shaper 4, X, an estimate");
     r.g.app().global::<ui::Calib>().invoke_choose_axis(1);
     look(&mut r, "shaper, Y failed");
     let mut d = idle([true; 3]);

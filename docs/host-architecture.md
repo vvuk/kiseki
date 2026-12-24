@@ -1624,9 +1624,45 @@ phase of `H` and hardly touch `|H|`. So the fit uses `|H|` alone
 magnitude is good with a much smaller misfit: then the phase was to blame.
 A clipping sensor and a mode above the range show in the phase only, and in
 `|H|` pass for a clean damped mode. So a result by magnitude is always
-`unresolved`, and `resonance.apply` refuses it. From 20 ms on
-(`ALIGN_LIMIT_MS`) `|H|` is not trusted either and there is no result. The
-stream runs on for 2 s after the sweep, because the clock answers after a
+`unresolved`, and `resonance.apply` refuses it.
+
+A mode is `Good` when the misfit of the complex fit is at most 0.06
+(`MISFIT_MAX`) and the half-power width agrees with the fitted damping
+within 30 %. Otherwise it is `Clear` when all of these hold, and else
+`NotClear`:
+
+* The run had a glide fast enough to be trusted (`Options::glided`).
+  Without one, friction can move a mode by 20 % and more while every
+  estimate below agrees.
+* The misfit is at most 0.10 (`CLEAR_MISFIT_MAX`).
+* Three more estimates of the frequency lie within 3 % of the fit
+  (`CLEAR_AGREE`): the fit to `|H|` alone, the highest measured point
+  against the model's, and where the mode's own part of the response passes
+  -90 degrees.
+* No two modes collapsed onto one, and no other peak within 30 % of it
+  stands above the model by more than 10 % on average over five bins. A
+  single bin does not count here, because noise does that; it does keep a
+  mode from being `Good`.
+
+A result is `unresolved` when its main mode, the highest peak, is
+`NotClear`. After a trusted glide, another mode that is `NotClear` is left
+out of the scoring when it has at most a tenth of the unshaped ringing (`SMALL_SHARE`), and named in
+the warning; with more, or without such a glide, the result is `unresolved`. A result that is not
+`unresolved` but has a mode that is not `Good` is an `estimate`. Its worst
+case is taken over ±10 % instead of ±5 %, which suggests `mzv` where `zv`
+would do for a good result, and `resonance.apply` takes it. The API gives
+the sentence to show as `warning`, and with an `unresolved` result what to
+do next as `advice`.
+
+Of an `estimate` every front end and the config comment show only the worst
+case, as a bound rounded up (`under`): on test plants the real remaining
+vibration was on average 2 points over the nominal figure and at most 6,
+and over the worst figure by at most 1.1 (a second mode the analysis does
+not see apart). Two close modes can fit as one clear mode whose frequency is
+up to 4.2 % from the nearer one.
+
+From an alignment bound of 20 ms on (`ALIGN_LIMIT_MS`) `|H|` is not trusted
+either and there is no result. The stream runs on for 2 s after the sweep, because the clock answers after a
 moment tell most about it. Below the lowest mode a linear axis follows
 the motors at least fully. A response that stays under 0.6 of its
 low-frequency gain over 6 Hz, with no overshoot below it, means that

@@ -1929,3 +1929,37 @@ fn a_double_yes_changes_the_gains_once() {
         assert_eq!(r.sent().len(), want);
     }
 }
+
+/// The one figure of the shaper page: of an estimate the worst case as a
+/// bound, of a result that is not clear none, and no word that Apply would
+/// use it, also when it was fitted by magnitude and has no advice.
+#[test]
+fn a_shaper_figure_is_no_promise() {
+    let mut r = rig(800, 480, idle_homed());
+    let mut body = |edit: &dyn Fn(&mut kiseki_api::ResonanceResult)| {
+        let mut last = cal::resonance();
+        let x = last.x.result.as_mut().unwrap();
+        let s = x.suggested;
+        (x.candidates[s].remaining, x.candidates[s].worst) = (0.011, 0.071);
+        edit(x);
+        r.msg(SessionUi::Resonance(Box::new(last)));
+        r.page(3);
+        r.wait(600);
+        r.body()
+    };
+    let good = body(&|_| {});
+    assert!(
+        good.contains(", 1 % left.") && good.contains("Apply uses"),
+        "{good}"
+    );
+    let estimate = body(&|x| x.warning = Some("An estimate.".into()));
+    assert!(estimate.contains("probably under 8 % left."), "{estimate}");
+    let unclear = body(&|x| {
+        (x.unresolved, x.by_magnitude, x.advice) = (true, true, None);
+    });
+    assert!(
+        !unclear.contains("% left") && !unclear.contains("Apply uses"),
+        "{unclear}"
+    );
+    assert!(unclear.contains("Not applied"), "{unclear}");
+}

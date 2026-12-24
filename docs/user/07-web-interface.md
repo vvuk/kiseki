@@ -408,7 +408,12 @@ says how far that axis is.
 4. **Result**: the resonance, the suggested shaper, and a plot of the
    response before and after each shaper. **Apply** uses the shaper from
    then on and saves it. It is refused during a print. **All shapers and the figures**
-   has the other shapers, each with its own **Apply**.
+   has the other shapers, each with its own **Apply**. When the page says
+   that the shape is not ideal, the figures are estimates (`probably under
+   8 %`, `<8 %` in the table): you can apply the shaper, then check it with a
+   test print. When it says that the
+   resonance frequency is not clear, there is nothing to apply, and the
+   message says what to do next.
 
 If the latest run of an axis gave no result, the page says why and shows
 the result of an earlier run if there is one. That one cannot be applied.

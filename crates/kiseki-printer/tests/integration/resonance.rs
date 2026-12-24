@@ -645,7 +645,9 @@ fn apply_takes_the_latest_run_and_results_end_with_the_machine() {
     h.edit_resonance_last(|l| l.x.result.as_mut().unwrap().unresolved = true);
     let e = apply(&c, "x").unwrap_err();
     assert!(
-        e.message.contains("poorly resolved") && e.message.contains("paste by hand"),
+        e.message
+            .contains("the resonance frequency of X is not clear")
+            && e.message.contains("paste by hand"),
         "{e:?}"
     );
     // A slow glide: refused with what to run.
@@ -659,6 +661,21 @@ fn apply_takes_the_latest_run_and_results_end_with_the_machine() {
         "{e:?}"
     );
     h.edit_resonance_last(|l| l.x.result.as_mut().unwrap().advice = None);
+    // Clear with a shape that is not ideal: applied, with the warning.
+    h.edit_resonance_last(|l| {
+        let x = l.x.result.as_mut().unwrap();
+        x.unresolved = false;
+        x.warning = Some(kiseki_machine::resonance::ESTIMATE.into());
+    });
+    let a = apply(&c, "x").unwrap();
+    assert_eq!(
+        a.output[1],
+        format!(
+            "X: {} Check with a test print.",
+            kiseki_machine::resonance::ESTIMATE
+        )
+    );
+    h.edit_resonance_last(|l| l.x.result.as_mut().unwrap().warning = None);
     // Flagged and resolved: applied, said plainly.
     h.edit_resonance_last(|l| {
         let x = l.x.result.as_mut().unwrap();

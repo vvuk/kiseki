@@ -797,11 +797,20 @@ impl St {
         }
         if let Some((r, c)) = result {
             let flagged = r.flagged || r.unresolved;
+            // No figure for a result that is not clear; of an estimate only
+            // the worst case.
+            let left = if r.unresolved {
+                String::new()
+            } else if r.warning.is_some() {
+                let n = (c.worst * 100.0 - 1e-9).ceil().max(1.0);
+                format!(", probably under {n:.0} % left")
+            } else {
+                format!(", {:.0} % left", c.remaining * 100.0)
+            };
             let line = format!(
-                "{n}: {} {:.1} Hz, {:.0} % left.",
+                "{n}: {} {:.1} Hz{left}.",
                 c.shaper.to_uppercase(),
-                c.frequency,
-                c.remaining * 100.0
+                c.frequency
             );
             let modes = r
                 .modes
@@ -813,13 +822,19 @@ impl St {
             if !modes.is_empty() {
                 full.push_str(&format!(" Resonances: {modes}."));
             }
-            if r.advice.is_none() {
+            if r.advice.is_none() && !r.unresolved {
                 full.push_str(" Apply uses this shaper from now on and saves it.");
             }
             let mut short = line;
             if let Some(advice) = &r.advice {
                 full.push_str(&format!(" Not applied: {advice}."));
-                short.push_str(" Glide too slow: measure again.");
+                short.push_str(" Not clear: see the web interface.");
+            } else if r.unresolved {
+                full.push_str(" Not applied: the frequency is not clear. Measure again.");
+                short.push_str(" Not clear: see the web interface.");
+            } else if let Some(w) = &r.warning {
+                full.push_str(&format!(" {w} Check with a test print."));
+                short.push_str(" Shape not ideal: an estimate.");
             } else if flagged {
                 full.push_str(
                     " The measurement is flagged: look at its plot in the web interface.",

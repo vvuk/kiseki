@@ -18,7 +18,7 @@
 //! interfere in the energy). For one mode `V = R`.
 //!
 //! **Robustness**: `V(s)` with every mode's frequency moved
-//! by the common factor `s`, worst over `|s - 1| <= TOLERANCE`. A common
+//! by the common factor `s`, worst over `|s - 1| <= tol`. A common
 //! factor scales every `w_i` alike, so the weights stay those of the fit.
 
 use super::Mode;
@@ -32,8 +32,13 @@ use std::f64::consts::PI;
 /// (the direction DECIDED, the value PROPOSED).
 pub(crate) const TOLERANCE: f64 = 0.05;
 
+/// The same for a result whose remaining vibration is an estimate: its
+/// suggestion must forgive more. It rules out `zv`, which leaves over 10 %
+/// when the frequency is 10 % off, unless the mode is strongly damped.
+pub(crate) const TOLERANCE_ESTIMATE: f64 = 0.10;
+
 /// Points of the coarse grid over `±TOLERANCE` the frequency search
-/// minimises over (every 0.5 %).
+/// minimises over (every 0.5 %; every 1 % over `±TOLERANCE_ESTIMATE`).
 const SEARCH_GRID: usize = 21;
 
 /// The worst case reported is the fine grid's maximum plus its bound
@@ -81,12 +86,12 @@ pub(crate) fn predicted(imp: &[(f64, f64)], modes: &[Weighted], s: f64) -> f64 {
     if v.is_finite() { v } else { 1.0 }
 }
 
-/// The maximum of `V(s)` over `n` evenly spaced `s` in `1 ± TOLERANCE`.
-fn grid_worst(imp: &[(f64, f64)], modes: &[Weighted], n: usize) -> f64 {
+/// The maximum of `V(s)` over `n` evenly spaced `s` in `1 ± tol`.
+fn grid_worst(imp: &[(f64, f64)], modes: &[Weighted], tol: f64, n: usize) -> f64 {
     let n = n.max(2);
     (0..n)
         .map(|k| {
-            let s = 1.0 - TOLERANCE + 2.0 * TOLERANCE * k as f64 / (n - 1) as f64;
+            let s = 1.0 - tol + 2.0 * tol * k as f64 / (n - 1) as f64;
             predicted(imp, modes, s)
         })
         .fold(predicted(imp, modes, 1.0), f64::max)
@@ -102,20 +107,16 @@ fn grid_worst(imp: &[(f64, f64)], modes: &[Weighted], n: usize) -> f64 {
 /// moves no faster than the fastest `R_i`: with that bound `L` and grid
 /// spacing `h`, `V` can exceed the grid's maximum by at most `L h / 2`.
 /// The grid is chosen so that this is at most 0.001, and it is added.
-pub(crate) fn worst(shaper: &ShaperConfig, modes: &[Weighted]) -> f64 {
+pub(crate) fn worst(shaper: &ShaperConfig, modes: &[Weighted], tol: f64) -> f64 {
     let imp = impulses(shaper);
     let tn = imp.iter().map(|i| i.1).fold(0.0, f64::max);
     let lip = modes
         .iter()
         .map(|m| {
-            2.0 * PI
-                * m.f
-                * (1.0 + TOLERANCE)
-                * tn
-                * (m.zeta + (1.0 - m.zeta * m.zeta).max(0.0).sqrt())
+            2.0 * PI * m.f * (1.0 + tol) * tn * (m.zeta + (1.0 - m.zeta * m.zeta).max(0.0).sqrt())
         })
         .fold(0.0, f64::max);
-    let span = 2.0 * TOLERANCE;
+    let span = 2.0 * tol;
     // h = span / (n - 1) and L h / 2 <= WORST_SLACK
     let n = if lip.is_finite() {
         ((span * lip / (2.0 * WORST_SLACK)).ceil() as usize + 1).clamp(SEARCH_GRID, 100_000)
@@ -124,7 +125,7 @@ pub(crate) fn worst(shaper: &ShaperConfig, modes: &[Weighted]) -> f64 {
     };
     let h = span / (n - 1) as f64;
     let bound = (lip * h / 2.0).min(1.0);
-    (grid_worst(&imp, modes, n) + bound).min(1.0)
+    (grid_worst(&imp, modes, tol, n) + bound).min(1.0)
 }
 
 /// Damping the scoring uses: the main mode's, clamped to 0.02..=0.5 and
@@ -148,6 +149,7 @@ pub(crate) fn best_of(
     main_f: f64,
     damping: f64,
     modes: &[Weighted],
+    tol: f64,
 ) -> (ShaperConfig, f64, f64) {
     let lo = ((0.6 * main_f).max(SHAPER_FREQUENCY_MIN) * 10.0).ceil() as i64;
     let hi = ((1.5 * main_f).min(SHAPER_FREQUENCY_MAX) * 10.0).floor() as i64;
@@ -159,7 +161,7 @@ pub(crate) fn best_of(
             damping,
         };
         let imp = impulses(&s);
-        let w = grid_worst(&imp, modes, SEARCH_GRID);
+        let w = grid_worst(&imp, modes, tol, SEARCH_GRID);
         let v = predicted(&imp, modes, 1.0);
         if best.is_none_or(|(_, bv, bw)| w < bw || (w == bw && v < bv)) {
             best = Some((s, v, w));
@@ -174,7 +176,7 @@ pub(crate) fn best_of(
         |b| b.0,
     );
     let imp = impulses(&s);
-    (s, predicted(&imp, modes, 1.0), worst(&s, modes))
+    (s, predicted(&imp, modes, 1.0), worst(&s, modes, tol))
 }
 
 /// A shaper passes the suggestion's target when
@@ -283,15 +285,20 @@ mod tests {
             },
         ];
         for kind in [ShaperKind::Zv, ShaperKind::Mzv, ShaperKind::Zvd] {
-            for f in [17.0, 20.0, 23.0] {
+            for (f, tol) in [
+                (17.0, TOLERANCE),
+                (20.0, TOLERANCE),
+                (23.0, TOLERANCE),
+                (20.0, TOLERANCE_ESTIMATE),
+            ] {
                 let s = ShaperConfig {
                     kind,
                     frequency: f,
                     damping: 0.05,
                 };
                 let imp = impulses(&s);
-                let brute = grid_worst(&imp, &modes, 20_001);
-                let w = worst(&s, &modes);
+                let brute = grid_worst(&imp, &modes, tol, 20_001);
+                let w = worst(&s, &modes, tol);
                 assert!(
                     w >= brute - 1e-12 && w <= brute + 0.001 + 1e-12,
                     "{w} {brute}"

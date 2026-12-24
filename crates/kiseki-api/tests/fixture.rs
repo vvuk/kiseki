@@ -1823,6 +1823,7 @@ fn res_result() -> ResonanceResult {
         suggested: 0,
         flagged: true,
         unresolved: true,
+        warning: Some("shape is not ideal".into()),
         tolerance: 0.05,
         config_text: "axis \"x\" { input-shaper \"zv\" frequency=47.9 damping=0.08 }".into(),
         direction: [0.87, -0.5, 0.0],

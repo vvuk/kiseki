@@ -1254,6 +1254,58 @@ fn the_shaper_pick_is_by_name() {
     assert!(matches!(q.target, Target::Candidate { ref shaper, .. } if shaper == "zvd"));
 }
 
+/// A clear frequency with a shape that is not ideal can be applied: the
+/// warning is shown with the result and in the question, and the figures are
+/// marked as estimates. One that is not clear is not, and says so.
+#[test]
+fn a_shaper_from_an_estimate_is_applied_with_its_warning() {
+    let (mut a, clock) = app(DashFixture::Idle, (140, 42));
+    calibrating(&mut a, false, false);
+    let t = clock.now();
+    let said = "Resonance frequency is clear, but shape is not ideal";
+    let mut r = dump::fixture_resonance("x", 734.0);
+    r.warning = Some(format!("{said}: remaining vibration is an estimate."));
+    a.screen.extra.resonance = Some(Ok(last_x(r.clone())));
+    let p = |a: &Tui| {
+        let mut p = ShaperPanel::default();
+        p.sync(&a.screen.cx(t), View::Basic);
+        p
+    };
+    let table = |a: &Tui, r: &kiseki_api::ResonanceResult| {
+        let lines = p(a).table(&a.screen.cx(t), r, 120);
+        lines
+            .iter()
+            .map(|l| l.to_string())
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let text = table(&a, &r);
+    // Only the worst case, as a bound: the nominal figure is the ideal one.
+    let c = &r.candidates[r.suggested];
+    let bound = format!("<{:.0}%", (c.worst * 100.0 - 1e-9).ceil().max(1.0));
+    let row = text
+        .lines()
+        .find(|l| l.contains('★') && l.contains(" ms "))
+        .unwrap();
+    let cells: Vec<&str> = row.split_whitespace().collect();
+    assert!(
+        text.contains(said) && cells.contains(&"-") && cells.contains(&bound.as_str()),
+        "{text}"
+    );
+    assert!(!text.contains('~'), "{text}");
+    let Effect::Ask(q) = p(&a).act(KeyId::Char('a'), &a.screen.cx(t), View::Basic) else {
+        panic!("apply did not ask");
+    };
+    assert!(q.text.contains(said), "{}", q.text);
+    r.warning = None;
+    r.unresolved = true;
+    let text = table(&a, &r);
+    assert!(
+        text.contains("the resonance frequency is not clear") && !text.contains('~'),
+        "{text}"
+    );
+}
+
 /// The daemon's text in progress lines is scrubbed when drawn, on the
 /// Calibrate tab and in the shell's line.
 #[test]

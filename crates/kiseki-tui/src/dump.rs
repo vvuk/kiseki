@@ -992,6 +992,7 @@ pub fn fixture_resonance(axis: &str, t_s: f64) -> kiseki_api::ResonanceResult {
         suggested: 1,
         flagged: false,
         unresolved: false,
+        warning: None,
         tolerance: 0.05,
         config_text: String::new(),
         direction: [1.0, 0.0, 0.0],

@@ -734,6 +734,7 @@ export interface ResonanceMode {
   damping: number;
   peak_gain: number;
   damping_unresolved: boolean;
+  /** Its frequency is not clear. */
   poorly_resolved: boolean;
 }
 
@@ -765,7 +766,13 @@ export interface ResonanceResult {
   candidates: ResonanceCandidate[];
   suggested: number;
   flagged: boolean;
+  /** The frequency is not clear: the daemon does not apply it. */
   unresolved: boolean;
+  /** The frequency is clear, but the figures are estimates: what to say, here
+   *  and before applying it. Show only `worst` of it, as a bound: `remaining`
+   *  is for an ideal resonance. Absent for a good result and from an older
+   *  daemon. */
+  warning?: string;
   tolerance: number;
   config_text: string;
   direction: [number, number, number];
@@ -777,7 +784,7 @@ export interface ResonanceResult {
   alignment_ms: number;
   /** Fitted to the height of the response alone; absent from an older daemon. */
   by_magnitude?: boolean;
-  /** Why the result is not trusted and what to run instead (a slow glide). */
+  /** Why the result is not trusted and what to do instead (the frequency is not clear, or a slow glide). */
   advice?: string;
   plot: ResonancePlot;
   output: string[];
