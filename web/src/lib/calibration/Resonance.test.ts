@@ -364,9 +364,9 @@ describe('resonance section', () => {
     const best = r.candidates[r.suggested];
     expect(p.q('suggested-x')!.textContent).toContain(`${best.shaper} at ${best.frequency.toFixed(1)} Hz`);
     expect(p.b(`apply-x-${best.shaper}`)!.classList.contains('primary')).toBe(true);
-    // The others are in the folded table, once each.
+    // All of them are in the folded table too, each with its button.
     expect(p.q('candidates-x')!.closest('details')!.open).toBe(false);
-    expect(p.q('candidates-x')!.querySelectorAll('button').length).toBe(r.candidates.length - 1);
+    expect(p.q('candidates-x')!.querySelectorAll('button').length).toBe(r.candidates.length);
     expect(p.q('config-x')).toBeNull();
     expect(p.text()).toContain("saves it in the printer's saved data");
   });
@@ -402,12 +402,12 @@ describe('resonance section', () => {
     expect((p.q('range') as HTMLDetailsElement).open).toBe(true);
   });
 
-  it('by magnitude: why it is not applied, and the config text to paste', async () => {
+  it('by magnitude: why nothing is recommended, and the table to pick from', async () => {
     const r = { ...unresolved(), advice: undefined, by_magnitude: true };
     const p = await page(await rig(state(), lastWith({ result: r })));
     expect(p.q('unresolved-x')!.textContent).toContain('height of the response alone');
-    const shown = [...document.querySelectorAll('input, textarea')].map((e) => (e as HTMLInputElement).value);
-    expect(shown).toContain(r.config_text);
+    expect(p.q('config-x')).toBeNull();
+    expect(p.b('pick-x-mzv')!.disabled).toBe(false);
     expect(p.q(`apply-x-${r.candidates[r.suggested].shaper}`)).toBeNull();
   });
 
@@ -434,18 +434,22 @@ describe('resonance section', () => {
 
   it('an unresolved result of an older daemon, without advice: said in plain words', async () => {
     const p = await page(await rig(state(), lastWith({ result: { ...unresolved(), advice: undefined } })));
-    expect(p.q('unresolved-x')!.textContent).toContain('The resonance frequency is not clear, so no shaper is offered');
+    expect(p.q('unresolved-x')!.textContent).toContain('The resonance frequency is not clear, so no shaper is recommended');
   });
 
-  it('unresolved: no figure claimed, no apply', async () => {
+  it('unresolved: no figure claimed, nothing suggested, every shaper can still be picked', async () => {
     const p = await page(await rig(state(), lastWith({ result: unresolved() })));
-    expect(p.q('unresolved-x')!.textContent).toContain('No shaper is offered to apply: the resonance frequency is not clear: the strongest peak is near 48.0 Hz');
+    expect(p.q('unresolved-x')!.textContent).toContain('No shaper is recommended: the resonance frequency is not clear: the strongest peak is near 48.0 Hz');
     expect(p.q('modes-x')!.textContent).toContain('(frequency not clear)');
     expect(p.q('candidates-x')!.textContent).toContain('not known');
-    expect(p.q('candidates-x')!.querySelectorAll('button').length).toBe(0);
+    expect(p.q('candidates-x')!.querySelectorAll('button').length).toBe(3);
+    expect(p.q('unresolved-x')!.textContent).toContain('You can still pick one yourself');
+    expect(p.q('candidates-x')!.querySelector('tr.suggested, .tag')).toBeNull();
     expect(p.target.querySelector('[data-testid^="apply-x-"]')).toBeNull();
     expect(p.q('suggested-x')).toBeNull();
     expect(p.b('again-x')).not.toBeNull();
+    p.b('pick-x-mzv')!.click();
+    expect(p.s.last('resonance.apply').params).toEqual({ axis: 'x', shaper: 'mzv' });
   });
 
   it('the latest run gave no result but a response: plotted, its samples saved whole', async () => {
@@ -484,18 +488,20 @@ describe('resonance section', () => {
     click.mockRestore();
   });
 
-  it('the latest run gave no result: its message first, the earlier result labelled, no apply (review 5)', async () => {
+  it('the latest run gave no result: its message first, the earlier result labelled, its shapers only in the table (review 5)', async () => {
     const l = result<ResonanceLastResult>('last-after-refused');
     const p = await page(await rig(state(), l));
     // The CLI's words (`ks resonance last`).
     expect(p.q('failed-x')!.textContent!.trim()).toBe(`X: the latest run gave no result: ${l.x.error}`);
-    expect(p.q('older-x')!.textContent).toContain(`an earlier run of X, measured at ${l.x.result!.t_s.toFixed(0)} s. It cannot be applied`);
+    expect(p.q('older-x')!.textContent).toContain(`an earlier run of X, measured at ${l.x.result!.t_s.toFixed(0)} s. Measure again, or pick one`);
     const card = p.q('result-x')!.textContent!;
     expect(card.indexOf('the latest run gave no result')).toBeLessThan(card.indexOf('measured at'));
     expect(p.target.querySelector('[data-testid^="apply-x-"]')).toBeNull();
     expect(p.b('again-x')).not.toBeNull();
     expect(p.q('config-x')).toBeNull();
     expect(plots.length).toBe(1);
+    p.b('pick-x-zv')!.click();
+    expect(p.s.last('resonance.apply').params).toEqual({ axis: 'x', shaper: 'zv' });
   });
 
   it('a stopped run of this page: the daemon message', async () => {
@@ -549,7 +555,7 @@ describe('resonance section', () => {
   it('a job running: says why, offers nothing', async () => {
     const p = await page(await rig(state({ summary: 'printing' }), result('last-after-x')));
     expect(p.q('blocked')!.textContent).toContain('A print is running');
-    for (const id of ['apply-x-zv', 'apply-x-mzv', 'apply-x-zvd']) expect(p.b(id)!.disabled, id).toBe(true);
+    for (const id of ['apply-x-zv', 'pick-x-zv', 'pick-x-mzv', 'pick-x-zvd']) expect(p.b(id)!.disabled, id).toBe(true);
     p.b('again-x')!.click();
     flushSync();
     expect(p.b('check-x')!.disabled).toBe(true);

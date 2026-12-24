@@ -67,7 +67,8 @@
   const titles = $derived([`Home ${U(a)}`, 'Get ready and check', `Measure ${U(a)}`, `Result for ${U(a)}`]);
 
   const r = $derived(v.kind === 'result' ? v.result : v.kind === 'failed' ? v.older : null);
-  /** The result is not the latest run's: shown, never applied. */
+  /** The result is not the latest run's: nothing is suggested from it, its
+   *  shapers can still be picked in the table. */
   const old = $derived(v.kind === 'failed');
   const best = $derived<ResonanceCandidate | null>(r?.candidates[r.suggested] ?? null);
   /** The plot is rebuilt only for a new result. */
@@ -235,10 +236,10 @@
         {#if view.saveError[a]}<p class="banner warn" role="status" data-testid={`save-error-${a}`}>The samples were not saved: {view.saveError[a]}</p>{/if}
       {/if}
       {#if r}
-        {#if old}<p class="muted" data-testid={`older-${a}`}>Below is an earlier run of {U(a)}, measured at {fmt(r.t_s, 0)} s. It cannot be applied: measure again.</p>{/if}
+        {#if old}<p class="muted" data-testid={`older-${a}`}>Below is an earlier run of {U(a)}, measured at {fmt(r.t_s, 0)} s. Measure again, or pick one of its shapers yourself under <strong>All shapers and the figures</strong>.</p>{/if}
         {#if hasMissing(r)}<p class="banner warn" role="status" data-testid={`missing-${a}`}>Some values in the daemon's result are not numbers: they show as – and their points are left out of the plot.</p>{/if}
         {#if r.unresolved}
-          <p class="banner warn" role="status" data-testid={`unresolved-${a}`}>{#if r.advice}No shaper is offered to apply: {r.advice}.{:else if r.by_magnitude}The resonances were found from the height of the response alone, because the sample times or the phase could not be used. That cannot show a sensor that clips or a resonance above the range, so no shaper is offered to apply. Measure again, or put the config text below in your config and check with a test print.{:else}The resonance frequency is not clear, so no shaper is offered. Check the accelerometer's mounting and measure again.{/if}</p>
+          <p class="banner warn" role="status" data-testid={`unresolved-${a}`}>{#if r.advice}No shaper is recommended: {r.advice}.{:else if r.by_magnitude}The resonances were found from the height of the response alone, because the sample times or the phase could not be used. That cannot show a sensor that clips or a resonance above the range, so no shaper is recommended. Measure again.{:else}The resonance frequency is not clear, so no shaper is recommended. Check the accelerometer's mounting and measure again.{/if}{#if !old} You can still pick one yourself under <strong>All shapers and the figures</strong>: check it with a test print.{/if}</p>
         {/if}
         {#if r.warning && !r.unresolved}
           <p class="banner warn" role="status" id={`${uid}-estimate`} data-testid={`estimate-${a}`}>{r.warning} Check with a test print.</p>
@@ -264,7 +265,7 @@
         <p class="banner warn" role="status" data-testid={`apply-error-${a}`}>Apply refused: {ap.error}</p>
       {/if}
       <p class="muted" data-testid={`in-force-${a}`}>{inForce ? `In force on ${U(a)} now: ${inForce.type}${inForce.frequency !== null ? ` at ${fmt(inForce.frequency, 1)} Hz` : ''}.` : `No shaper is in force on ${U(a)}.`}</p>
-      {#if r && best && !old && (r.by_magnitude || (!r.unresolved && ((ap?.ok && !ap.ok.saved) || ap?.error)))}
+      {#if r && best && !old && !r.unresolved && ((ap?.ok && !ap.ok.saved) || ap?.error)}
         <ConfigText text={r.config_text} id={a} what={`The suggested shaper as config text, for the axis "${a}" block:`} />
       {/if}
       <div class="row">
@@ -285,12 +286,12 @@
             <div class="scroll" role="region" tabindex="0" aria-label={`Shapers for ${U(a)}`}>
               <table data-testid={`candidates-${a}`}>
                 <thead>
-                  <tr><th scope="col">Shaper</th><th scope="col">Hz</th><th scope="col">Damping</th><th scope="col">Remaining</th><th scope="col">Worst ±{fmt(r.tolerance * 100, 0)} %</th><th scope="col">10 % target</th><th scope="col">Length</th><th scope="col">Corner</th>{#if !old && !r.unresolved}<th scope="col"><span class="sr">Apply</span></th>{/if}</tr>
+                  <tr><th scope="col">Shaper</th><th scope="col">Hz</th><th scope="col">Damping</th><th scope="col">Remaining</th><th scope="col">Worst ±{fmt(r.tolerance * 100, 0)} %</th><th scope="col">10 % target</th><th scope="col">Length</th><th scope="col">Corner</th><th scope="col"><span class="sr">Apply</span></th></tr>
                 </thead>
                 <tbody>
                   {#each r.candidates as k, i (k.shaper)}
-                    <tr class:suggested={i === r.suggested}>
-                      <th scope="row">{k.shaper} {#if i === r.suggested}<span class="tag">← suggested</span>{/if}</th>
+                    <tr class:suggested={i === r.suggested && !r.unresolved}>
+                      <th scope="row">{k.shaper} {#if i === r.suggested && !r.unresolved}<span class="tag">← suggested</span>{/if}</th>
                       <td class="num">{fmt(k.frequency, 1)}</td>
                       <td class="num">{fmt(k.damping, 2)}</td>
                       <td class="num">{leftText(r, k.remaining, true)}</td>
@@ -298,9 +299,7 @@
                       <td>{r.unresolved ? 'not known' : k.passes ? '✓ meets' : '✗ above'}</td>
                       <td class="num">{fmt(k.length_ms, 1)} ms</td>
                       <td class="num">{fmt(k.corner_cut_mm, 3)} mm</td>
-                      {#if !old && !r.unresolved}
-                        <td>{#if i !== r.suggested}<button class="btn sm" data-testid={`apply-${a}-${k.shaper}`} disabled={!free || blocked !== null} aria-label={`Apply ${k.shaper} to ${U(a)}`} onclick={() => view.apply(a, k.shaper)}>Apply</button>{/if}</td>
-                      {/if}
+                      <td><button class="btn sm" data-testid={`pick-${a}-${k.shaper}`} disabled={!free || blocked !== null} aria-label={`Apply ${k.shaper} to ${U(a)}`} onclick={() => view.apply(a, k.shaper)}>Apply</button></td>
                     </tr>
                   {/each}
                 </tbody>

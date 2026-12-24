@@ -876,7 +876,7 @@ const STILL_STUCK: &str = "If this message stays, check that the head starts mov
 /// shaking was right, so something moves that should not.
 fn look_and_repeat(axis: Axis, req: &MeasureRequest) -> String {
     format!(
-        "Check that the accelerometer sits firmly, that nothing on the head is loose and that the belts are tight, then measure again: `{}`. If this message stays, try the shaper that `ks resonance last {}` shows for this peak in your config, and judge it by a test print",
+        "Check that the accelerometer sits firmly, that nothing on the head is loose and that the belts are tight, then measure again: `{}`. If this message stays, pick a shaper for this peak yourself, for example `ks resonance apply {} mzv`, and judge it by a test print",
         measure_command(axis, req),
         axis.name()
     )

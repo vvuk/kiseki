@@ -766,7 +766,7 @@ export interface ResonanceResult {
   candidates: ResonanceCandidate[];
   suggested: number;
   flagged: boolean;
-  /** The frequency is not clear: the daemon does not apply it. */
+  /** The frequency is not clear: the daemon applies only a shaper named in the call. */
   unresolved: boolean;
   /** The frequency is clear, but the figures are estimates: what to say, here
    *  and before applying it. Show only `worst` of it, as a bound: `remaining`

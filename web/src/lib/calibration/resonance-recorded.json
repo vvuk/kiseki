@@ -1917,7 +1917,7 @@
    "response": {
     "error": {
      "code": "refused",
-     "message": "resonance.apply: the latest measurement of Y gave no result (resonance measurement: aborted; the excitation stopped at 48 Hz and is at rest -0.271 mm from where it started (position kept, no result)); measure again (an older result is not applied)",
+     "message": "resonance.apply: the latest measurement of Y gave no result (resonance measurement: aborted; the excitation stopped at 48 Hz and is at rest -0.271 mm from where it started (position kept, no result)); measure again",
      "summary": null
     }
    }

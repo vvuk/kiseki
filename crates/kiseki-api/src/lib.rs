@@ -797,7 +797,9 @@ pub struct ResonanceApplyParams {
     /// `x` or `y`.
     pub axis: String,
     /// `zv`, `mzv` or `zvd` from the result's candidates (default: the
-    /// suggestion).
+    /// suggestion). The suggestion is refused when the result is
+    /// `unresolved` or the latest run gave none; a named shaper is applied
+    /// from any result still held.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shaper: Option<String>,
 }
@@ -2225,7 +2227,8 @@ pub struct ResonanceResult {
     pub suggested: usize,
     /// Nothing passes the 10 % target (the least worst case is suggested).
     pub flagged: bool,
-    /// The resonance frequency is not clear: `resonance.apply` refuses it.
+    /// The resonance frequency is not clear: `resonance.apply` takes only a
+    /// shaper named by the user.
     pub unresolved: bool,
     /// The frequency is clear but the shape of the response is not ideal, so
     /// the figures of the candidates are estimates: this says so, to show with

@@ -221,7 +221,7 @@ export type LastView =
   | { kind: 'none' }
   | { kind: 'cleared' }
   /** The latest run gave no result: its message, and the result of an
-   *  earlier run if the daemon still holds one (never applied). */
+   *  earlier run if the daemon still holds one (nothing suggested from it). */
   | { kind: 'failed'; error: string; older: ResonanceResult | null; response: ResonanceResponse | null }
   | { kind: 'result'; result: ResonanceResult };
 

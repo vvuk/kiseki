@@ -7146,7 +7146,10 @@ impl CommandThread {
 
     /// `resonance.apply`: one shaper of the axis's last result, saved in the
     /// saved data and in force through the machine's shaper path (as
-    /// `SET_INPUT_SHAPER`).
+    /// `SET_INPUT_SHAPER`). Without a shaper named it is the suggestion,
+    /// which only a clear result of the latest run gives. A named shaper is
+    /// the user's own choice: it is taken from any result still held, and
+    /// the reply says what is not known about it.
     fn resonance_apply(
         &mut self,
         m: &Machine,
@@ -7169,13 +7172,21 @@ impl CommandThread {
                 _ => l.y.clone(),
             }
         };
-        // The latest run decides: one that gave no result is not replaced
-        // by an older result.
-        if let Some(e) = &last.error {
+        let named = p.shaper.is_some();
+        // The latest run decides the suggestion: one that gave no result is
+        // not replaced by an older result.
+        if let Some(e) = &last.error
+            && !(named && last.result.is_some())
+        {
             return Err(ApiError::new(
                 ErrorCode::Refused,
                 format!(
-                    "resonance.apply: the latest measurement of {name} gave no result ({e}); measure again (an older result is not applied)"
+                    "resonance.apply: the latest measurement of {name} gave no result ({e}); measure again{}",
+                    if last.result.is_some() {
+                        " (an older result is not applied unless you name the shaper)"
+                    } else {
+                        ""
+                    }
                 ),
             ));
         }
@@ -7194,17 +7205,19 @@ impl CommandThread {
                 format!("resonance.apply: {why}"),
             ));
         };
-        if let Some(advice) = &r.advice {
+        if let Some(advice) = &r.advice
+            && !named
+        {
             return Err(ApiError::new(
                 ErrorCode::Refused,
                 format!("resonance.apply: the result for {name} is not applied: {advice}"),
             ));
         }
-        if r.unresolved {
+        if r.unresolved && !named {
             return Err(ApiError::new(
                 ErrorCode::Refused,
                 format!(
-                    "resonance.apply: {}, so no figure backs a shaper: measure again; the config line is still shown by `resonance last {}` for you to judge and paste by hand",
+                    "resonance.apply: {}, so no figure backs a shaper: measure again, or name the one to use anyway (`resonance apply {} mzv`) and check with a test print",
                     if r.by_magnitude {
                         format!(
                             "the resonances of {name} were found from the height of the response alone"
@@ -7260,10 +7273,19 @@ impl CommandThread {
             "{name}: {} in force now and saved to {file}",
             c.config_line
         )];
+        if last.error.is_some() {
+            output.push(format!(
+                "{name}: from an earlier measurement: the latest one gave no result"
+            ));
+        }
         if let Some(w) = &r.warning {
             output.push(format!("{name}: {w} Check with a test print."));
         }
-        if !c.passes {
+        if r.unresolved {
+            output.push(format!(
+                "{name}: the measurement is not certain, so the vibration left is not known. Check with a test print."
+            ));
+        } else if !c.passes {
             // Of an estimate only the worst case is given.
             let leaves = if r.warning.is_some() {
                 format!(
@@ -7281,10 +7303,10 @@ impl CommandThread {
             };
             output.push(format!(
                 "{name}: above the 10 % target: {leaves}{}",
-                if r.flagged {
-                    "; no candidate reaches the target, this is the best"
-                } else {
-                    ""
+                match r.candidates.get(r.suggested) {
+                    Some(best) if r.flagged && best.shaper == c.shaper =>
+                        "; no candidate reaches the target, this is the best",
+                    _ => "",
                 }
             ));
         }

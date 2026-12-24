@@ -511,6 +511,8 @@ fn jobs_and_measurements_exclude_each_other() {
         }))
         .unwrap_err();
     assert_eq!(e.code, ErrorCode::State, "{e:?}");
+    let e = apply_named(&c, "x", "zv").unwrap_err();
+    assert_eq!(e.code, ErrorCode::State, "{e:?}");
     c.call(Call::JobCancel).unwrap();
     for _ in 0..300 {
         if c.state().unwrap().summary == Summary::Idle {
@@ -605,11 +607,24 @@ fn apply(c: &LocalClient, axis: &str) -> Result<ResonanceApplyResult, kiseki_api
     .map(|v| serde_json::from_value(v).unwrap())
 }
 
+/// As [`apply`], with the shaper named: the user's own choice.
+fn apply_named(
+    c: &LocalClient,
+    axis: &str,
+    shaper: &str,
+) -> Result<ResonanceApplyResult, kiseki_api::ApiError> {
+    c.call(Call::ResonanceApply(ResonanceApplyParams {
+        axis: axis.into(),
+        shaper: Some(shaper.into()),
+    }))
+    .map(|v| serde_json::from_value(v).unwrap())
+}
+
 /// Review ksk-wrp4 finding 5: `resonance.apply` takes the latest run of the
 /// axis. A run that gave no result (here aborted) is not replaced by the
 /// older result: apply is refused and says so; a new result applies again.
-/// An unresolved result (no figure backs it) is refused, pointing at the
-/// config line to judge and paste by hand; a flagged but resolved one
+/// An unresolved result (no figure backs it) is refused. Both are applied
+/// when the shaper is named, and the reply says what is not known. A flagged but resolved one
 /// (nothing reaches the 10 % target) is applied and the reply says it is
 /// above the target with its predicted figures. A reconnect and a config
 /// reload that changes the config clear the kept results, and the refusal
@@ -636,19 +651,41 @@ fn apply_takes_the_latest_run_and_results_end_with_the_machine() {
             && e.message.contains("an older result is not applied"),
         "{e:?}"
     );
+    // Named: taken from the older result, and said.
+    let a = apply_named(&c, "x", "mzv").unwrap();
+    assert_eq!(a.shaper.shaper, "mzv");
+    assert!(a.saved.is_some());
+    assert!(a.output[1].contains("from an earlier measurement"), "{a:?}");
+    // Older and unresolved: both are said.
+    let h = r.daemon.as_ref().unwrap().handle();
+    h.edit_resonance_last(|l| l.x.result.as_mut().unwrap().unresolved = true);
+    let a = apply_named(&c, "x", "zv").unwrap();
+    assert!(
+        a.output[1].contains("from an earlier measurement") && a.output[2].contains("is not known"),
+        "{a:?}"
+    );
     run(&c, "G1 X150 F3000");
     run(&c, "M400");
     c.call(Call::ResonanceMeasure(params("x", band))).unwrap();
     apply(&c, "x").unwrap();
-    // Unresolved: refused, the line left to the user.
-    let h = r.daemon.as_ref().unwrap().handle();
+    // Unresolved: the suggestion is refused, a named shaper is not.
     h.edit_resonance_last(|l| l.x.result.as_mut().unwrap().unresolved = true);
     let e = apply(&c, "x").unwrap_err();
     assert!(
         e.message
             .contains("the resonance frequency of X is not clear")
-            && e.message.contains("paste by hand"),
+            && e.message.contains("`resonance apply x mzv`"),
         "{e:?}"
+    );
+    for k in ["zv", "mzv", "zvd"] {
+        let a = apply_named(&c, "x", k).unwrap();
+        assert_eq!(a.shaper.shaper, k);
+        assert_eq!(a.output.len(), 2, "{a:?}");
+        assert!(a.output[1].contains("is not known"), "{a:?}");
+    }
+    assert_eq!(
+        apply_named(&c, "x", "nope").unwrap_err().code,
+        ErrorCode::BadRequest
     );
     // A slow glide: refused with what to run.
     h.edit_resonance_last(|l| {
@@ -660,6 +697,7 @@ fn apply_takes_the_latest_run_and_results_end_with_the_machine() {
             .ends_with("not applied: the glide was too slow: do this"),
         "{e:?}"
     );
+    apply_named(&c, "x", "zv").unwrap();
     h.edit_resonance_last(|l| l.x.result.as_mut().unwrap().advice = None);
     // Clear with a shape that is not ideal: applied, with the warning.
     h.edit_resonance_last(|l| {
@@ -694,6 +732,17 @@ fn apply_takes_the_latest_run_and_results_end_with_the_machine() {
             && text.contains("no candidate reaches the target, this is the best"),
         "{text}"
     );
+    // Another than the suggestion is not called the best.
+    let other = if a.shaper.shaper == "zvd" {
+        "zv"
+    } else {
+        "zvd"
+    };
+    let text = apply_named(&c, "x", other).unwrap().output.join("\n");
+    assert!(
+        text.contains("above the 10 % target") && !text.contains("this is the best"),
+        "{text}"
+    );
     // An unchanged reload keeps the results.
     let kept = last(&c);
     c.call(Call::ConfigReload).unwrap();
@@ -712,6 +761,11 @@ fn apply_takes_the_latest_run_and_results_end_with_the_machine() {
             e.message
                 .contains("X was cleared by a config reload or reconnect; measure again"),
             "{e:?}"
+        );
+        assert_eq!(
+            apply_named(c, "x", "zv").unwrap_err().message,
+            e.message,
+            "a name does not bring a cleared result back"
         );
         let e = apply(c, "y").unwrap_err();
         assert!(

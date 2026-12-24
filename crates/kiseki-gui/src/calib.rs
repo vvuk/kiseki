@@ -109,7 +109,8 @@ pub fn abort_outcome(a: &AbortResult) -> Result<(), String> {
 
 /// The shaper of axis `i` (0 X, 1 Y) the daemon would apply now, from
 /// its last results, as (kind, frequency); `Err`: why there is none to
-/// apply (the daemon refuses the same).
+/// apply. The daemon refuses the same only when no shaper is named, and
+/// the apply sent from here names it: this is the check.
 pub fn suggestion(last: &ResonanceLastResult, i: usize) -> Result<(String, f64), String> {
     let (a, n) = if i == 0 {
         (&last.x, "X")

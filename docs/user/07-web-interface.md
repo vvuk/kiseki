@@ -394,8 +394,8 @@ says how far that axis is.
    The glide is a slow travel back and forth under the shaking, about
    20 mm to each side of where the axis starts, which keeps friction from
    holding the head; a glide distance of 0 turns it off. A glide less than 8 times as
-   fast as the shaking gives a result that is not offered to apply, with
-   the run to do instead. The acceleration limit can only be lowered,
+   fast as the shaking gives a result from which no shaper is recommended,
+   with the run to do instead. The acceleration limit can only be lowered,
    never raised above the config's (without a `max-accel` there, the
    printer's). Write numbers with digits
    and a decimal point.
@@ -412,11 +412,13 @@ says how far that axis is.
    that the shape is not ideal, the figures are estimates (`probably under
    8 %`, `<8 %` in the table): you can apply the shaper, then check it with a
    test print. When it says that the
-   resonance frequency is not clear, there is nothing to apply, and the
-   message says what to do next.
+   resonance frequency is not clear, no shaper is recommended, and the
+   message says what to do next. You can still apply one from the table and
+   check it with a test print.
 
 If the latest run of an axis gave no result, the page says why and shows
-the result of an earlier run if there is one. That one cannot be applied.
+the result of an earlier run if there is one. Nothing is suggested from that
+one, but you can still apply a shaper from its table.
 After a config reload or a reconnect the measurement is cleared: measure
 again. [Measuring resonances](13e-accelerometer.md#measuring-resonances)
 describes the procedure and how to read the result.

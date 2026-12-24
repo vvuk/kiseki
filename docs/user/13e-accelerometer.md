@@ -197,12 +197,12 @@ This run is from the simulator, with `--from 20 --to 70`.
 | `<- suggested` | the shortest shaper whose remaining and worst figures are both 10 % or less |
 | "no shaper reaches the 10 % target" | none does; the one with the smallest worst case is suggested |
 | `sample times within` | how far the time of a sample can be off at worst, what it is made of and when in the sweep that was |
-| `the sample times are in doubt`, `the phase of the response did not fit` | the resonances were found from the height of the response alone. The frequencies are usually right, but a sensor that clips or a resonance above the range would not show, so `apply` is refused: measure again, or judge the line yourself with a test print |
+| `the sample times are in doubt`, `the phase of the response did not fit` | the resonances were found from the height of the response alone. The frequencies are usually right, but a sensor that clips or a resonance above the range would not show, so nothing is recommended: measure again, or [pick a shaper yourself](#keeping-it) and judge it with a test print |
 | "Resonance frequency is clear, but shape is not ideal: remaining vibration is an estimate." | you can use the suggested shaper; see [below](#when-the-shape-is-not-ideal) |
 | `<8 %`, "probably under 8 %" | an estimate: the worst case within ±10 %, rounded up. It can be a point or two more, and more with a second resonance that the measurement did not see |
 | `-` under remaining | the result is an estimate: the figure for an ideal resonance would read as a promise, so only the worst case is given |
 | "The small peak near ... is uncertain and is not counted" | the shaper is made for the main peak only; the small one rings too little to matter much |
-| "(frequency not clear)", "the resonance frequency is not clear" | there is a peak, but the real frequency may be another. The figures read `not known` and `apply` is refused. The message names the peak it found and the next thing to do, for example to measure with the glide |
+| "(frequency not clear)", "the resonance frequency is not clear" | there is a peak, but the real frequency may be another. The figures read `not known` and no shaper is recommended. The message names the peak it found and the next thing to do, for example to measure with the glide |
 
 The predicted vibration leaves out the ringing that comes from moving in
 whole microsteps, which no shaper removes. More microsteps make it
@@ -235,7 +235,9 @@ ks resonance apply x mzv      # or another type
 `apply` uses the shaper from then on and saves it in the
 [saved data](03d-your-own-printers-file.md#saved-data), so it is still
 there after a restart. It never changes your own config file, and it is
-refused during a print. It uses the latest measurement of the axis:
+refused during a print.
+
+The suggested shaper comes from the latest measurement of the axis:
 
 * If that measurement gave no result, because it was stopped or refused,
   `apply` is refused. It does not fall back to an older one; measure
@@ -245,13 +247,17 @@ refused during a print. It uses the latest measurement of the axis:
   instead.
 * If the resonance frequency is not clear, or was found from the height of
   the response alone, no figure backs the suggestion
-  and `apply` is refused. Do what the message says and measure again. Or
-  judge the line that `resonance last` shows with a test print, and
-  write it into your config yourself if you want it.
+  and `apply` is refused. Do what the message says and measure again.
 * If the frequency is clear but the shape is not ideal, `apply` sets the
   shaper and repeats that the remaining vibration is an estimate.
 * If no shaper reaches the 10 % target, `apply` sets the best one and says
   that it is above the target, with its figures.
+
+You can pick a shaper yourself even where the suggestion is refused, as
+long as there is a result to take it from: press **Apply** in its row under
+**All shapers and the figures**, or name it, as in
+`ks resonance apply x mzv`. The reply says what is not known about it.
+Check it with a test print.
 
 `ks resonance last` shows the results again. A result belongs to the
 machine it was measured on, so the results are cleared when the config is

@@ -109,14 +109,14 @@
 
 {#snippet candidateLine(r: ResonanceResult, a: Axis)}
   {@const c = suggested(r)}
-  {#if c}
+  {#if c && !r.unresolved}
     <p class="sugg" data-testid={`sugg-${a}`}>
       <span class="lbl">Suggested</span>
       <b class="m">{c.shaper.toUpperCase()} · {fmt(c.frequency, 1, 'Hz')}</b>
       <span class="hint m">{oneLeft(r, c)} left · {c.passes ? 'passes' : 'does not pass'} · {fmt(c.length_ms, 1, 'ms')}</span>
     </p>
   {/if}
-  {#if r.unresolved}<p class="hint warn">{r.by_magnitude ? 'Found from the height of the response alone' : 'The resonance frequency is not clear'}: not to be applied.</p>
+  {#if r.unresolved}<p class="hint warn">{r.by_magnitude ? 'Found from the height of the response alone' : 'The resonance frequency is not clear'}: none is recommended.</p>
   {:else if r.warning}<p class="hint warn" data-testid={`estimate-${a}`}>{r.warning}</p>{/if}
   {#if r.flagged && !r.unresolved}<p class="hint warn">Nothing passes the 10 % target: the least bad is suggested.</p>{/if}
 {/snippet}
@@ -197,8 +197,8 @@
               <thead><tr><th scope="col">Shaper</th><th scope="col">Hz</th><th scope="col">Left</th><th scope="col">Worst</th><th scope="col">Passes</th><th scope="col">Length</th></tr></thead>
               <tbody>
                 {#each r.candidates as c, i (i)}
-                  <tr class:sel={i === r.suggested}>
-                    <th scope="row">{c.shaper.toUpperCase()}{i === r.suggested ? ' ★' : ''}</th>
+                  <tr class:sel={i === r.suggested && !r.unresolved}>
+                    <th scope="row">{c.shaper.toUpperCase()}{i === r.suggested && !r.unresolved ? ' ★' : ''}</th>
                     <td>{fmt(c.frequency, 1)}</td>
                     <td>{leftText(r, c.remaining, true)}</td>
                     <td>{leftText(r, c.worst)}</td>

@@ -1682,7 +1682,10 @@ phase of `H` and hardly touch `|H|`. So the fit uses `|H|` alone
 magnitude is good with a much smaller misfit: then the phase was to blame.
 A clipping sensor and a mode above the range show in the phase only, and in
 `|H|` pass for a clean damped mode. So a result by magnitude is always
-`unresolved`, and `resonance.apply` refuses it.
+`unresolved`, and `resonance.apply` refuses its suggestion. A shaper named
+in the call is the user's own choice: it is applied from any result still
+held, also an `unresolved` one or one older than a failed run, and the
+reply says so.
 
 A mode is `Good` when the misfit of the complex fit is at most 0.06
 (`MISFIT_MAX`) and the half-power width agrees with the fitted damping
