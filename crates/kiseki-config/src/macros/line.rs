@@ -150,14 +150,25 @@ impl Class {
 /// The directive words whose text is free text.
 pub const DIRECTIVES: [&str; 3] = ["ECHO", "ABORT", "PROGRESS"];
 
-/// Classify a command word: its lead and what follows it, `is_macro`
-/// asked with the upper-case lead. The one place this is decided, for
+/// What the config makes of a command word.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Named {
+    /// A macro, or a plugin's command.
+    Macro,
+    /// The new name of an overridden built-in command (`rename-previous=`),
+    /// which it still runs, with that command's own syntax.
+    Renamed(&'static str),
+}
+
+/// Classify a command word: its lead and what follows it, `names`
+/// asked with the upper-case lead. A numbered word is classic also when a
+/// macro overrides it ([`classic_name`]). The one place this is decided, for
 /// body lines and for console, file and batch lines alike: a macro or
 /// built-in extended word is one also when another character follows it
 /// (`SET_FAN_SPEED=1`, `SAY"x"`: its arguments start there, and do not lex); a
 /// single letter (`G 1`) or any other word glued to such a character is
 /// classic.
-pub fn classify(lead: &str, next: Next, is_macro: &dyn Fn(&str) -> bool) -> Class {
+pub fn classify(lead: &str, next: Next, names: &dyn Fn(&str) -> Option<Named>) -> Class {
     let up = lead.to_ascii_uppercase();
     let one_letter = lead.len() == 1 && lead.chars().all(|c| c.is_ascii_alphabetic());
     let control = super::CONTROL_WORDS.contains(&up.as_str());
@@ -176,10 +187,15 @@ pub fn classify(lead: &str, next: Next, is_macro: &dyn Fn(&str) -> bool) -> Clas
         };
     }
     if up.is_empty() || number_form(&up) {
-        Class::Classic
-    } else if is_macro(&up) {
-        Class::Macro(up)
-    } else if BUILTIN_COMMANDS.contains(&up.as_str()) {
+        return Class::Classic;
+    }
+    match names(&up) {
+        Some(Named::Macro) => return Class::Macro(up),
+        Some(Named::Renamed(b)) if number_form(b) => return Class::Classic,
+        Some(Named::Renamed(_)) => return Class::Extended(up),
+        None => {}
+    }
+    if BUILTIN_COMMANDS.contains(&up.as_str()) {
         Class::Extended(up)
     } else if next == Next::Other || one_letter {
         Class::Classic
@@ -501,13 +517,16 @@ pub enum ArgValue {
     Quoted(String),
     /// A whole unquoted `{expression}`: its own typed value.
     Typed(Value),
+    /// The number after a letter of a classic line (`X10`; empty for a
+    /// bare `X`): the letter is the key.
+    Word(String),
 }
 
 impl ArgValue {
     /// The value as text (a typed value as it is written into a line).
     pub fn text(&self) -> String {
         match self {
-            ArgValue::Text(s) | ArgValue::Quoted(s) => s.clone(),
+            ArgValue::Text(s) | ArgValue::Quoted(s) | ArgValue::Word(s) => s.clone(),
             ArgValue::Typed(v) => v.render(),
         }
     }
@@ -538,7 +557,8 @@ pub fn quote(s: &str) -> String {
 
 /// Arguments written out for a message: words joined by one space,
 /// `KEY=value`, a quoted value re-quoted with its escapes, a typed value as
-/// it is written into a line. Only shown, never lexed again (an unquoted
+/// it is written into a line, a classic line's word as `X10`. Only shown, or
+/// `{args}` in a line of text, never lexed again (an unquoted
 /// value holding a space would not read back as one word).
 pub fn args_text(args: &[Arg]) -> String {
     args.iter()
@@ -548,6 +568,7 @@ pub fn args_text(args: &[Arg]) -> String {
                 v => v.text(),
             };
             match &a.key {
+                Some(k) if matches!(a.value, ArgValue::Word(_)) => format!("{k}{v}"),
                 Some(k) => format!("{k}={v}"),
                 None => v,
             }
@@ -600,10 +621,84 @@ pub enum TextLine {
     Extended(String, Result<Vec<Arg>, String>),
 }
 
-/// Lex a run-time line: classify its word ([`classify`]; `is_macro` with
+/// The numbered command a classic line (from its command word on) names, in
+/// its canonical form (`g01`, `G 1`, `G+1`: `G1`), and the text after it; `None`:
+/// not a numbered command.
+pub fn classic_name(text: &str) -> Option<(String, &str)> {
+    let t = text.trim_start();
+    let letter = t.chars().next().filter(char::is_ascii_alphabetic)?;
+    let rest = t.get(1..)?.trim_start();
+    // A tool number has no sign.
+    let rest = match rest.strip_prefix('+') {
+        Some(r) if !letter.eq_ignore_ascii_case(&'t') => r,
+        _ => rest,
+    };
+    let end = rest
+        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .unwrap_or(rest.len());
+    let (digits, after) = rest.split_at(end);
+    if digits.is_empty() || after.starts_with('_') {
+        return None;
+    }
+    let l = letter.to_ascii_uppercase();
+    Some((
+        match digits.parse::<u32>() {
+            Ok(n) => format!("{l}{n}"),
+            Err(_) => format!("{l}{digits}"),
+        },
+        after,
+    ))
+}
+
+/// The words of a classic line: letters (upper case) and the text of
+/// their numbers.
+pub fn classic_words(s: &str) -> Result<Vec<(char, String)>, String> {
+    let mut out: Vec<(char, String)> = Vec::new();
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c.is_whitespace() {
+            continue;
+        }
+        if !c.is_ascii_alphabetic() {
+            return Err(format!("unexpected `{c}`"));
+        }
+        let mut num = String::new();
+        while let Some(&d) = chars.peek() {
+            if d.is_ascii_digit() || d == '.' || d == '-' || d == '+' {
+                num.push(d);
+                chars.next();
+            } else if d.is_whitespace() && num.is_empty() {
+                chars.next();
+            } else {
+                break;
+            }
+        }
+        out.push((c.to_ascii_uppercase(), num));
+    }
+    Ok(out)
+}
+
+/// The arguments of a numbered command a macro overrides, from the text
+/// after its name: its letters, or `KEY=VALUE` when there is a `=` (how
+/// front ends write every call of a macro).
+pub fn classic_args(rest: &str) -> Result<Vec<Arg>, String> {
+    if rest.contains('=') {
+        return args(rest);
+    }
+    let mut out: Vec<Arg> = Vec::new();
+    for (l, n) in classic_words(rest)? {
+        out.push(Arg {
+            key: Some(l.to_string()),
+            value: ArgValue::Word(n),
+        });
+    }
+    Ok(out)
+}
+
+/// Lex a run-time line: classify its word ([`classify`]; `names` with
 /// the upper-case name), and for a macro or an extended command read its
 /// arguments.
-pub fn text_line(line: &str, is_macro: &dyn Fn(&str) -> bool) -> TextLine {
+pub fn text_line(line: &str, names: &dyn Fn(&str) -> Option<Named>) -> TextLine {
     let cs: Vec<char> = line.chars().collect();
     // Without braces `head` cannot fail.
     let h = head(&cs, false).unwrap_or(Head {
@@ -612,7 +707,7 @@ pub fn text_line(line: &str, is_macro: &dyn Fn(&str) -> bool) -> TextLine {
         next: Next::End,
         end: 0,
     });
-    match classify(&h.lead, h.next, is_macro) {
+    match classify(&h.lead, h.next, names) {
         Class::Macro(n) => TextLine::Macro(n, run_time_args(&cs, h.end)),
         Class::Extended(n) => TextLine::Extended(n, run_time_args(&cs, h.end)),
         Class::Control(n) | Class::Directive(n) | Class::Unknown(n) => TextLine::Word(n),
@@ -707,7 +802,7 @@ mod tests {
 
     #[test]
     fn classify_words() {
-        let mac = |n: &str| n == "SAY" || n == "EXCLUDE_OBJECT_START";
+        let mac = |n: &str| (n == "SAY" || n == "EXCLUDE_OBJECT_START").then_some(Named::Macro);
         let c = |s: &str| {
             let cs: Vec<char> = s.chars().collect();
             let h = head(&cs, true).unwrap();
@@ -764,7 +859,7 @@ mod tests {
 
     #[test]
     fn text_lines() {
-        let mac = |n: &str| n == "SAY";
+        let mac = |n: &str| (n == "SAY").then_some(Named::Macro);
         let classic = |s: &str| TextLine::Classic(s.into());
         assert_eq!(text_line("G1 X1", &mac), classic("G1 X1"));
         assert_eq!(
@@ -880,10 +975,10 @@ mod tests {
                 .map(|_| ALPHA[(next() % ALPHA.len() as u64) as usize])
                 .collect();
             let cs: Vec<char> = s.chars().collect();
-            let _ = text_line(&s, &|n| n == "A");
+            let _ = text_line(&s, &|n| (n == "A").then_some(Named::Macro));
             let _ = args(&s);
             if let Ok(h) = head(&cs, true) {
-                let _ = classify(&h.lead, h.next, &|_| false);
+                let _ = classify(&h.lead, h.next, &|_| None);
                 for q in [false, true] {
                     if let Ok(a) = atoms(&cs, h.end, true, q) {
                         let _ = words(&a, true);

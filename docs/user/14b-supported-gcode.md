@@ -432,8 +432,9 @@ or one outside a print, is skipped with a note. A print can have at most
 ## Macros
 
 A macro from the printer config is called like an extended command:
-`PA_TOWER START=0 END=1`. It may not take the name of a command in this
-chapter. See [Macros](12-macros.md).
+`PA_TOWER START=0 END=1`. It can also override most commands in this
+chapter; see
+[Overriding a command or a macro](12-macros.md#overriding-a-command-or-a-macro).
 
 ## Everything else: the unknown-command policy
 

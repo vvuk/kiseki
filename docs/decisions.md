@@ -793,6 +793,10 @@ Not built yet: `docs/proposals/extensions-proposal.md` (Python),
 - When a macro ends, `G90`/`G91` and `M82`/`M83` go back to what they were
   when it started, unless it says `restore-modes=#false` (user,
   2026-12-22).
+- A `gcode-macro` written again replaces the earlier one whole, the one
+  exception to the merge rule; with `rename-previous=` it overrides it, or
+  a built-in command, and the earlier one stays callable under the new name
+  (user, 2026-12-24).
 - Plain macros are extended G-code in the printer config (control lines
   and `{}` expressions), evaluated line by line; scripting beyond that is
   an extension; no embedded second scripting engine (user, 2026-12-03).

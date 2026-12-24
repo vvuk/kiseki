@@ -11,7 +11,7 @@ use kiseki_config::macros::{CallStep, StepKind, Type, Value, ValueT, WordT, line
 /// A line calls a macro of the config.
 fn calls(c: &kiseki_config::PrinterConfig, l: &str) -> bool {
     matches!(
-        line::text_line(l, &|n| c.macros.get(n).is_some()),
+        line::text_line(l, &|n| c.macros.named(n)),
         line::TextLine::Macro(..)
     )
 }
@@ -277,13 +277,12 @@ impl macros::Env for NoEnv {
 }
 
 /// A macro of an included file in another directory: its body file is
-/// relative to that file, its body's lines are that file's, and the
-/// including file's node merges into it.
+/// relative to that file, and its body's lines are that file's.
 #[test]
 fn a_macro_of_an_included_file_keeps_its_file() {
     let lib = "format-version 1\ngcode-macro \"T\" {\n    description \"x\"\n    gcode file=\"t.gcode\"\n}\ngcode-macro \"I\" {\n    gcode \"G1 Z{1 +}\"\n}\n";
     let ok_lib = lib.replace("{1 +}", "{1 + 1}");
-    let top = "include \"macros/lib.kdl\"\ngcode-macro \"T\" {\n    description \"y\"\n}\n";
+    let top = "include \"macros/lib.kdl\"\n";
     let c = load(
         "inc-lib",
         top,
@@ -292,7 +291,7 @@ fn a_macro_of_an_included_file_keeps_its_file() {
     .unwrap();
     let t = c.macros.get("T").unwrap();
     assert!(t.file.ends_with("macros/t.gcode"), "{}", t.file.display());
-    assert_eq!(t.description, "y");
+    assert_eq!(t.description, "x");
     let i = c.macros.get("I").unwrap();
     assert!(i.file.ends_with("macros/lib.kdl"), "{}", i.file.display());
     assert_eq!(i.steps[0].line, 7);
@@ -1381,4 +1380,185 @@ fn a_toolheads_name_needs_that_toolhead() {
         &mac("N", "        ECHO {printer.toolheads.t1.homed.all}"),
     );
     assert!(e.contains("toolheads.t1"), "{e}");
+}
+
+/// The text of a step that is a classic line without expressions.
+fn command(c: &PrinterConfig, mac: &str) -> String {
+    match &c.macros.get(mac).unwrap().steps[0].kind {
+        StepKind::Command(t) => format!("{:?}", t.0),
+        k => panic!("{k:?}"),
+    }
+}
+
+/// A repeated `gcode-macro` replaces the earlier one whole, never merges.
+#[test]
+fn a_repeated_macro_replaces_the_earlier_one() {
+    let first = r#"gcode-macro "A" group="g" { description "one"; param "X" type="number"; gcode "G4 P1" }"#;
+    let second = r#"gcode-macro "A" { gcode "G4 P2" }"#;
+    let inc = [("one.kdl", &*format!("format-version 1\n{first}"))];
+    for (t, extra, files) in [
+        ("again-same", format!("{first}\n{second}"), &[][..]),
+        (
+            "again-include",
+            format!("include \"one.kdl\"\n{second}"),
+            &inc[..],
+        ),
+    ] {
+        let c = load(t, &extra, files).unwrap();
+        let a = c.macros.get("A").unwrap();
+        assert_eq!((a.description.as_str(), a.params.len()), ("", 0));
+        assert_eq!(a.group, None);
+        assert!(command(&c, "A").contains("G4 P2"));
+    }
+    // Nothing of the first is left to fill the second in.
+    let (.., m) = error(
+        "again-part",
+        &format!("{first}\ngcode-macro \"A\" {{ description \"two\" }}"),
+    );
+    assert!(m.contains("gcode"), "{m}");
+}
+
+#[test]
+fn rename_previous_overrides_a_macro() {
+    let inc = r#"format-version 1
+gcode-macro "A" group="g" {
+    param "X" type="number" min=0
+    param "Y" type="number" default=2
+    gcode "G4 P{X}"
+}"#;
+    let c = load(
+        "rename",
+        r##"include "one.kdl"
+gcode-macro "A" rename-previous="A_1" {
+    param "Y" type="number" default=5
+    param "Z" type="bool" default=#false
+    gcode "A_1 {args} Y={Y}"
+}
+gcode-macro "A" rename-previous="A_2" { gcode "A_2 X=1" }
+gcode-macro "CALLER" { gcode "A" }
+"##,
+        &[("one.kdl", inc)],
+    )
+    .unwrap();
+    let params = |n: &str| -> Vec<String> {
+        let m = c.macros.get(n).unwrap();
+        m.params.iter().map(|p| p.name.clone()).collect()
+    };
+    // The first is A_1, the second (with what `{args}` may hold) A_2.
+    assert_eq!(params("A_1"), ["X", "Y"]);
+    assert_eq!(params("A_2"), ["Y", "Z", "X"]);
+    assert!(params("A").is_empty());
+    let a2 = c.macros.get("A_2").unwrap();
+    assert!(!a2.visible && c.macros.get("A").unwrap().visible);
+    // `{args}` leaves the macro's own parameters out.
+    let given = args("x=3 Y=4 Z=true").unwrap();
+    let rest = a2.rest_args(&given);
+    assert_eq!(line::args_text(&rest), "x=3");
+    assert!(c.macros.renamed.is_empty());
+}
+
+#[test]
+fn rename_previous_overrides_a_builtin() {
+    let c = load(
+        "rename-builtin",
+        r##"
+gcode-macro "G28" rename-previous="G28_BASE" {
+    param "X" type="bool" default=#false
+    gcode "G28_BASE {args}"
+}
+gcode-macro "SET_FAN_SPEED" rename-previous="FAN_BASE" { gcode "FAN_BASE {args} SPEED=1" }
+gcode-macro "SET_FAN_SPEED" rename-previous="FAN_2" { gcode "FAN_2 {args} FAN=part" }
+gcode-macro "CALLER" { gcode "SET_FAN_SPEED FAN=part SPEED=0" }
+"##,
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        c.macros.renamed,
+        [
+            ("G28_BASE".to_string(), "G28"),
+            ("FAN_BASE".to_string(), "SET_FAN_SPEED")
+        ]
+    );
+    let g = c.macros.get("G28").unwrap();
+    let no = |_: &macros::Expr| Ok(Value::Bool(false));
+    let a = line::classic_args(" X Z0").unwrap();
+    assert_eq!(g.bind(&a, no).unwrap(), [Value::Bool(true)]);
+    assert_eq!(line::args_text(&g.rest_args(&a)), "Z0");
+    // As a front end writes a macro's call.
+    let a = line::classic_args(" X=false Z=0").unwrap();
+    assert_eq!(g.bind(&a, no).unwrap(), [Value::Bool(false)]);
+    assert_eq!(line::args_text(&g.rest_args(&a)), "Z0");
+    // Written so, a bool is true or false, as for any macro.
+    let a = line::classic_args(" X=0").unwrap();
+    assert!(g.bind(&a, no).unwrap_err().contains("true or false"));
+    // The one over a macro over a built-in takes any argument, too.
+    assert!(c.macros.get("SET_FAN_SPEED").unwrap().rest.unwrap().any);
+}
+
+#[test]
+fn rename_previous_errors() {
+    let e = |t: &str, extra: &str| error(&format!("rename-err-{t}"), extra).3;
+    let m = |name: &str, new: &str, body: &str| {
+        format!("gcode-macro \"{name}\" rename-previous=\"{new}\" {{ gcode \"{body}\" }}\n")
+    };
+    let plain = |name: &str| format!("gcode-macro \"{name}\" {{ gcode \"G4 P1\" }}\n");
+    for (t, extra, want) in [
+        ("none", m("A", "A_1", "G4 P1"), "there is no A before"),
+        ("after", m("A", "A_1", "G4 P1") + &plain("B"), "there is no A before"),
+        ("number", m("M600", "M600_1", "G4 P1"), "no built-in command `M600`"),
+        ("harmless", m("SET_PRINT_STATS_INFO", "S", "G4 P1"), "skipped as harmless"),
+        ("move", m("G1", "G1_BASE", "G4 P1"), "cannot be overridden"),
+        ("stop", m("M112", "M112_BASE", "G4 P1"), "cannot be overridden"),
+        ("no-prop", plain("SET_FAN_SPEED"), "rename-previous=\"SET_FAN_SPEED_BASE\""),
+        ("new-name", m("G28", "g28", "G4 P1"), "invalid renamed command name"),
+        ("new-builtin", m("G28", "SET_LED", "G4 P1"), "built-in command"),
+        ("taken", plain("B") + &m("G28", "B", "G4 P1"), "is used twice"),
+        ("itself", m("G28", "G28", "G4 P1"), "invalid renamed command name"),
+        ("loop", m("G28", "G28_BASE", "G4 P1\\ng28 X"), "`G28_BASE`"),
+        ("loop-n", m("G28", "G28_BASE", "N5 G28"), "`G28_BASE`"),
+        ("object", m("EXCLUDE_OBJECT", "EX", "G4 P1"), "cannot be overridden"),
+        ("loop-ext", m("SET_LED", "LED_BASE", "SET_LED {args}"), "`LED_BASE`"),
+        ("args", "gcode-macro \"A\" { gcode \"ECHO {args}\" }".into(), "unknown name"),
+        (
+            "let",
+            m("G28", "G28_BASE", "LET args=1\\nG28_BASE {args}"),
+            "use another name",
+        ),
+        (
+            "own",
+            "gcode-macro \"A\" { param \"X\" type=\"number\"; gcode \"G4 P1\" }\n\
+             gcode-macro \"A\" rename-previous=\"A_1\" { param \"X\" type=\"number\"; gcode \"A_1 {args}\" }"
+                .into(),
+            "write `X={X}`",
+        ),
+    ] {
+        let got = e(t, &extra);
+        assert!(got.contains(want), "{t}: {got}");
+    }
+}
+
+/// `check --effective` prints both nodes in order: the text loads the same.
+#[test]
+fn an_override_survives_the_effective_text() {
+    let extra = r#"
+gcode-macro "A" { gcode "G4 P1" }
+gcode-macro "A" rename-previous="A_1" { gcode "A_1" }
+gcode-macro "G28" rename-previous="G28_BASE" { gcode "G28_BASE {args}" }
+"#;
+    let c = load("effective", extra, &[]).unwrap();
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("macros-effective");
+    let opts = LoadOptions {
+        board_dirs: vec![root().join("configs/boards")],
+        include_dirs: vec![root().join("configs/printers")],
+        ..Default::default()
+    };
+    let text = PrinterConfig::effective(dir.join("top.kdl"), &opts).unwrap();
+    std::fs::write(dir.join("effective.kdl"), &text).unwrap();
+    let d = PrinterConfig::load(dir.join("effective.kdl"), &opts).unwrap();
+    let names = |c: &PrinterConfig| -> Vec<String> {
+        c.macros.list.iter().map(|m| m.name.clone()).collect()
+    };
+    assert_eq!(names(&c), names(&d));
+    assert_eq!(c.macros.renamed, d.macros.renamed);
 }

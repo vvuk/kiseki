@@ -104,6 +104,8 @@ starts with a letter. It may not look like a numbered G-code command
 (`G29`, `M900`), be the name of a command in
 [Supported G-code](14b-supported-gcode.md), or be a control word (`IF`,
 `ELSEIF`, `ELSE`, `END`, `WHILE`, `LET`, `ECHO`, `ABORT`, `PROGRESS`).
+A macro can take the name of a command, or of another macro, to replace it;
+see [Overriding a command or a macro](#overriding-a-command-or-a-macro).
 
 A macro may take a name from the harmless list, such as
 `SET_PRINT_STATS_INFO`. It then runs where the line would otherwise have
@@ -120,6 +122,7 @@ runs the console's command and the upper-case word runs the macro.
 | `description "..."` | One line of text, shown by front ends. |
 | `param "NAME" ...` | A parameter; see below. Any number of them. |
 | `gcode """..."""` | The body. Required. If it contains `\` or `"`, write it as a raw string, `gcode #"""..."""#`. It can also be kept in a file: `gcode file="macros/park.gcode"`, relative to the config file. |
+| `rename-previous="NAME"` | The macro overrides the macro or command of its name, which is then called `NAME`; see [Overriding a command or a macro](#overriding-a-command-or-a-macro). |
 | `restore-modes=#false` | Do not restore the positioning modes when the macro ends; see [Modes](#modes). |
 | `visible=#false` | Front ends do not list the macro. Use it for helpers that other macros call. |
 | `group="calibration"` | Front ends list the macro under this group. |
@@ -488,6 +491,80 @@ gcode-macro "RELATIVE" restore-modes=#false {
 
 `G92` offsets, the feed rate and the `M220`/`M221` factors stay as the
 macro left them.
+
+## Overriding a command or a macro
+
+A macro written again replaces the earlier one. This is how your printer's
+file changes a macro of a file it includes: it writes the whole macro anew,
+and nothing of the included one stays.
+
+To add to a macro and keep it, give the earlier one a new name with
+`rename-previous` and call it from the new one:
+
+```kdl
+include "macros.kdl"            // defines PRINT_START
+
+gcode-macro "PRINT_START" rename-previous="PRINT_START_BASE" {
+    gcode """
+        SET_LED LED=chamber WHITE=1
+        PRINT_START_BASE {args}
+        """
+}
+```
+
+Every call of `PRINT_START`, also one inside another macro, now runs the new
+macro. There must be a `PRINT_START` before it, in an included file or
+higher up in the same file.
+
+A built-in command is overridden in the same way:
+
+```kdl
+gcode-macro "G28" rename-previous="G28_BASE" {
+    gcode """
+        SET_LED LED=chamber WHITE=0.2
+        G28_BASE {args}
+        SET_LED LED=chamber WHITE=1
+        """
+}
+```
+
+The command works under its new name exactly as before: `G28_BASE X Y`
+homes X and Y. Inside the macro, use the new name. A macro that calls its
+own name is a load error.
+
+### Handing on the arguments
+
+`{args}` stands for the arguments of the call that the macro does not
+declare itself. To read or change one, declare it as a parameter and pass
+it on yourself:
+
+```kdl
+gcode-macro "M104" rename-previous="M104_BASE" {
+    param "S" type="number" default=0
+    gcode "M104_BASE {args} S{S > 0 ? S + 5 : 0}"
+}
+```
+
+`M104 S200 T0` then runs `M104_BASE T0 S205`. The parameters of a numbered
+command such as `M104` or `G28` are its letters. A `bool` parameter is true
+when the letter is there: with `param "X" type="bool" default=#false`, `X`
+is true in `G28 X`.
+
+Over another macro, `{args}` also makes that macro's parameters known to
+yours. A call is checked against them, front ends show them, and the body
+can read them by name without declaring them. A macro without `{args}` in
+its body accepts only the parameters it declares.
+
+### What cannot be overridden
+
+The moves `G0`, `G1`, `G2` and `G3`, the modes `G90`, `G91`, `M82` and
+`M83`, `G92`, the emergency stop `M112`, `EXCLUDE_OBJECT` and its labels
+`EXCLUDE_OBJECT_DEFINE`, `EXCLUDE_OBJECT_START` and `EXCLUDE_OBJECT_END`
+keep their meaning. So do the commands of plugins.
+
+An override changes G-code only. The **Home** buttons, `ks home` and the
+heater and fan controls do not send G-code, so they run the built-in
+operation.
 
 ## Limits
 

@@ -684,34 +684,6 @@ pub enum GcodeError {
     Io(#[from] std::io::Error),
 }
 
-/// Split into words (`G1`, `X10.5`); letters are case-insensitive, spaces
-/// between words are optional.
-fn words(s: &str) -> Result<Vec<(char, String)>, String> {
-    let mut out: Vec<(char, String)> = Vec::new();
-    let mut chars = s.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c.is_whitespace() {
-            continue;
-        }
-        if !c.is_ascii_alphabetic() {
-            return Err(format!("unexpected `{c}`"));
-        }
-        let mut num = String::new();
-        while let Some(&d) = chars.peek() {
-            if d.is_ascii_digit() || d == '.' || d == '-' || d == '+' {
-                num.push(d);
-                chars.next();
-            } else if d.is_whitespace() && num.is_empty() {
-                chars.next();
-            } else {
-                break;
-            }
-        }
-        out.push((c.to_ascii_uppercase(), num));
-    }
-    Ok(out)
-}
-
 /// `v` as a finite f64, or the message `what` builds.
 fn finite(v: &str, what: impl FnOnce() -> String) -> Result<f64, String> {
     v.parse::<f64>()
@@ -731,41 +703,6 @@ fn tool_number(cmd: &str, v: &str) -> Result<u32, String> {
         .then(|| v.parse::<u32>().ok())
         .flatten()
         .ok_or_else(|| format!("{cmd}: T is a tool number (0, 1, ...), found `{v}`"))
-}
-
-/// The command word of a classic line (one `line::classify` found
-/// classic, from its word on): `G1`, `M104`, `T0` (`G 1` too), upper
-/// case, else its first word as written; `None` for an empty line. It
-/// only names the command: whether the line is classic is decided by
-/// `classify` alone.
-fn command_name(s: &str) -> Option<String> {
-    let t = s.trim_start();
-    let first = t.chars().next()?;
-    if !first.is_ascii_alphabetic() {
-        return Some(
-            t.split_whitespace()
-                .next()
-                .unwrap_or("")
-                .to_ascii_uppercase(),
-        );
-    }
-    let rest = &t[first.len_utf8()..];
-    let digits: String = rest
-        .trim_start()
-        .chars()
-        .take_while(|c| c.is_ascii_digit() || *c == '.')
-        .collect();
-    let after = rest.trim_start()[digits.len()..].chars().next();
-    if digits.is_empty() || after == Some('_') {
-        // An extended command (`PRINT_START`, `SET_FAN_SPEED`).
-        return Some(
-            t.split_whitespace()
-                .next()
-                .unwrap_or("")
-                .to_ascii_uppercase(),
-        );
-    }
-    Some(format!("{}{}", first.to_ascii_uppercase(), digits))
 }
 
 /// An extended command's arguments as `(KEY, value text)` pairs, keys as
@@ -1130,9 +1067,10 @@ fn heater_params(
         let empty = || format!("{cmd}: {ku} is empty ({usage})");
         let v = if names.contains(&ku.as_str()) {
             let s = match &a.value {
-                ArgValue::Text(s) | ArgValue::Quoted(s) | ArgValue::Typed(Value::Str(s)) => {
-                    s.clone()
-                }
+                ArgValue::Text(s)
+                | ArgValue::Word(s)
+                | ArgValue::Quoted(s)
+                | ArgValue::Typed(Value::Str(s)) => s.clone(),
                 ArgValue::Typed(v) => {
                     return Err(format!(
                         "{cmd}: {ku} is a name, got the {} `{}`",
@@ -1156,8 +1094,8 @@ fn heater_params(
                 }
             };
             let x = match &a.value {
-                ArgValue::Text(t) if t.is_empty() => return Err(empty()),
-                ArgValue::Text(t) => match t.parse::<f64>() {
+                ArgValue::Text(t) | ArgValue::Word(t) if t.is_empty() => return Err(empty()),
+                ArgValue::Text(t) | ArgValue::Word(t) => match t.parse::<f64>() {
                     Ok(x) => finite(x, t)?,
                     Err(_) => {
                         return Err(format!(
@@ -1707,7 +1645,7 @@ type Words = ([Option<f64>; 3], Option<f64>, Option<f64>);
 /// an ordinary character). Any other word (`EXCLUDE_OBJECT_START
 /// NAME="C:\x"`, `ECHO`) is [`Command::Unknown`].
 pub fn parse_line(line: &str) -> Result<Option<Command>, String> {
-    match line::text_line(line, &|_| false) {
+    match line::text_line(line, &|_| None) {
         line::TextLine::Extended(name, Err(e)) if objects::MARKERS.contains(&name.as_str()) => {
             // Label metadata never stops a print (user decision 2026-12-06).
             Ok(Some(Command::Object(objects::ObjectCommand::Malformed(
@@ -1774,29 +1712,19 @@ pub fn parse_call(name: &str, args: &[Arg]) -> Result<Command, String> {
 
 /// A classic line from its command word on, comments removed.
 fn parse_classic(body: &str) -> Result<Option<Command>, String> {
-    let Some(name) = command_name(body) else {
+    let Some(first) = body.split_whitespace().next() else {
         return Ok(None);
     };
     const KNOWN: &[&str] = kiseki_config::macros::BUILTIN_COMMANDS;
-    let canon = |n: &str| -> String {
-        // G01 -> G1.
-        if !n.is_char_boundary(1) {
-            return n.to_string();
-        }
-        let (l, d) = n.split_at(1);
-        match d.parse::<u32>() {
-            Ok(v) if !d.contains('.') => format!("{l}{v}"),
-            _ => n.to_string(),
-        }
-    };
-    let cname = canon(&name);
+    let (cname, after) =
+        line::classic_name(body).unwrap_or_else(|| (first.to_ascii_uppercase(), ""));
     if let Some(n) = cname.strip_prefix('T')
-        && n.starts_with(|c: char| c.is_ascii_digit())
+        && n.trim_start_matches('+')
+            .starts_with(|c: char| c.is_ascii_digit())
     {
-        // `T<n>`: a tool number and nothing else (`canon` would read
-        // `T+5` as `T5`: the digits as written).
-        let tool = tool_number(&cname, name.get(1..).unwrap_or(n))?;
-        let w = words(body)?;
+        // `T<n>`: a tool number (no sign) and nothing else.
+        let tool = tool_number(&cname, n)?;
+        let w = line::classic_words(body)?;
         if let Some((l, _)) = w.get(1) {
             return Err(format!("{cname}: unsupported word `{l}`"));
         }
@@ -1811,8 +1739,7 @@ fn parse_classic(body: &str) -> Result<Option<Command>, String> {
     }
     if cname == "G29" {
         // The settings live in the config; no parameters (yet).
-        let t = body.trim_start();
-        let args = t.get(name.len().min(t.len())..).unwrap_or("").trim();
+        let args = after.trim();
         if !args.is_empty() {
             return Err(format!(
                 "G29: takes no parameters (found `{args}`); its settings are the config's `bed-mesh` (a region: BED_MESH_CALIBRATE MESH_MIN= MESH_MAX= or ADAPTIVE=1)"
@@ -1823,7 +1750,7 @@ fn parse_classic(body: &str) -> Result<Option<Command>, String> {
             method: None,
         }));
     }
-    let w = words(body)?;
+    let w = line::classic_words(body)?;
     let rest = &w[1..];
     let cmd = cname;
     let only = |allowed: &str| -> Result<(), String> {

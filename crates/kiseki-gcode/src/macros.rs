@@ -74,6 +74,8 @@ impl Yield {
 struct Frame {
     def: Arc<MacroDef>,
     params: Vec<Value>,
+    /// What `{args}` holds.
+    args: Vec<Arg>,
     locals: Vec<Option<Value>>,
     pc: usize,
     /// The line of the step running now.
@@ -440,6 +442,9 @@ impl Env for FrameEnv<'_> {
     fn state(&self, r: &StateRef) -> Result<Value, String> {
         self.view.read(r)
     }
+    fn args(&self) -> &[Arg] {
+        &self.f.args
+    }
 }
 
 pub(crate) struct DefaultEnv<'a>(pub(crate) &'a StateView<'a>);
@@ -500,6 +505,7 @@ impl MacroRun {
             .bind(args, |e| e.eval(&DefaultEnv(view)))
             .map_err(|e| format!("{}: {e}", def.name))?;
         self.frames.push(Frame {
+            args: def.rest_args(args),
             locals: vec![None; def.locals.len()],
             line: def.origin.line,
             def,
@@ -578,10 +584,14 @@ impl MacroRun {
             let f = self.frames.last_mut().ok_or("internal: no frame")?;
             let view = StateView { m, it, job };
             let env = FrameEnv { f, view: &view };
+            let config = m.config();
+            let macros = &config.macros;
             let y = match &step.kind {
-                StepKind::Command(t) => Yield::Line(t.render(&env)?),
+                StepKind::Command(t) => {
+                    let text = t.render(&env)?;
+                    self.classic(macros, text, &view)?
+                }
                 StepKind::Call(c) => {
-                    let macros = &m.config().macros;
                     let (word, text) = match &c.word {
                         WordT::Named(n) => (n.clone(), None),
                         WordT::Computed { word, text } => {
@@ -600,7 +610,7 @@ impl MacroRun {
                     // `PROGRESS`, a classic command): only a computed word
                     // can turn out to be one.
                     let text = || text.map_or(Ok(String::new()), |t| t.render(&env));
-                    match line::classify(&word, line::Next::End, &|n| macros.get(n).is_some()) {
+                    match line::classify(&word, line::Next::End, &|n| macros.named(n)) {
                         line::Class::Control(w) => {
                             return Err(format!(
                                 "a computed command word cannot be `{w}`; control lines must be written out"
@@ -621,7 +631,8 @@ impl MacroRun {
                         }
                         line::Class::Extended(n) => {
                             let args = c.args(&env)?;
-                            Yield::Command(call_text(&n, &args), crate::parse_call(&n, &args))
+                            let own = macros.builtin(&n).unwrap_or(&n);
+                            Yield::Command(call_text(&n, &args), crate::parse_call(own, &args))
                         }
                         line::Class::Unknown(n) => {
                             let args = c.args(&env)?;
@@ -637,11 +648,12 @@ impl MacroRun {
                         // the classic parser.
                         line::Class::Classic | line::Class::Computed => {
                             let t = text()?;
-                            Yield::Line(if t.is_empty() {
+                            let text = if t.is_empty() {
                                 word
                             } else {
                                 format!("{word} {t}")
-                            })
+                            };
+                            self.classic(macros, text, &view)?
                         }
                     }
                 }
@@ -705,6 +717,28 @@ impl MacroRun {
             };
             return Ok(Some(y));
         }
+    }
+
+    /// A classic line of a body: the macro that overrides its numbered
+    /// command is entered; else the line, an overridden command's new name
+    /// written as its own.
+    fn classic(
+        &mut self,
+        macros: &Macros,
+        text: String,
+        view: &StateView<'_>,
+    ) -> Result<Yield, String> {
+        if macros.list.is_empty() {
+            return Ok(Yield::Line(text));
+        }
+        let line::TextLine::Classic(t) = line::text_line(&text, &|n| macros.named(n)) else {
+            return Ok(Yield::Line(text));
+        };
+        if let Some((def, args)) = numbered(macros, &t) {
+            self.enter(def, &args?, view)?;
+            return Ok(Yield::Step);
+        }
+        Ok(Yield::Line(macros.own_name(&t).unwrap_or(text)))
     }
 
     fn top(&mut self) -> Result<&mut Frame, String> {
@@ -777,15 +811,27 @@ pub type Called = (Arc<MacroDef>, Result<Vec<Arg>, String>);
 /// its arguments, or why they do not lex (an unterminated quote, a bad
 /// escape): the call is refused before any line runs.
 pub fn called(macros: &Macros, line: &str) -> Option<Called> {
-    if macros.0.is_empty() {
+    if macros.list.is_empty() {
         return None;
     }
-    match line::text_line(line, &|n| macros.get(n).is_some()) {
+    match line::text_line(line, &|n| macros.named(n)) {
         line::TextLine::Macro(n, args) => {
             let d = macros.get(&n)?.clone();
             let args = args.map_err(|e| format!("{}: {e}", d.name));
             Some((d, args))
         }
+        line::TextLine::Classic(t) => numbered(macros, &t),
         _ => None,
     }
+}
+
+/// The macro that overrides the numbered command of a classic line
+/// (`G28 X`, from its command word on), and the line's arguments.
+fn numbered(macros: &Macros, text: &str) -> Option<Called> {
+    let (name, rest) = line::classic_name(text)?;
+    let d = macros.get(&name)?.clone();
+    Some((
+        d,
+        line::classic_args(rest).map_err(|e| format!("{name}: {e}")),
+    ))
 }

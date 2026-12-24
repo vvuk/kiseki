@@ -283,6 +283,11 @@ remove stepper "z3"
   `bed-mesh` and the other unnamed nodes by type alone. A block child
   without a name (a toolhead's `extruder`, its `retraction`, an axis'
   `homing`) merges the same way.
+* A `gcode-macro` never merges. Written again, in a later layer or lower
+  in the same file, it replaces the earlier one whole. With
+  `rename-previous=` it goes after the earlier one and both stay ("Macros"
+  below); a later plain `gcode-macro` of the name, or a `remove`, takes
+  out all of them.
 * Arguments. A node's arguments beyond its name may be left out
   (`kinematics { max-velocity 400 }` keeps `"corexy"`); given, they
   replace. A heater's `control` of another kind replaces the earlier one
@@ -1800,7 +1805,7 @@ gcode-macro "PA_TOWER" {
 
 | node | form |
 |---|---|
-| `gcode-macro "NAME"` | top-level, named (one namespace); upper-case name, not a `G`/`M`/`T` number, not a built-in command or control word; `restore-modes=#false` keeps the modes the body sets (default: `G90`/`G91` and `M82`/`M83` restored when it ends); `visible=#false` (default `#true`) and `group="name"` (non-empty string, default none): hints for front ends, listed by `macros.list`, no effect on calling |
+| `gcode-macro "NAME"` | top-level, named (one namespace); upper-case name, not a `G`/`M`/`T` number, not a built-in command or control word; `rename-previous="NAME"` overrides what has the name so far, also a built-in command ([Overriding](#overriding)); `restore-modes=#false` keeps the modes the body sets (default: `G90`/`G91` and `M82`/`M83` restored when it ends); `visible=#false` (default `#true`) and `group="name"` (non-empty string, default none): hints for front ends, listed by `macros.list`, no effect on calling |
 | `description "..."` | optional, once |
 | `param "NAME" type="number\|bool\|string" [default=] [min=] [max=] [required=] [description=]` | upper-case name; `default` a value of the type or `"{expr}"` (reads `printer.` names only; for a number or bool parameter one whole expression of that type, for a string parameter a template of text and expressions, always a string); no default = required (`required=#true` states it, a load error with `default`); `min`/`max` for numbers; `description` a hint for front ends. A call's value may be quoted: `T="Hello World"`, escapes `\"` and `\\`; a quoted value is a string, refused for a number or bool parameter (`docs/user/12-macros.md`); in a body a call's values are handed over as values, quoted or not. A quoted `LET` value is a string template (`LET s="a {x}"`). In a body and a string `default`, `{{` and `}}` are literal braces and a lone `}` is a load error |
 | `gcode "..."` or `gcode file="rel/path.gcode"` | the body: a (multi-line, raw) KDL string, common indentation removed, or a file relative to this config file; exactly once |
@@ -1818,6 +1823,46 @@ Every problem is a config error with the body's file, real line and
 column. A macro named like a one-word `ks` console command
 (`PAUSE`) loads with a warning. `file=` is resolved against the config
 file's directory; an absolute path or `..` is accepted.
+
+### Overriding
+
+`gcode-macro "FOO" rename-previous="FOO_OLD"` takes the name `FOO` from what
+has it at that point of the merged config, and that is called `FOO_OLD` from
+there on:
+
+* The `gcode-macro "FOO"` before it, in a lower layer or above it in the
+  same file. It is no longer `visible`.
+* Else the built-in command `FOO`, numbered (`G28`) or extended
+  (`SET_FAN_SPEED`). Its new name takes the command's own syntax
+  (`G28_BASE X Y`).
+* Else it is an error. A plugin's command cannot be overridden, and neither
+  can the commands in `FIXED_COMMANDS`
+  (`crates/kiseki-config/src/macros/mod.rs`): the moves `G0` to `G3`,
+  `G90`, `G91`, `G92`, `M82`, `M83`, `M112`, `EXCLUDE_OBJECT` and its
+  markers `EXCLUDE_OBJECT_DEFINE`, `_START` and `_END`. The host reads these
+  in a print file before the print, or must not depend on a macro for them.
+
+The new name follows a macro name's rules and shares the config's one
+namespace. Overrides stack: each renames the one before it. Every line that
+says `FOO`, in a file, on the console, in a batch, in any macro and from a
+plugin, calls the last one. The typed API methods (`machine.home`,
+`fan.set`) are not G-code and run the built-in operation.
+
+`{args}` is a name in the body of such a macro: the arguments of the call
+that the macro does not declare as a `param`. A bare `{args}` in a line with
+`KEY=VALUE` arguments hands each on as it was given, except one the line
+writes out itself (`FOO_OLD {args} SPEED=1`). Elsewhere it is their text. A
+macro whose body names `{args}` takes more arguments than it declares: over
+a macro that macro's parameters, typed, checked and readable as its own;
+over a built-in command any argument, which the command checks when it
+gets it. Without `{args}` it takes its own parameters only.
+
+A call of an overridden numbered command has letters for arguments
+(`G28 X Y10`): the letter is the parameter's name, and a `bool` parameter
+is true when the letter is there. It may be written as `KEY=VALUE` too, as
+front ends write a macro's call.
+
+### Reading a line
 
 `{}` and control lines exist in macro bodies only. A print file, a batch
 and the console may call a macro, and `{` there is ordinary text, so no

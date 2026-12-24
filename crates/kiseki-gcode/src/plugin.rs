@@ -23,7 +23,7 @@ use crate::outputs::{Beside, Outputs};
 use crate::{ArcRun, Command, GcodeError, Interpreter, Linear, parse_line};
 use kiseki_api::ext::{SessionMove, SessionOp};
 use kiseki_config::PrinterConfig;
-use kiseki_config::macros::{Arg, Value, line};
+use kiseki_config::macros::{Arg, Macros, Named, Value, line};
 use kiseki_machine::{Machine, MachineError, QueueHealth, State};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -312,17 +312,54 @@ impl std::fmt::Debug for PluginHostRef {
     }
 }
 
-/// [`parse_line`] with the plugin commands of `cfg`: a line that calls one
-/// is a [`Command::Plugin`].
+/// [`parse_line`] with the plugin commands of `cfg` (a line that calls one
+/// is a [`Command::Plugin`]) and the new names of its overridden built-in
+/// commands.
 pub fn parse_line_with(cfg: &PrinterConfig, text: &str) -> Result<Option<Command>, String> {
     if !cfg.plugins.is_empty()
         && let line::TextLine::Macro(name, args) =
-            line::text_line(text, &|n| cfg.plugin_command(n).is_some())
+            line::text_line(text, &|n| cfg.plugin_command(n).map(|_| Named::Macro))
     {
         let args = args.map_err(|e| format!("{name}: {e}"))?;
         return Ok(Some(plugin_call(cfg, name, args)));
     }
+    parse_renamed(&cfg.macros, text)
+}
+
+/// [`parse_line`] with the new names of the overridden built-in commands
+/// (`rename-previous=`).
+pub fn parse_renamed(macros: &Macros, text: &str) -> Result<Option<Command>, String> {
+    if !macros.renamed.is_empty() {
+        match line::text_line(text, &|n| macros.named(n)) {
+            line::TextLine::Extended(n, args) => {
+                if let Some(b) = macros.builtin(&n) {
+                    let args = args.map_err(|e| format!("{n}: {e}"))?;
+                    return crate::parse_call(b, &args).map(Some);
+                }
+            }
+            line::TextLine::Classic(t) => {
+                if let Some(own) = macros.own_name(&t) {
+                    return parse_line(&own);
+                }
+            }
+            _ => {}
+        }
+    }
     parse_line(text)
+}
+
+/// The built-in command a line names, whatever its arguments, also by the
+/// new name `rename-previous=` gave it, and also when a macro overrides it.
+pub fn builtin_name(macros: &Macros, text: &str) -> Option<String> {
+    let names = |n: &str| macros.builtin(n).map(Named::Renamed);
+    match line::text_line(text, &names) {
+        line::TextLine::Extended(n, _) => Some(macros.builtin(&n).map_or(n, str::to_string)),
+        line::TextLine::Classic(t) => {
+            let t = macros.own_name(&t).unwrap_or(t);
+            line::classic_name(&t).map(|(n, _)| n)
+        }
+        _ => None,
+    }
 }
 
 /// A call of the plugin command `name` of `cfg`.

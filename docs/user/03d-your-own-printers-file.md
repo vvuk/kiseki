@@ -101,6 +101,9 @@ The rules, in short:
   properties replace the included ones key by key, and its children
   merge in the same way. A one-line child such as `link` or `endstop`
   replaces the included line whole.
+* A `gcode-macro` does not merge. Written again, it replaces the earlier
+  one whole, or wraps it
+  ([Overriding a command or a macro](12-macros.md#overriding-a-command-or-a-macro)).
 * `remove <type> [<name>]` takes a node out, at the top level or inside
   another node, as `axis "z" { remove probe-offset }`.
 * A property cannot be removed on its own. To drop an included

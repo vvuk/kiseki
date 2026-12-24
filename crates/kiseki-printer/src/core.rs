@@ -674,6 +674,9 @@ struct Shared {
     config_ok: AtomicBool,
     /// `macros.list`: the macros of the config in use.
     macros: Mutex<Vec<kiseki_api::MacroInfo>>,
+    /// The new names of that config's overridden built-in commands (no
+    /// macro is in the list).
+    renamed: Mutex<kiseki_config::macros::Macros>,
     /// `job.objects`: the config's X and Y axis limits.
     bed: Mutex<kiseki_api::BedRange>,
     gcode_dir: PathBuf,
@@ -1742,6 +1745,7 @@ impl Daemon {
             flash_hooks: Mutex::new(Vec::new()),
             config_ok: AtomicBool::new(config_ok),
             macros: Mutex::new(cfg.as_ref().map(convert::macros).unwrap_or_default()),
+            renamed: Mutex::new(cfg.as_ref().map(convert::renamed).unwrap_or_default()),
             bed: Mutex::new(
                 cfg.as_ref()
                     .map(convert::bed)
@@ -6451,6 +6455,7 @@ impl CommandThread {
         // (the retry in `no-device` then uses it).
         s.gcode_offset.set_max_change(new.gcode_offset.max_change);
         *lock(&s.macros) = convert::macros(&new);
+        *lock(&s.renamed) = convert::renamed(&new);
         *lock(&s.bed) = convert::bed(&new);
         *lock(&s.statics) = Arc::new(model::Statics::of(Some(&new)));
         self.reload_plugins(&new);

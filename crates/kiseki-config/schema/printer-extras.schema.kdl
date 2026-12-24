@@ -116,7 +116,8 @@ node "exclude-object" parent="" {
 node "gcode-macro" parent="" repeat="keyed" {
     help "A G-code macro: a named command whose body is extended G-code, compiled against the whole config at load."
     doc "config.md#macros"
-    arg "name" type="name" required=#true help="Upper case (letters, digits, `_`), not a G/M/T number, a built-in command or a control word"
+    arg "name" type="name" required=#true help="Upper case (letters, digits, `_`), not a G/M/T number, a built-in command or a control word; with `rename-previous=` also the name of a built-in command (`G28`)"
+    prop "rename-previous" type="string" help="Override the macro of this name written before this one, or the built-in command, and call that one by this new name"
     prop "restore-modes" type="bool" default=#true help="Restore G90/G91 and M82/M83 when the body ends; #false keeps the modes it sets"
     prop "visible" type="bool" default=#true help="Hint for front ends: list the macro (no effect on calling)"
     prop "group" type="string" help="Hint for front ends: a non-empty group name (no effect on calling)"

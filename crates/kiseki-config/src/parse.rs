@@ -82,6 +82,7 @@ pub(crate) const MERGE_RULES: MergeRules = MergeRules {
         ("calibration", "point"),
     ],
     kinds: &[("heater", "control")],
+    whole: &[(crate::macros::NODE, crate::macros::RENAME_PREVIOUS)],
 };
 
 /// Named node types (identified by type and name when layered).

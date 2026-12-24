@@ -2701,18 +2701,34 @@ pub struct FirmwareMotorGroup {
 /// `board_mode`: the config was made by `cargo fw build --board ID`; a link
 /// needs no `path=`, `interface=` or `id=` there (none reaches the image).
 /// One namespace per printer config (user decision 2026-12-02): every
-/// named top-level node, after include/replace/remove layering.
+/// named top-level node, after include/replace/remove layering. A macro
+/// that a later one overrides has the name `rename-previous=` gives it.
 fn namespace_errors(items: &[Item]) -> Vec<Diagnostic> {
-    let named: Vec<kiseki_kdl::NamedNode<'_>> = items
-        .iter()
-        .filter_map(|i| {
-            Some(kiseki_kdl::NamedNode {
+    let mut named: Vec<kiseki_kdl::NamedNode<'_>> = Vec::new();
+    for (n, i) in items.iter().enumerate() {
+        let overridden = |name: &str| {
+            i.ty == macros::NODE
+                && items[n + 1..]
+                    .iter()
+                    .any(|j| j.ty == macros::NODE && j.name.as_deref() == Some(name))
+        };
+        if let Some(name) = i.name.as_deref().filter(|name| !overridden(name)) {
+            named.push(kiseki_kdl::NamedNode {
                 ty: i.ty,
-                name: i.name.as_deref()?,
+                name,
                 origin: &i.origin,
-            })
-        })
-        .collect();
+            });
+        }
+        if let Top::Macro(m) = &i.top
+            && let Some((name, origin)) = &m.rename_previous
+        {
+            named.push(kiseki_kdl::NamedNode {
+                ty: i.ty,
+                name,
+                origin,
+            });
+        }
+    }
     kiseki_kdl::check_namespace(&named, "printer config", |_| None)
 }
 
@@ -5946,9 +5962,11 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
     if let Err(msg) = built {
         return Err(Error(vec![kin_origin.diag(msg, None)]));
     }
+    let (raw_macros, renamed) = macros::stack(raw_macros, &cfg).map_err(Error)?;
     macros::compile_plugins(&raw_macros, &mut cfg).map_err(Error)?;
-    cfg.macros = macros::compile(&raw_macros, &cfg).map_err(Error)?;
-    for d in &cfg.macros.0 {
+    cfg.macros.renamed = renamed;
+    cfg.macros.list = macros::compile(&raw_macros, &cfg).map_err(Error)?;
+    for d in &cfg.macros.list {
         let lower = d.name.to_ascii_lowercase();
         if macros::CLIENT_WORDS.contains(&lower.as_str()) {
             cfg.warnings.push(d.origin.diag(

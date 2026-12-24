@@ -524,6 +524,14 @@ pub(crate) fn bed(c: &kiseki_config::PrinterConfig) -> kiseki_api::BedRange {
     kiseki_api::BedRange { x: a(0), y: a(1) }
 }
 
+/// The new names of the overridden built-in commands, without the macros.
+pub(crate) fn renamed(c: &kiseki_config::PrinterConfig) -> kiseki_config::macros::Macros {
+    kiseki_config::macros::Macros {
+        list: Vec::new(),
+        renamed: c.macros.renamed.clone(),
+    }
+}
+
 /// `macros.list`: the config's macros and its plugins' commands, by name.
 pub(crate) fn macros(c: &kiseki_config::PrinterConfig) -> Vec<kiseki_api::MacroInfo> {
     let params = |ps: &[kiseki_config::macros::ParamDef]| -> Vec<kiseki_api::MacroParamInfo> {
@@ -541,7 +549,7 @@ pub(crate) fn macros(c: &kiseki_config::PrinterConfig) -> Vec<kiseki_api::MacroI
     };
     let mut v: Vec<_> = c
         .macros
-        .0
+        .list
         .iter()
         .map(|m| kiseki_api::MacroInfo {
             name: m.name.clone(),

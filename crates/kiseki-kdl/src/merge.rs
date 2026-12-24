@@ -20,6 +20,9 @@
 //!   first argument replaces the earlier one whole, the same kind merges;
 //! * a **list** child type (`point`): the layer's set replaces the set
 //!   below;
+//! * a **whole** top-level type (`gcode-macro`) never merges: one written
+//!   again replaces the earlier one whole, or, with the type's stacking
+//!   property (`rename-previous=`), goes after it and both stay;
 //! * `remove <type> [<key>]` at any depth removes a node from the result so
 //!   far (an error if there is none; a warning if this same file defined
 //!   it); a definition after a `remove` defines the node anew;
@@ -36,7 +39,7 @@
 //! The rule tables ([`MergeRules`]) name each format's keyed, list and kind
 //! children; every other child type appears at most once.
 
-use crate::{Ctx, did_you_mean};
+use crate::{Ctx, did_you_mean, prop};
 use kdl::{KdlNode, KdlValue};
 
 /// How a child type is identified among its siblings.
@@ -64,6 +67,11 @@ pub struct MergeRules {
     /// replaces the earlier child whole, one that writes the same kind (or
     /// none) merges into it.
     pub kinds: &'static [(&'static str, &'static str)],
+    /// `(type, property)` of named top-level types that never merge: a
+    /// node written again replaces the earlier ones of its name whole.
+    /// With the property it is stacked: added after them, and the typed
+    /// parse reads all of them, in order.
+    pub whole: &'static [(&'static str, &'static str)],
 }
 
 impl MergeRules {
@@ -281,9 +289,26 @@ fn merge_children(
                 && first_arg(&node).is_some_and(|k| first_arg(&result[i]).is_some_and(|o| o != k))
         });
         let ident_args = usize::from(id.1.is_some());
+        let whole = rules
+            .whole
+            .iter()
+            .find(|w| parent.is_empty() && w.0 == id.0)
+            .map(|w| w.1);
+        if let Some(stacks) = whole
+            && prop(&node, stacks).is_none()
+        {
+            for old in result.iter().filter(|n| matches(n, &id.0, id.1.as_ref())) {
+                check_discarded(ctx, old);
+            }
+            result.retain(|n| !matches(n, &id.0, id.1.as_ref()));
+        }
         // The first write says whether this layer created the node.
         if !written.iter().any(|w| w.0 == parent_off && w.1 == id) {
-            written.push((parent_off, id, pos.is_none()));
+            written.push((parent_off, id, pos.is_none() || whole.is_some()));
+        }
+        if whole.is_some() {
+            push_fresh(ctx, rules, result, node, below, written, up);
+            continue;
         }
         match pos {
             None => push_fresh(ctx, rules, result, node, below, written, up),
@@ -860,7 +885,7 @@ fn walk<'a>(
     let mut on_chain = Some(0);
     let mut found = None;
     for (ty, key) in path {
-        let Some(j) = vec.iter().position(|n| matches(n, ty, key.as_ref())) else {
+        let Some(j) = vec.iter().rposition(|n| matches(n, ty, key.as_ref())) else {
             let same: Vec<String> = vec
                 .iter()
                 .filter(|n| n.name().value() == ty)
@@ -963,10 +988,11 @@ mod tests {
     use std::path::Path;
 
     const RULES: MergeRules = MergeRules {
-        top_named: &["stepper", "heater", "device", "axis"],
+        top_named: &["stepper", "heater", "device", "axis", "macro"],
         keyed: &[("device", "jumper"), ("z-tilt", "pivot")],
         lists: &[("z-tilt", "point")],
         kinds: &[("axis", "shape")],
+        whole: &[("macro", "over")],
     };
 
     fn show_nodes(nodes: &[KdlNode]) -> String {
@@ -1156,6 +1182,40 @@ mod tests {
         assert!(e[0].contains("no properties"), "{e:?}");
         let e = errors(&[base, "remove 3"]);
         assert!(e[0].contains("needs a node type"), "{e:?}");
+    }
+
+    #[test]
+    fn a_whole_type_replaces_or_stacks() {
+        let base = "macro \"A\" x=1 { p \"X\"; g \"1\" }\nmacro \"B\" { g \"b\" }";
+        // Written again, in another layer or in the same one: replaced.
+        let again = "macro \"A\" { g \"2\" }";
+        let want = "macro \"B\" { g \"b\" }; macro \"A\" { g \"2\" }";
+        assert_eq!(ok(&[base, again]), want);
+        assert_eq!(ok(&[&format!("{base}\n{again}")]), want);
+        // Stacked: both stay, in order.
+        let over = "macro \"A\" over=\"A1\" { g \"2\" }";
+        let two = "macro \"A\" x=1 { p \"X\"; g \"1\" }; macro \"B\" { g \"b\" }; \
+                   macro \"A\" over=\"A1\" { g \"2\" }";
+        assert_eq!(ok(&[base, over]), two);
+        // A plain one or a `remove` takes the whole stack.
+        assert_eq!(ok(&[base, over, again]), want);
+        assert_eq!(
+            ok(&[base, over, "remove macro \"A\""]),
+            "macro \"B\" { g \"b\" }"
+        );
+        // A skipped block replaces nothing.
+        let (r, ctx) = run(&[base, "macro \"A\" { depends-on stepper \"q\"; g \"2\" }"]);
+        assert!(ctx.errors.is_empty() && ctx.warnings.len() == 1);
+        assert!(r.starts_with("macro \"A\" x=1"));
+        // `depends-on` sees the last one.
+        assert_eq!(
+            ok(&[
+                base,
+                over,
+                "stepper \"s\" { depends-on macro \"A\" { g \"2\" }; k 1 }"
+            ]),
+            format!("{two}; stepper \"s\" {{ k 1 }}")
+        );
     }
 
     #[test]

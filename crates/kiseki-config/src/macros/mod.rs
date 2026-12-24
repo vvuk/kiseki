@@ -20,7 +20,7 @@ pub mod line;
 pub mod number;
 
 pub use expr::{Env, Expr, StateRef, Type, Value};
-pub use line::{Arg, ArgValue};
+pub use line::{Arg, ArgValue, Named};
 pub use number::Num;
 
 use crate::{Origin, PrinterConfig};
@@ -38,8 +38,8 @@ pub const CONTROL_WORDS: &[&str] = &[
 ];
 
 /// Commands the G-code layer implements (`kiseki-gcode`'s `parse_line`;
-/// a test there keeps the two lists equal). A macro may not take one of
-/// these names.
+/// a test there keeps the two lists equal). A macro takes one of these
+/// names only with `rename-previous=`, and none of [`FIXED_COMMANDS`].
 pub const BUILTIN_COMMANDS: &[&str] = &[
     "G0",
     "G1",
@@ -94,6 +94,29 @@ pub const BUILTIN_COMMANDS: &[&str] = &[
     "SET_HEATER_TEMPERATURE",
     "TEMPERATURE_WAIT",
     "TURN_OFF_HEATERS",
+    "EXCLUDE_OBJECT_DEFINE",
+    "EXCLUDE_OBJECT_START",
+    "EXCLUDE_OBJECT_END",
+    "EXCLUDE_OBJECT",
+];
+
+/// The built-in commands no macro may override: the host reads them in a
+/// print file by name (the moves, the modes and the object labels: the
+/// print's area, its objects, arcs and moves planned as pieces), there are
+/// no hooks per move, a macro sets the modes back when it ends, an
+/// emergency stop runs nothing first, and `ks-moonraker` makes a typed call
+/// of `EXCLUDE_OBJECT`, which would pass by a macro.
+pub const FIXED_COMMANDS: &[&str] = &[
+    "G0",
+    "G1",
+    "G2",
+    "G3",
+    "G90",
+    "G91",
+    "G92",
+    "M82",
+    "M83",
+    "M112",
     "EXCLUDE_OBJECT_DEFINE",
     "EXCLUDE_OBJECT_START",
     "EXCLUDE_OBJECT_END",
@@ -164,6 +187,10 @@ pub(crate) struct RawMacro {
     /// indentation for the column).
     body_src: Option<Arc<str>>,
     origin: Origin,
+    /// `rename-previous=`: the new name of what this macro overrides.
+    pub(crate) rename_previous: Option<(String, Origin)>,
+    /// The body uses `{args}` (filled in by [`stack`]).
+    rest: Option<Rest>,
 }
 
 const CHILDREN: &str = "description, param, gcode";
@@ -217,8 +244,16 @@ pub const CLIENT_WORDS: &[&str] = &[
     "quit",
 ];
 
+/// The property that makes a macro override the one before it (or a
+/// built-in command) and gives that one a new name.
+pub const RENAME_PREVIOUS: &str = "rename-previous";
+
+/// In the body of a macro with [`RENAME_PREVIOUS`]: the arguments of the
+/// call that the macro does not declare itself.
+const ARGS: &str = "args";
+
 /// The node's properties.
-pub(crate) const NODE_PROPS: &[&str] = &["restore-modes", "visible", "group"];
+pub(crate) const NODE_PROPS: &[&str] = &["restore-modes", "visible", "group", RENAME_PREVIOUS];
 
 /// Whether `name` is a macro name: upper-case letters, digits and `_`,
 /// starting with a letter, not a G/M/T-style number word (`G29`).
@@ -232,7 +267,7 @@ fn valid_name(name: &str) -> bool {
 }
 
 /// `G1`, `M104`, `T0`, `G1X`: a letter and digits not followed by `_`.
-fn number_form(word: &str) -> bool {
+pub(crate) fn number_form(word: &str) -> bool {
     let mut cs = word.chars();
     if !cs.next().is_some_and(|c| c.is_ascii_alphabetic()) {
         return false;
@@ -268,7 +303,11 @@ pub(crate) fn command_name_ok(ctx: &mut Ctx<'_>, off: usize, name: &str, what: &
         ctx.err_help(
             off,
             format!("{what} `{name}` has the name of a built-in command"),
-            Some(format!("give the {what} a name of its own")),
+            Some(if what == "macro" && !FIXED_COMMANDS.contains(&name) {
+                format!("give the macro a name of its own, or override the command: `{NODE} \"{name}\" {RENAME_PREVIOUS}=\"{name}_BASE\"`")
+            } else {
+                format!("give the {what} a name of its own")
+            }),
         );
         return false;
     }
@@ -301,7 +340,40 @@ pub(crate) fn hints(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<(bool, Option<S
 /// Parse `gcode-macro "NAME" [restore-modes=#false] [visible=#false] [group="..."] { description; param; gcode }`.
 pub(crate) fn macro_node(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawMacro> {
     let off = node.span().offset();
-    if !command_name_ok(ctx, off, &name, "macro") {
+    let rename_previous = match prop(node, RENAME_PREVIOUS) {
+        None => None,
+        Some(e) => {
+            let at = e.span().offset();
+            let new = v_str(ctx, e)?;
+            if !command_name_ok(ctx, at, &new, "renamed command") {
+                return None;
+            }
+            Some((new, ctx.origin(at)))
+        }
+    };
+    if FIXED_COMMANDS.contains(&name.as_str()) && rename_previous.is_some() {
+        ctx.err_help(
+            off,
+            format!("the built-in command `{name}` cannot be overridden"),
+            Some(format!(
+                "these keep their meaning: {}",
+                FIXED_COMMANDS.join(", ")
+            )),
+        );
+        return None;
+    }
+    let overrides = rename_previous.is_some() && BUILTIN_COMMANDS.contains(&name.as_str());
+    if rename_previous.is_some() && !overrides && number_form(&name) {
+        ctx.err_help(
+            off,
+            format!("there is no built-in command `{name}` to override"),
+            Some(
+                "a macro has the name of a G/M/T number only where it overrides a built-in command",
+            ),
+        );
+        return None;
+    }
+    if !overrides && !command_name_ok(ctx, off, &name, "macro") {
         return None;
     }
     let restore_modes = match prop(node, "restore-modes") {
@@ -322,6 +394,8 @@ pub(crate) fn macro_node(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Opt
         body_one_line: None,
         body_src: None,
         origin: ctx.origin(off),
+        rename_previous,
+        rest: None,
     };
     let mut seen = Vec::new();
     let mut ok = true;
@@ -680,6 +754,9 @@ pub enum ValueT {
     Expr(Expr),
     /// Unquoted text with expressions: its text.
     Mixed(Expr),
+    /// A bare `{args}` (no key): the call's arguments the macro does not
+    /// declare, each as it was given.
+    Args,
 }
 
 /// A compiled argument: `KEY=VALUE`, or a bare word (`key` `None`; only a
@@ -729,30 +806,41 @@ impl CallStep {
         };
         w.into_iter()
             .chain(self.args.iter().filter_map(|a| match &a.value {
-                ValueT::Text(_) => None,
+                ValueT::Text(_) | ValueT::Args => None,
                 ValueT::Quoted(e) | ValueT::Expr(e) | ValueT::Mixed(e) => Some(e),
             }))
     }
 
     /// The arguments evaluated now: a quoted value is a string, a whole
     /// `{expr}` its typed value, other unquoted text its text (each
-    /// [`substituted`]).
+    /// [`substituted`]). `{args}` is the arguments it stands for, without
+    /// those the line writes out itself.
     pub fn args(&self, env: &dyn Env) -> Result<Vec<Arg>, String> {
         let ev = |e: &Expr| e.eval(env).and_then(substituted);
-        self.args
-            .iter()
-            .map(|a| {
-                Ok(Arg {
-                    key: a.key.clone(),
-                    value: match &a.value {
-                        ValueT::Text(t) => ArgValue::Text(t.clone()),
-                        ValueT::Quoted(e) => ArgValue::Quoted(ev(e)?.render()),
-                        ValueT::Expr(e) => ArgValue::Typed(ev(e)?),
-                        ValueT::Mixed(e) => ArgValue::Text(ev(e)?.render()),
-                    },
-                })
+        let written = |k: &Option<String>| {
+            k.as_ref().is_some_and(|k| {
+                let mut keys = self.args.iter().filter_map(|a| a.key.as_ref());
+                keys.any(|w| w.eq_ignore_ascii_case(k))
             })
-            .collect()
+        };
+        let mut out = Vec::with_capacity(self.args.len());
+        for a in &self.args {
+            let value = match &a.value {
+                ValueT::Text(t) => ArgValue::Text(t.clone()),
+                ValueT::Quoted(e) => ArgValue::Quoted(ev(e)?.render()),
+                ValueT::Expr(e) => ArgValue::Typed(ev(e)?),
+                ValueT::Mixed(e) => ArgValue::Text(ev(e)?.render()),
+                ValueT::Args => {
+                    out.extend(env.args().iter().filter(|r| !written(&r.key)).cloned());
+                    continue;
+                }
+            };
+            out.push(Arg {
+                key: a.key.clone(),
+                value,
+            });
+        }
+        Ok(out)
     }
 }
 
@@ -827,6 +915,18 @@ impl ParamDef {
     }
 }
 
+/// What `{args}` holds in a macro whose body uses it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rest {
+    /// The macro's first parameters, the ones its node declares: `{args}`
+    /// leaves them out. The parameters after them are the overridden
+    /// macro's.
+    pub own: usize,
+    /// It overrides a built-in command, which declares no parameters: any
+    /// other argument is taken as it is, for the command to check.
+    pub any: bool,
+}
+
 /// A compiled macro.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MacroDef {
@@ -851,6 +951,8 @@ pub struct MacroDef {
     pub file: PathBuf,
     /// The `gcode-macro` node.
     pub origin: Origin,
+    /// The body uses `{args}`.
+    pub rest: Option<Rest>,
 }
 
 impl MacroDef {
@@ -862,8 +964,41 @@ impl MacroDef {
         args: &[Arg],
         default: impl FnMut(&Expr) -> Result<Value, String>,
     ) -> Result<Vec<Value>, String> {
+        if self.rest.is_some_and(|r| r.any) {
+            let known: Vec<Arg> = args
+                .iter()
+                .filter(|a| takes(&self.params, a))
+                .cloned()
+                .collect();
+            return bind_params(&self.name, &self.params, &known, default);
+        }
         bind_params(&self.name, &self.params, args, default)
     }
+
+    /// What `{args}` holds for a call with `args`.
+    pub fn rest_args(&self, args: &[Arg]) -> Vec<Arg> {
+        let Some(own) = self.rest.and_then(|r| self.params.get(..r.own)) else {
+            return Vec::new();
+        };
+        let mut rest: Vec<Arg> = args.iter().filter(|a| !takes(own, a)).cloned().collect();
+        if number_form(&self.name) {
+            // `X=10` is `X10` for the command.
+            for a in &mut rest {
+                if let (Some(k), ArgValue::Text(t)) = (&a.key, &a.value)
+                    && k.len() == 1
+                {
+                    a.value = ArgValue::Word(t.clone());
+                }
+            }
+        }
+        rest
+    }
+}
+
+/// Whether `a` is for one of `params`.
+fn takes(params: &[ParamDef], a: &Arg) -> bool {
+    let k = a.key.as_deref().unwrap_or("");
+    params.iter().any(|p| p.name.eq_ignore_ascii_case(k))
 }
 
 /// Bind a call's arguments to the parameters `params` of the macro or
@@ -901,6 +1036,8 @@ pub(crate) fn bind_params(
                 return Err(quoted_not_text(&key, p.ty, Some(s)));
             }
             ArgValue::Typed(v) if v.ty() == p.ty => v.clone(),
+            // `G28 X`: the letter is there.
+            ArgValue::Word(s) if p.ty == Type::Bool => Value::Bool(s != "false"),
             v => Value::parse_as(&v.text(), p.ty).map_err(|e| format!("{key} {e}"))?,
         };
         vals[i] = Some(x);
@@ -933,12 +1070,47 @@ pub(crate) fn bind_params(
 
 /// The macros of a config, by name.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Macros(pub Vec<Arc<MacroDef>>);
+pub struct Macros {
+    /// The macros. One named as a built-in command runs in its place.
+    pub list: Vec<Arc<MacroDef>>,
+    /// The overridden built-in commands: the name each has now
+    /// (`rename-previous=`) and its own.
+    pub renamed: Vec<(String, &'static str)>,
+}
 
 impl Macros {
     /// The macro `name` (upper case).
     pub fn get(&self, name: &str) -> Option<&Arc<MacroDef>> {
-        self.0.iter().find(|m| m.name == name)
+        self.list.iter().find(|m| m.name == name)
+    }
+
+    /// The built-in command `rename-previous=` named `name` (upper case).
+    pub fn builtin(&self, name: &str) -> Option<&'static str> {
+        let r = self.renamed.iter().find(|r| r.0 == name);
+        r.map(|r| r.1)
+    }
+
+    /// What a command word (upper case) names here, for
+    /// [`line::classify`].
+    pub fn named(&self, name: &str) -> Option<Named> {
+        match self.builtin(name) {
+            Some(b) => Some(Named::Renamed(b)),
+            None => self.get(name).map(|_| Named::Macro),
+        }
+    }
+
+    /// A classic line, from its command word on, that calls an overridden
+    /// built-in by its new name: the line with the command's own name
+    /// (`G28_BASE X` -> `G28 X`). `None`: any other line.
+    pub fn own_name(&self, text: &str) -> Option<String> {
+        if self.renamed.is_empty() {
+            return None;
+        }
+        let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        let end = text.find(|c| !word(c)).unwrap_or(text.len());
+        let (name, rest) = text.split_at(end);
+        let b = self.builtin(&name.to_ascii_uppercase())?;
+        Some(format!("{b}{rest}"))
     }
 }
 
@@ -948,6 +1120,8 @@ struct Names<'a> {
     cfg: &'a PrinterConfig,
     params: &'a [RawParam],
     locals: &'a [(String, Type)],
+    /// `{args}` is a name here.
+    args: bool,
 }
 
 fn axis_of(a: &str, with_e: bool) -> Option<usize> {
@@ -962,6 +1136,9 @@ fn axis_of(a: &str, with_e: bool) -> Option<usize> {
 
 impl Scope for Names<'_> {
     fn name(&self, name: &str) -> Option<(Expr, Type)> {
+        if self.args && name == ARGS {
+            return Some((Expr::Args, Type::Str));
+        }
         if let Some(i) = self.params.iter().position(|p| p.name == name) {
             return Some((Expr::Param(i), self.params[i].ty));
         }
@@ -975,6 +1152,7 @@ impl Scope for Names<'_> {
             .iter()
             .map(|p| p.name.clone())
             .chain(self.locals.iter().map(|l| l.0.clone()))
+            .chain(self.args.then(|| ARGS.to_string()))
             .collect()
     }
     fn state(&self, path: &[String]) -> Result<(Expr, Type), String> {
@@ -1557,7 +1735,10 @@ fn arg_t(w: &line::Word, scope: &dyn Scope) -> At<ArgT> {
         match w.value.as_slice() {
             [] => ValueT::Text(String::new()),
             [line::Piece::Text(t)] => ValueT::Text(t.clone()),
-            [line::Piece::Expr(src, at)] => ValueT::Expr(parse_at(src, *at, scope)?.0),
+            [line::Piece::Expr(src, at)] => match parse_at(src, *at, scope)?.0 {
+                Expr::Args if w.key.is_none() => ValueT::Args,
+                e => ValueT::Expr(e),
+            },
             ps => ValueT::Mixed(piece_expr(ps, scope)?),
         }
     };
@@ -1584,7 +1765,11 @@ enum Block {
 
 /// Compile every macro against the built config. Errors are the body's
 /// file and real line.
-pub(crate) fn compile(raws: &[RawMacro], cfg: &PrinterConfig) -> Result<Macros, Vec<Diagnostic>> {
+/// `cfg.macros.renamed` is already set ([`stack`]).
+pub(crate) fn compile(
+    raws: &[RawMacro],
+    cfg: &PrinterConfig,
+) -> Result<Vec<Arc<MacroDef>>, Vec<Diagnostic>> {
     let mut errors = Vec::new();
     let mut defs = Vec::new();
     for m in raws {
@@ -1598,17 +1783,128 @@ pub(crate) fn compile(raws: &[RawMacro], cfg: &PrinterConfig) -> Result<Macros, 
     if errors.is_empty() {
         for d in &defs {
             if let Some(path) = cycle_from(&d.name, &defs, &mut vec![d.name.clone()]) {
-                errors.push(d.origin.diag(
-                    format!("macro {} calls itself: {}", d.name, path.join(" -> ")),
-                    Some(
-                        "macros may call other macros, never back into one already running".into(),
+                let previous = raws
+                    .iter()
+                    .find(|m| m.name == d.name)
+                    .and_then(|m| m.rename_previous.as_ref());
+                errors.push(
+                    d.origin.diag(
+                        format!("macro {} calls itself: {}", d.name, path.join(" -> ")),
+                        Some(match previous {
+                            Some((new, _)) => format!(
+                                "call the {} this macro overrides by its new name, `{new}`",
+                                d.name
+                            ),
+                            None => {
+                                "macros may call other macros, never back into one already running"
+                                    .into()
+                            }
+                        }),
                     ),
-                ));
+                );
             }
         }
     }
     if errors.is_empty() {
-        Ok(Macros(defs.into_iter().map(Arc::new).collect()))
+        Ok(defs.into_iter().map(Arc::new).collect())
+    } else {
+        Err(errors)
+    }
+}
+
+/// Whether an expression of the body names [`ARGS`].
+fn uses_args(m: &RawMacro) -> bool {
+    m.body.lines().any(|l| {
+        let cs: Vec<char> = l.chars().collect();
+        // Quoted values or not, whichever the line's word makes of them.
+        [true, false].into_iter().any(|quoting| {
+            line::atoms(&cs, 0, true, quoting)
+                .unwrap_or_default()
+                .iter()
+                .any(|a| match &a.a {
+                    line::A::Expr(e) => e
+                        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.'))
+                        .any(|w| w == ARGS),
+                    _ => false,
+                })
+        })
+    })
+}
+
+/// The config's macros in the order they are written, each
+/// [`RENAME_PREVIOUS`] applied: what has the name at that point gets the
+/// new one, a macro under its new name, a built-in command in the returned
+/// list. A macro that uses `{args}` takes the parameters of the macro it
+/// overrides after its own.
+#[allow(clippy::type_complexity)]
+pub(crate) fn stack(
+    raws: Vec<RawMacro>,
+    cfg: &PrinterConfig,
+) -> Result<(Vec<RawMacro>, Vec<(String, &'static str)>), Vec<Diagnostic>> {
+    let mut errors = Vec::new();
+    let mut out: Vec<RawMacro> = Vec::new();
+    let mut renamed: Vec<(String, &'static str)> = Vec::new();
+    for mut m in raws {
+        let Some((new, at)) = m.rename_previous.clone() else {
+            out.push(m);
+            continue;
+        };
+        let name = m.name.clone();
+        let own = m.params.len();
+        // Any other name in the config: `namespace_errors`.
+        let taken = if HARMLESS_EXTENDED.contains(&new.as_str()) {
+            Some("a command that is skipped as harmless".to_string())
+        } else {
+            cfg.plugin_command(&new)
+                .map(|(p, _)| format!("a command of plugin {}", p.name))
+        };
+        if let Some(why) = taken {
+            errors.push(at.diag(
+                format!("macro {name}: {RENAME_PREVIOUS}=\"{new}\" is the name of {why}"),
+                Some("choose a name nothing else has".into()),
+            ));
+            continue;
+        }
+        let any;
+        if let Some(p) = out.iter_mut().find(|o| o.name == name) {
+            for q in &p.params {
+                if !m.params.iter().any(|x| x.name == q.name) {
+                    m.params.push(q.clone());
+                }
+            }
+            any = p.rest.is_some_and(|r| r.any);
+            p.name = new;
+            // Its caller lists it now.
+            p.visible = false;
+        } else if let Some(b) = BUILTIN_COMMANDS.iter().find(|b| **b == name) {
+            renamed.push((new, b));
+            any = true;
+        } else {
+            let why = if HARMLESS_EXTENDED.contains(&name.as_str()) {
+                format!("{name} is skipped as harmless: remove `{RENAME_PREVIOUS}`")
+            } else if let Some((p, _)) = cfg.plugin_command(&name) {
+                format!(
+                    "{name} is a command of plugin {}: a macro cannot override it",
+                    p.name
+                )
+            } else {
+                "a macro overrides one written before it, in an included file or above it in the same file, or a built-in command".into()
+            };
+            errors.push(at.diag(
+                format!("macro {name}: {RENAME_PREVIOUS} has nothing to rename: there is no {name} before this one"),
+                Some(why),
+            ));
+            continue;
+        }
+        if uses_args(&m) {
+            m.rest = Some(Rest { own, any });
+        } else {
+            m.params.truncate(own);
+        }
+        out.push(m);
+    }
+    if errors.is_empty() {
+        Ok((out, renamed))
     } else {
         Err(errors)
     }
@@ -1667,12 +1963,21 @@ pub(crate) fn compile_plugins(
     Ok(())
 }
 
-fn calls(d: &MacroDef) -> impl Iterator<Item = &str> {
+/// The commands a body names, written out: extended words, and the
+/// numbered commands of its classic lines.
+fn calls(d: &MacroDef) -> impl Iterator<Item = String> {
     d.steps.iter().filter_map(|s| match &s.kind {
         StepKind::Call(CallStep {
             word: WordT::Named(n),
             ..
-        }) => Some(n.as_str()),
+        }) => Some(n.clone()),
+        StepKind::Command(t) => match t.0.as_slice() {
+            // An expression may go on with the number (`G2{n}`).
+            [Part::Text(t), more @ ..] => line::classic_name(t)
+                .filter(|(_, rest)| more.is_empty() || !rest.is_empty())
+                .map(|(n, _)| n),
+            _ => None,
+        },
         _ => None,
     })
 }
@@ -1680,16 +1985,16 @@ fn calls(d: &MacroDef) -> impl Iterator<Item = &str> {
 fn cycle_from(name: &str, defs: &[MacroDef], path: &mut Vec<String>) -> Option<Vec<String>> {
     let d = defs.iter().find(|d| d.name == name)?;
     for c in calls(d) {
-        if path.first().is_some_and(|f| f == c) {
+        if path.first() == Some(&c) {
             let mut p = path.clone();
-            p.push(c.to_string());
+            p.push(c);
             return Some(p);
         }
-        if path.iter().any(|p| p == c) || path.len() > defs.len() {
+        if path.contains(&c) || path.len() > defs.len() {
             continue;
         }
-        path.push(c.to_string());
-        if let Some(p) = cycle_from(c, defs, path) {
+        path.push(c.clone());
+        if let Some(p) = cycle_from(&c, defs, path) {
             return Some(p);
         }
         path.pop();
@@ -1716,6 +2021,7 @@ pub(crate) fn compile_params(
                     cfg,
                     params: &[],
                     locals: &[],
+                    args: false,
                 };
                 match expr::parse(src, &scope) {
                     Ok((e, t)) if t == p.ty => Some(e),
@@ -1747,6 +2053,7 @@ pub(crate) fn compile_params(
                     cfg,
                     params: &[],
                     locals: &[],
+                    args: false,
                 };
                 match str_template(src, &scope) {
                     Ok(e) => Some(e),
@@ -1797,7 +2104,11 @@ fn compile_one(
     let mut blocks: Vec<Block> = Vec::new();
     // A plugin's command is called like a macro: `NAME=1` glued is a
     // call too, and its arguments are lexed and checked the same way.
-    let is_macro = |n: &str| all.iter().any(|x| x.name == n) || cfg.plugin_command(n).is_some();
+    let names = |n: &str| match cfg.macros.builtin(n) {
+        Some(b) => Some(Named::Renamed(b)),
+        None => (all.iter().any(|x| x.name == n) || cfg.plugin_command(n).is_some())
+            .then_some(Named::Macro),
+    };
     // A one-line body: where in its source line the next body line's text
     // is looked for (after the opening quote, then after the last match).
     let mut from = m.body_one_line;
@@ -1844,13 +2155,14 @@ fn compile_one(
                     cfg,
                     params: &m.params,
                     locals: &locals,
+                    args: m.rest.is_some(),
                 }
             };
         }
         let here = steps.len();
         let r: At<Option<StepKind>> = (|| {
             let h = line::head(&cs, true)?;
-            let class = line::classify(&h.lead, h.next, &is_macro);
+            let class = line::classify(&h.lead, h.next, &names);
             let word_col = h.word_at;
             // A control word or directive right before a brace
             // (`ECHO{x}`) is that word; the brace starts its text.
@@ -1870,8 +2182,12 @@ fn compile_one(
                 // A macro or a built-in takes `KEY=VALUE` only; a computed
                 // word may turn out to take text, a harmless word is
                 // skipped.
+                let is_args = |w: &line::Word| {
+                    m.rest.is_some()
+                        && matches!(w.value.as_slice(), [line::Piece::Expr(e, _)] if e.trim() == ARGS)
+                };
                 if let Some(n) = &named
-                    && let Some(w) = ws.iter().find(|w| w.key.is_none())
+                    && let Some(w) = ws.iter().find(|w| w.key.is_none() && !is_args(w))
                 {
                     let src = w.value.iter().map(|p| match p {
                         line::Piece::Text(t) => t.clone(),
@@ -1896,8 +2212,8 @@ fn compile_one(
                     {
                         return Err(unknown_command(&h.lead, all, cfg, word_col));
                     }
-                    let start = cs.iter().position(|c| !c.is_whitespace()).unwrap_or(0);
-                    let at = line::atoms(&cs, start, true, false)?;
+                    // From the command word on, without a line number.
+                    let at = line::atoms(&cs, h.word_at, true, false)?;
                     let at = trim(&at);
                     if at.is_empty() {
                         return Ok(None);
@@ -2106,6 +2422,14 @@ fn compile_one(
                                 {
                                     return Err((w.at, format!("LET: `{k}` is reserved")));
                                 }
+                                if m.rest.is_some() && k == ARGS {
+                                    return Err((
+                                        w.at,
+                                        format!(
+                                            "LET: `{k}` is the call's arguments in a macro with {RENAME_PREVIOUS}; use another name"
+                                        ),
+                                    ));
+                                }
                                 let (e, ty) = if w.quoted {
                                     // A quoted value is always a string: a
                                     // template of text and expressions.
@@ -2164,10 +2488,11 @@ fn compile_one(
                         // its manifest; at run time it is an unknown word
                         // the dispatch gives the plugin).
                         if let Some(callee) = all.iter().find(|x| x.name == n) {
-                            check_call_keys(&n, &callee.params, &c.args)
+                            check_call_keys(&n, &callee.params, callee.rest, &c.args, m)
                                 .map_err(|e| (word_col, e))?;
                         } else if let Some((_, pc)) = cfg.plugin_command(&n) {
-                            check_call_keys(&n, &pc.raw, &c.args).map_err(|e| (word_col, e))?;
+                            check_call_keys(&n, &pc.raw, None, &c.args, m)
+                                .map_err(|e| (word_col, e))?;
                         }
                     }
                     Ok(r)
@@ -2242,6 +2567,7 @@ fn compile_one(
         steps,
         file: m.body_file.clone(),
         origin: m.origin.clone(),
+        rest: m.rest,
     })
 }
 
@@ -2359,6 +2685,7 @@ fn unknown_command(
 ) -> (usize, String) {
     let mut cands: Vec<String> = BUILTIN_COMMANDS.iter().map(|s| s.to_string()).collect();
     cands.extend(all.iter().map(|x| x.name.clone()));
+    cands.extend(cfg.macros.renamed.iter().map(|r| r.0.clone()));
     cands.extend(
         cfg.plugins
             .iter()
@@ -2399,8 +2726,16 @@ pub fn quoted_not_text(key: &str, ty: Type, value: Option<&str>) -> String {
 /// A literal call inside a body (to a macro or a plugin command): its
 /// keys are parameters of the callee, none twice, no quoted value for a
 /// number or bool, a literal value of the parameter's type and in its
-/// range, every required one given.
-fn check_call_keys(callee: &str, params: &[RawParam], args: &[ArgT]) -> Result<(), String> {
+/// range, every required one given. `{args}` may give any but those its
+/// macro (`caller`) declares itself. A callee whose `rest` is open to any
+/// argument has the others checked by the command it hands them to.
+fn check_call_keys(
+    callee: &str,
+    params: &[RawParam],
+    rest: Option<Rest>,
+    args: &[ArgT],
+    caller: &RawMacro,
+) -> Result<(), String> {
     let mut given = Vec::new();
     // Bare words are refused before (`compile_one`), for a macro and a
     // plugin command alike.
@@ -2408,6 +2743,9 @@ fn check_call_keys(callee: &str, params: &[RawParam], args: &[ArgT]) -> Result<(
         let Some(k) = &a.key else { continue };
         let ku = k.to_ascii_uppercase();
         let Some(p) = params.iter().find(|p| p.name == ku) else {
+            if rest.is_some_and(|r| r.any) {
+                continue;
+            }
             let names: Vec<String> = params.iter().map(|p| p.name.clone()).collect();
             return Err(format!(
                 "{callee}: unknown parameter `{k}`{} (parameters: {})",
@@ -2451,9 +2789,21 @@ fn check_call_keys(callee: &str, params: &[RawParam], args: &[ArgT]) -> Result<(
         }
         given.push(ku);
     }
+    // The caller's own parameters, which `{args}` leaves out.
+    let own = caller
+        .rest
+        .filter(|_| args.iter().any(|a| a.value == ValueT::Args))
+        .and_then(|r| caller.params.get(..r.own));
     for p in params {
         if p.default.is_none() && !given.contains(&p.name) {
-            return Err(format!("{callee}: {} is required", p.name));
+            return Err(match own {
+                None => format!("{callee}: {} is required", p.name),
+                Some(own) if own.iter().any(|o| o.name == p.name) => format!(
+                    "{callee}: {0} is required, and `{{args}}` leaves it out because {1} declares it: write `{0}={{{0}}}`",
+                    p.name, caller.name
+                ),
+                Some(_) => continue,
+            });
         }
     }
     Ok(())

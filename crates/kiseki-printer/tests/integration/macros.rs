@@ -80,7 +80,7 @@ gcode-macro "GUARD" visible=#false group="test" {
         &LoadOptions::default(),
     )
     .unwrap();
-    cfg.macros.0.extend(eddy.macros.0.iter().cloned());
+    cfg.macros.list.extend(eddy.macros.list.iter().cloned());
     kiseki_machine::sim::with_model_calibration(cfg)
 }
 

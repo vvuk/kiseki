@@ -40,7 +40,7 @@ use kiseki_api::ext::{
     MotionPositionResult, MoveTimes, Past, PastPosition, QueuedPosition, SessionCallResult,
     SessionOp, SessionOpenResult, ToHost,
 };
-use kiseki_config::macros::Value as PluginValue;
+use kiseki_config::macros::{Macros, Value as PluginValue};
 use kiseki_config::plugin::{Need, PluginConfig};
 use kiseki_gcode::outputs::Beside;
 use kiseki_gcode::plugin::{
@@ -1380,16 +1380,18 @@ fn access(call: &Call) -> Access {
 }
 
 /// What a line of G-code needs beside `motion` (`Free`: nothing): what a
-/// method of its own would need. A line that does not parse is refused
-/// later. A macro of the printer config is its owner's: not looked into.
-fn line_access(line: &str) -> Access {
-    match kiseki_gcode::parse_line(line) {
-        Ok(Some(Command::SetTmcField { .. })) => Access::Needs(Need::DriverWrite),
-        Ok(Some(Command::StallGuardTune { .. })) => Access::Needs(Need::DriverRegisters),
+/// method of its own would need. The command's name decides, not whether
+/// the line parses: a macro that overrides the command may take what the
+/// command does not. A macro of the printer config is its owner's: not
+/// looked into.
+fn line_access(renamed: &Macros, line: &str) -> Access {
+    match kiseki_gcode::plugin::builtin_name(renamed, line).as_deref() {
+        Some("SET_TMC_FIELD") => Access::Needs(Need::DriverWrite),
+        Some("STALLGUARD_TUNE") => Access::Needs(Need::DriverRegisters),
         // Saves its result for the printer.
-        Ok(Some(Command::LoadCellCalibrateDelay { .. })) => Access::Needs(Need::Overlay),
+        Some("LOAD_CELL_CALIBRATE_DELAY") => Access::Needs(Need::Overlay),
         // `machine.recover`.
-        Ok(Some(Command::Recover)) => Access::Never,
+        Some("M999") => Access::Never,
         _ => Access::Free,
     }
 }
@@ -2075,9 +2077,10 @@ impl Bridge {
             _ => &[],
         };
         let whole = (access(call), String::new());
+        let renamed = lock(&self.s.renamed).clone();
         let lines = lines
             .iter()
-            .map(|l| (line_access(l), format!(" `{}`", l.trim())));
+            .map(|l| (line_access(&renamed, l), format!(" `{}`", l.trim())));
         for (a, line) in std::iter::once(whole).chain(lines) {
             let why = match a {
                 Access::Free => continue,
@@ -2197,7 +2200,14 @@ mod tests {
 
     #[test]
     fn a_line_needs_the_word_of_what_it_does() {
-        let needs = |l: &str| line_access(l);
+        let renamed = Macros {
+            renamed: vec![
+                ("TMC_BASE".into(), "SET_TMC_FIELD"),
+                ("RECOVER_BASE".into(), "M999"),
+            ],
+            ..Default::default()
+        };
+        let needs = |l: &str| line_access(&renamed, l);
         for l in ["G1 X1", "M104 S200", "M114", "", "nonsense ("] {
             assert_eq!(needs(l), Access::Free, "{l}");
         }
@@ -2214,5 +2224,28 @@ mod tests {
             Access::Needs(Need::Overlay)
         );
         assert_eq!(needs("M999"), Access::Never);
+        // Under the new name `rename-previous=` gave the command, too.
+        assert_eq!(
+            needs("tmc_base STEPPER=stepper-x FIELD=toff VALUE=3"),
+            Access::Needs(Need::DriverWrite)
+        );
+        assert_eq!(needs("RECOVER_BASE"), Access::Never);
+        // And when the command itself would refuse the line: a macro over
+        // it may not.
+        for l in [
+            "SET_TMC_FIELD FIELD=toff",
+            "TMC_BASE",
+            "set_tmc_field \"",
+            "N1 SET_TMC_FIELD=1",
+        ] {
+            assert_eq!(needs(l), Access::Needs(Need::DriverWrite), "{l}");
+        }
+        assert_eq!(
+            needs("LOAD_CELL_CALIBRATE_DELAY FOO=1"),
+            Access::Needs(Need::Overlay)
+        );
+        for l in ["M999 X", "m0999", "M 999", "N2 M+999", "RECOVER_BASE X=1"] {
+            assert_eq!(needs(l), Access::Never, "{l}");
+        }
     }
 }

@@ -2113,3 +2113,129 @@ fn toolhead_names_follow_the_tool_number() {
     assert_eq!(out, ["left left 0.6 false false"]);
     down(m, sim);
 }
+
+/// Built-in commands and macros overridden with `rename-previous=`: from a
+/// file line or a macro, in any spelling, their arguments handed on.
+fn overrides() -> String {
+    let over = |name: &str, new: &str, params: &str, body: &str| {
+        format!(
+            "gcode-macro \"{name}\" rename-previous=\"{new}\" {{\n{params}\n    gcode #\"\"\"\n{body}\n        \"\"\"#\n}}\n"
+        )
+    };
+    [
+        over(
+            "G28",
+            "G28_BASE",
+            "",
+            "        ECHO home [{args}]\n        G28_BASE {args}\n        ECHO homed {printer.toolhead.homed.x} {printer.toolhead.homed.z}",
+        ),
+        over(
+            "M104",
+            "M104_BASE",
+            "    param \"S\" type=\"number\" default=0",
+            "        m104_base {args} S{S + 5}",
+        ),
+        // A second wrap of a built-in command.
+        over("M104", "M104_2", "", "        ECHO second\n        M104_2 {args}"),
+        over(
+            "SET_HEATER_TEMPERATURE",
+            "HEAT_BASE",
+            "",
+            "        HEAT_BASE {args} TARGET=40",
+        ),
+        mac("SAY", "        ECHO base"),
+        "gcode-macro \"SAY\" {\n    param \"T\" type=\"string\"\n    param \"N\" type=\"number\" default=1\n    gcode #\"\"\"\n        ECHO say {T} {N}\n        \"\"\"#\n}\n".to_string(),
+        over(
+            "SAY",
+            "SAY_1",
+            "    param \"LOUD\" type=\"bool\" default=#false",
+            "        ECHO loud {LOUD} {N}\n        SAY_1 {args}",
+        ),
+        mac("COOL", "        SET_HEATER_TEMPERATURE HEATER=hotend TARGET=0"),
+        mac("CALLS", "        G28 X\n        LET c=\"G28\"\n        {c} Y\n        {c}_BASE Z"),
+    ]
+    .concat()
+}
+
+#[test]
+fn an_overridden_command_runs_the_macro_and_the_new_name_the_command() {
+    let cfg = config("override", &overrides());
+    let (m, sim) = up(&cfg, 7);
+    let mut it = Interpreter::default();
+    let mut line = |l: &str| {
+        let r = it.run_line(&m, l, 1);
+        r.map(Option::unwrap_or_default).map_err(|e| e.to_string())
+    };
+    assert_eq!(line("G28_BASE X").unwrap(), "");
+    assert_eq!(line("G28 X Y").unwrap(), "home [X Y]\nhomed true false");
+    assert_eq!(line("N3 g028 ; all").unwrap(), "home []\nhomed true true");
+    assert_eq!(
+        line("CALLS").unwrap(),
+        "home [X]\nhomed true true\nhome [Y]\nhomed true true"
+    );
+    let target = |name: &str| {
+        let t = m.temperatures();
+        t.iter().find(|h| h.name == name).map(|h| h.target)
+    };
+    assert_eq!(line("M104 S50").unwrap(), "second");
+    m.wait_idle().unwrap();
+    assert_eq!(target("hotend"), Some(55.0));
+    line("M104_BASE S45").unwrap();
+    m.wait_idle().unwrap();
+    assert_eq!(target("hotend"), Some(45.0));
+    // What the line writes out replaces the same argument of `{args}`.
+    line("SET_HEATER_TEMPERATURE HEATER=hotend TARGET=60").unwrap();
+    m.wait_idle().unwrap();
+    assert_eq!(target("hotend"), Some(40.0));
+    line("heat_base HEATER=hotend TARGET=0").unwrap();
+    m.wait_idle().unwrap();
+    assert_eq!(target("hotend"), Some(0.0));
+    // A macro may call an override that takes any argument.
+    line("COOL").unwrap();
+    m.wait_idle().unwrap();
+    assert_eq!(target("hotend"), Some(40.0));
+    // The built-in command checks what it is handed.
+    let e = line("G28 Q1").unwrap_err();
+    assert!(
+        e.contains("G28 (") && e.contains("unsupported word `Q`"),
+        "{e}"
+    );
+    // A macro's parameters, with their checks and as values.
+    assert_eq!(
+        line("SAY T=\"a \\\"b; c\" LOUD=true N=2").unwrap(),
+        "loud true 2\nsay a \"b; c 2"
+    );
+    let e = line("SAY").unwrap_err();
+    assert!(e.contains("T is required"), "{e}");
+    let e = line("SAY T=1 Q=1").unwrap_err();
+    assert!(e.contains("unknown parameter `Q`"), "{e}");
+    down(m, sim);
+}
+
+/// The lines of a print file go to the overriding macros too.
+#[test]
+fn a_print_file_calls_the_overriding_macro() {
+    let show = mac(
+        "SHOW",
+        "        ECHO target {printer.heaters.hotend.target}",
+    );
+    let cfg = config("override-job", &(overrides() + &show));
+    let (m, sim) = up(&cfg, 7);
+    let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join("gcode-macros-override-job/p.gcode");
+    std::fs::write(
+        &file,
+        "G28\nM104 S50\nM400\nSHOW\nM104_BASE S45\nM400\nSHOW\nG28_BASE X\n",
+    )
+    .unwrap();
+    let r = Job::open(&file, JobOptions::default())
+        .unwrap()
+        .run(&m, |_| {});
+    assert_eq!(r.status.state, JobState::Done, "{:?}", r.status);
+    let out = r.output.join("\n");
+    assert!(out.contains("home []") && out.contains("second"), "{out}");
+    assert!(
+        out.contains("target 55") && out.contains("target 45"),
+        "{out}"
+    );
+    down(m, sim);
+}

@@ -228,6 +228,9 @@ pub enum Expr {
     Param(usize),
     /// A local by slot (named for the "not set" message).
     Local(usize, String),
+    /// `{args}`: the call's arguments the macro does not declare, written
+    /// out ([`Env::args`]); a string.
+    Args,
     /// Live state.
     State(StateRef),
     /// Unary.
@@ -262,6 +265,10 @@ pub trait Env {
     fn local(&self, slot: usize) -> Option<Value>;
     /// Live state (an error: the value is absent).
     fn state(&self, r: &StateRef) -> Result<Value, String>;
+    /// The call's arguments the macro does not declare itself (`{args}`).
+    fn args(&self) -> &[super::line::Arg] {
+        &[]
+    }
 }
 
 /// A load error inside an expression: the character column (0-based, in
@@ -741,7 +748,7 @@ impl Expr {
     pub fn locals(&self, f: &mut dyn FnMut(usize, &str)) {
         match self {
             Expr::Local(slot, name) => f(*slot, name),
-            Expr::Const(_) | Expr::Param(_) | Expr::State(_) => {}
+            Expr::Const(_) | Expr::Param(_) | Expr::Args | Expr::State(_) => {}
             Expr::Unary(_, a) => a.locals(f),
             Expr::Binary(_, a, b) => {
                 a.locals(f);
@@ -775,6 +782,7 @@ impl Expr {
         match self {
             Expr::Const(v) => Ok(v.clone()),
             Expr::Param(i) => Ok(env.param(*i)),
+            Expr::Args => Ok(Value::Str(super::line::args_text(env.args()))),
             Expr::Local(s, name) => env
                 .local(*s)
                 .ok_or_else(|| format!("local `{name}` is read before any LET set it")),
