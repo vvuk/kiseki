@@ -862,15 +862,16 @@ The ssh host below (`bigfoot`, the Trident's CM5) is an example; the scripts
 take any host and hard-code none.
 
 **Deploy** (`scripts/deploy.sh HOST [PRINTER.kdl]`, `--help` for the
-switches): cross-builds `ks-printer`, `ks`, `ks-tui`,
-`ks-gui`, `ks-device` and `ks-fw` (release), builds the firmware image
-of every device of the config (`cargo fw build --config PRINTER.kdl --device NAME
---out`; the device names come from the config loader, through `cargo
-fw plan`'s list of devices, so includes and `remove` count), builds the
+switches): cross-builds `ks-printer`, `ks`, `ks-tui`, `ks-gui`,
+`ks-device` and `ks-fw` (release), builds the firmware image of every
+device of the config (`cargo fw build --config PRINTER.kdl --device NAME
+--out DIR`; the devices come from `cargo fw plan` of the config, which
+skips one without firmware, such as a process of the host), builds the
 web app (`web/dist`; the daemon serves it from files, found next to its
 binary, so it is copied) and copies all of it with `configs/` to
-`HOST:~/kiseki-dev/<id>/`. The config must be under `configs/` (only that is
-copied); a relative path is taken from the directory the script is run in.
+`HOST:~/kiseki-dev/<id>/`. The config must be under `configs/` (only
+that is copied); a relative path is taken from the directory the script
+is run in.
 
 ```
 ~/kiseki-dev/<id>/bin/            the six host programs

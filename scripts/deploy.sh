@@ -25,7 +25,9 @@ usage: scripts/deploy.sh HOST [PRINTER.kdl] [options]
   HOST          ssh host of the printer's computer
   PRINTER.kdl   a printer config: the firmware image of each of its devices is
                 built (cargo fw build --config PRINTER.kdl --device NAME) and deployed
-                under fw/ (none without a config); it must be under configs/
+                under fw/ (none without a config; a device with no firmware,
+                simulated or a process of the host, is skipped); it must
+                be under configs/
 
 options:
   --no-build    deploy the host programs and web/dist already built (firmware
@@ -129,16 +131,15 @@ else
     id=nojj-$(date +%Y%m%d-%H%M%S)
 fi
 
-# The config's devices, from the config loader itself (includes, `remove`,
-# comments): cargo fw names them when asked for a device that cannot
-# exist.
+# The config's devices with firmware, from cargo fw's plan of them all; it
+# skips one without (a process of the host). A config error ends the deploy
+# here, before the long builds.
 devices=
 if [ -n "$config" ] && [ -n "$fw" ]; then
-    out=$(NO_COLOR=1 cargo fw plan --config "$config" --device / 2>&1 || true)
-    # The `error: ` prefix is gone (K-733): match the line itself, so the
-    # parser does not depend on the prefix.
-    devices=$(printf '%s\n' "$out" | sed -n 's/.*no device `\/` in .*devices: //p' | tr -d ',')
+    out=$(NO_COLOR=1 cargo fw plan --config "$config")
+    devices=$(printf '%s\n' "$out" | sed -n 's/^device \(.*\) ([0-9]* of [0-9]*): board .*/\1/p')
     [ -n "$devices" ] || { printf 'deploy: cannot list the devices of %s:\n%s\n' "$config" "$out" >&2; exit 2; }
+    printf '%s\n' "$out" | sed -n 's/^device \(.*\) ([0-9]* of [0-9]*): skipped: .*/== no firmware for device \1: skipped/p'
 fi
 
 if [ -n "$build" ]; then
@@ -158,7 +159,9 @@ done
 
 for d in $devices; do
     # Also under --no-build: cargo fw build is the only way to the image of
-    # a config's device, and it rebuilds nothing that is up to date.
+    # a config's device, and it rebuilds nothing that is up to date. One
+    # device at a time: ks-fw and the daemon find a deployed image by the
+    # name --device gives it, <printer>-<device>.elf.
     echo "== firmware: $config --device $d"
     cargo fw build --config "$config" --device "$d" --out "$stage/fw"
 done

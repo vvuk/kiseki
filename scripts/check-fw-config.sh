@@ -169,10 +169,11 @@ bfw --config configs/machines/clawcar.kdl --device main
 bfw --config configs/machines/clawcar.kdl --device toolhead
 bfw --config configs/machines/skr-pico-bench.kdl --device main
 
-# scripts/deploy.sh reads a config's device list from this refusal (K-733:
-# the line lost its `error: ` prefix and the parser stopped matching).
-step sh -c 'out=$(NO_COLOR=1 '"$KS_FW"' plan --config configs/machines/bigfoot.kdl --device / 2>&1 || true);
-    [ "$(printf "%s\n" "$out" | sed -n "s/.*devices: //p" | tr -d ,)" = "main tool" ]'
+# scripts/deploy.sh reads the devices to build from this plan's lines; a
+# process of the host (clawcar's `host`) is skipped.
+step sh -c 'out=$(NO_COLOR=1 '"$KS_FW"' plan --config configs/machines/clawcar.kdl);
+    [ "$(printf "%s\n" "$out" | sed -n "s/^device \(.*\) ([0-9]* of [0-9]*): board .*/\1/p" | xargs)" = "main toolhead" ] &&
+    printf "%s\n" "$out" | grep -q "^device host (3 of 3): skipped: "'
 
 # The SPI bus option: only from an `spi-bus` declaration (none in the repo's
 # real configs).
