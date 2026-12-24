@@ -636,6 +636,46 @@ fn heater_results_are_saved_kept_and_applied() {
     assert_eq!(r1.outcome, ReloadOutcome::Unchanged, "{r1:?}");
     assert_eq!(last()[0].gains, Some(HeaterGains::Aggressive));
 
+    // Editing the control the saved one overrides: a note says so, and the
+    // session (homing, a heater's target) stays.
+    c.call(Call::MachineHome(kiseki_api::HomeParams {
+        axes: vec!["x".into(), "y".into()],
+    }))
+    .unwrap();
+    c.call(set(50.0)).unwrap();
+    let config = dir.join("p.kdl");
+    let text = std::fs::read_to_string(&config).unwrap();
+    let was = "control \"bang-bang\" { hysteresis 2; }";
+    assert!(text.contains(was));
+    let warned_at = || {
+        let errors = c.state().unwrap().config.errors;
+        let w = errors.iter().find(|e| e.contains("beta-only")).unwrap();
+        let line = w.split("p.kdl:").nth(1).unwrap().split(':').next();
+        line.unwrap().parse::<usize>().unwrap()
+    };
+    let was_at = warned_at();
+    let text = format!("// a line more\n{text}");
+    let edited = text.replacen(
+        was,
+        "// mine\n    control \"bang-bang\" { hysteresis 2.25; }",
+        1,
+    );
+    std::fs::write(&config, edited).unwrap();
+    let r1: ReloadResult = call_ok(&c, Call::ConfigReload);
+    assert_eq!(r1.outcome, ReloadOutcome::Unchanged, "{r1:?}");
+    assert!(
+        r1.output.iter().any(|l| l.starts_with("note: ")
+            && l.contains("`control` of heater \"hotend\"")
+            && l.contains("p.saved-data.kdl:")),
+        "{r1:?}"
+    );
+    let d = c.state().unwrap();
+    assert_eq!(d.machine.unwrap().homed, [true, true, false]);
+    assert!(d.heaters.iter().any(|h| h.target == 50.0));
+    // The warnings the state shows name the lines as they are now.
+    assert_eq!(warned_at(), was_at + 1);
+    c.call(set(0.0)).unwrap();
+
     // A run that is aborted is the latest: no older result is applied, and
     // the file stays.
     subscribe_events(&c);

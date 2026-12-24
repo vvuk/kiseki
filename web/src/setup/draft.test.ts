@@ -243,6 +243,17 @@ describe('save and apply', () => {
     expect(d.dirty).toBe(false);
   });
 
+  it('shows what the saved data overrides', () => {
+    const note = 'note: p.kdl:3: `control` of heater "hotend" is overridden by the saved data';
+    const text = (outcome: 'reloaded' | 'unchanged', output: string[]) =>
+      outcomeText({ kind: 'applied', result: {} as never, reload: { outcome, errors: [], output, machine: null, diagnostics: [] } });
+    for (const outcome of ['reloaded', 'unchanged'] as const) {
+      expect(text(outcome, ['session ended', note])?.text).toContain(note);
+      expect(text(outcome, ['session ended', note])?.tone).toBe('warn');
+      expect(text(outcome, ['session ended'])?.tone).toBe('ok');
+    }
+  });
+
   it('reports a refusal while printing', async () => {
     const api = mock('ok', 'printing');
     const d = await opened(api);

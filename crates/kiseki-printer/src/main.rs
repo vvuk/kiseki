@@ -1893,6 +1893,7 @@ fn check(o: &Opts) -> i32 {
                     errln!("note: {n}");
                 }
             }
+            show_overridden(&cfg);
             out!("{}", cfg.summary());
             check_buildable(&cfg, o.sim)
         }
@@ -1900,6 +1901,16 @@ fn check(o: &Opts) -> i32 {
             show_diagnostics(&e.0, kiseki_term::Level::Error);
             oneshot::EXIT_FAILED
         }
+    }
+}
+
+/// `check`'s notes on the config's values that the saved data overrides.
+fn show_overridden(cfg: &PrinterConfig) {
+    if !cfg.overridden.is_empty() {
+        errln!();
+    }
+    for n in &cfg.overridden {
+        errln!("note: {n}");
     }
 }
 
@@ -1943,6 +1954,7 @@ fn check_effective(o: &Opts) -> i32 {
     match load_config(&o.config, &o.board_dirs, &o.include_dirs, o.sim) {
         Ok(cfg) => {
             show_diagnostics(&cfg.warnings, kiseki_term::Level::Warning);
+            show_overridden(&cfg);
             check_buildable(&cfg, o.sim)
         }
         Err(e) => {

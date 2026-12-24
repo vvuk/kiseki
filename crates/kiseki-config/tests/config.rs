@@ -7489,6 +7489,92 @@ fn a_saved_shaper_replaces_the_config_s() {
     );
 }
 
+/// The saved data's values that replace others of the config are named
+/// with both places, never quoted; what it repeats, adds, or leaves is
+/// not. The value not used is not checked, so it cannot stop a load.
+#[test]
+fn a_config_value_the_saved_data_overrides_is_noted() {
+    let fixture =
+        std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini-test-fixture.kdl"))
+            .unwrap();
+    let was = "control \"bang-bang\" { hysteresis 2; }";
+    let at = 1 + fixture[..fixture.find(was).unwrap()].matches('\n').count();
+    // The notes with `control` in the config and `saved` in the saved data.
+    let notes = |control: &str, saved: &str| {
+        let c = load(
+            "overridden",
+            &[
+                ("p.kdl", &fixture.replacen(was, control, 1)),
+                ("p.saved-data.kdl", &format!("format-version 1\n{saved}\n")),
+            ],
+        )
+        .unwrap();
+        assert!(!c.warnings.iter().any(|w| w.message.contains("overridden")));
+        c.overridden
+    };
+    let heater = |control: &str| {
+        format!("heater \"hotend\" {{\n    depends-on heater \"hotend\"\n    {control}\n}}")
+    };
+    let model = "control \"model\" { gain 607; time-constant 230; dead-time 1.7; }";
+    let pid = "control \"pid\" { kp 0.5; ki 0.01; kd 1; }";
+
+    // Another kind; the same kind; the same kind, out of range.
+    for own in [
+        was,
+        "control \"model\" { gain 500; time-constant 230; dead-time 1.7; response 33; }",
+        "control \"model\" { gain 99999; time-constant 230; dead-time 1.7; }",
+    ] {
+        let n = notes(own, &heater(model));
+        assert_eq!(n.len(), 1, "{own}: {n:?}");
+        assert!(
+            n[0].contains(&format!("p.kdl:{at}: `control` of heater \"hotend\""))
+                && n[0].contains("(p.saved-data.kdl:4)"),
+            "{n:?}"
+        );
+        assert!(!n[0].contains("gain") && !n[0].contains("607"), "{n:?}");
+    }
+    assert_eq!(notes(pid, &heater(model)).len(), 1);
+    // The same values (`1` is `1.0`), with a child of the config's own the
+    // saved data does not write; only an addition; nothing in the config.
+    let same = "control \"model\" { gain 607.0; time-constant 230; dead-time 1.7; response 33; }";
+    let none: [String; 0] = [];
+    assert_eq!(notes(same, &heater(model)), none);
+    assert_eq!(
+        notes(model, &heater("control \"model\" { response 33; }")),
+        none
+    );
+    assert_eq!(notes("", &heater(model)), none);
+    assert_eq!(
+        notes(was, "axis \"x\" { input-shaper \"mzv\" frequency=40; }"),
+        none
+    );
+    assert_eq!(
+        notes(
+            model,
+            &heater(
+                "remove control; control \"model\" { gain 607; time-constant 230; dead-time 1.7; }"
+            )
+        ),
+        none
+    );
+    // A part taken out of a value is an override of it.
+    let part = heater("control \"model\" { remove response; }");
+    assert_eq!(notes(same, &part).len(), 1);
+    // A block `depends-on` skips overrides nothing.
+    let skipped = heater(model).replace("depends-on heater \"hotend\"", "depends-on heater \"x\"");
+    assert_eq!(notes(was, &skipped), none);
+
+    // Not only calibrations: any value, here a property and a child.
+    let n = notes(
+        was,
+        "heater \"hotend\" sensor=\"main:TH0\" output=\"main:HB\"\nheater \"bed\" output=\"main:HE0\" { max-target 90; }",
+    );
+    assert_eq!(n.len(), 3, "{n:?}");
+    assert!(n[0].contains("`output=` of heater \"hotend\""), "{n:?}");
+    assert!(n[1].contains("`output=` of heater \"bed\""), "{n:?}");
+    assert!(n[2].contains("`max-target` of heater \"bed\""), "{n:?}");
+}
+
 /// A control of another kind has nothing of the earlier one to remove: a
 /// `remove` of its child is an error, `remove control` before it is not.
 #[test]

@@ -1432,6 +1432,10 @@ pub struct PrinterConfig {
     pub plugins: Vec<plugin::PluginConfig>,
     /// Problems that do not stop the config from working.
     pub warnings: Vec<Diagnostic>,
+    /// The values of the config that its saved data overrides, a line each
+    /// (`docs/config.md`, "Saved data"). Not warnings: this is how a saved
+    /// calibration works, and must not be repeated at every start.
+    pub overridden: Vec<String>,
     /// The test-only kinematics' options when a test installed it
     /// (`kinematics::testing::install`); `None`: the preset's.
     #[cfg(any(test, feature = "test-kinematics"))]
@@ -1594,9 +1598,10 @@ impl PrinterConfig {
     pub fn load(path: impl AsRef<Path>, opts: &LoadOptions) -> Result<PrinterConfig, Error> {
         let path = path.as_ref();
         check_dirs(path, opts)?;
-        let (items, warnings) = resolve(path, parse::Mode::Full, opts)?;
+        let (items, warnings, overridden) = resolve(path, parse::Mode::Full, opts)?;
         let mut cfg = build(path, items, opts)?;
         cfg.warnings.splice(0..0, warnings);
+        cfg.overridden = overridden;
         Ok(cfg)
     }
 
@@ -1680,7 +1685,7 @@ impl PrinterConfig {
     ) -> Result<FirmwareView, Error> {
         let path = path.as_ref();
         check_dirs(path, opts)?;
-        let (items, _warnings) = resolve(path, parse::Mode::Firmware, opts)?;
+        let (items, ..) = resolve(path, parse::Mode::Firmware, opts)?;
         build_firmware(path, items, opts, false)
     }
 
@@ -1733,7 +1738,7 @@ impl PrinterConfig {
         if !errors.is_empty() {
             return Err(Error(errors));
         }
-        let (items, _warnings) = merge_and_parse(
+        let (items, ..) = merge_and_parse(
             map,
             file_layers,
             None,
@@ -1792,7 +1797,7 @@ impl PrinterConfig {
         let saved = read_saved_data(path, &opts.overrides, &mut map)?;
         let has_saved = saved.is_some();
         let mut ctx = Ctx::with_map(map.clone());
-        let merged = merge_all(&mut ctx, layers, saved, "the included files");
+        let (merged, _) = merge_all(&mut ctx, layers, saved, "the included files");
         if !ctx.errors.is_empty() {
             return Err(Error(ctx.errors));
         }
@@ -2236,15 +2241,16 @@ fn check_dirs(path: &Path, opts: &LoadOptions) -> Result<(), Error> {
 
 // ------------------------------------------------------------------ includes
 
+/// A config's items, the layering's warnings, and the notes on what the
+/// saved data overrides.
+type Resolved = (Vec<Item>, Vec<Diagnostic>, Vec<String>);
+
 /// Load `path` and its includes: each file read and checked alone
 /// ([`parse::file_head`]), the trees merged in include order
 /// (`kiseki_kdl::merge_layer`), then the typed parse once on the merged
-/// document. Returns the items and the layering's warnings.
-fn resolve(
-    path: &Path,
-    mode: parse::Mode,
-    opts: &LoadOptions,
-) -> Result<(Vec<Item>, Vec<Diagnostic>), Error> {
+/// document. Returns the items, the layering's warnings and the notes on
+/// what the saved data overrides.
+fn resolve(path: &Path, mode: parse::Mode, opts: &LoadOptions) -> Result<Resolved, Error> {
     let mut map = kiseki_kdl::SourceMap::new();
     let mut layers = Vec::new();
     read_files(
@@ -2339,20 +2345,26 @@ fn in_device(layer: Vec<kiseki_kdl::kdl::KdlNode>, device: &str) -> Vec<kiseki_k
 }
 
 /// Merge `layers`, then the saved data `saved` (last), into one tree.
+/// Also the notes on what the saved data overrides
+/// (`saved_data::overridden`).
 fn merge_all(
     ctx: &mut Ctx<'_>,
     layers: Vec<Vec<kiseki_kdl::kdl::KdlNode>>,
     saved: Option<Vec<kiseki_kdl::kdl::KdlNode>>,
     below: &str,
-) -> Vec<kiseki_kdl::kdl::KdlNode> {
+) -> (Vec<kiseki_kdl::kdl::KdlNode>, Vec<String>) {
     let mut merged = Vec::new();
+    let mut overridden = Vec::new();
     for layer in layers {
         kiseki_kdl::merge_layer(ctx, &parse::MERGE_RULES, &mut merged, layer, below);
     }
     if let Some(layer) = saved {
+        let own = merged.clone();
+        let from = layer.first().map_or(usize::MAX, |n| n.span().offset());
         kiseki_kdl::merge_layer(ctx, &parse::MERGE_RULES, &mut merged, layer, BELOW_SAVED);
+        overridden = saved_data::overridden(ctx, &parse::MERGE_RULES, &own, &merged, from);
     }
-    merged
+    (merged, overridden)
 }
 
 fn merge_and_parse(
@@ -2361,15 +2373,15 @@ fn merge_and_parse(
     saved: Option<Vec<kiseki_kdl::kdl::KdlNode>>,
     mode: parse::Mode,
     below: &str,
-) -> Result<(Vec<Item>, Vec<Diagnostic>), Error> {
+) -> Result<Resolved, Error> {
     let mut ctx = Ctx::with_map(map);
-    let merged = merge_all(&mut ctx, layers, saved, below);
+    let (merged, overridden) = merge_all(&mut ctx, layers, saved, below);
     if !ctx.errors.is_empty() {
         return Err(Error(ctx.errors));
     }
     let items = parse::parse_items(&mut ctx, &merged, mode);
     if ctx.errors.is_empty() {
-        Ok((items, ctx.warnings))
+        Ok((items, ctx.warnings, overridden))
     } else {
         Err(Error(ctx.errors))
     }
@@ -5914,6 +5926,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         macros: macros::Macros::default(),
         plugins: raw_plugins,
         warnings,
+        overridden: Vec::new(),
         #[cfg(any(test, feature = "test-kinematics"))]
         test_kinematics: None,
     };

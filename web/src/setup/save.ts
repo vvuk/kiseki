@@ -146,6 +146,13 @@ export function outcomeText(o: SaveOutcome): { text: string; tone: 'ok' | 'warn'
       return { text: `Saved, not applied: ${o.error.message}`, tone: 'fault' };
     case 'applied': {
       const r = o.reload;
+      // What the saved data overrides: the edit may have had no effect.
+      const notes = r.output.filter((l) => l.startsWith('note: '));
+      if (notes.length && r.outcome !== 'invalid')
+        return {
+          text: `Saved${r.outcome === 'reloaded' ? ' and applied: the printer is coming up with the new config' : '; the config is unchanged, so nothing was reloaded'}. ${notes.join('; ')}`,
+          tone: 'warn',
+        };
       if (r.outcome === 'reloaded') return { text: 'Saved and applied: the printer is coming up with the new config.', tone: 'ok' };
       if (r.outcome === 'unchanged') return { text: 'Saved; the config is unchanged, so nothing was reloaded.', tone: 'ok' };
       return { text: `Saved, but the config does not load: the old session runs on. ${r.errors.slice(0, 3).join('; ')}`, tone: 'fault' };

@@ -154,7 +154,9 @@ The eddy probe's calibration, the load cell's delay, a heater's model or
 PID gains and an applied input shaper are saved this way. A heater's
 `control` or an axis' `input-shaper` that you later change in your own
 file has no effect while the saved data holds one: delete that block from
-the saved data first, then run `ks reload`. The
+the saved data first, then run `ks reload`. `ks-printer check` and `ks
+reload` print a note for each value of your files that the saved data
+overrides, with the line of both. The
 reference describes the file under "Saved data" in
 [`docs/config.md`](../config.md).
 

@@ -1733,7 +1733,8 @@ pub struct EstopResult {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ReloadOutcome {
-    /// The file loads and equals the running config: nothing happened.
+    /// The file loads and its settings equal the running config's (text
+    /// may have moved): the session goes on.
     Unchanged,
     /// The file does not load: `errors` says why; the running session (if
     /// any) is untouched.
@@ -1751,7 +1752,8 @@ pub struct ReloadResult {
     /// The diagnostics when `invalid`; the new config's warnings when
     /// `reloaded`.
     pub errors: Vec<String>,
-    /// What was done, for people.
+    /// What was done, for people. First, when the file loads, a line
+    /// starting `note: ` for each value the saved data overrides.
     pub output: Vec<String>,
     /// The machine state afterwards as text; `null` without a machine (no
     /// device, a failed bring-up, the config never loaded).

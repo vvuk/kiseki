@@ -3398,7 +3398,8 @@ fn config_loaded(s: &Shared, warnings: Vec<String>) -> Vec<kiseki_api::setup::Di
 
 /// Whether two loaded configs are the same printer: compared through
 /// `Debug` (`PrinterConfig` has no `PartialEq`), without what only
-/// diagnostics use: the warnings and the positions, which move with comments, blank lines and the length of a
+/// diagnostics use: the warnings, the notes on overridden values, and the
+/// positions, which move with comments, blank lines and the length of a
 /// value (each `Origin` and `Spots`, and the board files' `origins` maps,
 /// `HashMap`s whose order differs between two loads). A macro's line
 /// numbers do count: the running machine reports them. Errs
@@ -3408,6 +3409,7 @@ fn same_config(a: &PrinterConfig, b: &PrinterConfig) -> bool {
     let text = |c: &PrinterConfig| {
         let mut c = c.clone();
         c.warnings.clear();
+        c.overridden.clear();
         without_blocks(&format!("{c:?}"), POSITIONS)
     };
     match (text(a), text(b)) {
@@ -6414,6 +6416,14 @@ impl CommandThread {
             .iter()
             .map(|w| w.to_string().replace(": error: ", ": warning: "))
             .collect();
+        let notes: Vec<String> = new
+            .overridden
+            .iter()
+            .map(|n| format!("note: {n}"))
+            .collect();
+        for n in &notes {
+            s.event(Level::Info, format!("config reload: {n}"));
+        }
         if self.cfg.as_ref().is_some_and(|old| same_config(old, &new)) {
             s.event(Level::Info, "config reload: unchanged");
             // A host that was given up is tried again.
@@ -6422,15 +6432,17 @@ impl CommandThread {
             // warnings the state shows too.
             self.cfg = Some(new);
             config_loaded(&s, warnings);
+            let mut output = notes;
+            output.push("the config is unchanged; nothing done".into());
             return to_value(&ReloadResult {
                 outcome: ReloadOutcome::Unchanged,
                 errors: Vec::new(),
-                output: vec!["the config is unchanged; nothing done".into()],
+                output,
                 machine: machine_text(&s),
                 diagnostics: Vec::new(),
             });
         }
-        let mut output = Vec::new();
+        let mut output = notes;
         if lock(&s.live).machine.is_some() {
             self.end_session();
             output.push("session ended: every device halted, heaters off, motors released".into());

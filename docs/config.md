@@ -381,6 +381,14 @@ probe's map ("Eddy-current probe" below), a load cell's delay, a heater's
 * A heater's `control` and an axis' `input-shaper` in the saved data win
   over the config's. To set one by hand, change it in the saved data, or
   delete its block there and write it in the config.
+* Every value of the config (or its includes) that the saved data replaces
+  with another gets a note naming where each is written:
+  `PrinterConfig::overridden`, printed by `ks-printer check` and returned
+  in the `output` of `config.reload`. It is no warning and stops nothing,
+  the start prints none, and it quotes no value. A value the saved data
+  only adds, repeats, or takes out whole (`remove control`) has no note.
+  The value not used is not checked: a wrong one is an error only when it
+  is used.
 * The block of a heater is `heater "<name>" { depends-on heater "<name>";
   control ... }`, with `depends-on fan "<fan>"` as well when the model was
   measured with one. A `response` in a config's `control "model"` stays in

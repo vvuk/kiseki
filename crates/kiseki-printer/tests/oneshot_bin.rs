@@ -342,6 +342,32 @@ fn exit_codes_of_check_run_print_exec_and_usage() {
     let o = finish(Proc::new(&mut c), 60);
     assert_eq!(o.status.code(), Some(3), "{}", text(&o));
     std::fs::remove_file(&bad).unwrap();
+    // A value the saved data overrides: a note, and the check passes.
+    let over = tmp.0.join("over.kdl");
+    let saved = tmp.0.join("over.saved-data.kdl");
+    let fixture = root().join("configs/printers/ender3-skr-mini-test-fixture.kdl");
+    std::fs::copy(fixture, &over).unwrap();
+    std::fs::write(
+        &saved,
+        "format-version 1\nheater \"hotend\" { control \"pid\" { kp 0.5; ki 0.01; kd 1; }; }\n",
+    )
+    .unwrap();
+    let boards = root().join("configs/boards");
+    let boards = boards.to_str().unwrap();
+    for effective in [&[][..], &["--effective"]] {
+        let mut args = vec!["--board-dir", boards, "check"];
+        args.extend(effective);
+        let o = finish(Proc::new(&mut cmd_with(&over, &tmp, &rt, &args)), 60);
+        assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert!(
+            err.contains("note: ") && err.contains("(over.saved-data.kdl:2)"),
+            "{}",
+            text(&o)
+        );
+    }
+    std::fs::remove_file(&over).unwrap();
+    std::fs::remove_file(&saved).unwrap();
     // A macro body error is a config error with the body's line.
     let badm = tmp.0.join("badm.kdl");
     std::fs::write(

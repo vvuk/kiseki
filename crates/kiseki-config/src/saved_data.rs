@@ -17,6 +17,7 @@
 //! none. The file is written atomically.
 
 use kiseki_kdl::kdl::{KdlDocument, KdlNode, KdlValue};
+use kiseki_kdl::{ChildKind, Ctx, MergeRules};
 use std::path::{Path, PathBuf};
 
 /// The saved-data file of the top-level config `config`:
@@ -261,6 +262,130 @@ pub fn prepare(path: &Path, block: &str) -> Result<Edit, String> {
         path: path.to_path_buf(),
         text: out,
     })
+}
+
+/// One note for each value of the config that the saved data replaced with
+/// another: where the config wrote it and where the saved data sets it.
+/// `own` is the merged tree before the saved data, `merged` the one after
+/// it, `from` the offset the saved data starts at (it is the last file
+/// read). No note quotes a value (it may be a password). What the saved
+/// data only adds, sets to the same, or takes out whole (`remove control`) has
+/// none.
+pub(crate) fn overridden(
+    ctx: &Ctx<'_>,
+    rules: &MergeRules,
+    own: &[KdlNode],
+    merged: &[KdlNode],
+    from: usize,
+) -> Vec<String> {
+    let mut notes = Vec::new();
+    let mut note = |what: String, at: usize, by: usize| {
+        let (at, by) = (ctx.origin(at), ctx.origin(by));
+        let file = by.file.file_name().unwrap_or(by.file.as_os_str());
+        notes.push(format!(
+            "{}:{}: {what} is overridden by the saved data ({}:{}); to use the config's, delete it there",
+            at.file.display(),
+            at.line,
+            file.display(),
+            by.line
+        ));
+    };
+    for o in own {
+        let ty = o.name().value();
+        let key = match rules.kind("", ty) {
+            ChildKind::Keyed => o.get(0),
+            _ => None,
+        };
+        let same = |n: &&KdlNode| n.name().value() == ty && (key.is_none() || n.get(0) == key);
+        let Some(now) = merged.iter().find(same) else {
+            continue;
+        };
+        let id = match key.and_then(|k| k.as_string()) {
+            Some(k) => format!("{ty} {}", crate::quoted(k)),
+            None => ty.to_string(),
+        };
+        // The node's own arguments and properties.
+        let new = |e: &&kiseki_kdl::kdl::KdlEntry| e.span().offset() >= from;
+        if args_differ(o, now)
+            && let Some(e) = now.entries().iter().find(new)
+        {
+            note(format!("`{id}`"), o.span().offset(), e.span().offset());
+        }
+        for e in o.entries() {
+            if let Some(k) = e.name().map(|n| n.value())
+                && let Some(n) = now.entry(k).filter(new)
+                && !same_value(e.value(), n.value())
+            {
+                let what = format!("`{k}=` of {id}");
+                note(what, e.span().offset(), n.span().offset());
+            }
+        }
+        for c in children(o) {
+            let named = |n: &&KdlNode| n.name().value() == c.name().value();
+            if children(now).iter().filter(named).any(|n| !differs(c, n)) {
+                continue;
+            }
+            let by = children(now)
+                .iter()
+                .filter(named)
+                .find(|n| n.get(0) == c.get(0))
+                .or_else(|| children(now).iter().find(named))
+                .and_then(|n| first_from(n, from));
+            if let Some(by) = by {
+                let what = format!("`{}` of {id}", c.name().value());
+                note(what, c.span().offset(), by);
+            }
+        }
+    }
+    notes
+}
+
+fn children(n: &KdlNode) -> &[KdlNode] {
+    n.children().map_or(&[], |c| c.nodes())
+}
+
+/// Whether a value written in `own` is not in `now`, the same node after
+/// the merge. What `now` has beyond `own` does not count.
+fn differs(own: &KdlNode, now: &KdlNode) -> bool {
+    args_differ(own, now)
+        || own.entries().iter().any(|e| {
+            e.name()
+                .is_some_and(|k| !now.get(k.value()).is_some_and(|v| same_value(e.value(), v)))
+        })
+        || children(own).iter().any(|c| {
+            !children(now)
+                .iter()
+                .any(|n| n.name().value() == c.name().value() && !differs(c, n))
+        })
+}
+
+/// Whether the arguments of `own` are not those of `now`.
+fn args_differ(own: &KdlNode, now: &KdlNode) -> bool {
+    let args = |n: &KdlNode| -> Vec<KdlValue> {
+        n.entries()
+            .iter()
+            .filter(|e| e.name().is_none())
+            .map(|e| e.value().clone())
+            .collect()
+    };
+    let (own, now) = (args(own), args(now));
+    !own.is_empty()
+        && (own.len() != now.len() || own.iter().zip(&now).any(|(a, b)| !same_value(a, b)))
+}
+
+/// Equal, `2` and `2.0` included.
+fn same_value(a: &KdlValue, b: &KdlValue) -> bool {
+    let number = |v: &KdlValue| v.as_float().or_else(|| v.as_integer().map(|i| i as f64));
+    a == b || number(a).is_some_and(|x| number(b) == Some(x))
+}
+
+/// The first offset at or after `from` in `n`: what the saved data wrote of
+/// a node merged from it and the config.
+fn first_from(n: &KdlNode, from: usize) -> Option<usize> {
+    std::iter::once(n.span().offset())
+        .chain(n.entries().iter().map(|e| e.span().offset()))
+        .find(|o| *o >= from)
+        .or_else(|| children(n).iter().find_map(|c| first_from(c, from)))
 }
 
 #[cfg(test)]
