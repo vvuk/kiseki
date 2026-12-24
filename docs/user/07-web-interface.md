@@ -392,8 +392,8 @@ says how far that axis is.
    set another frequency range than the config's `resonance-test`, wider
    or narrower, from 5 to 150 Hz, and a strength: how hard it shakes.
    The glide is a slow travel back and forth under the shaking, about
-   40 mm to the side with more room, which keeps friction from holding the
-   head; a glide distance of 0 turns it off. A glide less than 8 times as
+   20 mm to each side of where the axis starts, which keeps friction from
+   holding the head; a glide distance of 0 turns it off. A glide less than 8 times as
    fast as the shaking gives a result that is not offered to apply, with
    the run to do instead. The acceleration limit can only be lowered,
    never raised above the config's (without a `max-accel` there, the

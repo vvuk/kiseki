@@ -39,8 +39,10 @@
 //! middle of `4q` at the full acceleration, and between two turns the
 //! acceleration changes sign over `2q`, at the highest speed: a third of the
 //! time from turn to turn (`6q`), which takes the glide's harmonics from
-//! 5 Hz on below 3 % of its acceleration. It starts at one end of its travel,
-//! at rest, makes an even number of passes and ends there at rest. The chirp
+//! 5 Hz on below 3 % of its acceleration. It starts at rest in the middle of
+//! its travel with half a pass, makes an even number of passes and returns with
+//! half a pass; without the room for that it starts and ends at one end of
+//! its travel ([`Glide::centred`]). The chirp
 //! starts late by what the passes take longer than it, so both end together.
 //! A stop ends each of the two on its own from its own part of the state
 //! ([`glide_stop`]); the tail is their sum, and the accelerations of the two
@@ -136,6 +138,9 @@ pub struct Glide {
     pub distance: f64,
     /// The highest acceleration, at the turns, mm/s².
     pub accel: f64,
+    /// About where it starts, half of `distance` to each side (first the way
+    /// of its sign); else from one end of its travel.
+    pub centred: bool,
 }
 
 impl Glide {
@@ -163,33 +168,62 @@ impl Glide {
         2.5 * self.accel * self.unit()
     }
 
-    /// The knots `(t, a)` of `passes` passes (an even number returns to the
-    /// start). The first and the last ramp take `q` and the full
-    /// acceleration next to them `3/2 q`, so that the passes between have
-    /// the speed of the design; the start lies `A q² / 24` outside the turn.
-    fn knots(&self, passes: usize) -> Vec<(f64, f64)> {
-        let q = self.unit();
-        let mut a = self.accel.copysign(self.distance);
-        let mut u = 1.0;
-        let mut out = vec![(0.0, 0.0), (q, a)];
-        for i in 0..passes {
-            u += if i == 0 { 1.5 } else { 4.0 };
-            out.push((u * q, a));
-            u += 2.0;
-            a = -a;
-            out.push((u * q, a));
+    /// The unit of the first and the last pass, which are half as long when the
+    /// glide is about its start.
+    fn end_unit(&self) -> f64 {
+        if self.centred {
+            self.unit() / std::f64::consts::SQRT_2
+        } else {
+            self.unit()
         }
-        out.push(((u + 1.5) * q, a));
-        out.push(((u + 2.5) * q, 0.0));
+    }
+
+    /// The knots `(t, a)` of `passes` passes (an even number returns to the
+    /// start). With `e` = [`Self::end_unit`], the first and the last ramp take
+    /// `e` and the full acceleration next to them `3/2 e`, so that the passes
+    /// between have the speed of the design; the start lies `A e² / 24`
+    /// further from the first turn than the pass is long. A centred glide has
+    /// two half passes more, the first and the last; the last is the first
+    /// played backwards, so it ends exactly where it starts.
+    fn knots(&self, passes: usize) -> Vec<(f64, f64)> {
+        let (q, e) = (self.unit(), self.end_unit());
+        let mut a = self.accel.copysign(self.distance);
+        let strokes = passes + 2 * usize::from(self.centred);
+        let unit = |i: usize| {
+            if i == 0 || i + 1 == strokes { e } else { q }
+        };
+        let mut t = e;
+        let mut out = vec![(0.0, 0.0), (t, a)];
+        for i in 0..strokes {
+            // From the turn before (2 units, 3/2 from the first ramp) to the
+            // change of sign, and that.
+            t += if i == 0 {
+                1.5 * e
+            } else {
+                2.0 * unit(i - 1) + 2.0 * unit(i)
+            };
+            out.push((t, a));
+            t += 2.0 * unit(i);
+            a = -a;
+            out.push((t, a));
+        }
+        out.push((t + 1.5 * e, a));
+        out.push((t + 2.5 * e, 0.0));
         out
     }
 
     /// The fewest passes, an even number, that take at least `t` s; what
-    /// they take ([`Self::knots`]: `6q` each, and `q`).
+    /// they take ([`Self::knots`]: `6q` each, and `q`; two half passes more
+    /// when centred).
     fn passes(&self, t: f64) -> (usize, f64) {
         let q = self.unit();
-        let n = ((t / q - 1.0) / 12.0).ceil().max(1.0) as usize * 2;
-        (n, (6.0 * n as f64 + 1.0) * q)
+        let ends = if self.centred {
+            13.0 * self.end_unit()
+        } else {
+            q
+        };
+        let n = ((t - ends) / (12.0 * q)).ceil().max(1.0) as usize * 2;
+        (n, 6.0 * n as f64 * q + ends)
     }
 }
 
@@ -804,8 +838,9 @@ pub struct Plan {
     pub a_cap: f64,
     /// Acceleration per frequency, mm/s² per Hz.
     pub slope: f64,
-    /// The glide (`distance` above 0), `None` without one. It goes towards
-    /// the side of the axis with more room, or the other if only that fits.
+    /// The glide (`distance` above 0), `None` without one. It goes about the
+    /// position, or where that does not fit towards the side of the axis with
+    /// more room, or the other if only that fits (`centred` is not read).
     pub glide: Option<Glide>,
     /// Where the cap was set (for the message).
     pub a_cap_from: String,
@@ -1072,21 +1107,30 @@ enum Misfit {
     Room((f64, f64)),
 }
 
-/// The schedule for `p` with this glide (either way; first where there is
-/// more room) and everything it needs, or what it goes beyond; the outer
-/// error is a refusal that neither the place nor the glide changes.
-fn attempt(p: &Plan, glide: Option<Glide>) -> Result<Result<Checked, Misfit>, String> {
-    let Some(g) = glide else {
-        return check(p, Schedule::sweep(p.band, p.a_cap, p.slope)?);
-    };
+/// The ways to lay the glide, the preferred one first: about the position,
+/// towards the side with more room, towards the other.
+fn placed(p: &Plan, g: &Glide) -> [Glide; 3] {
     let up = if p.max - p.position >= p.position - p.min {
         g.distance
     } else {
         -g.distance
     };
+    [(up, true), (up, false), (-up, false)].map(|(distance, centred)| Glide {
+        distance,
+        centred,
+        ..*g
+    })
+}
+
+/// The schedule for `p` with this glide (the first of [`placed`] that fits)
+/// and everything it needs, or what it goes beyond; the outer error is a
+/// refusal that neither the place nor the glide changes.
+fn attempt(p: &Plan, glide: Option<Glide>) -> Result<Result<Checked, Misfit>, String> {
+    let Some(g) = glide else {
+        return check(p, Schedule::sweep(p.band, p.a_cap, p.slope)?);
+    };
     let mut first = None;
-    for distance in [up, -up] {
-        let g = Glide { distance, ..g };
+    for g in placed(p, &g) {
         match check(p, Schedule::gliding(p.band, p.a_cap, p.slope, &g)?)? {
             Ok(c) => return Ok(Ok(c)),
             Err(m) => {
@@ -1293,12 +1337,11 @@ fn glide_misfit(p: &Plan, g: &Glide, misfit: &Misfit) -> String {
         ),
         Misfit::Steps(why) => why.clone(),
         Misfit::Room((lo, hi)) => {
-            // Where it does fit: the nearest place, for either direction.
+            // Where it does fit: the nearest place, for each way to lay it.
             let margin = travel_margin(p.slope);
-            let near = [g.distance, -g.distance]
+            let near = placed(p, g)
                 .into_iter()
-                .filter_map(|distance| {
-                    let g = Glide { distance, ..*g };
+                .filter_map(|g| {
                     let s = Schedule::gliding(p.band, p.a_cap, p.slope, &g).ok()?;
                     let (e, b) = (s.extent(), s.stop_bounds().extent);
                     let from = up(p.min - e.0.min(b.0) + margin);

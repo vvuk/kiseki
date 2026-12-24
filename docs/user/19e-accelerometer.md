@@ -111,10 +111,11 @@ Home the axis you want to measure, move the toolhead to the middle of the
 bed, and raise Z well clear of the bed. Only the measured axis has to be
 homed. Nothing checks Z for you.
 
-With the default glide the measured axis travels about 40 mm to one side
-of where it starts, the side with more room, and a few millimetres to the
-other. It needs about 46 mm in all, margins included. From the middle, an
-axis of 90 mm is long enough. Keep that path clear.
+With the default glide the measured axis travels about 20 mm to each side
+of where it starts, up to 25 mm with the shaking and the margins. Near an
+end of the axis, where that has no room, it travels the whole 40 mm to the
+side with more room instead. It needs about 46 mm in all. Keep that path
+clear.
 
 First ask what the measurement would do. This moves nothing:
 
@@ -123,8 +124,8 @@ ks resonance check x
 ```
 
 ```text
-X: sweep 5 to 130 Hz in 63.3 s at 75 mm/s² per Hz, up to 6000 mm/s², gliding 40 mm at 400 mm/s², accelerometer `toolhead` on `tool` at 1600 Hz (answered, chip id 0xe5)
-travel -3.46 to +40.20 mm from 150.00 and peak 129.2 mm/s (a stop at any moment included), 270 of 762 segments/s, smallest lobe 1.10 microsteps
+X: sweep 5 to 130 Hz in 62.9 s at 75 mm/s² per Hz, up to 6000 mm/s², gliding 40 mm at 400 mm/s², accelerometer `toolhead` on `tool` at 1600 Hz (answered, chip id 0xe5)
+travel -23.44 to +20.11 mm from 150.00 and peak 126.9 mm/s (a stop at any moment included), 270 of 762 segments/s, smallest lobe 1.10 microsteps
 ```
 
 A sensor that does not answer is refused here. The travel and the peak

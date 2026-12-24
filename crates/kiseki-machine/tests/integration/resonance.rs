@@ -868,19 +868,21 @@ fn a_run_sets_how_hard_it_shakes() {
 /// The default glide end to end over the default range ([`glides`]).
 #[test]
 fn a_gliding_axis_gives_the_same_mode() {
-    glides((5.0, 130.0), 150.0, 1.0);
+    glides((5.0, 130.0), 150.0, 0.0);
 }
 
 /// The same over short ranges, and near the end of the axis.
 #[test]
 fn a_gliding_axis_gives_the_same_mode_over_short_ranges() {
-    glides((30.0, 60.0), 150.0, 1.0);
-    glides((20.0, 70.0), 250.0, -1.0);
+    glides((30.0, 60.0), 150.0, 0.0);
+    glides((20.0, 70.0), 285.0, -1.0);
 }
 
 /// A sweep of X from `x` finds the mode as it does without the glide; the
-/// axis is back at its start, travelled the glide's distance `towards` the
-/// roomier side and no further than checked; every device kept 100 ms queued.
+/// axis is back at its start, travelled half the glide's distance to each
+/// side (`towards` 0) or, where that has no room, all of it `towards` the
+/// roomier side, and no further than checked; every device kept 100 ms
+/// queued.
 fn glides(band: (f64, f64), x: f64, towards: f64) {
     let r = rig();
     r.m.move_to([Some(x), None, None], 100.0).unwrap();
@@ -905,8 +907,13 @@ fn glides(band: (f64, f64), x: f64, towards: f64) {
         lo >= c.travel.0 - 0.0126 && hi <= c.travel.1 + 0.0126,
         "{lo} {hi} {c:?}"
     );
-    let far = if towards > 0.0 { hi } else { -lo };
-    assert!((38.0..42.5).contains(&far), "{lo} {hi}");
+    if towards == 0.0 {
+        let half = 18.0..24.5;
+        assert!(half.contains(&hi) && half.contains(&-lo), "{lo} {hi}");
+    } else {
+        let far = if towards > 0.0 { hi } else { -lo };
+        assert!((38.0..42.5).contains(&far), "{lo} {hi}");
+    }
     assert!((r.sim.toolhead()[0] - x0).abs() < 1e-9);
     let m = res.result.modes[0];
     eprintln!(

@@ -1812,9 +1812,16 @@ impl Sticky {
     fn sweep(&self, band: (f64, f64), slope: f64, glide: Option<(f64, f64)>) -> Rec {
         let cap = 21_000.0;
         let s = match glide {
-            Some((distance, accel)) => {
-                Schedule::gliding(band, cap, slope, &Glide { distance, accel })
-            }
+            Some((distance, accel)) => Schedule::gliding(
+                band,
+                cap,
+                slope,
+                &Glide {
+                    distance,
+                    accel,
+                    centred: true,
+                },
+            ),
             None => Schedule::sweep(band, cap, slope),
         }
         .unwrap();
@@ -1910,7 +1917,11 @@ fn a_mode_that_falls_with_strength_is_measured_at_that_strength() {
             a.modes[0].frequency
         };
         let (free, stuck) = (at(1e-3), at(5400.0));
-        assert!(rel(stuck, free) < 0.05, "{slope}: {stuck} for {free}");
+        // Above 107 mm/s² per Hz this glide is too slow to be trusted
+        // (`GLIDE_SPEED_SURE`): the head sticks for longer at each turn, and
+        // where the turns fall against the mode moves the result.
+        let most = if slope > 107.0 { 0.08 } else { 0.05 };
+        assert!(rel(stuck, free) < most, "{slope}: {stuck} for {free}");
         assert!(stuck < last - 2.0, "{slope}: {stuck}");
         last = stuck;
     }
@@ -1943,6 +1954,7 @@ fn a_glide_does_not_disturb_the_analysis() {
             let g = Glide {
                 distance,
                 accel: 400.0,
+                centred: true,
             };
             let a = run(Schedule::gliding(band, 6000.0, 75.0, &g).unwrap());
             let (m, n) = (a.modes[0], still.modes[0]);
@@ -2198,7 +2210,11 @@ fn a_trusted_glide_gives_no_far_off_result() {
         worst
     };
     let (distance, accel) = DEFAULT_GLIDE.unwrap();
-    let glide = Glide { distance, accel };
+    let glide = Glide {
+        distance,
+        accel,
+        centred: true,
+    };
     for slope in [75.0, 107.0] {
         assert!(glide.sure(slope));
         let w = worst(slope);

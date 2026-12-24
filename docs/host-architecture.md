@@ -1589,10 +1589,13 @@ knot wherever either has one, so each piece is still one exact cubic.
   of each pass, where the speed is highest. That keeps the harmonics from
   5 Hz on at 3 % of it or less at the defaults. The top speed is
   0.85 `sqrt(distance accel)`, and a pass takes 2.04 `sqrt(distance / accel)`.
-* The glide starts at rest at one end of its travel and goes towards the
-  side of the axis with more room, or the other if only that fits. It makes
-  an even number of passes and ends where it began. The chirp starts late
-  by up to one cycle, so that both end together.
+* The glide starts at rest in the middle of its travel, half of
+  `glide-distance` to each side. Its first and its last pass are half
+  passes, the last being the first played backwards, with an even number of
+  whole passes between, so it ends where it began. Where that has no room,
+  the glide goes all to one side: the one with more room, or the other if
+  only that fits. The chirp starts late by up to one cycle (more
+  for a sweep shorter than the shortest glide), so that both end together.
 * The chirp's cap is the run's less `glide-accel`, so the two together stay
   within it. The one-microstep check is about the chirp alone.
 * A stop ends the two parts separately, each from its own part of the

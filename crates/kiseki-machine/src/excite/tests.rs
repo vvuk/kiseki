@@ -717,6 +717,12 @@ fn the_extremes_fit_the_wire_and_the_mirror_is_bit_exact() {
 const GLIDE: Glide = Glide {
     distance: 40.0,
     accel: 400.0,
+    centred: false,
+};
+
+const CENTRED: Glide = Glide {
+    centred: true,
+    ..GLIDE
 };
 
 /// The glide's own shape: from turn to turn the distance asked for, the
@@ -724,8 +730,13 @@ const GLIDE: Glide = Glide {
 /// where it started at the end, and little left of it from 5 Hz on.
 #[test]
 fn a_glide_has_the_distance_and_speed_asked_for() {
-    for (distance, accel) in [(40.0, 400.0), (-40.0, 400.0), (5.0, 100.0), (200.0, 5000.0)] {
-        let g = Glide { distance, accel };
+    let sizes = [(40.0, 400.0), (-40.0, 400.0), (5.0, 100.0), (200.0, 5000.0)];
+    for (i, (distance, accel)) in sizes.into_iter().chain(sizes).enumerate() {
+        let g = Glide {
+            distance,
+            accel,
+            centred: i >= sizes.len(),
+        };
         let (passes, total) = g.passes(3.0);
         assert!(passes % 2 == 0 && total >= 3.0, "{passes} {total}");
         let k = g.knots(passes);
@@ -747,12 +758,15 @@ fn a_glide_has_the_distance_and_speed_asked_for() {
             }
         }
         assert!(v.abs() < 1e-9 && p.abs() < 1e-9, "{v} {p}");
-        assert_eq!(turns.len(), passes - 1);
+        assert_eq!(turns.len(), passes - 1 + 2 * usize::from(g.centred));
         for w in turns.windows(2) {
             assert!(((w[1] - w[0]).abs() - distance.abs()).abs() < 1e-9);
         }
-        let q = g.unit();
-        assert!((turns[0].abs() - distance.abs() - accel * q * q / 24.0).abs() < 1e-9);
+        // The first turn: a whole pass from the start, or half of one.
+        let e = g.end_unit();
+        let first = if g.centred { distance / 2.0 } else { distance };
+        let past = turns[0] * distance.signum() - first.abs();
+        assert!((past - accel * e * e / 24.0).abs() < 1e-9, "{past}");
         assert!((top - g.speed()).abs() < 1e-9, "{top}");
         assert!((top / (distance.abs() * accel).sqrt() - 0.849).abs() < 1e-3);
     }
@@ -780,10 +794,11 @@ fn a_glide_has_the_distance_and_speed_asked_for() {
 fn a_gliding_sweep_is_the_sum_of_both() {
     for (g, band, slope) in [
         (GLIDE, (5.0, 130.0), 75.0),
+        (CENTRED, (5.0, 130.0), 75.0),
         (
             Glide {
                 distance: -40.0,
-                ..GLIDE
+                ..CENTRED
             },
             (30.0, 60.0),
             150.0,
@@ -792,6 +807,7 @@ fn a_gliding_sweep_is_the_sum_of_both() {
             Glide {
                 distance: 200.0,
                 accel: 100.0,
+                centred: false,
             },
             (5.0, 40.0),
             10.0,
@@ -800,6 +816,7 @@ fn a_gliding_sweep_is_the_sum_of_both() {
             Glide {
                 distance: 40.0,
                 accel: 1500.0,
+                centred: true,
             },
             (5.0, 150.0),
             500.0,
@@ -856,10 +873,17 @@ fn a_stop_from_every_knot_of_a_gliding_sweep_is_within_the_bounds() {
                 if accel > cap / 2.0 {
                     continue;
                 }
-                for (sign, band) in [(1.0, (5.0, 40.0)), (-1.0, (5.0, 40.0)), (1.0, (30.0, 60.0))] {
+                for (sign, band, centred) in [
+                    (1.0, (5.0, 40.0), false),
+                    (-1.0, (5.0, 40.0), false),
+                    (1.0, (30.0, 60.0), false),
+                    (1.0, (5.0, 40.0), true),
+                    (-1.0, (30.0, 60.0), true),
+                ] {
                     let g = Glide {
                         distance: distance * sign,
                         accel,
+                        centred,
                     };
                     let s = Schedule::gliding(band, cap, slope, &g).unwrap();
                     let b = s.stop_bounds();
@@ -942,8 +966,8 @@ fn gliding_plan(slope: f64, g: Option<Glide>) -> Plan {
     }
 }
 
-/// The default run on the default sweep: its figures (documented), from
-/// the middle of a small axis, and towards the roomier side.
+/// The default run on the default sweep: its figures (documented), about
+/// its start, and where that does not fit towards the roomier side.
 #[test]
 fn the_default_glide_fits_a_small_axis_from_its_middle() {
     let mut p = gliding_plan(SLOPE, Some(GLIDE));
@@ -960,11 +984,19 @@ fn the_default_glide_fits_a_small_axis_from_its_middle() {
         c.segment_rate,
         c.stop.longest
     );
-    assert!(c.extent.1 > 40.0 && c.extent.1 - c.extent.0 < 50.0);
+    let about = |e: (f64, f64)| e.0 > -24.5 && e.1 < 24.5 && e.1 - e.0 > 40.0;
+    assert!(about(c.extent), "{:?}", c.extent);
     assert!(c.peak_accel <= 10_000.0);
-    p.position = 70.0;
-    let c = preflight(&p).unwrap();
-    assert!(c.extent.0 < -40.0 && c.extent.1 < 10.0, "{:?}", c.extent);
+    for (position, centred) in [(26.0, true), (94.0, true), (20.0, false), (100.0, false)] {
+        p.position = position;
+        let e = preflight(&p).unwrap().extent;
+        assert_eq!(about(e), centred, "{position}: {e:?}");
+        // Off centre, towards the room.
+        if !centred {
+            let far = if position < 60.0 { e.1 } else { -e.0 };
+            assert!(far > 40.0, "{position}: {e:?}");
+        }
+    }
     // Without a glide nothing changed.
     p.glide = None;
     let c = preflight(&p).unwrap();
@@ -1079,20 +1111,32 @@ fn a_glide_that_is_too_slow_or_turns_too_often_is_refused() {
         (500.0, 40.0, 400.0, "too slow"),
         (500.0, 200.0, 100.0, "too slow"),
     ] {
-        let mut p = gliding_plan(slope, Some(Glide { distance, accel }));
+        let mut p = gliding_plan(
+            slope,
+            Some(Glide {
+                distance,
+                accel,
+                centred: false,
+            }),
+        );
         p.a_cap = 20_000.0;
         let e = preflight(&p).unwrap_err();
         println!("{e}\n");
         assert!(e.contains(want), "{e}");
         if e.contains("glide at least ") {
             let distance = named(&e, "glide at least ");
-            p.glide = Some(Glide { distance, accel });
+            p.glide = Some(Glide {
+                distance,
+                accel,
+                centred: false,
+            });
             (p.min, p.max, p.max_velocity) = (-500.0, 500.0, 2000.0);
             p.motors[0].step_rate = 1e6;
             preflight(&p).unwrap();
             p.glide = Some(Glide {
                 distance: distance - 1.0,
                 accel,
+                centred: false,
             });
             preflight(&p).unwrap_err();
         }
@@ -1105,7 +1149,11 @@ fn a_glide_that_is_too_slow_or_turns_too_often_is_refused() {
                     "by at most "
                 },
             );
-            p.glide = Some(Glide { distance, accel });
+            p.glide = Some(Glide {
+                distance,
+                accel,
+                centred: false,
+            });
             (p.min, p.max, p.max_velocity) = (-500.0, 500.0, 2000.0);
             p.motors[0].step_rate = 1e6;
             preflight(&p).unwrap();

@@ -451,6 +451,7 @@ impl Inner {
             glide: (glide_distance > 0.0).then_some(Glide {
                 distance: glide_distance,
                 accel: glide_accel,
+                centred: true,
             }),
             a_cap_from: a_from,
             config_cap: req.max_accel.map(|_| rt.max_accel),
@@ -556,6 +557,7 @@ impl Inner {
                         / 50.0)
                         .floor()
                         * 50.0,
+                    centred: true,
                 }
                 .speed()
                 .floor()
@@ -713,6 +715,7 @@ fn glide_of(q: &MeasureRequest, cfg: &ResonanceTestConfig) -> Glide {
     Glide {
         distance: q.glide_distance.unwrap_or(cfg.glide_distance),
         accel: q.glide_accel.unwrap_or(cfg.glide_accel),
+        centred: true,
     }
 }
 
@@ -738,6 +741,7 @@ fn faster_glides(
     let had = Glide {
         distance: run.glide_distance,
         accel: run.glide_accel,
+        centred: true,
     };
     let mut runs = vec![(sure_glide(req, now, cfg), false)];
     // A longer glide is faster too.
@@ -800,6 +804,7 @@ fn glide_first(
     let glide = Glide {
         distance: run.glide_distance,
         accel: run.glide_accel,
+        centred: true,
     };
     let times = glide.speed() / (now / 8.0);
     if times >= GLIDE_FAST {
@@ -1428,6 +1433,7 @@ impl Machine {
         let glide = Glide {
             distance: check.glide_distance,
             accel: check.glide_accel,
+            centred: true,
         };
         let advice = if check.glide_distance > 0.0 && !glide.sure(check.accel_per_hz) {
             result.slow_glide = true;
@@ -2104,14 +2110,16 @@ mod shake_tests {
         assert!(
             Glide {
                 distance: 40.0,
-                accel: 400.0
+                accel: 400.0,
+                centred: true
             }
             .sure(107.0)
         );
         assert!(
             !Glide {
                 distance: 40.0,
-                accel: 400.0
+                accel: 400.0,
+                centred: true
             }
             .sure(108.0)
         );
