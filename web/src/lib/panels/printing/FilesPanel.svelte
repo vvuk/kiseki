@@ -28,6 +28,7 @@
   import AskLine from '../../control/AskLine.svelte';
   import { Ask } from '../../control/ask.svelte';
   import LockLine from './LockLine.svelte';
+  import UploadBox, { size } from './UploadBox.svelte';
   import type { PanelProps } from '../types';
 
   let { app, objs, view, options, setOptions }: PanelProps = $props();
@@ -42,14 +43,6 @@
   const why = $derived(reasons(blocked, summary));
   const printWhy = $derived(why.print);
   const ids = $derived({ lock: `${uid}-lock`, print: `${uid}-print`, run: `${uid}-run` });
-
-  /** Bytes in words (binary units, as the daemon's limit). */
-  function size(b: number): string {
-    if (b < 1024) return `${b} B`;
-    if (b < 1024 * 1024) return `${Math.round(b / 1024)} KiB`;
-    if (b < 1024 * 1024 * 1024) return `${(b / 1024 / 1024).toFixed(1)} MiB`;
-    return `${(b / 1024 / 1024 / 1024).toFixed(2)} GiB`;
-  }
 
   // ---- Advanced: sort and search.
   type Sort = 'name' | 'size';
@@ -70,22 +63,15 @@
     setOptions({ ...options, sort: s, desc: s === sort ? !desc : false });
   }
 
-  // ---- Delete and replace: the shared question (the button only arms
-  // it). Delete's target is the file as listed when armed (name and
-  // size): withdrawn when it is gone, changed, becomes the job's file or
-  // the state is not live. Replace's target is the picked or dropped
-  // file: withdrawn when its name becomes the job's file or the state is
-  // not live.
-  type Q = { name: string; size: number; file: File | null };
-  const ask = new Ask<Q>((key, t) => {
-    if (blocked || t.name === files.jobFile) return false;
-    if (key.startsWith('delete:')) return files.list.some((f) => f.name === t.name && f.size === t.size);
-    return true;
-  });
+  // ---- Delete: the shared question (the button only arms it). Its
+  // target is the file as listed when armed (name and size): withdrawn
+  // when it is gone, changed, becomes the job's file or the state is not
+  // live.
+  const ask = new Ask<FileInfo>((_, t) => !blocked && t.name !== files.jobFile && files.list.some((f) => f.name === t.name && f.size === t.size));
   function del(f: FileInfo) {
     if (blocked || f.name === files.jobFile) return;
     if (prefs.confirm('delete')) {
-      ask.arm(`delete:${f.name}`, { name: f.name, size: f.size, file: null });
+      ask.arm(`delete:${f.name}`, { name: f.name, size: f.size });
       return;
     }
     void files.remove(f.name);
@@ -96,38 +82,7 @@
   }
 
   // ---- Upload: the picker, or a file dropped on the panel.
-  let picker = $state<HTMLInputElement | null>(null);
-  let tooBig = $state<string | null>(null);
-  // The failure of this panel's last upload only (an older one, or
-  // another file's, is superseded by it).
-  const uploadFailure = $derived(files.lastUpload === null ? null : (app.failures.find((f) => f.method === `upload ${files.lastUpload}`) ?? null));
-  function offer(f: File | undefined | null) {
-    if (!f || blocked || files.uploading) return;
-    if (ask.key?.startsWith('replace:')) ask.withdraw();
-    tooBig = null;
-    if (f.size > MAX_UPLOAD) {
-      tooBig = `${f.name} is ${size(f.size)}: the daemon takes at most ${size(MAX_UPLOAD)}. Nothing was sent.`;
-      return;
-    }
-    if (files.list.some((x) => x.name === f.name)) {
-      if (f.name === files.jobFile) {
-        tooBig = `${f.name} is the file the job prints: it cannot be replaced now.`;
-        return;
-      }
-      ask.arm(`replace:${f.name}`, { name: f.name, size: f.size, file: f });
-      return;
-    }
-    void files.upload(f, f.name);
-  }
-  function confirmReplace() {
-    const k = ask.key;
-    const q = k?.startsWith('replace:') ? ask.take(k) : null;
-    if (q?.target.file && !blocked && !files.uploading) void files.upload(q.target.file, q.target.name);
-  }
-  function pick() {
-    offer(picker?.files?.[0]);
-    if (picker) picker.value = '';
-  }
+  let box = $state<ReturnType<typeof UploadBox>>();
   let dragging = $state(false);
   const hasFiles = (e: DragEvent) => !!e.dataTransfer && [...e.dataTransfer.types].includes('Files');
   function dragOver(e: DragEvent) {
@@ -145,18 +100,17 @@
     // One file at a time: several dropped are all refused, said so; a
     // folder arrives as a file the browser cannot read.
     if (n > 1) {
-      tooBig = `${n} files were dropped: drop one G-code file at a time. Nothing was sent.`;
+      box?.refuse(`${n} files were dropped: drop one G-code file at a time. Nothing was sent.`);
       return;
     }
     const item = dt?.items?.[0];
     const entry = item && typeof item.webkitGetAsEntry === 'function' ? item.webkitGetAsEntry() : null;
     if (entry?.isDirectory) {
-      tooBig = `${entry.name} is a folder: drop a G-code file. Nothing was sent.`;
+      box?.refuse(`${entry.name} is a folder: drop a G-code file. Nothing was sent.`);
       return;
     }
-    offer(dt?.files?.[0]);
+    box?.offer(dt?.files?.[0]);
   }
-  const pct = $derived(files.progress && files.progress.total > 0 ? Math.min(100, Math.round((files.progress.sent / files.progress.total) * 100)) : 0);
 </script>
 
 <Aside><span>{files.list.length} {files.list.length === 1 ? 'file' : 'files'} · {size(total)}</span></Aside>
@@ -174,10 +128,9 @@
   data-testid="files-panel"
 >
   <div class="row wrap top">
-    <button class="btn sm" disabled={blocked !== null || files.uploading !== null} aria-describedby={blocked ? ids.lock : undefined} title={blocked ?? `Upload a G-code file (at most ${size(MAX_UPLOAD)}); or drop one on this panel`} onclick={() => picker?.click()} data-testid="files-upload">
+    <button class="btn sm" disabled={blocked !== null || files.uploading !== null} aria-describedby={blocked ? ids.lock : undefined} title={blocked ?? `Upload a G-code file (at most ${size(MAX_UPLOAD)}); or drop one on this panel`} onclick={() => box?.pick()} data-testid="files-upload">
       <UploadIcon aria-hidden="true" />Upload
     </button>
-    <input class="sr-only" type="file" accept=".gcode,.gco,.g" bind:this={picker} onchange={pick} tabindex="-1" aria-hidden="true" data-testid="files-picker" />
     {#if !files.served}
       <button class="btn sm ghost" disabled={blocked !== null} aria-describedby={blocked ? ids.lock : undefined} title={blocked ?? 'Read the list again'} onclick={() => files.load()} data-testid="files-refresh"><RefreshIcon aria-hidden="true" />Refresh</button>
     {/if}
@@ -194,22 +147,7 @@
 
   <LockLine reason={blocked} id={ids.lock} testid="files-lock" />
 
-  {#if files.uploading}
-    <div class="up" role="status" data-testid="files-progress">
-      <span class="ell">Uploading {files.uploading}</span>
-      <span class="bar"><span style:width={`${pct}%`}></span></span>
-      <span class="m">{pct}%</span>
-      <button class="btn sm ghost" onclick={() => files.stopUpload()} data-testid="files-stop">Stop</button>
-    </div>
-  {/if}
-  {#if ask.key?.startsWith('replace:') && ask.target}
-    {#key ask.key}
-      <AskLine text={`Replace ${ask.target.name} in the daemon's G-code directory with this ${size(ask.target.size)} file?`} yes="Replace" onyes={confirmReplace} onno={() => ask.withdraw()} testid="files-replace" />
-    {/key}
-  {/if}
-  {#if tooBig}<p class="fielderr" role="alert" data-testid="files-toobig">{tooBig}</p>{/if}
-  {#if uploadFailure}<p class="fielderr" data-testid="files-refused">{uploadFailure.method}: {uploadFailure.message}</p>{/if}
-  {#if files.stopped && !files.uploading}<p class="hint" data-testid="files-stopped">The upload of {files.stopped} was stopped; nothing was kept.</p>{/if}
+  <UploadBox bind:this={box} {files} {blocked} testid="files" />
   {#if printWhy && !blocked && files.list.length}<p class="pp-lockline" id={ids.print} data-testid="files-print-why">Print: {printWhy}</p>{/if}
 
   {#if shown.length}
@@ -338,31 +276,6 @@
   .ic :global(svg) {
     width: 15px;
     height: 15px;
-  }
-  .up {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    font-size: var(--f-sm);
-    color: var(--text-2);
-  }
-  .up .ell {
-    flex: 0 1 auto;
-  }
-  .bar {
-    flex: 1 1 auto;
-    min-width: 40px;
-    height: 6px;
-    border-radius: 999px;
-    background: var(--surface-2);
-    overflow: hidden;
-  }
-  .bar span {
-    display: block;
-    height: 100%;
-    border-radius: 999px;
-    background: var(--accent);
-    transition: width 0.2s;
   }
   .dir {
     overflow-wrap: anywhere;

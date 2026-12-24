@@ -150,7 +150,7 @@ export const PANELS: PanelDef[] = [
     s(4, 5),
     s(4, 8),
     s(3, 4),
-    { daemon: null, job: null, last_job: null, factors: null },
+    { daemon: null, job: null, last_job: null, factors: null, files: null },
     "The job: progress, times, pause, resume, cancel; its report",
   ),
   def2(

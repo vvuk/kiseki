@@ -170,8 +170,9 @@ state they leave. In the web interface, **Cancel** is in the Job panel and
 
 ## Print jobs
 
-You start a print from the web interface's **Files** panel and control it
-from the **Job** panel. `ks` does the same
+You start a print from the web interface's **Files** panel, or upload and
+start one with **Upload & Print…** in the **Job** panel, which also controls
+the running print. `ks` does the same
 [in a terminal](10-ks-tool.md#printing). Print files are kept in `files/` in
 the [data directory](14d-installer.md#the-data-directory), and every printer
 that uses that directory shares them.

@@ -123,7 +123,7 @@ has these nine:
 
 | panel | shows | lets you |
 |---|---|---|
-| **Job** | The file, its progress, elapsed and remaining time, the clock time it finishes, layer, height, speed and flow, and the excluded objects. Without a job, the last one. | Pause, Resume, Cancel. |
+| **Job** | The file, its progress, elapsed and remaining time, the clock time it finishes, layer, height, speed and flow, and the excluded objects. Without a job, the last one. | Pause, Resume, Cancel. Without a job, **Upload & Print…** uploads a G-code file and prints it once it is uploaded. It is not printed if, during the upload, the printer stops being idle, the connection drops or you press the emergency stop on that page. |
 | **Temperatures** | Each heater's temperature, power and target, and the sensors. A hotend, bed or chamber heater has its colour, as the config declares the heater, whatever it is called. | Set a target, turn a heater off, apply a preheat preset (PLA, PETG and ABS to start with; their hotend target goes to each toolhead's heater), All off. |
 | **Live tune** | The Z offset, the speed and flow factors, the part fan. | Move the Z offset down or up by 0.01, 0.05, 0.10 or 0.25 mm a click; set speed, flow and the part fan. |
 | **Toolhead** | The active toolhead by its name and tool number, with its heater's temperature, its part fan and its extruder's steppers; X, Y and Z, each marked when homed. | Jog, home, extrude and retract. An axis the config gives no homing has its Home button disabled. |

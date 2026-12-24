@@ -2,11 +2,11 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// The Files panel's state: the daemon's G-code files (the `files` object
-// while the panel's subscription serves it, else `files.list` on every
-// hello, after an upload or delete and on Refresh), the upload (`PUT
-// /api/files/NAME`, with its progress) and delete, on the app's
-// connection.
+// The state of the Files panel and of the Job panel's upload: the
+// daemon's G-code files (the `files` object while the panel's
+// subscription serves it, else `files.list` on every hello, after an
+// upload or delete and on Refresh), the upload (`PUT /api/files/NAME`,
+// with its progress) and delete, on the app's connection.
 import { FILES_PATH, MAX_UPLOAD, type ApiError, type FileInfo, type UploadResult } from '../api/types';
 import { auth } from '../auth.svelte';
 import { jobStatus, type Want } from '../api/objects';
@@ -157,7 +157,8 @@ export class FilesModel {
         return null;
       }
       const u = JSON.parse(text) as UploadResult;
-      await this.load();
+      // Not awaited: the upload is over, Stop must not outlive it.
+      void this.load();
       return u;
     } catch (e) {
       // Stopped by the user: not a failure (the daemon keeps nothing of a
@@ -175,6 +176,13 @@ export class FilesModel {
   /** Stop the upload under way (nothing when none runs). */
   stopUpload(): void {
     this.ctl?.abort();
+  }
+
+  /** Forget how the last upload ended (nothing while one runs). */
+  forget(): void {
+    if (this.uploading) return;
+    this.lastUpload = null;
+    this.stopped = null;
   }
 
   /** Delete `name` from the daemon's G-code directory; the list follows. */

@@ -42,6 +42,10 @@ export interface Rig {
   actions(): { method: string; params: unknown }[];
   click(el: Element | null): void;
   flush(): Promise<void>;
+  /** Take the panel off the page; the app stays connected. */
+  unmount(): void;
+  /** Put it back (a tab switch and back). */
+  remount(): void;
   options: Record<string, unknown>[];
 }
 
@@ -69,7 +73,7 @@ export async function panel(type: string, over: Record<string, ObjectValue | nul
   // for the tall default.
   const props = $state({ view, options: { ...def.defaults }, size: { w: 6, h, px: { w: 500, h: h && h < 6 ? h * 100 - 52 : 600 } } });
   const C = await loadPanel(def);
-  const c = mount(C, {
+  const put = () => mount(C, {
     target,
     props: {
       app,
@@ -91,8 +95,13 @@ export async function panel(type: string, over: Record<string, ObjectValue | nul
       },
     },
   });
+  let c: ReturnType<typeof put> | null = put();
+  const off = () => {
+    if (c) void unmount(c);
+    c = null;
+  };
   mounted.push(() => {
-    void unmount(c);
+    off();
     detach();
     app.stop();
   });
@@ -115,6 +124,11 @@ export async function panel(type: string, over: Record<string, ObjectValue | nul
     },
     async flush() {
       await tick();
+      flushSync();
+    },
+    unmount: off,
+    remount() {
+      c ??= put();
       flushSync();
     },
     options: optionsSet,

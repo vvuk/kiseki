@@ -10,15 +10,18 @@
   // it finishes, layer, height, the speed and flow factors, the current
   // object and how many are excluded; Pause, Resume, Cancel (Cancel asks
   // first unless switched off: `prefs.confirmCancel`). Without a job: the
-  // last job's result. Advanced: the line and byte counters, and the last
+  // last job's result, and Upload & Print (one file: uploaded, then its job
+  // started). Advanced: the line and byte counters, and the last
   // job's report (heater holds, output). The factors and the G-code
   // offset are in Live tune.
   import PauseIcon from '@lucide/svelte/icons/pause';
   import PlayIcon from '@lucide/svelte/icons/play';
+  import UploadIcon from '@lucide/svelte/icons/upload';
   import XIcon from '@lucide/svelte/icons/x';
   import { jobStatus } from '../../api/objects';
-  import { tick } from 'svelte';
+  import { onDestroy, tick } from 'svelte';
   import { reasons, stateWhy } from '../../control/controls';
+  import { printUploadFor } from '../../control/print-upload.svelte';
   import LockLine from './LockLine.svelte';
   import AskLine from '../../control/AskLine.svelte';
   import { Ask } from '../../control/ask.svelte';
@@ -26,6 +29,7 @@
   import { prefs } from '../../shell/prefs.svelte';
   import { timeLeft } from '../../shell/status';
   import Aside from '../Aside.svelte';
+  import UploadBox from './UploadBox.svelte';
   import type { PanelProps } from '../types';
   import type { DaemonObj, FactorsObj, JobObj, JobReportObj, JobStatus, Summary } from '../../api/types';
 
@@ -41,6 +45,14 @@
   const blocked = $derived(stateWhy(app));
   const why = $derived(reasons(blocked, summary, job?.state ?? null));
   const lockId = $derived(`${uid}-lock`);
+
+  // Upload & Print: the app's one, it outlives this panel.
+  // svelte-ignore state_referenced_locally
+  const upload = printUploadFor(app);
+  const files = upload.files;
+  onDestroy(upload.show());
+  let box = $state<ReturnType<typeof UploadBox>>();
+  const printId = $derived(`${uid}-print`);
 
   // Cancel asks first unless the browser's setting says not to: the
   // shared question (`control/ask.svelte.ts`), in place of the action
@@ -121,6 +133,7 @@
 
 <div class="pp job">
   <LockLine reason={blocked} id={lockId} testid="job-lock" />
+  <UploadBox bind:this={box} {files} blocked={why.print} testid="job-upload" print quiet={job !== null} send={(f) => void upload.print(f)} />
   {#if job}
     {@const p = percent(job)}
     <div class="head">
@@ -159,7 +172,20 @@
   {:else}
     <div class="idle">
       <p class="none">No job is printing.</p>
-      <p class="hint">Start one from the Files panel.</p>
+      <p class="hint">Start one from the Files panel, or upload one here.</p>
+      <div class="row start">
+        <button
+          class="btn primary"
+          disabled={why.print !== null || files.uploading !== null || app.isBusy('job.start')}
+          aria-describedby={blocked ? lockId : why.print ? printId : undefined}
+          title={why.print ?? 'Upload a G-code file and print it at once'}
+          onclick={() => box?.pick()}
+          data-testid="job-upload"
+        >
+          <UploadIcon aria-hidden="true" />Upload & Print…
+        </button>
+      </div>
+      {#if why.print && !blocked}<p class="pp-lockline" id={printId} data-testid="job-print-why">Print: {why.print}</p>{/if}
     </div>
     {#if last}
       {@const [w, c] = stateOf(last.state)}
@@ -345,6 +371,9 @@
     flex-direction: column;
     gap: 2px;
     padding: var(--s2) 0;
+  }
+  .start {
+    margin-top: var(--s2);
   }
   .none {
     font-size: 15px;

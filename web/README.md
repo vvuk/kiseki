@@ -178,7 +178,11 @@ the accent for the main action, the heater colours):
   `localStorage` `kiseki.confirm.cancel`: the focus goes to "Keep
   printing", Esc backs out, and the question is withdrawn when the job or
   its state changes, the link drops, after 10 s or on a remount). The
-  finish time says "tomorrow" past midnight. Without a job the last job.
+  finish time says "tomorrow" past midnight. Without a job: the last
+  job, and Upload & Print (`control/print-upload.svelte.ts`, one per
+  app, so it goes on over a tab switch and every Job panel shows it).
+  The job starts when the upload ends, unless during it the printer left
+  idle, the link dropped or this page sent an emergency stop.
   Advanced: line and byte counters, the last job's heater holds and
   output.
 - `TemperaturesPanel.svelte`: a row per heater (colour, now, power bar,
@@ -273,11 +277,12 @@ The other panels there have the same style:
 - `FilesPanel.svelte`: name and size, the running file marked (not
   deletable, not replaceable), Print (idle only, the reason shown),
   Download, Delete (asks first). Upload by the button or a file dropped
-  on the panel, with a progress bar (`files.svelte.ts`, XMLHttpRequest
-  for its upload progress); over `MAX_UPLOAD` nothing is sent and it
-  says so; a name in use asks before replacing; the daemon's refusal is
-  shown. The list follows the `files` object (no Refresh); without it,
-  `files.list` and a Refresh button. Advanced: sort by name or size,
+  on the panel (`UploadBox.svelte`, shared with Job), with a progress
+  bar (`files.svelte.ts`, XMLHttpRequest for its upload progress); over
+  `MAX_UPLOAD` nothing is sent and it says so; a name in use asks before
+  replacing; the daemon's refusal is shown. The list follows the `files`
+  object (no Refresh); without it, `files.list` and a Refresh button.
+  Advanced: sort by name or size,
   search.
 - `ObjectsPanel.svelte` (the plate is `control/Objects.svelte`): the
   objects from `job.objects`, the current one in the extruder colour

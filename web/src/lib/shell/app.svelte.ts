@@ -88,6 +88,8 @@ export interface Port {
   change?(): void;
   objects?(): void;
   event?(e: Event): void;
+  /** This page sent an emergency stop. */
+  estop?(): void;
 }
 
 export class App {
@@ -377,7 +379,10 @@ export class App {
   /** The emergency stop: one request per click, no confirmation, also
    *  while another one is in flight (each click is its own request). */
   estop(): Promise<unknown> {
-    return this.run('estop', {});
+    // Sent first; then the parts of the page hear of it.
+    const answer = this.run('estop', {});
+    this.tell((p) => p.estop?.());
+    return answer;
   }
 
   isBusy(method: Method): boolean {
