@@ -316,44 +316,6 @@ resonance-test {
     sample-rate 1600
 }
 
-// The slicer's start G-code calls this: heat the bed, hotend to 150 °C (warm,
-// below oozing) while homing, then home Z again on the hot bed, heat the
-// hotend to its target last.
-gcode-macro "START_PRINT" {
-    description "Heat and home before a print"
-    param "EXTRUDER" type="number" min=0 max=250 description="hotend target, °C"
-    param "BED" type="number" min=0 max=100 description="bed target, °C"
-    gcode """
-        ECHO START_PRINT: bed {BED} °C, hotend {EXTRUDER} °C
-        M140 S{BED}
-        M104 S{min(EXTRUDER, 150)}
-        M17
-        G90
-        G28
-        M190 S{BED}
-        G28 Z
-        M109 S{EXTRUDER}
-        ECHO START_PRINT: ready
-        """
-}
-// The slicer's end G-code calls this: heaters off, Z up 10 mm (less near the
-// top of the travel), the bed brought to the front (Y max) and X parked at
-// its min. A move whose axes are not homed is left out.
-gcode-macro "END_PRINT" {
-    description "Heaters off, lift Z and present the bed"
-    gcode """
-        M104 S0
-        M140 S0
-        G90
-        IF {printer.toolhead.homed.z}
-            G1 Z{min(printer.toolhead.position.z + 10, printer.config.axes.z.max)} F600
-        END
-        IF {printer.toolhead.homed.x and printer.toolhead.homed.y}
-            G1 X{printer.config.axes.x.min + 10} Y{printer.config.axes.y.max - 10} F3000
-        END
-        """
-}
-
 // Not expressible yet, or out of scope here:
 //   * the bed mesh and input shaper values (stock has both; out of scope);
 //   * the filament switch (main:FIL-DET): no runout handling;

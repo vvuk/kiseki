@@ -27,7 +27,8 @@
 // Images: cargo fw build configs/machines/clawcar.kdl --device main
 //         (and --device toolhead)
 format-version 1
-include "../printers/sovol-sv06-ace.kdl"
+include "printers/sovol-sv06-ace.kdl"
+include "macros/all.kdl"
 
 device "main" {
     // The host's UART at 1 500 000 baud; Katapult stays at 250 000.

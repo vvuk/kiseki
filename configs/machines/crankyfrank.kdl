@@ -28,7 +28,8 @@
 // Images: cargo fw build configs/machines/crankyfrank.kdl --device main
 //         (and --device toolhead)
 format-version 1
-include "../printers/sovol-zero.kdl"
+include "printers/sovol-zero.kdl"
+include "macros/all.kdl"
 
 device "main" {
     // The id seen at the bench (USB serial "main").

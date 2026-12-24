@@ -1,0 +1,118 @@
+format-version 1
+
+// KAMP-lite port for Kiseki: SMART_PARK and LINE_PURGE.
+// Original Klipper macros: https://github.com/kyleisah/Klipper-Adaptive-Meshing-Purging
+// Voron purge and the speed test are deliberately not ported.
+//
+// The original KAMP and KAMP-lite are GPL 3.0 licensed, and so is this macro port:
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// Differences from Klipper that the ports work around:
+//   * Klipper's _KAMP_Settings macro is a shared variable store; a Kiseki
+//     macro cannot publish values, so each macro carries the same KAMP
+//     defaults and they must be changed in both places.
+//   * There is no SAVE_GCODE_STATE/RESTORE_GCODE_STATE. Kiseki restores
+//     G90/G91 and M82/M83 when a macro ends by itself, but G92 and the feed
+//     rate stay as the macro left them.
+//   * A Kiseki move is in mm/min via F; KAMP's `max_velocity * 30` travel
+//     speed is kept.
+
+gcode-macro "SMART_PARK" {
+    description "Park the printhead near the print area before heating"
+    param "HEIGHT" type="number" default=10 min=0 max=100 description="Z height to park at, mm (KAMP smart_park_height)"
+    param "MARGIN" type="number" default=20 min=0 max=100 description="Distance to keep in front of the objects, mm (KAMP purge_margin)"
+    param "VERBOSE" type="bool" default=#false description="Print the park location (KAMP verbose_enable)"
+    gcode """
+        LET low_x={max(0, printer.config.axes.x.min)}
+        LET low_y={max(0, printer.config.axes.y.min)}
+        LET px={max({objects.all.x.min} - MARGIN, low_x)}
+        LET py={max({objects.all.y.min} - MARGIN, low_y)}
+        IF {px > printer.config.axes.x.max or py > printer.config.axes.y.max}
+          ABORT smart park point X{px} Y{py} is outside the axis limits
+        END
+        LET travel={printer.motion.velocity * 30}
+        IF {VERBOSE}
+          ECHO Smart Park location: {px},{py}.
+        END
+        IF {printer.toolhead.homed.z}
+          IF {printer.toolhead.position.z < HEIGHT}
+            G0 Z{HEIGHT} F{travel}
+          END
+        END
+        IF {printer.toolhead.homed.x and printer.toolhead.homed.y}
+          G0 X{px} Y{py} F{travel}
+          IF {printer.toolhead.homed.z}
+            G0 Z{HEIGHT} F{travel}
+          END
+        END
+        """
+}
+
+gcode-macro "LINE_PURGE" {
+    description "Purge a line on the bed, placed from the objects' bounds"
+    param "PURGE_HEIGHT" type="number" default=0.8 min=0.1 max=10 description="Z during the purge, mm (KAMP purge_height)"
+    param "TIP_DISTANCE" type="number" default=5 min=0 max=50 description="Filament used to bring the tip to the nozzle, mm (KAMP tip_distance)"
+    param "PURGE_MARGIN" type="number" default=20 min=0 max=100 description="Distance in front of the print area, mm (KAMP purge_margin)"
+    param "PURGE_AMOUNT" type="number" default=30 min=1 max=200 description="Filament to purge, mm (KAMP purge_amount)"
+    param "FLOW_RATE" type="number" default=12 min=1 max=100 description="Purge flow, mm3/s (KAMP flow_rate)"
+    param "VERBOSE" type="bool" default=#false description="Print the purge location (KAMP verbose_enable)"
+    gcode """
+        ; KAMP's max_extrude_cross_section check is absent: Kiseki does not
+        ; let a macro read that setting.
+        LET low_x={max(0, printer.config.axes.x.min)}
+        LET low_y={max(0, printer.config.axes.y.min)}
+        LET x_center={max({objects.all.x.center} - PURGE_AMOUNT / 2, low_x)}
+        LET y_center={max({objects.all.y.center} - PURGE_AMOUNT / 2, low_y)}
+        LET x_origin={max({objects.all.x.min} - PURGE_MARGIN, low_x)}
+        LET y_origin={max({objects.all.y.min} - PURGE_MARGIN, low_y)}
+        LET speed={FLOW_RATE / 5 * 60}
+        LET travel={printer.motion.velocity * 30}
+        IF {not printer.toolhead.homed.all}
+          ABORT LINE_PURGE needs X, Y and Z homed
+        END
+        G90
+        M83
+        IF {y_origin > low_y}
+          ; Room in front: purge along X.
+          LET x_end={x_center + PURGE_AMOUNT}
+          LET x_break={min(x_end + 10, printer.config.axes.x.max)}
+          IF {VERBOSE}
+            ECHO LINE_PURGE at {x_center},{y_origin}, {PURGE_AMOUNT} mm at {FLOW_RATE} mm3/s.
+          END
+          G0 X{x_center} Y{y_origin} F{travel}
+          G0 Z{PURGE_HEIGHT} F{travel}
+          G1 E{TIP_DISTANCE} F{speed}
+          G1 X{x_end} E{PURGE_AMOUNT} F{speed}
+          IF {printer.toolhead.firmware_retraction}
+            G10
+          ELSE
+            G1 E-0.5 F2100
+          END
+          G0 X{x_break} F{travel}
+          G0 Z{PURGE_HEIGHT * 2} F{travel}
+        ELSE
+          ; No room in front: purge along Y at the left of the print area.
+          LET y_end={y_center + PURGE_AMOUNT}
+          LET y_break={min(y_end + 10, printer.config.axes.y.max)}
+          IF {VERBOSE}
+            ECHO LINE_PURGE at {x_origin},{y_center}, {PURGE_AMOUNT} mm at {FLOW_RATE} mm3/s.
+          END
+          G0 X{x_origin} Y{y_center} F{travel}
+          G0 Z{PURGE_HEIGHT} F{travel}
+          G1 E{TIP_DISTANCE} F{speed}
+          G1 Y{y_end} E{PURGE_AMOUNT} F{speed}
+          IF {printer.toolhead.firmware_retraction}
+            G10
+          ELSE
+            G1 E-0.5 F2100
+          END
+          G0 Y{y_break} F{travel}
+          G0 Z{PURGE_HEIGHT * 2} F{travel}
+        END
+        G92 E0
+        """
+}
