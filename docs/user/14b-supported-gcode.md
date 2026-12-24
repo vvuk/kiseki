@@ -488,10 +488,11 @@ works: `M140`/`M104`, `M190`/`M109`, `G21`, `G90`, `M82`, `G28`,
 `PRINT_START`, from the slicer profile. Layers are counted from
 `;LAYER:n` comments, or else from the Z of extruding moves.
 
-For OrcaSlicer:
+[Slicer configuration](02b-slicer-configuration.md) sets up OrcaSlicer
+step by step. In another slicer:
 
 * Set the G-code flavour to Klipper.
-* Turn off "emit machine limits to G-code".
+* Turn off the option that writes the machine limits to the G-code.
 * Firmware retraction works if the config has a `retraction` block.
   Otherwise turn it off in the slicer.
-* Arc fitting and "Exclude objects" may be on.
+* Arc fitting and object labels may be on.

@@ -162,5 +162,5 @@ needs, and in what order.
 ## 8. Print
 
 Drop a G-code file on the **Files** panel and press **Print**. Before the
-first one, check your slicer against
-[Slicer settings](14b-supported-gcode.md#slicer-settings).
+first one, set up your slicer as
+[Slicer configuration](02b-slicer-configuration.md) says.

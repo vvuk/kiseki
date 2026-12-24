@@ -28,6 +28,7 @@ Questions, test reports and discussion go on the
 | 1 | [Getting started](01-getting-started.md) | installing Kiseki, a first session on the simulator |
 | 2 | [Setting up your printer](02-setting-up-your-printer.md) | the steps from a fresh install to the first print |
 | 2a | [Migrating from Klipper](02a-migrating-from-klipper.md) | moving a printer from Klipper, and the way back |
+| 2b | [Slicer configuration](02b-slicer-configuration.md) | setting up OrcaSlicer, and the start and end G-code |
 
 **Setting up a printer**
 

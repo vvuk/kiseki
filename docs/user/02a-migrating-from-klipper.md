@@ -326,8 +326,9 @@ themselves in a
 ## Slicer and macros
 
 Keep the slicer on its Klipper G-code flavour. Turn off "emit machine
-limits to G-code", and see [Slicer settings](14b-supported-gcode.md#slicer-settings)
-for the rest.
+limits to G-code" if your slicer writes them with that flavour.
+[Slicer configuration](02b-slicer-configuration.md) goes through the
+settings for OrcaSlicer.
 
 **An unknown command stops the print.** Klipper reports one and goes on.
 Kiseki stops, so that nothing that matters is skipped, except for a short
