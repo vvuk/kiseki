@@ -74,6 +74,15 @@ compile_error!("ks-printer needs panic = \"unwind\": the monitor feed's panics a
 /// The containment itself (shared with motion stages).
 pub use kiseki_machine::contain::{contain, contained};
 
+/// Background priority for a connection thread that serves the feed.
+/// Thinning and sending a history keeps a core busy, and the telemetry
+/// sampler, a normal thread, holds the machine lock while it copies: taken
+/// off the CPU there, it makes the motion thread wait. Best effort: a
+/// refusal costs only that protection.
+fn yield_to_the_machine() {
+    let _ = kiseki_host::relay::request_background();
+}
+
 /// Why a feed request is refused before it is served.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Refusal {
@@ -254,8 +263,10 @@ impl Feed {
     }
 
     /// Serve the feed's WebSocket on `s` (the request head still unread)
-    /// until the client leaves; contained.
+    /// until the client leaves; contained. The calling thread goes to
+    /// background priority for good ([`yield_to_the_machine`]).
     pub fn serve_websocket(&self, s: TcpStream, q: &Query) -> std::io::Result<()> {
+        yield_to_the_machine();
         let i = &self.0;
         let r = contain(|| {
             #[cfg(feature = "test-hooks")]
@@ -266,8 +277,10 @@ impl Feed {
     }
 
     /// Answer a history range on `s` (the request head still unread);
-    /// contained.
+    /// contained. The calling thread goes to background priority for good
+    /// ([`yield_to_the_machine`]).
     pub fn serve_range(&self, s: TcpStream, method: &str, q: &Query) -> std::io::Result<()> {
+        yield_to_the_machine();
         let r = contain(|| kiseki_monitor::feed::serve_range(s, method, q, &self.0.history));
         self.settle(r)
     }
@@ -374,6 +387,35 @@ mod tests {
         });
         assert_eq!(r, Err("boom".into()));
         assert!(!contained());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn serving_the_feed_lowers_only_the_serving_thread() {
+        use kiseki_host::relay::{BACKGROUND_NICE_STEP, thread_nice};
+        let before = thread_nice().unwrap();
+        let lowered = (before.max(0) + BACKGROUND_NICE_STEP as i32).min(19);
+        for ws in [true, false] {
+            let served = std::thread::spawn(move || {
+                let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+                let c = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+                let (s, _) = l.accept().unwrap();
+                // Gone before its request: serving ends at once.
+                drop(c);
+                let feed = Feed::detached(4 << 20, PING_EVERY);
+                let q = Query("");
+                let _ = if ws {
+                    feed.serve_websocket(s, &q)
+                } else {
+                    feed.serve_range(s, "GET", &q)
+                };
+                thread_nice().unwrap()
+            })
+            .join()
+            .unwrap();
+            assert_eq!(served, lowered);
+        }
+        assert_eq!(thread_nice().unwrap(), before);
     }
 
     #[test]

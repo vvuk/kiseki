@@ -583,6 +583,12 @@ The first look emits the current machine and job state.
   hello and events still wait (the feed counts the `seq` gap); a feed
   that is gone removes the sink. A slow WebSocket client loses live
   records in its own queue and never slows the feed thread.
+* **Serving runs in the background**: a thread that serves a feed
+  WebSocket or a range request lowers its own priority first, for as long
+  as it serves (on Linux, 9 added to its nice value). Thinning and sending
+  a history can keep a core busy, and a sampler taken off the CPU while it
+  copies would hold the machine lock that much longer. On a saturated host
+  a page can lose live records sooner for it.
 * **Cannot fault the machine**: the tap only reads; the feed's panics are
   contained (above).
 * **Feed bounds**: 8 feed WebSockets and 2 range requests at once.

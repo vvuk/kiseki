@@ -952,6 +952,45 @@ pub fn request_realtime(prio: u8) -> Result<(), String> {
     .map_err(|e| format!("{e:?}"))
 }
 
+/// How much [`request_background`] adds to a thread's nice value.
+pub const BACKGROUND_NICE_STEP: u32 = 9;
+
+/// Put the calling thread behind the process's other normal threads, for
+/// bulk work nothing waits for: [`BACKGROUND_NICE_STEP`] above its own
+/// nice value (19 at most), so never a raise, whatever the process runs
+/// at. It stays there: without the privilege a thread cannot raise itself
+/// again, so call it only on a thread that ends with that work. Lowering
+/// needs no privilege. Linux only; an error elsewhere.
+pub fn request_background() -> Result<(), String> {
+    use thread_priority::*;
+    let nice = thread_nice().ok_or("the thread's nice value is unknown")?;
+    // A process above normal (a negative value) starts from 0.
+    let nice = (nice.max(0).unsigned_abs() + BACKGROUND_NICE_STEP).min(19);
+    // The crate maps 0..=99 onto nice 19..=-20; exact for 9..=19.
+    let p =
+        ThreadPriorityValue::try_from(((19 - nice) * 99 / 39) as u8).map_err(|e| e.to_string())?;
+    // `SCHED_IDLE` and `SCHED_BATCH` stay what they are.
+    let policy = match thread_schedule_policy() {
+        Ok(p @ ThreadSchedulePolicy::Normal(_)) => p,
+        _ => ThreadSchedulePolicy::Normal(NormalThreadSchedulePolicy::Other),
+    };
+    set_thread_priority_and_policy(thread_native_id(), ThreadPriority::Crossplatform(p), policy)
+        .map_err(|e| format!("{e:?}"))
+}
+
+/// The calling thread's nice value (`None`: no `/proc`, so not Linux).
+pub fn thread_nice() -> Option<i32> {
+    let s = std::fs::read_to_string("/proc/thread-self/stat").ok()?;
+    // `proc_pid_stat(5)`: the fields after the name's closing parenthesis
+    // start at 3, nice is 19.
+    s.rsplit_once(')')?
+        .1
+        .split_whitespace()
+        .nth(16)?
+        .parse()
+        .ok()
+}
+
 impl Hub {
     /// Empty hub, normal scheduling.
     pub fn new() -> Self {
