@@ -140,7 +140,7 @@ param "NAME" type="number" default=10 min=0 max=50 description="..."
 |---|---|
 | `type` | `number`, `bool` or `string`. Required. |
 | `default` | The value when the call leaves the parameter out. Without a default, the parameter is required. |
-| `min`, `max` | Bounds of a number parameter, checked at every call. |
+| `min`, `max` | Bounds of a number parameter, checked at every call: a number, or an expression over the config's limits; see below. |
 | `required` | `#true` says explicitly that there is no default. `#false` needs a default. |
 | `description` | What the parameter does, for front ends. |
 
@@ -151,6 +151,21 @@ A default is a value of the parameter's type, or an expression written as
 expression is evaluated at the call and may use only `printer.` names. On
 a string parameter, a default such as `"layer {printer.job.layer}"` is a
 template: text with expressions inside.
+
+A bound can follow the printer's config instead of repeating a number
+from it:
+
+```kdl
+param "EXTRUDER" type="number" min="{printer.heaters.hotend.min_extrude_temp}" max="{printer.heaters.hotend.max_target}"
+param "HEIGHT" type="number" min=0 max="{printer.config.axes.z.max - 10}"
+```
+
+A bound is evaluated once, when the config loads, so it may read only
+values that the config fixes: `printer.config.axes.*.min` and `.max`,
+`printer.config.kinematics.*`, a heater's `max_target` and
+`min_extrude_temp`, and a toolhead's `nozzle_diameter` and
+`filament_diameter`. Any other name, such as
+`printer.heaters.hotend.temp`, is a load error.
 
 ## Calling a macro
 
@@ -378,7 +393,7 @@ The table lists every readable name, without the `printer.` in front.
 | `factors` | `speed`, `flow`: the `M220` and `M221` factors in percent, including an `M220` earlier in the same macro. |
 | `config` | `axes.x.min`, `.max` and the same for `y` and `z` (mm). `axes.x.homing` and the same for `y` and `z`: what the axis homes against, `switch`, `sensorless`, `eddy` or `load_cell`; no value without homing. `kinematics.max_velocity`, `.max_accel`, `.square_corner_velocity`. `file`, `ok`. |
 | `capabilities` | `probe`, `bed_mesh`, `z_tilt`, `eddy_calibration`, `resonance_x`, `resonance_y`, each with `.available` (whether the config allows that procedure) and `.reason` (why not; no value when it does). A start macro can level only where the printer can: `IF {printer.capabilities.z_tilt.available}`, `Z_TILT_ADJUST`, `END`. |
-| `heaters.<name>` | `temp`, `target`, `max_target` (°C). `duty`: the heater's output, 0 to 1. `kind`: `bed`, `hotend`, `chamber` or `other`. `control`, `c_per_code`. |
+| `heaters.<name>` | `temp`, `target`, `max_target` (°C). `min_extrude_temp`: the `min-extrude-temp` of the extruder that uses this heater, °C, also when `allow-cold-extrusion` turns that limit off; no value for a heater without an extruder. `duty`: the heater's output, 0 to 1. `kind`: `bed`, `hotend`, `chamber` or `other`. `control`, `c_per_code`. |
 | `fans.<name>` | `duty`: the speed the fan runs at, 0 to 1 of its `max-power`; while its heater or the cooling rule holds it on, at least the held speed. `set_duty`: the speed set by `M106`, `SET_FAN_SPEED` or a rule. `forced`, `heater`, `rule`. |
 | `sensors.<name>` | `temp` (°C), `fault`. |
 | `leds.<name>` | `brightness` (0 to 1), `kind`. |
@@ -414,7 +429,9 @@ Most objects are read from the machine at that moment, `daemon` and
 read as the daemon last published them, at most a quarter of a second
 earlier: `config.file`, `config.ok`, `last_job`, `files`,
 `calibration.eddy`, `probes.*` and `sim`. `config.axes` and
-`config.kinematics` are fixed when the config loads.
+`config.kinematics` are fixed when the config loads, and so are a heater's
+`max_target` and `min_extrude_temp` and a toolhead's `nozzle_diameter` and
+`filament_diameter`.
 
 ### Values that are not there
 

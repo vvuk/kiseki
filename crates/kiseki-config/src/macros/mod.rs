@@ -156,14 +156,24 @@ pub(crate) enum RawDefault {
     Template(String, Origin),
 }
 
+/// A parameter's `min` or `max` as written.
+#[derive(Clone, Debug, PartialEq)]
+enum RawBound {
+    Value(Num),
+    /// `"{expr}"`: evaluated once, when the config loads.
+    Expr(String, Origin),
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct RawParam {
     name: String,
     ty: Type,
     default: Option<RawDefault>,
-    min: Option<Num>,
-    max: Option<Num>,
+    min: Option<RawBound>,
+    max: Option<RawBound>,
     description: Option<String>,
+    /// The `param` node.
+    origin: Origin,
 }
 
 /// A `gcode-macro` node before its body is compiled.
@@ -633,33 +643,35 @@ pub(crate) fn param(ctx: &mut Ctx<'_>, c: &KdlNode, earlier: &[RawParam]) -> Opt
             }
         },
     };
-    let mut bound = |k: &str| -> Option<Option<Num>> {
-        match prop(c, k) {
-            None => Some(None),
-            Some(e) if ty == Type::Number => Some(Some(kdl_num(ctx, e)?)),
-            Some(e) => {
-                ctx.err(e.span().offset(), format!("`{k}` is for number parameters"));
+    let mut bound = |k: &str| -> Option<Option<RawBound>> {
+        let Some(e) = prop(c, k) else {
+            return Some(None);
+        };
+        let at = e.span().offset();
+        if ty != Type::Number {
+            ctx.err(at, format!("`{k}` is for number parameters"));
+            return None;
+        }
+        let KdlValue::String(s) = e.value() else {
+            return Some(Some(RawBound::Value(kdl_num(ctx, e)?)));
+        };
+        match braces::whole(s.trim()) {
+            Ok(braces::Whole::Expr(src, _)) => Some(Some(RawBound::Expr(src, ctx.origin(at)))),
+            Ok(_) => {
+                ctx.err(
+                    at,
+                    format!("`{k}` is a number or one whole `\"{{expr}}\"`, not `{s}`"),
+                );
+                None
+            }
+            Err((_, m)) => {
+                ctx.err(at, format!("{k}: {m}"));
                 None
             }
         }
     };
     let min = bound("min")?;
     let max = bound("max")?;
-    if let (Some(a), Some(b)) = (min, max)
-        && a > b
-    {
-        ctx.err(off, format!("parameter `{name}`: min {a} is above max {b}"));
-        return None;
-    }
-    if let Some(RawDefault::Value(Value::Number(x))) = default
-        && (min.is_some_and(|a| x < a) || max.is_some_and(|b| x > b))
-    {
-        ctx.err(
-            off,
-            format!("parameter `{name}`: the default {x} is outside min/max"),
-        );
-        return None;
-    }
     Some(RawParam {
         name,
         ty,
@@ -667,6 +679,7 @@ pub(crate) fn param(ctx: &mut Ctx<'_>, c: &KdlNode, earlier: &[RawParam]) -> Opt
         min,
         max,
         description,
+        origin: ctx.origin(off),
     })
 }
 
@@ -1366,7 +1379,9 @@ fn job_objects(p: &[&str]) -> Option<Result<String, String>> {
 /// Resolve `printer.<p>` through the object model's schema
 /// (`docs/dev/09-host.md`, "The object model"): the longest object id `p` starts with, then a leaf of
 /// its kind. `config.axes.*` and `config.kinematics.*` are folded to
-/// constants (the config is fixed for the macro's life).
+/// constants (the config is fixed for the macro's life), and so are a
+/// heater's limits and a toolhead's diameters: what a parameter's
+/// `min`/`max` may read ([`compile_bound`]).
 fn resolve_state(cfg: &PrinterConfig, p: &[&str]) -> Result<(Expr, Type), String> {
     let full = if p.is_empty() {
         "printer".to_string()
@@ -1516,6 +1531,34 @@ fn resolve_state(cfg: &PrinterConfig, p: &[&str]) -> Result<(Expr, Type), String
                 Some(t) => format!("`{full}`: toolhead `{}` has no extruder", t.name),
                 None => format!("`{full}`: this config has no extruder"),
             });
+        }
+        // `printer.toolhead` is the active toolhead: fixed only when there
+        // is one.
+        (Kind::Toolhead, [f @ ("filament_diameter" | "nozzle_diameter")])
+            if id != objects::TOOLHEAD_VIEW || cfg.toolheads.len() == 1 =>
+        {
+            if let Some(x) = cfg.toolhead_of_id(id).and_then(|t| t.extruder.as_ref()) {
+                let v = if *f == "filament_diameter" {
+                    x.filament_diameter
+                } else {
+                    x.nozzle_diameter
+                };
+                return Ok((Expr::Const(Value::Number(Num::from_f64(v)?)), Type::Number));
+            }
+        }
+        (Kind::Heater, [f @ ("max_target" | "min_extrude_temp")]) => {
+            let h = cfg
+                .heaters
+                .iter()
+                .find(|h| id.strip_prefix("heaters.") == Some(h.name.as_str()));
+            let v = h.and_then(|h| match *f {
+                "max_target" => Some(h.max_target),
+                _ => h.min_extrude_temp,
+            });
+            // Without one it has no value, as in the object model.
+            if let Some(v) = v {
+                return Ok((Expr::Const(Value::Number(Num::from_f64(v)?)), Type::Number));
+            }
         }
         (Kind::Toolhead, ["name"]) if cfg.toolhead_of_id(id).is_none() => {
             return Err(if id == objects::TOOLHEAD_VIEW {
@@ -2002,8 +2045,70 @@ fn cycle_from(name: &str, defs: &[MacroDef], path: &mut Vec<String>) -> Option<V
     None
 }
 
+/// What a bound reads: nothing but the constants [`resolve_state`] folds.
+struct ConfigOnly;
+
+impl Env for ConfigOnly {
+    // `compile_bound` parses with no parameters or locals in scope.
+    fn param(&self, _: usize) -> Value {
+        Value::Bool(false)
+    }
+    fn local(&self, _: usize) -> Option<Value> {
+        None
+    }
+    fn state(&self, r: &StateRef) -> Result<Value, String> {
+        Err(match r {
+            StateRef::Field {
+                kind: Kind::Heater,
+                path,
+                ..
+            } if path == "min_extrude_temp" => {
+                format!("`{}` has no value: no extruder uses this heater", r.name())
+            }
+            _ => format!("the config does not fix `{}`", r.name()),
+        })
+    }
+}
+
+/// A parameter's `min` or `max` (`what`, for messages) as the number it is
+/// for this config. `Err`: reported.
+fn compile_bound(
+    what: &str,
+    raw: Option<&RawBound>,
+    cfg: &PrinterConfig,
+    errors: &mut Vec<Diagnostic>,
+) -> Result<Option<Num>, ()> {
+    let (src, at) = match raw {
+        None => return Ok(None),
+        Some(RawBound::Value(x)) => return Ok(Some(*x)),
+        Some(RawBound::Expr(src, at)) => (src, at),
+    };
+    let scope = Names {
+        cfg,
+        params: &[],
+        locals: &[],
+        args: false,
+    };
+    let v = expr::parse(src, &scope)
+        .map_err(|e| e.msg)
+        .and_then(|(e, t)| match t {
+            Type::Number => e.eval(&ConfigOnly),
+            t => Err(format!("a {}, not a number", t.name())),
+        });
+    let msg = match v {
+        Ok(Value::Number(x)) => return Ok(Some(x)),
+        Ok(v) => format!("a {}, not a number", v.ty().name()),
+        Err(m) => m,
+    };
+    errors.push(at.diag(
+        format!("{what}: {msg}"),
+        Some("a bound is evaluated once, when the config loads: it may read `printer.config.axes.*`, `printer.config.kinematics.*`, a heater's `max_target` and `min_extrude_temp`, and `printer.toolheads.t<n>.nozzle_diameter` and `.filament_diameter`".into()),
+    ));
+    Err(())
+}
+
 /// The parameters of a macro or plugin command (`who`, for messages):
-/// their defaults compiled (printer names only).
+/// their defaults compiled (printer names only), their bounds evaluated.
 pub(crate) fn compile_params(
     who: &str,
     raw: &[RawParam],
@@ -2068,6 +2173,36 @@ pub(crate) fn compile_params(
             }
             _ => default,
         };
+        let mut bound = |k: &str, b: &Option<RawBound>| {
+            compile_bound(
+                &format!("{who}: {k} of {}", p.name),
+                b.as_ref(),
+                cfg,
+                errors,
+            )
+        };
+        let (min, max) = (bound("min", &p.min), bound("max", &p.max));
+        let (min, max) = (min.unwrap_or(None), max.unwrap_or(None));
+        if let (Some(a), Some(b)) = (min, max)
+            && a > b
+        {
+            errors.push(p.origin.diag(
+                format!("{who}: parameter `{}`: min {a} is above max {b}", p.name),
+                None,
+            ));
+        } else if let Some(RawDefault::Value(Value::Number(x))) = &p.default
+            && (min.is_some_and(|a| *x < a) || max.is_some_and(|b| *x > b))
+        {
+            errors.push(p.origin.diag(
+                format!(
+                    "{who}: parameter `{}`: the default {x} is outside min/max ({} to {})",
+                    p.name,
+                    min.map_or("any".into(), |a| a.text()),
+                    max.map_or("any".into(), |b| b.text()),
+                ),
+                None,
+            ));
+        }
         params.push(ParamDef {
             name: p.name.clone(),
             ty: p.ty,
@@ -2077,8 +2212,8 @@ pub(crate) fn compile_params(
                 RawDefault::Expr(src, _) => format!("{{{src}}}"),
                 RawDefault::Template(src, _) => src.clone(),
             }),
-            min: p.min,
-            max: p.max,
+            min,
+            max,
             description: p.description.clone(),
         });
     }
@@ -2097,7 +2232,13 @@ fn compile_one(
         errors,
         macro_name: m.name.clone(),
     };
-    let params = compile_params(&format!("macro {}", m.name), &m.params, cfg, cx.errors);
+    // The parameters `{args}` takes from the overridden macro are reported
+    // there.
+    let own = m.rest.map_or(m.params.len(), |r| r.own);
+    let (own, taken) = m.params.split_at(own.min(m.params.len()));
+    let who = format!("macro {}", m.name);
+    let mut params = compile_params(&who, own, cfg, cx.errors);
+    params.extend(compile_params(&who, taken, cfg, &mut Vec::new()));
     let src_lines: Option<Vec<&str>> = m.body_src.as_deref().map(|s| s.lines().collect());
     let mut locals: Vec<(String, Type)> = Vec::new();
     let mut steps: Vec<Step> = Vec::new();
@@ -2488,10 +2629,10 @@ fn compile_one(
                         // its manifest; at run time it is an unknown word
                         // the dispatch gives the plugin).
                         if let Some(callee) = all.iter().find(|x| x.name == n) {
-                            check_call_keys(&n, &callee.params, callee.rest, &c.args, m)
+                            check_call_keys(&n, &callee.params, callee.rest, &c.args, m, cfg)
                                 .map_err(|e| (word_col, e))?;
                         } else if let Some((_, pc)) = cfg.plugin_command(&n) {
-                            check_call_keys(&n, &pc.raw, None, &c.args, m)
+                            check_call_keys(&n, &pc.raw, None, &c.args, m, cfg)
                                 .map_err(|e| (word_col, e))?;
                         }
                     }
@@ -2735,7 +2876,11 @@ fn check_call_keys(
     rest: Option<Rest>,
     args: &[ArgT],
     caller: &RawMacro,
+    cfg: &PrinterConfig,
 ) -> Result<(), String> {
+    // A bound that is itself an error is reported where it is declared.
+    let bound =
+        |b: &Option<RawBound>| compile_bound("", b.as_ref(), cfg, &mut Vec::new()).unwrap_or(None);
     let mut given = Vec::new();
     // Bare words are refused before (`compile_one`), for a macro and a
     // plugin command alike.
@@ -2772,12 +2917,12 @@ fn check_call_keys(
             ValueT::Text(t) => match Value::parse_as(t, p.ty) {
                 Err(e) => return Err(format!("{callee}: {ku} {e}")),
                 Ok(Value::Number(x)) => {
-                    if let Some(lo) = p.min
+                    if let Some(lo) = bound(&p.min)
                         && x < lo
                     {
                         return Err(format!("{callee}: {ku}={x} is below its minimum {lo}"));
                     }
-                    if let Some(hi) = p.max
+                    if let Some(hi) = bound(&p.max)
                         && x > hi
                     {
                         return Err(format!("{callee}: {ku}={x} is above its maximum {hi}"));

@@ -928,6 +928,7 @@ pub(crate) mod tests {
                 duty: Some(0.25),
                 control: Some("model".into()),
                 max_target: Some(300.0),
+                min_extrude_temp: Some(170.0),
                 kind: None,
                 c_per_code: None,
             })

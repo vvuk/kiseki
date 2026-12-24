@@ -1230,6 +1230,8 @@ export interface HeaterObj {
   duty: N;
   control: S;
   max_target: N;
+  /** The extruder's `min-extrude-temp`, also with cold extrusion allowed; null: no extruder uses this heater. */
+  min_extrude_temp: N;
   /** What it heats: `bed`, `hotend`, `chamber`, `other`. */
   kind: S;
   c_per_code: N;

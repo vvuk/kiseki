@@ -660,6 +660,12 @@ pub struct HeaterObj {
     /// The highest target accepted.
     #[schemars(extend("x-unit" = "degC", "x-class" = "static"))]
     pub max_target: Option<f64>,
+    /// The `min-extrude-temp` of the extruder that uses this heater, also
+    /// when `allow-cold-extrusion` turns that limit off (`null`: no
+    /// extruder uses it).
+    #[serde(default)]
+    #[schemars(extend("x-unit" = "degC", "x-class" = "static"))]
+    pub min_extrude_temp: Option<f64>,
     /// What it heats (the config's `kind`): `bed`, `hotend`, `chamber`,
     /// `other` (`null`: not in the loaded config).
     #[serde(default)]

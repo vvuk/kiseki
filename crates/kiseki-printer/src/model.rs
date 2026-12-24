@@ -29,6 +29,8 @@ pub(crate) struct Statics {
     pub kinematics: Option<KinematicsLimits>,
     /// (name, max target).
     pub heaters: Vec<(String, f64)>,
+    /// (heater name, the lowest temperature its extruder extrudes at).
+    pub min_extrude_temps: Vec<(String, f64)>,
     pub fans: Vec<String>,
     /// (fan name, the rule that sets it: `with-motors`, `cool`).
     pub fan_rules: Vec<(String, &'static str)>,
@@ -124,6 +126,11 @@ impl Statics {
                 .heaters
                 .iter()
                 .map(|h| (h.name.clone(), h.max_target))
+                .collect(),
+            min_extrude_temps: c
+                .heaters
+                .iter()
+                .filter_map(|h| Some((h.name.clone(), h.min_extrude_temp?)))
                 .collect(),
             fans: c.fans.iter().map(|f| f.name.clone()).collect(),
             fan_rules: c
@@ -445,6 +452,11 @@ pub(crate) fn heater(s: &Statics, name: &str, look: Option<&Look<'_>>) -> Heater
         duty: w.as_ref().map(|w| w.duty),
         control: w.and_then(|w| w.control),
         max_target: s.heaters.iter().find(|(n, _)| n == name).map(|(_, m)| *m),
+        min_extrude_temp: s
+            .min_extrude_temps
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, t)| *t),
         kind: s
             .heater_kinds
             .iter()
@@ -1129,6 +1141,8 @@ mod tests {
         assert_eq!(axes["z"]["homing"], json!("switch"));
         assert_eq!(v["heaters.bed"]["kind"], json!("bed"));
         assert_eq!(v["heaters.hotend"]["kind"], json!("hotend"));
+        assert_eq!(v["heaters.bed"]["min_extrude_temp"], json!(null));
+        assert_eq!(v["heaters.hotend"]["min_extrude_temp"], json!(170.0));
         let a = &v["steppers.belt-a"];
         assert_eq!(a["driver"], json!("tmc2209"));
         assert_eq!(a["reference_epoch"], json!(null), "no machine");

@@ -378,6 +378,7 @@
       "duty": 0.41,
       "kind": "bed",
       "max_target": 120.0,
+      "min_extrude_temp": 170.0,
       "target": 60.0,
       "temp": 59.8
     },
@@ -2341,6 +2342,7 @@
           "duty": 0.41,
           "kind": "bed",
           "max_target": 120.0,
+          "min_extrude_temp": 170.0,
           "target": 60.0,
           "temp": 59.8
         },
@@ -4093,6 +4095,16 @@
               "items": null,
               "nullable": true,
               "path": "max_target",
+              "type": "number",
+              "unit": "degC"
+            },
+            {
+              "class": "static",
+              "doc": "The `min-extrude-temp` of the extruder that uses this heater, also when `allow-cold-extrusion` turns that limit off (`null`: no extruder uses it).",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "min_extrude_temp",
               "type": "number",
               "unit": "degC"
             },
@@ -6080,6 +6092,7 @@
           "duty": 0.41,
           "kind": "bed",
           "max_target": 120.0,
+          "min_extrude_temp": 170.0,
           "target": 60.0,
           "temp": 59.8
         },

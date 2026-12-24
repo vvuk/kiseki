@@ -168,8 +168,6 @@ fn state_names_are_the_object_models_and_old_ones_name_the_new() {
         ("printer.homed.x", Type::Bool),
         ("printer.homed.z", Type::Bool),
         ("printer.homed.all", Type::Bool),
-        ("printer.toolhead.filament_diameter", Type::Number),
-        ("printer.toolhead.nozzle_diameter", Type::Number),
         ("printer.machine.state", Type::Str),
         ("printer.job.state", Type::Str),
         ("printer.job.objects.count", Type::Number),
@@ -793,6 +791,123 @@ fn param_declarations() {
     assert!(e.3.contains("gcode"), "{e:?}");
 }
 
+/// `min`/`max` as an expression over what the config fixes: numbers once
+/// the config is loaded, checked like written ones.
+#[test]
+fn param_bounds_from_the_config() {
+    let node = |p: &str| {
+        format!(
+            "gcode-macro \"A\" {{\n    param \"N\" type=\"number\" {p}\n    gcode \"G28\"\n}}\n"
+        )
+    };
+    let hot = "min=\"{printer.heaters.hotend.min_extrude_temp}\" max=\" {printer.heaters.hotend.max_target - 10} \"";
+    let c = load("bound-ok", &node(hot), &[]).unwrap_or_else(|e| panic!("{e}"));
+    let m = c.macros.get("A").unwrap();
+    let text = |n: Option<macros::Num>| n.map(|n| n.text());
+    assert_eq!(text(m.params[0].min).as_deref(), Some("170"));
+    assert_eq!(text(m.params[0].max).as_deref(), Some("250"));
+    let bind = |l: &str| m.bind(&args(l).unwrap(), |_| Err("no default".into()));
+    assert!(bind("N=170").is_ok());
+    assert!(bind("N=250").is_ok());
+    assert!(bind("N=169").unwrap_err().contains("below its minimum 170"));
+    assert!(bind("N=251").unwrap_err().contains("above its maximum 250"));
+
+    for (i, b) in [
+        "{printer.config.axes.z.max}",
+        "{printer.config.kinematics.max_velocity}",
+        "{printer.toolhead.nozzle_diameter * 2}",
+        "{printer.toolheads.t0.filament_diameter}",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let c = load(
+            &format!("bound-ok-{i}"),
+            &node(&format!("max=\"{b}\"")),
+            &[],
+        )
+        .unwrap_or_else(|e| panic!("{b}: {e}"));
+        assert!(c.macros.get("A").unwrap().params[0].max.is_some(), "{b}");
+    }
+
+    // A literal in another macro's call is checked at load.
+    let e = error(
+        "bound-call",
+        &format!(
+            "{}gcode-macro \"B\" {{\n    gcode \"A N=999\"\n}}\n",
+            node(hot)
+        ),
+    );
+    assert!(e.3.contains("above its maximum 250"), "{e:?}");
+
+    for (i, (p, want)) in [
+        // Not fixed by the config, or no value in it.
+        (
+            "max=\"{printer.heaters.hotend.temp}\"",
+            "the config does not fix `printer.heaters.hotend.temp`",
+        ),
+        (
+            "min=\"{printer.heaters.bed.min_extrude_temp}\"",
+            "`printer.heaters.bed.min_extrude_temp` has no value: no extruder uses this heater",
+        ),
+        (
+            "max=\"{printer.heaters.nope.max_target}\"",
+            "no heater named `nope`",
+        ),
+        ("max=\"{N}\"", "unknown name `N`"),
+        ("max=\"{1 / 0}\"", "max of N"),
+        ("max=\"{true}\"", "a bool, not a number"),
+        ("max=\"250\"", "a number or one whole"),
+        ("max=\"{1}0\"", "a number or one whole"),
+        // The checks of written bounds hold for evaluated ones.
+        (
+            "min=300 max=\"{printer.heaters.hotend.max_target}\"",
+            "min 300 is above max 260",
+        ),
+        (
+            "default=300 max=\"{printer.heaters.hotend.max_target}\"",
+            "outside min/max",
+        ),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let e = error(&format!("bound-bad-{i}"), &node(p));
+        assert_eq!((e.0.as_str(), e.1), ("top.kdl", 4), "{p}: {e:?}");
+        assert!(e.3.contains(want), "{p}: want `{want}` in {e:?}");
+    }
+    let e = error(
+        "bound-bool",
+        "gcode-macro \"A\" {\n    param \"N\" type=\"bool\" max=\"{1}\"\n    gcode \"G28\"\n}\n",
+    );
+    assert!(e.3.contains("is for number parameters"), "{e:?}");
+}
+
+/// A bad parameter that `{args}` takes from the overridden macro is
+/// reported once, where it is declared.
+#[test]
+fn a_bad_param_of_an_overridden_macro_is_reported_once() {
+    for (i, p) in [
+        "min=5 max=1",
+        "default=5 max=1",
+        "max=\"{printer.heaters.hotend.temp}\"",
+        "default=\"{nope}\"",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let e = load(
+            &format!("bound-once-{i}"),
+            &format!(
+                "gcode-macro \"A\" {{\n    param \"N\" type=\"number\" {p}\n    gcode \"G28\"\n}}\ngcode-macro \"A\" rename-previous=\"A_BASE\" {{\n    gcode \"A_BASE {{args}}\"\n}}\n"
+            ),
+            &[],
+        )
+        .unwrap_err();
+        assert_eq!(e.0.len(), 1, "{p}: {e}");
+    }
+}
+
 /// The shipped Ender configs load.
 #[test]
 fn the_shipped_configs_load() {
@@ -1197,10 +1312,14 @@ fn every_object_leaf_is_a_macro_name_of_the_schemas_type() {
         };
         match &l[0].1 {
             macros::Expr::State(r) => assert_eq!(r.name(), *n),
-            // The config's static limits are folded at load.
+            // What the config fixes is folded at load.
             macros::Expr::Const(_) => assert!(
                 n.starts_with("printer.config.axes.")
-                    || n.starts_with("printer.config.kinematics."),
+                    || n.starts_with("printer.config.kinematics.")
+                    || n.ends_with(".max_target")
+                    || n.ends_with(".min_extrude_temp")
+                    || n.ends_with(".nozzle_diameter")
+                    || n.ends_with(".filament_diameter"),
                 "{n}"
             ),
             e => panic!("{n}: {e:?}"),

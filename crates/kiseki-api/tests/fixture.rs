@@ -640,6 +640,7 @@ fn kinds() -> Vec<(&'static str, Object)> {
                 duty: Some(0.41),
                 control: Some("model".into()),
                 max_target: Some(120.0),
+                min_extrude_temp: Some(170.0),
                 kind: Some("bed".into()),
                 c_per_code: Some(0.05),
             }),
