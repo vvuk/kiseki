@@ -14,6 +14,7 @@ node "heater" parent="" repeat="keyed" {
     value "max-temp" type="f64" unit="C" range="30..500" required=#true help="Hard limit: the device shuts the heater down at it. At least 10 °C above `min-temp`"
     value "max-target" type="f64" unit="C" range="0..500" required=#true help="Highest target the host accepts, strictly below `max-temp` (5 to 10 °C below it)"
     value "max-power" type="f64" default=1.0 range="0..1" help="Duty cap, above 0 up to 1 (0 is refused: remove the node instead)"
+    value "wattage" type="f64" unit="W" default=50 range="10..5000" help="What the heater draws at full duty. Only a toolhead's heater uses it: the runaway rules allow for the heat its filament takes away"
     value "pwm-period-ms" type="f64" unit="ms" default=100 range="10..10000" help="Time-proportioning period (an SSR on mains: 1000)"
     example #"""
         heater "hotend" output="main:HE0" sensor="main:TH0" {

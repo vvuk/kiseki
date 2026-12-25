@@ -761,11 +761,14 @@ pub(crate) enum DevRelease {
     Done,
 }
 
-/// Time a device gets to confirm its release before it is retried.
+/// How often the filament fed is read (heater reports come every 250 ms).
+const FILAMENT_EVERY: Duration = Duration::from_millis(100);
+
 /// Longest piece of a move that feeds filament (the commit-time
 /// cold-extrusion guard checks at least this often). PROPOSED 1 s.
 pub(crate) const EXTRUDE_PIECE: Duration = Duration::from_secs(1);
 
+/// Time a device gets to confirm its release before it is retried.
 const RELEASE_RETRY: Duration = Duration::from_secs(1);
 
 /// How often the service pass asks each device for its link counters
@@ -1076,6 +1079,10 @@ pub(crate) struct Inner {
     /// The active toolhead and each toolhead's extruder state
     /// (`crate::toolhead`).
     pub(crate) toolheads: crate::toolhead::Toolheads,
+    /// What the active extruder feeds ([`Inner::note_filament`]), and when
+    /// to look again.
+    filament: crate::toolhead::Filament,
+    filament_due: Instant,
     /// Periodic host tasks (`Machine::add_periodic`).
     pub periodic: Vec<crate::queue::Periodic>,
     /// Cold-extrusion guard override (`None`: thermal, see `may_extrude`).
@@ -1982,6 +1989,8 @@ impl Machine {
                 last_dir: None,
                 shaping: crate::shaping::Shaping::new(&cfg, toolheads.active_of(&cfg)),
                 toolheads,
+                filament: Default::default(),
+                filament_due: clock.now(),
                 // The thermal guard applies on the simulator as on
                 // hardware (a loaded config's extruder always has its
                 // toolhead's heater).
@@ -5925,6 +5934,34 @@ impl Inner {
         self.release.fill(DevRelease::Idle);
     }
 
+    /// Add the filament the active extruder fed since the last look to what
+    /// its heater melts (for the runaway rules).
+    fn note_filament(&mut self) {
+        let now = self.clock().now();
+        if now < self.filament_due {
+            return;
+        }
+        self.filament_due = now + FILAMENT_EVERY;
+        let Some((heater, area, i)) = self.toolheads.active_of(&self.cfg).and_then(|t| {
+            let x = t.extruder.as_ref()?;
+            let area = std::f64::consts::PI * x.filament_diameter * x.filament_diameter / 4.0;
+            Some((t.heater.clone()?, area, *x.steppers.first()?))
+        }) else {
+            return;
+        };
+        let m = &self.motors[i];
+        let mm = m.mm_at(self.live_raw(i)) - m.offset_mm;
+        let fed = self.filament.feed(mm) * area;
+        if let Some(h) = self
+            .peripherals
+            .heaters
+            .iter_mut()
+            .find(|h| h.cfg.name == heater)
+        {
+            h.fed += fed;
+        }
+    }
+
     /// Thermal reports: control, outputs, host-side runaway rules. An
     /// alarm faults the machine (every heater off).
     pub(crate) fn thermal_pass(&mut self) -> Result<(), Lost> {
@@ -5934,6 +5971,7 @@ impl Inner {
         ) {
             return Ok(());
         }
+        self.note_filament();
         match self.peripherals.process(&mut self.devs, true) {
             Some(reason) => Err(Lost {
                 device: None,
@@ -7749,8 +7787,9 @@ impl Machine {
     }
 
     /// Thermal warnings raised since the last call (a temperature sensor
-    /// failing or returning, a `cool` fan going to its fault duty): not
-    /// faults; show them to the user.
+    /// failing or returning, a `cool` fan going to its fault duty, a heater
+    /// holding with a duty somewhat off its calibrated model): not faults;
+    /// show them to the user.
     pub fn take_thermal_warnings(&self) -> Vec<String> {
         lock(&self.inner).peripherals.take_warnings()
     }

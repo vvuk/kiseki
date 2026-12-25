@@ -1113,8 +1113,9 @@ impl Shared {
     }
 
     /// Thermal warnings that are not faults (a temperature sensor failing
-    /// or reading again, a `cool` fan at its fault duty): the machine raises
-    /// each once per change, and each becomes one `warn` event here
+    /// or reading again, a `cool` fan at its fault duty, a heater's hold duty
+    /// somewhat off its calibrated model): the machine raises each once per
+    /// change (the hold duty once per target), and each becomes one `warn` event here
     /// (`thermal: ...`; the machine has written its own log line); and the
     /// machine's other warnings raised after bring-up, and what happened to
     /// motion stages. Read-only:

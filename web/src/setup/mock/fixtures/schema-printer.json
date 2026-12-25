@@ -2080,6 +2080,21 @@
         },
         {
           "count": 1,
+          "default": 50,
+          "help": "What the heater draws at full duty. Only a toolhead's heater uses it: the runaway rules allow for the heat its filament takes away",
+          "many": false,
+          "name": "wattage",
+          "range": [
+            10.0,
+            5000.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "W"
+        },
+        {
+          "count": 1,
           "default": 100,
           "help": "Time-proportioning period (an SSR on mains: 1000)",
           "many": false,
@@ -4882,7 +4897,7 @@
       "args": [
         {
           "count": 1,
-          "help": "Upper case (letters, digits, `_`), not a G/M/T number, a built-in command or a control word",
+          "help": "Upper case (letters, digits, `_`), not a G/M/T number, a built-in command or a control word; with `rename-previous=` also the name of a built-in command (`G28`)",
           "many": false,
           "name": "name",
           "repeat": "single",
@@ -4901,6 +4916,15 @@
       "open": false,
       "parent": "",
       "props": [
+        {
+          "count": 1,
+          "help": "Override the macro of this name written before this one, or the built-in command, and call that one by this new name",
+          "many": false,
+          "name": "rename-previous",
+          "repeat": "single",
+          "required": false,
+          "type": "string"
+        },
         {
           "count": 1,
           "default": true,

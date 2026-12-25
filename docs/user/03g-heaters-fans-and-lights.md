@@ -43,6 +43,12 @@ extruder's `min-extrude-temp`, in the toolhead; see
 period over which the heater is switched, 100 ms by default; a bed on a
 mains relay wants 1000.
 
+`wattage` is what the hotend's heater draws at full duty, in watts, 50 by
+default. Melting filament takes heat, and with `control "model"` Kiseki
+allows for it when it checks the heater against its calibration. If the
+real figure is lower than the one in force, a fast print can fault the
+heater, so write the real one if you know it.
+
 ### Sensor types
 
 `sensor-type` names the thermistor: a part that Kiseki knows, such as

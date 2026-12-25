@@ -116,7 +116,7 @@ temperatures.
 | sensor fell off the block / heater disconnected (the classic runaway) | duty ≥ 90 % for `device-window` (default 30 s hotend, 90 s bed, whatever `heating-window` is set to (K-779); device cap 120 s) without the reading moving 2 °C hot-ward → `HeatingStalled` | device | 30 s; test: block 254 °C from 200 °C at fault |
 | same, at temperature | host "falling while heating": after 5 s (bed 15 s) of continuous ≥ 90 % duty, a reading 3 °C (bed 2 °C) below its peak since → fault | host | see "Worst cases" below: hotend 200 °C target → block max 214 °C, 260 °C → 265 °C (model 269 °C); bed 60 → 62 °C, 110 → 112 °C |
 | same, from cold / heater disconnected | host "not heating" (20 s at ≥ 90 % without +2 °C), "temperature lost" (30 s more than 15 °C below a reached target), "falling while heating", model divergence (block + first-order sensor lag = `dead-time` run continuously; a window of max(20 s, 2 × lag) measuring < 20 % of a predicted rise ≥ 10 °C; 20 % from the error analysis: worst healthy ratio 0.26 over gain/τ ±30 %, lag ×0.5..2, both lags) | host | disconnected: 7.5 s (lag 2), 38.7 s (lag 15) |
-| sensor reads low/high since calibration (wrong pull-up or type, partial contact) | model controller only: mean hold duty over 60 s (bed 120 s) outside the model's band × 1.1, the band allowing an ambient error of ±15 °C (`AMBIENT_TOLERANCE`; off where target − (ambient + 15) < 30 °C); the model's `ambient` is configured (default 22, calibration records it) | host | 2130 Ω vs 4700 Ω, target 200: 197 s (lag 2), 574 s (lag 15); bang-bang and PID NOT detected |
+| sensor reads low/high since calibration (wrong pull-up or type, partial contact) | model controller only: mean hold duty over 60 s (bed 120 s) outside the model's band × 1.1 is a warning (once per target), × 1.3 a fault ("Filament heat" below for a print), the band allowing an ambient error of ±15 °C (`AMBIENT_TOLERANCE`; off where target − (ambient + 15) < 30 °C); the model's `ambient` is configured (default 22, calibration records it) | host | 2130 Ω vs 4700 Ω (50 °C low at target 200): warning; 1200 Ω (90 °C low): fault after 300 s (lag 2), 272 s (lag 15); bang-bang and PID NOT detected |
 | NaN in a reading, the controller output or its state | host fault, heaters off (not a silent zero) | host | next report |
 | ADC or its task stalls (stale value) | no new conversion in two reports → `SensorStale` | device | ≤ 500 ms |
 | ADC frozen (bit-identical raw sum while the heater is on) | `SensorStuck` after `stuck-time` (60 s; may not be off). This is a frozen-ADC check only: real ADC noise makes a detached sensor's sums differ, so it is NOT a detachment check | device | 60 s |
@@ -169,7 +169,7 @@ temperatures.
   firmware bug in this code are beyond it.
 * **Partial sensor contact** (sensor half out of its bore, poor paste):
   reads low; detected only by the model consistency rule (model controller
-  with a calibrated model, ratio 1.2); with bang-bang or PID not at all.
+  with a calibrated model: a warning, a fault only when far off); with bang-bang or PID not at all.
 * **Overshoot past `max-temp` on detachment**: `max-temp` bounds the
   reading, not the block. The block overshoots the target by ≤ 15 °C
   (hotend) in the simulator; a real thermistor in air cools more slowly
@@ -219,7 +219,7 @@ longer, so it cannot starve the IWDG supervisor.
 | control or target bug | device hot limit; host target check | ≤ 250 ms at max-temp |
 | sensor open/short/glitch/ADC stall | device range/jump/stale rules | ≤ 0.5 s |
 | sensor detached at temperature | host falling-while-heating; device runaway | ~6 s (hotend), 15 s (bed) sim; 30 s device |
-| sensor reads low (wrong pull-up) | host model consistency (model controller only) | ~190 s; bang-bang: none |
+| sensor reads low (wrong pull-up) | host model consistency (model controller only) | a warning up to about 40 % more duty than the model's (about 70 °C at a target of 200), a fault above, ~300 s; bang-bang: none |
 | switch shorted | nothing can switch it off; host "stuck on" report (three rules; gaps in "Stuck on"), device `OverTemp` if the short's equilibrium reaches `max-temp`, cut-off hook (no output yet) | thermal fuse required |
 | motion interrupt dead | supervisor layer 2; IWDG | 100-150 ms; 0.5 s |
 | executor dead | motion-interrupt layer 2; IWDG | ≤ 350 ms; 0.5 s |
@@ -378,9 +378,10 @@ and a rate "learned" at first heat-up is learned through the same
 possibly wrong sensor, so any threshold wide enough to avoid false trips
 misses a 50 °C error. That residual is the thermal fuse's.
 
-Reads low with the model controller (2130 Ω board pull-up, 4700 Ω in
-the config, target 200): fault after 197 s (lag 2 s, block max 249 °C),
-574 s (lag 15 s, block max 254 °C).
+Reads low with the model controller (4700 Ω in the config, target 200):
+with a 2130 Ω board pull-up a warning (block max 250 °C at lag 2 s, 254 °C
+at 15 s), with 1200 Ω a fault after 300 s (lag 2 s, block max 290 °C) and
+272 s (lag 15 s, 291 °C).
 
 **Motion policy on thermal faults**: thermal faults latch with severity
 `StopMotion`: the device stops motion (drivers stay enabled so Z holds) and
@@ -926,6 +927,41 @@ bang-bang ± 2 °C overshoots 4.1 °C and swings 6.4 °C. A part fan switched
 on at hold moves the model controller 0.07 °C (4 °C without the fan term).
 PID with its calibration's gains overshoots 0.1 °C and holds within
 0.1 °C; the part fan moves it 0.6 °C.
+
+## Filament heat
+
+The model is calibrated without extrusion, and melting filament takes
+heat: `FILAMENT_HEAT` = 2.4 mJ per mm³ and °C above ambient (2.2 to 2.5
+for the common plastics), so 4 mm³/s at 225 °C is about 2 W. The host
+reads the active extruder's commanded position every 100 ms, counts new
+filament (a retraction of up to 10 mm and its return count nothing), and
+turns the flow since the last report into the duty it takes from a heater
+of `wattage` W (`melt_duty`). The two rules that use the model allow for
+it:
+
+* hold duty: the upper limit rises by the window's mean melt duty; the
+  lower one stays;
+* divergence: the model runs twice, with and without the melt duty. Too
+  little rise is judged with whichever predicts less, too much without it.
+
+So the filament's heat only ever widens a limit: commanded filament that
+does not flow (a jam, a runout) faults nothing. The controller does not
+use the flow.
+
+The hold-duty rule leaves room, and filament widens it for as long as it
+is commanded, so a sensor that drifts low can go without a fault. The
+hottest block of the simulated 40 W hotend that never faults, at a reading
+of 200 °C with `wattage` 50:
+
+| filament | block |
+|---|---|
+| none | 270 °C |
+| 10 mm³/s flowing | 242 °C |
+| 18 mm³/s flowing | 228 °C |
+| 18 mm³/s commanded, none flowing (a jam as well) | 356 °C |
+
+Flowing filament needs its own heat, which leaves less for the block; the
+last row takes two failures at once.
 
 ## Calibration (model identification)
 

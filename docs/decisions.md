@@ -382,6 +382,10 @@ representative and machine configs, `PROTOCOL_VERSION`).
   the software does not enforce it (user).
 - A fan that cools a sensor (`cool`) never faults for failing to cool
   (user, 2026-11-30).
+- The check of the hold duty against the calibrated model must not stop a
+  healthy print (user, 2026-12-24): it warns 10 % outside the model's band
+  and faults 30 % outside it, and filament heat only ever widens a limit
+  (`thermal.md` "Filament heat").
 - A fan's `max-power` is a hard limit on every path, the heater link
   included, on host and device. Fan duties in the API, macros and displays
   are fractions of `max-power` (user, 2026-12-11).

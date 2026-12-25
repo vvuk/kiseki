@@ -103,7 +103,10 @@ The host adds checks that need the target temperature: a heater that
 does not heat, a reading that falls while the heater works at full
 power, a temperature that drops well below a target it had reached, and,
 with model-based control, a heater that behaves differently from its
-calibrated model. Each faults the printer and turns every heater off.
+calibrated model. Each faults the printer and turns every heater off. A
+heater that needs only somewhat more or less power than its model says
+gives a warning in the event log instead, and the print goes on: check its
+sensor.
 They react within a few seconds to a few minutes, depending on the
 rule and the heater. Their settings are in the `runaway` node
 of each heater ([Runaway rules](03g-heaters-fans-and-lights.md#runaway-rules)).
@@ -153,7 +156,11 @@ enter Katapult, if the board has it, or use the chip's ROM bootloader.
 * **A sensor that reads wrong but plausibly,** such as the wrong
   `sensor-type` in the config, a wrong pull-up resistor or a thermistor
   half out of its bore. With model-based control the host may notice
-  after a few minutes; with bang-bang or PID control nothing notices. Check
+  after a few minutes, but only a large error: the nozzle can be about
+  70 °C hotter than a reading of 200 °C, for as long as the heater is on,
+  without a fault. The margin grows with the temperature: about 90 °C at
+  260 °C and 100 °C at 285 °C. Filament being fed can hide more. With
+  bang-bang or PID control nothing notices. Check
   every sensor at room temperature, and the hotend against a separate
   thermometer.
 * **Overshoot past `max-temp`.** `max-temp` limits the reading, not the

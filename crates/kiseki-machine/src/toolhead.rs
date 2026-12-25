@@ -89,9 +89,40 @@ impl Toolheads {
     }
 }
 
+/// Largest retraction whose return does not count as new filament, mm:
+/// after a longer one (an unload) what comes back is cold.
+const RETRACTED: f64 = 10.0;
+
+/// The new filament an extruder feeds, from its position: a retraction and
+/// its return feed none.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Filament {
+    /// The furthest position (at most [`RETRACTED`] ahead).
+    front: Option<f64>,
+}
+
+impl Filament {
+    /// The extruder is at `mm` now: what it fed since the last call, mm.
+    pub fn feed(&mut self, mm: f64) -> f64 {
+        let front = self.front.unwrap_or(mm);
+        self.front = Some(front.clamp(mm, mm + RETRACTED));
+        (mm - front).max(0.0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_new_filament_counts_as_fed() {
+        let mut f = Filament::default();
+        let fed: Vec<f64> = [5.0, 6.0, 5.2, 6.0, 7.0, -43.0, -33.0, -30.0]
+            .into_iter()
+            .map(|p| f.feed(p))
+            .collect();
+        assert_eq!(fed, [0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 3.0]);
+    }
 
     #[test]
     fn no_toolhead_has_nothing_active() {

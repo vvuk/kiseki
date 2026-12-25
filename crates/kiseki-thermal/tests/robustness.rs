@@ -10,7 +10,7 @@
 
 use kiseki_thermal::control::{BangBang, ControlInput, Controller, ModelController};
 use kiseki_thermal::model::ThermalModel;
-use kiseki_thermal::monitor::{Alarm, Monitor, MonitorParams};
+use kiseki_thermal::monitor::{Alarm, FILAMENT_HEAT, Monitor, MonitorParams, melt_duty};
 use kiseki_thermal::pid::{
     MAX_DERIVATIVE_TIME, MAX_INTEGRAL_TIME, MIN_KP, Pid, PidGains, RelayTune,
 };
@@ -481,4 +481,153 @@ fn weakest_accepted_pid_gains_catch_a_detached_sensor() {
     assert!(weak.check(1.0).is_err());
     let r = detach(PlantParams::hotend(), 210.0, weak, 1.0, 0.0);
     assert!(r.is_none_or(|r| r.0 > 600.0), "{r:?}");
+}
+
+/// Filament melted at `flow` mm³/s from 300 s on by a 40 W hotend at 210 °C,
+/// with the monitor told `told` mm³/s.
+fn print_at(flow: f64, told: f64) -> Option<(f64, Alarm)> {
+    let p = PlantParams::hotend();
+    let m = model_of(&p);
+    let mut plant = Plant::new(p);
+    let mut c = ModelController::new(m, 11.0);
+    let mut mon = Monitor::new(MonitorParams::hotend());
+    for k in 0..(900.0 / DT) as usize {
+        let t = k as f64 * DT;
+        let on = if t >= 300.0 { 1.0 } else { 0.0 };
+        plant.p.loss = p.loss + on * flow * FILAMENT_HEAT;
+        let u = c.update(&ControlInput {
+            dt: DT,
+            temp: plant.sensor,
+            target: 210.0,
+            fan: 0.0,
+            max_power: 1.0,
+        });
+        plant.step(DT, u, 0.0);
+        mon.melt = melt_duty(on * told, plant.sensor, p.ambient, p.power);
+        if let Some(a) = mon.update(t, plant.sensor, 210.0, u, 1.0, 0.0, Some(&m)) {
+            return Some((t, a));
+        }
+    }
+    None
+}
+
+#[test]
+fn filament_heat_does_not_trip_the_model_rules() {
+    // Slow to fast, up to what the heater can still melt; and commanded
+    // filament that does not flow (a jam).
+    for (flow, told) in [(4.0, 4.0), (10.0, 10.0), (18.0, 18.0), (0.0, 18.0)] {
+        assert_eq!(print_at(flow, told), None, "{flow} mm³/s, told {told}");
+    }
+    // A slow print has room without the allowance.
+    assert_eq!(print_at(4.0, 0.0), None);
+    // The same heat taken with no filament fed is a fault.
+    let (t, a) = print_at(18.0, 0.0).expect("no fault");
+    assert!(t < 400.0, "{t}: {a}");
+}
+
+/// Whatever filament the host says is fed (steady, in bursts, in one
+/// report's spike), healthy or not: a fault with it is a fault without it
+/// at the same report, so its heat never narrows a limit.
+#[test]
+fn filament_heat_only_ever_widens() {
+    let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+    let mut rnd = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed >> 11) as f64 / (1u64 << 53) as f64
+    };
+    let (mut faults, mut spared) = (0, 0);
+    for case in 0..400 {
+        let p = PlantParams::hotend();
+        let mut m = model_of(&p);
+        m.gain *= 0.6 + 0.8 * rnd();
+        let mut plant = Plant::new(p);
+        let mut c = ModelController::new(m, 11.0);
+        let mut dry = Monitor::new(MonitorParams::hotend());
+        let mut fed = dry.clone();
+        let detach = (case % 4 == 1).then(|| 200.0 + 300.0 * rnd());
+        let off = (case % 4 == 2).then(|| 200.0 + 300.0 * rnd());
+        let (mut target, mut flow) = (210.0, 0.0);
+        for k in 0..(700.0 / DT) as usize {
+            let t = k as f64 * DT;
+            if off.is_some_and(|o| t >= o) && target > 0.0 {
+                target = 0.0;
+                dry.target_changed();
+                fed.target_changed();
+            }
+            plant.detached = detach.is_some_and(|d| t >= d);
+            if rnd() < 0.02 {
+                flow = if rnd() < 0.5 { 0.0 } else { 30.0 * rnd() };
+            }
+            // Now and then a whole print's filament in one report.
+            let told = if rnd() < 0.002 { 1e6 * rnd() } else { flow };
+            let u = if target > 0.0 {
+                c.update(&ControlInput {
+                    dt: DT,
+                    temp: plant.sensor,
+                    target,
+                    fan: 0.0,
+                    max_power: 1.0,
+                })
+            } else {
+                0.0
+            };
+            plant.step(DT, u, 0.0);
+            fed.melt = melt_duty(told, plant.sensor, p.ambient, 50.0);
+            let without = dry.update(t, plant.sensor, target, u, 1.0, 0.0, Some(&m));
+            let with = fed.update(t, plant.sensor, target, u, 1.0, 0.0, Some(&m));
+            assert!(
+                with.is_none() || without.is_some(),
+                "case {case} at {t} s: only with the filament's heat: {with:?}"
+            );
+            if without.is_some() {
+                faults += 1;
+                spared += usize::from(with.is_none());
+                break;
+            }
+        }
+    }
+    assert!(
+        faults > 50 && spared > 0,
+        "{faults} faults, {spared} spared"
+    );
+}
+
+/// How far off the reading may be before the hold rule sees it: the band
+/// around the model's duty at a hotend's and a bed's targets.
+#[test]
+fn hold_rule_band() {
+    let m = |p: PlantParams| model_of(&p);
+    for (model, mp, target, low, high) in [
+        (
+            m(PlantParams::hotend()),
+            MonitorParams::hotend(),
+            225.0,
+            0.70,
+            1.41,
+        ),
+        (
+            m(PlantParams::bed()),
+            MonitorParams::bed(),
+            100.0,
+            0.61,
+            1.56,
+        ),
+    ] {
+        let trips = |ratio: f64| {
+            let mut mon = Monitor::new(mp);
+            let duty = model.hold_duty(target, 0.0) * ratio;
+            (0..(2.0 * mp.hold_window / DT) as usize).any(|k| {
+                // Consistency alone: without the divergence rule's windows.
+                let t = k as f64 * DT;
+                matches!(
+                    mon.update(t, target, target, duty, 1.0, 0.0, Some(&model)),
+                    Some(Alarm::ModelInconsistent { .. })
+                )
+            })
+        };
+        assert!(trips(low) && !trips(low + 0.04), "{target}: low");
+        assert!(trips(high) && !trips(high - 0.04), "{target}: high");
+    }
 }

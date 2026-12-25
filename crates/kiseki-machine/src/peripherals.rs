@@ -571,6 +571,10 @@ impl Peripherals {
                     #[cfg(feature = "sim")]
                     let had_alarm = new_alarm.is_some();
                     h.on_report(&r, rate, now, control, &self.fans, &mut new_alarm, d);
+                    if let Some(w) = h.take_warning() {
+                        note!("machine: warning: {w}");
+                        self.warnings.push(w);
+                    }
                     #[cfg(feature = "sim")]
                     if let (Some(t), Some(at)) = (self.report_trace.as_mut(), now) {
                         t.push(crate::sim::HeaterReportTrace {

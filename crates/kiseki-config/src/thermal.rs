@@ -21,7 +21,7 @@ pub const CHECK_OVERSAMPLE: u8 = 16;
 /// Warn when one ADC code is worth more than this many °C at `max-temp`.
 pub const RESOLUTION_WARN_C: f64 = 1.0;
 
-const HEATER_CHILDREN: &str = "kind, sensor-type, min-temp, max-temp, max-target, max-power, \
+const HEATER_CHILDREN: &str = "kind, sensor-type, min-temp, max-temp, max-target, max-power, wattage, \
      pwm-period-ms, control, runaway";
 const FAN_CHILDREN: &str = "max-power, heater, on-above, on-duty, with-motors, cool";
 const COOL_CHILDREN: &str =
@@ -140,6 +140,8 @@ pub const HOLD_LIVE_ABOVE: f64 = 30.0;
 /// hysteresis plus this, °C (the reading dips below `target - hysteresis`
 /// by the sensor's lag: under 1 °C on the simulated beds and hotends).
 pub const HOLD_HYSTERESIS_MARGIN: f64 = 2.0;
+/// `wattage` of a heater without one, W: a common hotend cartridge.
+pub const DEFAULT_WATTAGE: f64 = 50.0;
 /// Bang-bang hysteresis of a heater without `control`, °C.
 const DEFAULT_HYSTERESIS: f64 = 2.0;
 
@@ -509,6 +511,9 @@ pub struct HeaterConfig {
     pub max_target: f64,
     /// Largest duty, 0..1.
     pub max_power: f64,
+    /// What it draws at duty 1, W (`wattage`): how much duty the filament
+    /// takes in the runaway rules that use the model.
+    pub wattage: f64,
     /// Time-proportioning period, ms.
     pub pwm_period_ms: u16,
     /// Extrusion allowed from this temperature: the `min-extrude-temp`
@@ -773,6 +778,7 @@ pub(crate) struct RawHeater {
     max_temp: Option<f64>,
     max_target: Option<f64>,
     max_power: f64,
+    wattage: f64,
     pwm_period_ms: u16,
     control: Option<ControlConfig>,
     runaway: Vec<(String, f64, Origin)>,
@@ -1173,6 +1179,7 @@ pub(crate) fn heater(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<
         max_temp: None,
         max_target: None,
         max_power: 1.0,
+        wattage: DEFAULT_WATTAGE,
         pwm_period_ms: 100,
         control: None,
         runaway: Vec::new(),
@@ -1226,6 +1233,10 @@ pub(crate) fn heater(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<
             }
             "max-power" => match max_power(ctx, c) {
                 Some(v) => h.max_power = v,
+                None => ok = false,
+            },
+            "wattage" => match ranged(ctx, c, 10.0, 5000.0) {
+                Some(v) => h.wattage = v,
                 None => ok = false,
             },
             "pwm-period-ms" => match ranged(ctx, c, 10.0, 10_000.0) {
@@ -2059,6 +2070,7 @@ pub(crate) fn resolve(
             max_temp,
             max_target,
             max_power: h.max_power,
+            wattage: h.wattage,
             pwm_period_ms: h.pwm_period_ms,
             min_extrude_temp: None,
             control: h.control.clone().unwrap_or(ControlConfig::BangBang {

@@ -992,24 +992,37 @@ fn detachment_worst_cases() {
 
 #[test]
 fn sensor_reading_low_is_caught_by_the_model() {
-    // The board's pull-up is 2130 Ω but the config (board file) says
-    // 4700 Ω: the reading is far too low at temperature.
-    for (lag, model) in [(2.0, true), (2.0, false), (15.0, true), (15.0, false)] {
-        let cfg = config(&format!("reads-low-{model}-{lag}"), |t| {
+    // The board's pull-up is 2130 Ω (1200 Ω) but the config (board file)
+    // says 4700 Ω: the reading is too low at temperature, by 50 °C a
+    // warning, by more a fault.
+    for (lag, model, pullup) in [
+        (2.0, true, 2130.0),
+        (2.0, true, 1200.0),
+        (2.0, false, 1200.0),
+        (15.0, true, 2130.0),
+        (15.0, true, 1200.0),
+        (15.0, false, 1200.0),
+    ] {
+        let cfg = config(&format!("reads-low-{model}-{lag}-{pullup}"), |t| {
             if model {
                 t.replacen(
                     "control \"bang-bang\" { hysteresis 2; }",
-                    &model_for(lag),
+                    // Cold, 1200 Ω reads below 0 °C.
+                    &format!("min-temp -40; {}", model_for(lag)),
                     1,
                 )
             } else {
-                t
+                t.replacen(
+                    "control \"bang-bang\"",
+                    "min-temp -40; control \"bang-bang\"",
+                    1,
+                )
             }
         });
         let (m, sim) = up_lag(&cfg, lag);
         sim.device(0).thermal().lock().unwrap().spec.channels[0]
             .divider
-            .pullup = 2130.0;
+            .pullup = pullup;
         m.set_temperature("hotend", 200.0).unwrap();
         let clk = m.clock().clone();
         let t0 = clk.now();
@@ -1023,7 +1036,7 @@ fn sensor_reading_low_is_caught_by_the_model() {
             }
         }
         println!(
-            "reads low (lag {lag}, {}): block max {max:.0} °C, {}",
+            "reads low (lag {lag}, {pullup} Ω, {}): block max {max:.0} °C, {}",
             if model { "model" } else { "bang-bang" },
             fault
                 .as_ref()
@@ -1032,9 +1045,24 @@ fn sensor_reading_low_is_caught_by_the_model() {
                     t.as_secs_f64()
                 ))
         );
-        if model {
-            let (_, r) = fault.expect("model consistency fault");
-            assert!(r.contains("calibrated model"), "{r}");
+        let warned = m
+            .take_thermal_warnings()
+            .iter()
+            .filter(|w| w.contains("calibrated model"))
+            .count();
+        if model && pullup < 2000.0 {
+            let (t, r) = fault.expect("model fault");
+            // With the slow sensor the climb already gives it away.
+            let rule = if lag > 10.0 {
+                "model divergence"
+            } else {
+                "the calibrated model predicts"
+            };
+            assert!(r.contains(rule), "{r}");
+            assert!(t < secs(330), "{t:?}");
+        } else {
+            assert!(fault.is_none(), "{fault:?}");
+            assert_eq!(warned, usize::from(model));
         }
     }
 }
@@ -1745,5 +1773,89 @@ fn held_fan_runs_at_on_duty_of_max_power() {
     }
     let share = on as f64 / f64::from(n);
     assert!((share - 0.3).abs() < 0.05, "on-share {share}");
+    m.shutdown().unwrap();
+}
+
+/// Hold 210 °C while melting 15 mm³/s of filament (the plant loses that
+/// heat); `feed`: the extruder really feeds it. Whether it faulted.
+fn melting(feed: bool) -> Option<String> {
+    let flow = 15.0;
+    let cfg = config(&format!("melting-{feed}"), |t| {
+        t.replacen(
+            "control \"bang-bang\" { hysteresis 2; }",
+            &format!("wattage 40; {}", model_for(2.0)),
+            1,
+        )
+    });
+    let (m, sim) = up(&cfg);
+    m.enable().unwrap();
+    m.set_temperature("hotend", 210.0).unwrap();
+    let clk = m.clock().clone();
+    clk.sleep(secs(300));
+    assert_eq!(m.state(), State::Ready);
+    {
+        let th = sim.device(0).thermal();
+        let mut th = th.lock().unwrap();
+        th.plants[HOTEND_PLANT].p.loss += flow * kiseki_thermal::monitor::FILAMENT_HEAT;
+    }
+    let d = cfg.extruder().unwrap().filament_diameter;
+    let speed = flow / (std::f64::consts::PI * d * d / 4.0);
+    let mut e = 0.0;
+    for _ in 0..250 {
+        if feed && !matches!(m.state(), State::Faulted(_)) {
+            // 2 s of filament, then a retraction and its return.
+            for to in [e + 2.0 * speed, e + 2.0 * speed - 1.0, e + 2.0 * speed] {
+                m.queue_move([None, None, None], Some(to), speed).unwrap();
+            }
+            e += 2.0 * speed;
+            m.wait_idle().unwrap();
+        } else {
+            clk.sleep(secs(2));
+        }
+    }
+    match m.state() {
+        State::Faulted(r) => Some(r),
+        _ => None,
+    }
+}
+
+#[test]
+fn filament_fed_explains_a_higher_duty() {
+    assert_eq!(melting(true), None);
+    let r = melting(false).expect("heat lost without filament is a fault");
+    assert!(r.contains("model"), "{r}");
+}
+
+/// Filament fed while no model is in force is no burst of heat for the
+/// model a calibration puts in force.
+#[test]
+fn filament_fed_before_a_calibration_does_not_fault_after_it() {
+    // At 10 W, 20 m of filament weigh as much as 100 m at 50 W.
+    let cfg = config("fed-before", |t| {
+        t.replacen("control \"bang", "wattage 10; control \"bang", 1)
+    });
+    let (m, sim) = up(&cfg);
+    m.enable().unwrap();
+    m.set_temperature("hotend", 210.0).unwrap();
+    let clk = m.clock().clone();
+    clk.sleep(secs(100));
+    for k in 1..=200 {
+        m.queue_move([None, None, None], Some(100.0 * f64::from(k)), 60.0)
+            .unwrap();
+    }
+    m.wait_idle().unwrap();
+    m.set_temperature("hotend", 0.0).unwrap();
+    // Cool it down fast.
+    let loss = |x: f64| {
+        sim.device(0).thermal().lock().unwrap().plants[HOTEND_PLANT]
+            .p
+            .loss *= x;
+    };
+    loss(10.0);
+    clk.sleep(secs(250));
+    loss(0.1);
+    m.calibrate_heater("hotend", 220.0, None).unwrap();
+    clk.sleep(secs(120));
+    assert_eq!(m.state(), State::Ready);
     m.shutdown().unwrap();
 }

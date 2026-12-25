@@ -22,7 +22,7 @@ use kiseki_link::BlockingLink;
 use kiseki_proto::*;
 use kiseki_thermal::control::{BangBang, ControlInput, Controller, ModelController};
 use kiseki_thermal::model::{Sample, ThermalModel};
-use kiseki_thermal::monitor::{Alarm, Monitor, MonitorParams};
+use kiseki_thermal::monitor::{Alarm, Monitor, MonitorParams, melt_duty};
 use kiseki_thermal::pid::{Pid, PidGains};
 use kiseki_thermal::sensor::Divider;
 use std::sync::Arc;
@@ -152,6 +152,8 @@ pub(crate) struct HeaterRt {
     model: Option<ThermalModel>,
     model_fan: Option<usize>,
     monitor: Monitor,
+    /// Filament fed since the last report, mm³ (a toolhead's heater).
+    pub fed: f64,
     pub target: f64,
     pub temp: Option<f64>,
     /// Host time of the last report of this heater's device (the range
@@ -318,6 +320,7 @@ impl HeaterRt {
             model,
             model_fan,
             monitor,
+            fed: 0.0,
             target: 0.0,
             temp: None,
             seen: None,
@@ -386,6 +389,13 @@ impl HeaterRt {
                 .copied()
                 .unwrap_or(0),
         ) / 65_535.0;
+        // Taken with every report, whether a model uses it or not: what piles
+        // up would read as one burst later.
+        let flow = if dt > 0.0 {
+            std::mem::take(&mut h.fed) / dt
+        } else {
+            0.0
+        };
         h.temp = raw
             .filter(|&v| v != RAW_INVALID)
             .map(|v| h.divider.temperature(f64::from(v)));
@@ -409,6 +419,10 @@ impl HeaterRt {
                 fan: rf,
             });
         }
+        h.monitor.melt = h
+            .model
+            .as_ref()
+            .map_or(0.0, |m| melt_duty(flow, temp, m.ambient, h.cfg.wattage));
         if let Some(a) = h.monitor.update(
             h.time,
             temp,
@@ -449,6 +463,12 @@ impl HeaterRt {
         let _ = d.client.set_heater(h.cfg.output.index, duty16(duty), until);
     }
 
+    /// What the runaway monitor found that is no fault.
+    pub(crate) fn take_warning(&mut self) -> Option<String> {
+        let w = self.monitor.warning.take()?;
+        Some(format!("heater `{}`: {w}", self.cfg.name))
+    }
+
     /// Target 0, calibration duty dropped, controller and monitor reset
     /// (the all-off; the caller sends the zero duty).
     pub(crate) fn clear_target(&mut self) {
@@ -476,6 +496,7 @@ impl HeaterRt {
     /// seen of this heater: its numbers do not come from the control.
     pub(crate) fn set_control(&mut self, control: ControlConfig, cfg: &PrinterConfig) {
         self.clear_target();
+        self.fed = 0.0;
         self.cfg.control = control;
         (self.controller, self.model, self.model_fan) = controller_of(&self.cfg, cfg);
     }

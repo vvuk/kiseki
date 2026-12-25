@@ -34,6 +34,11 @@
 //!   duties, predicts the rise; a predicted rise of at least 10 °C of
 //!   which less than 30 % is measured, or a measured rise of
 //!   `stuck_rise` °C more than predicted, is a fault.
+//!
+//! The model knows no filament. The heat that the filament fed takes away
+//! ([`Monitor::melt`]) only ever widens the two rules that use the model:
+//! each limit is the one with or without that heat, whichever is further
+//! out, because filament that is commanded may not flow (a jam, a runout).
 
 use crate::model::ThermalModel;
 use std::collections::VecDeque;
@@ -41,6 +46,16 @@ use std::collections::VecDeque;
 /// Ambient error the model-consistency rule tolerates, °C (configure
 /// `ambient` in the model for an enclosure warmer or colder than this).
 pub const AMBIENT_TOLERANCE: f64 = 15.0;
+/// Default `hold_ratio`. A print moves the hold duty by more than the
+/// ambient error alone (air from the part fan, the bed, the supply
+/// voltage), so the band has room for that.
+pub const HOLD_RATIO: f64 = 1.3;
+/// The hold duty this factor outside the model's band is a warning
+/// ([`Monitor::warning`]), below `hold_ratio`.
+pub const HOLD_WARN_RATIO: f64 = 1.1;
+/// Heat that melts filament, J per mm³ and °C above ambient: density times
+/// mean specific heat, 2.2 to 2.5e-3 for the common plastics.
+pub const FILAMENT_HEAT: f64 = 2.4e-3;
 /// Model divergence: a predicted rise of at least this, °C, ...
 pub const DIVERGENCE_MIN_RISE: f64 = 10.0;
 /// ... of which less than this fraction is measured, faults (from the
@@ -103,7 +118,7 @@ impl MonitorParams {
             fall_grace: 5.0,
             fall_drop: 3.0,
             hold_window: 60.0,
-            hold_ratio: 1.1,
+            hold_ratio: HOLD_RATIO,
         }
     }
     /// Defaults for a bed (slower).
@@ -120,7 +135,7 @@ impl MonitorParams {
             fall_grace: 15.0,
             fall_drop: 2.0,
             hold_window: 120.0,
-            hold_ratio: 1.1,
+            hold_ratio: HOLD_RATIO,
         }
     }
 }
@@ -201,11 +216,78 @@ impl std::fmt::Display for Alarm {
     }
 }
 
+/// Duty that filament fed at `flow` mm³/s takes from a heater of `wattage`
+/// W at `temp` °C.
+pub fn melt_duty(flow: f64, temp: f64, ambient: f64, wattage: f64) -> f64 {
+    let d = flow * FILAMENT_HEAT * (temp - ambient) / wattage;
+    if d.is_finite() { d.max(0.0) } else { 0.0 }
+}
+
+/// The model run on the applied duties since the window started.
+#[derive(Debug, Clone, Copy)]
+struct Track {
+    block: f64,
+    sensor: f64,
+    /// `sensor` at the window's start.
+    start: f64,
+}
+
+impl Track {
+    fn new(temp: f64) -> Self {
+        Self {
+            block: temp,
+            sensor: temp,
+            start: temp,
+        }
+    }
+    fn step(&mut self, m: &ThermalModel, dt: f64, lag: f64, duty: f64, fan: f64) {
+        self.block += dt * m.rate(self.block, duty, fan);
+        self.sensor += (self.block - self.sensor) * (1.0 - (-dt / lag).exp());
+    }
+    /// The predicted rise; shifts both states onto the measurement (the
+    /// block-sensor gap, i.e. the lag state, is kept).
+    fn close(&mut self, temp: f64) -> f64 {
+        let predicted = self.sensor - self.start;
+        self.block += temp - self.sensor;
+        self.sensor = temp;
+        self.start = temp;
+        predicted
+    }
+}
+
+/// The model divergence window.
+#[derive(Debug, Clone, Copy)]
+struct Divergence {
+    since: f64,
+    /// Measured at its start.
+    start: f64,
+    /// Without the filament's heat, and with it.
+    dry: Track,
+    fed: Track,
+}
+
+/// The hold window: sums over `n` reports since `since`, at one fan duty.
+#[derive(Debug, Clone, Copy)]
+struct Hold {
+    since: f64,
+    duty: f64,
+    melt: f64,
+    n: usize,
+    fan: f64,
+}
+
 /// Monitor state for one heater.
 #[derive(Debug, Clone)]
 pub struct Monitor {
     /// Numbers.
     pub p: MonitorParams,
+    /// Duty the filament fed now takes away ([`melt_duty`]; 0: none). Set
+    /// before each [`Monitor::update`].
+    pub melt: f64,
+    /// A hold duty off the model by less than a fault, once per target;
+    /// the caller takes it.
+    pub warning: Option<Alarm>,
+    warned: bool,
     heat: Option<(f64, f64)>,
     reached: bool,
     low_since: Option<f64>,
@@ -219,11 +301,9 @@ pub struct Monitor {
     /// Minimum since the settling time of the off period ended; a target
     /// change does not restart it (the passive-ceiling rule).
     ceil_min: Option<f64>,
-    /// Model divergence: (window start, measured at start, modelled
-    /// block, modelled sensor, modelled sensor at start).
-    model: Option<(f64, f64, f64, f64, f64)>,
+    model: Option<Divergence>,
     hard: Option<(f64, Option<f64>)>,
-    hold: Option<(f64, f64, usize, f64)>,
+    hold: Option<Hold>,
     last_t: Option<f64>,
 }
 
@@ -232,6 +312,9 @@ impl Monitor {
     pub fn new(p: MonitorParams) -> Self {
         Self {
             p,
+            melt: 0.0,
+            warning: None,
+            warned: false,
             heat: None,
             reached: false,
             low_since: None,
@@ -254,6 +337,7 @@ impl Monitor {
     pub fn target_changed(&mut self) {
         self.off_min = None;
         self.hold = None;
+        self.warned = false;
         self.reached = false;
         self.low_since = None;
         self.heat = None;
@@ -372,15 +456,23 @@ impl Monitor {
             && (temp - target).abs() <= 2.0
             && target - (m.ambient + AMBIENT_TOLERANCE) >= 30.0
         {
-            if self.hold.is_some_and(|h| (h.3 - fan).abs() > 0.05) {
+            if self.hold.is_some_and(|h| (h.fan - fan).abs() > 0.05) {
                 // The fan changed: start the window over.
                 self.hold = None;
             }
-            let (t0, sum, n, _) = self.hold.get_or_insert((now, 0.0, 0, fan));
-            *sum += duty;
-            *n += 1;
-            if now - *t0 >= p.hold_window && *n > 0 {
-                let mean = *sum / *n as f64;
+            let h = self.hold.get_or_insert(Hold {
+                since: now,
+                duty: 0.0,
+                melt: 0.0,
+                n: 0,
+                fan,
+            });
+            h.duty += duty;
+            h.melt += self.melt;
+            h.n += 1;
+            if now - h.since >= p.hold_window {
+                let mean = h.duty / h.n as f64;
+                let melt = h.melt / h.n as f64;
                 let warm = ThermalModel {
                     ambient: m.ambient + AMBIENT_TOLERANCE,
                     ..*m
@@ -392,11 +484,18 @@ impl Monitor {
                 let lo = warm.hold_duty(target, fan).max(1e-6);
                 let hi = cold.hold_duty(target, fan).max(1e-6);
                 self.hold = None;
-                if mean > hi * p.hold_ratio || mean < lo / p.hold_ratio {
-                    let expect = m.hold_duty(target, fan).max(1e-6);
-                    return Some(Alarm::ModelInconsistent {
-                        ratio: mean / expect,
-                    });
+                let high = mean > hi + melt;
+                let expect = m.hold_duty(target, fan).max(1e-6) + if high { melt } else { 0.0 };
+                let off = |r: f64| mean > hi * r + melt || mean < lo / r;
+                let alarm = Alarm::ModelInconsistent {
+                    ratio: mean / expect,
+                };
+                if off(p.hold_ratio) {
+                    return Some(alarm);
+                }
+                if off(HOLD_WARN_RATIO) && !self.warned {
+                    self.warned = true;
+                    self.warning = Some(alarm);
                 }
             }
         } else {
@@ -405,34 +504,34 @@ impl Monitor {
         // Model divergence: the model (block + first-order sensor lag of
         // `dead_time`) runs continuously on the applied duties; every
         // window its predicted sensor change is compared with the measured
-        // one, then both modelled states are shifted onto the measurement
-        // (the block-sensor gap, i.e. the lag state, is kept).
+        // one.
         if let Some(m) = model {
             let lag = m.dead_time.max(0.1);
-            match self.model.as_mut() {
-                None => self.model = Some((now, temp, temp, temp, temp)),
-                Some((t0, start, block, sensor, sstart)) => {
-                    *block += dt * m.rate(*block, duty, fan);
-                    *sensor += (*block - *sensor) * (1.0 - (-dt / lag).exp());
-                    if now - *t0 >= p.heating_window.max(2.0 * lag) {
-                        let predicted = *sensor - *sstart;
-                        let measured = temp - *start;
-                        let shift = temp - *sensor;
-                        *block += shift;
-                        *sensor = temp;
-                        *t0 = now;
-                        *start = temp;
-                        *sstart = temp;
-                        if (predicted >= DIVERGENCE_MIN_RISE
-                            && measured < DIVERGENCE_FRACTION * predicted)
-                            || measured - predicted >= p.stuck_rise + 0.5 * predicted.abs()
-                        {
-                            return Some(Alarm::ModelDivergence {
-                                predicted,
-                                measured,
-                            });
-                        }
-                    }
+            let w = self.model.get_or_insert(Divergence {
+                since: now,
+                start: temp,
+                dry: Track::new(temp),
+                fed: Track::new(temp),
+            });
+            w.dry.step(m, dt, lag, duty, fan);
+            w.fed.step(m, dt, lag, duty - self.melt, fan);
+            if now - w.since >= p.heating_window.max(2.0 * lag) {
+                let measured = temp - w.start;
+                let (dry, fed) = (w.dry.close(temp), w.fed.close(temp));
+                w.since = now;
+                w.start = temp;
+                // Too little rise is judged with the filament's heat or
+                // without it, whichever predicts less (after a burst of
+                // filament the block that has fed it recovers in the model,
+                // a rise that nothing need show), too much without it.
+                let fed = fed.min(dry);
+                let low = fed >= DIVERGENCE_MIN_RISE && measured < DIVERGENCE_FRACTION * fed;
+                let high = measured - dry >= p.stuck_rise + 0.5 * dry.abs();
+                if low || high {
+                    return Some(Alarm::ModelDivergence {
+                        predicted: if low { fed } else { dry },
+                        measured,
+                    });
                 }
             }
         }
