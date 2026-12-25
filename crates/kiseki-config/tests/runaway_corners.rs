@@ -65,6 +65,7 @@ fn ender_bed() -> PlantParams {
         fan_loss: 0.05,
         sensor_tau: 5.0,
         ambient: 22.0,
+        ..PlantParams::bed()
     }
 }
 
@@ -77,6 +78,7 @@ fn big_bed() -> PlantParams {
         fan_loss: 0.05,
         sensor_tau: 10.0,
         ambient: 22.0,
+        ..PlantParams::bed()
     }
 }
 
@@ -107,6 +109,7 @@ fn small_hotend() -> PlantParams {
         fan_loss: 0.5,
         sensor_tau: 1.0,
         ambient: 22.0,
+        ..PlantParams::bed()
     }
 }
 

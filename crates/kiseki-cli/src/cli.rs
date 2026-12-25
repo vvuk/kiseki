@@ -322,7 +322,7 @@ pub enum HeaterCmd {
         heater: String,
         /// The target, °C.
         target: f64,
-        /// A manual fan run at full in a second hold phase (its fan loss).
+        /// A manual fan run at full in the last hold (its fan loss).
         fan: Option<String>,
         /// PID gains instead of a model; give the temperature you print at.
         #[arg(long, conflicts_with = "fan")]

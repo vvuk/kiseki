@@ -64,7 +64,7 @@ device logic can observe it:
 | inputs | digital inputs set by the test, or by the simulated toolhead position | `lib.rs` |
 | TMC2209 | a register file per motor on the UART, with faults: no reply, reset, bad CRC | `tmc.rs` |
 | TMC5160 | the SPI datagrams with their pipelined replies and status byte, with faults | `tmc5160.rs` |
-| thermal | a first-order plant per heater, with sensor faults | `thermal.rs` |
+| thermal | a plant per heater (block and sensor; optionally metal that soaks up heat), with sensor faults | `thermal.rs` |
 | eddy probe | an LDC1612 whose frequency follows the height | `eddy_probe.rs` |
 | accelerometer | an ADXL345 or a LIS2DW12 (see below) | `accel.rs` |
 | transmit queue | the firmware's bounded queue and how fast it drains (`SimTx`): datagrams per motion tick for USB, or frames at a CAN bit rate | `lib.rs` |

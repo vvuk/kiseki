@@ -452,6 +452,7 @@ fn heater_calibrate_runs_with_progress_and_refuses_bad_input() {
         "heating at full power",
         "coasting",
         "holding",
+        "holding",
     ];
     assert_eq!(ev.len(), order.len(), "{ev:?}");
     for (e, want) in ev.iter().zip(order) {
@@ -734,17 +735,17 @@ fn ended_mid_calibration(seed: u64, end: End) {
     let id = c.send(calibrate("hotend", 150.0));
     wait_progress(&c, "coasting");
     wait_progress(&c, "holding");
-    // Heating (the hold's bang-bang switches the heater on and off): wait
-    // until it is driven once, so the end is seen to switch it off.
+    // The hold's duty is a part of each switching period: look at the pin
+    // all through some of them.
     let clock = c.handle().clock().clone();
-    let mut on = false;
-    for _ in 0..600 {
-        if r.heaters_on() {
-            on = true;
-            break;
-        }
-        clock.sleep(Duration::from_millis(100));
-    }
+    let driven = |r: &Rig| {
+        (0..300).any(|_| {
+            clock.sleep(Duration::from_millis(7));
+            r.heaters_on()
+        })
+    };
+    // Heating, so the end is seen to switch it off.
+    let on = (0..30).any(|_| driven(&r));
     assert!(on, "the heater was never driven in the hold phase");
     match end {
         End::Abort => {
@@ -779,13 +780,13 @@ fn ended_mid_calibration(seed: u64, end: End) {
             r.daemon.take().unwrap().shutdown();
             assert!(clock.elapsed(t0) < Duration::from_secs(10));
             clock.sleep(Duration::from_secs(1));
-            assert!(!r.heaters_on(), "heater driven after the shutdown");
+            assert!(!driven(&r), "heater driven after the shutdown");
             assert!(!saved.exists());
             return;
         }
     }
     clock.sleep(Duration::from_secs(1));
-    assert!(!r.heaters_on(), "heater driven after the end");
+    assert!(!driven(&r), "heater driven after the end");
     let d = c.state().unwrap();
     for h in &d.heaters {
         assert_eq!((h.target, h.duty), (0.0, 0.0), "{h:?}");
@@ -793,7 +794,7 @@ fn ended_mid_calibration(seed: u64, end: End) {
     assert!(!saved.exists(), "an ended run saves nothing");
     // It stays off.
     clock.sleep(Duration::from_secs(30));
-    assert!(!r.heaters_on());
+    assert!(!driven(&r));
 }
 
 #[test]

@@ -8190,12 +8190,15 @@ impl Machine {
 
     /// Identify `heater`'s thermal model (docs/thermal.md, "Calibration"):
     /// from a cold, steady heater, full power to 60 % of the way to
-    /// `target`, coast half that time, hold that level with bang-bang
-    /// (±1 °C) for the heating time (at least 60 s), then again with `fan`
-    /// at full (if given); then fit. The device safety rules and the host
-    /// monitor stay active throughout. Leaves the heater off and `fan` at
-    /// the duty it had before. A `fan` set by a rule (`with-motors`,
-    /// `cool`) or linked to a heater is refused.
+    /// `target`, then hold that level, the same with `fan` at full (if
+    /// given) and again without it, and then `target`, each until the duty
+    /// is steady
+    /// ([`kiseki_thermal::tune::ModelTune`]). The device safety rules and
+    /// the host monitor's rules that need no model stay active throughout.
+    /// Leaves the heater off and `fan` at the duty it had before. A `fan`
+    /// set by a rule (`with-motors`, `cool`) or linked to a heater is
+    /// refused. A run that does not settle, or whose duties do not fit
+    /// together, is an error.
     ///
     /// The result is saved in the saved data and in force when this
     /// returns ([`Calibration::saved`]). Whether it can be saved is checked
@@ -8240,15 +8243,14 @@ impl Machine {
         self.calibration_check(heater, target, fan, &model_config_text(&any, fan))?;
         let (i, fan_before) = self.calibration_begin(heater, target, fan)?;
         let r = self.calibrate_run(i, target, fan, progress, stop);
-        let rec = self.calibration_end(i, fan, fan_before);
-        let out = r.and_then(|(amb, seconds)| {
-            let fit = kiseki_thermal::model::fit(&rec, amb, 15.0).map_err(MachineError::Thermal)?;
+        self.calibration_end(i, fan, fan_before);
+        let out = r.and_then(|(fit, samples, seconds)| {
             self.calibration_reading(i, stop)?;
             Ok(Calibration {
                 model: fit.model,
                 rms: fit.rms,
                 seconds,
-                samples: rec.len(),
+                samples,
                 fan: fan.map(String::from),
                 saved: self.save_control(i, heater, &model_config_text(&fit.model, fan), fan),
             })
@@ -8462,13 +8464,8 @@ impl Machine {
     }
 
     /// The heater off, whatever target was set or queued until now; `fan`
-    /// back at its duty before; the samples recorded. Both stay taken.
-    fn calibration_end(
-        &self,
-        i: usize,
-        fan: Option<&str>,
-        fan_before: Option<f64>,
-    ) -> Vec<kiseki_thermal::model::Sample> {
+    /// back at its duty before. Both stay taken.
+    fn calibration_end(&self, i: usize, fan: Option<&str>, fan_before: Option<f64>) {
         let mut g = lock(&self.inner);
         let h = &mut g.peripherals.heaters[i];
         h.clear_target();
@@ -8476,13 +8473,12 @@ impl Machine {
         // when they come due, as after an all-off.
         h.queued = crate::heater::QueuedTargets::default();
         h.record_fan = None;
-        let rec = h.record.take().unwrap_or_default();
+        h.record = None;
         if let Some(f) = fan
             && let Some(x) = g.peripherals.fans.iter_mut().find(|x| x.cfg.name == f)
         {
             x.duty = fan_before.unwrap_or(0.0);
         }
-        rec
     }
 
     /// Asked every 250 ms of a calibration: the machine state (a fault or
@@ -8567,7 +8563,7 @@ impl Machine {
         fan: Option<&str>,
         progress: &mut dyn FnMut(&str),
         stop: &dyn Fn() -> bool,
-    ) -> Result<(f64, f64), MachineError> {
+    ) -> Result<(kiseki_thermal::model::Fit, usize, f64), MachineError> {
         let clk = self.clock.clone();
         progress("measuring the starting temperature (5 s)");
         // Ambient: a steady reading over 5 s.
@@ -8588,98 +8584,74 @@ impl Machine {
                     .into(),
             ));
         }
-        let amb = samples.iter().sum::<f64>() / samples.len() as f64;
-        let level = amb + 0.6 * (target - amb);
-        progress(&format!(
-            "start {amb:.1} °C; heating at full power to {level:.1} °C"
-        ));
-        {
+        let half = samples.len() / 2;
+        let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len() as f64;
+        let amb = mean(&samples);
+        // A block still 15 °C or so too warm passes for steady otherwise.
+        if mean(&samples[..half]) - mean(&samples[half..]) > 0.2 {
+            return Err(MachineError::Thermal(format!(
+                "calibration needs a cold heater: it reads {amb:.1} °C and is still cooling"
+            )));
+        }
+        let mut tune = {
             let mut g = lock(&self.inner);
             let fi = fan.and_then(|f| g.peripherals.fans.iter().position(|x| x.cfg.name == f));
+            if let Some(x) = fi.and_then(|k| g.peripherals.fans.get_mut(k)) {
+                x.duty = 0.0;
+            }
             let h = &mut g.peripherals.heaters[i];
             h.record = Some(Vec::new());
             h.record_fan = fi;
-            h.manual = Some(1.0);
-        }
-        let set = |m: &Machine, d: f64| {
-            let mut g = lock(&m.inner);
-            g.peripherals.heaters[i].manual = Some(d);
+            h.manual = Some(h.cfg.max_power);
+            kiseki_thermal::tune::ModelTune::new(
+                target,
+                amb,
+                h.cfg.max_power,
+                fan.is_some(),
+                crate::heater::monitor_params(&h.cfg),
+            )
         };
         let start = clk.now();
-        let limit = Duration::from_secs(3600);
-        // Heat.
         loop {
-            clk.sleep(Duration::from_millis(250));
-            if self
-                .calibration_reading(i, stop)?
-                .is_some_and(|t| t >= level)
-            {
-                break;
+            if let Some(n) = tune.take_note() {
+                progress(&n);
             }
-            if clk.elapsed(start) > limit {
-                return Err(MachineError::Thermal(format!(
-                    "calibration: {level:.0} °C not reached in an hour at full power"
-                )));
-            }
-        }
-        let heat = clk.elapsed(start);
-        // Coast.
-        progress(&format!(
-            "reached {level:.1} °C after {:.0} s; coasting",
-            heat.as_secs_f64()
-        ));
-        set(self, 0.0);
-        let c0 = clk.now();
-        while clk.elapsed(c0) < heat / 2 {
             clk.sleep(Duration::from_millis(250));
             self.calibration_reading(i, stop)?;
-        }
-        // Hold, fan off then (optionally) on.
-        let hold = heat.max(Duration::from_secs(60));
-        let phases: &[bool] = if fan.is_some() {
-            &[false, true]
-        } else {
-            &[false]
-        };
-        for &with_fan in phases {
-            if let Some(f) = fan {
+            // The samples since the last look, one per report.
+            let new = lock(&self.inner).peripherals.heaters[i]
+                .record
+                .as_mut()
+                .map(std::mem::take)
+                .unwrap_or_default();
+            let mut drive = None;
+            for s in new {
+                drive = Some(tune.update(s).map_err(|e| {
+                    MachineError::Thermal(format!("calibration: {e}; the heater is off"))
+                })?);
+            }
+            if let Some(d) = drive {
                 let mut g = lock(&self.inner);
-                if let Some(x) = g.peripherals.fans.iter_mut().find(|x| x.cfg.name == f) {
-                    x.duty = if with_fan { 1.0 } else { 0.0 };
+                g.peripherals.heaters[i].manual = Some(d.duty);
+                let f = g.peripherals.heaters[i].record_fan;
+                if let Some(x) = f.and_then(|k| g.peripherals.fans.get_mut(k)) {
+                    x.duty = d.fan;
                 }
             }
-            progress(&format!(
-                "holding {level:.1} °C for {:.0} s{}",
-                hold.as_secs_f64(),
-                if with_fan {
-                    " with the fan at full"
-                } else {
-                    ""
+            if let Some(r) = tune.result() {
+                let t = r.map_err(|e| {
+                    MachineError::Thermal(format!("calibration: {e}; nothing is saved"))
+                })?;
+                for n in &t.notes {
+                    progress(&format!("note: {n}"));
                 }
-            ));
-            let mut bb = kiseki_thermal::control::BangBang::new(1.0);
-            let p0 = clk.now();
-            while clk.elapsed(p0) < hold {
-                clk.sleep(Duration::from_millis(250));
-                let Some(t) = self.calibration_reading(i, stop)? else {
-                    continue;
-                };
-                let max = lock(&self.inner).peripherals.heaters[i].cfg.max_power;
-                let d = kiseki_thermal::control::Controller::update(
-                    &mut bb,
-                    &kiseki_thermal::control::ControlInput {
-                        dt: 0.25,
-                        temp: t,
-                        target: level,
-                        fan: 0.0,
-                        max_power: max,
-                    },
-                );
-                set(self, d);
+                return Ok((
+                    t.fit,
+                    tune.samples().len(),
+                    clk.elapsed(start).as_secs_f64(),
+                ));
             }
         }
-        set(self, 0.0);
-        Ok((amb, clk.elapsed(start).as_secs_f64()))
     }
 }
 

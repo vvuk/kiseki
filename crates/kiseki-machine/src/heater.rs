@@ -423,6 +423,9 @@ impl HeaterRt {
             .model
             .as_ref()
             .map_or(0.0, |m| melt_duty(flow, temp, m.ambient, h.cfg.wattage));
+        // A calibration replaces the model: the old one, which may be wrong
+        // or know nothing of the fan, does not judge it.
+        let model = h.model.as_ref().filter(|_| h.record.is_none());
         if let Some(a) = h.monitor.update(
             h.time,
             temp,
@@ -430,7 +433,7 @@ impl HeaterRt {
             h.applied,
             h.cfg.max_power,
             fan,
-            h.model.as_ref(),
+            model,
         ) {
             new_alarm.get_or_insert(format!("heater `{}`: {a}", h.cfg.name));
             if matches!(a, Alarm::StuckOn { .. }) {
@@ -632,7 +635,7 @@ fn default_lead(h: &HeaterConfig) -> f64 {
 
 /// The host's runaway rules of heater `h`: its config's `runaway` values
 /// over the base of its kind (the bed's for a bed-like kind, K-792).
-fn monitor_params(h: &HeaterConfig) -> MonitorParams {
+pub(crate) fn monitor_params(h: &HeaterConfig) -> MonitorParams {
     let r = &h.runaway;
     let base = if h.kind.bed_like() {
         MonitorParams::bed()

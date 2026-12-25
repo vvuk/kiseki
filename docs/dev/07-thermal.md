@@ -153,8 +153,9 @@ The host runs everything that needs a temperature or a target.
 **Controllers** (`kiseki_thermal::control`). *Bang-bang* switches full
 power around the target with a hysteresis band. The *model* controller
 uses a first-order thermal model (gain, time constant, dead time, an
-optional fan loss), calibrated from a recorded heat-up
-(`kiseki_thermal::model::fit`, run by `heater calibrate`). *PID*
+optional fan loss), calibrated from a heat-up and holds at two
+temperatures (`kiseki_thermal::tune::ModelTune`, run by `heater
+calibrate`). *PID*
 (`kiseki_thermal::pid`) takes its gains from a relay oscillation around
 the target (`RelayTune`, run by `heater calibrate --pid`).
 
@@ -163,7 +164,9 @@ the target (`RelayTune`, run by `heater calibrate --pid`).
 the heater is not heating, when the temperature is lost after reaching
 the target, when it falls while the heater runs hard, when it rises with
 the heater off, and for the model controller when the measurement
-diverges from the model or the hold duty is far from it. An alarm faults
+diverges from the model or the hold duty is far from it. The last two wait
+while the metal around the heater still warms up ("Heat soak" in
+`docs/thermal.md`). An alarm faults
 the machine.
 
 **Target limits.** The host refuses a target above the heater's

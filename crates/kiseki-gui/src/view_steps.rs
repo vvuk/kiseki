@@ -554,7 +554,8 @@ impl St {
                 } else {
                     texts(
                         "Model, for the temperature you print at. It heats part of the way at \
-                         full power, coasts and holds.",
+                         full power, then holds there and at the target until the duty is \
+                         steady: 5 to 20 minutes.",
                         "Model, for your print temperature.",
                     )
                 },

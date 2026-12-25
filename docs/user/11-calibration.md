@@ -43,7 +43,13 @@ reads wrong. The model needs four figures for the heater: its gain, its
 time constant, the lag of its sensor and, optionally, how much a fan
 cools it. `heater calibrate` measures them.
 
-*What you need.* A cold heater, a target temperature at or below the
+**A heater calibrated by an earlier version.** A heater with `control
+"model"` should be calibrated again after updating. An older calibration
+can have a gain far too low, and the runaway rules then fault a healthy
+print, sometimes some minutes after it has started.
+
+*What you need.* A cold heater, with the bed off and cold for a hotend
+(air that the bed has warmed counts as part of the heater), a target temperature at or below the
 heater's `max-target`, and, if a fan blows on the heater, the name of that
 fan. The fan must be one you set by hand: a fan driven by a `with-motors`
 or `cool` rule, or linked to a heater, is refused.
@@ -57,12 +63,23 @@ there is one, the fan, and press **Calibrate**
 ks heater calibrate hotend 210 part
 ```
 
-The calibration takes several minutes and prints each phase as it
-starts. It reads the starting temperature for 5 s, heats at full power to
-60 % of the way to the target, lets the heater coast for half the heating
-time, then holds that level for at least 60 s. With a fan named, it holds
-the level once more with the fan at full. The safety rules of the
-firmware and the host stay active throughout.
+The calibration takes 10 to 25 minutes for a hotend and 20 to 45 for a bed,
+and prints each phase as it starts. It reads the starting temperature for 5
+s, heats at full power to 60 % of the way to the target and lets the heater
+coast. Then it holds that level until the power that takes no longer
+changes. With a fan named, it brings the fan up and holds the level with it,
+then once more without it. Last it holds the target. The waiting matters:
+the metal around the heater goes on soaking up heat for minutes, and that is
+not the heater's own loss. The firmware's safety rules and the host's stay
+active, except the two that compare a heater with its old model. Before you
+start, check at room temperature that the heater reads what the room has and
+that its sensor sits firmly. Watch the run: a sensor that is already half
+out of its bore when it starts cannot be told from a weak heater, and the
+heater then gets hotter than it reads.
+
+Name the part fan if it blows on the hotend. A model calibrated without it
+does not know the cooling, and the runaway rules can fault a print when a
+strong fan comes on.
 
 *Reading the result.* The page shows the measured figures. The command
 prints them. On the simulated Ender 3:
@@ -71,18 +88,20 @@ prints them. On the simulated Ender 3:
 calibrating hotend at 210 °C (several minutes; abort ends it with the heater off)
 [heater-calibrate] heater-calibrate: measuring the starting temperature (5 s)
 [heater-calibrate] heater-calibrate: start 22.0 °C; heating at full power to 134.8 °C
-[heater-calibrate] heater-calibrate: reached 134.8 °C after 50 s; coasting
-[heater-calibrate] heater-calibrate: holding 134.8 °C for 60 s
-[heater-calibrate] heater-calibrate: holding 134.8 °C for 60 s with the fan at full
-done in 195 s (778 samples, rms 0.039 °C/s); heater "hotend" now runs with this, saved to /home/pi/printer.saved-data.kdl:
-    control "model" { gain 607; time-constant 230; dead-time 1.7; fan-loss 0.51; ambient 22; fan "part"; }
+[heater-calibrate] heater-calibrate: reached 134.8 °C after 49 s; coasting for 25 s
+[heater-calibrate] heater-calibrate: holding 134.8 °C until the duty is steady (2 min or more, at most 15)
+[heater-calibrate] heater-calibrate: holding 134.8 °C with the fan at full until the duty is steady (2 min or more, at most 15)
+[heater-calibrate] heater-calibrate: holding 134.8 °C without the fan again, to see that the duty comes back
+[heater-calibrate] heater-calibrate: holding 210.0 °C until the duty is steady (2 min or more, at most 15)
+done in 525 s (2100 samples, rms 0.030 °C/s); heater "hotend" now runs with this, saved to /home/pi/printer.saved-data.kdl:
+    control "model" { gain 597; time-constant 224; dead-time 1.8; fan-loss 0.50; ambient 22; fan "part"; }
 ```
 
 `gain` is how far above room temperature, in °C, full power would hold
 the heater. `time-constant` is how quickly it responds, in seconds, and
 `dead-time` is the lag of its sensor, in seconds. `fan-loss` is how much
-more heat the heater loses with the fan at full than in still air: 0.51
-means 51 % more. `rms` says how closely the model follows the measured
+more heat the heater loses with the fan at full than in still air: 0.50
+means 50 % more. `rms` says how closely the model follows the measured
 heating rate.
 
 *Keeping it.* The result is saved in the
@@ -94,13 +113,42 @@ If the save fails at the end, `ks` says why, prints the result and exits
 
 *What it refuses.* A heater that is not cold and steady is refused with
 "calibration needs a steady reading to start from (let the heater cool
-down)". A target above `max-target`, an unknown fan and a fan set by a rule
+down)", and one that is still cooling with "calibration needs a cold
+heater". A target above `max-target`, an unknown fan and a fan set by a rule
 are refused before anything heats. While the calibration runs, its heater
 and its fan cannot be set by any other command. **Stop** on the page, or
 `ks abort`, ends it and leaves the heater off. A fault or an emergency stop
 ends it too. A run that is ended saves nothing, unless the stop comes just
 as it finishes: then the result may be saved, with the heater off. A target
 that was still waiting in the queue when the run ended is dropped.
+
+A calibration that did not measure the heater properly ends with an error
+that begins with "calibration:", and saves nothing:
+
+* **"was not steady after 15 min"**: something changes the heater's loss
+  while it is held, such as a draught or a door that opens.
+* **"the duty ... rose"**, **"took the heat for ... but the reading is"** or
+  **"before the fan came on and ... after it"**: the sensor or the heater is
+  working loose, or a draught set in. Check the sensor before you heat
+  again. A noisy bed thermistor can also give "the duty ... rose".
+* **"the reading fell"**: the sensor or the heater came loose, the fan blows
+  on the sensor, or the heater is too weak for that temperature.
+* **"too little power"** or **"could not be held while the fan came up"**:
+  the heater cannot hold that temperature with the fan at full. Calibrate at
+  a lower target or without the fan.
+* **"the duties do not fit together"**: usually the heater was still warm at
+  the start. Let it cool down fully. A loose sensor can also cause it.
+* **"took less duty with the fan at full"**: something else cooled the
+  heater before the fan came on.
+* **"does not describe the run"**: the figures would have stopped the
+  printer during the calibration itself.
+
+A line that begins with "note:" goes with a result that is saved. "The fan
+made no difference" means the fan you named did not run or does not blow on
+this heater. "The start read ... °C" asks you to calibrate again if the
+heater or the bed was still warm. "Was still changing" means that the gain
+may be too low.
+
 [`docs/thermal.md`](../thermal.md), "Calibration (model identification)",
 describes the fit.
 

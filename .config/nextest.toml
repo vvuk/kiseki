@@ -43,6 +43,7 @@ default-filter = """
       (package(kiseki-machine) & binary(integration) & (
             test(=thermal::detachment_worst_cases)
           | test(=thermal::sensor_reading_low_is_caught_by_the_model)
+          | test(=thermal::a_fast_hotend_is_calibrated_and_prints)
           | test(=thermal::filament_fed_explains_a_higher_duty)
           | test(=thermal::filament_fed_before_a_calibration_does_not_fault_after_it)
           | test(=thermal::bed_heat_soak_does_not_fault_the_idle_hotend)

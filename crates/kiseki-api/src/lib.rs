@@ -652,7 +652,7 @@ pub struct HeaterCalibrateParams {
     pub heater: String,
     /// Calibration target, °C (above 0, at most the heater's `max-target`).
     pub target: f64,
-    /// A manual fan to run at full in a second hold phase (its fan loss);
+    /// A manual fan to run at full in the last hold (its fan loss);
     /// method `model` only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fan: Option<String>,

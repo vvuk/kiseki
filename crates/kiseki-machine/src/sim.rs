@@ -1808,6 +1808,9 @@ pub const ELECTRONICS_PLANT: kiseki_thermal::plant::PlantParams =
         fan_loss: 3.0,
         sensor_tau: 2.0,
         ambient: 22.0,
+        soak_capacity: 0.0,
+        soak_conductance: 0.0,
+        loss_rise: 0.0,
     };
 
 /// The simulated thermal hardware of device `dev`: every board

@@ -618,7 +618,7 @@ fn hold_rule_band() {
         let trips = |ratio: f64| {
             let mut mon = Monitor::new(mp);
             let duty = model.hold_duty(target, 0.0) * ratio;
-            (0..(2.0 * mp.hold_window / DT) as usize).any(|k| {
+            (0..((mp.settle + 2.0 * mp.hold_window) / DT) as usize).any(|k| {
                 // Consistency alone: without the divergence rule's windows.
                 let t = k as f64 * DT;
                 matches!(
@@ -630,4 +630,34 @@ fn hold_rule_band() {
         assert!(trips(low) && !trips(low + 0.04), "{target}: low");
         assert!(trips(high) && !trips(high - 0.04), "{target}: high");
     }
+}
+
+/// A target nudged by a degree now and then (a macro) does not start
+/// settling over: the hold-duty rule still runs. A real change does.
+#[test]
+fn a_nudged_target_keeps_the_hold_rule() {
+    let model = model_of(&PlantParams::hotend());
+    let p = MonitorParams::hotend();
+    let fault = |step: f64| {
+        let mut mon = Monitor::new(p);
+        let (mut target, mut was) = (225.0, 225.0);
+        (0..(1800.0 / DT) as usize).find_map(|k| {
+            let t = k as f64 * DT;
+            target = if ((t / 100.0) as u64).is_multiple_of(2) {
+                225.0
+            } else {
+                225.0 + step
+            };
+            if target != was {
+                mon.target_changed();
+                was = target;
+            }
+            let duty = 0.5 * model.hold_duty(target, 0.0);
+            mon.update(t, target, target, duty, 1.0, 0.0, Some(&model))
+                .filter(|a| matches!(a, Alarm::ModelInconsistent { .. }))
+        })
+    };
+    assert!(fault(1.0).is_some(), "a nudge kept the rule off");
+    assert!(fault(10.0).is_some(), "a small step kept the rule off");
+    assert!(fault(20.0).is_none(), "a new target is settled into");
 }

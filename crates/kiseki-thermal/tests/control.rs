@@ -8,7 +8,7 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use kiseki_thermal::control::{BangBang, ControlInput, Controller, ModelController};
-use kiseki_thermal::model::{Sample, ThermalModel, fit};
+use kiseki_thermal::model::ThermalModel;
 use kiseki_thermal::monitor::{Alarm, Monitor, MonitorParams};
 use kiseki_thermal::pid::{Pid, PidGains, RelayResult, RelayTune};
 use kiseki_thermal::plant::{Plant, PlantParams};
@@ -215,105 +215,6 @@ fn bed_model_controller() {
     assert!(r.overshoot(60.0) < 1.0);
 }
 
-/// A calibration run as the machine performs it: heat at full power to
-/// 60 % of the way, coast, then hold with bang-bang fan off, then fan on.
-fn calibration(p: PlantParams, target: f64) -> (Vec<Sample>, f64) {
-    let mut plant = Plant::new(p);
-    let mut n = Noise(7);
-    let amb = plant.sensor;
-    let level = amb + 0.6 * (target - amb);
-    let mut s = Vec::new();
-    let mut t: f64 = 0.0;
-    let mut phase = 0;
-    let mut phase_t: f64 = 0.0;
-    let mut heat_time: f64 = 0.0;
-    let mut bb = BangBang::new(1.0);
-    loop {
-        let meas = plant.sensor + n.next(0.1);
-        let (u, f) = match phase {
-            0 => {
-                if meas >= level {
-                    phase = 1;
-                    heat_time = t;
-                    phase_t = t;
-                }
-                (1.0, 0.0)
-            }
-            1 => {
-                if t - phase_t >= heat_time * 0.5 {
-                    phase = 2;
-                    phase_t = t;
-                }
-                (0.0, 0.0)
-            }
-            2 | 3 => {
-                let f = if phase == 3 { 1.0 } else { 0.0 };
-                if t - phase_t >= heat_time.max(60.0) {
-                    phase += 1;
-                    phase_t = t;
-                }
-                let u = bb.update(&ControlInput {
-                    dt: DT,
-                    temp: meas,
-                    target: level,
-                    fan: f,
-                    max_power: 1.0,
-                });
-                (u, f)
-            }
-            _ => break,
-        };
-        s.push(Sample {
-            t,
-            temp: meas,
-            u,
-            fan: f,
-        });
-        plant.step(DT, u, f);
-        t += DT;
-    }
-    (s, amb)
-}
-
-#[test]
-fn identification_recovers_the_plant() {
-    for (p, target, name) in [
-        (PlantParams::hotend(), 220.0, "hotend"),
-        (PlantParams::bed(), 70.0, "bed"),
-    ] {
-        let (s, amb) = calibration(p, target);
-        let f = fit(&s, amb, 10.0).unwrap();
-        let m = f.model;
-        println!(
-            "{name} fit ({:.0} s of data): gain {:.0} (true {:.0}), tau {:.0} s (true {:.0}), dead {:.2} s (sensor lag {:.1}), fan-loss {:.2} (true {:.2}), rms {:.3} °C/s",
-            s.last().unwrap().t,
-            m.gain,
-            p.gain(),
-            m.time_constant,
-            p.time_constant(),
-            m.dead_time,
-            p.sensor_tau,
-            m.fan_loss,
-            p.fan_loss,
-            f.rms
-        );
-        assert!((m.gain / p.gain() - 1.0).abs() < 0.15, "{name} gain");
-        assert!(
-            (m.time_constant / p.time_constant() - 1.0).abs() < 0.2,
-            "{name} tau"
-        );
-        assert!(m.dead_time <= 2.0 * p.sensor_tau + 0.5);
-        // And the fitted model controls well.
-        let mut mc = ModelController::new(m, if name == "bed" { 30.0 } else { 10.0 });
-        let r = simulate(p, &mut mc, target, 900.0, |_| 0.0);
-        println!(
-            "  {name} with the fitted model: overshoot {:.2} °C",
-            r.overshoot(target)
-        );
-        assert!(r.overshoot(target) < 3.0);
-    }
-}
-
 #[test]
 fn monitor_catches_runaway_and_stuck_heater() {
     let p = PlantParams::hotend();
@@ -460,22 +361,6 @@ fn monitor_stuck_rule_rate_threshold() {
             }
         }
     }
-}
-
-#[test]
-fn identification_exact_on_a_first_order_plant() {
-    let mut p = PlantParams::hotend();
-    p.sensor_tau = 0.05;
-    let (s, amb) = calibration(p, 220.0);
-    let m = fit(&s, amb, 10.0).unwrap().model;
-    println!(
-        "first-order plant fit: gain {:.0} (true {:.0}), tau {:.0} (true {:.0}), fan {:.2}",
-        m.gain,
-        p.gain(),
-        m.time_constant,
-        p.time_constant(),
-        m.fan_loss
-    );
 }
 
 /// The PID calibration on a plant, from `start` °C.

@@ -215,9 +215,10 @@ fn calibration_identifies_the_hotend() {
         c.config_text(),
         c.rms
     );
-    assert!((c.model.gain / 597.0 - 1.0).abs() < 0.2);
-    assert!((c.model.time_constant / 224.0 - 1.0).abs() < 0.25);
-    assert!((c.model.fan_loss - 0.5).abs() < 0.25);
+    assert!((c.model.gain / 597.0 - 1.0).abs() < 0.05);
+    assert!((c.model.time_constant / 224.0 - 1.0).abs() < 0.08);
+    assert!((c.model.fan_loss - 0.5).abs() < 0.05);
+    assert!(c.seconds < 600.0);
     assert!(m.temperatures()[0].target == 0.0);
     m.shutdown().unwrap();
 }
@@ -1059,7 +1060,8 @@ fn sensor_reading_low_is_caught_by_the_model() {
                 "the calibrated model predicts"
             };
             assert!(r.contains(rule), "{r}");
-            assert!(t < secs(330), "{t:?}");
+            // The climb, 300 s of settling and one or two windows of 60 s.
+            assert!(t < secs(630), "{t:?}");
         } else {
             assert!(fault.is_none(), "{fault:?}");
             assert_eq!(warned, usize::from(model));
@@ -1857,5 +1859,65 @@ fn filament_fed_before_a_calibration_does_not_fault_after_it() {
     m.calibrate_heater("hotend", 220.0, None).unwrap();
     clk.sleep(secs(120));
     assert_eq!(m.state(), State::Ready);
+    m.shutdown().unwrap();
+}
+
+/// A fast hotend that soaks up heat, with a strong part fan and a model far
+/// off (one that would fault it): it is calibrated again, then preheats at
+/// 150 °C, goes to 235 °C and prints with the fan at 69 %, all without a
+/// fault or a warning.
+#[test]
+fn a_fast_hotend_is_calibrated_and_prints() {
+    use kiseki_thermal::plant::{Plant, PlantParams};
+    let cfg = config("fast-hotend", |t| {
+        t.replacen(
+            "control \"bang-bang\" { hysteresis 2; }",
+            "control \"model\" { gain 820; time-constant 92; dead-time 0.5; fan \"part\"; }",
+            1,
+        )
+    });
+    let (m, sim) = up(&cfg);
+    let p = PlantParams::fast_hotend();
+    sim.device(0).thermal().lock().unwrap().plants[HOTEND_PLANT] = Plant::new(p);
+    let clk = m.clock().clone();
+    clk.sleep(secs(10));
+    let mut lines = Vec::new();
+    let mut say = |l: &str| lines.push(l.to_string());
+    let c = m
+        .calibrate_heater_with("hotend", 235.0, Some("part"), &mut say, &|| false)
+        .unwrap();
+    println!(
+        "{}\n{:.0} s: {}",
+        lines.join("\n"),
+        c.seconds,
+        c.config_text()
+    );
+    assert!(c.saved.is_ok());
+    assert!((c.model.gain / p.gain() - 1.0).abs() < 0.05);
+    assert!((c.model.time_constant / p.time_constant() - 1.0).abs() < 0.08);
+    assert!((c.model.fan_loss - p.fan_loss).abs() < 0.08);
+    clk.sleep(secs(60));
+    m.enable().unwrap();
+    m.set_temperature("hotend", 150.0).unwrap();
+    clk.sleep(secs(420));
+    m.set_temperature("hotend", 235.0).unwrap();
+    clk.sleep(secs(60));
+    m.set_fan("part", 0.69).unwrap();
+    let flow = 5.0;
+    sim.device(0).thermal().lock().unwrap().plants[HOTEND_PLANT]
+        .p
+        .loss += flow * kiseki_thermal::monitor::FILAMENT_HEAT / (1.0 + 0.69 * p.fan_loss);
+    let d = cfg.extruder().unwrap().filament_diameter;
+    let speed = flow / (std::f64::consts::PI * d * d / 4.0);
+    for k in 1..=45 {
+        m.queue_move([None, None, None], Some(f64::from(k) * 10.0 * speed), speed)
+            .unwrap();
+        m.wait_idle().unwrap();
+        assert_eq!(m.state(), State::Ready, "after {k} x 10 s");
+    }
+    let t = temp(&m, "hotend");
+    assert!((t - 235.0).abs() < 2.0, "{t}");
+    let w = m.take_thermal_warnings();
+    assert!(w.is_empty(), "{w:?}");
     m.shutdown().unwrap();
 }

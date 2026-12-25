@@ -116,7 +116,7 @@ temperatures.
 | sensor fell off the block / heater disconnected (the classic runaway) | duty ≥ 90 % for `device-window` (default 30 s hotend, 90 s bed, whatever `heating-window` is set to (K-779); device cap 120 s) without the reading moving 2 °C hot-ward → `HeatingStalled` | device | 30 s; test: block 254 °C from 200 °C at fault |
 | same, at temperature | host "falling while heating": after 5 s (bed 15 s) of continuous ≥ 90 % duty, a reading 3 °C (bed 2 °C) below its peak since → fault | host | see "Worst cases" below: hotend 200 °C target → block max 214 °C, 260 °C → 265 °C (model 269 °C); bed 60 → 62 °C, 110 → 112 °C |
 | same, from cold / heater disconnected | host "not heating" (20 s at ≥ 90 % without +2 °C), "temperature lost" (30 s more than 15 °C below a reached target), "falling while heating", model divergence (block + first-order sensor lag = `dead-time` run continuously; a window of max(20 s, 2 × lag) measuring < 20 % of a predicted rise ≥ 10 °C; 20 % from the error analysis: worst healthy ratio 0.26 over gain/τ ±30 %, lag ×0.5..2, both lags) | host | disconnected: 7.5 s (lag 2), 38.7 s (lag 15) |
-| sensor reads low/high since calibration (wrong pull-up or type, partial contact) | model controller only: mean hold duty over 60 s (bed 120 s) outside the model's band × 1.1 is a warning (once per target), × 1.3 a fault ("Filament heat" below for a print), the band allowing an ambient error of ±15 °C (`AMBIENT_TOLERANCE`; off where target − (ambient + 15) < 30 °C); the model's `ambient` is configured (default 22, calibration records it) | host | 2130 Ω vs 4700 Ω (50 °C low at target 200): warning; 1200 Ω (90 °C low): fault after 300 s (lag 2), 272 s (lag 15); bang-bang and PID NOT detected |
+| sensor reads low/high since calibration (wrong pull-up or type, partial contact) | model controller only: once settled (300 s after the target is reached, bed 600 s; "Heat soak" below), mean hold duty over 60 s (bed 120 s) outside the model's band × 1.1 is a warning (once per target), × 1.3 a fault ("Filament heat" below for a print), the band allowing an ambient error of ±15 °C (`AMBIENT_TOLERANCE`; off where target − (ambient + 15) < 30 °C); the model's `ambient` is configured (default 22, calibration records it) | host | 2130 Ω vs 4700 Ω (50 °C low at target 200): warning; 1200 Ω (90 °C low): fault after 485 s (lag 2), 573 s (lag 15), of which 300 s settling; bang-bang and PID NOT detected |
 | NaN in a reading, the controller output or its state | host fault, heaters off (not a silent zero) | host | next report |
 | ADC or its task stalls (stale value) | no new conversion in two reports → `SensorStale` | device | ≤ 500 ms |
 | ADC frozen (bit-identical raw sum while the heater is on) | `SensorStuck` after `stuck-time` (60 s; may not be off). This is a frozen-ADC check only: real ADC noise makes a detached sensor's sums differ, so it is NOT a detachment check | device | 60 s |
@@ -219,7 +219,7 @@ longer, so it cannot starve the IWDG supervisor.
 | control or target bug | device hot limit; host target check | ≤ 250 ms at max-temp |
 | sensor open/short/glitch/ADC stall | device range/jump/stale rules | ≤ 0.5 s |
 | sensor detached at temperature | host falling-while-heating; device runaway | ~6 s (hotend), 15 s (bed) sim; 30 s device |
-| sensor reads low (wrong pull-up) | host model consistency (model controller only) | a warning up to about 40 % more duty than the model's (about 70 °C at a target of 200), a fault above, ~300 s; bang-bang: none |
+| sensor reads low (wrong pull-up) | host model consistency (model controller only) | a warning up to about 40 % more duty than the model's (about 70 °C at a target of 200), a fault above, 5 to 9 min after the target is set, 2 min once it has settled; bang-bang: none |
 | switch shorted | nothing can switch it off; host "stuck on" report (three rules; gaps in "Stuck on"), device `OverTemp` if the short's equilibrium reaches `max-temp`, cut-off hook (no output yet) | thermal fuse required |
 | motion interrupt dead | supervisor layer 2; IWDG | 100-150 ms; 0.5 s |
 | executor dead | motion-interrupt layer 2; IWDG | ≤ 350 ms; 0.5 s |
@@ -353,7 +353,7 @@ hotend 260 °C, 5.2 s, block 268 °C at either lag).
 |---|---|---|
 | hotend 200 °C | 2.5 s / 206.2 °C | 6.0 s / 206.8 °C |
 | hotend 260 °C | 4.2 s / 264.2 °C | 0.5 s / 259.1 °C |
-| hotend 260 °C, model | 5.7 s / 269.0 °C | 9.9 s / 278.1 °C |
+| hotend 260 °C, model | 5.8 s / 268.5 °C | 9.2 s / 269.4 °C |
 | bed 60 °C | 7.5 s / 62.2 °C | 16.7 s / 64.2 °C |
 | bed 110 °C | 15.5 s / 112.2 °C | 12.7 s / 109.4 °C |
 
@@ -380,8 +380,8 @@ misses a 50 °C error. That residual is the thermal fuse's.
 
 Reads low with the model controller (4700 Ω in the config, target 200):
 with a 2130 Ω board pull-up a warning (block max 250 °C at lag 2 s, 254 °C
-at 15 s), with 1200 Ω a fault after 300 s (lag 2 s, block max 290 °C) and
-272 s (lag 15 s, 291 °C).
+at 15 s), with 1200 Ω a fault after 485 s (lag 2 s, block max 292 °C) and
+573 s (lag 15 s, 290 °C).
 
 **Motion policy on thermal faults**: thermal faults latch with severity
 `StopMotion`: the device stops motion (drivers stay enabled so Z holds) and
@@ -892,8 +892,12 @@ max_power) -> duty`), run once per report.
   hold duty for the target with the current fan; Smith predictor (the
   model runs ahead of the sensor by the dead time; measured minus delayed
   model corrects the estimate of the block temperature now); PI on the
-  estimate tuned by internal model control (Kp = τ / (gain · response),
-  Ti = τ) with conditional integration (anti-windup). "Much better" means:
+  estimate tuned by internal model control (Kp = τ / (gain · response)).
+  The integral (Ti = 4 · response, at most τ) adds up the error less what
+  the block's own movement accounts for, so a climb at the pace asked for
+  winds nothing up, while heat the model does not know (soaking into the
+  metal around the block, filament) is made up for within a few times
+  `response`. It stands still while the output is saturated. "Much better" means:
   full power until the predicted temperature approaches the target (fast
   heat-up), no overshoot from dead time or windup, a fan switching on is
   compensated by the feed-forward before an error builds up, and the same
@@ -921,10 +925,10 @@ max_power) -> duty`), run once per report.
 
 On the simulated hotend (40 W, 15 J/K, 2 s sensor lag, 210 °C;
 `kiseki-thermal/tests/control.rs`) the model controller with the true
-parameters overshoots 0.6 °C and holds within 0.3 °C, and stays within
-about 4 °C overshoot with gain, τ and dead time off by ±30-50 %;
+parameters does not overshoot and holds within 0.1 °C, and stays within
+about 2 °C overshoot with gain, τ and dead time off by ±30-50 %;
 bang-bang ± 2 °C overshoots 4.1 °C and swings 6.4 °C. A part fan switched
-on at hold moves the model controller 0.07 °C (4 °C without the fan term).
+on at hold moves the model controller 0.02 °C (3.3 °C without the fan term).
 PID with its calibration's gains overshoots 0.1 °C and holds within
 0.1 °C; the part fan moves it 0.6 °C.
 
@@ -955,27 +959,145 @@ of 200 °C with `wattage` 50:
 
 | filament | block |
 |---|---|
-| none | 270 °C |
+| none | 273 °C |
 | 10 mm³/s flowing | 242 °C |
 | 18 mm³/s flowing | 228 °C |
-| 18 mm³/s commanded, none flowing (a jam as well) | 356 °C |
+| 18 mm³/s commanded, none flowing (a jam as well) | 364 °C |
 
 Flowing filament needs its own heat, which leaves less for the block; the
 last row takes two failures at once.
 
+## Heat soak
+
+The metal around a heater block (the heat break, a bed's frame and plate)
+goes on taking up heat for minutes after the block is at its target. Until
+it is warm, holding the target takes more duty than the steady state, up to
+three times as much on a small hotend that heats in seconds; after a step
+down it gives heat back, and the duty is lower. The model has no term for
+it: its gain is the steady state. The two rules that use the model allow
+for it with a settling time (`MonitorParams::settle`, 300 s for a hotend,
+600 s for a bed; no config key). It starts when the reading first comes
+within 15 °C of a target, and starts over when the target moves more than
+15 °C from that one.
+
+* Hold duty: its window (60 s, bed 120 s) begins when settling is over.
+* Divergence: while settling, too little rise does not count for a reading
+  within 15 °C of the target that has not fallen by 10 °C in the window. A
+  sensor that comes off or a heater that fails shows as a falling reading,
+  which leaves that range within seconds, so both are found as fast as
+  without settling (`kiseki-thermal/tests/calibration.rs`). A window that
+  was settling keeps the allowance if the target changes before it ends. A
+  window that began above the target counts no too little rise, settling or
+  not: the reading is on its way down.
+* The allowance ends where the missing rise grows. The soak only dies away,
+  so a window that misses 10 °C more of the model's prediction than the
+  best one so far at that target is judged as if settled. That is a sensor
+  **working loose**, whose reading the controller holds at the target. On
+  simulated hotends at 235 °C, with a sensor losing contact over 4 minutes,
+  the fault comes with the block at about 360 °C at most.
+
+The price is a sensor that **reads low from the start**: it is found 6 to 7
+minutes after the target is reached on a hotend, and 12 to 14 minutes on a
+bed. Until then its block is as hot as the error makes it: 376 °C for a
+reading 40 % low at 235 °C. One that starts to read low while a target is
+held is found within two windows (2 and 4 minutes). A target that changes by
+more than 15 °C more often than the settling time keeps the hold-duty rule
+and the growth check from working: a sensor that comes loose slowly is then
+not found. Smaller changes more often than the hold-duty window also keep
+that rule off.
+
 ## Calibration (model identification)
 
 `Machine::calibrate_heater(heater, target, fan)` / CLI
-`ks heater calibrate <heater> <°C> [fan]`: from a steady cold reading (5 s, ± 0.5
-°C), full power to 60 % of the way to the target, coast for half the
-heating time, hold that level with bang-bang ± 1 °C for the heating time
-(at least 60 s), then again with the fan at full. All safety rules stay
-active. Fit (`kiseki_thermal::model::fit`): for each candidate sensor
-lag, regress the temperature rate (over 4 s strides) on the duty seen
-through that first-order lag, `T − Tamb` and `f·(T − Tamb)` by least
-squares; the lag with the smallest residual wins (for a block + sensor
-plant this equation is exact). On the simulated hotend it recovers gain, τ, lag and fan loss within
-about 5 %. Roadmap: K-37.
+`ks heater calibrate <heater> <°C> [fan]`, run by
+`kiseki_thermal::tune::ModelTune`:
+
+1. A steady cold reading for 5 s: ± 0.5 °C, and not falling by more than
+   0.2 °C. It is the ambient.
+2. Full power to 60 % of the way to the target (about 135 to 150 °C for a
+   hotend), then off for half that time (10 to 60 s). The fit
+   (`kiseki_thermal::model::fit`) takes the rise rate `gain / τ` and the
+   sensor's lag from this: for each candidate lag it regresses the rate of
+   the temperature (over 4 s strides) on the duty seen through that
+   first-order lag and `T − Tamb` by least squares; the smallest residual
+   wins. The gain of so short a run is only good enough to hold with: heat
+   that still soaks away looks like loss.
+3. Hold, with the model controller on what is known so far (a smooth
+   duty): that level; with a fan, that level with the fan at full, then
+   without it again; and then the target. The fan comes up over 45 s and
+   waits while the reading is 4 °C low. The fan is measured at the lower
+   level because a sensor that works loose while it runs looks like fan
+   loss, and the hold after it shows that before the heater is hot.
+4. A hold lasts until the duty is steady. A window is the time in which
+   full power would heat the heater by 20 °C, but 30 to 120 s. The mean
+   duties of three windows in a row, less what the block itself stored and
+   per °C above ambient, lie within 2 %, and either within 0.6 % or with
+   the window 4 minutes earlier within 2 %. A hold that reaches its limit
+   (30 windows, at most 30 min) with only the first of these is accepted
+   with a note; otherwise it is an error. The hold after the fan only waits
+   for the duty to come back.
+5. `gain` = `(T − Tamb) / duty`, the geometric mean of the two holds
+   without the fan; `fan-loss` from the duties at the lower level with and
+   without it; `time-constant` = `gain` over the rise rate.
+
+**What is left of the soak.** A slow decay looks steady. On simulated
+heaters whose surroundings take up heat with time constants of 1 to 60
+minutes (up to 6 J/K on a hotend, 400 J/K on a bed), the gain comes out at
+most 13 % low. The worst is around 15 minutes, and carries no note. Neither
+does a start 5 to 10 °C above the room (the gain up to 11 % low) or air that
+the bed warms by 40 °C during the run (up to 27 % high). About 6 % of
+healthy simulated hotends are refused, most with a sensor lag above about 9
+s, and about 5 % of simulated beds, most as not steady.
+
+**One gain for two temperatures.** The loss per °C grows with the
+temperature (radiation, convection), which one gain cannot follow. The mean
+of two temperatures halves the error. On simulated hotends whose loss per
+°C grows by 14 % and by 18 % between 150 and 235 °C, the hold duty of the
+model is within 10 % and 13 % of the true one at 150 °C and at a
+target of 225 or 250 °C. The hold-duty rule warns only outside about ± 20 %,
+so a second term in the model would buy nothing.
+
+**What it refuses.** Nothing is saved when a hold does not settle; when a
+reading falls 15 °C below its level (or below the highest of the climb);
+when the duty of a hold rises 8 % (and 0.4 duty points) above the least it
+has had, or is not back down after the fan; when, on the way to the target
+and there, the heat put in runs ahead of the reading (below); when the loss
+per °C at the target is not 0.9 to 1.4 x that at the lower level (a start
+that was not cold, a draught; above about 1.25 the heat check refuses
+first); when the fan at full saves more than 10 % of the duty; when holding
+the target with the fan would take more than `max-power`; or when the
+runaway rules, run with the new model on the calibration's own samples,
+would have faulted. A fan loss under 3 % is taken as 0, with a note that the
+fan made no difference. A heater that would warn on its own samples gets a
+note, and so does a start that reads above 35 °C.
+
+**Safety rules** stay active, in the device and on the host, except the two
+that use a model: the model in force is the one being replaced, may be
+wrong, and may know nothing of the fan. The falling reading, the rising duty
+and, from the climb to the target on, the heat put in stand in for them: the
+run ends when the heat put in, by the lower hold's gain, runs ahead of the
+reading by 15 % of the target's rise above ambient plus what the lower hold
+soaked up and the sensor's lag. What they cannot see is a sensor that is
+**already loose when the first hold ends** (about five minutes in): nothing
+tells it from a heater that needs more power, and the block gets as hot as
+the error makes it, 375 °C for a sensor reading 60 % of the rise at a 235 °C
+target and 560 °C for 40 %. One that is still coming loose after that ends
+the run with the block at 365 °C at most at a 235 °C target and 445 °C at
+285 °C (simulated, down to 40 %).
+
+On the simulated heaters (`kiseki-thermal/tests/calibration.rs`; true
+values in brackets):
+
+| heater, target | time | gain | τ, s | fan-loss | overshoot |
+|---|---|---|---|---|---|
+| 40 W, 15 J/K hotend, 220 °C | 9 min | 597 (597) | 224 (224) | 0.50 (0.5) | none |
+| 50 W, 5 J/K hotend that soaks up heat, 235 °C | 15 min | 1554 (1562) | 160 (156) | 1.09 (1.1) | 0.6 °C |
+| the same with twice the soak | 22 min | 1540 (1562) | 159 (156) | 1.07 (1.1) | 0.6 °C |
+| 220 W bed, 60 °C | 19 min | 184 (183) | 670 (667) | 0.05 (0.05) | none |
+| the same, 100 °C | 23 min | 184 (183) | 669 (667) | 0.05 (0.05) | none |
+| the same with 200 J/K of soak, 100 °C | 41 min | 178 (183) | 653 (667) | 0.03 (0.05) | none |
+
+Roadmap: K-37.
 
 ## Calibration (PID)
 
@@ -1165,7 +1287,9 @@ the plants of `hotend` heaters; a model's named fan its heater). Fault injection
 `stuck_on`, `disconnected`, `fan_failed`; `power_cut` records the
 cut-off hook (models a bound PS-ON relay). Default plants:
 `PlantParams::hotend()` for a heater of kind `hotend`, `bed()` for the
-other kinds. Every
+other kinds. A plant can also have metal around the block that soaks up
+heat and a loss that grows with the temperature (`fast_hotend()` has the
+first). Every
 simulated device gets the plants of the heaters on its board, including
 a CAN toolhead on the simulated bus found by discovery (`--sim`): the
 CoreXY example heats its hotend on the `tool` device that way.

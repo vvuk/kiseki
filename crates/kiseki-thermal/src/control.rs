@@ -105,9 +105,12 @@ impl Controller for BangBang {
 /// runs ahead of the sensor; the difference between the measured and the
 /// delayed modelled temperature corrects the estimate of the block's
 /// temperature now) and a PI on the estimate tuned by internal model
-/// control (proportional gain `tau / (gain * response)`, integral time
-/// `tau`), with conditional integration (anti-windup: the integral only
-/// moves while the output is not saturated or the error pulls it back).
+/// control (proportional gain `tau / (gain * response)`). The integral adds
+/// up what the model does not know (heat soaking away, filament, a draught):
+/// the error less what the block's own movement accounts for, so a climb at
+/// the pace asked for adds nothing and the integral time can be short (4 x
+/// `response`, at most `tau`) without overshoot. It only moves while the
+/// output is not saturated or it pulls it back (anti-windup).
 /// The fan term in the model makes the feed-forward follow a part fan
 /// switching on before any error appears.
 #[derive(Debug, Clone)]
@@ -118,6 +121,8 @@ pub struct ModelController {
     /// with a wrong model).
     pub response: f64,
     x: Option<f64>,
+    /// The last estimate of the block's temperature.
+    before: Option<f64>,
     history: std::collections::VecDeque<f64>,
     integral: f64,
 }
@@ -129,6 +134,7 @@ impl ModelController {
             model,
             response: response.max(model.dead_time).max(1.0),
             x: None,
+            before: None,
             history: std::collections::VecDeque::new(),
             integral: 0.0,
         }
@@ -160,12 +166,17 @@ impl Controller for ModelController {
         let err = i.target - estimate;
         let kp = m.time_constant / (m.gain * self.response);
         let ff = m.hold_duty(i.target, i.fan);
+        // What the plant does beyond the model, seen as the block not closing
+        // the error at the pace asked for (`err / response`).
+        let moved = estimate - self.before.replace(estimate).unwrap_or(estimate);
+        let missing = err * dt - self.response * moved;
         let raw = ff + kp * err + self.integral;
         let u = raw.clamp(0.0, i.max_power);
-        let saturated_high = raw > i.max_power && err > 0.0;
-        let saturated_low = raw < 0.0 && err < 0.0;
+        let add = kp * missing / m.time_constant.min(4.0 * self.response);
+        let saturated_high = raw > i.max_power && add > 0.0;
+        let saturated_low = raw < 0.0 && add < 0.0;
         if !saturated_high && !saturated_low {
-            self.integral += kp * err * dt / m.time_constant;
+            self.integral += add;
             self.integral = self.integral.clamp(-i.max_power, i.max_power);
         }
         // Advance the undelayed model with the applied duty.
@@ -176,6 +187,7 @@ impl Controller for ModelController {
     }
     fn reset(&mut self) {
         self.x = None;
+        self.before = None;
         self.history.clear();
         self.integral = 0.0;
     }

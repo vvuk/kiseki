@@ -154,15 +154,17 @@ enter Katapult, if the board has it, or use the chip's ROM bootloader.
   a partial short later or not at all. The heater goes on heating all
   the same, until a thermal fuse or the power switch cuts it off.
 * **A sensor that reads wrong but plausibly,** such as the wrong
-  `sensor-type` in the config, a wrong pull-up resistor or a thermistor
-  half out of its bore. With model-based control the host may notice
-  after a few minutes, but only a large error: the nozzle can be about
-  70 °C hotter than a reading of 200 °C, for as long as the heater is on,
-  without a fault. The margin grows with the temperature: about 90 °C at
-  260 °C and 100 °C at 285 °C. Filament being fed can hide more. With
-  bang-bang or PID control nothing notices. Check
-  every sensor at room temperature, and the hotend against a separate
-  thermometer.
+  `sensor-type` in the config, a wrong pull-up resistor or a thermistor half
+  out of its bore. With model-based control the host may notice after a few
+  minutes, but only a large error: the nozzle can be about 70 °C hotter than
+  a reading of 200 °C, for as long as the heater is on, without a fault. The
+  margin grows with the temperature: about 90 °C at 260 °C and 100 °C at 285
+  °C. Filament being fed can hide more. A hotend is given 5 minutes at a
+  target before this check begins, and again after a change of more than 15
+  °C, a bed 10, because the metal around it is still warming up. A target
+  that keeps changing that much every few minutes keeps the check off. With
+  bang-bang or PID control nothing notices. Check every sensor at room
+  temperature, and the hotend against a separate thermometer.
 * **Overshoot past `max-temp`.** `max-temp` limits the reading, not the
   heater block. When a sensor comes loose from a hot block, the block
   goes on heating until a rule sees the fault, and a real thermistor in

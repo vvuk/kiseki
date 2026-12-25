@@ -32,8 +32,17 @@
 //! * **model divergence** (model controller only): every `heating_window`
 //!   s the model, started from the measured temperature with the applied
 //!   duties, predicts the rise; a predicted rise of at least 10 °C of
-//!   which less than 30 % is measured, or a measured rise of
+//!   which less than 20 % is measured, or a measured rise of
 //!   `stuck_rise` °C more than predicted, is a fault.
+//!
+//! The model is the steady state: for the first `settle` s at a target, while
+//! the metal around the block still takes up heat, the duty that holds it is
+//! higher (after a step down, lower), and the two rules that use the model
+//! allow for it. That soak only dies away, so the allowance ends where the
+//! heat the model misses grows: a sensor working loose.
+//! Too little rise is also not counted in a window that began above the
+//! target. A target more than [`RESETTLE`] °C from the one reached starts
+//! the settling time over.
 //!
 //! The model knows no filament. The heat that the filament fed takes away
 //! ([`Monitor::melt`]) only ever widens the two rules that use the model:
@@ -53,6 +62,15 @@ pub const HOLD_RATIO: f64 = 1.3;
 /// The hold duty this factor outside the model's band is a warning
 /// ([`Monitor::warning`]), below `hold_ratio`.
 pub const HOLD_WARN_RATIO: f64 = 1.1;
+/// A reading this close to the target holds it, °C.
+pub const HOLD_NEAR: f64 = 2.0;
+/// A target is reached, and settling begins, this close to it, °C.
+pub const ARRIVED: f64 = 15.0;
+/// While settling, a reading that falls by this much in a divergence window
+/// is not explained by heat soaking away, °C.
+pub const FALLING: f64 = 10.0;
+/// A target this far from the one that was reached starts settling over, °C.
+pub const RESETTLE: f64 = ARRIVED;
 /// Heat that melts filament, J per mm³ and °C above ambient: density times
 /// mean specific heat, 2.2 to 2.5e-3 for the common plastics.
 pub const FILAMENT_HEAT: f64 = 2.4e-3;
@@ -101,6 +119,12 @@ pub struct MonitorParams {
     /// sensor reading low since calibration: wrong pull-up, partial
     /// contact).
     pub hold_ratio: f64,
+    /// Time after a target is first reached (within [`ARRIVED`]) in which
+    /// the metal around the block still takes up or gives back heat, s: the
+    /// duty that holds the target is then not the model's. The hold window
+    /// starts after it, and until then a reading at the target that does
+    /// not fall is no divergence.
+    pub settle: f64,
 }
 
 impl MonitorParams {
@@ -119,6 +143,7 @@ impl MonitorParams {
             fall_drop: 3.0,
             hold_window: 60.0,
             hold_ratio: HOLD_RATIO,
+            settle: 300.0,
         }
     }
     /// Defaults for a bed (slower).
@@ -136,6 +161,7 @@ impl MonitorParams {
             fall_drop: 2.0,
             hold_window: 120.0,
             hold_ratio: HOLD_RATIO,
+            settle: 600.0,
         }
     }
 }
@@ -264,6 +290,10 @@ struct Divergence {
     /// Without the filament's heat, and with it.
     dry: Track,
     fed: Track,
+    /// Settling at the target at the last report ...
+    soaking: bool,
+    /// ... before a target change in this window.
+    excused: bool,
 }
 
 /// The hold window: sums over `n` reports since `since`, at one fan duty.
@@ -304,6 +334,11 @@ pub struct Monitor {
     model: Option<Divergence>,
     hard: Option<(f64, Option<f64>)>,
     hold: Option<Hold>,
+    /// When the target was first reached ([`ARRIVED`]), and that target.
+    arrived: Option<(f64, f64)>,
+    /// The least a divergence window at the target has missed of the model's
+    /// prediction, °C.
+    least_short: Option<f64>,
     last_t: Option<f64>,
 }
 
@@ -325,6 +360,8 @@ impl Monitor {
             model: None,
             hard: None,
             hold: None,
+            arrived: None,
+            least_short: None,
             last_t: None,
         }
     }
@@ -335,6 +372,11 @@ impl Monitor {
     /// before the warming). The passive-ceiling rule's minimum does not
     /// depend on the target and is kept.
     pub fn target_changed(&mut self) {
+        // A target changed just before a divergence window ends does not
+        // undo what soaked up in it.
+        if let Some(w) = self.model.as_mut() {
+            w.excused |= w.soaking;
+        }
         self.off_min = None;
         self.hold = None;
         self.warned = false;
@@ -448,12 +490,28 @@ impl Monitor {
         } else {
             self.hard = None;
         }
+        // Holding the target, and settling there.
+        let off_by = |d: f64| target > 0.0 && (temp - target).abs() <= d;
+        let near = off_by(HOLD_NEAR);
+        // A target nudged a little keeps what has soaked.
+        if target <= 0.0
+            || self
+                .arrived
+                .is_some_and(|a| (target - a.1).abs() > RESETTLE)
+        {
+            self.arrived = None;
+            self.least_short = None;
+        }
+        if off_by(ARRIVED) {
+            self.arrived.get_or_insert((now, target));
+        }
+        let settling = self.arrived.is_some_and(|a| now - a.0 < p.settle);
         // Model consistency at hold. Robust to an ambient error of
         // ±AMBIENT_TOLERANCE °C: the expected duty is a band, and the rule
         // is off where that band is too wide (target close to ambient).
         if let Some(m) = model
-            && target > 0.0
-            && (temp - target).abs() <= 2.0
+            && near
+            && !settling
             && target - (m.ambient + AMBIENT_TOLERANCE) >= 30.0
         {
             if self.hold.is_some_and(|h| (h.fan - fan).abs() > 0.05) {
@@ -505,6 +563,10 @@ impl Monitor {
         // `dead_time`) runs continuously on the applied duties; every
         // window its predicted sensor change is compared with the measured
         // one.
+        if model.is_none() {
+            self.model = None;
+            self.least_short = None;
+        }
         if let Some(m) = model {
             let lag = m.dead_time.max(0.1);
             let w = self.model.get_or_insert(Divergence {
@@ -512,12 +574,20 @@ impl Monitor {
                 start: temp,
                 dry: Track::new(temp),
                 fed: Track::new(temp),
+                soaking: false,
+                excused: false,
             });
+            w.soaking = settling && off_by(ARRIVED);
             w.dry.step(m, dt, lag, duty, fan);
             w.fed.step(m, dt, lag, duty - self.melt, fan);
             if now - w.since >= p.heating_window.max(2.0 * lag) {
                 let measured = temp - w.start;
+                let at_target = self.arrived.is_some_and(|a| w.since >= a.0);
                 let (dry, fed) = (w.dry.close(temp), w.fed.close(temp));
+                // A window that began above the target: the reading is on
+                // its way down, and after a step down the soak pulls it
+                // further than the model has it.
+                let cooling = w.start > target + HOLD_NEAR;
                 w.since = now;
                 w.start = temp;
                 // Too little rise is judged with the filament's heat or
@@ -525,7 +595,25 @@ impl Monitor {
                 // filament the block that has fed it recovers in the model,
                 // a rise that nothing need show), too much without it.
                 let fed = fed.min(dry);
-                let low = fed >= DIVERGENCE_MIN_RISE && measured < DIVERGENCE_FRACTION * fed;
+                // While the surroundings still take up heat, the duty that
+                // holds the target raises nothing. A lost sensor or heater
+                // shows as a falling reading.
+                // What soaks up the heat only fills, so what a window
+                // misses may not grow: that is a sensor working loose.
+                let short = fed - measured;
+                let growing = at_target
+                    && self
+                        .least_short
+                        .is_some_and(|l| short > l.max(0.0) + DIVERGENCE_MIN_RISE);
+                if at_target {
+                    self.least_short = Some(self.least_short.map_or(short, |l| l.min(short)));
+                }
+                let soaking = (w.soaking || w.excused) && measured > -FALLING && !growing;
+                w.excused = false;
+                let low = !soaking
+                    && !cooling
+                    && fed >= DIVERGENCE_MIN_RISE
+                    && measured < DIVERGENCE_FRACTION * fed;
                 let high = measured - dry >= p.stuck_rise + 0.5 * dry.abs();
                 if low || high {
                     return Some(Alarm::ModelDivergence {
