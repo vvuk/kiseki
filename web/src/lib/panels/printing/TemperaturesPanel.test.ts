@@ -97,7 +97,7 @@ describe('Temperatures panel', () => {
     const q = await panel('temperatures', { daemon: { ...ALL.daemon, summary: 'printing', queue_running: null } });
     expect(q.q<HTMLInputElement>('heater-bed-target')!.disabled).toBe(false);
     expect(q.q<HTMLButtonElement>('all-off')!.disabled).toBe(true);
-    expect(q.q('all-off')!.title).toMatch(/a job is printing/);
+    expect(q.q('all-off')!.title).toBe('Unavailable while a job is running.');
   });
 
   it('turns every heater off when idle after asking, one request', async () => {
@@ -339,7 +339,8 @@ describe('Temperatures panel: fixes of the review (K-845)', () => {
     cleanup();
     const p = await panel('temperatures', { ...idle, daemon: { ...ALL.daemon, summary: 'printing' } });
     expect(p.q('temps-lock')).toBeNull();
-    expect(p.text('alloff-why')).toMatch(/^All off: Only while the printer is idle: a job is printing/);
+    expect(p.text('alloff-why')).toBe('Unavailable while a job is running.');
+    expect(p.q('alloff-why')!.className).toBe('sr-only');
     expect(p.q('all-off')!.getAttribute('aria-describedby')).toBe(p.q('alloff-why')!.id);
   });
 });

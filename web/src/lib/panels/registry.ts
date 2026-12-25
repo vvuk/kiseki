@@ -225,13 +225,12 @@ export const PANELS: PanelDef[] = [
     { daemon: null },
     "The config's macros as buttons by group, with a form for parameters",
   ),
-  def2(
+  def(
     "console",
     "Console",
     "printing",
     ConsolePanel,
     s(5, 4),
-    s(6, 6),
     s(3, 3),
     { daemon: null },
     "The shared console with the events; a line to send",

@@ -4,7 +4,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { SUMMARIES, type MacroInfo, type Summary } from '../api/types';
-import { allOffBlocked, enabled, excludeReasons, fanPercent, jogWhy, liveSummary, machineReasons, macroLine, reasons, stateWhy, type StateSource } from './controls';
+import { JOB_WHY, allOffBlocked, enabled, excludeReasons, fanPercent, jogWhy, liveSummary, machineReasons, macroLine, reasons, stateWhy, type StateSource } from './controls';
 
 describe('control enable rules', () => {
   it('enables reload as the daemon takes it, while connecting too', () => {
@@ -38,8 +38,8 @@ describe('control enable rules', () => {
     expect(allOffBlocked('idle', 'machine.home', false)).toContain('machine.home is running');
     expect(allOffBlocked('idle', 'heater.calibrate', false)).toContain('heater.calibrate is running');
     expect(allOffBlocked('idle', null, true)).toContain('eddy calibration session');
-    expect(allOffBlocked('printing', null, false)).toContain('a job is printing');
-    expect(allOffBlocked('paused', null, false)).toContain('a job is paused');
+    expect(allOffBlocked('printing', null, false)).toBe(JOB_WHY);
+    expect(allOffBlocked('paused', null, false)).toBe(JOB_WHY);
     expect(allOffBlocked('faulted', null, false)).toContain('faulted');
     expect(allOffBlocked('no-device', null, false)).not.toBeNull();
     expect(allOffBlocked(null, null, false)).not.toBeNull();
@@ -59,8 +59,8 @@ describe('the reasons table', () => {
     const idle = reasons(null, 'idle');
     expect([idle.move, idle.heat, idle.factors, idle.offset, idle.tuneLine]).toEqual([null, null, null, null, null]);
     const p = reasons(null, 'printing', 'running');
-    expect(p.move).toMatch(/^Not during a job \(printing\)/);
-    expect(p.tuneLine).toMatch(/^Refused during a job \(printing\)/);
+    expect(p.move).toBe(JOB_WHY);
+    expect(p.tuneLine).toBe(JOB_WHY);
     expect([p.heat, p.factors, p.offset, p.pause, p.cancel]).toEqual([null, null, null, null, null]);
     expect(p.resume).toBe('The job is running, not paused');
     const paused = reasons(null, 'paused', 'paused');
@@ -105,7 +105,7 @@ describe('the reasons table', () => {
     expect(jogWhy(r, 'y', homed)).toBe('Y is not homed: home it first');
     expect(jogWhy(r, 'e', homed)).toBeNull();
     expect(jogWhy(r, 'x', null)).toBe('No toolhead: the printer serves none');
-    expect(jogWhy(reasons(null, 'printing'), 'e', homed)).toMatch(/Not during a job/);
+    expect(jogWhy(reasons(null, 'printing'), 'e', homed)).toBe(JOB_WHY);
   });
 });
 

@@ -249,7 +249,7 @@ describe('Live tune: advanced', () => {
     for (const id of ['pa', 'smooth', 'vel', 'acc', 'scv', 'pa-set', 'pa-ask', 'limits-set', 'limits-config']) {
       const el = p.q<HTMLInputElement>(id)!;
       expect(el.disabled, id).toBe(true);
-      expect(el.title, id).toMatch(/Refused during a job \(printing\)/);
+      expect(el.title, id).toBe('Unavailable while a job is running.');
     }
     p.click(p.q('z-reset'));
     expect(p.actions()).toEqual([{ method: 'gcode_offset.set', params: { z: 0 } }]);
@@ -368,7 +368,8 @@ describe('Live tune: fixes of the review (K-845)', () => {
   it('shows why its controls are locked as lines', async () => {
     const p = await panel('livetune', printing, 'advanced');
     expect(p.q('tune-lock')).toBeNull();
-    expect(p.text('line-lock')).toMatch(/^Console lines: Refused during a job \(printing\)/);
+    expect(p.text('line-lock')).toBe('Unavailable while a job is running.');
+    expect(p.q('line-lock')!.className).toBe('sr-only');
     expect(p.q('pa-set')!.getAttribute('aria-describedby')).toBe(p.q('line-lock')!.id);
     cleanup();
     const q = await panel('livetune', {}, 'basic', false);

@@ -384,9 +384,9 @@ describe("Measure and Level Z ask first and send one line once", () => {
       const p = await rig({ ...idle, daemon: daemon("printing") });
       const b = p.q<HTMLButtonElement>(`mesh-${key}`)!;
       expect(b.disabled).toBe(true);
-      expect(p.text("mesh-lock")).toMatch(
-        /^Measure and level: Refused during a job \(printing\)/,
-      );
+      expect(p.text("mesh-lock")).toBe("Unavailable while a job is running.");
+      expect(p.q("mesh-lock")!.className).toBe("sr-only");
+      expect(p.q("mesh-mark")!.title).toBe("Unavailable while a job is running.");
       expect(b.getAttribute("aria-describedby")).toBe(p.q("mesh-lock")!.id);
       p.click(b);
       expect(p.q(`mesh-ask-${key}`)).toBeNull();
@@ -507,7 +507,7 @@ describe("Measure and Level Z ask first and send one line once", () => {
       const p = await rig({ ...idle, daemon: daemon(st) }, "advanced");
       const b = p.q<HTMLButtonElement>("mesh-clear")!;
       expect(b.disabled, st).toBe(true);
-      expect(b.title).toMatch(/Refused during a job/);
+      expect(b.title).toBe("Unavailable while a job is running.");
       b.click();
       flushSync();
       expect(p.actions()).toEqual([]);

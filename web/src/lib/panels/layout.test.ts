@@ -295,7 +295,7 @@ describe('panel registry', () => {
       expect(['printing', 'machine', 'diagnostics', 'calibration']).toContain(p.group);
     }
     // Stage 2: every redesigned panel has both views but Fans and outputs.
-    expect(PANELS.filter((p) => p.hasAdvanced).map((p) => p.type).sort()).toEqual(['bedmesh', 'console', 'files', 'job', 'livetune', 'machine', 'macros', 'monitor-controls', 'monitor-links', 'objects', 'shaper', 'temperatures', 'toolhead']);
+    expect(PANELS.filter((p) => p.hasAdvanced).map((p) => p.type).sort()).toEqual(['bedmesh', 'files', 'job', 'livetune', 'machine', 'macros', 'monitor-controls', 'monitor-links', 'objects', 'shaper', 'temperatures', 'toolhead']);
     // Stage 3: the monitor's and the calibration page's code is loaded on demand.
     for (const t of [...monitor, 'calibration']) {
       expect(panelDef(t)?.component, t).toBeUndefined();

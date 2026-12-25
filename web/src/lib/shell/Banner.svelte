@@ -10,7 +10,8 @@
   // config's errors, the daemon's last error, and the refusal of a request
   // (any tab's or panel's): refused, or its answer lost with the
   // connection (it may have reached the daemon), or not sent; one line per
-  // method, each kept until dismissed or until that method is sent again.
+  // method, each kept until dismissed, until that method is sent again or
+  // until the machine is up again after a fault, reload or reconnect.
   import TriangleAlertIcon from '@lucide/svelte/icons/triangle-exclamation-point';
   import WifiOffIcon from '@lucide/svelte/icons/wifi-off';
   import OctagonAlertIcon from '@lucide/svelte/icons/octagon-exclamation-point';

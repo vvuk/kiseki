@@ -119,8 +119,8 @@ export class App {
   /** Methods with a request in flight. */
   busy = $state<string[]>([]);
   /** The refusals and failures of requests, oldest first, at most one per
-   *  method (shown in the banner until dismissed or until the next request
-   *  of that method). */
+   *  method (shown in the banner until dismissed, until the next request
+   *  of that method, or until the machine is up again: `machineUp`). */
   failures = $state<Failure[]>([]);
   /** The event log (`event` topic; the daemon replays it to every new
    *  subscriber, so it is kept here, not in a panel). */
@@ -134,6 +134,9 @@ export class App {
    *  the bed: its words, until Z was lifted or homed. */
   readonly onBed = new OnBed();
   private started = false;
+  /** The last live summary was of a machine that was not up (a fault, a
+   *  reload or reconnect under way, no device), or the daemon restarted. */
+  private machineDown = false;
   // Not state: who listens is no part of what is shown.
   // eslint-disable-next-line svelte/prefer-svelte-reactivity
   private ports = new Map<Port, ((e: unknown) => void) | null>();
@@ -275,7 +278,10 @@ export class App {
   private onHello(h: Hello): void {
     // A new connection: the daemon replays its event log; a new instance
     // (a restarted daemon) also has a new console.
-    if (this.hello && this.hello.instance !== h.instance) this.console = [];
+    if (this.hello && this.hello.instance !== h.instance) {
+      this.console = [];
+      this.machineDown = true;
+    }
     this.events = [];
     this.onBed.hello(h.instance);
     this.hello = h;
@@ -312,7 +318,19 @@ export class App {
     // A snapshot taken on this connection (not the look held from before).
     if (this.storeLive && this.store.view !== this.helloView && this.store.view.snapshot) this.snapped = true;
     if (this.store.view !== this.objs) this.objs = this.store.view;
+    this.machineUp();
     this.tell((p) => p.objects?.());
+  }
+
+  /** The machine is up after a fault, reload, reconnect (by any
+   *  client) or daemon restart: the failures kept are of the machine before it, so they go.
+   *  The emergency stop's stays until dismissed. */
+  private machineUp(): void {
+    const s = this.summary;
+    if (s === null) return;
+    const up = s === 'idle' || s === 'printing' || s === 'paused';
+    if (up && this.machineDown) this.failures = this.failures.filter((f) => f.method === 'estop');
+    this.machineDown = !up;
   }
 
   /** Send `method` once; a refusal lands in `failure` (and resolves to

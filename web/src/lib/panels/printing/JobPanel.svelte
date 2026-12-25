@@ -185,7 +185,7 @@
           <UploadIcon aria-hidden="true" />Upload & Print…
         </button>
       </div>
-      {#if why.print && !blocked}<p class="pp-lockline" id={printId} data-testid="job-print-why">Print: {why.print}</p>{/if}
+      <LockLine reason={blocked ? null : why.print} id={printId} testid="job-print-why" prefix="Print" />
     </div>
     {#if last}
       {@const [w, c] = stateOf(last.state)}

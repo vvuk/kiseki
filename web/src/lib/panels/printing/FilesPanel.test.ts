@@ -72,7 +72,7 @@ describe('files panel', () => {
     p.click(inRow(p, 'a.gcode', 'file-print'));
     expect(p.actions()).toEqual([{ method: 'job.start', params: { file: 'a.gcode' } }]);
     const q = await panel('files', { files: FILES, daemon: { ...(ALL.daemon as object), summary: 'printing' } as never, job: { ...(ALL.job as object), state: 'running', name: 'b.gcode' } as never });
-    expect(q.text('files-print-why')).toMatch(/A job is printing/);
+    expect(q.text('files-print-why')).toBe('Unavailable while a job is running.');
     const pr = inRow(q, 'a.gcode', 'file-print');
     expect(pr.disabled).toBe(true);
     expect(pr.getAttribute('aria-describedby')).toBe(q.q('files-print-why')!.id);

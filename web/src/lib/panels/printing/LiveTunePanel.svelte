@@ -143,7 +143,7 @@
       </button>
     {/each}
   </div>
-  <p class="hint">Minus is closer to the bed. Applies from the next planned move, also while printing.</p>
+  <p class="hint">Minus is closer to the bed.</p>
 
   {#each [['speed', 'Speed'], ['flow', 'Flow']] as const as [key, label] (key)}
     {@const v = factors?.[key]}

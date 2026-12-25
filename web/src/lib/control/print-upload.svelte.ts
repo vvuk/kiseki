@@ -42,6 +42,7 @@ export class PrintUpload {
     // again. Null with the link open is "not known", decided at the end.
     const watch = () => {
       if (app.link !== 'open') off ??= 'The connection was lost during the upload';
+      else if (app.summary === 'printing' || app.summary === 'paused') off ??= 'Another job ran during the upload';
       else if (app.summary && app.summary !== 'idle') off ??= reasons(null, app.summary).print;
     };
     const detach = app.attach({ change: watch, objects: watch, estop: () => (off ??= 'The emergency stop was pressed during the upload') }, undefined, null);

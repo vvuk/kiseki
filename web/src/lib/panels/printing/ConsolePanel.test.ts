@@ -6,10 +6,9 @@
 // The Console panel on a fake socket: the shared console and the events
 // merged by time, the filters (the panel's options), one `gcode.run` per
 // Send, the typed history on up and down, the follow-the-newest scroll,
-// the job's allow-list note, and in the advanced view Tab completion of
-// macro names, copy and clear (view only).
+// Tab completion of macro names, and clear (this panel only).
 import { flushSync } from 'svelte';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ALL } from '../../api/objects-testkit';
 import { cleanup, key, panel, type, type Rig } from './testkit.svelte';
 import { HISTORY_KEY, HISTORY_MAX, complete, isStop, readHistory, remember, Recall } from './console-history';
@@ -118,13 +117,6 @@ describe('console panel', () => {
     for (const l of ['', '; M112', 'M1120', 'M112.1', 'M112_X', 'M117 M112', 'G1 X112']) expect(isStop(l), l).toBe(false);
   });
 
-  it('notes the job allow-list while printing', async () => {
-    const p = await panel('console', { daemon: { ...(ALL.daemon as object), summary: 'printing' } as never });
-    expect(p.text('console-joblist')).toMatch(/only heater, fan, factor, offset, object and LED lines/);
-    const q = await panel('console', idle);
-    expect(q.q('console-joblist')).toBeNull();
-  });
-
   it('follows the newest line until the user scrolls up, then counts new ones', async () => {
     const p = await panel('console', idle);
     const log = p.q('console-log')!;
@@ -141,8 +133,8 @@ describe('console panel', () => {
     expect(log.scrollTop).toBe(1000);
   });
 
-  it('advanced: Tab completes a macro name, a line is copied, the view is cleared', async () => {
-    const p = await panel('console', idle, 'advanced');
+  it('Tab completes a macro name, the view is cleared', async () => {
+    const p = await panel('console', idle);
     await p.flush();
     p.s.answer('macros.list', {
       macros: ['PURGE_LINE', 'PARK', 'PAUSE_HERE', 'LOAD'].map((name) => ({ name, description: '', visible: true, group: null, params: [] })),
@@ -156,6 +148,10 @@ describe('console panel', () => {
     key(input, 'Tab');
     expect(input.value).toBe('PA');
     expect(p.text('console-candidates')).toBe('PARK  PAUSE_HERE');
+    // Nothing more to complete: the next Tab is the browser's.
+    const tab = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+    input.dispatchEvent(tab);
+    expect(tab.defaultPrevented).toBe(false);
     // Esc (stage 4 review finding 2): first drops the candidates and keeps
     // the typing in the line, then leaves the line; nothing sent.
     input.focus();
@@ -166,22 +162,9 @@ describe('console panel', () => {
     key(input, 'Escape');
     expect(document.activeElement).not.toBe(input);
     expect(p.sent('gcode.run')).toEqual([]);
-    // Basic: Tab is left to the browser.
-    p.props.view = 'basic';
-    flushSync();
-    type(input, 'lo');
-    key(input, 'Tab');
-    expect(input.value).toBe('lo');
-    p.props.view = 'advanced';
-    flushSync();
 
-    const write = vi.fn(() => Promise.resolve());
-    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: write } });
     p.s.push(line(1, 1, 'M105', { output: ['T:20'] }));
     await p.flush();
-    p.click(p.q('console-copy'));
-    expect(write).toHaveBeenCalledWith('M105\nT:20');
-
     p.click(p.q('console-clear'));
     expect(rows(p)).toEqual([]);
     p.s.push(line(2, 2, 'M114'));

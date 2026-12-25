@@ -53,12 +53,13 @@ fetched at run time, the printer may be offline).
   version mismatch, a lost connection, a fault with its reason and the
   motors' release, the config's errors, the daemon's last error, and a
   failed request of any tab or panel, one line per method, each kept
-  until dismissed or until that method is sent again: "Refused" (the
+  until dismissed, until that method is sent again or until the machine
+  is up again after a fault, reload, reconnect or daemon restart: "Refused" (the
   daemon's error answer), "No answer" (sent, then the connection was
   lost: it may or may not have reached the daemon; never re-sent) or
   "Not sent" (no connection). The emergency stop's line is a fault-toned
   alert (`role="alert"`) that says the printer was not stopped; it is
-  kept across a log out and never pushed out by other failures.
+  kept across a log out and a recover, and never pushed out by other failures.
 - the tabs (`Shell.svelte`, the entries of `src/routes.ts` with a Lucide
   icon each): on the left or along the top (a per-browser setting,
   `localStorage` `kiseki.tabs`), a bottom bar below 900 px. Every tab
@@ -227,6 +228,10 @@ the accent for the main action, the heater colours):
 Every disabled control says why, visibly: a lock line in the panel
 (`LockLine.svelte`) names the reason once and the disabled controls
 point at it (`aria-describedby`); a field's refusal is a line under it.
+A running job is the exception: its reason (`JOB_WHY`) is only in the
+controls' tooltips, for screen readers and, in a panel whose every
+action it locks (Toolhead, Bed mesh), on the lock in the title bar
+(`LockMark.svelte`).
 Disabled controls are drawn in the third text tone on a dashed border
 (legible, about 4.8:1), not faded. `reasons()` in `control/controls.ts`
 is the one table; `stateWhy()` there gates every panel on a live state:
@@ -270,12 +275,12 @@ The other panels there have the same style:
   `localStorage` `kiseki.console.history`, 50 lines, shared by every
   Console panel, cleared in the settings; a line that never ran takes
   the newest time seen, so it sorts among the events; the log is not a
-  live region, only this browser's refused lines are announced); the job's
-  allow-list as a note while one runs. Advanced: Tab completes a macro
-  name from `macros.list`, a copy button per line, Clear (this view
-  only). The Events type stays in the library (`panels/control/EventsPanel.svelte`).
+  live region, only this browser's refused lines are announced);
+  Tab completes a macro name from `macros.list`; Clear empties this
+  panel only. It has one view. The Events type stays in the library (`panels/control/EventsPanel.svelte`).
 - `FilesPanel.svelte`: name and size, the running file marked (not
-  deletable, not replaceable), Print (idle only, the reason shown),
+  deletable, not replaceable), Print (idle only, the reason in its
+  tooltip during a job),
   Download, Delete (asks first). Upload by the button or a file dropped
   on the panel (`UploadBox.svelte`, shared with Job), with a progress
   bar (`files.svelte.ts`, XMLHttpRequest for its upload progress); over

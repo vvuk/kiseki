@@ -282,7 +282,7 @@ describe('Upload & Print', () => {
   const summary = (p: Rig, s: string) => p.s.push(delta({ daemon: { summary: s } }));
   const CALLS_OFF: [string, (p: Rig) => void, RegExp][] = [
     ['a fault and a recover', (p) => (summary(p, 'faulted'), summary(p, 'idle')), /faulted/],
-    ['another job that ran and ended', (p) => (summary(p, 'printing'), summary(p, 'idle')), /printing/],
+    ['another job that ran and ended', (p) => (summary(p, 'printing'), summary(p, 'idle')), /Another job ran/],
     ["this page's emergency stop", (p) => void p.app.estop(), /emergency stop/],
     ['a lost connection', (p) => p.s.onclose?.(), /connection was lost/],
   ];

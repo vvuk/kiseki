@@ -8,6 +8,10 @@
 import type { MacroInfo, Summary } from '../api/types';
 import { macroSpec, parseNum } from './numbers';
 
+/** Why a control is off while a job runs or is paused: a tooltip and the
+ *  title bar's lock say it, not a line in the panel (`LockLine`). */
+export const JOB_WHY = 'Unavailable while a job is running.';
+
 /** Which controls the page enables in a daemon state. */
 export interface Enabled {
   /** Jog and per-axis home (idle only; jog also needs homed axes). */
@@ -55,7 +59,7 @@ export function allOffBlocked(
       break;
     case 'printing':
     case 'paused':
-      return `Only while the printer is idle: a job is ${summary} (the emergency stop is the safety stop)`;
+      return JOB_WHY;
     case 'faulted':
       return 'The machine is faulted: a fault turns every heater off';
     case null:
@@ -163,12 +167,12 @@ export function reasons(blocked: string | null, summary: Summary | null, jobStat
   const job = jobState && jobState !== 'none' ? jobState : null;
   const notConnected = blocked;
   return {
-    move: none ?? (inJob ? `Not during a job (${summary}): moves, homing and the motors are refused until it ends` : null),
+    move: none ?? (inJob ? JOB_WHY : null),
     heat: none,
     factors: none,
     offset: notConnected,
-    tuneLine: none ?? (inJob ? `Refused during a job (${summary}): the console takes only heater, fan, factor, offset and object lines while one runs` : null),
-    print: none ?? (inJob ? `A job is ${summary}: one at a time` : null),
+    tuneLine: none ?? (inJob ? JOB_WHY : null),
+    print: none ?? (inJob ? JOB_WHY : null),
     macro: none,
     pause: notConnected ?? (job === 'running' ? null : job ? `The job is ${job}` : 'No job is printing'),
     resume: notConnected ?? (job === 'paused' || job === 'pausing' ? null : job ? `The job is ${job}, not paused` : 'No job'),

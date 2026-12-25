@@ -14,7 +14,7 @@
   import type { App } from '../shell/app.svelte';
   import AskLine from './AskLine.svelte';
   import { Ask } from './ask.svelte';
-  import { reasons, stateWhy } from './controls';
+  import { JOB_WHY, reasons, stateWhy } from './controls';
 
   let { app, objs }: { app: App; objs: Objects } = $props();
   const uid = $props.id();
@@ -35,8 +35,8 @@
   <div class="rest" role="group" aria-label="The nozzle may be resting on the bed" data-testid="on-bed">
     <p role="status" data-testid="on-bed-text">{text}</p>
     <p><strong>Lift Z before you home again.</strong> The daemon may refuse only once.</p>
-    <div><button class="btn primary big" disabled={why !== null} aria-describedby={why ? `${uid}-why` : undefined} onclick={() => ask.arm('lift', null)} data-testid="on-bed-lift">Lift Z 2 mm…</button></div>
-    {#if why}<p class="why" id={`${uid}-why`}>{why}</p>{/if}
+    <div><button class="btn primary big" disabled={why !== null} title={why} aria-describedby={why ? `${uid}-why` : undefined} onclick={() => ask.arm('lift', null)} data-testid="on-bed-lift">Lift Z 2 mm…</button></div>
+    {#if why}<p class={why === JOB_WHY ? 'sr-only' : 'why'} id={`${uid}-why`}>{why}</p>{/if}
     {#if ask.is('lift')}
       <AskLine text="Lift the nozzle 2 mm off the bed? Z moves up only." yes="Lift" no="Cancel" danger={false} onyes={lift} onno={() => ask.withdraw()} testid="on-bed-ask" />
     {/if}

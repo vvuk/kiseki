@@ -8,7 +8,7 @@
 // being subscribed.
 import { describe, expect, it } from 'vitest';
 import fixture from '../api/fixture.json';
-import { ALL, LIST, serve } from '../api/objects-testkit';
+import { ALL, LIST, delta, serve } from '../api/objects-testkit';
 import type { Hello, Notification } from '../api/types';
 import { FakeSocket, tick } from '../calibration/testkit';
 import { openApp, testApp } from './app-testkit';
@@ -226,6 +226,27 @@ describe('App: a part that throws, and the failures kept', () => {
     expect(app.failures.map((f) => f.method)).toEqual(['machine.recover']);
     app.stop();
     expect(app.failures).toEqual([]);
+  });
+
+  it('drops the kept failures once the machine is up after a fault or a reload, but not the stop\'s', async () => {
+    const s = new FakeSocket();
+    const app = openApp(s);
+    const now = async (summary: string) => {
+      s.push(delta({ daemon: { summary } as never }));
+      await tick();
+    };
+    await serve(s, { daemon: { ...ALL.daemon, summary: 'idle' } as never });
+    for (const down of ['faulted', 'connecting']) {
+      app.refuse('gcode.run', 'fault: heater bed');
+      app.refuse('estop', 'not connected');
+      await now('printing');
+      await now('idle');
+      expect(app.failures, 'a job is no recover').toHaveLength(2);
+      await now(down);
+      expect(app.failures, down).toHaveLength(2);
+      await now('idle');
+      expect(app.failures.map((f) => f.method), down).toEqual(['estop']);
+    }
   });
 
   it('an exclude refused after its panel is gone still reaches the banner', async () => {

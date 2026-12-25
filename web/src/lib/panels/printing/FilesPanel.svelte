@@ -148,7 +148,7 @@
   <LockLine reason={blocked} id={ids.lock} testid="files-lock" />
 
   <UploadBox bind:this={box} {files} {blocked} testid="files" />
-  {#if printWhy && !blocked && files.list.length}<p class="pp-lockline" id={ids.print} data-testid="files-print-why">Print: {printWhy}</p>{/if}
+  <LockLine reason={!blocked && files.list.length ? printWhy : null} id={ids.print} testid="files-print-why" prefix="Print" />
 
   {#if shown.length}
     <ul class="list" aria-label="G-code files" data-testid="files-list">

@@ -418,7 +418,7 @@
     >
   </div>
 
-  {#if allOffWhy && !why.heat}<p class="pp-lockline" id={allOffId} data-testid="alloff-why">All off: {allOffWhy}</p>{/if}
+  <LockLine reason={why.heat ? null : allOffWhy} id={allOffId} testid="alloff-why" prefix="All off" />
   {#if store.notice}<p class="hint warn" data-testid="presets-notice">{store.notice}</p>{/if}
 
   {#if view === 'advanced' && editing}

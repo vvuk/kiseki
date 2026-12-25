@@ -29,6 +29,8 @@
   import { dash, fmt } from '../../monitor/format';
   import { cssVar, theme } from '../../theme.svelte';
   import LockLine from '../printing/LockLine.svelte';
+  import LockMark from '../printing/LockMark.svelte';
+  import Aside from '../Aside.svelte';
   import type { PanelProps } from '../types';
   import type { CapabilitiesObj, DaemonObj, MachineObj, MeshObj, Summary, ToolheadObj } from '../../api/types';
   import { cellShowsValue, inkOn, meshFigures, meshScale, pointLabel, posMm, signedMm, type MeshPoint } from './mesh-scale';
@@ -339,6 +341,10 @@
     {#if daemon?.queue_running}<p class="hint" data-testid="mesh-running">Running now: {daemon.queue_running}</p>{/if}
   </div>
 {/snippet}
+
+<Aside>
+  <LockMark reason={why.tuneLine} testid="mesh-mark" />
+</Aside>
 
 {#if guided}
   <div class="pp cal mesh adv guided">

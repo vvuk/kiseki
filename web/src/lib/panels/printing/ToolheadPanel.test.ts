@@ -109,10 +109,10 @@ describe('Toolhead panel', () => {
   it('locks the pad during a job, with the reason', async () => {
     const p = await panel('toolhead', printing);
     expect(p.text('pad-lock')).toBe('locked');
-    expect(p.q('pad-lock')!.title).toMatch(/Not during a job \(printing\)/);
+    expect(p.q('pad-lock')!.title).toBe('Unavailable while a job is running.');
     for (const id of ['jog-x+', 'jog-y-', 'pad-home', 'extrude', 'retract']) {
       expect(p.q<HTMLButtonElement>(id)!.disabled, id).toBe(true);
-      expect(p.q(id)!.title, id).toMatch(/Not during a job \(printing\)/);
+      expect(p.q(id)!.title, id).toBe('Unavailable while a job is running.');
     }
   });
 
@@ -236,10 +236,12 @@ describe('Toolhead panel: fixes of the review (K-845)', () => {
     });
   }
 
-  it('shows the lock reason as a line the disabled controls point at', async () => {
+  it('keeps the job reason for screen readers only; the disabled controls point at it', async () => {
     const p = await panel('toolhead', printing, 'advanced');
     const line = p.q('th-lock')!;
-    expect(line.textContent).toMatch(/^Locked: Not during a job \(printing\)/);
+    expect(line.textContent).toBe('Unavailable while a job is running.');
+    expect(line.className).toBe('sr-only');
+    for (const el of [p.q('e-len')!, p.q('e-speed')!, ...p.target.querySelectorAll<HTMLElement>('.steps button')]) expect(el.title).toBe('Unavailable while a job is running.');
     for (const id of ['jog-x+', 'jog-z-', 'pad-home', 'home-all', 'motors-off', 'extrude']) expect(p.q(id)!.getAttribute('aria-describedby'), id).toBe(line.id);
   });
 

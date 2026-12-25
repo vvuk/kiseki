@@ -537,6 +537,25 @@ describe('Shell', () => {
     expect(q('banner-fault')).toBeNull();
   });
 
+  it('drops the old failures once a restarted daemon is up, not on a plain reconnect', async () => {
+    const { app, s, sockets, q } = await shell({ objects: { daemon: daemon('idle') } });
+    app.refuse('gcode.run', 'of the old daemon');
+    s.close();
+    await sleep(600);
+    sockets[1].onopen?.();
+    sockets[1].push(fixture.hello);
+    await serve(sockets[1], { daemon: daemon('idle') });
+    flushSync();
+    expect(q('banner-failure')).not.toBeNull();
+    sockets[1].close();
+    await sleep(600);
+    sockets[2].onopen?.();
+    sockets[2].push({ ...fixture.hello, instance: 'another' });
+    await serve(sockets[2], { daemon: daemon('idle') });
+    flushSync();
+    expect(q('banner-failure')).toBeNull();
+  });
+
   // Review finding 4: a stop lost with the connection is not "Refused".
   it('says a stop lost with the connection may have been sent, and never re-sends it', async () => {
     const { app, s, sockets, q } = await shell();

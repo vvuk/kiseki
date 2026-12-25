@@ -18,7 +18,6 @@
   // its heater's temperature, its part fan and its extruder's steppers,
   // all from the toolhead's relations.
   import HouseIcon from '@lucide/svelte/icons/house';
-  import LockIcon from '@lucide/svelte/icons/lock';
   import { E_STEPS, JOG_STEPS, fanPercent, jogWhy, reasons, stateWhy } from '../../control/controls';
   import { EXTRUDE_MAX_MM, EXTRUDE_SPEED_MAX, JOG_SPEED_MAX, firstWhy, parseNum, rangeText, type NumSpec } from '../../control/numbers';
   import { Actions } from '../../control/actions';
@@ -32,6 +31,7 @@
   import type { PanelProps } from '../types';
   import type { ConfigObj, DaemonObj, EndstopState, FanObj, HeaterObj, MachineObj, Summary, ToolheadObj } from '../../api/types';
   import LockLine from './LockLine.svelte';
+  import LockMark from './LockMark.svelte';
 
   let { app, objs, view }: PanelProps = $props();
   // Element ids of this panel (two Toolhead panels never share one).
@@ -131,9 +131,7 @@
 </script>
 
 <Aside>
-  {#if why.move}
-    <span class="pp-lock" title={why.move} data-testid="pad-lock"><LockIcon aria-hidden="true" />locked</span>
-  {/if}
+  <LockMark reason={why.move} testid="pad-lock" />
 </Aside>
 
 <div class="pp head">
@@ -191,7 +189,7 @@
       <span class="lbl">Step, mm</span>
       <div class="steps" role="group" aria-label="Jog step, mm">
         {#each JOG_STEPS as s (s)}
-          <button class="btn num" aria-pressed={step === s} onclick={() => (step = s)} disabled={why.move !== null} aria-describedby={why.move ? ids.lock : undefined}>{s}</button>
+          <button class="btn num" aria-pressed={step === s} title={why.move ?? `Jog ${s} mm a click`} onclick={() => (step = s)} disabled={why.move !== null} aria-describedby={why.move ? ids.lock : undefined}>{s}</button>
         {/each}
       </div>
       {#if view === 'advanced'}
@@ -233,7 +231,7 @@
           bind:value={eLen}
           inputmode="decimal"
           aria-label="Length, mm"
-          title={`Length: ${rangeText(LEN)}`}
+          title={why.move ?? `Length: ${rangeText(LEN)}`}
           placeholder="mm"
           list={`${uid}-esteps`}
           disabled={why.move !== null}
@@ -247,7 +245,7 @@
           bind:value={eSpeed}
           inputmode="decimal"
           aria-label="Speed, mm/s"
-          title={`Filament speed: ${rangeText(ESPEED)}; empty: the daemon's`}
+          title={why.move ?? `Filament speed: ${rangeText(ESPEED)}; empty: the daemon's`}
           placeholder="mm/s"
           disabled={why.move !== null}
           aria-invalid={!eSpeedR.ok}
@@ -284,6 +282,8 @@
 
 <style>
   .thline {
+    /* Never squeezed by a crowded panel (its overflow is hidden). */
+    flex: none;
     margin: 0;
     white-space: nowrap;
     overflow: hidden;

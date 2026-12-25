@@ -10,13 +10,11 @@
   // events merged in by time; toggles for commands, events and the
   // events' levels (the panel's options); a monospace log that follows
   // the newest line until the user scrolls up; a line to send with the
-  // typed history on up and down. During a job the allow-list note.
-  // Advanced: Tab completes a macro name (`macros.list`), a line can be
-  // copied, and the view can be cleared (this panel only: the console
-  // itself is shared and kept by the daemon).
+  // typed history on up and down, Tab to complete a macro name
+  // (`macros.list`). Clear empties this panel only: the console itself is
+  // shared and kept by the daemon.
   import { onDestroy, tick } from 'svelte';
   import ArrowDownIcon from '@lucide/svelte/icons/arrow-down';
-  import CopyIcon from '@lucide/svelte/icons/copy';
   import EraserIcon from '@lucide/svelte/icons/eraser';
   import { reasons, stateWhy } from '../../control/controls';
   import { MacrosModel } from '../../control/macros.svelte';
@@ -28,15 +26,12 @@
   import type { ConsoleRow } from '../../shell/app.svelte';
   import type { DaemonObj, Event, Summary } from '../../api/types';
 
-  let { app, objs, view, options, setOptions }: PanelProps = $props();
+  let { app, objs, options, setOptions }: PanelProps = $props();
   const uid = $props.id();
 
   // svelte-ignore state_referenced_locally
   const macros = new MacrosModel(app);
-  $effect(() => {
-    if (view === 'advanced') macros.start();
-    else macros.stop();
-  });
+  $effect(() => macros.start());
   onDestroy(() => macros.stop());
 
   const summary = $derived<Summary | null>(objs.get<DaemonObj>('daemon')?.summary ?? null);
@@ -172,27 +167,15 @@
         line = v;
         recalled = recall.recalling ? v : null;
       }
-    } else if (e.key === 'Tab' && view === 'advanced' && !e.shiftKey) {
+    } else if (e.key === 'Tab' && !e.shiftKey) {
       const c = complete(line, macros.macros.map((m) => m.name));
-      if (!c) return;
+      // Nothing more to complete, and the candidates are shown: Tab moves on.
+      if (!c || (c.text === line && candidates.length)) return;
       e.preventDefault();
       line = c.text;
       candidates = c.candidates.length > 1 ? c.candidates : [];
     }
   }
-
-  // ---- Copy a line (advanced).
-  let copied = $state<string | null>(null);
-  async function copy(key: string, text: string) {
-    try {
-      await navigator.clipboard.writeText(text);
-      copied = key;
-      setTimeout(() => copied === key && (copied = null), 1500);
-    } catch {
-      copied = null;
-    }
-  }
-  const rowText = (r: ConsoleRow) => [r.line, ...r.output, ...(r.error ? [r.error] : [])].join('\n');
 
   const FILTERS: [keyof Show, string][] = [
     ['commands', 'Commands'],
@@ -207,7 +190,7 @@
 
 <Aside><span>{app.console.length} lines · {app.events.length} events</span></Aside>
 
-<div class="pp con" class:adv={view === 'advanced'}>
+<div class="pp con">
   <div class="row wrap filters" role="group" aria-label="Show">
     {#each FILTERS as [k, label] (k)}
       <button class="tog" aria-pressed={show[k]} onclick={() => flip(k)} data-testid={`filter-${k}`}>{label}</button>
@@ -217,14 +200,8 @@
       <button class="tog lv {k}" aria-pressed={show[k]} disabled={!show.events} title={show.events ? `Events of level ${k}` : 'Events are hidden'} onclick={() => flip(k)} data-testid={`filter-${k}`}>{label}</button>
     {/each}
     <span class="grow"></span>
-    {#if view === 'advanced'}
-      <button class="btn sm ghost" onclick={clearView} title="Clear this view (the shared console is kept: a reload shows it again)" data-testid="console-clear"><EraserIcon aria-hidden="true" />Clear view</button>
-    {/if}
+    <button class="btn sm ghost" onclick={clearView} title="Clear this view (the shared console is kept: a reload shows it again)" data-testid="console-clear"><EraserIcon aria-hidden="true" />Clear</button>
   </div>
-
-  {#if inJob}
-    <p class="hint" data-testid="console-joblist">During the job: only heater, fan, factor, offset, object and LED lines (M104, M140, M106, M220, SET_FAN_SPEED …) and the emergency stop M112; moves and waits are refused.</p>
-  {/if}
 
   <div class="logwrap">
     <!-- Not a live region (a print's stream of events would be read out
@@ -244,22 +221,12 @@
               {#if r.error}<span class="err" data-testid="console-error">{r.error}</span>{/if}
               {#if r.truncated}<span class="cut">(cut by the daemon)</span>{/if}
             </span>
-            {#if view === 'advanced'}
-              <button class="cpy" title="Copy this line and its output" aria-label={`Copy ${r.line}`} onclick={() => copy(r.key, rowText(r))} data-testid="console-copy">
-                {#if copied === r.key}<span class="ok">copied</span>{:else}<CopyIcon aria-hidden="true" />{/if}
-              </button>
-            {/if}
           </li>
         {:else}
           {@const e = it.e}
           <li class="ev {e.level}" data-testid="event-row">
             <span class="t">{clock(e.t_s)}</span>
             <span class="body"><span class="lvl">{e.level}</span>{e.message}</span>
-            {#if view === 'advanced'}
-              <button class="cpy" title="Copy this event" aria-label="Copy this event" onclick={() => copy(it.key, e.message)}>
-                {#if copied === it.key}<span class="ok">copied</span>{:else}<CopyIcon aria-hidden="true" />{/if}
-              </button>
-            {/if}
           </li>
         {/if}
       {:else}
@@ -287,7 +254,7 @@
         recall = new Recall(history);
         recalled = null;
       }}
-      placeholder={view === 'advanced' ? 'G-code or macro · ↑ history · Tab completes' : 'G-code or macro · ↑ for history'}
+      placeholder="G-code or macro · ↑ history · Tab completes"
       aria-label="G-code line"
       inputmode="text"
       autocomplete="off"
@@ -468,28 +435,6 @@
   .empty {
     color: var(--text-3);
     font-family: var(--font);
-  }
-  .cpy {
-    flex: none;
-    opacity: 0;
-    border: 0;
-    background: transparent;
-    color: var(--text-3);
-    cursor: pointer;
-    padding: 0 2px;
-    height: 18px;
-  }
-  .cpy :global(svg) {
-    width: 13px;
-    height: 13px;
-  }
-  .log li:hover .cpy,
-  .cpy:focus-visible {
-    opacity: 1;
-  }
-  .ok {
-    font: 500 10px var(--font);
-    color: var(--state-idle);
   }
   .newer {
     position: absolute;

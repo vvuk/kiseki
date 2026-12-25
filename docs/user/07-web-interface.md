@@ -128,7 +128,7 @@ has these nine:
 | **Live tune** | The Z offset, the speed and flow factors, the part fan. | Move the Z offset down or up by 0.01, 0.05, 0.10 or 0.25 mm a click; set speed, flow and the part fan. |
 | **Toolhead** | The active toolhead by its name and tool number, with its heater's temperature, its part fan and its extruder's steppers; X, Y and Z, each marked when homed. | Jog, home, extrude and retract. An axis the config gives no homing has its Home button disabled. |
 | **Objects** | The running job's labelled objects on a plan of the bed. | Exclude an object from the print. |
-| **Console** | Every client's console lines and the event log, in one list. | Send a console line. Up recalls the last 50 lines typed in this browser. |
+| **Console** | Every client's console lines and the event log, in one list. | Send a console line. Up recalls the last 50 lines typed in this browser, Tab completes a macro's name. **Clear** empties the panel, not the shared console. |
 | **Files** | The print files, with the running one marked. | Print, download, delete, upload (with the button, or by dropping a file on the panel). |
 | **Macros** | A button for each macro that is not hidden. | Run a macro. One with parameters opens a short form first. |
 | **Machine** | The state, a fault's reason, the devices and their links, the homed axes. | Recover, Reconnect, Reload config; under **More**, Abort, Clear queue and Skip dwell. |
@@ -203,7 +203,9 @@ the rest of the print. A refusal appears in the panel with its reason.
 ### What is enabled when
 
 Which controls are enabled follows the printer's state. A disabled
-control says why, in a line in its panel.
+control says why, in a line in its panel. While a job runs there is no
+such line: hover the control, or the lock in the title bar of Toolhead
+and Bed mesh.
 
 | control | idle | printing or paused | faulted, or after a stop | not ready (no device, config error, connecting) |
 |---|---|---|---|---|
