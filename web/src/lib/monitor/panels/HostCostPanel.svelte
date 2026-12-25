@@ -24,9 +24,9 @@
   <Gate {view} bits={b}>
     <Aside><span class="mon-aside">
       <span class="stats">
-        <span class="pair">last <b class="num">{fmt(b.last?.tap.hold_us, 1, 'µs')}</b></span>
-        <span class="pair">max <b class="num" class:warnText={(b.last?.tap.hold_max_us ?? 0) > 500}>{fmt(b.last?.tap.hold_max_us, 1, 'µs')}</b></span>
-        <span class="pair">tap clients <b class="num">{b.last?.tap.clients ?? dash}</b></span>
+        <span class="pair">last <b class="num fig">{fmt(b.last?.tap.hold_us, 1, 'µs')}</b></span>
+        <span class="pair">max <b class="num fig" class:warnText={(b.last?.tap.hold_max_us ?? 0) > 500}>{fmt(b.last?.tap.hold_max_us, 1, 'µs')}</b></span>
+        <span class="pair">tap clients <b class="num fig">{b.last?.tap.clients ?? dash}</b></span>
       </span>
     </span></Aside>
     {#key view.epoch}

@@ -52,6 +52,8 @@ export class Bits {
   });
   devs = $derived((this.hello?.devices ?? []).map((d, i) => ({ d, i })));
   shown = $derived(this.devs.filter((x) => !this.view.hidden.includes(x.i)));
+  /** The shown devices with motors: only these have a motion queue. */
+  movers = $derived(this.shown.filter(({ d }) => d.motors.length > 0));
   /** Colours are read from the theme: they follow its version. */
   c = $derived.by(() => {
     void theme.version;

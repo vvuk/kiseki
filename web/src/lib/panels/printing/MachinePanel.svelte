@@ -255,11 +255,11 @@
                 <tr>
                   <td>{name}</td>
                   <td class="m">{d.image_id ?? dash}</td>
-                  <td class="m r">{fmt(d.clock_ppm, 2)}</td>
-                  <td class="m r">{fmt(d.clock_uncertainty_us, 1)}</td>
-                  <td class="m r">{d.clock_samples ?? dash}</td>
-                  <td class="m r">{d.link ? `${d.link.sent_messages} · ${kb(d.link.sent_bytes)}` : dash}</td>
-                  <td class="m r">{d.link ? `${d.link.received_messages} · ${kb(d.link.received_bytes)}` : dash}</td>
+                  <td class="m r live">{fmt(d.clock_ppm, 2)}</td>
+                  <td class="m r live">{fmt(d.clock_uncertainty_us, 1)}</td>
+                  <td class="m r live">{d.clock_samples ?? dash}</td>
+                  <td class="m r live wide">{d.link ? `${d.link.sent_messages} · ${kb(d.link.sent_bytes)}` : dash}</td>
+                  <td class="m r live wide">{d.link ? `${d.link.received_messages} · ${kb(d.link.received_bytes)}` : dash}</td>
                 </tr>
               {/each}
             </tbody>
@@ -276,7 +276,7 @@
             <thead><tr><th>Stepper</th><th>Device</th><th class="r">Index</th><th class="r">Microsteps</th><th class="r">Position</th></tr></thead>
             <tbody>
               {#each steppers as { name, value: st } (name)}
-                <tr><td>{name}</td><td>{st.device ?? dash}</td><td class="m r">{st.index ?? dash}</td><td class="m r">{st.usteps ?? dash}</td><td class="m r">{fmt(st.mm, 3, 'mm')}</td></tr>
+                <tr><td>{name}</td><td>{st.device ?? dash}</td><td class="m r">{st.index ?? dash}</td><td class="m r">{st.usteps ?? dash}</td><td class="m r live">{fmt(st.mm, 3, 'mm')}</td></tr>
               {/each}
             </tbody>
           </table>
@@ -447,6 +447,14 @@
   }
   .tbl .r {
     text-align: right;
+  }
+  /* Room for the widest usual value: a number that gains a digit does not
+     move the columns. */
+  .tbl .live {
+    min-width: calc(11ch + 8px);
+  }
+  .tbl .wide {
+    min-width: calc(20ch + 8px);
   }
   @container panel (max-width: 400px) {
     .act {

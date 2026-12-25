@@ -22,10 +22,10 @@
 
   const segSeries = $derived.by((): SeriesSpec[] => {
     void theme.version;
-    return b.shown.map(({ d, i }) => ({ id: col.dev(i, 'segps'), label: d.name, color: devColor(i) }));
+    return b.movers.map(({ d, i }) => ({ id: col.dev(i, 'segps'), label: d.name, color: devColor(i) }));
   });
   const segLimits = $derived<Threshold[]>(
-    b.shown.filter(({ d }) => d.seg_rate_link_per_s != null).map(({ d, i }) => ({ value: d.seg_rate_link_per_s!, label: `${d.name} link limit ${si(d.seg_rate_link_per_s)}/s`, color: devColor(i) })),
+    b.movers.filter(({ d }) => d.seg_rate_link_per_s != null).map(({ d, i }) => ({ value: d.seg_rate_link_per_s!, label: `${d.name} link limit ${si(d.seg_rate_link_per_s)}/s`, color: devColor(i) })),
   );
 </script>
 
@@ -34,10 +34,10 @@
     {@const hello = b.hello!}
     <Aside><span class="mon-aside">
       <span class="stats">
-        <span class="pair">merged <b class="num">{pct(b.last?.motion.merged_share, 1)}</b></span>
-        <span class="pair">window <b class="num">{b.last?.motion.window ?? dash}</b> moves</span>
-        <span class="pair">pending <b class="num">{b.last?.motion.pending ?? dash}</b></span>
-        <span class="pair">moves <b class="num">{b.last?.motion.moves ?? dash}</b></span>
+        <span class="pair">merged <b class="num fig">{pct(b.last?.motion.merged_share, 1)}</b></span>
+        <span class="pair">window <b class="num fig">{b.last?.motion.window ?? dash}</b> moves</span>
+        <span class="pair">pending <b class="num fig">{b.last?.motion.pending ?? dash}</b></span>
+        <span class="pair">moves <b class="num fig">{b.last?.motion.moves ?? dash}</b></span>
       </span>
     </span></Aside>
     {#key view.epoch}
@@ -46,7 +46,7 @@
         <div class="stack">
           <TimeChart {view} label="Segments sent per second (1 s mean)" series={segSeries} thresholds={segLimits} thresholdsInScale={false} unit="/s" />
           <div class="gauges">
-            {#each b.shown as { d, i } (i)}
+            {#each b.movers as { d, i } (i)}
               {@const lim = d.seg_rate_link_per_s}
               {@const r = b.latest(col.dev(i, 'segps'))}
               {@const u = lim && r != null ? r / lim : null}

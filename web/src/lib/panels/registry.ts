@@ -315,7 +315,7 @@ export const PANELS: PanelDef[] = [
     () => import("../monitor/panels/HealthPanel.svelte"),
     s(12, 2),
     s(3, 2),
-    "Queued motion, speed, heaters, links at a glance",
+    "Speed, queued motion, links at a glance",
   ),
   mon(
     "monitor-queue",

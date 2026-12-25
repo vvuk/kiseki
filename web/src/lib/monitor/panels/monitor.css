@@ -136,6 +136,9 @@
 .mon .facts div {
   min-width: 0;
 }
+.mon .facts dd {
+  min-width: 8ch; /* a number that gains a digit moves nothing */
+}
 .mon dt {
   font-size: var(--f-xs);
   color: var(--text-3);
@@ -374,6 +377,15 @@
   white-space: nowrap;
   color: var(--text-3);
 }
+/* Room for the widest usual value, so that the pairs after it stay put. */
+:is(.mon, .mon-aside) b.fig {
+  display: inline-block;
+  min-width: 7ch;
+  text-align: right;
+}
+:is(.mon, .mon-aside) b.fig.counts {
+  min-width: 9ch;
+}
 .mon .paused {
   color: var(--warn);
 }
@@ -457,7 +469,25 @@
 .mon td.num {
   text-align: right;
 }
-@container panel (max-width: 620px) {
+.mon .links {
+  table-layout: fixed;
+}
+.mon .links td {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* A failed link's reason is read whole. */
+.mon .links td.state {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+@container panel (max-width: 820px) {
+  .mon .links {
+    table-layout: auto;
+  }
+  .mon .links colgroup {
+    display: none;
+  }
   .mon .links thead {
     display: none;
   }

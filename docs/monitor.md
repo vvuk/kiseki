@@ -338,12 +338,13 @@ feed is one line and the charts stay.
   with one request per zoom (only the chart the drag started on acts,
   never two requests at once, a range already asked for is not asked
   again).
-* **Health strip**: one tile per device with the queued motion now and
-  its least over the last 10 s against the guarantee (red below it,
-  amber within 1.2x), speed and planned-ahead, each heater (temperature,
-  target, duty; amber more than 10 °C off target), each device's link
-  (round trip, drops; red when failed), each with a 60 s sparkline.
+* **Health strip**: speed and planned-ahead, one tile per device with
+  motors with the queued motion now and its least over the last 10 s
+  against the guarantee (red below it, amber within 1.2x), each device's
+  link (round trip, drops; red when failed), each with a 60 s sparkline.
   Answers "is this print healthy?" at a glance.
+* A device without motors has no motion queue: the Health strip's queue
+  tiles, Queue health, Segment queues and Motion leave it out.
 * **Queue health**: least queued motion per interval per device
   (`queued_min_interval_s`), dashed the least since start, the guarantee
   as a threshold line; per device the labelled pairs now / least / time

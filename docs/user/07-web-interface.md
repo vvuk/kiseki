@@ -231,7 +231,7 @@ settings…**. The emergency stop never asks.
 
 ## The Monitor tab
 
-![The Monitor tab in the dark scheme: the health strip with queued motion, speed, hotend, bed and link figures, the queue health chart, the toolhead trace, the segment queues and the step rate of each motor.](images/web-monitor.png)
+![The Monitor tab in the dark scheme: the health strip with speed, queued motion and link figures, the queue health chart, the toolhead trace, the segment queues and the step rate of each motor.](images/web-monitor.png)
 
 *Part of the Monitor tab during a print.*
 

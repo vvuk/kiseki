@@ -16,8 +16,8 @@
   // The motors' rows spread over the panel's height (22 to 36 px each),
   // so a printer with few motors leaves no empty third.
   const row = $derived.by(() => {
-    const motors = b.shown.reduce((n, { i }) => n + Math.max(1, b.last?.devices[i]?.motors?.length ?? 1), 0);
-    const room = (size?.px.h ?? 0) - 44 - 32 - b.shown.length * 34;
+    const motors = b.movers.reduce((n, { d }) => n + d.motors.length, 0);
+    const room = (size?.px.h ?? 0) - 44 - 32 - b.movers.length * 34;
     return Math.max(22, Math.min(36, Math.floor(room / Math.max(1, motors))));
   });
   import Aside from '../../panels/Aside.svelte';
@@ -28,7 +28,7 @@
   <Gate {view} bits={b}>
     <Aside><span class="mon-aside"><span class="legend">segments queued / depth <i class="k dev"></i> empty → full · grey: no run</span></span></Aside>
     {#key view.epoch}
-      {#each b.shown as { d, i } (i)}
+      {#each b.movers as { d, i } (i)}
         <div class="sub">
           <h3 style:--c={`var(--dev-${i % 6})`}><span class="sw" aria-hidden="true"></span>{d.name} <small>depth {d.queue_depth} segments</small></h3>
           <HeatStrip {view} dev={i} {row} />

@@ -496,6 +496,7 @@
   }
   .now {
     font-size: 17px;
+    min-width: 6ch; /* 100.0° as wide as 99.9° */
     white-space: nowrap;
   }
   .power {

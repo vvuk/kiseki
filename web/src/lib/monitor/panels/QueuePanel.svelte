@@ -6,7 +6,8 @@
 
 <script lang="ts">
   // Queue health: the least motion queued per interval per device, dashed
-  // the least since the run started, the guarantee as a line; per device
+  // the least since the run started, the guarantee as a line (devices
+  // without motors have no queue and are left out); per device
   // now / least / time below the guarantee in the header and, whole
   // (the header drops items that do not fit), below the chart.
   import { untrack } from 'svelte';
@@ -24,7 +25,7 @@
 
   const series = $derived.by((): SeriesSpec[] => {
     void theme.version;
-    return b.shown.flatMap(({ d, i }) => [
+    return b.movers.flatMap(({ d, i }) => [
       { id: col.dev(i, 'qmin'), label: d.name, color: devColor(i), k: 1e3, width: 1.75 },
       { id: col.dev(i, 'runmin'), label: `${d.name} least`, color: devColor(i), k: 1e3, dash: [3, 3], width: 1, quiet: true },
     ]);
@@ -34,13 +35,13 @@
 
 {#snippet figures()}
   <span class="stats">
-    {#each b.shown as { d, i } (i)}
+    {#each b.movers as { d, i } (i)}
       {@const s = b.last?.devices[i]}
       <span class="pair-group" style:--c={`var(--dev-${i % 6})`}>
         <span class="sw" aria-hidden="true"></span><span class="gname">{d.name}</span>
-        <span class="pair">now <b class="num">{s?.queued_s == null ? 'idle' : ms(s.queued_s)}</b></span>
-        <span class="pair">least <b class="num" class:warnText={s?.min_queued_s != null && s.min_queued_s < b.hello!.min_queue_time_s}>{ms(s?.min_queued_s)}</b></span>
-        <span class="pair">below {ms(b.hello!.min_queue_time_s)} for <b class="num" class:faultText={(s?.below_guarantee_s ?? 0) > 0}>{fmt(s?.below_guarantee_s, 2, 's')}</b></span>
+        <span class="pair">now <b class="num fig">{s?.queued_s == null ? 'idle' : ms(s.queued_s)}</b></span>
+        <span class="pair">least <b class="num fig" class:warnText={s?.min_queued_s != null && s.min_queued_s < b.hello!.min_queue_time_s}>{ms(s?.min_queued_s)}</b></span>
+        <span class="pair">below {ms(b.hello!.min_queue_time_s)} for <b class="num fig" class:faultText={(s?.below_guarantee_s ?? 0) > 0}>{fmt(s?.below_guarantee_s, 2, 's')}</b></span>
       </span>
     {/each}
   </span>

@@ -46,6 +46,11 @@
       </div>
     {/key}
     <table class="links">
+      <!-- Fixed widths: a number that gains a digit moves nothing. Device
+           and State share the rest. -->
+      <colgroup>
+        <col /><col style:width="3.5rem" /><col style:width="6rem" /><col style:width="6rem" /><col style:width="7.5rem" /><col style:width="9rem" /><col style:width="4.5rem" /><col />
+      </colgroup>
       <thead>
         <tr><th>Device</th><th>Link</th><th class="num">Tx msg/s</th><th class="num">Rx msg/s</th><th class="num">Drift</th><th class="num">RTT (min)</th><th class="num">Drops</th><th>State</th></tr>
       </thead>
@@ -54,14 +59,14 @@
           {@const s = b.last?.devices[i]}
           {@const drops = s ? s.link.prio_failed + s.link.alive_dropped + s.link.stop_dropped + s.link.inbox_dropped : 0}
           <tr>
-            <td data-l="Device"><span class="sw" style:--c={`var(--dev-${i % 6})`} aria-hidden="true"></span>{d.name}</td>
+            <td data-l="Device" title={d.name}><span class="sw" style:--c={`var(--dev-${i % 6})`} aria-hidden="true"></span>{d.name}</td>
             <td data-l="Link">{d.link}</td>
             <td data-l="Tx msg/s" class="num">{si(b.latest(col.dev(i, 'txmps')))}</td>
             <td data-l="Rx msg/s" class="num">{si(b.latest(col.dev(i, 'rxmps')))}</td>
             <td data-l="Drift" class="num">{fmt(s?.clock.ppm, 2, 'ppm')}</td>
             <td data-l="RTT (min)" class="num">{fmt(s?.clock.rtt_us, 0)} ({fmt(s?.clock.min_rtt_us, 0)}) µs</td>
             <td data-l="Drops" class="num" class:warnText={drops > 0} title="stop/keepalive write failures, keepalives and stops dropped, unread datagrams">{drops}</td>
-            <td data-l="State" class:faultText={!!s?.link.failed}>{s?.link.failed ?? 'ok'}</td>
+            <td data-l="State" class="state" class:faultText={!!s?.link.failed}>{s?.link.failed ?? 'ok'}</td>
           </tr>
         {/each}
       </tbody>

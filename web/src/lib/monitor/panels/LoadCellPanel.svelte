@@ -68,7 +68,7 @@
       <Aside><span class="mon-aside">
         <span class="stats">
           {#each now as x (x.c.name)}
-            <span class="pair">{x.c.name} <b class="num">{x.v ?? dash}</b>{#if x.tare != null} tare <b class="num">{x.tare}</b>{/if}{#if x.at != null} at {clock(x.at)}{/if}</span>
+            <span class="pair">{x.c.name} <b class="num fig counts">{x.v ?? dash}</b>{#if x.tare != null} tare <b class="num fig counts">{x.tare}</b>{/if}{#if x.at != null} at {clock(x.at)}{/if}</span>
           {/each}
           {#if view.store.lcLost}<span class="pair warnText">lost <b class="num">{view.store.lcLost}</b></span>{/if}
           {#if view.store.lcMarksLost}<span class="pair warnText">marks lost <b class="num">{view.store.lcMarksLost}</b></span>{/if}

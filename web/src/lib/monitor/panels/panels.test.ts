@@ -238,7 +238,7 @@ describe("the monitor panel types", () => {
     expect(r.target.querySelector('[data-testid="lc-none"]')).not.toBeNull();
   });
 
-  it("health strip: a tile per device queue, speed, heater and link", async () => {
+  it("health strip: speed first, then the device queues and the links; no heaters", async () => {
     const r = await rig("monitor-health");
     r.src.link = "open";
     r.feed([fixture.monitor, fixture.hello, fixture.snap]);
@@ -246,9 +246,41 @@ describe("the monitor panel types", () => {
       ...r.target.querySelectorAll<HTMLElement>('[data-testid="health-tile"]'),
     ];
     const h = fixture.hello;
-    expect(tiles.length).toBe(h.devices.length * 2 + 1 + h.heaters.length);
-    expect(tiles[0].textContent).toContain(`${h.devices[0].name} queued`);
-    expect(tiles.some((t) => t.textContent?.includes(h.heaters[0]))).toBe(true);
+    expect(tiles.map((t) => t.querySelector(".tl")?.textContent)).toEqual([
+      "Speed",
+      ...h.devices.map((d) => `${d.name} queued`),
+      ...h.devices.map((d) => `${d.name} link`),
+    ]);
+  });
+
+  it("a device without motors has a link but no queue", async () => {
+    const hello = {
+      ...fixture.hello,
+      devices: [
+        ...fixture.hello.devices,
+        { ...fixture.hello.devices[0], name: "sensorboard", motors: [] },
+      ],
+    };
+    const snap = {
+      ...fixture.snap,
+      devices: [
+        ...fixture.snap.devices,
+        { ...fixture.snap.devices[0], queued_s: null, motors: [] },
+      ],
+    };
+    const text = async (type: string) => {
+      const r = await rig(type);
+      r.src.link = "open";
+      r.feed([fixture.monitor, hello, snap]);
+      expect(r.gate()).toBeNull();
+      return r.target.textContent ?? "";
+    };
+    for (const t of ["monitor-queue", "monitor-segments", "monitor-motion"])
+      expect(await text(t), t).not.toContain("sensorboard");
+    const health = await text("monitor-health");
+    expect(health).not.toContain("sensorboard queued");
+    expect(health).toContain("sensorboard link");
+    expect(await text("monitor-links")).toContain("sensorboard");
   });
 
   it("events: newest first; one selected zooms the tab to ±15 s around it", async () => {
