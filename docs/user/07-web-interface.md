@@ -130,7 +130,7 @@ has these nine:
 | **Objects** | The running job's labelled objects on a plan of the bed. | Exclude an object from the print. |
 | **Console** | Every client's console lines and the event log, in one list. | Send a console line. Up recalls the last 50 lines typed in this browser, Tab completes a macro's name. **Clear** empties the panel, not the shared console. |
 | **Files** | The print files, with the running one marked. | Print, download, delete, upload (with the button, or by dropping a file on the panel). |
-| **Macros** | A button for each macro that is not hidden. | Run a macro. One with parameters opens a short form first. |
+| **Macros** | A button for each macro that is not hidden. | Run a macro. One with parameters opens a short form in place of the list first; **Close** or Escape goes back. |
 | **Machine** | The state, a fault's reason, the devices and their links, the homed axes. | Recover, Reconnect, Reload config; under **More**, Abort, Clear queue and Skip dwell. |
 
 Most panels have a **Basic** and an **Advanced** view, switched in the

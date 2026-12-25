@@ -300,9 +300,12 @@ The other panels there have the same style:
   at 520 px or less the list is left out. Advanced: every object with
   its state.
 - `MacrosPanel.svelte`: buttons by the macro's `group` (ungrouped last
-  as "Other"); a macro with parameters opens a form (a field per number
+  as "Other"); a macro with parameters opens a form in place of the
+  list, under the macro's highlighted button; that button, Close and
+  Escape go back to the list where it was, and for `ASK_GUARD_MS` after
+  either change a click runs nothing. The form has a field per number
   or text, a yes/no/default choice per boolean, the default as the
-  placeholder, required ones marked), the line built by `macroLine`,
+  placeholder, required ones marked; the line is built by `macroLine`,
   refused with the reason while a field does not parse. Runs during a
   job too (the daemon checks each line against the allow-list; the
   panel says so). Advanced: hidden macros, descriptions, the line before

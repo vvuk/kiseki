@@ -9,12 +9,19 @@
 // sent), the enable rule with its reason, and the advanced view's hidden
 // macros, descriptions and call line.
 import { flushSync } from 'svelte';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import fixture from '../../api/fixture.json';
 import { ALL } from '../../api/objects-testkit';
 import type { MacroInfo } from '../../api/types';
-import { cleanup, panel, type, type Rig } from './testkit.svelte';
+import { ASK_GUARD_MS, askGuard } from '../../control/AskLine.svelte';
+import { cleanup, key, panel, type, type Rig } from './testkit.svelte';
 
-afterEach(() => cleanup());
+// The double-click guard has a test of its own.
+beforeEach(() => void (askGuard.ms = 0));
+afterEach(() => {
+  askGuard.ms = ASK_GUARD_MS;
+  cleanup();
+});
 
 const idle = { daemon: { ...(ALL.daemon as object), summary: 'idle', queue_running: null } as never };
 const P = (name: string, t: 'number' | 'bool' | 'string', more: Partial<MacroInfo['params'][number]> = {}) => ({ name, type: t, default: null, min: null, max: null, required: false, description: null, ...more });
@@ -24,10 +31,10 @@ const MACROS: MacroInfo[] = [
   { name: 'LIGHTS', description: '', visible: true, group: null, params: [] },
   { name: 'SECRET', description: 'hidden', visible: false, group: 'motion', params: [] },
 ];
-async function rig(over = idle, view: 'basic' | 'advanced' = 'basic') {
+async function rig(over = idle, view: 'basic' | 'advanced' = 'basic', macros = MACROS) {
   const p = await panel('macros', over, view);
   await p.flush();
-  p.s.answer('macros.list', { macros: MACROS });
+  p.s.answer('macros.list', { macros });
   await p.flush();
   return p;
 }
@@ -82,6 +89,91 @@ describe('macros panel', () => {
     p.click(p.q('macro-run'));
     expect(lines(p).at(-1)).toBe('PURGE LEN=5');
     expect(p.sent('gcode.run')).toHaveLength(2);
+  });
+
+  it('the form takes the place of the list, under its highlighted macro; three ways back', async () => {
+    const p = await rig();
+    const box = p.target.querySelector<HTMLElement>('.macros')!;
+    for (const back of [() => p.click(p.q('macro-close')), () => p.click(p.q('macro-PURGE')), () => key(p.q('param-LEN'), 'Escape')]) {
+      box.scrollTop = 70;
+      p.click(p.q('macro-PURGE'));
+      await p.flush();
+      expect(groups(p)).toEqual([]);
+      expect(p.q('macro-PARK')).toBeNull();
+      expect(p.q('macro-PURGE')!.getAttribute('aria-expanded')).toBe('true');
+      expect(box.scrollTop).toBe(0);
+      expect(document.activeElement).toBe(p.q('param-LEN'));
+      back();
+      await p.flush();
+      expect(p.q('macro-form')).toBeNull();
+      expect(groups(p)).toHaveLength(3);
+      expect(box.scrollTop).toBe(70);
+      expect(document.activeElement).toBe(p.q('macro-PURGE'));
+    }
+    expect(p.actions()).toEqual([]);
+  });
+
+  it('Escape in the form does not reach the window; without a form it does', async () => {
+    const p = await rig();
+    let seen = 0;
+    const on = () => void seen++;
+    window.addEventListener('keydown', on);
+    p.click(p.q('macro-PURGE'));
+    key(p.q('param-LEN'), 'Escape');
+    expect(seen).toBe(0);
+    // The same Escape, held.
+    p.q('macro-PURGE')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', repeat: true, bubbles: true }));
+    expect(seen).toBe(0);
+    key(p.q('macro-PARK'), 'Escape');
+    expect(seen).toBe(1);
+    window.removeEventListener('keydown', on);
+  });
+
+  it('a macro gone from the config closes its form for good', async () => {
+    const p = await rig();
+    const reload = async (macros: MacroInfo[]) => {
+      p.s.push(fixture.hello);
+      await p.flush();
+      p.s.answer('macros.list', { macros });
+      await p.flush();
+    };
+    p.click(p.q('macro-PURGE'));
+    await reload(MACROS.filter((m) => m.name !== 'PURGE'));
+    expect(groups(p)).toEqual(['motion: PARK', 'Other: LIGHTS']);
+    await reload(MACROS);
+    expect(p.q('macro-form')).toBeNull();
+    expect(groups(p)).toHaveLength(3);
+  });
+
+  it('closing keeps the focus in the panel when the macro has no button in the list', async () => {
+    const p = await rig(idle, 'advanced', [{ ...MACROS[1], visible: false }]);
+    p.click(p.q('macro-PURGE'));
+    await p.flush();
+    p.props.view = 'basic';
+    flushSync();
+    key(p.q('param-LEN'), 'Escape');
+    await p.flush();
+    expect(document.activeElement).toBe(p.target.querySelector('.macros'));
+  });
+
+  it('a double click runs nothing in what took the place of the first click', async () => {
+    const p = await rig();
+    p.click(p.q('macro-PURGE'));
+    type(p.q<HTMLInputElement>('param-LEN'), '5');
+    askGuard.ms = 60_000;
+    p.click(p.q('macro-run'));
+    p.click(p.q('macro-close'));
+    p.click(p.q('macro-PURGE'));
+    p.click(p.q('param-FAST-true'));
+    expect(p.q('macro-form')).not.toBeNull();
+    expect(p.q('param-FAST-true')!.getAttribute('aria-checked')).toBe('false');
+    expect(p.actions()).toEqual([]);
+    key(p.q('param-LEN'), 'Escape');
+    p.click(p.q('macro-PARK'));
+    expect(p.actions()).toEqual([]);
+    askGuard.ms = 0;
+    p.click(p.q('macro-PARK'));
+    expect(lines(p)).toEqual(['PARK']);
   });
 
   it('is disabled with the reason when there is no machine; during a job it says the allow-list applies', async () => {
