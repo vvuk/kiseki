@@ -176,9 +176,8 @@ the accent for the main action, the heater colours):
   remaining, the clock time it finishes, layer, height, the speed and
   flow factors, the current object and the excluded count; Pause or
   Resume and Cancel (asks first unless `prefs.confirmCancel` is off,
-  `localStorage` `kiseki.confirm.cancel`: the focus goes to "Keep
-  printing", Esc backs out, and the question is withdrawn when the job or
-  its state changes, the link drops, after 10 s or on a remount). The
+  `localStorage` `kiseki.confirm.cancel`; withdrawn when the job or its
+  state changes, the link drops, after 10 s or on a remount). The
   finish time says "tomorrow" past midnight. Without a job: the last
   job, and Upload & Print (`control/print-upload.svelte.ts`, one per
   app, so it goes on over a tab switch and every Job panel shows it).
@@ -328,21 +327,29 @@ The other panels there have the same style:
 **Confirmations** are one pattern for every asking action (Machine's
 Reconnect, Reload config, Abort, Clear queue, in the panel and in the
 popover; Files' Delete and Replace; Temperatures' All off; Objects'
-Exclude; Job's Cancel): `control/ask.svelte.ts` (`Ask`: the armed
-question, its target captured when armed, withdrawn when `valid` says
-the target changed or went) and `control/AskLine.svelte` (the question).
-The arming button only arms (pressed again, nothing happens); only the
-question's act button sends, to the captured target. The question text
-comes first and its buttons under it, placed in or beside the arming
-row so the act button is never where the arming click was; both
-buttons ignore clicks for ASK_GUARD_MS (500 ms) after it appears; a
-held Enter or Space repeats nothing inside it; the focus goes to the
-safe button without scrolling; Esc, the safe button and ASK_MS (10 s)
-withdraw it. Each copy of a panel (a tab's, a popover's) has its own
-question. Each question has a setting (`prefs.svelte.ts`,
-`localStorage` `kiseki.confirm.cancel`, `.delete`, `.exclude`,
-`.alloff`, `.machine`, `off` meaning do not ask; anything else asks;
-another open tab follows a change through the `storage` event).
+Exclude; Job's Cancel; the calibrations; the edit bar and the layout
+file box): `control/ask.svelte.ts` (`Ask`: the armed action, its target
+captured when armed, withdrawn when `valid` says the target changed or
+went) and `control/AskButton.svelte` (the button). Nothing opens: the
+first press turns the button itself into a highlighted "Confirm" with an
+X beside it, and the second press sends, to the captured target. The two
+take the width the button had, or their own when that is more (a small
+button in a tight row reserves the room, as All off does), and the X
+goes on the side that keeps Confirm under the pointer. What will happen
+is Confirm's tooltip and is read out by a screen reader; what the user
+must know beforehand stands in the panel, never only there. Presses are
+ignored for ASK_GUARD_MS (500 ms) after arming, so a double click never
+confirms; for as long after it ends, a click where the two buttons were
+does nothing (`swallowClicks`; the emergency stop always gets its click), and a held Enter or Space cannot arm and confirm; Esc, the X
+and ASK_MS (10 s) withdraw it. Two places have no button of their own to
+turn: the edit bar's Tab menu, whose Delete item confirms in the open
+menu, and the plate of Objects, where a second press of the shape
+confirms and the line under the plate says so. Each copy of a panel (a
+tab's, a popover's) is armed on its own. Each has a setting
+(`prefs.svelte.ts`, `localStorage` `kiseki.confirm.cancel`, `.delete`,
+`.exclude`, `.alloff`, `.machine`, `off` meaning do not ask; anything
+else asks; another open tab follows a change through the `storage`
+event).
 Actions that do not ask (Skip dwell) ignore a repeat within 500 ms.
 
 The touch slider lock (`kiseki.sliderlock`: `auto`, the default, locks
@@ -411,7 +418,7 @@ hidden devices; kept on the page after the tab's last panel goes). The
 keys (1-4, space or `p`, `-`, Esc) go to the view of the focused
 monitor panel's tab, or with nothing focused to the only tab that has
 monitor panels; never in a field, never while a menu, dialog, popover
-or question (AskLine, `data-question`) is open anywhere in the page
+or armed button (AskButton, `data-question`) is open anywhere in the page
 (also when the focus has left it for the body), with a modifier, or
 space and Enter on a button.
 Space and `p` pause only a tab with a Monitor controls panel (they
@@ -487,7 +494,7 @@ is it alone with fit rows, 8). It shows one tool at a time:
   the daemon marks with `nozzle_on_bed`, cleared by the page's lift and by
   Z's `homed` event, the newest by the daemon's clock winning, and kept in
   `sessionStorage`. `control/BedRest.svelte` shows it with the lift;
-  `control/homing.ts` has the words of the questions. A new control that
+  `control/homing.ts` has the words of the confirmations. A new control that
   homes or probes Z uses both. The daemon has no check that refuses for
   this now.
 - A calibration's config text shows only when it could not be saved
@@ -536,8 +543,8 @@ fit rows, gap; applied on change; Cancel restores the document exactly,
 warnings name a panel the grid makes smaller than its type wants), tabs
 left or top, then undo, redo, Panels, the Tab menu (name and icon,
 duplicate, move, restore or empty, hide or delete, the hidden tabs),
-Layout file, Cancel and Save. Deleting asks through `AskLine`, naming
-the tab and its panel count; the page then shows the tab's neighbour.
+Layout file, Cancel and Save. Deleting asks in the menu item
+itself; the page then shows the tab's neighbour.
 `TabDialog.svelte` is the New tab and Name and icon box;
 `TabStrip.svelte` the rail, the top strip (both scroll; tabs drag to
 reorder in edit mode) and, under 900 px, the bottom bar with the first
@@ -556,9 +563,10 @@ edit session (nothing is stored before Save), merged again into the
 layout as it is then: if that now does something else than the preview
 said, nothing is applied and the new preview is asked again. A layout
 another browser tab saves during the session is said under the edit
-bar; Save then asks through `AskLine` (keep mine, take theirs, export
-mine first; never the browser's `confirm`, which eslint's `no-alert`
-refuses anywhere), and Cancel shows theirs. Also:
+bar; Save then asks on its own button (it replaces theirs), with a line
+offering to take theirs or export mine first (never the browser's
+`confirm`, which eslint's `no-alert` refuses anywhere), and Cancel shows
+theirs. Also:
 restore this tab's or every shipped tab, and the text kept before a
 repair (download, or preview it as an import). An import merges: a tab
 of the file replaces the tab with its id or is added; tabs not in the
@@ -657,19 +665,18 @@ node scripts/confirm-check.mjs http://127.0.0.1:8795/ /tmp/confirm-shots
 `confirm-check.mjs` (a daemon without `--require-token`, its own data
 directory: it uploads `data/test-data/orca-exclude-object.gcode`,
 starts and cancels jobs, queues dwells) double clicks every asking
-button at 1440 and 390 px, in its panel and in the Machine popover,
-clicks again at the same point after the guard and holds Enter on it:
-no request frame of the action may be sent and the question's act
-button is never under the arming point. With touch (390 px) it checks
+button at 1440 and 390 px, in its panel and in the Machine popover: it
+must turn into Confirm in place, whole, in sight and under the pointer,
+with no other button moved up or down and no request frame of the action
+sent; the X and Esc back out, and Enter held on it sends nothing. With touch (390 px) it checks
 the slider lock: locked, a tap, a drag and a drag from the lock button
 send nothing; a tap on the thumb that changes nothing, then 6 s:
 locked again. It checks that no panel title is cut on the default
 Dashboard while printing (1440 and 1280 px, both schemes) and for
 every panel type alone at its minimum size; screenshots. Stage 5
-added: with touch at 390 px, the questions inside bottom sheets (the
+added: with touch at 390 px, the asking buttons inside bottom sheets (the
 Machine sheet's Reconnect, the heater sheet's All off, the layout file
-box's two Restore questions) get a double tap, a tap after the guard and
-a held Enter; "Leave edit mode" with unsaved changes (the edit bar's
+box's two Restore buttons) get a double tap and a held Enter; "Leave edit mode" with unsaved changes (the edit bar's
 Cancel at 1440 and 390 px, and the edit-bar-failed box's button with the
 chunk blocked) is not taken by a double press; the camera's plain-load
 choice (a checkbox, one step: on the page's own origin while the daemon
@@ -732,8 +739,8 @@ at most two lines in the left rail.
 three panels from the library, Save, a reload drawn as stored), renamed
 and moved left, deleted through its question (the page shows its
 right-hand neighbour), Undo, Save and a reload; `#/t/<id>` and the old
-`#/control`. `confirm-check.mjs`: a tab's Delete double clicked,
-clicked again after the guard and Enter held on it: the tab stays and
+`#/control`. `confirm-check.mjs`: a tab's Delete double clicked
+and Enter held on it: the tab stays and
 no frame is sent. Edit mode's Cancel asks when something changed: the
 scripts answer it (`cancelEdit`).
 

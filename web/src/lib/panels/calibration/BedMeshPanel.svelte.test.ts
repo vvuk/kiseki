@@ -14,7 +14,7 @@ import { flushSync, mount, unmount } from "svelte";
 import { ALL, delta, serve, tick } from "../../api/objects-testkit";
 import type { MeshState, ObjectValue } from "../../api/types";
 import type { Want } from "../../api/objects";
-import { askGuard } from "../../control/AskLine.svelte";
+import { askGuard } from "../../control/ask.svelte";
 import { FakeSocket } from "../../calibration/testkit";
 import { openApp } from "../../shell/app-testkit";
 import BedMeshPanel from "./BedMeshPanel.svelte";
@@ -343,13 +343,12 @@ describe("what the config allows (capabilities)", () => {
 });
 
 describe("Measure and Level Z ask first and send one line once", () => {
-  for (const [key, line, yes] of [
-    ["measure", "BED_MESH_CALIBRATE", "Measure"],
-    ["tilt", "Z_TILT_ADJUST", "Level Z"],
+  for (const [key, line] of [
+    ["measure", "BED_MESH_CALIBRATE"],
+    ["tilt", "Z_TILT_ADJUST"],
   ] as const) {
     it(`${line}: arming sends nothing; the act sends exactly one gcode.run; a second click nothing`, async () => {
       const p = await rig(idle);
-      p.click(p.q(`mesh-${key}`));
       p.click(p.q(`mesh-${key}`));
       expect(p.actions()).toEqual([]);
       const askText = p.text(`mesh-ask-${key}-text`);
@@ -359,7 +358,7 @@ describe("Measure and Level Z ask first and send one line once", () => {
           : /^Level Z\? The Z motors move.*then Z is homed again\.$/,
       );
       const act = p.q<HTMLButtonElement>(`mesh-ask-${key}-yes`)!;
-      expect(act.textContent).toBe(yes);
+      expect(act.textContent).toBe("Confirm");
       p.click(act);
       act.click();
       flushSync();
@@ -372,7 +371,7 @@ describe("Measure and Level Z ask first and send one line once", () => {
       expect(p.actions()).toHaveLength(1);
     });
 
-    it(`${line}: Keep withdraws, nothing sent`, async () => {
+    it(`${line}: the X withdraws, nothing sent`, async () => {
       const p = await rig(idle);
       p.click(p.q(`mesh-${key}`));
       p.click(p.q(`mesh-ask-${key}-no`));
@@ -448,8 +447,7 @@ describe("Measure and Level Z ask first and send one line once", () => {
     expect(q.q("mesh-clear")!.title).toBe("No mesh is held");
   });
 
-  // Fix round of stage 3, finding 14: the panel's own guard (AskLine has
-  // none of its own): two presses of the act before the page updates send
+  // Fix round of stage 3, finding 14: the panel's own guard: two presses of the act before the page updates send
   // one line.
   it("two presses of the act before the page updates send one line", async () => {
     const p = await rig(idle);
@@ -461,7 +459,7 @@ describe("Measure and Level Z ask first and send one line once", () => {
     expect(p.actions()).toEqual([
       { method: "gcode.run", params: { line: "BED_MESH_CALIBRATE" } },
     ]);
-    // Keep, then the act before the page updates: the question is gone,
+    // The X, then Confirm before the page updates: it is withdrawn,
     // so nothing is sent (the panel's own `ask.take` guard).
     const q = await rig(idle);
     q.click(q.q("mesh-tilt"));

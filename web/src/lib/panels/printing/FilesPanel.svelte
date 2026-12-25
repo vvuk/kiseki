@@ -25,7 +25,7 @@
   import { MAX_UPLOAD, type DaemonObj, type FileInfo, type Summary } from '../../api/types';
   import { prefs } from '../../shell/prefs.svelte';
   import Aside from '../Aside.svelte';
-  import AskLine from '../../control/AskLine.svelte';
+  import AskButton from '../../control/AskButton.svelte';
   import { Ask } from '../../control/ask.svelte';
   import LockLine from './LockLine.svelte';
   import UploadBox, { size } from './UploadBox.svelte';
@@ -63,8 +63,8 @@
     setOptions({ ...options, sort: s, desc: s === sort ? !desc : false });
   }
 
-  // ---- Delete: the shared question (the button only arms it). Its
-  // target is the file as listed when armed (name and size): withdrawn
+  // ---- Delete: the shared confirmation (the first press only arms it).
+  // Its target is the file as listed when armed (name and size): withdrawn
   // when it is gone, changed, becomes the job's file or the state is not
   // live.
   const ask = new Ask<FileInfo>((_, t) => !blocked && t.name !== files.jobFile && files.list.some((f) => f.name === t.name && f.size === t.size));
@@ -128,9 +128,9 @@
   data-testid="files-panel"
 >
   <div class="row wrap top">
-    <button class="btn sm" disabled={blocked !== null || files.uploading !== null} aria-describedby={blocked ? ids.lock : undefined} title={blocked ?? `Upload a G-code file (at most ${size(MAX_UPLOAD)}); or drop one on this panel`} onclick={() => box?.pick()} data-testid="files-upload">
+    <AskButton ask={box?.ask} key="replace" text={box?.question() ?? ''} onyes={() => box?.replace()} askid="files-replace" label={box?.label()} class="btn sm" disabled={blocked !== null || files.uploading !== null} aria-describedby={blocked ? ids.lock : undefined} title={blocked ?? `Upload a G-code file (at most ${size(MAX_UPLOAD)}); or drop one on this panel`} onclick={() => box?.pick()} data-testid="files-upload">
       <UploadIcon aria-hidden="true" />Upload
-    </button>
+    </AskButton>
     {#if !files.served}
       <button class="btn sm ghost" disabled={blocked !== null} aria-describedby={blocked ? ids.lock : undefined} title={blocked ?? 'Read the list again'} onclick={() => files.load()} data-testid="files-refresh"><RefreshIcon aria-hidden="true" />Refresh</button>
     {/if}
@@ -166,20 +166,21 @@
             <button class="btn sm" disabled={printWhy !== null || app.isBusy('job.start')} aria-describedby={printWhy ? (blocked ? ids.lock : ids.print) : undefined} title={printWhy ?? `Print ${f.name}`} onclick={() => app.run('job.start', { file: f.name })} data-testid="file-print">Print</button>
           {/if}
           <a class="btn sm ghost ic" href={files.downloadUrl(f.name)} download={f.name} title={`Download ${f.name}`} aria-label={`Download ${f.name}`} data-testid="file-download"><DownloadIcon aria-hidden="true" /></a>
-          <button
+          <AskButton
+            {ask}
+            key={`delete:${f.name}`}
+            text={`Delete ${f.name} (${size(f.size)}) from the daemon's G-code directory? It cannot be undone.`}
+            onyes={() => confirmDelete(f.name)}
+            askid="files-delete-ask"
             class="btn sm ghost ic"
             disabled={blocked !== null || running || app.isBusy('files.delete')}
             aria-describedby={blocked ? ids.lock : running ? `${ids.run}-${f.name}` : undefined}
             title={blocked ?? (running ? 'The running job prints this file: it cannot be deleted' : `Delete ${f.name}`)}
             aria-label={`Delete ${f.name}`}
-            aria-expanded={prefs.confirm('delete') ? ask.is(`delete:${f.name}`) : undefined}
             onclick={() => del(f)}
-            data-testid="file-delete"><TrashIcon aria-hidden="true" /></button
+            data-testid="file-delete"><TrashIcon aria-hidden="true" /></AskButton
           >
         </li>
-        {#if ask.is(`delete:${f.name}`) && ask.target}
-          <li class="asking"><AskLine text={`Delete ${ask.target.name} (${size(ask.target.size)}) from the daemon's G-code directory? It cannot be undone.`} yes="Delete" onyes={() => confirmDelete(f.name)} onno={() => ask.withdraw()} testid="files-delete-ask" /></li>
-        {/if}
       {/each}
     </ul>
   {:else if files.list.length}
@@ -224,11 +225,6 @@
     border-bottom: 1px solid var(--grid);
     min-width: 0;
   }
-  .list li.asking {
-    display: block;
-    border-bottom: 0;
-    padding: 4px 0 8px;
-  }
   .list li:last-child {
     border-bottom: 0;
   }
@@ -268,12 +264,12 @@
     font-size: var(--f-sm);
     color: var(--text-2);
   }
-  .ic {
+  .files :global(.ic) {
     width: 28px;
     padding: 0;
     text-decoration: none;
   }
-  .ic :global(svg) {
+  .files :global(.ic svg) {
     width: 15px;
     height: 15px;
   }

@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// What a question about homing, probing or moving says about the nozzle
+// What the confirmation of homing, probing or moving says about the nozzle
 // and the bed: the same words in every panel.
 import type { App } from '../shell/app.svelte';
 import { fmt } from '../monitor/format';
@@ -16,10 +16,10 @@ export function bedText(app: App, text: string): string {
 /** Homing these axes (none: all) brings Z down. */
 export const homesZ = (axes: readonly string[]) => axes.length === 0 || axes.includes('z');
 
-/** A homing whose question is `text`; `yes` is its button. */
-export function homeAsk(app: App, axes: readonly string[]): { text: string; yes: string } {
+/** What confirming a homing of these axes means. */
+export function homeAsk(app: App, axes: readonly string[]): string {
   const what = axes.length === 0 ? 'Home all axes' : `Home ${axes.map((a) => a.toUpperCase()).join(' and ')}`;
-  return { text: bedText(app, `${what} without lifting it?`), yes: `${axes.length === 0 ? 'Home all' : what} without lifting` };
+  return bedText(app, `${what} without lifting it?`);
 }
 
 /** What a move of X and Y at this height has to be looked at for. */

@@ -27,7 +27,7 @@
   import { prefs } from '../../shell/prefs.svelte';
   import { summaryWords, timeLeft } from '../../shell/status';
   import Aside from '../Aside.svelte';
-  import AskLine from '../../control/AskLine.svelte';
+  import AskButton from '../../control/AskButton.svelte';
   import { Ask } from '../../control/ask.svelte';
   import LockLine from './LockLine.svelte';
   import type { PanelProps } from '../types';
@@ -59,7 +59,8 @@
   const old = $derived(machine != null && machine.age_s >= 1);
 
   // What an abort does (`Machine::abort` and the `machine.abort` /
-  // `heater.calibrate` docs): every case it ends, said before it is sent.
+  // `heater.calibrate` docs): every case it ends; the main ones are in
+  // its line on the panel.
   const ABORT_ASKS =
     'Abort the running command? A move, homing or probe under way stops and faults the machine (homing lost); a heat wait (M109/M190) ends with every heater set to 0; a heater calibration ends with its heater off; a dwell with nothing moving ends (motion queued behind it is dropped); waiting commands stay queued. The emergency stop is the reliable stop.';
   // The actions: what each does, in one line, and whether it asks first.
@@ -69,14 +70,14 @@
     key: 'reconnect',
     method: 'session.reconnect',
     label: 'Reconnect',
-    does: 'Ends the session and brings the devices up again.',
+    does: 'Ends the session (heaters off, motors released, homing lost) and brings the devices up again.',
     asks: 'Reconnect? The session ends: heaters off, motors released, homing lost; then the devices come up again.',
   };
   const RELOAD: Act = {
     key: 'reload',
     method: 'config.reload',
     label: 'Reload config',
-    does: 'Reads the config file again; if it changed, the session restarts with it.',
+    does: 'Reads the config file again. If it changed, the session restarts: heaters off, motors released, homing lost.',
     asks: 'Reload the config? If the file changed, the session ends (heaters off, motors released, homing lost) and comes up with the new config; if it has errors, nothing changes.',
   };
   const MORE: Act[] = [
@@ -84,7 +85,7 @@
       key: 'abort',
       method: 'machine.abort',
       label: 'Abort',
-      does: 'Asks the running console command to end (no latch; not a stop: the emergency stop is).',
+      does: 'Ends the running command. A move, homing or probe faults the machine (homing lost); a heat wait sets every heater to 0. Not the emergency stop.',
       asks: ABORT_ASKS,
     },
     {
@@ -98,7 +99,7 @@
   ];
 
   // The action asked about, by key; its target is the machine itself,
-  // so the question is withdrawn when the action is no longer possible.
+  // so it is withdrawn when the action is no longer possible.
   // This copy's own (the popover's copy asks on its own).
   const ask = new Ask<null>((k) => why[k as Act['key']] === null);
   /** When each action that does not ask was last sent (ms; not state). */
@@ -106,7 +107,7 @@
   /** A repeat of an action that does not ask within this long (a double
    *  click on Skip dwell) is ignored. */
   const REPEAT_MS = 500;
-  /** The action's button: arms the question (when it asks), else sends. */
+  /** The first press: arms the action (when it asks), else sends. */
   function act(a: Act) {
     if (why[a.key] !== null) return;
     if (a.asks && prefs.confirm('machine')) {
@@ -118,7 +119,7 @@
     lastSent[a.key] = now;
     void app.run(a.method, {});
   }
-  /** The question's act button: the only one that sends an asked action. */
+  /** The confirming press: the only one that sends an asked action. */
   function confirm(a: Act) {
     if (why[a.key] !== null || !ask.take(a.key)) return;
     void app.run(a.method, {});
@@ -135,29 +136,29 @@
 
 {#snippet action(a: Act, primary = false)}
   <div class="act" data-testid={`act-${a.key}`}>
-    <button
-      class="btn sm"
-      class:primary
+    <AskButton
+      {ask}
+      key={a.key}
+      text={a.asks ?? ''}
+      onyes={() => confirm(a)}
+      askid={`ask-${a.key}`}
+      class={primary ? 'btn sm primary' : 'btn sm'}
       disabled={why[a.key] !== null || app.isBusy(a.method)}
       aria-describedby={why[a.key] ? (blocked ? lockId : `${uid}-${a.key}`) : `${uid}-${a.key}-does`}
       title={why[a.key] ?? a.does}
-      aria-expanded={a.asks && prefs.confirm('machine') ? ask.is(a.key) : undefined}
       onclick={() => act(a)}
       data-testid={`machine-${a.key}`}
     >
       {#if a.key === 'recover'}<RotateCcwIcon aria-hidden="true" />{:else if a.key === 'reconnect'}<PlugIcon aria-hidden="true" />{:else if a.key === 'reload'}<FileCogIcon aria-hidden="true" />{/if}{a.label}{a.asks && prefs.confirm('machine') ? '…' : ''}
-    </button>
+    </AskButton>
     <!-- Disabled: the reason takes the explanation's place (in the title
          then), so the panel does not grow when a job starts. -->
     {#if why[a.key] && !blocked}
       <span class="why" id={`${uid}-${a.key}`} title={a.does} data-testid={`why-${a.key}`}>{why[a.key]}</span>
     {:else}
-      <span class="does" id={`${uid}-${a.key}-does`}>{a.does}</span>
+      <span class="does" class:asks={a.asks !== null} id={`${uid}-${a.key}-does`}>{a.does}</span>
     {/if}
   </div>
-  {#if ask.is(a.key) && a.asks}
-    <AskLine text={a.asks} yes={a.label} onyes={() => confirm(a)} onno={() => ask.withdraw()} testid={`ask-${a.key}`} />
-  {/if}
 {/snippet}
 
 <Aside>
@@ -396,7 +397,7 @@
     column-gap: 10px;
     align-items: center;
   }
-  .act .btn {
+  .act :global(.btn) {
     justify-content: flex-start;
   }
   .does {
@@ -465,8 +466,9 @@
       display: none;
     }
     /* Narrow: the explanation stays in the button's title and its
-       description; a reason why it is disabled stays in sight. */
-    .does {
+       description; a reason why it is disabled stays in sight, and what an
+       asking action ends. */
+    .does:not(.asks) {
       display: none;
     }
   }

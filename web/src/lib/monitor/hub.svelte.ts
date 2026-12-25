@@ -15,7 +15,7 @@
 // pause, Esc back to the live window, - zoom out. A key acts on the view
 // of the tab whose panel has the focus, or, with nothing focused, on the
 // one tab shown; never while typing in a field, on a button for space or
-// Enter (they press it), in a menu, dialog or question (AskLine), or with
+// Enter (they press it), in a menu, dialog or armed button (AskButton), or with
 // a modifier. Space and p pause only a tab with a "Monitor controls"
 // panel (they always resume). Every other monitor panel shows a paused,
 // zoomed or filtered view in a chip with its undo (`ViewChip`).

@@ -16,7 +16,7 @@
   import { allOffBlocked, reasons, stateWhy } from '../../control/controls';
   import { parseNum, targetSpec, TARGET_MAX_UNKNOWN } from '../../control/numbers';
   import LockLine from './LockLine.svelte';
-  import AskLine from '../../control/AskLine.svelte';
+  import AskButton from '../../control/AskButton.svelte';
   import { Ask } from '../../control/ask.svelte';
   import { prefs } from '../../shell/prefs.svelte';
   import { Actions } from '../../control/actions';
@@ -51,8 +51,8 @@
   const list = $derived(store.list(names, hotends, kinds));
 
   // All off asks first unless the settings say not to (the shared
-  // question: the button only arms it); withdrawn when it can no longer
-  // be sent. Its target is every heater, named in the question.
+  // confirmation: the first press only arms it); withdrawn when it can no
+  // longer be sent. Its target is every heater.
   const ask = new Ask<string[]>((_, t) => allOffWhy === null && t.join('\n') === names.join('\n'));
   function allOff() {
     if (allOffWhy !== null) return;
@@ -390,12 +390,7 @@
     {/if}
   {/if}
 
-  {#if ask.is('alloff')}
-    <div class="push askwrap">
-      <AskLine text={`Turn every heater off (target 0: ${(ask.target ?? []).join(', ') || 'none'})?`} yes="All heaters off" onyes={confirmAllOff} onno={() => ask.withdraw()} testid="alloff-ask" />
-    </div>
-  {/if}
-  <div class="row wrap presets" class:push={!ask.is('alloff')}>
+  <div class="row wrap presets push">
     {#if view === 'basic' && miniFits}<span class="hint span" title="The chart's span (the advanced view changes it)">{SPANS.find(([s]) => s === span)?.[1] ?? ''}</span>{/if}
     <span class="lbl">Preheat</span>
     <!-- Keyed by place: names are checked unique, but a key must never
@@ -407,14 +402,18 @@
     {#if view === 'advanced' && !editing}
       <button class="btn sm ghost" onclick={startEdit} data-testid="presets-edit">Edit presets…</button>
     {/if}
-    <button
-      class="btn sm"
+    <AskButton
+      {ask}
+      key="alloff"
+      text={`Turn every heater off (target 0: ${names.join(', ') || 'none'})?`}
+      onyes={confirmAllOff}
+      askid="alloff-ask"
+      class="btn sm alloff"
       title={allOffWhy ?? "Every heater's target 0 (only while the printer is idle; the emergency stop is the safety stop)"}
       disabled={allOffWhy !== null || app.isBusy('heater.off_all')}
       aria-describedby={allOffWhy ? (why.heat ? lockId : allOffId) : undefined}
-      aria-expanded={prefs.confirm('allOff') ? ask.is('alloff') : undefined}
       onclick={allOff}
-      data-testid="all-off">All off</button
+      data-testid="all-off">All off</AskButton
     >
   </div>
 
@@ -460,6 +459,16 @@
 </div>
 
 <style>
+  /* Room for Confirm and its X, so the row does not wrap when armed. */
+  .presets :global(.alloff:not(.confirm, .no)) {
+    min-width: 7rem;
+  }
+  .presets :global(.askbtn.armed:not(.pad) > button.alloff.confirm) {
+    padding-inline: 6px;
+  }
+  .presets :global(.askbtn.armed:not(.pad) > button.alloff.no) {
+    width: 32px;
+  }
   .table {
     display: grid;
     grid-template-columns: minmax(64px, 1fr) auto minmax(90px, 140px) 74px auto;

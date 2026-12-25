@@ -13,7 +13,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import fixture from '../../api/fixture.json';
 import { ALL } from '../../api/objects-testkit';
 import type { MacroInfo } from '../../api/types';
-import { ASK_GUARD_MS, askGuard } from '../../control/AskLine.svelte';
+import { ASK_GUARD_MS, askGuard } from '../../control/ask.svelte';
 import { cleanup, key, panel, type, type Rig } from './testkit.svelte';
 
 // The double-click guard has a test of its own.

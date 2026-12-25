@@ -52,7 +52,7 @@
   <div class="set">
     <section>
       <h3>Ask before</h3>
-      <p class="hint">Each asks a question in its panel first, naming what it acts on; only the question's own button acts (its buttons wait half a second, and a question left alone goes away after 10 s). The emergency stop never asks.</p>
+      <p class="hint">The first press turns the button into Confirm, with an X beside it to cancel; the second press acts (not within half a second, so a double click does nothing). Left alone it goes back after 10 s. The emergency stop never asks.</p>
       {#each CONFIRM_LABELS as [k, label, where] (k)}
         <label class="tg">
           <input type="checkbox" checked={prefs.confirm(k)} onchange={(e) => prefs.setConfirm(k, (e.currentTarget as HTMLInputElement).checked)} data-testid={`confirm-${k}`} />

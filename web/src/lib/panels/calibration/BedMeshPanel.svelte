@@ -20,7 +20,7 @@
   // out it is disabled with the daemon's reason shown. The console lines are
   // idle only (the job's allow-list), disabled with the reason. Nothing
   // is polled: the `mesh` object follows the daemon.
-  import AskLine from '../../control/AskLine.svelte';
+  import AskButton from '../../control/AskButton.svelte';
   import { Ask } from '../../control/ask.svelte';
   import BedRest from '../../control/BedRest.svelte';
   import { bedText, homeAsk } from '../../control/homing';
@@ -204,15 +204,19 @@
 </script>
 
 {#snippet act(k: Key, label: string, primary: boolean)}
-  <button
-    class="btn"
-    class:primary={primary && !pressed}
+  <AskButton
+    {ask}
+    key={k}
+    text={bedText(app, ASKS[k])}
+    onyes={() => confirm(k)}
+    askid={`mesh-ask-${k}`}
+    danger={false}
+    class={primary && !pressed ? 'btn primary' : 'btn'}
     disabled={actWhy(k) !== null}
     aria-describedby={capWhy[k] ? ids[k] : actWhy(k) ? describedBy : undefined}
-    aria-expanded={ask.is(k)}
     title={actWhy(k) ?? `${LINES[k]} (asks first)`}
     onclick={() => arm(k)}
-    data-testid={`mesh-${k}`}>{label}…</button
+    data-testid={`mesh-${k}`}>{label}…</AskButton
   >
 {/snippet}
 
@@ -304,14 +308,8 @@
   {/if}
 {/snippet}
 
-{#snippet asking()}
-    {#if ask.key === 'measure' || ask.key === 'tilt'}
-      {@const k = ask.key as Key}
-      <AskLine text={bedText(app, ASKS[k])} yes={k === 'measure' ? 'Measure' : 'Level Z'} onyes={() => confirm(k)} onno={() => ask.withdraw()} danger={false} testid={`mesh-ask-${k}`} />
-    {:else if ask.key === 'home'}
-      {@const q = homeAsk(app, [])}
-      <AskLine text={q.text} yes={q.yes} no="Cancel" onyes={homeAnyway} onno={() => ask.withdraw()} testid="mesh-ask-home" />
-    {/if}
+{#snippet homeButton(cls: string)}
+  <AskButton {ask} key="home" text={homeAsk(app, [])} onyes={homeAnyway} askid="mesh-ask-home" class={cls} disabled={homeAllWhy !== null} title={homeAllWhy ?? 'Home every axis'} onclick={homeAll} data-testid="mesh-home">Home all{pressed ? '…' : ''}</AskButton>
 {/snippet}
 
 {#snippet locks()}
@@ -327,9 +325,10 @@
     {#if homeWhy && !(capWhy.measure && capWhy.tilt)}
       <div class="row wrap">
         <p class="pp-lockline grow" id={ids.homed} data-testid="mesh-homed">{homeWhy}</p>
-        {#if homed}<button class="btn sm" disabled={homeAllWhy !== null} title={homeAllWhy ?? 'Home every axis'} onclick={homeAll} data-testid="mesh-home">Home all{pressed ? '…' : ''}</button>{/if}
+        {#if homed}{@render homeButton('btn sm')}{/if}
       </div>
     {/if}
+    {#if !(capWhy.measure && capWhy.tilt)}<p class="hint" data-testid="mesh-what">{[capWhy.measure ? '' : 'Measuring moves the head over the whole bed.', capWhy.tilt ? '' : 'Level Z homes Z again.'].filter(Boolean).join(' ')}</p>{/if}
     <div class="row wrap btns">
       {@render act('measure', guided ? 'Measure again' : 'Measure mesh', true)}
       {@render act('tilt', 'Level Z (tilt)', false)}
@@ -337,7 +336,6 @@
         <button class="btn ghost" disabled={clearWhy !== null} aria-describedby={why.tuneLine ? ids.lock : undefined} title={clearWhy ?? 'BED_MESH_CLEAR: drop the mesh held'} onclick={clear} data-testid="mesh-clear">Clear mesh</button>
       {/if}
     </div>
-    {@render asking()}
     {#if daemon?.queue_running}<p class="hint" data-testid="mesh-running">Running now: {daemon.queue_running}</p>{/if}
   </div>
 {/snippet}
@@ -361,8 +359,7 @@
       {:else if stepNow === 'home'}
         <p>{steps.includes('tilt') ? 'Levelling and measuring need' : 'Measuring needs'} X, Y and Z homed. Clear the bed first.</p>
         {@render locks()}
-        <div class="row"><button class="btn big" class:primary={!pressed} disabled={homeAllWhy !== null} title={homeAllWhy ?? 'Home every axis'} onclick={homeAll} data-testid="mesh-home">Home all{pressed ? '…' : ''}</button></div>
-        {@render asking()}
+        <div class="row">{@render homeButton(pressed ? 'btn big' : 'btn big primary')}</div>
         {#if homeAllWhy && !why.tuneLine}<p class="muted">{homeAllWhy}</p>{/if}
       {:else}
         <p>{stepNow === 'tilt' ? 'The Z motors move to level the bed, then Z is homed again. Do it first: the mesh then only has to correct the bed’s shape.' : 'The toolhead probes the bed at every point of the config’s mesh. The mesh is in force at once, until the printer restarts.'}</p>
@@ -371,7 +368,6 @@
         <div class="row">
           {#if stepNow === 'tilt'}{@render act('tilt', 'Level Z', true)}{@render act('measure', 'Skip: measure mesh', false)}{:else}{@render act('measure', 'Measure mesh', true)}{#if steps.includes('tilt')}{@render act('tilt', 'Level Z again', false)}{/if}{/if}
         </div>
-        {@render asking()}
       {/if}
     </Steps>
   </div>
@@ -549,7 +545,7 @@
     color: var(--text-3);
     margin-top: 2px;
   }
-  .btns .btn {
+  .btns :global(.btn) {
     flex: 1 1 auto;
   }
   .tablewrap {

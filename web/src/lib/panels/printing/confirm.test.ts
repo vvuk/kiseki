@@ -3,20 +3,18 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 // @vitest-environment jsdom
-// The one confirmation pattern, at every asking action of the panels
-// (review finding 1: a second click on the arming button confirmed):
-// the arming button never sends, however often it is clicked; the
-// question's buttons ignore clicks for 500 ms after it appears; a held
-// Enter cannot arm and answer; the question names its target, captured
-// when armed, and is withdrawn when the target changes or goes; it is
-// withdrawn after 10 s; the panel's copy and the popover's copy of
-// Machine keep their own questions. Times are literal: changing the
-// constants fails here.
+// The one confirmation pattern, at every asking action of the panels:
+// the button itself turns into Confirm with an X; presses are ignored for
+// 500 ms after it was armed (a double click never confirms); a held Enter
+// cannot arm and confirm; the target is captured when armed, and it is
+// withdrawn when the target changes or goes, and after 10 s; the panel's
+// copy and the popover's copy of Machine are armed on their own. Times
+// are literal: changing the constants fails here.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync } from 'svelte';
 import { ALL } from '../../api/objects-testkit';
 import type { ObjectValue } from '../../api/types';
-import { ASK_GUARD_MS, ASK_MS, askGuard } from '../../control/AskLine.svelte';
+import { ASK_GUARD_MS, ASK_MS, askGuard } from '../../control/ask.svelte';
 import { transport, type Put } from '../../control/files.svelte';
 import { cleanup, panel, type Rig } from './testkit.svelte';
 
@@ -25,6 +23,8 @@ beforeEach(() => {
   transport.put = (() => new Promise(() => {})) as Put;
 });
 afterEach(() => {
+  // Its window listeners go by timer.
+  if (vi.isFakeTimers()) vi.runOnlyPendingTimers();
   vi.useRealTimers();
   transport.put = realPut;
   cleanup();
@@ -81,32 +81,37 @@ describe('the confirmation, at every asking action', () => {
   });
 
   for (const s of SITES) {
-    it(`${s.name}: the arming button never sends, the question's buttons wait 500 ms`, async () => {
+    it(`${s.name}: the button itself confirms, never within 500 ms`, async () => {
       const p = await s.rig();
       guarded();
-      // A double click, a triple click on the arming button: one question.
-      // (Job's question takes the arming row's place: the later clicks
-      // land on its safe button, inside the guard.)
       const at = s.arm(p);
-      for (let i = 0; i < 3; i++) p.click(at.isConnected ? at : p.q(`${s.ask}-no`));
-      expect(p.q(s.ask)).not.toBeNull();
-      if (s.arm(p)) expect(s.arm(p).getAttribute('aria-expanded')).toBe('true');
-      expect(sent(p, s.method)).toEqual([]);
-      // Within the guard the act button and the safe one do nothing.
-      p.click(p.q(`${s.ask}-yes`));
-      p.click(p.q(`${s.ask}-no`));
+      // A double click, a triple click: armed, nothing sent.
+      for (let i = 0; i < 3; i++) p.click(at);
+      expect(p.q(`${s.ask}-yes`)).toBe(at);
+      expect(at.textContent!.trim()).toBe('Confirm');
       later(490);
-      p.click(p.q(`${s.ask}-yes`));
+      p.click(at);
       expect(sent(p, s.method)).toEqual([]);
       expect(p.q(s.ask)).not.toBeNull();
-      // Clicking the arming button again (where it stays) restarts nothing
-      // and sends nothing.
-      if (s.arm(p)) p.click(s.arm(p));
       later(20);
-      expect(sent(p, s.method)).toEqual([]);
-      p.click(p.q(`${s.ask}-yes`));
+      p.click(at);
       expect(sent(p, s.method)).toHaveLength(1);
       expect(p.q(s.ask)).toBeNull();
+    });
+
+    it(`${s.name}: the X backs out at once, nothing sent`, async () => {
+      const p = await s.rig();
+      guarded();
+      const at = s.arm(p);
+      const idle = at.textContent;
+      p.click(at);
+      p.click(p.q(`${s.ask}-no`));
+      expect(p.q(s.ask)).toBeNull();
+      expect(s.arm(p)).toBe(at);
+      expect(at.textContent).toBe(idle);
+      expect(document.activeElement).toBe(at);
+      later(600);
+      expect(sent(p, s.method)).toEqual([]);
     });
 
     it(`${s.name}: withdrawn 10 s after it appears; a held Enter repeats nothing in it`, async () => {
@@ -127,13 +132,44 @@ describe('the confirmation, at every asking action', () => {
     });
   }
 
-  it('the focus goes to the safe button', async () => {
-    for (const s of SITES) {
-      const p = await s.rig();
-      p.click(s.arm(p));
-      expect(document.activeElement, s.name).toBe(p.q(`${s.ask}-no`));
-      cleanup();
-    }
+  it('after the X, a click where it was presses no neighbour for 500 ms; the emergency stop and the keyboard still work', async () => {
+    const p = await panel('machine', { daemon: daemon('idle') });
+    guarded();
+    p.click(p.q('machine-reconnect'));
+    p.click(p.q('ask-reconnect-no'));
+    // jsdom has no layout: every button is at 0,0, where this click is.
+    const press = (el: Element, detail = 1) => {
+      el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail }));
+      flushSync();
+    };
+    const stop = document.createElement('button');
+    stop.dataset.testid = 'estop';
+    const stopped = vi.fn();
+    stop.onclick = stopped;
+    document.body.append(stop);
+    press(stop);
+    expect(stopped).toHaveBeenCalledTimes(1);
+    press(p.q('machine-reload')!);
+    expect(p.q('ask-reload')).toBeNull();
+    press(p.q('machine-reload')!, 0);
+    expect(p.q('ask-reload')).not.toBeNull();
+    p.click(p.q('ask-reload-no'));
+    later(510);
+    press(p.q('machine-reload')!);
+    expect(p.q('ask-reload')).not.toBeNull();
+  });
+
+  it('withdrawn by itself with the focus on the X, the focus goes to the button; its name is Confirm while armed', async () => {
+    const p = await panel('files', { daemon: daemon('idle'), job: noJob, files: FILES });
+    guarded();
+    const b = fileDelete(p);
+    p.click(b);
+    expect(b.getAttribute('aria-label')).toBeNull();
+    p.q('files-delete-ask-no')!.focus();
+    later(10_010);
+    expect(p.q('files-delete-ask')).toBeNull();
+    expect(document.activeElement).toBe(b);
+    expect(b.getAttribute('aria-label')).toBe('Delete a.gcode');
   });
 
   it('Files: the question names the file captured when armed, and is withdrawn when it changes or goes', async () => {

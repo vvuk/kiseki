@@ -9,13 +9,15 @@
   // plain list with the same select and confirm (exclude-object proposal,
   // sections 7 and 16). The Objects panel's content; while no job with
   // labelled objects exists it says so.
-  import { tick } from 'svelte';
+  import { untrack } from 'svelte';
+  import XIcon from '@lucide/svelte/icons/x';
   import Aside from '../panels/Aside.svelte';
   import { area, autoZoom, bedUsable, dotRadius, pointsAttr, shapeOf, toSvg, viewBox } from './plate';
   import type { ExcludeModel } from './exclude.svelte';
   import { prefs } from '../shell/prefs.svelte';
+  import { Ask } from './ask.svelte';
   import { excludeReasons, stateWhy } from './controls';
-  import AskLine from './AskLine.svelte';
+  import AskButton from './AskButton.svelte';
 
   let { view, mode = 'advanced' }: { view: ExcludeModel; mode?: 'basic' | 'advanced' } = $props();
 
@@ -68,13 +70,19 @@
   const reasons = $derived(excludeReasons(blocked, jobState, view.excluding, live));
   const sel = $derived(view.selected);
 
-  // The question (the shared one, `AskLine`): armed by a pick, its target
+  // The confirmation (the shared one, `Ask`): armed by a pick, its target
   // the picked object of the listed job (the model drops the pick when
   // the job or the list changes, or the object is excluded elsewhere);
-  // withdrawn too when the state stops being live. Shown under the picked
-  // row of the list (nothing above the pointer moves), alone where the
-  // list is hidden. Focus: on its safe button when it opens, back to what opened it when it closes (the panel when that is gone or
-  // is no longer selectable, and after an Exclude).
+  // withdrawn too when the state stops being live. The object's button in
+  // the list becomes Confirm; on the plate a second press of the shape
+  // confirms, and the line under the plate says so (the list may be
+  // hidden or scrolled). Focus: it stays where it was; back to what armed
+  // it on the X, to the panel when that is gone or after an Exclude.
+  const ask = new Ask<string>(undefined, () => view.selectObject(null));
+  $effect(() => {
+    const n = view.selected;
+    untrack(() => (n === null ? ask.withdraw() : ask.arm(n, n)));
+  });
   let wrapEl: HTMLElement | undefined = $state();
   let opener: Element | null = null;
   let wasOpen = false;
@@ -84,13 +92,15 @@
   });
   function pick(name: string, e: Event) {
     if (blocked) return;
+    // The second press on the shape: it confirms.
+    if (sel === name) {
+      if (ask.ready) exclude();
+      return;
+    }
     opener = e.currentTarget as Element;
     view.selectObject(name);
-    // Picked on the plate: bring its question (under its row of the
-    // list) into view.
-    if (!opener.closest('.list')) void tick().then(() => wrapEl?.querySelector<HTMLElement>('.list li.asking')?.scrollIntoView?.({ block: 'nearest' }));
     // Without the confirmation (the settings), a pick is the exclusion
-    // (unless it is disabled: then the confirm shows why).
+    // (unless it is refused: then the line under the plate says why).
     if (!prefs.confirm('exclude') && view.selected === name && reasons.length === 0) exclude();
   }
   /** The object under the pointer or the focus, named under the plate. */
@@ -137,6 +147,9 @@
       const usable = !toPanel && o && o.isConnected && !o.matches(':disabled, [aria-disabled="true"], [tabindex="-1"]');
       toPanel = false;
       opener = null;
+      // Not away from where the user went meanwhile.
+      const at = document.activeElement;
+      if (at && at !== document.body && !wrapEl?.contains(at)) return;
       if (usable) (o as HTMLElement).focus();
       else wrapEl?.focus();
     }
@@ -145,7 +158,7 @@
   function key(e: KeyboardEvent, name: string) {
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
-      // A held key repeats: one pick, the confirm takes the focus.
+      // A held key repeats: one pick, never the confirmation.
       if (e.repeat) return;
       pick(name, e);
     }
@@ -157,6 +170,7 @@
       view.selectObject(null);
     }
   }
+  const excludeText = (n: string) => `Exclude ${n}? Its remaining moves are skipped; the rest of the plate keeps printing. It cannot be undone for this job.`;
   function exclude() {
     if (reasons.length > 0) return;
     toPanel = true;
@@ -191,7 +205,7 @@
             tabindex={ex ? -1 : 0}
             aria-disabled={ex || blocked !== null}
             aria-pressed={sel === s.name}
-            aria-label={s.name + (ex ? ', excluded' : '') + (cur ? ', printing now' : '')}
+            aria-label={s.name + (ex ? ', excluded' : '') + (cur ? ', printing now' : '') + (sel === s.name ? ', press again to exclude it' : '')}
             onclick={(e) => pick(s.name, e)}
             onkeydown={(e) => !ex && key(e, s.name)}
             onmouseenter={() => (hovered = s.name)}
@@ -220,7 +234,18 @@
         <span class="grow"></span>
         <label class="zoom"><input type="checkbox" checked={zoom} onchange={(e) => (zoomSet = (e.currentTarget as HTMLInputElement).checked)} /> Zoom</label>
       </div>
-      <p class="name" aria-live="polite" data-testid="plate-name">{hovered ? `${hovered}${excl.has(hovered) ? ' · excluded' : current === hovered ? ' · printing now' : ' · tap, click or Enter to exclude it'}` : 'Tap or click an object (or Tab to it, Enter) to stop printing it.'}</p>
+      <div class="name" aria-live="polite" data-testid="plate-name">
+        {#if sel !== null}
+          <button class="cancel" title="Cancel" aria-label={`Cancel: keep ${sel}`} onclick={() => view.selectObject(null)} data-testid="plate-cancel"><XIcon aria-hidden="true" /></button>
+          {#if reasons.length}
+            <span>{#each reasons as why (why)}<span data-testid="why">{why}</span> {/each}</span>
+          {:else}
+            <span>Press {sel} again to exclude it. It cannot be undone for this job.</span>
+          {/if}
+        {:else}
+          {hovered ? `${hovered}${excl.has(hovered) ? ' · excluded' : current === hovered ? ' · printing now' : ' · tap, click or Enter to exclude it'}` : 'Tap or click an object (or Tab to it, Enter) to stop printing it.'}
+        {/if}
+      </div>
       {#if none}<p class="muted">{none} object{none === 1 ? ' has' : 's have'} no outline or centre: listed only.</p>{/if}
     </div>
     <div class="side">
@@ -229,29 +254,12 @@
           {@const ex = excl.has(n)}
           <li class:excluded={ex} class:current={current === n} class:selected={sel === n} data-testid="item">
             <i class="sw" aria-hidden="true"></i>
-            <button class="pick" title={n} disabled={ex || blocked !== null} aria-pressed={sel === n} onclick={(e) => pick(n, e)}>
+            <AskButton {ask} key={n} text={excludeText(n)} onyes={exclude} onno={() => view.selectObject(null)} askid="confirm" label={`Confirm: exclude ${n}`} blocked={reasons.length > 0} class="pick" title={n} disabled={ex || blocked !== null} onclick={(e) => pick(n, e)}>
               {n}
-            </button>
-            {#if current === n}<span class="chip cur">printing</span>{/if}
-            {#if ex}<span class="chip fault">excluded</span>{:else if mode === 'advanced' && current !== n}<span class="chip">queued</span>{/if}
+            </AskButton>
+            {#if ask.is(n)}<!-- Confirm has the row. -->{:else if current === n}<span class="chip cur">printing</span>{/if}
+            {#if ask.is(n)}<!-- As above. -->{:else if ex}<span class="chip fault">excluded</span>{:else if mode === 'advanced' && current !== n}<span class="chip">queued</span>{/if}
           </li>
-          {#if sel === n}
-            <li class="asking">
-              {#key sel}
-                <AskLine
-                  text={`Exclude ${sel}? Its remaining moves are skipped; the rest of the plate keeps printing. It cannot be undone for this job.`}
-                  yes={`Exclude ${sel}`}
-                  no="Keep it"
-                  disabled={reasons.length > 0}
-                  onyes={exclude}
-                  onno={() => view.selectObject(null)}
-                  testid="confirm"
-                >
-                  {#each reasons as why (why)}<p class="muted" data-testid="why">{why}</p>{/each}
-                </AskLine>
-              {/key}
-            </li>
-          {/if}
         {/each}
       </ul>
     </div>
@@ -416,8 +424,38 @@
     margin: 0;
     font-size: var(--f-sm);
     color: var(--text-2);
-    min-height: 1.3em;
+    /* Room for the X and two lines: arming moves nothing. */
+    min-height: 2.6em;
     overflow-wrap: anywhere;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .cancel {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    width: 28px;
+    height: 24px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-control);
+    background: var(--surface-2);
+    color: var(--text);
+    cursor: pointer;
+  }
+  .cancel :global(svg) {
+    width: 14px;
+    height: 14px;
+  }
+  @media (pointer: coarse) {
+    .name {
+      min-height: 40px;
+    }
+    .cancel {
+      width: 44px;
+      height: 40px;
+    }
   }
   .side {
     display: flex;
@@ -460,23 +498,27 @@
     border: 1.5px dashed var(--text-3);
     background: transparent;
   }
-  .list li.excluded .pick {
+  .list li.excluded :global(.pick) {
     text-decoration: line-through;
   }
-  .list li.selected .pick {
+  /* Confirm and its X take the row (its chips give way), no more. */
+  .list li :global(.askbtn.armed:not(.pad)) {
+    flex: 1 1 0;
+  }
+  .list li.selected :global(.pick:not(.confirm, .no)) {
     border-color: var(--warn);
     color: var(--text);
   }
   /* Fingers: a row 44 px on a coarse pointer; a long name wraps there
      rather than being cut (no hover to show its title). */
   @media (pointer: coarse) {
-    .pick {
+    .list :global(.pick) {
       min-height: 44px;
       white-space: normal !important;
       overflow-wrap: anywhere;
     }
   }
-  .pick {
+  .list :global(.pick) {
     flex: 1;
     min-width: 0;
     text-align: left;
@@ -491,11 +533,11 @@
     padding: 3px 6px;
     cursor: pointer;
   }
-  .pick:hover:not(:disabled) {
+  .list :global(.pick:hover:not(:disabled)) {
     border-color: var(--border);
     background: var(--surface-2);
   }
-  .pick:disabled {
+  .list :global(.pick:disabled) {
     color: var(--text-3);
     cursor: not-allowed;
   }
@@ -517,11 +559,6 @@
     color: var(--text-2);
     border-style: dashed;
   }
-  .list li.asking {
-    display: block;
-    border-bottom: 0;
-    padding: 4px 0;
-  }
   .skip {
     margin: 0;
     font-size: var(--f-sm);
@@ -539,13 +576,13 @@
     font-size: var(--f-sm);
   }
   /* Narrow: the list goes under the plate; in the basic view a narrow
-     panel shows the plate alone (the confirm stays). */
+     panel shows the plate alone (it confirms there). */
   @container panel (max-width: 520px) {
     .wrap,
     .wrap.basic {
       grid-template-columns: minmax(0, 1fr);
     }
-    .wrap.basic .list li:not(.asking) {
+    .wrap.basic .side {
       display: none;
     }
   }

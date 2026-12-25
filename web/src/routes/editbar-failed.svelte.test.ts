@@ -80,7 +80,7 @@ it('the edit bar failing to load: the grid stays locked, Retry, Leave edit mode,
   flushSync();
   expect(layouts.editing).toBe(true);
   expect(q('leave-ask')).not.toBeNull();
-  q('leave-keep')!.click();
+  q('leave-ask-no')!.click();
   flushSync();
   expect(q('leave-ask')).toBeNull();
   expect(layouts.dirty).toBe(true);

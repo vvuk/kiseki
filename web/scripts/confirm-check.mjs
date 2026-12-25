@@ -8,11 +8,10 @@
 //   (Machine's Reconnect, Reload config, Abort, Clear queue; Files'
 //   Delete; Temperatures' All off; Job's Cancel; Objects' exclusion from
 //   the list and from the plate; Bed mesh's Measure and Level Z) and of
-//   the Machine popover is double
-//   clicked, then clicked again at the same point after the guard time,
-//   then held down with Enter: no request frame of its method may be
-//   sent, and the question's act button is never under the point that
-//   armed it;
+//   the Machine popover is double clicked: it turns into Confirm in
+//   place, whole and in sight, no other button moves up or down and no
+//   request frame of its method is sent; its X backs out; Enter held on
+//   it sends nothing, and Esc backs out;
 // - the slider lock, with touch (390 px, `hasTouch`): locked, a tap and a
 //   drag on the slider and a drag from the lock button send nothing; a
 //   tap on the lock unlocks; a tap on the thumb that changes nothing,
@@ -20,13 +19,13 @@
 // - titles: no panel title is cut on the default Dashboard while a job
 //   prints at 1440 and 1280 px in both schemes, nor for any panel type
 //   alone at its minimum size (basic and advanced); screenshots;
-// - stage 4: a tab's Delete (a menu item arming a question) double
-//   clicked, clicked again after the guard and Enter held on it: the tab
+// - stage 4: a tab's Delete (a menu item that confirms in place)
+//   double clicked, and Enter held on it: the tab
 //   stays and no frame is sent;
-// - stage 5: on a phone (390 px, touch) the questions inside bottom
+// - stage 5: on a phone (390 px, touch) the asking buttons inside bottom
 //   sheets (Machine's Reconnect, the heater sheet's All off,
 //   the layout file box's Restore of the tab and of every tab) get a
-//   double tap, a tap after the guard and Enter held: no frame, no
+//   double tap and Enter held: no frame, no
 //   restore; "Leave edit mode" with unsaved changes (the edit bar's
 //   Cancel at 1440 and 390 px, and the edit-bar-failed box with the
 //   chunk blocked) the same: edit mode is not left; the camera's
@@ -130,31 +129,29 @@ async function open(width, opts = {}) {
       }
     }),
   );
-  await page.addInitScript(([layout, lock]) => {
+  await page.addInitScript(([layout, lock, onBed]) => {
+    if (onBed) sessionStorage.setItem('kiseki.on-bed', JSON.stringify({ instance: null, t: -1, text: 'The nozzle may be resting on the bed.' }));
     if (!sessionStorage.getItem('seeded')) {
       if (layout) localStorage.setItem('kiseki.layout', layout);
       if (lock) localStorage.setItem('kiseki.sliderlock', lock);
       sessionStorage.setItem('seeded', '1');
     }
-  }, [opts.layout ?? null, opts.lock ?? null]);
+  }, [opts.layout ?? null, opts.lock ?? null, !!opts.onBed]);
   await page.goto(url + '#/dashboard');
   await page.waitForSelector(T('panel'));
   await sleep(2500);
   return { ctx, page, frames };
 }
 
-/** Double click `loc` (an arming control), then click again at the same
- *  point after the guard, then hold Enter on it: never a frame of
- *  `method`, never the act button under the point. */
+/** Double click `loc` (an asking button): it must turn into Confirm in
+ *  place, in sight, moving no other button up or down, with no frame of
+ *  `method` sent; its X backs out; Enter held on it sends nothing. */
 async function asking(s, loc, ask, method, what, how = {}) {
   const { page, frames } = s;
-  // `how.touch`: two taps 100 ms apart, then a tap after the guard (a
-  // touch screen's double tap), not the mouse. `how.acted`: what the act
-  // would have done when it sends no frame (a layout question): a
-  // description of it, or null.
+  // `how.touch`: two taps 100 ms apart (a touch screen's double tap), not
+  // the mouse. `how.acted`: what the act would have done when it sends no
+  // frame (a layout change): a description of it, or null.
   const acted = how.acted ?? (async () => null);
-  const yesId = how.yes ?? `${ask}-yes`;
-  const noId = how.no ?? `${ask}-no`;
   if (!(await loc.count())) return check(false, `${what}: no arming control`);
   // In the middle of the window: clear of the bottom tab bar at 390 px.
   await loc.evaluate((e) => e.scrollIntoView({ block: 'center' }));
@@ -166,29 +163,50 @@ async function asking(s, loc, ask, method, what, how = {}) {
   const hit = await loc.evaluate((e, [x, y]) => e.contains(document.elementFromPoint(x, y)), [x, y]);
   if (!hit) return check(false, `${what}: something else is over the arming control`);
   const before = frames.filter((m) => m === method).length;
+  const sentNow = () => (method ? frames.filter((m) => m === method).length - before : 0);
+  // Every other button in sight, and its height on the page.
+  await page.evaluate(() => (window.__tops = [...document.querySelectorAll('button')].map((e) => [e, e.getBoundingClientRect().top])));
   if (how.touch) {
     await page.touchscreen.tap(x, y);
     await sleep(100);
     await page.touchscreen.tap(x, y);
   } else await page.mouse.dblclick(x, y);
   await sleep(150);
-  const shown = await page.locator(T(ask)).count();
-  const under = await page.evaluate(([x, y, ask]) => !!document.elementFromPoint(x, y)?.closest(`[data-testid="${ask}"]`), [x, y, yesId]);
+  const moved = await page.evaluate(() => window.__tops.filter(([e, t]) => e.isConnected && e.getClientRects().length && Math.abs(e.getBoundingClientRect().top - t) > 1).map(([e]) => (e.dataset.testid ?? e.textContent).trim().slice(0, 20)));
   await sleep(600);
-  if (how.touch) await page.touchscreen.tap(x, y);
-  else await page.mouse.click(x, y);
-  await sleep(300);
-  const sent = method ? frames.filter((m) => m === method).length - before : 0;
+  // What confirms: the button, or `how.on` (a shape on the plate).
+  const at = how.on ?? page.locator(T(`${ask}-yes`)).first();
+  const inSight = (await at.count()) > 0 && (await at.evaluate((e) => {
+    const r = e.getBoundingClientRect();
+    return e.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)) && e.scrollWidth <= e.clientWidth + 1;
+  }).catch(() => true));
   const did = await acted();
-  check(shown > 0 && !under && sent === 0 && did === null, `${what}: ${how.touch ? 'double tap then a tap' : 'double click then a click'} at the same point: question ${shown ? 'shown' : 'MISSING'}, act button under the point ${under}, ${method ?? 'any'} frames ${sent}${did ? `, ACTED: ${did}` : ''}`);
+  const under = await at.evaluate((e, [x, y]) => e.contains(document.elementFromPoint(x, y)), [x, y]).catch(() => false);
+  check(under, `${what}: Confirm is under the pointer that armed it`);
+  check(inSight && sentNow() === 0 && did === null && (how.grows || moved.length === 0), `${what}: ${how.touch ? 'double tap' : 'double click'}: Confirm ${inSight ? 'whole and in sight' : 'MISSING, cut or hidden'}, ${method ?? 'any'} frames ${sentNow()}, moved: ${moved.join(', ') || 'none'}${did ? `, ACTED: ${did}` : ''}`);
   await page.screenshot({ path: `${out}/${what.replace(/[^a-z0-9]+/gi, '-')}.png` });
-  // Withdraw (Esc on the question), then a held Enter on the arming control.
-  await page.keyboard.press('Escape');
-  await sleep(200);
-  if (await page.locator(T(ask)).count()) {
-    await page.locator(T(noId)).click();
-    await sleep(200);
+  const no = page.locator(T(how.no ?? `${ask}-no`)).first();
+  if (how.touch) await no.tap();
+  else {
+    // Double clicked at both ends in turn: no neighbour moving back under
+    // the pointer may be pressed.
+    const all = frames.length;
+    for (const side of [0.1, 0.9]) {
+      if (side > 0.5) {
+        await sleep(600);
+        await page.mouse.click(x, y);
+        await sleep(650);
+      }
+      const r = await no.boundingBox();
+      if (r) await page.mouse.dblclick(r.x + r.width * side, r.y + r.height / 2);
+      await sleep(150);
+    }
+    const extra = frames.slice(all).filter((m) => !/subscribe|get|list|log|ping/.test(m ?? ''));
+    check(extra.length === 0, `${what}: a double click on the X presses nothing else: ${extra.join(', ') || 'none'}`);
+    await sleep(500);
   }
+  await sleep(200);
+  check((await page.locator(T(ask)).count()) === 0 && (await loc.count()) > 0 && sentNow() === 0, `${what}: the X backs out`);
   if (!(await loc.count())) return;
   await loc.focus();
   await page.keyboard.down('Enter');
@@ -199,11 +217,13 @@ async function asking(s, loc, ask, method, what, how = {}) {
   }
   await page.keyboard.up('Enter');
   await sleep(300);
-  const held = method ? frames.filter((m) => m === method).length - before : 0;
   const didH = await acted();
-  check(held === 0 && didH === null, `${what}: Enter held on it: ${method ?? 'any'} frames ${held}${didH ? `, ACTED: ${didH}` : ''}`);
+  check(sentNow() === 0 && didH === null, `${what}: Enter held on it: ${method ?? 'any'} frames ${sentNow()}${didH ? `, ACTED: ${didH}` : ''}`);
   await page.keyboard.press('Escape');
   await sleep(200);
+  check((await page.locator(T(ask)).count()) === 0 && (await loc.count()) > 0, `${what}: Esc backs out, and closes nothing else`);
+  // The next button may be scrolled to this very point.
+  await sleep(500);
 }
 
 // ---- 1. Confirmations.
@@ -211,6 +231,13 @@ async function asking(s, loc, ask, method, what, how = {}) {
 // queue, Delete would have nothing to act on): set both up first.
 await fetch(`${origin}/api/files/plate.gcode`, { method: 'PUT', body: PLATE, headers: { Origin: origin } });
 await call('machine.enable');
+// The Toolhead's homes, the nozzle said to rest on the bed, in a row
+// that grows and wraps. Before anything homes Z: that clears it.
+for (const [width, columns] of [[1440, 5], [1440, 3], [390, 5]]) {
+  const t = await open(width, { layout: tab([P('h', 'toolhead', 0, 0, columns, 8, 'advanced')]), onBed: true });
+  for (const id of ['home-all', 'home-z', 'pad-home']) await asking(t, t.page.locator(T(id)), 'th-ask-home', 'machine.home', `${width} Toolhead (${columns} columns) ${id}`, { grows: true });
+  await t.ctx.close();
+}
 for (const width of [1440, 390]) {
   await idle();
   let s = await open(width, { layout: ASKING });
@@ -264,7 +291,7 @@ for (const width of [1440, 390]) {
   await asking(s, s.page.locator(`[data-type="job"] ${T('job-cancel')}`), 'job-cancel-ask', 'job.cancel', `${width} Job Cancel`);
   const o = s.page.locator('[data-type="objects"]');
   await asking(s, o.locator('.list .pick:not(:disabled)').first(), 'confirm', 'job.exclude_object', `${width} Objects exclude from the list`);
-  await asking(s, o.locator('g.obj:not(.excluded)').first(), 'confirm', 'job.exclude_object', `${width} Objects exclude from the plate`);
+  await asking(s, o.locator('g.obj:not(.excluded)').first(), 'confirm', 'job.exclude_object', `${width} Objects exclude from the plate`, { on: o.locator('g.obj:not(.excluded)').first(), no: 'plate-cancel' });
   await s.ctx.close();
 }
 await idle();
@@ -276,9 +303,8 @@ if (process.env.ONLY === 'confirm') {
   process.exit(failed ? 1 : 0);
 }
 
-// ---- 1b. Stage 4: a tab's Delete (a menu item that arms a question in
-// the edit bar). A double click on it, then a click at the same point
-// after the guard, and Enter held on it: the tab stays (in the strip and
+// ---- 1b. Stage 4: a tab's Delete (a menu item that confirms in place). A
+// double click on it, its X, and Enter held on it: the tab stays (in the strip and
 // in the stored document) and no frame at all is sent.
 for (const width of [1440, 390]) {
   const doc = JSON.stringify({
@@ -304,17 +330,15 @@ for (const width of [1440, 390]) {
   const y = b.y + b.height / 2;
   const before = frames.length;
   await page.mouse.dblclick(x, y);
-  await sleep(150);
-  const shown = await page.locator(T('tab-delete-ask')).count();
-  const under = await page.evaluate(([x, y]) => !!document.elementFromPoint(x, y)?.closest('[data-testid="tab-delete-ask-yes"]'), [x, y]);
-  await sleep(600);
-  await page.mouse.click(x, y);
-  await sleep(300);
-  check(shown > 0 && !under && (await kept()) && frames.length === before, `${width} Delete tab: double click then a click at the same point: question ${shown ? 'shown' : 'MISSING'}, act button under the point ${under}, tab kept ${await kept()}, frames ${frames.slice(before).join(', ') || 'none'}`);
+  await sleep(750);
+  const word = await page.locator(T('tab-delete-ask-yes')).textContent().catch(() => null);
+  check(word === 'Confirm' && (await kept()) && frames.length === before, `${width} Delete tab: double click: the item says “${word}”, tab kept ${await kept()}, frames ${frames.slice(before).join(', ') || 'none'}`);
   await page.screenshot({ path: `${out}/${width}-delete-tab.png` });
+  await page.locator(T('tab-delete-ask-no')).click();
+  await sleep(200);
+  check((await item.count()) === 1, `${width} Delete tab: the X backs out, the menu stays open`);
   await page.keyboard.press('Escape');
   await sleep(200);
-  if (await page.locator(T('tab-delete-ask')).count()) await page.locator(T('tab-delete-ask-no')).click();
   // Enter held on the menu item.
   await page.click(T('tab-menu'));
   await sleep(300);
@@ -335,10 +359,10 @@ for (const width of [1440, 390]) {
 }
 
 // ---- 1c. Stage 5's asking surface.
-// (a) Questions inside the bottom sheets on a phone (390 px, touch): the
+// (a) Asking buttons inside the bottom sheets on a phone (390 px, touch): the
 // Machine sheet's Reconnect (its only question), the heater sheet's All off, the
 // layout file box's Restore questions (no frame: the draft must not
-// change). A double tap, then a tap after the guard, then Enter held.
+// change). A double tap, then Enter held.
 {
   await idle();
   const s = await open(390, { layout: ASKING });
@@ -416,7 +440,7 @@ for (const width of [1440, 390]) {
   const now = await strip();
   check(now !== was, `edit bar failed: a tab dragged in the strip makes the session dirty (${was} -> ${now})`);
   await page.screenshot({ path: `${out}/1440-editbar-failed.png` });
-  await asking(s, page.locator(T('lazy-close')), 'leave-ask', null, '1440 edit bar failed Leave edit mode with a change', { acted: leftEdit(page), yes: 'leave-discard', no: 'leave-keep' });
+  await asking(s, page.locator(T('lazy-close')), 'leave-ask', null, '1440 edit bar failed Leave edit mode with a change', { acted: leftEdit(page) });
   await s.ctx.close();
 }
 

@@ -9,7 +9,7 @@
   // move the nozzle down to the bed, confirm, home Z. Every step is taken
   // from the daemon's objects.
   import { clock, dash, fmt } from '../monitor/format';
-  import AskLine from '../control/AskLine.svelte';
+  import AskButton from '../control/AskButton.svelte';
   import { Ask } from '../control/ask.svelte';
   import { homeAsk, LOW_Z, RAISED_Z, sidewaysText } from '../control/homing';
   import Steps, { type Done } from './Steps.svelte';
@@ -83,13 +83,11 @@
         <p>Move the sensor over the bed, then start. The bed is best at the temperature you print at.</p>
         <div class="row">
           <button class="btn primary big" data-testid="start" disabled={!ok || !idle} onclick={() => view.begin()}>Start eddy sensor calibration</button>
-          <button class="btn" data-testid="centre" disabled={view.centreWhy !== null} title={view.centreWhy ?? 'Move X and Y to the middle of the travel; Z stays (asks first)'} onclick={() => ask.arm('centre', centreText)}>Move to centre…</button>
+          <AskButton {ask} key="centre" text={centreText} onyes={centre} askid="centre-ask" danger={false} class="btn" data-testid="centre" disabled={view.centreWhy !== null} title={view.centreWhy ?? 'Move X and Y to the middle of the travel; Z stays (asks first)'} onclick={() => ask.arm('centre', centreText)}>Move to centre…</AskButton>
           {#if low}<button class="btn" data-testid="raise" disabled={view.raiseWhy !== null} title={view.raiseWhy ?? undefined} onclick={() => view.raise()}>Raise Z to {RAISED_Z} mm</button>{/if}
           {#if view.centreWhy}<span class="muted" data-testid="centre-why">{view.centreWhy}</span>{/if}
         </div>
-        {#if ask.is('centre')}
-          <AskLine text={centreText} yes="Move" no="Cancel" danger={false} onyes={centre} onno={() => ask.withdraw()} testid="centre-ask" />
-        {/if}
+        <p class="muted" data-testid="centre-check">Before <b>Move to centre</b>: {sidewaysText(!!th?.homed.z, z)}</p>
       {/if}
     {:else if step === 'lower'}
       <p>Lower the nozzle until a sheet of paper under it just drags, then confirm. Each button moves Z by that many millimetres; nothing stops a move at the bed.</p>
@@ -143,13 +141,9 @@
         {/if}
         {#if cal}<p>{zHomed ? 'Z is homed.' : 'Z is not homed after calibrating: home it now with the new calibration.'}</p>{/if}
         <div class="row">
-          {#if cal && !zHomed}<button class="btn big" class:primary={!pressed} data-testid="home-z" disabled={!ok || !idle || view.app.isBusy('machine.force_move')} onclick={homeZ}>Home Z{pressed ? '…' : ''}</button>{/if}
+          {#if cal && !zHomed}<AskButton {ask} key="home" text={homeAsk(view.app, ['z'])} onyes={homeAnyway} askid="eddy-ask-home" class={pressed ? 'btn big' : 'btn big primary'} data-testid="home-z" disabled={!ok || !idle || view.app.isBusy('machine.force_move')} onclick={homeZ}>Home Z{pressed ? '…' : ''}</AskButton>{/if}
           <button class="btn" class:primary={!cal || zHomed} class:big={!cal || zHomed} data-testid="done" disabled={!ok} onclick={() => view.done()}>{cal ? 'Done' : 'Start again'}</button>
         </div>
-        {#if ask.is('home')}
-          {@const q = homeAsk(view.app, ['z'])}
-          <AskLine text={q.text} yes={q.yes} no="Cancel" onyes={homeAnyway} onno={() => ask.withdraw()} testid="eddy-ask-home" />
-        {/if}
       </div>
     {/if}
   </Steps>

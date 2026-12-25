@@ -197,8 +197,9 @@ crossed out. Small objects on a large bed are shown zoomed in, and the
 **Zoom** box switches to the whole bed.
 
 Click an object on the plan or in the list, or Tab to it and press
-Enter, then confirm with **Exclude**. The printer skips that object for
-the rest of the print. A refusal appears in the panel with its reason.
+Enter. Then click it again on the plan, or press **Confirm** in the
+list; the X keeps it. The printer skips that object for the rest of the
+print. A refusal appears in the panel with its reason.
 
 ### What is enabled when
 
@@ -221,14 +222,17 @@ live". The emergency stop is not.
 
 ### Questions before acting
 
-Some actions ask first, in the panel, naming what they act on: Cancel,
-deleting or replacing a file, Exclude, All off, Reconnect, Reload
-config, Abort and Clear queue. Only the question's own button acts, and
-only half a second after the question appears, so a double click never
-confirms by accident. A question left alone goes away after 10 s, and
-at once if what it asks about changes, for example when the job ends.
+Some actions need a second press: Cancel, deleting or replacing a file,
+Exclude, All off, Reconnect, Reload config, Abort and Clear queue. The
+first press highlights the button and turns it into **Confirm**, with an
+X beside it to cancel. The second press acts. Hold the pointer over
+**Confirm** to read what it will do.
 
-Each question can be switched off in the settings menu, under **All
+**Confirm** does nothing for the first half second, so a double click
+never confirms by accident. Left alone, the button goes back after 10 s,
+and at once if what it acts on changes, for example when the job ends.
+
+Each confirmation can be switched off in the settings menu, under **All
 settings…**. The emergency stop never asks.
 
 ## The Monitor tab
@@ -298,9 +302,10 @@ moves. Their button says **Stop (halts the printer)**. Afterwards, press
 **Recover** and home again. The other stops end the run and leave the
 printer ready.
 
-What moves or heats the printer asks first. Homing, the buttons that raise Z
-and the eddy probe's steps at the bed do not. When a press brings up the
-next step, clicks in it do nothing for half a second, so that a double click
+What moves or heats the printer needs a second press, on **Confirm**.
+Homing, the buttons that raise Z and the eddy probe's steps at the bed do
+not. When a press brings up the next step, clicks in it do nothing for
+half a second, so that a double click
 cannot start it.
 
 A calibration belongs to the daemon, not to the page. Closing or
@@ -325,7 +330,7 @@ button.
    degrees past it on its first swing. For the model you can also name a
    fan that blows on the heater. The list has only the fans you set by
    hand.
-3. **Calibrate.** The page asks first, then shows each phase. It takes
+3. **Calibrate.** Press it, then **Confirm**; the page shows each phase. It takes
    several minutes. **Stop** turns the heater off, without a fault.
 4. **Result**: the figures and the file they are saved in. PID finds two
    sets of gains: the standard ones, which are saved, and more aggressive
@@ -339,8 +344,8 @@ figures.
 ### Eddy probe
 
 Heat the bed and home X and Y, put the coil over the bed (**Move to
-centre** does it on most printers; it asks first and says how high the
-nozzle is, if Z is homed), start, and lower the nozzle with the
+centre** does it on most printers; it needs a second press, and the page
+says how high the nozzle is, if Z is homed), start, and lower the nozzle with the
 Z buttons until a sheet of paper just drags. After you confirm, the
 calibration moves run. Then press **Home Z**. See
 [Calibrating the eddy probe](13a-eddy-probe.md#calibrating-the-eddy-probe).
@@ -352,7 +357,7 @@ calibration moves run. Then press **Home Z**. See
    direction. You can skip this step. If readings failed, the page stays
    here: check the wiring and the config, then read again.
 2. **Home all axes**, with a cold, clean nozzle and a clean bed.
-3. **Measure the delay.** The page asks first: the nozzle touches the bed
+3. **Measure the delay.** Press it, then **Confirm**: the nozzle touches the bed
    several times.
 4. **Home Z again**, since the delay changed.
 
@@ -374,7 +379,8 @@ says how far that axis is.
 1. **Home** the axis.
 2. **Get ready and check.** Move the toolhead to the center and raise it
    well clear of the bed, with the two buttons at the top of the step.
-   **Move to Center** asks first and moves those of X and Y that are homed.
+   **Move to Center** needs a second press and moves those of X and Y that
+   are homed.
    **Raise Z by 10 mm** raises Z once per press, and needs Z homed. Beside
    each button the page says where the axes are now. **Check** asks the
    daemon what the measurement would do; nothing moves. Under **Range and
@@ -389,7 +395,7 @@ says how far that axis is.
    `max-accel` there, the printer's). Write numbers with digits and a
    decimal point.
 3. **Measure.** The page says how long the axis will shake, how hard and how
-   far, and asks before it starts. A check is good for 60 s, and is dropped
+   far, and needs a second press to start. A check is good for 60 s, and is dropped
    sooner when anything moves or changes. Check again then. If the daemon's
    figures for the run differ from the ones announced, a red box says how.
    **Stop the measurement** ends the shaking within about 1.5 s, without a
@@ -459,7 +465,7 @@ top. **All settings…** in it opens the rest:
   teal, magenta or slate), comfortable or compact spacing, and reduced
   motion. The heater colours, the state colours and the red stop never
   change, and the stop keeps its place and size;
-* the questions before acting, each on or off;
+* the confirmations before acting, each on or off;
 * the slider lock on touch screens;
 * the tabs on the left or along the top;
 * the layout's import and export, and clearing the console's history.

@@ -7,7 +7,7 @@
 <!-- Calibrating a heater: heater and method, target, the run, the result.
      The steps and the requests are `HeaterCalView`'s. -->
 <script lang="ts">
-  import AskLine from '../control/AskLine.svelte';
+  import AskButton from '../control/AskButton.svelte';
   import { Ask } from '../control/ask.svelte';
   import { fmt } from '../monitor/format';
   import type { HeaterPidGains } from '../api/types';
@@ -104,12 +104,10 @@
       </div>
       {#if goWhy}<p class="warn-text" id={`${uid}-why`} data-testid="heater-why">{goWhy}</p>{/if}
       <div class="row">
-        <button class="btn primary big" disabled={goWhy !== null} aria-describedby={goWhy ? `${uid}-why` : undefined} onclick={() => ask.arm('go', question)} data-testid="heater-start">Calibrate {h}…</button>
+        <AskButton {ask} key="go" text={question} onyes={go} askid="heater-ask" danger={false} class="btn primary big" disabled={goWhy !== null} aria-describedby={goWhy ? `${uid}-why` : undefined} onclick={() => ask.arm('go', question)} data-testid="heater-start">Calibrate {h}…</AskButton>
         <button class="btn" onclick={() => (view.form = 1)} data-testid="heater-back">Back</button>
       </div>
-      {#if ask.is('go')}
-        <AskLine text={question} yes="Calibrate" no="Cancel" danger={false} onyes={go} onno={() => ask.withdraw()} testid="heater-ask" />
-      {/if}
+      <p class="muted" data-testid="heater-what">It heats up at once and takes several minutes.{view.method === 'model' && view.fan ? ` Fan ${view.fan} runs at full for a part of it.` : ''}</p>
     {:else if step === 3}
       <dl class="facts">
         <div><dt>{run?.heater ?? 'Heater'} now</dt><dd class="num" data-testid="heater-now">{fmt(runObj?.temp, 1, '°C')}</dd></div>

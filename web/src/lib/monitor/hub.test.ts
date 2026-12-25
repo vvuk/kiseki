@@ -251,7 +251,7 @@ describe("the monitor keys", () => {
     const item = document.createElement("div");
     menu.append(item);
     expect(keyIsFree(ev("1", item))).toBe(false);
-    // A dialog, an alert dialog, a listbox, a question (AskLine).
+    // A dialog, an alert dialog, a listbox, an armed button (AskButton).
     for (const attr of [["role", "dialog"], ["role", "alertdialog"], ["role", "listbox"], ["data-question", ""]]) {
       const box = document.createElement("div");
       box.setAttribute(attr[0], attr[1]);

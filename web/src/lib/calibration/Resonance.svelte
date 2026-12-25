@@ -10,7 +10,7 @@
   // measurement and its numbers; this page shows them.
   import { fmt } from '../monitor/format';
   import type { ResonanceResult, ResonanceCandidate } from '../api/types';
-  import AskLine from '../control/AskLine.svelte';
+  import AskButton from '../control/AskButton.svelte';
   import { Ask } from '../control/ask.svelte';
   import { LOW_Z, RAISED_Z, sidewaysText } from '../control/homing';
   import ConfigText from './ConfigText.svelte';
@@ -162,14 +162,11 @@
   {:else if step === 2}
     <p>Before you calibrate, move the toolhead to the center and raise it well clear of the bed. The height is not checked for you.</p>
     <div class="prep" role="group" aria-label="Before you calibrate">
-      <button class="btn" data-testid="middle" disabled={middleWhy !== null || view.toMiddle === null} title={middleWhy ?? undefined} onclick={() => ask.arm('middle', middleText)}>Move to Center…</button>
+      <AskButton {ask} key="middle" text={middleText} onyes={middle} askid="middle-ask" danger={false} class="btn" data-testid="middle" disabled={middleWhy !== null || view.toMiddle === null} title={middleWhy ?? undefined} onclick={() => ask.arm('middle', middleText)}>Move to Center…</AskButton>
       <span class="num" data-testid="middle-now">{centerText}</span>
       <button class="btn" data-testid="raise" disabled={middleWhy !== null || view.z === null} title={middleWhy ?? undefined} onclick={() => view.raise()}>Raise Z by {RAISE_BY} mm</button>
       <span class="num" class:warn-text={low} data-testid="raise-now">{heightText}</span>
     </div>
-    {#if ask.is('middle')}
-      <AskLine text={middleText} yes="Move" no="Cancel" danger={false} onyes={middle} onno={() => ask.withdraw()} testid="middle-ask" />
-    {/if}
     {#if typeof p === 'string'}<p class="err" role="status" data-testid="field-error">{p}</p>{/if}
     {#if c?.error}
       <div class="banner warn" role="status" data-testid={`check-error-${a}`}>
@@ -223,11 +220,8 @@
       {mover} will move back and forth along {U(a)} for about {fmt(ok.duration_s, 0, 's')}, staying between {U(a)} {fmt(ok.start + ok.travel[0], 1)} and {fmt(ok.start + ok.travel[1], 1)} mm, and will end where it started. Keep that path clear.
     </p>
     <div class="row">
-      <button class="btn primary big" data-testid={`measure-${a}`} disabled={measureWhy !== null} onclick={() => ask.arm('measure', measureText)}>Measure {U(a)}…</button>
+      <AskButton {ask} key="measure" text={measureText} onyes={measure} askid="measure-ask" danger={false} class="btn primary big" data-testid={`measure-${a}`} disabled={measureWhy !== null} onclick={() => ask.arm('measure', measureText)}>Measure {U(a)}…</AskButton>
     </div>
-    {#if ask.is('measure')}
-      <AskLine text={measureText} yes={`Measure ${U(a)}`} no="Cancel" danger={false} onyes={measure} onno={() => ask.withdraw()} testid="measure-ask" />
-    {/if}
     <p class="muted">This check is good for {CHECK_TTL_MS / 1000} s, or until something moves or changes.</p>
     <details>
       <summary>All figures of the check</summary>

@@ -105,8 +105,8 @@ describe('Temperatures panel', () => {
     p.click(p.q('all-off'));
     expect(p.actions()).toEqual([]);
     expect(p.text('alloff-ask-text')).toMatch(/every heater off/);
-    expect(document.activeElement).toBe(p.q('alloff-ask-no'));
-    key(p.q('alloff-ask'), 'Escape');
+    expect(document.activeElement).toBe(p.q('alloff-ask-yes'));
+    key(p.q('alloff-ask-yes'), 'Escape');
     expect(p.q('alloff-ask')).toBeNull();
     p.click(p.q('all-off'));
     p.click(p.q('alloff-ask-yes'));

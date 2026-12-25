@@ -22,7 +22,7 @@
 
 <script lang="ts">
   import { tick, untrack, type Snippet } from 'svelte';
-  import { askGuard } from '../control/AskLine.svelte';
+  import { askGuard } from '../control/ask.svelte';
 
   let {
     titles,

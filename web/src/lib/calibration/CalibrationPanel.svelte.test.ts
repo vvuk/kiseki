@@ -20,7 +20,7 @@ import type { ConsoleEntry, HeaterCalibrateResult, HeaterLast, ObjectValue } fro
 import { panelDef } from '../panels/registry';
 import { cleanup, panel, type Rig } from '../panels/printing/testkit.svelte';
 import { CAPS_ALL, fixture, session } from './testkit';
-import { askGuard } from '../control/AskLine.svelte';
+import { askGuard } from '../control/ask.svelte';
 import { calibrationBusy, runningTool, sectionOf, stopText } from './tools';
 
 type Objs = Record<string, ObjectValue | null>;

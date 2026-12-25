@@ -75,8 +75,9 @@ describe('Job panel', () => {
     p.click(p.q('job-cancel'));
     expect(p.sent('job.cancel')).toHaveLength(0);
     expect(p.text('job-cancel-ask-text')).toBe('Cancel benchy.gcode? Heaters go off; it cannot be resumed.');
-    // Keep printing: nothing sent, the buttons are back.
-    p.click(p.btn('Keep printing'));
+    // The X: nothing sent, the button is back.
+    expect(p.text('job-cancel-ask-yes')).toBe('Confirm');
+    p.click(p.q('job-cancel-ask-no'));
     expect(p.q('job-cancel')).not.toBeNull();
     p.click(p.q('job-cancel'));
     p.click(p.q('job-cancel-ask-yes'));
@@ -121,12 +122,12 @@ describe('Job panel: the cancel question (review of K-845)', () => {
   afterEach(() => vi.useRealTimers());
   const tick = () => new Promise<void>((r) => setTimeout(r, 0));
 
-  it('puts the focus on Keep printing, and back on Cancel when it backs out', async () => {
+  it('keeps the focus on the button, also when it backs out', async () => {
     const p = await panel('job', printing);
     p.q<HTMLButtonElement>('job-cancel')!.focus();
     p.click(p.q('job-cancel'));
     await tick();
-    expect(document.activeElement).toBe(p.q('job-cancel-ask-no'));
+    expect(document.activeElement).toBe(p.q('job-cancel-ask-yes'));
     p.click(p.q('job-cancel-ask-no'));
     await tick();
     expect(document.activeElement).toBe(p.q('job-cancel'));

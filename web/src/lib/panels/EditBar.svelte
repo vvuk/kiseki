@@ -21,7 +21,9 @@
   import FileJsonIcon from '@lucide/svelte/icons/file-json';
   import LayoutGridIcon from '@lucide/svelte/icons/layout-grid';
   import * as Menu from '$lib/ui/dropdown-menu';
-  import AskLine from '../control/AskLine.svelte';
+  import { tick } from 'svelte';
+  import XIcon from '@lucide/svelte/icons/x';
+  import AskButton from '../control/AskButton.svelte';
   import { Ask } from '../control/ask.svelte';
   import GridFields from './GridFields.svelte';
   import { deleteTab, duplicateTab, gridWarnings, isShipped, moveTab, renameTab, showTab, tabNameWhy, visibleTabs } from './doc-ops';
@@ -50,11 +52,46 @@
   let iconBtn = $state<HTMLElement | null>(null);
   let filesBtn = $state<HTMLElement | null>(null);
 
-  // Delete (or hide) the shown tab, and Cancel with changes: asked first,
-  // through the app's one question pattern. The tab is captured when
-  // asked; the question goes when it does.
+  // Delete (or hide) the shown tab, Cancel with changes, and Save over
+  // another's layout: each confirmed on its own button (or menu item).
+  // The tab is captured when armed; it is withdrawn when that goes.
   const ask = new Ask<string>((k, id) => (k === 'delete' ? !!layouts.draftDoc?.tabs.some((t) => t.id === id) : layouts.editing));
-  const askTab = $derived(ask.key === 'delete' ? layouts.draftDoc?.tabs.find((t) => t.id === ask.target) : undefined);
+  /** Why the last Save was refused: shown until a save or a leave. */
+  let conflict = $state<'changed' | 'newer' | null>(null);
+  const deleteText = $derived.by(() => {
+    if (!tab) return '';
+    const n = `${tab.panels.length} ${tab.panels.length === 1 ? 'panel' : 'panels'}`;
+    return isShipped(tab.id)
+      ? `Hide the tab “${tab.name}” (${n})? It stays in the layout: Tab ▸ Hidden tabs shows it again.`
+      : `Delete the tab “${tab.name}” and its ${n}? Undo or Cancel brings it back until Save.`;
+  });
+  let menuOpen = $state(false);
+  // Closing the menu withdraws its armed item.
+  $effect(() => {
+    if (!menuOpen && ask.is('delete')) ask.withdraw();
+  });
+  /** An armed menu item: a held Enter or Space cannot confirm. */
+  function menuKey(e: KeyboardEvent) {
+    if (e.repeat && (e.key === 'Enter' || e.key === ' ')) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  }
+  /** Back out of the armed item; the menu stays open, the focus on it. */
+  function keepTab() {
+    ask.withdraw();
+    void tick().then(() => document.querySelector<HTMLElement>('[data-testid="tab-delete"]')?.focus());
+  }
+  /** The menu's Delete: arms (the menu stays open), then deletes. */
+  function pickDelete(e: Event) {
+    if (!tab) return;
+    if (ask.is('delete') && ask.ready) {
+      del();
+      return;
+    }
+    e.preventDefault();
+    ask.arm('delete', tab.id);
+  }
 
   const nameWhy = $derived(nameDraft === null || !tab || !layouts.draftDoc ? null : tabNameWhy(nameDraft, layouts.draftDoc, tab.id));
   function commitName() {
@@ -97,17 +134,19 @@
   }
 
   // Save over a layout another browser tab saved, or over a newer stored
-  // version: asked through the app's one question (never the browser's
-  // modal `confirm`, which would also block the stop), with the honest
-  // choices: keep mine (it replaces theirs), take theirs (this session's
+  // version: confirmed on Save itself (never the browser's
+  // modal `confirm`, which would also block the stop), with a line naming
+  // the choices: keep mine (it replaces theirs), take theirs (this session's
   // changes dropped), or export mine first. Not stored: edit mode stays
   // open, the draft as it is.
   function save() {
     const r = layouts.save();
+    conflict = null;
     if (r.ok) message = null;
     else if (r.why === 'failed') message = r.message;
     else {
       message = null;
+      conflict = r.why;
       ask.arm('replace', r.why);
     }
   }
@@ -115,6 +154,7 @@
   function keepMine() {
     if (!ask.take('replace')) return;
     const r = layouts.save(true);
+    conflict = null;
     message = r.ok ? null : r.message;
   }
 
@@ -190,16 +230,36 @@
       <button class="iconbtn" disabled={!layouts.canRedo} onclick={() => layouts.redo()} title="Redo (Ctrl+Shift+Z)" aria-label="Redo" data-testid="layout-redo"><Redo2Icon class="size-4" aria-hidden="true" /></button>
     </span>
     <button class="b" class:on={library} aria-pressed={library} onclick={() => (library = !library)} data-testid="library-toggle"><PlusIcon class="size-4" aria-hidden="true" />Panels</button>
-    <Menu.Root>
+    <Menu.Root bind:open={menuOpen}>
       <Menu.Trigger class="b" data-testid="tab-menu">Tab<ChevronDownIcon class="size-4" aria-hidden="true" /></Menu.Trigger>
-      <Menu.Content align="end" class="w-64" data-testid="tab-menu-content">
+      <Menu.Content
+        align="end"
+        class="w-64"
+        onEscapeKeydown={(e) => {
+          if (!ask.is('delete')) return;
+          e.preventDefault();
+          keepTab();
+        }}
+        data-testid="tab-menu-content">
         <Menu.Item onSelect={() => (layouts.dialog = { kind: 'tab', anchor: iconBtn })} data-testid="tab-rename"><PencilIcon aria-hidden="true" />Name and icon…</Menu.Item>
         <Menu.Item onSelect={dup} data-testid="tab-duplicate">Duplicate this tab</Menu.Item>
         <Menu.Item disabled={pos <= 0} onSelect={() => step((d) => moveTab(d, tab.id, -1))} data-testid="tab-left">Move left (up)</Menu.Item>
         <Menu.Item disabled={pos < 0 || pos >= vis.length - 1} onSelect={() => step((d) => moveTab(d, tab.id, 1))} data-testid="tab-right">Move right (down)</Menu.Item>
         <Menu.Separator />
         <Menu.Item onSelect={() => layouts.reset()} data-testid="layout-reset">{isShipped(tab.id) ? 'Restore the shipped layout' : 'Empty this tab'}</Menu.Item>
-        <Menu.Item disabled={vis.length <= 1 && !tab.hidden} onSelect={() => ask.arm('delete', tab.id)} data-testid="tab-delete">{isShipped(tab.id) ? 'Hide this tab…' : 'Delete this tab…'}</Menu.Item>
+        <div class="flex gap-1" onkeydowncapture={menuKey} data-testid={ask.is('delete') ? 'tab-delete-ask' : undefined}>
+          <Menu.Item
+            class={ask.is('delete') ? `min-w-0 flex-1 justify-center font-semibold bg-warn! text-background! ${ask.ready ? '' : 'opacity-75'}` : 'min-w-0 flex-1'}
+            disabled={vis.length <= 1 && !tab.hidden}
+            title={ask.is('delete') ? deleteText : undefined}
+            onSelect={pickDelete}
+            data-testid={ask.is('delete') ? 'tab-delete-ask-yes' : 'tab-delete'}>{ask.is('delete') ? 'Confirm' : isShipped(tab.id) ? 'Hide this tab…' : 'Delete this tab…'}</Menu.Item
+          >
+          {#if ask.is('delete')}
+            <Menu.Item closeOnSelect={false} onSelect={keepTab} aria-label="Cancel" title="Cancel" data-testid="tab-delete-ask-no"><XIcon aria-hidden="true" /></Menu.Item>
+            <span class="sr-only" role="alert" data-testid="tab-delete-ask-text">{deleteText}</span>
+          {/if}
+        </div>
         <Menu.Separator />
         <Menu.Label class="text-xs font-normal text-text-3">Tabs of this browser (wider than 900 px)</Menu.Label>
         {#each [['left', 'Tabs on the left'], ['top', 'Tabs along the top']] as [v, label] (v)}
@@ -215,55 +275,25 @@
       </Menu.Content>
     </Menu.Root>
     <button class="b" bind:this={filesBtn} onclick={() => onfiles?.(filesBtn)} title="Layout file: export, import, restore and share the layout" aria-label="Layout file" data-testid="layout-files-open"><FileJsonIcon class="size-4" aria-hidden="true" /><span class="ftext">File</span></button>
-    <button class="b" onclick={cancel} data-testid="layout-cancel">Cancel</button>
-    <button class="b primary" onclick={save} title="Save the layout (every tab of this edit)" data-testid="layout-save">Save</button>
+    <AskButton {ask} key="cancel" text="Leave edit mode and drop every change of this session (on every tab)?" onyes={() => ask.take('cancel') && layouts.cancel()} askid="layout-cancel-ask" class="b" onclick={cancel} data-testid="layout-cancel">Cancel</AskButton>
+    <AskButton {ask} key="replace" text="Replace the stored layout with yours?" onyes={keepMine} askid="layout-replace-ask" class="b primary" onclick={save} title="Save the layout (every tab of this edit)" data-testid="layout-save">Save</AskButton>
     </span>
   </div>
-  {#if ask.key === 'delete' && askTab}
-    <div class="askwrap">
-      <AskLine
-        text={isShipped(askTab.id)
-          ? `Hide the tab “${askTab.name}” (${askTab.panels.length} ${askTab.panels.length === 1 ? 'panel' : 'panels'})? It stays in the layout: Tab ▸ Hidden tabs shows it again.`
-          : `Delete the tab “${askTab.name}” and its ${askTab.panels.length} ${askTab.panels.length === 1 ? 'panel' : 'panels'}? Undo or Cancel brings it back until Save.`}
-        yes={isShipped(askTab.id) ? 'Hide the tab' : 'Delete the tab'}
-        onyes={del}
-        onno={() => ask.withdraw()}
-        testid="tab-delete-ask"
-      />
-    </div>
-  {:else if ask.key === 'cancel'}
-    <div class="askwrap">
-      <AskLine text="Leave edit mode and drop every change of this session (on every tab)?" yes="Drop the changes" no="Keep editing" onyes={() => ask.take('cancel') && layouts.cancel()} onno={() => ask.withdraw()} testid="layout-cancel-ask" />
-    </div>
-  {:else if ask.key === 'replace'}
-    <div class="askwrap">
-      <AskLine
-        text={ask.target === 'newer'
-          ? 'The stored layout is from a newer version of this page. Keep yours (it replaces the stored one), or export yours to a file first?'
-          : 'The stored layout was changed in another tab or window since this page read it. Keep yours (it replaces theirs), take theirs (every change of this session is dropped), or export yours to a file first?'}
-        yes="Keep mine"
-        no="Keep editing"
-        onyes={keepMine}
-        onno={() => ask.withdraw()}
-        testid="layout-replace-ask"
-      >
-        <div class="askmore">
-          <button class="b" onclick={exportMine} data-testid="layout-replace-export">Export mine first</button>
-          {#if ask.target === 'changed'}<button class="b" onclick={() => ask.arm('theirs', '')} data-testid="layout-replace-theirs">Take theirs…</button>{/if}
-          {#if exported}<span class="note" role="status" data-testid="layout-replace-exported">Exported as kiseki-layout-mine.json.</span>{/if}
-        </div>
-      </AskLine>
-    </div>
-  {:else if ask.key === 'theirs'}
-    <div class="askwrap">
-      <AskLine text="Drop every change of this session (on every tab) and show the layout saved in the other tab or window?" yes="Take theirs" no="Keep editing" onyes={takeTheirs} onno={() => ask.withdraw()} testid="layout-theirs-ask" />
+  {#if conflict}
+    <div class="note warn conflict" role="status" data-testid="layout-conflict">
+      <span>{conflict === 'newer'
+          ? 'The stored layout is from a newer version of this page. Save again and confirm to replace it with yours, or export yours to a file first.'
+          : 'The stored layout was changed in another tab or window since this page read it. Save again and confirm to replace theirs with yours, take theirs (every change of this session is dropped), or export yours to a file first.'}</span>
+      <button class="b" onclick={exportMine} data-testid="layout-replace-export">Export mine</button>
+      {#if conflict === 'changed'}<AskButton {ask} key="theirs" text="Drop every change of this session (on every tab) and show the layout saved in the other tab or window?" onyes={takeTheirs} askid="layout-theirs-ask" class="b" onclick={() => ask.arm('theirs', '')} data-testid="layout-replace-theirs">Take theirs…</AskButton>{/if}
+      {#if exported}<span role="status" data-testid="layout-replace-exported">Exported as kiseki-layout-mine.json.</span>{/if}
     </div>
   {/if}
   {#if nameWhy}<p class="note bad" role="alert" data-testid="edit-name-why">{nameWhy} Not renamed.</p>{/if}
   {#each warnings as w (w)}<p class="note warn" data-testid="grid-warning">{w}</p>{/each}
   {#if narrow}<p class="note">Narrower than 900 px the panels are one column in reading order: move them up or down with their arrows here; their place and size on the grid are arranged on a wider screen.</p>{/if}
   {#if message}<p class="note" role="status" data-testid="layout-message">{message}</p>{/if}
-  {#if layouts.elsewhere}<p class="note warn" role="status" data-testid="layout-elsewhere">The stored layout was changed in another tab or window during this edit. Save asks what to keep (yours, theirs, or yours exported first); Cancel shows theirs.</p>{/if}
+  {#if layouts.elsewhere && !conflict}<p class="note warn" role="status" data-testid="layout-elsewhere">The stored layout was changed in another tab or window during this edit. Save asks what to keep (yours, theirs, or yours exported first); Cancel shows theirs.</p>{/if}
 {/if}
 
 <style>
@@ -337,7 +367,7 @@
     border-style: dashed;
     cursor: not-allowed;
   }
-  .b,
+  .conflict :global(.b),
   .editbar :global(.b) {
     display: inline-flex;
     align-items: center;
@@ -352,35 +382,32 @@
     cursor: pointer;
     white-space: nowrap;
   }
-  .b:hover,
+  .conflict :global(.b:hover),
   .editbar :global(.b:hover) {
     background: var(--surface-2);
   }
-  .b.on {
+  .editbar .b.on {
     background: var(--accent-soft);
     border-color: var(--accent);
     color: var(--accent-text);
   }
-  .b.primary,
-  .editbar .b.primary:hover {
+  .editbar :global(.b.primary),
+  .editbar :global(.b.primary:hover) {
     /* The hover of `.b` must not take the fill (its text is --accent-fg). */
     background: var(--accent);
     border-color: var(--accent);
     color: var(--accent-fg);
     font-weight: 600;
   }
-  .askwrap {
-    margin: 0 0 var(--s3);
-    max-width: 640px;
-  }
-  .askmore {
+  /* The save conflict: what to know, and the ways out other than Save. */
+  .conflict {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     gap: 8px;
   }
-  .askmore .note {
-    margin: 0;
+  .conflict > span:first-child {
+    flex: 1 1 24rem;
   }
   .note {
     margin: 0 0 var(--s2);

@@ -11,7 +11,8 @@
   // keep a failed import: a reload always fetches again). `floating`: a
   // box that would open over the page (settings, a dialog) shows these
   // lines in a small box under the top bar and the banners, never over
-  // them; otherwise in place.
+  // them; otherwise in place. `closer`: a button of the owner's instead
+  // of Close (class `b`).
   import type { Snippet } from 'svelte';
   import { onMount } from 'svelte';
   import type { Chunk } from './chunk';
@@ -22,10 +23,10 @@
     what,
     floating = false,
     onclose,
-    closeText = 'Close',
+    closer,
     onready,
     children,
-  }: { load: Chunk<T>; what: string; floating?: boolean; onclose?: () => void; closeText?: string; onready?: () => void; children: Snippet<[T]> } = $props();
+  }: { load: Chunk<T>; what: string; floating?: boolean; onclose?: () => void; closer?: Snippet; onready?: () => void; children: Snippet<[T]> } = $props();
 
   let attempt = $state(0);
   const ready = $derived((void attempt, load.loaded()));
@@ -65,7 +66,7 @@
       <div class="acts">
         <button class="b" onclick={() => attempt++} data-testid="lazy-retry">Retry</button>
         <button class="b" onclick={() => location.reload()}>Reload the page</button>
-        {#if onclose}<button class="b" onclick={onclose} data-testid="lazy-close">{closeText}</button>{/if}
+        {#if closer}{@render closer()}{:else if onclose}<button class="b" onclick={onclose} data-testid="lazy-close">Close</button>{/if}
       </div>
     </div>
   {/await}
@@ -111,7 +112,7 @@
     flex-wrap: wrap;
     gap: var(--s2);
   }
-  .b {
+  .acts :global(.b) {
     height: var(--control-h);
     padding: 0 12px;
     border: 1px solid var(--border);

@@ -24,7 +24,7 @@
   // (which reads as a cut name).
   import SlidersIcon from '@lucide/svelte/icons/sliders-horizontal';
   import XIcon from '@lucide/svelte/icons/x';
-  import { askGuard } from '../../control/AskLine.svelte';
+  import { askGuard } from '../../control/ask.svelte';
   import { macroLine, reasons, stateWhy } from '../../control/controls';
   import { MacrosModel } from '../../control/macros.svelte';
   import Aside from '../Aside.svelte';

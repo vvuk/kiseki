@@ -8,7 +8,7 @@
      checks of the offered file (`offer`: larger than MAX_UPLOAD is refused
      here, nothing sent; a name already there asks before it is replaced,
      never the job's file), and the lines about it: the progress with Stop,
-     the question, the refusals. The owner has the button. -->
+     the refusals. The owner has the button, which also confirms (`ask`). -->
 <script lang="ts" module>
   /** Bytes in words (binary units, as the daemon's limit). */
   export function size(b: number): string {
@@ -21,7 +21,6 @@
 
 <script lang="ts">
   import { MAX_UPLOAD } from '../../api/types';
-  import AskLine from '../../control/AskLine.svelte';
   import { Ask } from '../../control/ask.svelte';
   import type { FilesModel } from '../../control/files.svelte';
 
@@ -38,12 +37,12 @@
     blocked: string | null;
     /** The prefix of the test ids. */
     testid: string;
-    /** The file is printed once uploaded (the question says so). */
+    /** The file is printed once uploaded (the confirmation says so). */
     print?: boolean;
     /** Only a running upload is shown; how earlier ones ended is
      *  forgotten. */
     quiet?: boolean;
-    /** Upload the file (checked, the question answered). */
+    /** Upload the file (checked, a replacement confirmed). */
     send?: (f: File) => void;
   } = $props();
 
@@ -55,9 +54,10 @@
   const failure = $derived(files.lastUpload === null ? null : (files.app.failures.find((f) => f.method === `upload ${files.lastUpload}`) ?? null));
   const pct = $derived(files.progress && files.progress.total > 0 ? Math.min(100, Math.round((files.progress.sent / files.progress.total) * 100)) : 0);
 
-  // Replace: the shared question about the offered file, withdrawn when
-  // its name becomes the job's file or nothing may be uploaded any more.
-  const ask = new Ask<File>((_, f) => !blocked && f.name !== files.jobFile);
+  // Replace: the shared confirmation, on the owner's upload button (its
+  // key is `replace`), about the offered file; withdrawn when its name
+  // becomes the job's file or nothing may be uploaded any more.
+  export const ask = new Ask<File>((_, f) => !blocked && f.name !== files.jobFile);
 
   $effect(() => {
     if (!quiet) return;
@@ -85,14 +85,25 @@
     } else if (f.name === files.jobFile) {
       refused = `${f.name} is the file the job prints: it cannot be replaced now.`;
     } else if (files.list.some((x) => x.name === f.name)) {
-      ask.arm(`replace:${f.name}`, f);
+      ask.arm('replace', f);
     } else {
       send(f);
     }
   }
 
-  function confirmReplace() {
-    const q = ask.key ? ask.take(ask.key) : null;
+  /** What confirming would replace, in words. */
+  export function question(): string {
+    return ask.target ? `Replace ${ask.target.name} in the daemon's G-code directory with this ${size(ask.target.size)} file${print ? ', and print it' : ''}?` : '';
+  }
+
+  /** The upload button's words while it confirms: they name the file. */
+  export function label(): string {
+    return `Confirm: replace${print ? ' and print' : ''} ${ask.target?.name ?? ''}`;
+  }
+
+  /** The confirming press of the owner's upload button. */
+  export function replace(): void {
+    const q = ask.take('replace');
     if (q && !blocked && !files.uploading) send(q.target);
   }
 
@@ -110,17 +121,6 @@
     <span class="m">{pct}%</span>
     <button class="btn sm ghost" onclick={() => files.stopUpload()} data-testid={`${testid}-stop`}>Stop</button>
   </div>
-{/if}
-{#if ask.target}
-  {#key ask.key}
-    <AskLine
-      text={`Replace ${ask.target.name} in the daemon's G-code directory with this ${size(ask.target.size)} file${print ? ', and print it' : ''}?`}
-      yes={print ? 'Replace and print' : 'Replace'}
-      onyes={confirmReplace}
-      onno={() => ask.withdraw()}
-      testid={`${testid}-replace`}
-    />
-  {/key}
 {/if}
 {#if refused}<p class="fielderr" role="alert" data-testid={`${testid}-toobig`}>{refused}</p>{/if}
 {#if failure}<p class="fielderr" data-testid={`${testid}-refused`}>{failure.method}: {failure.message}</p>{/if}

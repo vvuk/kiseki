@@ -14,10 +14,10 @@ import Objects from './Objects.svelte';
 import { openApp } from '../shell/app-testkit';
 import { ExcludeModel } from './exclude.svelte';
 import { prefs } from '../shell/prefs.svelte';
-import { ASK_GUARD_MS, askGuard } from './AskLine.svelte';
+import { ASK_GUARD_MS, askGuard } from './ask.svelte';
 
 // What the question sends is tested without its guard time (the guard
-// has its own tests below and in AskLine.test.ts).
+// has its own tests below and in confirm.test.ts).
 askGuard.ms = 0;
 
 /** What the panel says with no labelled objects to show. */
@@ -470,22 +470,23 @@ describe('objects panel: excluded elsewhere', () => {
 });
 
 describe('objects panel: keyboard and focus', () => {
-  it('moves focus into the confirm, Escape cancels, focus returns to the opener', async () => {
+  it('the focus stays on what armed it, Escape and the X cancel', async () => {
     const p = await page();
     await show(p);
     const opener = pickBtn(p, 'b');
     opener.focus();
     click(opener);
-    expect(document.activeElement).toBe(p.q('confirm-no'));
-    key(p.q('confirm-no')!, 'Escape');
+    expect(document.activeElement).toBe(p.q('confirm-yes'));
+    key(p.q('confirm-yes')!, 'Escape');
     expect(p.q('confirm')).toBeNull();
     expect(document.activeElement).toBe(opener);
     // From a shape, with the keyboard.
     const g = shape(p, 'a');
     g.focus();
     key(g, 'Enter');
-    expect(document.activeElement).toBe(p.q('confirm-no'));
-    click(p.q('confirm-no'));
+    expect(document.activeElement).toBe(g);
+    click(p.q('plate-cancel'));
+    expect(p.q('confirm')).toBeNull();
     expect(document.activeElement).toBe(g);
     expect(sentExclusions(p)).toEqual([]);
   });
@@ -613,15 +614,13 @@ describe('objects panel: overlap, names and view', () => {
     expect(p.view.selected).toBeNull();
   });
 
-  it('a long name wraps, and is in full in the title of its list button and in the confirm', async () => {
+  it('a long name is in full in its list button and in the confirm', async () => {
     const p = await page();
     const name = 'x'.repeat(128);
     await show(p, { object_count: 2 }, list('i-1', [ob(name, [], [10, 10]), ob('y', [], [20, 20])]));
     click(pickBtn(p, name));
-    expect(pickBtn(p, name).title).toBe(name);
-    expect(p.q('confirm')!.textContent).toContain(name);
-    expect(p.q('confirm-yes')!.textContent!.trim()).toBe('Exclude ' + name);
-    expect(p.q('confirm-yes')!.title).toBe('Exclude ' + name);
+    expect(p.q('confirm-yes')!.textContent!.trim()).toBe('Confirm: exclude ' + name);
+    expect(p.q('confirm-yes')!.title).toContain('Exclude ' + name);
   });
 
   it('shows objects outside the bed in the default view', async () => {
@@ -690,9 +689,9 @@ describe('objects panel: what a state push touches', () => {
   });
 });
 
-// Review finding 1 at Objects: the shared question. A pick only arms it
-// (under the picked row: the row stays under the pointer), its buttons
-// wait 500 ms, it is withdrawn after 10 s. Literal times.
+// Review finding 1 at Objects: the shared confirmation. A pick only arms
+// it (the row's button, or the shape, confirms), Confirm waits 500 ms, it
+// is withdrawn after 10 s. Literal times.
 describe('objects panel: the shared question', () => {
   it('a double click on a row or a shape sends nothing; the act waits 500 ms; withdrawn after 10 s', async () => {
     const p = await page();
@@ -700,19 +699,19 @@ describe('objects panel: the shared question', () => {
     askGuard.ms = ASK_GUARD_MS;
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const at = pickBtn(p, 'a');
-    const top = items(p).indexOf(at.closest('li')!);
+    const rows = items(p).length;
     click(at);
     click(at);
-    expect(items(p).indexOf(pickBtn(p, 'a').closest('li')!)).toBe(top);
-    // The question comes right after the picked row.
-    expect(at.closest('li')!.nextElementSibling!.classList.contains('asking')).toBe(true);
+    // The same button, in its row: nothing was added.
+    expect(p.q('confirm-yes')).toBe(at);
+    expect(p.target.querySelectorAll('.list li')).toHaveLength(rows);
     expect(p.q('confirm-text')!.textContent).toMatch(/^Exclude a\?/);
     click(p.q('confirm-yes'));
+    click(shape(p, 'a'));
     vi.advanceTimersByTime(490);
     click(p.q('confirm-yes'));
+    click(shape(p, 'a'));
     expect(p.s.of('job.exclude_object')).toEqual([]);
-    click(shape(p, 'a'));
-    click(shape(p, 'a'));
     vi.advanceTimersByTime(9490);
     flushSync();
     expect(p.q('confirm')).not.toBeNull();
@@ -723,6 +722,22 @@ describe('objects panel: the shared question', () => {
     click(pickBtn(p, 'b'));
     vi.advanceTimersByTime(510);
     click(p.q('confirm-yes'));
+    expect(p.s.of('job.exclude_object').map((r) => r.params)).toEqual([{ name: 'b', job: 'i-1' }]);
+  });
+
+  it('a second press of the shape confirms once the guard is over; another shape only moves the pick', async () => {
+    const p = await page();
+    await show(p);
+    askGuard.ms = ASK_GUARD_MS;
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    click(shape(p, 'a'));
+    vi.advanceTimersByTime(510);
+    click(shape(p, 'b'));
+    click(shape(p, 'b'));
+    expect(p.q('plate-name')!.textContent).toContain('Press b again');
+    expect(p.s.of('job.exclude_object')).toEqual([]);
+    vi.advanceTimersByTime(510);
+    click(shape(p, 'b'));
     expect(p.s.of('job.exclude_object').map((r) => r.params)).toEqual([{ name: 'b', job: 'i-1' }]);
   });
 });

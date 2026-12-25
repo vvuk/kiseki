@@ -19,11 +19,11 @@
   import UploadIcon from '@lucide/svelte/icons/upload';
   import XIcon from '@lucide/svelte/icons/x';
   import { jobStatus } from '../../api/objects';
-  import { onDestroy, tick } from 'svelte';
+  import { onDestroy } from 'svelte';
   import { reasons, stateWhy } from '../../control/controls';
   import { printUploadFor } from '../../control/print-upload.svelte';
   import LockLine from './LockLine.svelte';
-  import AskLine from '../../control/AskLine.svelte';
+  import AskButton from '../../control/AskButton.svelte';
   import { Ask } from '../../control/ask.svelte';
   import { dash, fmt } from '../../monitor/format';
   import { prefs } from '../../shell/prefs.svelte';
@@ -55,17 +55,14 @@
   const printId = $derived(`${uid}-print`);
 
   // Cancel asks first unless the browser's setting says not to: the
-  // shared question (`control/ask.svelte.ts`), in place of the action
-  // row, its safe button where Cancel was. The question is for one job in
-  // one state (captured when armed): it is withdrawn when the job or its
+  // shared confirmation (`control/ask.svelte.ts`), on the button itself.
+  // It is for one job in one state (captured when armed): it is withdrawn when the job or its
   // state changes, when cancelling is no longer possible (the link
   // dropped, the job ended), after ASK_MS, on Esc, and when the panel is
-  // mounted again (it is the panel's own state). Backing out puts the
-  // focus on Cancel again.
+  // mounted again (it is the panel's own state).
   const jobKey = $derived(jobObj ? `${jobObj.id}:${jobObj.state}` : 'none');
   const jobName = $derived(job?.name ?? 'this job');
   const ask = new Ask<{ key: string; name: string }>((_, t) => !why.cancel && t.key === jobKey);
-  let cancelBtn = $state<HTMLButtonElement | null>(null);
   function cancel() {
     if (why.cancel) return;
     if (prefs.confirmCancel) {
@@ -77,10 +74,6 @@
   function confirmCancel() {
     if (why.cancel || !ask.take('cancel')) return;
     void app.run('job.cancel', {});
-  }
-  function keep() {
-    ask.withdraw();
-    void tick().then(() => cancelBtn?.focus());
   }
 
   /** The job's state in words and its colour. */
@@ -174,7 +167,13 @@
       <p class="none">No job is printing.</p>
       <p class="hint">Start one from the Files panel, or upload one here.</p>
       <div class="row start">
-        <button
+        <AskButton
+          ask={box?.ask}
+          key="replace"
+          text={box?.question() ?? ''}
+          onyes={() => box?.replace()}
+          askid="job-upload-replace"
+          label={box?.label()}
           class="btn primary"
           disabled={why.print !== null || files.uploading !== null || app.isBusy('job.start')}
           aria-describedby={blocked ? lockId : why.print ? printId : undefined}
@@ -183,7 +182,7 @@
           data-testid="job-upload"
         >
           <UploadIcon aria-hidden="true" />Upload & Print…
-        </button>
+        </AskButton>
       </div>
       <LockLine reason={blocked ? null : why.print} id={printId} testid="job-print-why" prefix="Print" />
     </div>
@@ -246,32 +245,20 @@
   {/if}
 
   <div class="actions push">
-    {#if ask.is('cancel') && ask.target}
-      <AskLine
-        text={`Cancel ${ask.target.name}? Heaters go off; it cannot be resumed.`}
-        yes="Cancel the job"
-        no="Keep printing"
-        wide
-        onyes={confirmCancel}
-        onno={keep}
-        testid="job-cancel-ask"
-      />
-    {:else}
-      <div class="row">
-        {#if job?.state === 'paused' || job?.state === 'pausing'}
-          <button class="btn primary grow" disabled={why.resume !== null || app.isBusy('job.resume')} aria-describedby={blocked ? lockId : undefined} title={why.resume ?? 'Resume the job'} onclick={() => app.run('job.resume', {})} data-testid="job-resume">
-            <PlayIcon aria-hidden="true" />Resume
-          </button>
-        {:else}
-          <button class="btn primary grow" disabled={why.pause !== null || app.isBusy('job.pause')} aria-describedby={blocked ? lockId : undefined} title={why.pause ?? 'Pause after the move under way'} onclick={() => app.run('job.pause', {})} data-testid="job-pause">
-            <PauseIcon aria-hidden="true" />Pause
-          </button>
-        {/if}
-        <button class="btn ghost grow" bind:this={cancelBtn} disabled={why.cancel !== null || app.isBusy('job.cancel')} aria-describedby={blocked ? lockId : undefined} title={why.cancel ?? 'Cancel the job'} onclick={cancel} data-testid="job-cancel">
-          <XIcon aria-hidden="true" />{prefs.confirmCancel ? 'Cancel…' : 'Cancel'}
+    <div class="row">
+      {#if job?.state === 'paused' || job?.state === 'pausing'}
+        <button class="btn primary grow" disabled={why.resume !== null || app.isBusy('job.resume')} aria-describedby={blocked ? lockId : undefined} title={why.resume ?? 'Resume the job'} onclick={() => app.run('job.resume', {})} data-testid="job-resume">
+          <PlayIcon aria-hidden="true" />Resume
         </button>
-      </div>
-    {/if}
+      {:else}
+        <button class="btn primary grow" disabled={why.pause !== null || app.isBusy('job.pause')} aria-describedby={blocked ? lockId : undefined} title={why.pause ?? 'Pause after the move under way'} onclick={() => app.run('job.pause', {})} data-testid="job-pause">
+          <PauseIcon aria-hidden="true" />Pause
+        </button>
+      {/if}
+      <AskButton {ask} key="cancel" text={`Cancel ${jobName}? Heaters go off; it cannot be resumed.`} onyes={confirmCancel} askid="job-cancel-ask" class="btn ghost grow" disabled={why.cancel !== null || app.isBusy('job.cancel')} aria-describedby={blocked ? lockId : undefined} title={why.cancel ?? 'Cancel the job'} onclick={cancel} data-testid="job-cancel">
+        <XIcon aria-hidden="true" />{prefs.confirmCancel ? 'Cancel…' : 'Cancel'}
+      </AskButton>
+    </div>
   </div>
 </div>
 
@@ -425,7 +412,7 @@
     gap: var(--s2);
     padding-top: var(--s2);
   }
-  .actions .grow {
+  .actions :global(.grow) {
     flex: 1 1 0;
   }
   /* Narrow: smaller figures (the state chip leaves the header); narrower

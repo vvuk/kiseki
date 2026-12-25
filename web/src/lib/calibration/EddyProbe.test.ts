@@ -6,7 +6,7 @@
 // The page's markup: which buttons exist and which are disabled, by step.
 import { afterEach, describe, expect, it } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
-import { askGuard } from '../control/AskLine.svelte';
+import { askGuard } from '../control/ask.svelte';
 import EddyProbe from './EddyProbe.svelte';
 import type { EddyCalView } from './eddy.svelte';
 import { doc, reread, rig, session, tick } from './testkit';

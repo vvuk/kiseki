@@ -9,6 +9,8 @@
   // a grid of panels from the layout document, edited in place (edit
   // mode). The panels on it know its id (`useTab`): the monitor's panels
   // share one time view per tab by it.
+  import AskButton from '../lib/control/AskButton.svelte';
+  import { Ask } from '../lib/control/ask.svelte';
   import { onMount, untrack } from 'svelte';
   import { useApp } from '../lib/shell/app.svelte';
   import { useLayouts } from '../lib/panels/store.svelte';
@@ -45,12 +47,9 @@
   const gridEditing = $derived(editing && barReady);
   // Leave edit mode from that box with unsaved changes (an edit made on
   // another tab of the session): asked here, in the main chunk.
-  let leaveAsk = $state(false);
-  $effect(() => {
-    if (!editing) leaveAsk = false;
-  });
+  const leave = new Ask(() => editing);
   function leaveEdit() {
-    if (layouts.dirty) leaveAsk = true;
+    if (layouts.dirty) leave.arm('leave', null);
     else layouts.cancel();
   }
   // Leaving the page with unsaved changes: the browser asks. Here, not
@@ -99,20 +98,14 @@
 </script>
 
 {#if editing}
-  <Lazy load={editBarChunk} what="the edit bar" onclose={leaveEdit} closeText="Leave edit mode" onready={() => (barReady = true)}>
+  <Lazy load={editBarChunk} what="the edit bar" onready={() => (barReady = true)}>
+    {#snippet closer()}<AskButton ask={leave} key="leave" text="This layout has unsaved changes and the edit bar that saves them did not load. Discard them?" onyes={() => leave.take('leave') && layouts.cancel()} askid="leave-ask" class="b" onclick={leaveEdit} data-testid="lazy-close">Leave edit mode</AskButton>{/snippet}
     {#snippet children({ default: EditBar })}<EditBar {layouts} bind:library {narrow} onfiles={(a) => (files = a)} />{/snippet}
   </Lazy>
   {#if gridEditing && library && narrow}
     <Lazy load={libraryChunk} what="the panel library" onclose={() => (library = false)}>
       {#snippet children({ default: Library })}<Library {app} inline onadd={(t) => add(t)} onclose={() => (library = false)} on={tab.panels.map((p) => p.type)} />{/snippet}
     </Lazy>
-  {/if}
-  {#if leaveAsk}
-    <p class="notice" role="alert" data-testid="leave-ask">
-      This layout has unsaved changes and the edit bar that saves them did not load. Discard them?
-      <button class="ask-b" onclick={() => layouts.cancel()} data-testid="leave-discard">Discard the changes</button>
-      <button class="ask-b" onclick={() => (leaveAsk = false)} data-testid="leave-keep">Keep editing</button>
-    </p>
   {/if}
   {#if moveWhy}<p class="notice" role="status" data-testid="move-why">{moveWhy}</p>{/if}
 {:else if layouts.notice}
@@ -207,22 +200,6 @@
     color: var(--accent-fg);
     font: 600 var(--f-md) var(--font);
     cursor: pointer;
-  }
-  .ask-b {
-    min-height: var(--control-h);
-    margin-left: var(--s2);
-    padding: 0 12px;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-control);
-    background: var(--surface-2);
-    color: var(--text);
-    font: inherit;
-    cursor: pointer;
-  }
-  @media (pointer: coarse) {
-    .ask-b {
-      min-height: 44px;
-    }
   }
   .notice {
     margin: 0 0 var(--s3);

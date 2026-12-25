@@ -30,7 +30,7 @@ import LayoutFiles from './LayoutFiles.svelte';
 import { known, PANELS, PHONE, panelDef } from './registry';
 import { LAYOUT_KEY, LayoutStore, layoutsContext } from './store.svelte';
 import type { PanelDef } from './types';
-import { askGuard } from '../control/AskLine.svelte';
+import { askGuard } from '../control/ask.svelte';
 
 // jsdom has no ResizeObserver (the frame measures its body with one).
 globalThis.ResizeObserver ??= class {
@@ -234,8 +234,12 @@ describe('a tab of the user’s', () => {
     document.body.querySelector<HTMLElement>('[data-testid="tab-delete"]')!.click();
     await tick();
     flushSync();
-    expect(d.q('tab-delete-ask')!.textContent).toContain('“Tune” and its 0 panels');
-    d.q('tab-delete-ask-yes')!.click();
+    // In the menu, which stays open: the item itself confirms.
+    const m = (id: string) => document.body.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+    expect(m('tab-delete-ask-text')!.textContent).toContain('“Tune” and its 0 panels');
+    expect(m('tab-delete-ask-yes')!.textContent).toBe('Confirm');
+    expect(d.layouts.shown.tabs).toHaveLength(4);
+    m('tab-delete-ask-yes')!.click();
     askGuard.ms = g0;
     flushSync();
     expect(location.hash).toBe('#/calibrate');
@@ -541,10 +545,11 @@ describe('the layout stored elsewhere, and imports', () => {
       flushSync();
       expect(d.q('layout-elsewhere')!.textContent).toMatch(/changed in another tab.*Save asks what to keep.*Cancel shows theirs/s);
       press('layout-save');
-      expect(d.q('layout-replace-ask-text')!.textContent).toMatch(/Keep yours.*take theirs.*export yours/s);
+      expect(d.q('layout-replace-ask-yes')!.textContent).toBe('Confirm');
+      expect(d.q('layout-conflict')!.textContent).toMatch(/replace theirs with yours.*take theirs.*export yours/s);
       expect(d.layouts.editing).toBe(true);
       expect(localStorage.getItem(LAYOUT_KEY)).toBe(shopText());
-      // Export mine first: the draft as a file; the question stays.
+      // Export mine first: the draft as a file; Save stays armed.
       const url = vi.fn(() => 'blob:x');
       vi.stubGlobal('URL', Object.assign(Object.create(URL), { createObjectURL: url, revokeObjectURL: () => {} }));
       press('layout-replace-export');

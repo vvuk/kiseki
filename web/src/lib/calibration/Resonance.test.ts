@@ -21,7 +21,7 @@ vi.mock('uplot', () => ({
   },
 }));
 
-import { askGuard } from '../control/AskLine.svelte';
+import { askGuard } from '../control/ask.svelte';
 import Resonance from './Resonance.svelte';
 import type { ResonanceView } from './resonance-view.svelte';
 import type { ResonanceLastResult, ResonanceResult } from '../api/types';
@@ -188,7 +188,6 @@ describe('resonance section', () => {
     expect(m.disabled).toBe(false);
     m.click();
     flushSync();
-    m.click();
     expect(p.s.of('resonance.measure').length).toBe(0);
     expect(p.q('measure-ask-text')!.textContent).toContain('along X for about 63 s, from 5 to 130 Hz at up to 6000 mm/s²');
     const yes = p.b('measure-ask-yes')!;
