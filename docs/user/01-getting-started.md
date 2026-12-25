@@ -99,15 +99,6 @@ After that you can jog the toolhead, and set a heater target in the
 Temperatures panel. [The web interface](07-web-interface.md) describes every
 panel.
 
-### A print
-
-A release ships no G-code to print. Slice a part for a 152 mm bed, the bed
-of this printer, drop the file on the Files panel and press **Print**. The
-Job panel follows it to the end.
-
-The print takes as long as it would on a printer, heating included. To run
-20 times faster, add `--sim-pace 20` to the `serve` command.
-
 ### Next
 
 [Setting up your printer](02-setting-up-your-printer.md) takes you to a real

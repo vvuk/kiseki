@@ -5,13 +5,8 @@ which hardware is supported, how the sections of `printer.cfg` translate
 to a Kiseki config, which macros and calibration values carry over, how
 to flash the boards, and how to go back.
 
-Kiseki does not read `printer.cfg`, and there is no converter, so the
-config is written anew. [Compared with Klipper](14f-compared-with-klipper.md)
+[Compared with Klipper](14f-compared-with-klipper.md)
 explains how the two designs differ.
-
-> **Notice:** Kiseki is an early project. Read
-> [Safety and limits](14a-safety-and-limits.md) first, and keep the backup
-> of your boards.
 
 ## Can Kiseki run your printer?
 
@@ -25,7 +20,7 @@ Kiseki.
 | geometry | cartesian, CoreXY | delta, CoreXZ, polar and others |
 | toolheads | one, with one extruder | tool changers, IDEX, multi-material units |
 | Z motors | one or several; levelling with two or more | `[quad_gantry_level]` |
-| Z probe | LDC1612 eddy probe, HX711 load cell, a switch | BLTouch and other probes that deploy, Beacon |
+| Z probe | LDC1612 eddy probe, HX711 load cell, a switch | BLTouch and other probes that deploy |
 | stepper drivers | TMC2209 and TMC5160; any other as a plain driver, whose current you set on the module itself | settings of other TMC drivers |
 | temperature sensors | thermistors and PT1000 on an analogue input | thermocouples, MAX31865 |
 | filament | | runout and motion sensors, `M600` |
@@ -36,13 +31,11 @@ feature.
 
 ## The move, step by step
 
-1. **Keep what you have.** Copy `printer.cfg`, every file it includes and
-   the block that Klipper saved at its end to another computer. You will
-   read values from them, and you need them to go back.
+1. **Find `printer.cfg`.** You will use your `printer.cfg` as a reference.
 
 2. **Install Kiseki beside Klipper**
    ([Installing](01-getting-started.md#installing)). This changes nothing in
-   Klipper, which can go on printing. Answer **no** when the installer
+   Klipper, so your printer continues to work as it does today. Answer **no** when the installer
    offers the service: once you have a config, the service would start by
    itself and reach for boards that Klipper still uses. If it is installed
    already, turn it off for now:
@@ -75,9 +68,6 @@ feature.
    ```sh
    sudo systemctl disable --now klipper moonraker
    ```
-
-   Then switch the printer off and on. A board on CAN does not answer
-   `ks-fw` before that.
 
 7. **Flash the boards.** [Moving the boards](#moving-the-boards) below
    explains the choices. `ks-fw flash` saves each board's old firmware to
@@ -251,8 +241,7 @@ whether the board has the Katapult bootloader:
 | has an RP2040 | Hold BOOT while you plug it in, then flash through the [RP2040 ROM bootloader](05-flashing.md#rp2040-rom-bootloader). There is no backup. |
 
 If you use the first row on a board that turns out not to have Katapult,
-the run fails with nothing written. Switch the board off and on, and it
-runs Klipper again.
+the run fails with nothing written.
 
 Keep a Klipper image for each board at hand, besides the backup.
 
@@ -263,11 +252,7 @@ and then flash the toolhead. Set the interface and the toolhead's
 is the rate you used with Klipper. At another rate the toolhead is not
 found.
 
-A board without Katapult cannot be backed up. Its way back is a Klipper
-image that you flash yourself, and the old `klipper.bin` may no longer
-fit: Katapult takes the place of the old bootloader, and the firmware
-after it may have to start at another address. Check that you can build
-Klipper for Katapult's start address before you replace the bootloader.
+A board without Katapult cannot be backed up.
 
 ## The first start
 
@@ -453,8 +438,8 @@ parameters.
 
 ## Fluidd and Mainsail
 
-You can keep using them. `ks-moonraker` takes the place of Moonraker on
-the same port, 7125, so stop Moonraker first. It also translates
+`ks-moonraker` takes the place of Moonraker on
+the same port, 7125, so stop the real Moonraker first. It also translates
 `PAUSE`, `RESUME`, `CANCEL_PRINT`, `M112`, `RESTART` and
 `FIRMWARE_RESTART` from the front end's buttons.
 [Fluidd and Mainsail](16-fluidd-and-mainsail.md) says how to run it and what
@@ -492,4 +477,3 @@ Kiseki also has a [web interface](07-web-interface.md) and a
    If you changed the CAN interface's setup for Kiseki, put back the one
    you used with Klipper first.
 
-Kiseki never touched your `printer.cfg`.

@@ -4,9 +4,8 @@ This chapter says what Kiseki does to keep a printer safe, what it cannot
 protect against, and the limits of the firmware. Read it before you
 connect a motor or a heater to a board running Kiseki.
 
-Kiseki is an early project, so stay near the printer while it runs.
-Printing unattended also needs a thermal fuse or another hardware cut-off
-on every heater, as with any firmware.
+Kiseki is an early project: ensure your printer has appropriate protections
+with thermal fuses and other hardware cut-offs.
 [Hardware status](14e-hardware-status.md) lists the state of each board and
 feature.
 
@@ -217,14 +216,13 @@ enter Katapult, if the board has it, or use the chip's ROM bootloader.
 | limit | value |
 |---|---|
 | motion tick | 10 kHz on the STM32G0, STM32F103, STM32F4 and GD32F425; 20 kHz on the STM32H7. With the experimental `precise-ring` step output: 5 kHz on the STM32G0 and STM32F103, 10 kHz on the STM32H7, the STM32F4 and the GD32F425. |
-| step rate per motor | SKR Mini 120 000 steps/s; EBB36 250 000; Sovol Zero main board, with its `precise-dma` step output, 420 000; Octopus H723 with `burst` about 320 000 (an estimate). With `precise-ring` on the eight-motor boards, all eight motors moving: 10 000, enough for tests but not for printing. |
-| segment queue per motor | 64 |
+| step rate per motor | SKR Mini 120 000 steps/s; EBB36 250 000; Sovol Zero main board, with its `precise-dma` step output, 420 000; Octopus H723 with `burst` about 320 000 (an estimate). With `precise-ring` on the eight-motor boards, all eight motors moving independently: 10 000, enough for tests but not for printing. |
+| segment queue per motor | 64 / 127 |
 | stop groups per device | 2 |
 | heaters, thermistors and PWM outputs per device | 4 heaters, 4 thermistors, and 4 PWM outputs that fans and single-colour LEDs share |
 | tools | 1 |
 | kinematics | cartesian, CoreXY |
 | links | USB, or classic CAN up to 1 Mbit/s; one link per image |
-| boards with firmware | BTT SKR Mini E3 V3.0, BTT EBB36 CAN V1.2, BTT Octopus V1.1 (H723), BTT Manta M8P V2.0, Sovol Zero main board and toolhead, BTT Eddy USB (probe only) |
 
 ## Before real hardware
 

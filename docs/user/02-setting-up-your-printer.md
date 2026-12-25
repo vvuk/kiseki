@@ -1,8 +1,7 @@
 # 2. Setting up your printer
 
 This chapter is an overview of how a real printer gets from a fresh install
-to its first print. Each step says what to do in the ordinary case and names
-the chapter that has the rest. It assumes that you have installed Kiseki on
+to its first print. It assumes that you have installed Kiseki on
 the printer's computer ([Getting started](01-getting-started.md)).
 
 If the printer runs Klipper now, follow
