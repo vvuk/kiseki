@@ -1332,8 +1332,8 @@ impl Panel for TunePanel {
         if view == View::Zoomed {
             v.push(Line::raw(""));
             v.push(Line::styled(
-                "Minus is closer to the bed. Changes apply from the next planned move, also \
-                 while printing; a job sets speed and flow to 100 % when it starts and ends.",
+                "Minus is closer to the bed. A job sets speed and flow to 100 % when it starts \
+                 and ends.",
                 th.dim(),
             ));
             v.push(Line::styled(

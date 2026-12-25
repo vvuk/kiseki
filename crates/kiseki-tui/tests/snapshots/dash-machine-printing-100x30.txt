@@ -18,12 +18,12 @@
 │   main                                                   ││                                      │
 │     clock 75.0 ppm ±0.9 µs, 128 samples; drivers         ││                                      │
 │ released or holding                                      ││                                      │
+│     link {"sent_messages":3954,"sent_bytes":27175,"rece… ││                                      │
+│ steppers                                                 ││                                      │
+│   stepper-x    main #0  43.725 mm                        ││                                      │
+│   stepper-y    main #1  31.862 mm                        ││                                      │
 │ recover: Nothing to recover: the printer is printing     ││                                      │
-│ reconnect, reload config: Not during a job (printing):   ││                                      │
-│ cancel it first                                          ││                                      │
-│ abort: Not during a job (printing): cancel the job, or   ││                                      │
-│ the emergency stop                                       ││                                      │
-│ clear queue: No command is waiting…                      ││                                      │
+│ clear queue: No command is waiting                       ││                                      │
 │  r  recover…   n  reconnect…   l  reload config…         ││  ↑↓  fan   ←→  fan −/+10%            │
 │  a  abort…   c  clear queue…   k  skip dwell             ││  e  type value                       │
 ╰──────────────────────────────────────────────────────────╯╰──────────────────────────────────────╯

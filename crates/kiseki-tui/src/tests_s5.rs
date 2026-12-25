@@ -716,3 +716,18 @@ fn a_double_click_zooms() {
     a.mouse(down(115, 10), t + Duration::from_millis(500));
     assert!(!a.screen.dash.zoom);
 }
+
+/// A click on a dimmed footer key says why it is off (a job's reason has
+/// no row in the panel), and sends nothing.
+#[test]
+fn a_click_on_a_dimmed_key_says_why() {
+    let (mut a, clock) = app(DashFixture::Printing, (140, 42));
+    a.screen.dash.focus_on(PanelId::Toolhead);
+    a.draw();
+    let x = (0..140)
+        .find(|x| matches!(a.hits().at(*x, 41), Some(Hit::Off(_))))
+        .unwrap();
+    assert!(a.mouse(down(x, 41), clock.now()).is_none());
+    let flash = a.screen.flash.clone().unwrap();
+    assert!(flash.ends_with(crate::rules::JOB_WHY), "{flash}");
+}

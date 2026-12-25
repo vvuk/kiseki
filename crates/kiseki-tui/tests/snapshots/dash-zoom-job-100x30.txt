@@ -24,7 +24,7 @@
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │
-│ off: The job is running, not paused                                                              │
+│                                                                                                  │
 │  p  pause   r  resume   c  cancel…                                                               │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
   p  pause   r  resume   c  cancel…   Esc  back   /  command   1-7  tabs   ?  keys   ^\ ^\  stop    

@@ -974,7 +974,11 @@ impl<B: Backend> App<B> {
             // does nothing; the log takes no click.
             Hit::Stop | Hit::Log => None,
             Hit::Off(k) => {
-                self.screen.flash = Some(format!("{k} is off: a click does nothing"));
+                let why = self.off_why(&k);
+                self.screen.flash = Some(why.map_or_else(
+                    || format!("{k} is off: a click does nothing"),
+                    |w| format!("{k} is off: {w}"),
+                ));
                 None
             }
             // As Alt-N, the tab key that works from every mode.
@@ -1936,6 +1940,19 @@ impl<B: Backend> App<B> {
             None => Some("not offered now".into()),
             Some(h) => h.enabled.clone().err(),
         }
+    }
+
+    /// Why the footer's key shown as `shown` is off, from the focused
+    /// panel's table (`None`: not one of its disabled keys).
+    fn off_why(&self, shown: &str) -> Option<String> {
+        let s = &self.screen;
+        let cx = s.cx(self.clock.now());
+        let b = s.board()?;
+        let keys = b.focused()?.keys(&cx, b.view());
+        keys.into_iter()
+            .find(|h| h.shown == shown && h.enabled.is_err())?
+            .enabled
+            .err()
     }
 
     /// The answer to a panel's request: a refusal goes to the log and to

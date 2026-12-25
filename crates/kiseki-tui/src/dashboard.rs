@@ -581,6 +581,9 @@ fn too_small(buf: &mut Buffer, area: Rect, th: &Theme, tab: Tab) {
     .render(inner, buf);
 }
 
+/// The mark in the title of a panel a running job locks.
+const LOCKED: &str = "locked";
+
 /// One panel: frame, content, its key rows, or the question or field
 /// over them when it has one.
 fn draw_panel(
@@ -600,11 +603,24 @@ fn draw_panel(
         .filter(|(_, until)| cx.now < *until)
         .map(|(t, _)| t.clone());
     let note = refusal.clone().or_else(|| p.note(cx, view));
-    let inner = panel::frame(buf, area, th, p.title(), note.as_deref(), focused);
+    let locked = crate::rules::locked(id, cx.summary);
+    let title = if locked {
+        format!("{} · {LOCKED}", p.title())
+    } else {
+        p.title().to_string()
+    };
+    let inner = panel::frame(buf, area, th, &title, note.as_deref(), focused);
+    if locked {
+        // The mark in the warning colour: after the corner, a space, the
+        // title and " · ".
+        let at = area.x + 2 + p.title().chars().count() as u16 + 3;
+        let r = Rect::new(at, area.y, LOCKED.len() as u16, 1).intersection(area);
+        buf.set_style(r, th.fg(theme::WARN));
+    }
     if refusal.is_some() {
         // The refusal in the title, in the fault colour (cut as the frame
         // cut it; the full text is in the log).
-        let shown = panel::fit_note(area.width, p.title(), note.as_deref());
+        let shown = panel::fit_note(area.width, &title, note.as_deref());
         let w = shown.as_deref().map_or(0, |n| n.chars().count() as u16 + 2);
         let x = area.right().saturating_sub(w + 1);
         buf.set_style(Rect::new(x, area.y, w, 1), th.fg(theme::FAULT));

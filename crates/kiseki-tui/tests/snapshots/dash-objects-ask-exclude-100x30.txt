@@ -6,12 +6,12 @@
 │   flow          100 %  ██████▊░░░░░░░░░░░░░░░  ││  ■ bed       39.6°     40°  ░░░░░░░░░░░░░   0% │
 │   part fan        0 %  ░░░░░░░░░░░░░░░░░░░░░░  ││                                                │
 │                                                ││ 100│                                           │
-│ Minus is closer to the bed. Changes apply from ││ 50 │⠉⢀⡠⠖⠒⠉⠓⠒⠚⠉⠉⠉⠉⠉⠙⠒⠊⠉⠉⠉⠉⠉⠑⠒⠊⠉⠉⠉⠉⠉⠙⠒⠚⠉⠉⠉⠉⠉⠙⠒⠚⠉ │
-│ the next planned move, also while printing; a  ││ 0  │⠚⠉⠉⠉⠉⠉⠉⠉⠉⠉                                 │
-│ job sets speed and flow to 100 % when it       ││    └────────────────────────────────────────── │
-│ starts and ends.                               ││  -3m                                       now │
-│ Pressure advance in force is not served        ││ off: Only while the printer is idle: a job is  │
-│ (K-893): set it on the console line,           ││ printing (the emergency stop is the safety…    │
+│ Minus is closer to the bed. A job sets speed   ││    │         ⣀⣀⣀⡀   ⢀⣀⣀⣀⣀   ⢀⣀⣀⣀⣀⣀⣀ ⢀⣀⣀⣀⣀    ⣀ │
+│ and flow to 100 % when it starts and ends.     ││ 50 │⠉⠉⢀⠖⠋⠉⠉⠉⠉⠉⠉⠉⠈⠉⠉⠉⠉⣀⣀⣀⠈⠉⠉⠉⠉⣀⣀⣀⣀⣀⠈⠉⠉⣀⣀⣀⠈⠉⠉⠉⠉⣀ │
+│ Pressure advance in force is not served        ││    │⣠⠔⠁⠤⠤⠤⠤⠔⠒⠒⠒⠒⠋⠉⠉⠉⠉                          │
+│ (K-893): set it on the console line,           ││ 0  │                                           │
+│ `:SET_PRESSURE_ADVANCE ADVANCE=0.04` (idle     ││    └────────────────────────────────────────── │
+│ only).                                         ││  -3m                                       now │
 │  ↑↓  row   ←→  Z offset −/+   [ ]  Z step      ││  ↑↓  heater   t  set target   o  all off…      │
 ╰────────────────────────────────────────────────╯╰────────────────────────────────────────────────╯
 ╭ Fans and outputs ──────────────────────────────╮╭ Objects ────────────────────── 2 of 3 printing ╮

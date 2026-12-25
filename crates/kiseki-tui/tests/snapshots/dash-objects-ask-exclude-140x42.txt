@@ -6,36 +6,36 @@
 │   flow          100 %  █████▉░░░░░░░░░░░░░  ││  ■ bed       39.6°     40°  ░░░░░░░░░   0% ││                         ✕ right.stl_id_2_c… │
 │   part fan        0 %  ░░░░░░░░░░░░░░░░░░░  ││                                            ││                                             │
 │                                             ││ 100│                                       ││                                             │
-│ Minus is closer to the bed. Changes apply   ││    │                                       ││                                             │
-│ from the next planned move, also while      ││    │                                       ││                                             │
-│ printing; a job sets speed and flow to 100  ││    │                                       ││                                             │
-│ % when it starts and ends.                  ││    │                                       ││                                             │
+│ Minus is closer to the bed. A job sets      ││    │                                       ││                                             │
+│ speed and flow to 100 % when it starts and  ││    │                                       ││                                             │
+│ ends.                                       ││    │                                       ││                                             │
 │ Pressure advance in force is not served     ││    │                                       ││                                             │
 │ (K-893): set it on the console line,        ││    │                                       ││                                             │
 │ `:SET_PRESSURE_ADVANCE ADVANCE=0.04` (idle  ││    │                                       ││                                             │
 │ only).                                      ││    │                                       ││                                             │
 │                                             ││    │                                       ││                                             │
-│                                             ││    │⣀⣀⣀⣀⢀⡀⣀⢠⠊⠓⠢⢤⣀⣀⣀⡞⠙⠲⠤⣀⡀⣀⡸⠉⠓⠦⠤⢤⣀⢠⠋⠓⠢⢤⣀⣀⢀⠎ ││                                             │
-│                                             ││    │    ⡏⠈⠙⠚    ⠈⠉⠓⠁    ⠉⠑⠁    ⠈⠙⠊    ⠈⠉⠚  ││                                             │
-│                                             ││    │   ⡸                                   ││                                             │
-│  ↑↓  row   ←→  Z offset −/+   [ ]  Z step   ││ 50 │  ⢠⠃                                   ││                                             │
-╰─────────────────────────────────────────────╯│    │  ⢸                                    ││                                             │
-╭ Fans and outputs ───────────────────────────╮│    │  ⡜             ⢀⡤⠤⠤⠤⠤⢤⣀⣀⣀⣀⣀⣀⣀         ││                                             │
-│ ▸ part       ░░░░░░░░░░░░░░░░░░░░░░    0%   ││    │⠉⢀⠇⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⣀⡴⠊⠁⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠈⠉⠉⠉⠉⠉⠉⠙⠒ ││                                             │
-│   hotend-fan ██████████████████████  100%   ││    │ ⢸        ⣀⠴⠊⠁                         ││                                             │
-│   chamber    ███████▋░░░░░░░░░░░░░░   35%   ││    │ ⢸     ⣠⠴⠋⠁                            ││                                             │
-│                                             ││    │ ⡇  ⣀⠴⠊⠁                               ││                                             │
-│ LEDs · read-only (K-895)                    ││    │⣸⣠⠴⠊⠁                                  ││                                             │
-│   strip      neopixel ■■■■■■■■■■            ││    │                                       ││                                             │
+│                                             ││    │                                       ││                                             │
+│                                             ││    │        ⢀⡀     ⢀⣀     ⢀⣀      ⣀⡀     ⢀ ││                                             │
+│                                             ││    │⠤⠤⠤⠤⣀⣀⡀⢰⠁⠉⠑⠲⢤⣀⠤⡏⠈⠙⠒⠤⣀⠤⡜⠤⠉⠓⠒⢲⡀⢰⠁⠉⠑⠢⢄⡀⢀⠏ ││                                             │
+│                                             ││    │    ⡇ ⠈⠉     ⠈⠉      ⠉⠁     ⠉⠁     ⠈⠉  ││                                             │
+│  ↑↓  row   ←→  Z offset −/+   [ ]  Z step   ││    │   ⡜                                   ││                                             │
+╰─────────────────────────────────────────────╯│ 50 │  ⢠⠃                                   ││                                             │
+╭ Fans and outputs ───────────────────────────╮│    │  ⢸                                    ││                                             │
+│ ▸ part       ░░░░░░░░░░░░░░░░░░░░░░    0%   ││    │  ⡸              ⣀⣀⣀⣀⣀⣀⣀⣀              ││                                             │
+│   hotend-fan ██████████████████████  100%   ││    │⠒⠒⡇⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⣠⠖⠋⠒⠒⠒⠒⠒⠒⠒⠈⠉⠉⠉⠉⠉⠉⠓⠒⠒⠒⠒⠒⠒ ││                                             │
+│   chamber    ███████▋░░░░░░░░░░░░░░   35%   ││    │ ⢸         ⣠⠔⠋                         ││                                             │
+│                                             ││    │ ⢸      ⣀⡴⠋⠁                           ││                                             │
+│ LEDs · read-only (K-895)                    ││    │ ⡎   ⢀⡴⠚⠁                              ││                                             │
+│   strip      neopixel ■■■■■■■■■■            ││    │⢠⠃⢀⡠⠖⠁                                 ││                                             │
+│                                             ││    │⠜⠒⠉                                    ││                                             │
 │                                             ││    │                                       ││                                             │
 │                                             ││    │                                       ││                                             │
 │                                             ││    │                                       ││                                             │
 │                                             ││    │                                       ││                                             │
-│                                             ││ 0  │                                       ││                                             │
-│                                             ││    └────────────────────────────────────── ││ Exclude left_cube.stl_id_0_copy_0 from      │
-│                                             ││  -3m                                   now ││ cube.gcode? It is not printed from now on;  │
-│                                             ││ off: Only while the printer is idle: a job ││ this cannot be undone.                      │
-│                                             ││ is printing (the emergency stop is the…    ││  y  exclude                                 │
+│                                             ││    │                                       ││ Exclude left_cube.stl_id_0_copy_0 from      │
+│                                             ││ 0  │                                       ││ cube.gcode? It is not printed from now on;  │
+│                                             ││    └────────────────────────────────────── ││ this cannot be undone.                      │
+│                                             ││  -3m                                   now ││  y  exclude                                 │
 │                                             ││  ↑↓  heater   t  set target                ││  n  or any other key: keep printing it      │
 │  ↑↓  fan   ←→  fan −/+10%   e  type value   ││  o  all off…                               ││ withdrawn in 10 s                           │
 ╰─────────────────────────────────────────────╯╰────────────────────────────────────────────╯╰─────────────────────────────────────────────╯

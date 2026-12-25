@@ -5,16 +5,16 @@
 │ ██████▍░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  15% ││ ▸■ hotend    62.4°     60°  ░░░░░░░░░░░░░   0% │
 │ Cancel cube.gcode? Heaters go off; it cannot   ││  ■ bed       39.6°     40°  ░░░░░░░░░░░░░   0% │
 │ be resumed.                                    ││                                                │
-│  y  cancel the job                             ││ off: Only while the printer is idle: a job is  │
-│  n  or any other key: keep printing            ││ printing (the emergency stop is the safety…    │
+│  y  cancel the job                             ││                                                │
+│  n  or any other key: keep printing            ││                                                │
 │ withdrawn in 9 s                               ││  ↑↓  heater   t  set target   o  all off…      │
 ╰────────────────────────────────────────────────╯╰────────────────────────────────────────────────╯
-╭ Toolhead ─────────────────────────── step 1 mm ╮╭ Console ──────────────────────────── following ╮
-│ X    43.73  ● homed                            ││  0:03:00 job cube.gcode started                │
-│ Y    31.86  ● homed                            ││  0:03:00 [info] job cube.gcode: layer 1        │
-│ Z     4.00  ● homed                            ││ kiseki> / or Enter types a command             │
-│ off: Not during a job (printing): moves,       ││  Enter  console line   PgUp/Dn  scroll         │
-│ homing and the motors are refused until it…    ││  f  follow                                     │
+╭ Toolhead · locked ────────────────── step 1 mm ╮╭ Console ──────────────────────────── following ╮
+│ X    43.73  ● homed      ⡏⠉⢉⠉⠉⡉⠉⢉⠉⠉⢉⠉⠉⡉⠉⢉⠉⠉⡉⠉⢹ ││  0:03:00 job cube.gcode started                │
+│ Y    31.86  ● homed      ⡇ ⠠  ⠄ ⠠  ⠠  ⠄ ⠠  ⠄ ⢸ ││  0:03:00 [info] job cube.gcode: layer 1        │
+│ Z     4.00  ● homed      ⡇ ⠠  ⠄ ⠠  ⠠  ⠄ ⠠  ⠄ ⢸ ││ kiseki> / or Enter types a command             │
+│                          ⡇ ⠐ ⡀⠂ ⠐  ⠐  ⠂ ⠐  ⠂ ⢸ ││  Enter  console line   PgUp/Dn  scroll         │
+│ step  0.1   1   10   50  ⣇⣀⣈⣉⣏⣁⣀⣈⣀⣀⣈⣀⣀⣁⣀⣈⣀⣀⣁⣀⣸ ││  f  follow                                     │
 │  ←→  X ±1   ↑↓  Y ±1   PgUp/Dn  Z ±1           │╰────────────────────────────────────────────────╯
 │  h  home   [ ]  step   s  type step            │╭ Objects ────────────────────── 2 of 3 printing ╮
 ╰────────────────────────────────────────────────╯│ ····▓▓▓▓··█████··░░░░···· ▸○ left_cube.stl_id… │
@@ -24,7 +24,7 @@
 │   flow          100 %  ██████▊░░░░░░░░░░░░░░░  │╰────────────────────────────────────────────────╯
 │   part fan        0 %  ░░░░░░░░░░░░░░░░░░░░░░  │╭ Machine ────────────────────────── devices 1/1 ╮
 │                                                ││ ● main btt-skr-mini-e3-v3.0                    │
-│                                                ││ printing…                                      │
+│                                                ││ printing                                       │
 │  ↑↓  row   ←→  Z offset −/+   [ ]  Z step      ││  r  recover…   n  reconnect…                   │
 ╰────────────────────────────────────────────────╯╰────────────────────────────────────────────────╯
   y  cancel the job   any other key  keep printing   ^\ ^\  stop                                    

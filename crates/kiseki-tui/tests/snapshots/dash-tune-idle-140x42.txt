@@ -6,14 +6,14 @@
 │   flow          100 %  █████▉░░░░░░░░░░░░░  ││  ■ bed       41.2°     40°  ░░░░░░░░░   0% ││                                             │
 │   part fan        0 %  ░░░░░░░░░░░░░░░░░░░  ││                                            ││                                             │
 │                                             ││ 100│                                       ││                                             │
-│ Minus is closer to the bed. Changes apply   ││    │                                       ││                                             │
-│ from the next planned move, also while      ││    │                                       ││                                             │
-│ printing; a job sets speed and flow to 100  ││    │                                       ││                                             │
-│ % when it starts and ends.                  ││    │                                       ││                                             │
+│ Minus is closer to the bed. A job sets      ││    │                                       ││                                             │
+│ speed and flow to 100 % when it starts and  ││    │                                       ││                                             │
+│ ends.                                       ││    │                                       ││                                             │
 │ Pressure advance in force is not served     ││    │                                       ││                                             │
 │ (K-893): set it on the console line,        ││    │                                       ││                                             │
 │ `:SET_PRESSURE_ADVANCE ADVANCE=0.04` (idle  ││    │                                       ││                                             │
 │ only).                                      ││    │                                       ││                                             │
+│                                             ││    │                                       ││                                             │
 │                                             ││    │                                       ││                                             │
 │                                             ││    │            ⢀⣀         ⢀⣀         ⣀⣀   ││                                             │
 │                                             ││    │⠠⠤⠤⠤⠤⠤⢀⣀⣀⡀⠤⢰⠁⠤⠉⠙⠒⠦⠤⣀⡀⠤⡰⠁⠈⠉⠑⠒⠦⢤⣀⡀⠤⡔⠁⠈⠉⠑ ││                                             │

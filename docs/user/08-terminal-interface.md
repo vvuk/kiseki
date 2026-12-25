@@ -27,8 +27,9 @@ the **STOP** chip. The second row holds the tabs:
 Alt with the number changes tab from anywhere, a field or the console
 line included. Below the tabs come any banners (red while the machine is
 halted, amber while the connection is down), the tab's panels, and on
-the last row the footer: the keys that work now, a key that does not
-dimmed with the reason (`jog — locked: printing`).
+the last row the footer: the panel's keys, one that does not work now
+dimmed and struck through. Press it to see why. While a job runs, the
+Toolhead panel and the calibration tools say `locked` in their title.
 
 One panel has the focus (its border in the accent colour). The
 Calibrate tab shows one tool at a time instead, and has no zoom. Tab and
@@ -155,7 +156,7 @@ that change only the view can be clicked: Tab, `z`, Esc, `/`, `?`,
 `6` on a tab too small for its panels, and Enter on the Console tab
 when its line does not have the keyboard; a click on a key that acts on
 the printer does nothing (press the key), and one on a dimmed key says
-it is off. The wheel scrolls the Console log, three lines a step. A
+why it is off. The wheel scrolls the Console log, three lines a step. A
 terminal that reports the mouse only in the old X10 form (no SGR
 reports) gets no mouse: its reports are dropped.
 

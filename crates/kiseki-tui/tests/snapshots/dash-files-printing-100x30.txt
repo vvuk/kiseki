@@ -23,8 +23,8 @@
 │                                                ││ Z 4.00  line 25 of 162                         │
 │                                                ││ speed 100%  flow 100%                          │
 │                                                ││                                                │
-│ off: A job is printing: one at a time          ││                                                │
-│  ↑↓  file   PgUp/Dn  page   Enter  print       ││ off: The job is running, not paused            │
+│                                                ││                                                │
+│  ↑↓  file   PgUp/Dn  page   Enter  print       ││                                                │
 │  d  delete…   u  upload…   f  search           ││  p  pause   r  resume   c  cancel…             │
 ╰────────────────────────────────────────────────╯╰────────────────────────────────────────────────╯
   ↑↓  file   PgUp/Dn  page   Enter  print   d  delete…   u  upload…   f  search   ^\ ^\  stop       

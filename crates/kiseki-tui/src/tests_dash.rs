@@ -569,10 +569,10 @@ fn a_disabled_key_flashes_its_reason() {
     let r = a.handle(TermEvent::Key(Key::Right), clock.now());
     assert!(r.is_none());
     let flash = a.screen.flash.clone().unwrap();
-    assert!(flash.contains("Not during a job"), "{flash}");
+    assert!(flash.contains(crate::rules::JOB_WHY), "{flash}");
     a.draw();
     let rows = dump::text(a.terminal().backend().buffer());
-    assert!(rows[41].contains("Not during a job"), "{}", rows[41]);
+    assert!(rows[41].contains(crate::rules::JOB_WHY), "{}", rows[41]);
     assert!(rows[41].contains("^\\ ^\\"), "{}", rows[41]);
 }
 

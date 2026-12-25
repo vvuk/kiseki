@@ -30,12 +30,12 @@
 │                                                                                           ││                                             │
 │                                                                                           ││                                             │
 │                                                                                           ││                                             │
+│                                                                                           ││                                             │
+│                                                                                           ││                                             │
+│                                                                                           ││                                             │
+│                                                                                           ││                                             │
 │ recover: Nothing to recover: the printer is printing                                      ││                                             │
-│ reconnect, reload config: Not during a job (printing): cancel it first                    ││                                             │
-│ abort: Not during a job (printing): cancel the job, or the emergency stop                 ││                                             │
 │ clear queue: No command is waiting                                                        ││                                             │
-│ motors on, release motors: Not during a job (printing): moves, homing and the motors are  ││                                             │
-│ refused until it ends                                                                     ││                                             │
 │  r  recover…   n  reconnect…   l  reload config…   a  abort…   c  clear queue…            ││                                             │
 │  k  skip dwell   e  motors on   m  release motors…                                        ││  ↑↓  fan   ←→  fan −/+10%   e  type value   │
 ╰───────────────────────────────────────────────────────────────────────────────────────────╯╰─────────────────────────────────────────────╯

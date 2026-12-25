@@ -8,7 +8,33 @@
 //! word. The daemon stays the authority: an action enabled here may still
 //! be refused, and the refusal is shown.
 
+use crate::panel::PanelId;
 use kiseki_api::Summary;
+
+/// Why an action is off while a job runs or is paused.
+pub const JOB_WHY: &str = "Unavailable while a job is running.";
+
+/// Why the file a job prints cannot be deleted.
+pub const JOB_FILE: &str = "The running job prints this file: it cannot be deleted";
+
+/// Whether `why` (a reason of this module) is only the job's state: one
+/// runs, or the last one ended (the Job panel shows which). The
+/// panels do not spell such a reason out: the key is drawn struck through,
+/// a panel the job locks says so in its title ([`locked`]), and the
+/// reason is flashed when the key is pressed.
+pub fn is_job(why: &str) -> bool {
+    why == JOB_WHY || why == JOB_FILE || why.starts_with(NOT_IN_JOB) || why.starts_with(JOB_IS)
+}
+
+const NOT_IN_JOB: &str = "Not during a job";
+const JOB_IS: &str = "The job is ";
+
+/// Whether a job locks the whole of `panel` now: its title says so.
+/// `summary`: `None` while the state is not live.
+pub fn locked(panel: PanelId, summary: Option<Summary>) -> bool {
+    matches!(summary, Some(Summary::Printing | Summary::Paused))
+        && (panel == PanelId::Toolhead || panel.tool())
+}
 
 /// Why the TUI cannot act on the printer's state now (`None`: it can):
 /// the session is not up, or it is up and its state is not live yet
@@ -70,37 +96,28 @@ pub struct Reasons {
 pub fn reasons(blocked: Option<&str>, summary: Option<Summary>, job: Option<&str>) -> Reasons {
     let none = no_machine(blocked, summary);
     let in_job = matches!(summary, Some(Summary::Printing | Summary::Paused));
-    let s = summary.map_or_else(|| "no state".to_string(), |s| s.to_string());
     let job = job.filter(|j| *j != "none");
     let nc = blocked.map(str::to_string);
     Reasons {
-        moves: none.clone().or_else(|| {
-            in_job.then(|| {
-                format!(
-                    "Not during a job ({s}): moves, homing and the motors are refused until it ends"
-                )
-            })
-        }),
+        moves: none.clone().or_else(|| in_job.then(|| JOB_WHY.into())),
         heat: none.clone(),
         factors: none.clone(),
-        print: none
-            .clone()
-            .or_else(|| in_job.then(|| format!("A job is {s}: one at a time"))),
+        print: none.clone().or_else(|| in_job.then(|| JOB_WHY.into())),
         macro_run: none,
         offset: nc.clone(),
         pause: nc.clone().or_else(|| match job {
             Some("running") => None,
-            Some(j) => Some(format!("The job is {j}")),
+            Some(j) => Some(format!("{JOB_IS}{j}")),
             None => Some("No job is printing".into()),
         }),
         resume: nc.clone().or_else(|| match job {
             Some("paused" | "pausing") => None,
-            Some(j) => Some(format!("The job is {j}, not paused")),
+            Some(j) => Some(format!("{JOB_IS}{j}, not paused")),
             None => Some("No job".into()),
         }),
         cancel: nc.or_else(|| match job {
             Some("cancelling" | "done" | "cancelled" | "failed") => {
-                job.map(|j| format!("The job is {j}"))
+                job.map(|j| format!("{JOB_IS}{j}"))
             }
             Some(_) => None,
             None => Some("No job".into()),
@@ -131,11 +148,7 @@ pub fn all_off_blocked(
 ) -> Option<String> {
     match summary {
         Some(Summary::Idle) => {}
-        Some(s @ (Summary::Printing | Summary::Paused)) => {
-            return Some(format!(
-                "Only while the printer is idle: a job is {s} (the emergency stop is the safety stop)"
-            ));
-        }
+        Some(Summary::Printing | Summary::Paused) => return Some(JOB_WHY.into()),
         Some(Summary::Faulted) => {
             return Some("The machine is faulted: a fault turns every heater off".into());
         }
@@ -194,7 +207,7 @@ pub fn machine_reasons(
         if ok {
             None
         } else if in_job {
-            Some(format!("Not during a job ({s}): cancel it first"))
+            Some(format!("{NOT_IN_JOB} ({s}): cancel it first"))
         } else {
             Some(format!("Not while {s}"))
         }
@@ -220,7 +233,7 @@ pub fn machine_reasons(
         )),
         abort: if in_job {
             Some(format!(
-                "Not during a job ({s}): cancel the job, or the emergency stop"
+                "{NOT_IN_JOB} ({s}): cancel the job, or the emergency stop"
             ))
         } else if running.is_none_or(str::is_empty) {
             Some("No command is running".into())
@@ -271,12 +284,7 @@ mod tests {
         assert_eq!(idle.pause.as_deref(), Some("No job is printing"));
         assert_eq!(idle.cancel.as_deref(), Some("No job"));
         let p = reasons(None, Some(Summary::Printing), Some("running"));
-        assert_eq!(
-            p.moves.as_deref(),
-            Some(
-                "Not during a job (printing): moves, homing and the motors are refused until it ends"
-            )
-        );
+        assert_eq!(p.moves.as_deref(), Some(JOB_WHY));
         assert_eq!(p.heat, None);
         assert_eq!(p.pause, None);
         assert_eq!(p.resume.as_deref(), Some("The job is running, not paused"));
@@ -305,7 +313,7 @@ mod tests {
     #[test]
     fn print_macro_and_exclude() {
         let p = reasons(None, Some(Summary::Printing), Some("running"));
-        assert_eq!(p.print.as_deref(), Some("A job is printing: one at a time"));
+        assert_eq!(p.print.as_deref(), Some(JOB_WHY));
         assert_eq!(p.macro_run, None);
         assert_eq!(reasons(None, Some(Summary::Idle), None).print, None);
         assert_eq!(exclude_why(None, Some("running"), 3), None);
@@ -338,14 +346,41 @@ mod tests {
         );
     }
 
+    /// What a job takes away is not spelled out in the panels; every
+    /// other reason is.
+    #[test]
+    fn a_jobs_reasons_are_told_from_the_others() {
+        let r = reasons(None, Some(Summary::Printing), Some("running"));
+        let m = machine_reasons(None, Some(Summary::Printing), None, 0);
+        for w in [
+            r.moves,
+            r.print,
+            r.resume,
+            m.reconnect,
+            m.reload,
+            m.abort,
+            Some(JOB_FILE.into()),
+        ] {
+            assert!(is_job(&w.clone().unwrap()), "{w:?}");
+        }
+        let f = reasons(None, Some(Summary::Faulted), None);
+        let nc = reasons(Some("Not connected"), None, None);
+        for w in [f.moves, f.heat, nc.moves, m.clear, m.recover] {
+            assert!(!is_job(&w.clone().unwrap()), "{w:?}");
+        }
+        assert!(locked(PanelId::Toolhead, Some(Summary::Paused)));
+        assert!(locked(PanelId::Mesh, Some(Summary::Printing)));
+        assert!(!locked(PanelId::Temps, Some(Summary::Printing)));
+        assert!(!locked(PanelId::Toolhead, Some(Summary::Faulted)));
+        assert!(!locked(PanelId::Toolhead, None));
+    }
+
     #[test]
     fn all_off_only_while_idle() {
         assert_eq!(all_off_blocked(Some(Summary::Idle), None, false), None);
         assert_eq!(
             all_off_blocked(Some(Summary::Printing), None, false).as_deref(),
-            Some(
-                "Only while the printer is idle: a job is printing (the emergency stop is the safety stop)"
-            )
+            Some(JOB_WHY)
         );
         assert_eq!(
             all_off_blocked(Some(Summary::Idle), Some("gcode.run"), false).as_deref(),

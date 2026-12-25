@@ -350,9 +350,8 @@ impl Panel for FilesPanel {
                 match f {
                     None => none(),
                     Some(f) => cx.blocked.clone().or_else(|| {
-                        (job_file(cx) == Some(f.name.as_str())).then(|| {
-                            "The running job prints this file: it cannot be deleted".to_string()
-                        })
+                        (job_file(cx) == Some(f.name.as_str()))
+                            .then(|| crate::rules::JOB_FILE.to_string())
                     }),
                 },
             ),

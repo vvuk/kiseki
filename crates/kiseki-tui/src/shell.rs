@@ -1386,7 +1386,7 @@ pub struct FKey {
     pub key: String,
     /// What it does.
     pub what: String,
-    /// Enabled (a disabled key is dimmed; its reason is in its panel).
+    /// Enabled (a disabled key is dimmed; pressed or clicked, it says why).
     pub on: bool,
     /// The key a click on it presses (`None`: a click does nothing): only
     /// keys that change the view, never a machine key or an answer.

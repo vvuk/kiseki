@@ -5,16 +5,16 @@
 │ ██████▍░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  15% ││ ▸■ hotend    62.0°     60°  ░░░░░░░░░░░░░   0% │
 │ elapsed 1m 05s    remaining 5m 48s             ││  ■ bed       39.4°     40°  ░░░░░░░░░░░░░   0% │
 │ Z 4.00  line 25 of 162                         ││                                                │
-│ speed 100%  flow 100%                          ││ off: Only while the printer is idle: a job is  │
-│ off: The job is pausing                        ││ printing (the emergency stop is the safety…    │
+│ speed 100%  flow 100%                          ││                                                │
+│                                                ││                                                │
 │  p  pause   r  resume   c  cancel…             ││  ↑↓  heater   t  set target   o  all off…      │
 ╰────────────────────────────────────────────────╯╰────────────────────────────────────────────────╯
-╭ Toolhead ─────────────────────────── step 1 mm ╮╭ Console ──────────────────────────── following ╮
-│ X    50.26  ● homed                            ││  0:03:05 → pause the job                       │
-│ Y    49.74  ● homed                            ││  0:03:05 pause the job: done                   │
-│ Z     4.00  ● homed                            ││ kiseki> / or Enter types a command             │
-│ off: Not during a job (printing): moves,       ││  Enter  console line   PgUp/Dn  scroll         │
-│ homing and the motors are refused until it…    ││  f  follow                                     │
+╭ Toolhead · locked ────────────────── step 1 mm ╮╭ Console ──────────────────────────── following ╮
+│ X    50.26  ● homed      ⡏⠉⢉⠉⠉⡉⠉⢉⠉⠉⢉⠉⠉⡉⠉⢉⠉⠉⡉⠉⢹ ││  0:03:05 → pause the job                       │
+│ Y    49.74  ● homed      ⡇ ⠠  ⠄ ⠠  ⠠  ⠄ ⠠  ⠄ ⢸ ││  0:03:05 pause the job: done                   │
+│ Z     4.00  ● homed      ⡇ ⠠  ⠄ ⠠  ⠠  ⠄ ⠠  ⠄ ⢸ ││ kiseki> / or Enter types a command             │
+│                          ⡇ ⠐⢀⣰⣂ ⠐  ⠐  ⠂ ⠐  ⠂ ⢸ ││  Enter  console line   PgUp/Dn  scroll         │
+│ step  0.1   1   10   50  ⣇⣀⣈⣀⣘⣁⣀⣈⣀⣀⣈⣀⣀⣁⣀⣈⣀⣀⣁⣀⣸ ││  f  follow                                     │
 │  ←→  X ±1   ↑↓  Y ±1   PgUp/Dn  Z ±1           │╰────────────────────────────────────────────────╯
 │  h  home   [ ]  step   s  type step            │╭ Objects ────────────────────── 2 of 3 printing ╮
 ╰────────────────────────────────────────────────╯│ ····▓▓▓▓··█████··░░░░···· ▸○ left_cube.stl_id… │
@@ -24,7 +24,7 @@
 │   flow          100 %  ██████▊░░░░░░░░░░░░░░░  │╰────────────────────────────────────────────────╯
 │   part fan        0 %  ░░░░░░░░░░░░░░░░░░░░░░  │╭ Machine ────────────────────────── devices 1/1 ╮
 │                                                ││ ● main btt-skr-mini-e3-v3.0                    │
-│                                                ││ printing…                                      │
+│                                                ││ printing                                       │
 │  ↑↓  row   ←→  Z offset −/+   [ ]  Z step      ││  r  recover…   n  reconnect…                   │
 ╰────────────────────────────────────────────────╯╰────────────────────────────────────────────────╯
   p  pause   r  resume   c  cancel…   Tab  next panel   z  zoom   /  command   ^\ ^\  stop          

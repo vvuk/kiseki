@@ -26,7 +26,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Paragraph, Widget};
+use ratatui::widgets::{Block, BorderType, Borders, Widget};
 use std::time::Instant;
 
 /// Which panel.
@@ -841,13 +841,10 @@ pub fn pack(groups: Vec<Vec<Span<'static>>>, w: usize) -> Vec<Line<'static>> {
 }
 
 /// The rows of a panel's keys at `w` columns: the reasons of its disabled
-/// keys (word-wrapped, at most three rows), then its keys (at most two).
-pub fn key_lines(keys: &[KeyHint], th: &Theme, focused: bool, w: usize) -> Vec<Line<'static>> {
-    key_lines_max(keys, th, focused, w, 3)
-}
-
-/// [`key_lines`] with at most `max_why` rows of reasons (the full reason
-/// is in the key reference and flashed when the key is pressed).
+/// keys (word-wrapped, at most `max_why` rows), then its keys (at most
+/// two). A reason that is only the job's gets no row
+/// ([`crate::rules::is_job`]); the full reason is in the key reference and
+/// flashed when the key is pressed.
 pub fn key_lines_max(
     keys: &[KeyHint],
     th: &Theme,
@@ -855,7 +852,8 @@ pub fn key_lines_max(
     w: usize,
     max_why: usize,
 ) -> Vec<Line<'static>> {
-    let rs = reasons(keys);
+    let mut rs = reasons(keys);
+    rs.retain(|(r, _)| !crate::rules::is_job(r));
     let one = rs.len() == 1;
     let mut why: Vec<Line<'static>> = Vec::new();
     for (r, labels) in &rs {
@@ -881,11 +879,6 @@ pub fn key_lines_max(
     why
 }
 
-/// The rows [`key_lines`] takes.
-pub fn key_rows(keys: &[KeyHint], th: &Theme, w: usize) -> u16 {
-    key_lines(keys, th, false, w).len() as u16
-}
-
 /// The distinct reasons of the disabled keys, each with the labels it
 /// disables.
 pub fn reasons(keys: &[KeyHint]) -> Vec<(String, Vec<String>)> {
@@ -900,16 +893,6 @@ pub fn reasons(keys: &[KeyHint]) -> Vec<(String, Vec<String>)> {
         }
     }
     v
-}
-
-/// Draw the key rows at the bottom of `area`: a disabled action is shown
-/// with its reason, never hidden.
-pub fn draw_keys(buf: &mut Buffer, area: Rect, keys: &[KeyHint], th: &Theme, focused: bool) {
-    let lines = key_lines(keys, th, focused, area.width as usize);
-    let n = (lines.len() as u16).min(area.height);
-    let skip = lines.len() - n as usize;
-    let r = Rect::new(area.x, area.bottom() - n, area.width, n);
-    Paragraph::new(lines[skip..].to_vec()).render(r, buf);
 }
 
 /// `label` in the dim colour, then `value`: one row of a panel.

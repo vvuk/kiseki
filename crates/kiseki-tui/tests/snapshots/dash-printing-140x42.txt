@@ -1,16 +1,16 @@
  KISEKI  ender3-skr-mini-test-fixture  ● printing 15% · 5m left   hotend 62/60  bed 40/40  devices 1/1                            STOP ^\^\ 
   1 Dashboard   2 Tune   3 Files   4 Calibrate   5 Monitor   6 Console   7 Machine                               unix socket · daemon 0.1.0 
-╭ Job ────────────────────────────────────────╮╭ Toolhead ─────────────────────── step 1 mm ╮╭ Temperatures ────────────────────── seen 2m ╮
+╭ Job ────────────────────────────────────────╮╭ Toolhead · locked ────────────── step 1 mm ╮╭ Temperatures ────────────────────── seen 2m ╮
 │ cube.gcode                          running ││ X    43.73  ● homed      ⡏⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⢹ ││   heater      now  target  power            │
-│ █████▉░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  15% ││ Y    31.86  ● homed      ⡇ ⠂ ⠂ ⠂ ⠐ ⠐ ⠐ ⠐ ⢸ ││ ▸■ hotend    62.4°     60°  ░░░░░░░░░░   0% │
-│ elapsed 1m 00s    remaining 5m 22s          ││ Z     4.00  ● homed      ⡇ ⠂ ⠂ ⠂ ⠐ ⠐ ⠐ ⠐ ⢸ ││  ■ bed       39.6°     40°  ░░░░░░░░░░   0% │
-│ Z 4.00  line 25 of 162                      ││                          ⡇ ⠄ ⠄ ⠄ ⠠ ⠠ ⠠ ⠠ ⢸ ││                                             │
-│ speed 100%  flow 100%                       ││ step  0.1   1   10   50  ⡇ ⠄ ⠄ ⠄ ⠠ ⠠ ⠠ ⠠ ⢸ ││ 100│⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀ │
-│                                             ││                          ⡇ ⣀⣆⡀ ⡀ ⢀ ⢀ ⢀ ⢀ ⢸ ││ 50 │⠒⠚⠉⠁⠒⠒⠒⠒⠒⠒⠒⠒⠊⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉ │
-│                                             ││                          ⣇⣀⣀⣆⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣸ ││    └─────────────────────────────────────── │
-│                                             ││ off: Not during a job (printing): moves,   ││  -3m                                    now │
-│                                             ││ homing and the motors are refused until i… ││ off: Only while the printer is idle: a job  │
-│ off: The job is running, not paused         ││  ←→  X ±1   ↑↓  Y ±1   PgUp/Dn  Z ±1       ││ is printing (the emergency stop is the…     │
+│ █████▉░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  15% ││ Y    31.86  ● homed      ⡇ ⠄ ⠄ ⠄ ⠠ ⠠ ⠠ ⠠ ⢸ ││ ▸■ hotend    62.4°     60°  ░░░░░░░░░░   0% │
+│ elapsed 1m 00s    remaining 5m 22s          ││ Z     4.00  ● homed      ⡇               ⢸ ││  ■ bed       39.6°     40°  ░░░░░░░░░░   0% │
+│ Z 4.00  line 25 of 162                      ││                          ⡇ ⠁ ⠁ ⠁ ⠈ ⠈ ⠈ ⠈ ⢸ ││                                             │
+│ speed 100%  flow 100%                       ││ step  0.1   1   10   50  ⡇ ⠄ ⠄ ⠄ ⠠ ⠠ ⠠ ⠠ ⢸ ││ 100│                                        │
+│                                             ││                          ⡇ ⡀ ⡀ ⡀ ⢀ ⢀ ⢀ ⢀ ⢸ ││    │⠤⠤⠤⣀⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤ │
+│                                             ││                          ⡇  ⡀            ⢸ ││ 50 │⢀⡠⠊⠁⣀⣀⣀⣠⠤⠤⠤⠤⠤⠔⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒ │
+│                                             ││                          ⡇ ⠦⠦⠆ ⠂ ⠐ ⠐ ⠐ ⠐ ⢸ ││ 0  │⠉⠉⠁                                     │
+│                                             ││                          ⣇⣀⣀⣅⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣸ ││    └─────────────────────────────────────── │
+│                                             ││  ←→  X ±1   ↑↓  Y ±1   PgUp/Dn  Z ±1       ││  -3m                                    now │
 │  p  pause   r  resume   c  cancel…          ││  h  home   [ ]  step   s  type step        ││  ↑↓  heater   t  set target   o  all off…   │
 ╰─────────────────────────────────────────────╯╰────────────────────────────────────────────╯╰─────────────────────────────────────────────╯
 ╭ Console ─────────────────────────────────────────────────────────────────────── following ╮╭ Live tune ──────────────────────────────────╮
@@ -35,8 +35,8 @@
 ╰───────────────────────────────────────────────────────────────────────────────────────────╯│                                             │
 ╭ Objects ───────────────────────────────────────────────────────────────── 2 of 3 printing ╮│                                             │
 │ ····▓▓▓▓▓··█████··░░░░░····                           ▸○ left_cube.stl_id_0_copy_0        ││                                             │
-│ ····▓▓▓▓▓··█████··░░░░░····                            ● middle.stl_id_1_copy_0           ││ recover: Nothing to recover: the printer is │
-│ ····▓▓▓▓▓··█████··░░░░░····                            ✕ right.stl_id_2_copy_0            ││ printing…                                   │
+│ ····▓▓▓▓▓··█████··░░░░░····                            ● middle.stl_id_1_copy_0           ││ off: Nothing to recover: the printer is     │
+│ ····▓▓▓▓▓··█████··░░░░░····                            ✕ right.stl_id_2_copy_0            ││ printing                                    │
 │  ↑↓  object   x  exclude…   g  read again                                                 ││  r  recover…   n  reconnect…                │
 ╰───────────────────────────────────────────────────────────────────────────────────────────╯╰─────────────────────────────────────────────╯
   p  pause   r  resume   c  cancel…   Tab  next panel   z  zoom   /  command   1-7  tabs   ?  keys   q  quit   ^\ ^\  stop                  
