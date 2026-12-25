@@ -4,7 +4,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { DaemonFirmwareApi } from './api';
-import { afterFailure, boardOf, boardText, confirmed, DRIVEN, elapsed, flashOffer, flashSteps, JobLog, LOG_LINES, noCancelReason, phaseText, stateText } from './flash';
+import { afterFailure, boardOf, boardText, DRIVEN, elapsed, flashOffer, JobLog, jobOpen, LOG_LINES, phaseText, stateText } from './flash';
 import { MockFirmwareApi, mockStatus } from './mock';
 import type { FlashJob, FlashJobResult, FlashPhase, FlashState } from './types';
 
@@ -29,29 +29,6 @@ function job(over: Partial<FlashJob> = {}): FlashJob {
 }
 
 const res = (j: FlashJob | null, lines: string[], next: number, dropped = 0): FlashJobResult => ({ job: j, lines, next, dropped });
-
-describe('the confirm dialog', () => {
-  it('says what a flash does for each driven method, heaters included', () => {
-    for (const m of DRIVEN) {
-      const s = flashSteps(main, m);
-      expect(s[0]).toContain('ends the printer session');
-      expect(s.join(' ')).toContain('heaters off');
-      expect(s[s.length - 1]).toContain('applies the config on disk');
-    }
-    expect(flashSteps(main, 'katapult-usb')[1]).toContain('same USB port');
-    expect(flashSteps(main, 'katapult-can')[1]).toContain('UUID');
-    expect(flashSteps(main, 'katapult-uart')[1]).toContain('same serial port');
-    expect(flashSteps(main, 'rp2040-rom')[1]).toContain('ROM bootloader');
-  });
-
-  it('needs the device name typed exactly', () => {
-    expect(confirmed('main', 'main')).toBe(true);
-    expect(confirmed('  main ', 'main')).toBe(true);
-    expect(confirmed('Main', 'main')).toBe(false);
-    expect(confirmed('', 'main')).toBe(false);
-    expect(confirmed('mai', 'main')).toBe(false);
-  });
-});
 
 describe('the device row', () => {
   it('offers Flash only where the daemon can drive the method and no job runs', () => {
@@ -82,10 +59,14 @@ describe('the job', () => {
     for (const p of phases) expect(phaseText(p)).not.toBe('');
   });
 
-  it('says why Cancel is not offered while the tool runs', () => {
-    expect(noCancelReason(job())).toContain('half written');
-    expect(noCancelReason(job({ phase: 'bringing-up' }))).toContain('opened');
-    expect(noCancelReason(job({ state: 'ok', phase: 'done' }))).toContain('ended');
+  it('keeps a link to a job that runs or left something to do', () => {
+    expect(jobOpen(job())).toBe(true);
+    expect(jobOpen(job({ state: 'ok', matches: true }))).toBe(false);
+    expect(jobOpen(job({ state: 'ok', matches: false }))).toBe(true);
+    expect(jobOpen(job({ state: 'ok', matches: null }))).toBe(true);
+    expect(jobOpen(job({ state: 'cancelled' }))).toBe(false);
+    expect(jobOpen(job({ state: 'refused', board: 'untouched' }))).toBe(false);
+    for (const board of ['not-written', 'partial', 'unknown'] as const) expect(jobOpen(job({ state: 'failed', board }))).toBe(true);
   });
 
   it('gives the way back by what the board was left in, per method', () => {

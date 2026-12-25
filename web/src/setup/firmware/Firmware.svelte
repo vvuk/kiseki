@@ -7,17 +7,16 @@
 <!-- The Firmware tab: per device of the config on disk, the build it needs,
      what it runs and whether an image is saved; the build request and the
      images upload (zips); flashing a device from the page as a daemon job
-     (`FlashDialog`, `FlashJobPanel`) where the daemon can drive its method,
-     and how to flash each device by hand. -->
+     (`FlashDialog`) where the daemon can drive its method, and how to flash
+     each device by hand. -->
 <script lang="ts">
   import { onDestroy, untrack } from 'svelte';
   import type { Session } from '../session.svelte';
   import { DaemonFirmwareApi, saveBlob, type FirmwareApi } from './api';
   import { MockFirmwareApi } from './mock';
   import { commonSteps, imageTag, importLine, isHost, methodGuide, optionLine, Poller, runsTag, shortHash, toolLine, zips } from './logic';
-  import { flashOffer, JOB_POLL_MS, JobLog } from './flash';
+  import { flashOffer, JOB_POLL_MS, JobLog, jobOpen, stateText } from './flash';
   import FlashDialog from './FlashDialog.svelte';
-  import FlashJobPanel from './FlashJobPanel.svelte';
   import { asSetupError } from '../api';
   import type { FirmwareImport, FirmwareStatus, FlashJob, FwDevice } from './types';
 
@@ -35,22 +34,43 @@
   let imported = $state.raw<FirmwareImport | null>(null);
   let fileInput = $state<HTMLInputElement | null>(null);
 
-  // Flashing from the page: the dialog's device, the job followed (the
-  // daemon's current or last one) and its log.
-  let flashing = $state<string | null>(null);
+  // Flashing from the page: the job followed (the daemon's current or last
+  // one) and its log, and the window's device and job (`null` before the
+  // start). `lost`: the start was not answered, so a job other than
+  // `before` is taken for it.
+  let win = $state.raw<{ device: string; job: string | null; lost?: { before: string | null } } | null>(null);
   let job = $state.raw<FlashJob | null>(null);
   let lines = $state.raw<string[]>([]);
   let cancelling = $state(false);
   let jobError = $state<string | null>(null);
-  let dismissed = $state<string | null>(null);
-  const log = new JobLog();
+  let log = new JobLog();
+
+  /** Take the daemon's job; another job starts with an empty log. A window
+   *  that shows a job goes on to the new one; one that shows a plan stays on
+   *  it (the daemon makes a job for a start it refuses, too), unless its own
+   *  start was not answered. */
+  function take(j: FlashJob | null): void {
+    if (j?.id !== job?.id) {
+      log = new JobLog();
+      lines = [];
+      jobError = null;
+    }
+    job = j;
+    if (!j || !win || win.job === j.id) return;
+    if (win.job !== null || (win.lost && win.device === j.device && win.lost.before !== j.id)) win = { device: j.device, job: j.id };
+  }
 
   async function follow(): Promise<void> {
+    const [id, since] = [job?.id, log.next];
     try {
-      const r = await api.job(log.next);
-      if (log.take(r)) lines = [...log.lines];
+      const r = await api.job(since);
+      // Another call was answered first: this answer is old.
+      if (job?.id !== id || log.next !== since) return;
       const was = job?.state;
-      job = r.job;
+      take(r.job);
+      // The next job's lines from `since` on are not its whole log.
+      if (r.job?.id !== id && since !== 0) return await follow();
+      if (log.take(r)) lines = [...log.lines];
       jobError = null;
       // The job ended: the devices were opened again.
       if (was === 'running' && r.job && r.job.state !== 'running') poll.kick();
@@ -73,27 +93,38 @@
     }
   }
 
-  function started(j: FlashJob | null): void {
-    flashing = null;
-    dismissed = null;
-    if (!j) {
-      // The answer was lost: the status says whether a job runs.
-      poll.kick();
-      return;
+  /** Start the flash of the window's plan; throws when it did not start or
+   *  the answer was lost. */
+  async function start(device: string, planHash: string): Promise<void> {
+    const before = job?.id ?? null;
+    win = { device, job: null };
+    try {
+      const j = await api.start(device, planHash);
+      win = { device, job: j.id };
+      take(j);
+      void follow().then(() => jobPoll.kick());
+    } catch (e) {
+      if (asSetupError(e).lost) {
+        // The status says whether a job runs.
+        win = { device, job: null, lost: { before } };
+        take(job);
+        poll.kick();
+      }
+      throw e;
     }
-    job = j;
-    void follow().then(() => jobPoll.kick());
   }
 
   async function refresh(): Promise<void> {
+    const known = job?.id;
     try {
       st = await api.status();
       error = null;
       // A job seen in the status (another client's, or one from before a
-      // reload of the page): follow it.
+      // reload of the page), or one whose log was never read: follow it. Not
+      // when a job was taken meanwhile: this answer may be older.
       const fj = st.flash_job ?? null;
-      if (fj && fj.id !== job?.id && fj.id !== dismissed) {
-        job = fj;
+      if (fj && job?.id === known && (fj.id !== known || log.job !== fj.id)) {
+        take(fj);
         void follow().then(() => jobPoll.kick());
       }
     } catch (e) {
@@ -187,8 +218,12 @@
 <section class="fw" data-testid="firmware">
   <div class="card bar">
     <h2>Firmware</h2>
-    {#if st}<span class="small dim" data-testid="fw-tools" title={st.toolchain_note}>{toolLine(st)}</span>{/if}
-    <span class="sp"></span>
+    <span class="small dim tools" data-testid="fw-tools" title={st ? `${toolLine(st)}\n${st.toolchain_note}` : null}>{st ? toolLine(st) : ''}</span>
+    {#if job && jobOpen(job)}
+      <button class="btn sm link" onclick={() => job && (win = { device: job.device, job: job.id })} data-testid="flash-show">
+        {job.state === 'running' ? `Flashing ${job.device}…` : `Flash of ${job.device}: ${stateText(job.state).text}`}
+      </button>
+    {/if}
     <button class="btn sm" disabled={!st || !zips(st) || busy !== null || st.devices.length === 0} onclick={() => void request()} data-testid="fw-request" title={zips(st) ? 'What every device image needs, in one zip, for a machine with Rust' : noZips}>
       {busy === 'request' ? 'Making the request…' : 'Download build request (zip)'}
     </button>
@@ -198,10 +233,6 @@
     <input bind:this={fileInput} type="file" accept=".zip,application/zip" hidden data-testid="fw-upload" onchange={(e) => void upload((e.currentTarget as HTMLInputElement).files?.[0])} />
   </div>
 
-  {#if job && job.id !== dismissed}
-    <FlashJobPanel {job} {lines} {cancelling} connected={session.link === 'open'} oncancel={() => void cancel()} ondismiss={() => (dismissed = job?.id ?? null)} />
-    {#if jobError}<p class="banner fault" role="alert">{jobError}</p>{/if}
-  {/if}
   {#if error}<p class="banner fault" role="alert">{error}</p>{/if}
   {#if st && !st.fw_tool}
     <p class="small muted">
@@ -266,11 +297,10 @@
                 {:else if d.methods.length > 0}
                   <div class="acts">
                     {#if !d.simulated || offer.ok}
-                      <button class="btn sm" class:primary={d.matches === false && offer.ok} disabled={!offer.ok} title={offer.why ?? 'Flash this device from the page: a dry run first, then a confirmation'} onclick={() => (flashing = d.name)} data-testid={`fw-flash-${d.name}`}>Flash…</button>
+                      <button class="btn sm" class:primary={d.matches === false && offer.ok} disabled={!offer.ok} title={offer.why} onclick={() => (win = { device: d.name, job: null })} data-testid={`fw-flash-${d.name}`}>Flash</button>
                     {/if}
-                    <button class="btn sm" class:primary={d.matches === false && !offer.ok} onclick={() => choose(d)} aria-expanded={chosen === d.name} data-testid={`fw-how-${d.name}`}>How to flash…</button>
+                    <button class="btn sm link" onclick={() => choose(d)} aria-expanded={chosen === d.name} data-testid={`fw-how-${d.name}`}>Manual instructions</button>
                   </div>
-                  {#if !offer.ok && offer.why && !d.simulated && !(job?.state === 'running')}<div class="small dim why" data-testid={`fw-flash-why-${d.name}`}>{offer.why}</div>{/if}
                 {/if}
               </td>
             </tr>
@@ -279,21 +309,13 @@
           {/each}
         </tbody>
       </table>
-      {#if !st.package && !st.deploy}
-        <p class="small dim">A checkout keeps no saved images: <span class="mono">cargo fw flash</span> builds the image as it flashes.</p>
-      {/if}
     </div>
-
-    {#if flashing}
-      {@const fd = st.devices.find((x) => x.name === flashing)}
-      {#if fd}<FlashDialog {api} status={st} device={fd} onclose={() => (flashing = null)} onstarted={started} />{/if}
-    {/if}
 
     {#if device && guide}
       {@const g = methodGuide(st, device, guide)}
       <div class="grid">
         <div class="card" data-testid="fw-guide">
-          <h3>Flashing {device.name} by hand</h3>
+          <h3>Flash {device.name} by hand</h3>
           {#if device.flash_refusal && !device.simulated}<p class="small muted">Not from this page: {device.flash_refusal}</p>{/if}
           {#if device.methods.length > 1}
             <div class="seg" role="group" aria-label="Flash method">
@@ -302,8 +324,8 @@
               {/each}
             </div>
           {/if}
-          <p class="small muted">{g.title}{g.auto ? ', the method ks-fw chooses for this board and link' : ', named on the command line'}. See <span class="mono">docs/{g.doc}</span>.</p>
-          {#if st.package && st.data_dir}<p class="small dim">The command names the daemon's data directory (<span class="mono">KISEKI_DATA</span>), where its saved images are; run it as a user who can read it.</p>{/if}
+          <p class="small muted">{g.title}. See <span class="mono">docs/{g.doc}</span>.</p>
+          {#if st.package && st.data_dir}<p class="small dim">Run it as a user who can read the daemon's data directory (<span class="mono">KISEKI_DATA</span>).</p>{/if}
           <h4>What you need</h4>
           <ul>{#each g.needs as n (n)}<li>{n}</li>{/each}</ul>
           <h4>The command</h4>
@@ -312,7 +334,6 @@
             <p class="small">{m.text}</p>
             {#if m.command}<div class="cmd"><pre class="mono">{m.command}</pre><button class="btn sm" onclick={() => void copy(m.command ?? '')}>Copy</button></div>{/if}
           {/each}
-          {#if !st.package && !st.deploy}<p class="small dim">In a checkout the command is <span class="mono">cargo fw flash</span>, run in the checkout, as shown.</p>{/if}
         </div>
         <div class="card">
           <h3>Before you flash</h3>
@@ -336,6 +357,22 @@
   {:else if !error}
     <p class="card dim">Reading the firmware status…</p>
   {/if}
+
+  {#if win}
+    <FlashDialog
+      {api}
+      device={win.device}
+      session={st?.session ?? false}
+      job={job && job.id === win.job ? job : null}
+      {lines}
+      {jobError}
+      connected={session.link === 'open'}
+      {cancelling}
+      oncancel={() => void cancel()}
+      onclose={() => (win = null)}
+      onstart={(hash) => start(win?.device ?? '', hash)}
+    />
+  {/if}
 </section>
 
 <style>
@@ -354,8 +391,12 @@
     margin: 0;
     font-size: var(--f-md);
   }
-  .sp {
-    flex: 1;
+  .tools {
+    flex: 1 1 200px;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .table {
     overflow-x: auto;
@@ -414,10 +455,6 @@
     display: flex;
     gap: 6px;
     flex-wrap: wrap;
-  }
-  .why {
-    max-width: 28em;
-    margin-top: 4px;
   }
   .result .ok {
     color: color-mix(in srgb, var(--ok) var(--tone-ink), var(--text));

@@ -69,18 +69,19 @@ option and the exit statuses.
 In the web interface, open **Setup** and its **Firmware** tab. It lists each
 board, and whether it runs the firmware its config needs.
 
-1. Press **Flash…** in the board's row.
-2. Press **Check what would be flashed** to see the plan.
-3. Type the board's name and press **Flash**.
+1. Press **Flash** in the board's row. A window opens and shows the plan;
+   nothing is touched yet.
+2. Press **Flash** in the window.
 
 The daemon ends the printer session, flashes the board and connects again.
-The page shows the tool's output and the outcome, and closing the page does
-not stop the flash.
+The window shows the tool's output and the outcome. Closing it, or the page,
+does not stop the flash. While the flash runs, and after one that left
+something to do, a link at the top of the tab opens the window again.
 
-The button is disabled, with the reason, for a board the daemon cannot flash
+The button is disabled for a board the daemon cannot flash
 by itself: one behind a debug probe, or one whose image is neither saved nor
-can be built here. **How to flash** then gives the command
-to run instead. The first flash of a board is also done by hand.
+can be built here. **Manual instructions** then gives the reason and the
+command to run instead. The first flash of a board is also done by hand.
 
 The daemon refuses to flash while a print runs or is paused, and while a
 heater has a target, is above 50 °C or has no reading.

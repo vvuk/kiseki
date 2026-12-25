@@ -164,13 +164,13 @@ pub fn by_hand(method: &str) -> &'static str {
     match method {
         "probe-rs" => {
             "a debug probe must be wired to the board, and it leaves the heater outputs as they \
-             are: flash it by hand (\"How to flash\", or 05-flashing.md \"Debug probe\")"
+             are: flash it by hand (\"Manual instructions\", or 05-flashing.md \"Debug probe\")"
         }
         "uf2-copy" => {
-            "copying a UF2 file needs the board's boot drive mounted: flash it by hand (\"How to \
-             flash\")"
+            "copying a UF2 file needs the board's boot drive mounted: flash it by hand (\"Manual \
+             instructions\")"
         }
-        _ => "flash it by hand (\"How to flash\")",
+        _ => "flash it by hand (\"Manual instructions\")",
     }
 }
 
@@ -202,7 +202,7 @@ pub fn refusal(st: &FirmwareStatus, d: &FwDevice, host: &FwHost) -> Option<Strin
     }
     let Some(auto) = d.methods.iter().find(|m| m.auto) else {
         return Some(format!(
-            "{}: flash it by hand (\"How to flash\")",
+            "{}: flash it by hand (\"Manual instructions\")",
             d.no_method
                 .as_deref()
                 .unwrap_or("ks-fw has no method for it")

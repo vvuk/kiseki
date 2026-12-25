@@ -2,12 +2,10 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// Flashing from the page (pure, tested in flash.test.ts): what the confirm
-// dialog says per method, the job's state and phase in words, the log
-// kept from the daemon's polls, and what to do when a flash did not end
-// well (`docs/user/05-flashing.md`).
+// Flashing from the page (pure, tested in flash.test.ts): the job's state
+// and phase in words, the log kept from the daemon's polls, and what to do
+// when a flash did not end well (`docs/user/05-flashing.md`).
 import type { Tone } from '../words';
-import { heaterStep } from './logic';
 import type { FlashBoard, FlashJob, FlashJobResult, FlashPhase, FlashState, FwDevice } from './types';
 
 /** The methods the daemon runs `ks-fw flash` for (`setup_flash::DRIVEN`). */
@@ -18,29 +16,6 @@ export const LOG_LINES = 2000;
 
 /** How often a running job is asked for (ms). */
 export const JOB_POLL_MS = 700;
-
-/** What a flash from the page does, in order, for the device's method:
- *  the confirm dialog's list. */
-export function flashSteps(d: Pick<FwDevice, 'name' | 'board'>, method: string): string[] {
-  const enter: Record<string, string> = {
-    'katapult-usb': `ks-fw asks the running firmware of ${d.name} to enter Katapult and waits for Katapult on the same USB port.`,
-    'katapult-can': `ks-fw asks the running firmware of ${d.name} to enter Katapult over CAN and finds it by the board's UUID.`,
-    'katapult-uart': `ks-fw asks the running firmware of ${d.name} to enter Katapult and waits for Katapult on the same serial port.`,
-    'rp2040-rom': `ks-fw asks the running firmware of ${d.name} to reboot into the RP2040's ROM bootloader.`,
-  };
-  return [
-    'The daemon ends the printer session: every board is halted, heaters off, motors released, the devices closed. Nothing else can run until the flash ends.',
-    enter[method] ?? `ks-fw flashes ${d.name} (${method}).`,
-    heaterStep({ id: method }),
-    'It writes the image, reads it back, and waits for the board to come back with the new build.',
-    'The daemon then applies the config on disk and opens the devices again.',
-  ];
-}
-
-/** The confirmation the user types: the device's name. */
-export function confirmed(typed: string, device: string): boolean {
-  return typed.trim() === device;
-}
 
 export function stateText(s: FlashState): { text: string; tone: Tone } {
   switch (s) {
@@ -92,35 +67,19 @@ export function boardText(b: FlashBoard): { text: string; tone: Tone } {
 export function phaseText(p: FlashPhase): string {
   switch (p) {
     case 'queued':
-      return 'waiting for the daemon';
+      return 'Waiting for the daemon.';
     case 'checking':
-      return 'checking the printer and the plan';
+      return 'Checking the printer and the plan.';
     case 'ending-session':
-      return 'ending the printer session';
+      return 'Ending the printer session.';
     case 'flashing':
-      return 'ks-fw is flashing';
+      return 'Do not stop the daemon or switch the printer off.';
     case 'bringing-up':
-      return 'applying the config, opening the devices';
+      return 'Connecting to the printer again.';
     case 'done':
-      return 'done';
+      return 'Done.';
   }
 }
-
-/** Why Cancel is not offered now. */
-export function noCancelReason(j: FlashJob): string {
-  if (j.state !== 'running') return 'The job has ended.';
-  if (j.phase === 'flashing') return 'ks-fw is starting or running: stopping it could leave the board half written. It ends by itself or at its time limit.';
-  if (j.phase === 'bringing-up') return 'The flash has ended; the devices are being opened.';
-  return 'A cancel was already asked.';
-}
-
-/** While ks-fw runs: what a daemon stop does to it. */
-export const DAEMON_STOP_NOTE =
-  'Do not stop or restart the daemon now: under the shipped systemd unit that stops ks-fw too, which leaves the board in its bootloader, possibly with a partial image.';
-
-/** The page lost the daemon while ks-fw ran. */
-export const LINK_LOST_NOTE =
-  'The connection to the daemon was lost while ks-fw ran. If the daemon was stopped or restarted, the flash was most likely interrupted (the shipped systemd unit stops ks-fw with it): once the page reconnects, the job shows what the daemon found.';
 
 /** How to flash the board again by hand when it may hold a partial image
  *  (`05-flashing.md`, "An interrupted flash"). Never a plain power
@@ -254,7 +213,20 @@ export function elapsed(s: number): string {
   return `${Math.floor(t / 60)} min ${String(t % 60).padStart(2, '0')} s`;
 }
 
-/** Whether the device row offers "Flash…", and why not. */
+/** Whether the job keeps a link once its window is closed: while it runs,
+ *  or when it left something to do. A flash that touched nothing does not. */
+export function jobOpen(j: FlashJob): boolean {
+  if (j.state === 'running') return true;
+  return j.state === 'ok' ? j.matches !== true : boardOf(j) !== 'untouched';
+}
+
+/** What the board runs after a flash that went well. */
+export function flashedText(j: FlashJob): string {
+  if (j.matches === true) return 'The board runs the build the config needs.';
+  return j.matches === false ? 'The board reports another build.' : 'The printer session did not come up.';
+}
+
+/** Whether the device row offers "Flash", and why not. */
 export function flashOffer(d: FwDevice, job: FlashJob | null | undefined): { ok: boolean; why: string | null } {
   if (job && job.state === 'running') return { ok: false, why: `A flash job runs (${job.id} of ${job.device}): one at a time.` };
   if (d.flash_refusal) return { ok: false, why: d.flash_refusal };

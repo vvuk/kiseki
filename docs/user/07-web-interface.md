@@ -804,8 +804,8 @@ Templates and shipped boards open read only; make a copy to change one.
 The **Firmware** tab lists each device of the config file as it is on
 disk, with its board and chip, the flash method `ks-fw` chooses for it,
 and the build the config needs: the build hash and the firmware options
-the config derives (**How to flash** lists them all, with where each
-comes from). Two columns say how the device stands:
+the config derives (**Manual instructions** lists them all, with where
+each comes from). Two columns say how the device stands:
 
 * **runs**: **matches** when the device reported this build when it was
   last brought up; **other build** when it reported another one, with the
@@ -839,13 +839,14 @@ request but refuses to store images, since a checkout keeps none. In a
 deploy both buttons are off: it has no firmware source, so build in the
 checkout and deploy again.
 
-**Flash…** flashes the device from the page, where the daemon can do it
+**Flash** flashes the device from the page, where the daemon can do it
 unattended: Katapult over USB or CAN, and the RP2040 ROM bootloader.
 [Flashing from the Setup page](05-flashing.md#flashing-from-the-setup-page)
 describes the steps, the outcomes, and when the daemon refuses. The button
-is disabled, with the reason, for a device that must be flashed by hand.
+is disabled for a device that must be flashed by hand; its tooltip and
+**Manual instructions** say why.
 
-**How to flash** shows, for each method the board has, what it needs and the
+**Manual instructions** shows, for each method the board has, what it needs and the
 command to run at the printer's computer, with the config file and the
 search directories filled in. Stop the daemon before you run it, and start
 it again afterwards.
