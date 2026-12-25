@@ -932,10 +932,12 @@ probe again; at most `max-iterations` rounds.
 * **Racking** (`max-skew`): `Inner::zt_skew` accumulates each Z motor's
   corrections since the motors were last released (M84, `disable`,
   shutdown); a round that would take max - min past `max-skew` is refused
-  before moving. When a correction or undo stops part way, or `enable`
-  finds the Z motors already enabled, or a release fails part way, the
-  count is unknown and every run is refused until the motors are
-  released.
+  before moving. When a correction or undo stops part way, or a release
+  fails part way, or `enable` finds a motor already on, the count is
+  unknown and every run is refused until the motors are released. The
+  exception is an `enable` in Ready that finds every motor on, at the
+  host's position and with no driver reset: it keeps the count, unless an
+  abort ends it part way.
 * **After success** with any correction **Z is homed again** (the bed moved
   under the homing point); with nothing to correct nothing moves. A failed
   re-home leaves Z unhomed and lists the corrections that stay applied.

@@ -1006,8 +1006,11 @@ cap is per print). Each screw is then up to `max-skew` above or below
 logical Z: give every screw that much mechanical travel beyond
 `position-min`..`position-max` (set `position-max` that much below the
 true top); the config cannot know the mechanics. After a correction that
-stopped part way, or when the Z motors were already enabled at enable,
-every run is refused until the motors are released once. Repeated
+stopped part way, or when an enable finds motors on but not all as the
+host left them (a host restart with the motors holding, a motor released
+or moved behind the host, a driver reset), every run is refused until the
+motors are released once. An `M17` with every motor on and as the host
+left it keeps the count. Repeated
 level-and-print cycles with a systematic error can walk the screws apart:
 check by hand now and then.
 

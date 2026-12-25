@@ -2291,6 +2291,8 @@ impl Machine {
         // no driver reset since its setup: the devices leave such a motor
         // alone, so no reference changes.
         let mut same = g.state == State::Ready;
+        // A motor so far was on before this call.
+        let mut held = false;
         for i in 0..g.motors.len() {
             let (d, m) = (g.motors[i].device, g.motors[i].index);
             let at = g.devs[d]
@@ -2307,6 +2309,11 @@ impl Machine {
             // A halt (or abort) requested part way: no further driver is
             // energised; those already on stay on, as after any halt.
             if g.abort.load(Ordering::SeqCst) {
+                if held || was {
+                    // The motors after this one are not checked, and
+                    // `recover` takes over whatever position they have.
+                    g.zt_skew = None;
+                }
                 let reason = g.abort_reason("aborted");
                 return Err(g.fault_lost(Lost {
                     device: None,
@@ -2324,9 +2331,12 @@ impl Machine {
                 });
             }
             changed |= !was;
-            if was {
-                // Enabled before this call (a host restart with the motors
-                // holding): how far the Z motors differ is unknown to Z tilt.
+            held |= was;
+            if held && !same {
+                // Motors enabled before this call, and not all as the host
+                // left them (a host restart with the motors holding, a motor
+                // released or moved behind it): how far the Z motors differ
+                // is unknown to Z tilt.
                 g.zt_skew = None;
             }
         }

@@ -607,6 +607,79 @@ fn motors_enabled_before_the_host_connected_are_refused_until_release() {
     sim.stop();
 }
 
+/// Enabled again in Ready (`M17` with the motors on): the host has tracked
+/// the motors all along, so Z tilt runs, and what the runs racked still
+/// counts towards max-skew.
+#[test]
+fn enabling_again_keeps_what_z_tilt_tracked() {
+    let cfg = trident("enable-again", |t| t.replace("max-skew 4 ", "max-skew 2 "));
+    let (m, sim) = up(&cfg, &tilted(TILT, 0.0));
+    m.enable().unwrap();
+    let (r, _) = run(&m);
+    r.unwrap();
+    m.enable().unwrap();
+    sim.set_bed_tilt([0.0, 0.008, -0.006]);
+    let (r, _) = run(&m);
+    let s = r.unwrap_err().to_string();
+    println!("{s}");
+    assert!(s.contains("more than max-skew 2"), "{s}");
+    m.shutdown().unwrap();
+    sim.stop();
+}
+
+/// Enabled again in Ready after one motor was released behind the host: it
+/// may have moved, so Z tilt is refused, whichever motor it was.
+#[test]
+fn enabling_again_after_a_motor_was_released_is_refused() {
+    let cfg = trident("enable-released", |t| t);
+    for k in [0, cfg.steppers.len() - 1] {
+        let (m, sim) = up(&cfg, &tilted(TILT, 0.0));
+        let motor = &cfg.steppers[k].motor;
+        m.with_devices(|devs, _| {
+            devs[motor.device]
+                .client
+                .enable_motor(motor.index, false)
+                .unwrap();
+        });
+        m.enable().unwrap();
+        m.home(&[]).unwrap();
+        let e = m.z_tilt_adjust(&mut |_| {}).unwrap_err().to_string();
+        println!("{e}");
+        assert!(e.contains("unknown") && e.contains("M84"), "{e}");
+        let _ = m.shutdown();
+        sim.stop();
+    }
+}
+
+/// Enabled again in Ready and aborted part way: the motors not reached yet
+/// were not checked and `recover` takes over their positions, so Z tilt is
+/// refused.
+#[test]
+fn enabling_again_aborted_part_way_is_refused() {
+    let cfg = trident("enable-abort", |t| t);
+    let (m, sim) = up(&cfg, &tilted(TILT, 0.0));
+    let r = std::thread::scope(|s| {
+        let h = m
+            .clock()
+            .spawn_scoped(s, "aborter", || {
+                m.clock().sleep(Duration::from_millis(6));
+                m.abort();
+            })
+            .unwrap();
+        let r = m.enable();
+        h.join().unwrap();
+        r
+    });
+    assert!(matches!(r, Err(MachineError::Faulted(_))), "{r:?}");
+    m.recover().unwrap();
+    m.home(&[]).unwrap();
+    let e = m.z_tilt_adjust(&mut |_| {}).unwrap_err().to_string();
+    println!("{e}");
+    assert!(e.contains("unknown") && e.contains("M84"), "{e}");
+    m.shutdown().unwrap();
+    sim.stop();
+}
+
 /// Pivots scaled by 2 about their centroid: every round overshoots by a
 /// factor of 2 (eigenvalue -1), the spread never shrinks; the message
 /// blames the pivot geometry, not only the bed and the probe.
