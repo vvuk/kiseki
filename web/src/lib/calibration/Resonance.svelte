@@ -16,7 +16,7 @@
   import ConfigText from './ConfigText.svelte';
   import ResonancePlot from './ResonancePlot.svelte';
   import { hasMissing, plotModel, responseModel } from './resonance-plot';
-  import { AXES, CHECK_TTL_MS, GLIDE_MM, SWEEP_HZ, lastView, leftText, oneLeft, type Axis, type ResonanceView } from './resonance-view.svelte';
+  import { AXES, CHECK_TTL_MS, GLIDE_MM, RAISE_BY, SWEEP_HZ, lastView, leftText, oneLeft, type Axis, type ResonanceView } from './resonance-view.svelte';
   import Steps, { type Done } from './Steps.svelte';
 
   let { view }: { view: ResonanceView } = $props();
@@ -36,6 +36,8 @@
   // the config can measure; from then on only the user switches.
   let chosen = $state<Axis | null>(null);
   const a = $derived<Axis>(chosen ?? view.runAxis ?? AXES.find((x) => view.unavailableWhy(x) === null) ?? 'x');
+  /** What shakes: on some printers the bed is what moves in Y. */
+  const mover = $derived(a === 'x' ? 'The toolhead' : 'The toolhead or the bed');
   $effect(() => {
     if (chosen === null && d) chosen = a;
   });
@@ -81,10 +83,22 @@
 
   const measureWhy = $derived(!free ? 'A request is in flight' : (blockedMeasure ?? view.unavailableWhy(a)));
   const measureText = $derived(
-    ok ? `Measure ${U(a)} now? It shakes the printer along ${U(a)} for about ${fmt(ok.duration_s, 0, 's')}, from ${ok.band[0]} to ${ok.band[1]} Hz at up to ${ok.max_accel} mm/s².` : '',
+    ok ? `Measure ${U(a)} now? ${mover} will shake along ${U(a)} for about ${fmt(ok.duration_s, 0, 's')}, from ${ok.band[0]} to ${ok.band[1]} Hz at up to ${ok.max_accel} mm/s².` : '',
   );
   const middleWhy = $derived(view.moveWhy ?? (view.live ? null : 'The values are not live'));
-  const middleText = $derived(`Move ${m?.homed[0] && m.homed[1] ? 'X and Y' : m?.homed[0] ? 'X' : 'Y'} to the middle of the travel? ${sidewaysText(!!m?.homed[2], view.z)}`);
+  const middleText = $derived(`Move ${m?.homed[0] && m.homed[1] ? 'X and Y' : m?.homed[0] ? 'X' : 'Y'} to the center of the travel? ${sidewaysText(!!m?.homed[2], view.z)}`);
+  /** Where X and Y are, beside Move to Center. */
+  const centerText = $derived.by(() => {
+    const at = AXES.filter(homed);
+    const off = AXES.filter((x) => !homed(x)).map((x) => `${U(x)} is not homed and will stay where it is.`);
+    if (!m || !d?.middle) return 'The center is not known.';
+    const lost = at.filter((x) => m.position[x === 'x' ? 0 : 1] === null);
+    if (lost.length) return `The position of ${lost.map(U).join(' and ')} is not known.`;
+    const where = at.map((x) => `${U(x)} ${fmt(m.position[x === 'x' ? 0 : 1], 1)}`).join(', ');
+    return [view.toMiddle ? `Now at ${where} mm.` : `✓ ${at.map(U).join(' and ')} at the center.`, ...off].join(' ');
+  });
+  const low = $derived(view.z !== null && view.z < LOW_Z);
+  const heightText = $derived(!m?.homed[2] ? 'Z is not homed. Home all axes first to raise it here.' : view.z === null ? 'The height is not known.' : `${view.z >= RAISED_Z - 0.01 ? '✓ ' : ''}Now at Z ${fmt(view.z, 2)} mm${low ? ': too low, raise it first' : ''}.`);
   // Asked about exactly this check, and exactly this height.
   const ask = new Ask<string>((k, t) => (k === 'measure' ? step === 3 && measureWhy === null && ok !== null && t === measureText : step === 2 && middleWhy === null && view.toMiddle !== null && t === middleText));
   function measure() {
@@ -136,17 +150,26 @@
 {/if}
 {#if view.unavailableWhy(a)}<p class="banner note" role="status" data-testid={`unavailable-${a}`}>{U(a)} cannot be measured: {view.unavailableWhy(a)}</p>{/if}
 {#if view.measureError[a] && !(v.kind === 'failed' && v.error === view.measureError[a])}<p class="banner warn" role="status" data-testid={`measure-error-${a}`}>Measure {U(a)}: {view.measureError[a]}</p>{/if}
-{#if v.kind === 'cleared'}<p class="muted" data-testid={`cleared-${a}`}>The measurement of {U(a)} was cleared by a config reload or reconnect: a result belongs to the machine it was measured on. Measure again.</p>{/if}
+{#if v.kind === 'cleared'}<p class="muted" data-testid={`cleared-${a}`}>The measurement of {U(a)} was cleared by a config reload or reconnect. Measure again.</p>{/if}
 
 {@render differ()}
 {#if step < 3 && view.dropped[a]}<p class="warn-text" role="status" data-testid={`dropped-${a}`}>The check of {U(a)} was discarded: {view.dropped[a]}. Check again.</p>{/if}
 
 <Steps {titles} current={step} running={runHere} {done}>
   {#if step === 1}
-    <p>The daemon shakes the axis through a range of frequencies and listens to the accelerometer on the toolhead. The axis has to be homed.</p>
+    <p>{mover} will move back and forth along {U(a)}, faster and faster, while the accelerometer measures the vibration. Home {U(a)} first.</p>
     <div class="row"><button class="btn primary big" data-testid={`home-${a}`} disabled={view.moveWhy !== null || view.unavailableWhy(a) !== null} title={view.moveWhy ?? undefined} onclick={() => view.home(a)}>Home {U(a)}</button></div>
   {:else if step === 2}
-    <p>Bring the toolhead to the middle and raise Z well clear of the bed: nothing checks Z for you. Then check: nothing moves, and you see what the measurement will do.</p>
+    <p>Before you calibrate, move the toolhead to the center and raise it well clear of the bed. The height is not checked for you.</p>
+    <div class="prep" role="group" aria-label="Before you calibrate">
+      <button class="btn" data-testid="middle" disabled={middleWhy !== null || view.toMiddle === null} title={middleWhy ?? undefined} onclick={() => ask.arm('middle', middleText)}>Move to Center…</button>
+      <span class="num" data-testid="middle-now">{centerText}</span>
+      <button class="btn" data-testid="raise" disabled={middleWhy !== null || view.z === null} title={middleWhy ?? undefined} onclick={() => view.raise()}>Raise Z by {RAISE_BY} mm</button>
+      <span class="num" class:warn-text={low} data-testid="raise-now">{heightText}</span>
+    </div>
+    {#if ask.is('middle')}
+      <AskLine text={middleText} yes="Move" no="Cancel" danger={false} onyes={middle} onno={() => ask.withdraw()} testid="middle-ask" />
+    {/if}
     {#if typeof p === 'string'}<p class="err" role="status" data-testid="field-error">{p}</p>{/if}
     {#if c?.error}
       <div class="banner warn" role="status" data-testid={`check-error-${a}`}>
@@ -158,12 +181,8 @@
     {/if}
     <div class="row">
       <button class="btn primary big" data-testid={`check-${a}`} disabled={!free || blockedMeasure !== null || view.unavailableWhy(a) !== null || typeof p === 'string'} onclick={() => view.check(a)}>Check {U(a)}</button>
-      {#if view.toMiddle}<button class="btn" data-testid="middle" disabled={middleWhy !== null} title={middleWhy ?? 'Move the homed ones of X and Y to the middle of the travel; Z stays (asks first)'} onclick={() => ask.arm('middle', middleText)}>Move to the middle…</button>{/if}
-      {#if view.z !== null && view.z < LOW_Z}<button class="btn" data-testid="raise" disabled={middleWhy !== null} title={middleWhy ?? undefined} onclick={() => view.raise()}>Raise Z to {RAISED_Z} mm</button>{/if}
+      <span class="muted">Nothing will move: this only shows what the measurement will do.</span>
     </div>
-    {#if ask.is('middle')}
-      <AskLine text={middleText} yes="Move" no="Cancel" danger={false} onyes={middle} onno={() => ask.withdraw()} testid="middle-ask" />
-    {/if}
     <details bind:open={rangeOpen} data-testid="range">
       <summary>Range and strength</summary>
       <div class="stack">
@@ -176,26 +195,32 @@
           <label>Glide acceleration, mm/s² <input class="field" type="text" inputmode="decimal" autocomplete="off" data-testid="glide-accel" placeholder="config's" bind:value={view.input.glideAccel} /></label>
           <label>Acceleration limit, mm/s² <input class="field" type="text" inputmode="decimal" autocomplete="off" data-testid="accel" placeholder={view.cap ? `config: ${view.cap}` : "config's"} bind:value={view.input.maxAccel} /></label>
         </div>
-        <p class="muted" data-testid="cap">An empty field takes the config's value{view.band ? ` (${view.band[0]} to ${view.band[1]} Hz)` : ''}. The range can be anything from {SWEEP_HZ[0]} to {SWEEP_HZ[1]} Hz. The strength is how hard it shakes: the acceleration at a frequency is this times the frequency, up to the limit. The glide is a slow travel back and forth under the shaking, which keeps friction from holding the head: from {GLIDE_MM[0]} to {GLIDE_MM[1]} mm, 0 for none. If the head sticks all the same, make the glide faster with more glide acceleration, or raise the strength. The limit can only be lowered{view.cap !== null ? `: at most ${view.cap} mm/s²` : ''}.</p>
+        <ul class="help" data-testid="cap">
+          <li>An empty field uses the config's value.</li>
+          <li><strong>From, To</strong>: {SWEEP_HZ[0]} to {SWEEP_HZ[1]} Hz{view.band ? `; the config has ${view.band[0]} to ${view.band[1]} Hz` : ''}.</li>
+          <li><strong>Strength</strong>: how hard the axis will shake. The acceleration at each frequency is the strength times the frequency, up to the limit.</li>
+          <li><strong>Glide</strong>: a slow travel under the shaking, so that friction does not hold the axis. {GLIDE_MM[0]} to {GLIDE_MM[1]} mm, or 0 for none. If the axis still sticks, raise the glide acceleration or the strength.</li>
+          <li><strong>Acceleration limit</strong>: can only be lowered{view.cap !== null ? `: at most ${view.cap} mm/s²` : ''}.</li>
+        </ul>
       </div>
     </details>
   {:else if step === 3 && runHere}
-    <p>The axis shakes and buzzes, rising in pitch, and glides slowly back and forth unless the glide is off.{view.measuring === null && view.link !== 'open' ? ' (As last seen: the daemon does not answer.)' : ''}</p>
+    <p>{mover} is moving back and forth along {U(a)}, faster and faster.{view.measuring === null && view.link !== 'open' ? ' (As last seen: the daemon does not answer.)' : ''}</p>
     <div class="stack" data-testid="running">
       {#if view.progress.length}
         <p class="mono" data-testid="progress" aria-live="polite">{view.progress.at(-1)}</p>
       {:else}
-        <p class="muted">Progress appears with the daemon's next line.</p>
+        <p class="muted">Waiting for the first progress line.</p>
       {/if}
       <div class="row">
         <button class="btn danger big" data-testid="abort" disabled={view.link !== 'open' || !view.running} onclick={() => view.abort()}>Stop the measurement</button>
       </div>
-      <p class="muted">Stop ends the shaking within about 1.5 s, without a result and without a fault; the toolhead stays where it is then, at most the glide's travel and a few millimetres from the start. Leaving this page does not stop it.</p>
+      <p class="muted">If you stop it, the shaking will end within about 1.5 s, without a result, and the axis will stay where it is then. The printer stays ready. Leaving this page does not stop the measurement.</p>
       {#if view.progress.length > 1}<details><summary>All lines</summary><pre class="out">{view.progress.join('\n')}</pre></details>{/if}
     </div>
   {:else if step === 3 && ok}
     <p data-testid={`measure-note-${a}`}>
-      Measuring {U(a)} shakes the printer for about {fmt(ok.duration_s, 0, 's')}, from {ok.band[0]} to {ok.band[1]} Hz at up to {ok.max_accel} mm/s². The toolhead moves {fmt(ok.travel[0], 2)} to {ok.travel[1] >= 0 ? '+' : ''}{fmt(ok.travel[1], 2)} mm around {fmt(ok.start, 2)} and ends where it began.
+      {mover} will move back and forth along {U(a)} for about {fmt(ok.duration_s, 0, 's')}, staying between {U(a)} {fmt(ok.start + ok.travel[0], 1)} and {fmt(ok.start + ok.travel[1], 1)} mm, and will end where it started. Keep that path clear.
     </p>
     <div class="row">
       <button class="btn primary big" data-testid={`measure-${a}`} disabled={measureWhy !== null} onclick={() => ask.arm('measure', measureText)}>Measure {U(a)}…</button>
@@ -203,7 +228,7 @@
     {#if ask.is('measure')}
       <AskLine text={measureText} yes={`Measure ${U(a)}`} no="Cancel" danger={false} onyes={measure} onno={() => ask.withdraw()} testid="measure-ask" />
     {/if}
-    <p class="muted">The check stands for {CHECK_TTL_MS / 1000} s, and only while nothing moves or changes.</p>
+    <p class="muted">This check is good for {CHECK_TTL_MS / 1000} s, or until something moves or changes.</p>
     <details>
       <summary>All figures of the check</summary>
       <dl class="facts" data-testid={`check-result-${a}`}>
@@ -237,7 +262,7 @@
       {/if}
       {#if r}
         {#if old}<p class="muted" data-testid={`older-${a}`}>Below is an earlier run of {U(a)}, measured at {fmt(r.t_s, 0)} s. Measure again, or pick one of its shapers yourself under <strong>All shapers and the figures</strong>.</p>{/if}
-        {#if hasMissing(r)}<p class="banner warn" role="status" data-testid={`missing-${a}`}>Some values in the daemon's result are not numbers: they show as – and their points are left out of the plot.</p>{/if}
+        {#if hasMissing(r)}<p class="banner warn" role="status" data-testid={`missing-${a}`}>Some values in the result are not numbers. They show as – and are left out of the plot.</p>{/if}
         {#if r.unresolved}
           <p class="banner warn" role="status" data-testid={`unresolved-${a}`}>{#if r.advice}No shaper is recommended: {r.advice}.{:else if r.by_magnitude}The resonances were found from the height of the response alone, because the sample times or the phase could not be used. That cannot show a sensor that clips or a resonance above the range, so no shaper is recommended. Measure again.{:else}The resonance frequency is not clear, so no shaper is recommended. Check the accelerometer's mounting and measure again.{/if}{#if !old} You can still pick one yourself under <strong>All shapers and the figures</strong>: check it with a test print.{/if}</p>
         {/if}
@@ -245,7 +270,7 @@
           <p class="banner warn" role="status" id={`${uid}-estimate`} data-testid={`estimate-${a}`}>{r.warning} Check with a test print.</p>
         {/if}
         {#if r.flagged && !r.unresolved}
-          <p class="banner warn" role="status" data-testid={`flagged-${a}`}>No shaper reaches the 10 % target: the one with the least worst case is suggested. It is the best available, not a good one.</p>
+          <p class="banner warn" role="status" data-testid={`flagged-${a}`}>No shaper reaches the 10 % target. The suggested one is the best available, not a good one.</p>
         {/if}
         <ul class="modes" data-testid={`modes-${a}`}>
           {#each r.modes as md, i (i)}
@@ -327,6 +352,16 @@
   }
   .axis .muted {
     color: var(--text-2);
+  }
+  .prep {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    gap: var(--s2) var(--s3);
+    align-items: center;
+    padding: var(--s3);
+    border-radius: var(--r);
+    background: var(--surface-2);
+    font-size: var(--f-sm);
   }
   .modes {
     margin: 0;

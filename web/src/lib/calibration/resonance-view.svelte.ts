@@ -39,7 +39,6 @@ import type {
   Summary,
   ToolheadObj,
 } from '../api/types';
-import { RAISED_Z } from '../control/homing';
 import type { App } from '../shell/app.svelte';
 
 export type Axis = 'x' | 'y';
@@ -98,6 +97,8 @@ export const LOST_NOTE =
   'The connection to the daemon was lost while a request was in flight; it was not sent again. A measurement belongs to the daemon and goes on without this page: when the connection is back the page reads the state again.';
 /** How long a passed check stands when nothing else drops it. */
 export const CHECK_TTL_MS = 60_000;
+/** How far one press of Raise Z goes up, mm. */
+export const RAISE_BY = 10;
 /** Queued commands that leave a passed check true (they move nothing). */
 const HARMLESS = ['resonance.check', 'eddy.status'];
 /** Said when the daemon answers `busy`. */
@@ -702,10 +703,9 @@ export class ResonanceView {
     return m?.homed[2] ? m.position[2] : null;
   }
 
-  /** Raise Z to `RAISED_Z`: only ever upwards. */
+  /** Raise Z by `RAISE_BY`; the daemon refuses a move past the travel. */
   async raise(): Promise<void> {
-    const z = this.z;
-    if (this.moveWhy === null && this.live && z !== null && z < RAISED_Z) await this.move('machine.jog', { axes: [], z: RAISED_Z - z });
+    if (this.moveWhy === null && this.live && this.z !== null) await this.move('machine.jog', { axes: [], z: RAISE_BY });
   }
 
   async moveToMiddle(): Promise<void> {

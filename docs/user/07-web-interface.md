@@ -298,9 +298,9 @@ moves. Their button says **Stop (halts the printer)**. Afterwards, press
 **Recover** and home again. The other stops end the run and leave the
 printer ready.
 
-What moves or heats the printer asks first. Homing, **Raise Z to 10 mm** and
-the eddy probe's steps at the bed do not. When a press brings up the next
-step, clicks in it do nothing for half a second, so that a double click
+What moves or heats the printer asks first. Homing, the buttons that raise Z
+and the eddy probe's steps at the bed do not. When a press brings up the
+next step, clicks in it do nothing for half a second, so that a double click
 cannot start it.
 
 A calibration belongs to the daemon, not to the page. Closing or
@@ -372,21 +372,22 @@ One axis at a time: choose **X** or **Y** at the top. Each button also
 says how far that axis is.
 
 1. **Home** the axis.
-2. **Get ready and check.** Bring the toolhead to the middle and raise Z
-   well clear of the bed. **Move to the middle** asks first and says how
-   high the nozzle is, if Z is homed. Below 5 mm the page also offers
-   **Raise Z to 10 mm**. **Check** asks the daemon what the measurement
-   would do; nothing moves. Under **Range and strength** you can
-   set another frequency range than the config's `resonance-test`, wider
-   or narrower, from 5 to 150 Hz, and a strength: how hard it shakes.
-   The glide is a slow travel back and forth under the shaking, about
-   20 mm to each side of where the axis starts, which keeps friction from
-   holding the head; a glide distance of 0 turns it off. A glide less than 8 times as
-   fast as the shaking gives a result from which no shaper is recommended,
-   with the run to do instead. The acceleration limit can only be lowered,
-   never raised above the config's (without a `max-accel` there, the
-   printer's). Write numbers with digits
-   and a decimal point.
+2. **Get ready and check.** Move the toolhead to the center and raise it
+   well clear of the bed, with the two buttons at the top of the step.
+   **Move to Center** asks first and moves those of X and Y that are homed.
+   **Raise Z by 10 mm** raises Z once per press, and needs Z homed. Beside
+   each button the page says where the axes are now. **Check** asks the
+   daemon what the measurement would do; nothing moves. Under **Range and
+   strength** you can set another frequency range than the config's
+   `resonance-test`, wider or narrower, from 5 to 150 Hz, and a strength:
+   how hard it shakes. The glide is a slow travel back and forth under the
+   shaking, about 20 mm to each side of where the axis starts, which keeps
+   friction from holding the head; a glide distance of 0 turns it off. A
+   glide less than 8 times as fast as the shaking gives a result from which
+   no shaper is recommended, with the run to do instead. The acceleration
+   limit can only be lowered, never raised above the config's (without a
+   `max-accel` there, the printer's). Write numbers with digits and a
+   decimal point.
 3. **Measure.** The page says how long the axis will shake, how hard and how
    far, and asks before it starts. A check is good for 60 s, and is dropped
    sooner when anything moves or changes. Check again then. If the daemon's

@@ -85,20 +85,32 @@ describe('what the config allows (capabilities)', () => {
 });
 
 describe('what moves asks', () => {
-  it('low over the bed: the question names the height; raising Z is offered, upwards only', async () => {
+  it('low over the bed: the question names the height; each press raises Z by 10 mm', async () => {
     const p = await page(await rig(state({ machine: { homed: [true, true, true], position: [10, 10, 0.2] } })));
     p.b('middle')!.click();
     flushSync();
     expect(p.q('middle-ask-text')!.textContent).toContain('The nozzle is at Z 0.20 mm');
+    expect(p.q('raise-now')!.textContent).toContain('too low');
+    // Above Check: they come first.
+    expect(p.b('raise')!.compareDocumentPosition(p.b('check-x')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     p.b('raise')!.click();
-    expect(p.s.of('machine.jog').map((q) => q.params)).toEqual([{ z: 9.8 }]);
+    p.b('raise')!.click();
+    expect(p.s.of('machine.jog').map((q) => q.params)).toEqual([{ z: 10 }]);
     p.s.answer('machine.jog', { output: [] });
     await tick();
     // The height changed: the question about the old one is gone.
-    p.s.push(delta(state({ machine: { homed: [true, true, true], position: [10, 10, 10] } })));
+    p.s.push(delta(state({ machine: { homed: [true, true, true], position: [10, 10, 10.2] } })));
     flushSync();
     expect(p.q('middle-ask')).toBeNull();
-    expect(p.b('raise')).toBeNull();
+    expect(p.q('raise-now')!.textContent).toBe('✓ Now at Z 10.20 mm.');
+    expect(p.b('raise')!.disabled).toBe(false);
+  });
+
+  it('homed axes whose position is not known: said, not called centered or not homed', async () => {
+    const p = await page(await rig(state({ machine: { position: [125, null, null] as never } })));
+    expect(p.q('middle-now')!.textContent).toBe('The position of Y is not known.');
+    expect(p.q('raise-now')!.textContent).toBe('The height is not known.');
+    expect(p.b('raise')!.disabled).toBe(true);
   });
 
   it("the question goes with its check, and another client's run is not taken for the last axis", async () => {
@@ -169,9 +181,9 @@ describe('resonance section', () => {
     expect(f).toContain('up to 6000 mm/s²');
     expect(f).toContain('-5.01 to +0.00 mm from 150.00 (a stop at any moment included)');
     expect(f).toContain('30.5 mm/s (a stop at any moment included)');
-    expect(p.text()).toContain('The check stands for 60 s');
-    expect(p.q('measure-note-x')!.textContent).toContain('shakes the printer for about 63 s, from 5 to 130 Hz at up to 6000 mm/s²');
-    expect(p.q('measure-note-x')!.textContent).toContain('-5.01 to +0.00 mm around 150.00');
+    expect(p.text()).toContain('This check is good for 60 s');
+    expect(p.q('measure-note-x')!.textContent).toContain('The toolhead will move back and forth along X for about 63 s');
+    expect(p.q('measure-note-x')!.textContent).toContain('between X 145.0 and 150.0 mm');
     const m = p.b('measure-x')!;
     expect(m.disabled).toBe(false);
     m.click();
@@ -268,8 +280,8 @@ describe('resonance section', () => {
     expect(p.q('progress')!.textContent).toBe('X: 30 Hz');
     const t = p.q('running')!.textContent!;
     expect(p.step()).toBe('Step 3 of 4: Measure X');
-    expect(t).toContain('Leaving this page does not stop it.');
-    expect(t).toContain('without a result and without a fault; the toolhead stays where it is then');
+    expect(t).toContain('Leaving this page does not stop the measurement.');
+    expect(t).toContain('If you stop it, the shaking will end within about 1.5 s, without a result, and the axis will stay where it is then.');
     expect(p.b('abort')!.disabled).toBe(false);
     expect(p.b('estop')).toBeNull();
     p.b('abort')!.click();
@@ -320,6 +332,9 @@ describe('resonance section', () => {
     p.s.push(delta(state({ machine: { homed: [true, false, false] } })));
     flushSync();
     expect(p.step()).toContain('Step 2 of 4');
+    expect(p.q('middle-now')!.textContent).toBe('Now at X 10.0 mm. Y is not homed and will stay where it is.');
+    expect(p.b('raise')!.disabled).toBe(true);
+    expect(p.q('raise-now')!.textContent).toContain('Z is not homed');
     p.b('middle')!.click();
     flushSync();
     expect(p.s.of('machine.jog')).toEqual([]);
@@ -327,6 +342,12 @@ describe('resonance section', () => {
     p.b('middle-ask-yes')!.click();
     // The fixture's X travel is 0 to 250 mm.
     expect(p.s.of('machine.jog').map((q) => q.params)).toEqual([{ x: 115 }]);
+    p.s.answer('machine.jog', { output: [] });
+    await tick();
+    p.s.push(delta(state({ machine: { homed: [true, false, false], position: [125, 20.5, 0.5] } })));
+    flushSync();
+    expect(p.b('middle')!.disabled).toBe(true);
+    expect(p.q('middle-now')!.textContent).toContain('✓ X at the center.');
   });
 
   it('a normal result: modes, the table with the result numbers, the plot arrays, one apply up front, no config text', async () => {
