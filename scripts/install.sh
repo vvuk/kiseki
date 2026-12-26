@@ -675,7 +675,7 @@ main() {
 
     step "Done"
     good "Kiseki $tag is installed in $dir"
-    if [ -n "$path_changed" ]; then say "Open a new shell, so that it finds the programs"; fi
+    if [ -n "$path_changed" ]; then say "Open a new shell to get the updated PATH"; fi
     if [ -n "$empty" ]; then
         say "Add your printer to $cfg"
         say "Then check it: $dir/bin/ks-printer check"
