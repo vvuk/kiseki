@@ -42,10 +42,11 @@ root, and warns when it runs as root.
 
 ### Checking the download
 
-Every release after v0.2.0 has a file `SHA256SUMS` with the SHA-256 of its packages.
-The installer checks the package against it before unpacking, and installs
-nothing when the hash differs or is missing. For the older releases the
-installer knows the hashes itself. With
+Every release after v0.2.0 has a file `SHA256SUMS` with the SHA-256 of its
+packages. The installer checks the package against it before unpacking, and
+installs nothing when the hash differs or the package is not listed. When it
+cannot get the file, as for older releases, it warns and installs the package
+unchecked. With
 `curl`, every download uses HTTPS with TLS 1.2 or newer, redirects
 included.
 

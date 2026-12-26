@@ -146,7 +146,7 @@ jobs:
           pattern: package-*
           merge-multiple: true
           path: packages
-      # scripts/install.sh refuses a package that is not listed here.
+      # scripts/install.sh checks its package against this list.
       - name: List the packages' SHA-256
         run: |
           cd packages

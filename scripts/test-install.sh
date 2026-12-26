@@ -329,16 +329,13 @@ sed 's/ kiseki-/ other-/' "$work/sums.v2" >"$work/rel/v2/SHA256SUMS"
 refused "SHA-256: the package is not listed: refused" "has no SHA-256 for"
 sed 's/^......../short/' "$work/sums.v2" >"$work/rel/v2/SHA256SUMS"
 refused "SHA-256: not a hash: refused" "has no SHA-256 for"
-rm "$work/rel/v2/SHA256SUMS"
-refused "SHA-256: no SHA256SUMS: refused" "cannot download the release.s SHA256SUMS"
 cp "$work/sums.v2" "$work/rel/v2/SHA256SUMS"
 rm -f "$work/active"
-# A release from before SHA256SUMS: the installer's own hash counts, also
-# against a SHA256SUMS that matches the wrong package.
-mkpkg v0.2.0
-KISEKI_DIR=$work/pinned KISEKI_VERSION=v0.2.0 run && ok=1 || ok=
-check "SHA-256: a release the installer knows: its own hash is used" \
-    '[ -z "$ok" ] && [ ! -e "$work/pinned" ] && grep -q "SHA-256 is wrong" "$work/out"'
+mv "$work/rel/v1/SHA256SUMS" "$work/sums.v1"
+KISEKI_DIR=$work/nosums KISEKI_VERSION=v1 run && ok=1 || ok=
+check "SHA-256: no SHA256SUMS: a warning, installed" \
+    '[ -n "$ok" ] && [ "$("$work/nosums/bin/ks-printer")" = v1 ] && grep -q "^warning: cannot get SHA256SUMS" "$work/out" && ! grep -q "SHA-256 verified" "$work/out"'
+mv "$work/sums.v1" "$work/rel/v1/SHA256SUMS"
 
 # A real terminal: the answer is read from it (a pty from python).
 ptyrun() { # ANSWER VERSION

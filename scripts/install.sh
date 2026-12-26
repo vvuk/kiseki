@@ -36,8 +36,8 @@ Environment:
                    (default: https://github.com/vvuk/kiseki/releases/download)
   NO_COLOR=1       no colours
 
-The package's SHA-256 is checked before it is unpacked; a package without
-a known one is not installed.
+The package's SHA-256 is checked before it is unpacked, when the release
+has a SHA256SUMS file.
 
 Without a terminal every question is answered no. A printer config is
 created (empty) at ~/.config/kiseki/printer.kdl when there is none. An
@@ -118,12 +118,15 @@ listed_hash() {
     awk -v p="$2" '{ h = $1; sub(/^[^ ]+  /, ""); if ($0 == p) { print h; exit } }' "$1"
 }
 
-# fetch URL FILE [progress]: curl never follows an https URL to
-# another protocol. "progress" shows a bar on a terminal.
+# fetch URL FILE [progress|quiet]: curl never follows an https URL to
+# another protocol. "progress" shows a bar on a terminal, "quiet" no error.
 fetch() {
-    local url=$1 file=$2 bar=${3:-}
+    local url=$1 file=$2 how=${3:-}
     if command -v curl >/dev/null 2>&1; then
-        if [ -n "$bar" ] && [ -t 2 ]; then set -- -fL --progress-bar; else set -- -fsSL; fi
+        if [ "$how" = progress ] && [ -t 2 ]; then set -- -fL --progress-bar
+        elif [ "$how" = quiet ]; then set -- -fsL
+        else set -- -fsSL
+        fi
         case $url in https://*) set -- "$@" --proto '=https' --tlsv1.2 ;; esac
         curl "$@" -o "$file" "$url"
     else
@@ -131,34 +134,21 @@ fetch() {
     fi
 }
 
-# known_hash PACKAGE: the SHA-256 of the packages released before releases
-# had a SHA256SUMS file. Later ones are not added here.
-known_hash() {
-    case $1 in
-    kiseki-v0.2.0-x86_64-unknown-linux-gnu.2.31.tar.gz) echo 0eceb6a7df7a656c081bf6e5eafa779ae57e0af183a6596545805c57409efff9 ;;
-    kiseki-v0.2.0-aarch64-unknown-linux-gnu.2.31.tar.gz) echo 69a269edec3da6c0d687820a1f337a404c70f1d35dcd170b199e659fef884599 ;;
-    kiseki-v0.2.0-aarch64-apple-darwin.tar.gz) echo 9421bbfb9315c8b4da46b496dc7bac7959758af764711a7c31a5bd328f5d3730 ;;
-    kiseki-v0.0.1-x86_64-unknown-linux-gnu.2.31.tar.gz) echo 1e4b45e987d0be8240aa675f2bfecb1be20cc97b3551d50990441370669f62c1 ;;
-    kiseki-v0.0.1-aarch64-unknown-linux-gnu.2.31.tar.gz) echo 8912096b33dcd6b8055ad39ac69ee0a525387ef8c81cf5b00dd5421dbb8b9c36 ;;
-    kiseki-v0.0.1-aarch64-apple-darwin.tar.gz) echo bdfe05aeac04b7cde99a6796d07ead69b21dd9148a822bc7231521a596d8a109 ;;
-    esac
-}
-
 # download URL PACKAGE TMP: the package in TMP/pkg.tar.gz, its SHA-256
-# checked against known_hash or the SHA256SUMS beside it. Dies without a
-# hash to check, or on another one.
+# checked against the SHA256SUMS beside it. Without that file it warns and
+# goes on; dies on another hash, or on a list without the package.
 download() {
-    local url=$1 asset=$2 tmp=$3 want got
-    want=$(known_hash "$asset")
-    if [ -z "$want" ]; then
-        fetch "$url/SHA256SUMS" "$tmp/SHA256SUMS" ||
-            die "cannot download the release's SHA256SUMS" "check the network and the release name; nothing was changed"
+    local url=$1 asset=$2 tmp=$3 want= got
+    if fetch "$url/SHA256SUMS" "$tmp/SHA256SUMS" quiet; then
         want=$(listed_hash "$tmp/SHA256SUMS" "$asset")
+        case $want in *[!0-9a-f]*) want= ;; esac
+        [ "${#want}" = 64 ] || die "SHA256SUMS has no SHA-256 for $asset; nothing was changed"
+    else
+        warn "cannot get SHA256SUMS for this release: the package's SHA-256 is not checked"
     fi
-    case $want in *[!0-9a-f]*) want= ;; esac
-    [ "${#want}" = 64 ] || die "SHA256SUMS has no SHA-256 for $asset; nothing was changed"
     say "$asset"
-    fetch "$url/$asset" "$tmp/pkg.tar.gz" progress || die "download failed; nothing was changed"
+    fetch "$url/$asset" "$tmp/pkg.tar.gz" progress || die "download failed; nothing was changed" "check the network and the release name"
+    [ -n "$want" ] || return 0
     got=$(sha256_of "$tmp/pkg.tar.gz")
     if [ "$got" != "$want" ]; then
         printf '  expected %s\n  received %s\n' "$want" "$got" >&2
