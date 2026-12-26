@@ -19,11 +19,12 @@ override them. `install.sh --help` lists them too.
 |---|---|
 | `KISEKI_VERSION=<tag>` | install this release instead of the latest |
 | `KISEKI_DIR=<path>` | install here instead of `~/kiseki`. No `.` or `..` components. The unit is written only for a path without white space or any of `% $ \ " '`. |
-| `KISEKI_SERVICE=yes\|no` | install the service, or not, without asking |
+| `KISEKI_SERVICE=yes\|no` | install and enable the service, or neither, without asking |
 | `KISEKI_RUST=yes\|no` | set up Rust for firmware builds, or not, without asking |
-| `KISEKI_YES=1` | answer every question yes |
+| `KISEKI_YES=1` | answer every question yes, but leave a service you disabled as it is |
 | `KISEKI_FORCE=1` | reinstall the release that is already installed |
 | `KISEKI_NO_MODIFY_PATH=1` | leave the shell profiles alone |
+| `NO_COLOR=1` | no colours |
 
 The variables go before `bash`. This installs one particular release, or a
 pre-release, which "latest" never picks:
@@ -36,8 +37,32 @@ curl -fsSL https://raw.githubusercontent.com/vvuk/kiseki/main/scripts/install.sh
 
 `scripts/install.sh` picks the package for the machine and checks it
 before it changes anything. It refuses an existing `~/kiseki` that is not
-a release install, such as a checkout or a `deploy.sh` tree. The
-releases carry no checksum: the download is trusted on HTTPS alone.
+a release install, such as a checkout or a `deploy.sh` tree. It needs no
+root, and warns when it runs as root.
+
+### Checking the download
+
+Every release after v0.2.0 has a file `SHA256SUMS` with the SHA-256 of its packages.
+The installer checks the package against it before unpacking, and installs
+nothing when the hash differs or is missing. For the older releases the
+installer knows the hashes itself. With
+`curl`, every download uses HTTPS with TLS 1.2 or newer, redirects
+included.
+
+The check finds a damaged or mixed-up download. It does not protect against
+someone who can change the release on GitHub, because they can change
+`SHA256SUMS` too.
+
+To read the installer before it runs, download it first:
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/vvuk/kiseki/main/scripts/install.sh
+less install.sh
+bash install.sh
+```
+
+To check a package you downloaded by hand, put it beside its `SHA256SUMS`
+and run `sha256sum --check --ignore-missing SHA256SUMS`.
 
 ### Upgrades
 
@@ -108,6 +133,19 @@ directory, and for board files in `configs/boards/`, by themselves.
 
 ### The service
 
+The installer asks two questions: whether to install the systemd user
+service, and then whether to enable it. An enabled service starts when you
+log in, and the installer starts it at once if a printer is configured. If
+you say no to the second question, the service is installed and does not
+run until you enable it:
+
+```sh
+systemctl --user enable --now kiseki
+```
+
+To have an enabled service start at boot, without a login, run
+`loginctl enable-linger`.
+
 The unit, `~/.config/systemd/user/kiseki.service`, runs `ks-printer serve`
 with `KISEKI_CONFIG` set to the printer config and no other option. It also
 sets `KISEKI_DATA` to the data directory the installer found
@@ -121,7 +159,9 @@ with lingering. It then waits, showing the "no printer is configured
 yet" error, until you configure the file.
 
 The installer writes the unit only when there is none. An existing unit,
-whoever wrote it, is kept on every upgrade, like your printer config. A
+whoever wrote it, is kept on every upgrade, like your printer config. If it
+is disabled and was not running, the installer offers to enable it, but
+`KISEKI_YES=1` does not answer that: only `KISEKI_SERVICE=yes` does. A
 unit of an older install that passes `--board-dir` keeps working. To have
 the next install write a new unit (after changing `KISEKI_DIR`, for
 example), remove the old one. When the systemd user manager cannot be

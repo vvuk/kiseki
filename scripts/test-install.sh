@@ -20,7 +20,7 @@ export XDG_CACHE_HOME=$HOME/.cache XDG_STATE_HOME=$HOME/.local/state
 export XDG_RUNTIME_DIR=$work/run
 mkdir -p "$HOME" "$XDG_RUNTIME_DIR"
 unset KISEKI_YES KISEKI_SERVICE KISEKI_FORCE KISEKI_DIR KISEKI_VERSION KISEKI_CONFIG KISEKI_DATA KISEKI_RUST
-unset KISEKI_NO_MODIFY_PATH ZDOTDIR RUSTUP_TOOLCHAIN
+unset NO_COLOR KISEKI_NO_MODIFY_PATH ZDOTDIR RUSTUP_TOOLCHAIN
 export SHELL=/bin/bash
 export CARGO_HOME=$HOME/.cargo RUSTUP_HOME=$HOME/.rustup
 
@@ -37,6 +37,13 @@ cat >"$work/systemctl" <<EOF
 echo "\$*" >>"$work/sd.log"
 [ ! -e "$work/nobus" ] || exit 1
 if [ "\$2" = is-active ]; then [ -e "$work/active" ] || exit 3; fi
+if [ "\$2" = is-enabled ]; then
+    [ ! -e "$work/enabled" ] || { cat "$work/enabled"; exit 0; }
+    echo disabled; exit 1
+fi
+if [ "\$2" = stop ] && [ -e "$work/slowstop" ]; then sleep 1; fi
+if [ "\$2" = stop ] && [ -e "$work/intstop" ]; then kill -INT \$PPID; fi
+if [ "\$2" = enable ] && [ -e "$work/failenable" ]; then exit 1; fi
 exit 0
 EOF
 chmod +x "$work/systemctl"
@@ -90,6 +97,9 @@ rust_all() {
 rust_all
 export PATH=$work/rustbin:$PATH
 
+# sums TAG: the SHA256SUMS of a release, as release.yml writes it.
+sums() { (cd "$work/rel/$1" && sha256sum kiseki-*.tar.gz >SHA256SUMS); }
+
 # mkpkg TAG: a package with the real layout.
 mkpkg() {
     local tag=$1 s=$work/stage-$1
@@ -110,6 +120,7 @@ mkpkg() {
         eval "$(grep 'CONFIGS.sha256' "$root/scripts/build-release-package.sh" | grep '^(cd')"
     )
     tar -C "$s" -czf "$work/rel/$tag/kiseki-$tag-$target.tar.gz" kiseki
+    sums "$tag"
 }
 
 fails=0
@@ -134,11 +145,11 @@ cfg=$HOME/.config/kiseki/printer.kdl
 check "fresh install" '[ "$("$HOME/kiseki/bin/ks-printer")" = v1 ]'
 check "no tty: no service" '[ ! -e "$HOME/.config/systemd/user/kiseki.service" ] && ! grep -q enable "$work/sd.log"'
 check "an empty printer config is created, and said so" \
-    'grep -qx "format-version 1" "$cfg" && grep -q "^// include \"printers/<name>.kdl\"" "$cfg" && grep -q "$HOME/kiseki/configs/printers" "$cfg" && grep -q "created an empty printer config, $cfg" "$work/out"'
-check "Rust all there: no question, no note" '! grep -q "firmware build" "$work/out" && grep -q "show active-toolchain" "$work/rust.log" && ! grep -q " add \| install \|update stable" "$work/rust.log"'
+    'grep -qx "format-version 1" "$cfg" && grep -q "^// include \"printers/<name>.kdl\"" "$cfg" && grep -q "$HOME/kiseki/configs/printers" "$cfg" && grep -q "Created an empty printer config: $cfg" "$work/out"'
+check "Rust all there: no question, no note" '! grep -q "Missing\|optional" "$work/out" && grep -q "show active-toolchain" "$work/rust.log" && ! grep -q " add \| install \|update stable" "$work/rust.log"'
 check "Rust: the toolchain is the one cargo resolves in the package's fw/" 'grep -qx "rustup show active-toolchain in $HOME/kiseki/fw" "$work/rust.log" && grep -q "run $STABLE rustc" "$work/rust.log"'
 check "no profile at all: ~/.profile created with the PATH line, said so" \
-    '[ "$(grep -c "kiseki-install" "$HOME/.profile")" = 1 ] && grep -q "$HOME/kiseki/bin" "$HOME/.profile" && [ ! -e "$HOME/.bashrc" ] && [ ! -e "$HOME/.zshenv" ] && grep -q "put $HOME/kiseki/bin on PATH in: $HOME/.profile; open a new shell" "$work/out"'
+    '[ "$(grep -c "kiseki-install" "$HOME/.profile")" = 1 ] && grep -q "$HOME/kiseki/bin" "$HOME/.profile" && [ ! -e "$HOME/.bashrc" ] && [ ! -e "$HOME/.zshenv" ] && grep -q "Added $HOME/kiseki/bin in:" "$work/out" && grep -qx "      $HOME/.profile" "$work/out" && grep -q "Open a new shell" "$work/out"'
 check "the PATH line guards itself: sourced twice, PATH has it once" \
     '[ "$(env -i HOME="$HOME" PATH=/usr/bin:/bin sh -c ". \"\$HOME/.profile\"; . \"\$HOME/.profile\"; echo \"\$PATH\"" | tr : "\n" | grep -cx "$HOME/kiseki/bin")" = 1 ]'
 cp "$HOME/.profile" "$work/profile.1"
@@ -161,9 +172,9 @@ check "an edited shipped config stays, the release's copy is beside it" \
 check "an unedited shipped config takes the release's copy" '[ "$(cat "$HOME/kiseki/configs/machines/m.kdl")" = "m v2" ] && [ ! -e "$HOME/kiseki/configs/machines/m.kdl.new" ]'
 unit=$HOME/.config/systemd/user/kiseki.service
 check "unit written, no --board-dir, enabled not started (the config is still the empty one)" \
-    'grep -qx "ExecStart=$HOME/kiseki/bin/ks-printer serve" "$unit" && grep -q "^Environment=KISEKI_CONFIG=$HOME/.config/kiseki/printer.kdl$" "$unit" && grep -q "^Environment=KISEKI_DATA=$HOME/.local/share/kiseki$" "$unit" && grep -q "enable kiseki" "$work/sd.log" && ! grep -q -- "--now" "$work/sd.log" && grep -q "has no printer in it yet" "$work/out" && grep -q "not started: the printer config is empty" "$work/out" && ! grep -q "kept the existing systemd unit" "$work/out"'
+    'grep -qx "ExecStart=$HOME/kiseki/bin/ks-printer serve" "$unit" && grep -q "^Environment=KISEKI_CONFIG=$HOME/.config/kiseki/printer.kdl$" "$unit" && grep -q "^Environment=KISEKI_DATA=$HOME/.local/share/kiseki$" "$unit" && grep -q "enable kiseki" "$work/sd.log" && ! grep -q -- "--now" "$work/sd.log" && grep -q "has no printer in it yet" "$work/out" && grep -q "Service enabled, not started" "$work/out" && ! grep -q "Kept the existing unit" "$work/out"'
 check "an upgrade in the same directory leaves the profile as it was, says nothing about it" \
-    'cmp -s "$HOME/.profile" "$work/profile.1" && ! grep -q "on PATH in" "$work/out"'
+    'cmp -s "$HOME/.profile" "$work/profile.1" && ! grep -q "^    Added" "$work/out"'
 
 # The empty config is decided by content: a stub from another KISEKI_DIR,
 # one with edited comments, a bare format-version all count; a printer
@@ -188,12 +199,12 @@ printf 'format-version 1\ninclude "printers/a.kdl"\n' >"$cfg"
 : >"$work/sd.log"
 KISEKI_VERSION=v1 KISEKI_FORCE=1 KISEKI_SERVICE=yes run
 check "KISEKI_SERVICE=yes, a unit exists: kept as it is, enabled and started" \
-    'cmp -s "$unit" "$work/unit.old" && grep -q -- "enable --now" "$work/sd.log" && [ "$(grep -c "kept the existing systemd unit" "$work/out")" = 1 ]'
+    'cmp -s "$unit" "$work/unit.old" && grep -q -- "enable --now" "$work/sd.log" && [ "$(grep -c "Kept the existing unit" "$work/out")" = 1 ]'
 check "the user's config is left alone" '[ "$(cat "$cfg")" = "$(printf "format-version 1\ninclude \"printers/a.kdl\"")" ] && ! grep -q "empty printer config\|no printer in it" "$work/out"'
 : >"$work/sd.log"
 KISEKI_VERSION=v2 run
 check "an upgrade keeps the existing unit, says so, asks nothing" \
-    'cmp -s "$unit" "$work/unit.old" && grep -q "kept the existing systemd unit" "$work/out" && ! grep -q "enable\|daemon-reload" "$work/sd.log"'
+    'cmp -s "$unit" "$work/unit.old" && grep -q "Kept the existing unit" "$work/out" && ! grep -q "user enable\|daemon-reload" "$work/sd.log"'
 rm "$unit"
 KISEKI_VERSION=v1 KISEKI_FORCE=1 KISEKI_SERVICE=yes KISEKI_DATA=$HOME/kd run
 check "the unit names the data directory of the installing shell" 'grep -q "^Environment=KISEKI_DATA=$HOME/kd$" "$unit" && grep -q "An upgrade leaves this file" "$unit"'
@@ -204,7 +215,7 @@ KISEKI_VERSION=v2 run || true
 check "running service, no tty: refused" 'grep -q "is running" "$work/out" && [ "$("$HOME/kiseki/bin/ks-printer")" = v1 ]'
 KISEKI_VERSION=v2 KISEKI_YES=1 run
 check "running service, yes: stopped, started again, the unit kept" \
-    '[ "$("$HOME/kiseki/bin/ks-printer")" = v2 ] && grep -q "stop kiseki" "$work/sd.log" && grep -q -- "--user start kiseki" "$work/sd.log" && ! grep -q "daemon-reload" "$work/sd.log" && grep -q "service started again" "$work/out"'
+    '[ "$("$HOME/kiseki/bin/ks-printer")" = v2 ] && grep -q "stop kiseki" "$work/sd.log" && grep -q -- "--user start kiseki" "$work/sd.log" && ! grep -q "daemon-reload" "$work/sd.log" && grep -q "Service started again" "$work/out"'
 rm -f "$work/active"
 
 echo foreign >"$unit"
@@ -224,6 +235,7 @@ mkpkg v3
 echo "m changed in v3" >"$work/stage-v3/kiseki/configs/machines/m.kdl"
 (cd "$work/stage-v3" && pkg=$PWD/kiseki && eval "$(grep 'CONFIGS.sha256' "$root/scripts/build-release-package.sh" | grep '^(cd')" &&
     tar -czf "$work/rel/v3/kiseki-v3-$target.tar.gz" kiseki)
+sums v3
 KISEKI_VERSION=v1 KISEKI_FORCE=1 run
 echo calibrated >"$HOME/kiseki/configs/machines/m.kdl"
 echo calibrated >"$HOME/kiseki/configs/printers/same.kdl"
@@ -281,7 +293,7 @@ chmod +x "$work/hand/bin/ks-printer"
 setsid sh -c "echo \$\$ >'$work/hand.pid'; exec sh '$work/hand/bin/ks-printer' serve" </dev/null >/dev/null 2>&1 &
 for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$work/hand.pid" ] && break; sleep 0.1; done
 KISEKI_VERSION=v2 run
-check "a hand-started ks-printer serve is warned about" 'grep -q "this script did not stop" "$work/out"'
+check "a hand-started ks-printer serve is warned about" 'grep -q "started by hand is still running" "$work/out"'
 kill "$(cat "$work/hand.pid")" 2>/dev/null || true
 rm -f "$work/hand.pid"
 
@@ -291,8 +303,8 @@ touch "$work/nobus"
 mv "$cfg" "$work/cfg.saved"
 KISEKI_VERSION=v3 KISEKI_SERVICE=yes run
 check "no user bus: warned, install done, service steps skipped" \
-    'grep -q "cannot talk to the systemd user manager" "$work/out" && [ "$("$HOME/kiseki/bin/ks-printer")" = v3 ] && [ ! -e "$unit" ]'
-check "no user bus: the empty config is created all the same" 'grep -qx "format-version 1" "$cfg" && grep -q "created an empty printer config" "$work/out"'
+    'grep -q "cannot reach the systemd user manager" "$work/out" && [ "$("$HOME/kiseki/bin/ks-printer")" = v3 ] && [ ! -e "$unit" ]'
+check "no user bus: the empty config is created all the same" 'grep -qx "format-version 1" "$cfg" && grep -q "Created an empty printer config" "$work/out"'
 rm -f "$work/nobus"
 # A symlink there (dangling or not) is never touched.
 rm -f "$cfg"
@@ -301,6 +313,32 @@ KISEKI_VERSION=v3 KISEKI_FORCE=1 run
 check "a symlinked config is left alone" '[ "$(readlink "$cfg")" = "$work/elsewhere.kdl" ] && [ ! -e "$work/elsewhere.kdl" ] && ! grep -q "empty printer config" "$work/out"'
 rm -f "$cfg"
 mv "$work/cfg.saved" "$cfg"
+
+# The download's SHA-256. The service is running: a refusal comes before
+# it is touched.
+touch "$work/active"
+refused() { # NAME TEXT: v3 stays, nothing stopped, TEXT said
+    : >"$work/sd.log"
+    KISEKI_VERSION=v2 KISEKI_YES=1 run && ok=1 || ok=
+    check "$1" '[ -z "$ok" ] && [ "$("$HOME/kiseki/bin/ks-printer")" = v3 ] && [ ! -s "$work/sd.log" ] && grep -q "'"$2"'" "$work/out"'
+}
+cp "$work/rel/v2/SHA256SUMS" "$work/sums.v2"
+sed -i 's/^......../00000000/' "$work/rel/v2/SHA256SUMS"
+refused "SHA-256: another one: refused" "SHA-256 is wrong"
+sed 's/ kiseki-/ other-/' "$work/sums.v2" >"$work/rel/v2/SHA256SUMS"
+refused "SHA-256: the package is not listed: refused" "has no SHA-256 for"
+sed 's/^......../short/' "$work/sums.v2" >"$work/rel/v2/SHA256SUMS"
+refused "SHA-256: not a hash: refused" "has no SHA-256 for"
+rm "$work/rel/v2/SHA256SUMS"
+refused "SHA-256: no SHA256SUMS: refused" "cannot download the release.s SHA256SUMS"
+cp "$work/sums.v2" "$work/rel/v2/SHA256SUMS"
+rm -f "$work/active"
+# A release from before SHA256SUMS: the installer's own hash counts, also
+# against a SHA256SUMS that matches the wrong package.
+mkpkg v0.2.0
+KISEKI_DIR=$work/pinned KISEKI_VERSION=v0.2.0 run && ok=1 || ok=
+check "SHA-256: a release the installer knows: its own hash is used" \
+    '[ -z "$ok" ] && [ ! -e "$work/pinned" ] && grep -q "SHA-256 is wrong" "$work/out"'
 
 # A real terminal: the answer is read from it (a pty from python).
 ptyrun() { # ANSWER VERSION
@@ -317,7 +355,82 @@ check "tty, answer y: stopped, upgraded, started again" \
     '[ -n "$ok" ] && [ "$("$HOME/kiseki/bin/ks-printer")" = v2 ] && grep -q "stop kiseki" "$work/sd.log" && grep -q "start kiseki" "$work/sd.log"'
 rm -f "$work/active"
 
+# The two service questions, on a terminal: install, then enable.
+rm -f "$unit" "$work/enabled"
+export KISEKI_FORCE=1 KISEKI_RUST=no TERM=xterm
+sdq() { # ANSWERS: a line each
+    : >"$work/sd.log"
+    ptyrun "$1" v2 && ok=1 || ok=
+}
+sdq n
+check "service: not installed: no second question" \
+    '[ -n "$ok" ] && [ ! -e "$unit" ] && grep -q "Install the service?" "$work/out" && ! grep -q "Enable the service" "$work/out" && ! grep -q "user enable" "$work/sd.log"'
+sdq "$(printf 'y\nn')"
+check "service: installed, not enabled, how to do it later" \
+    '[ -n "$ok" ] && [ -f "$unit" ] && grep -q "daemon-reload" "$work/sd.log" && ! grep -q "user enable" "$work/sd.log" && grep -q "systemctl --user enable --now kiseki" "$work/out"'
+sdq y
+check "service: installed before, not enabled: only that is asked; enabled and started" \
+    '[ -n "$ok" ] && ! grep -q "Install the service?" "$work/out" && grep -q "Enable the service, and start it now?" "$work/out" && grep -q -- "enable --now" "$work/sd.log"'
+echo enabled >"$work/enabled"
+sdq n
+check "service: enabled already: no question" '[ -n "$ok" ] && ! grep -q "y/N" "$work/out" && ! grep -q "user enable" "$work/sd.log"'
+echo masked >"$work/enabled"
+sdq y
+check "service: masked: left as it is" '[ -n "$ok" ] && ! grep -q "y/N" "$work/out" && grep -q "is masked: left" "$work/out" && ! grep -q "user enable" "$work/sd.log"'
+rm -f "$work/enabled"
+: >"$work/sd.log"
+KISEKI_YES=1 KISEKI_VERSION=v2 run
+check "service: disabled by the user, KISEKI_YES=1: stays disabled" '[ -f "$unit" ] && ! grep -q "user enable" "$work/sd.log" && grep -q "Not enabled" "$work/out"'
+touch "$work/failenable"
+KISEKI_SERVICE=yes KISEKI_VERSION=v2 run && ok=1 || ok=
+check "service: enabling fails: a warning, the rest goes on" '[ -n "$ok" ] && grep -q "cannot enable or start" "$work/out" && grep -q "==> Done" "$work/out"'
+rm -f "$work/failenable"
+
+# The service was stopped and the installer dies: it is started again.
+touch "$work/active"
+restarted() {
+    check "$1" 'grep -q "user stop" "$work/sd.log" && [ "$(tail -n 1 "$work/sd.log")" = "--user start kiseki.service" ]'
+    : >"$work/sd.log"
+}
+: >"$work/sd.log"
+touch "$work/intstop"
+KISEKI_YES=1 KISEKI_VERSION=v2 run || true
+restarted "Ctrl-C while the service stops: started again"
+rm "$work/intstop"
+touch "$work/slowstop"
+KISEKI_YES=1 KISEKI_VERSION=v2 bash "$root/scripts/install.sh" </dev/null 2>&1 | sed '/service is running/q' >"$work/out" || true
+restarted "the reader of the output is gone: started again"
+KISEKI_YES=1 KISEKI_VERSION=v2 timeout 20 python3 -I -c '
+import os, pty, sys
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp("bash", ["bash", sys.argv[1]])
+seen = b""
+while b"service is running" not in seen:
+    seen += os.read(fd, 4096)
+os.close(fd)
+os.waitpid(pid, 0)' "$root/scripts/install.sh" >"$work/out" 2>&1 || true
+restarted "the terminal is closed: started again"
+rm -f "$work/slowstop" "$work/active"
+
+rm -f "$unit"
+cp "$cfg" "$work/cfg.saved"
+cp "$work/stub.kdl" "$cfg"
+sdq "$(printf 'y\ny')"
+check "service: no printer configured: enabled, not started" \
+    '[ -n "$ok" ] && grep -q "enable kiseki" "$work/sd.log" && ! grep -q -- "--now" "$work/sd.log" && grep -q "Enable the service?" "$work/out"'
+mv "$work/cfg.saved" "$cfg"
+esc=$(printf '\033')
+check "colours on a terminal" 'grep -q "$esc\[" "$work/out"'
+NO_COLOR=1 sdq n
+check "NO_COLOR: none" '[ -n "$ok" ] && ! grep -q "$esc" "$work/out"'
+KISEKI_VERSION=v2 run
+check "no colours in a file" '! grep -q "$esc" "$work/out"'
+unset KISEKI_FORCE KISEKI_RUST
+
 # KISEKI_DIR spellings.
+KISEKI_DIR=$HOME/'b\s' KISEKI_VERSION=v1 run && ok=1 || ok=
+check "a backslash in KISEKI_DIR: the SHA-256 still matches" '[ -n "$ok" ] && [ -x "$HOME/b\\s/bin/ks-printer" ]'
 KISEKI_DIR=$HOME/dd// KISEKI_VERSION=v1 run
 KISEKI_DIR=$HOME/dd// KISEKI_VERSION=v2 run
 check "trailing slashes in KISEKI_DIR: install and upgrade" '[ "$("$HOME/dd/bin/ks-printer")" = v2 ] && [ -d "$HOME/dd.prev" ]'
@@ -364,8 +477,9 @@ check "foreign directory refused" '[ -z "$ok" ] && [ "$(cat "$work/d2/file")" = 
 
 # Bad packages.
 bad() { # NAME: the tarball in $work/rel/bad/ is already made
+    sums bad
     KISEKI_DIR=$work/b-$1 KISEKI_VERSION=bad run && ok=1 || ok=
-    check "bad package: $1" '[ -z "$ok" ] && [ ! -e "$work/b-$1" ]'
+    check "bad package: $1" '[ -z "$ok" ] && [ ! -e "$work/b-$1" ] && grep -q "SHA-256 verified" "$work/out"'
 }
 mkdir -p "$work/rel/bad" "$work/e/other"
 echo x >"$work/e/other/f"
@@ -406,9 +520,9 @@ rust_all
 sed -i '/thumbv7m-none-eabi/d' "$work/rust/targets"
 KISEKI_DIR=$work/r1 KISEKI_VERSION=v1 run
 check "Rust: a target missing, no tty: said, the note, nothing installed, exit 0" \
-    'grep -q "needs: the targets thumbv7m-none-eabi (for $STABLE, the toolchain ks-fw builds with)$" "$work/out" && [ "$(grep -c "this is optional" "$work/out")" = 1 ] && grep -q "Building on another machine" "$work/out" && ! grep -q "add" "$work/rust.log" && [ -x "$work/r1/bin/ks-printer" ]'
+    'grep -q "Missing for the toolchain $STABLE:" "$work/out" && [ "$(grep -c "^      the target " "$work/out")" = 1 ] && grep -qx "      the target thumbv7m-none-eabi" "$work/out" && [ "$(grep -c "This is optional" "$work/out")" = 1 ] && grep -q "Building on another machine" "$work/out" && ! grep -q "add" "$work/rust.log" && [ -x "$work/r1/bin/ks-printer" ]'
 KISEKI_RUST=no KISEKI_DIR=$work/r2 KISEKI_VERSION=v1 run
-check "Rust: KISEKI_RUST=no: the note once, nothing installed" '[ "$(grep -c "this is optional" "$work/out")" = 1 ] && ! grep -q "add" "$work/rust.log"'
+check "Rust: KISEKI_RUST=no: the note once, nothing installed" '[ "$(grep -c "This is optional" "$work/out")" = 1 ] && ! grep -q "add" "$work/rust.log"'
 KISEKI_RUST=yes KISEKI_DIR=$work/r3 KISEKI_VERSION=v1 run
 check "Rust: yes: only the missing target added" \
     'grep -qx "rustup target add --toolchain $STABLE thumbv7m-none-eabi" "$work/rust.log" && ! grep -q "component add\|update\|toolchain install" "$work/rust.log" && grep -q "Rust for firmware builds is installed (toolchain $STABLE)" "$work/out" && ! grep -q "not on PATH" "$work/out"'
@@ -417,7 +531,7 @@ echo 1.90.0 >"$work/rust/version"
 sed -i '/llvm-tools/d' "$work/rust/components"
 KISEKI_YES=1 KISEKI_DIR=$work/r4 KISEKI_VERSION=v1 run
 check "Rust: KISEKI_YES=1, stable too old: updated (said so), llvm-tools added, no target" \
-    'grep -q "the toolchain $STABLE is Rust 1.90.0, older than 1.95: running rustup update $STABLE" "$work/out" && grep -qx "rustup update $STABLE" "$work/rust.log" && grep -qx "rustup component add --toolchain $STABLE llvm-tools" "$work/rust.log" && ! grep -q "target add" "$work/rust.log"'
+    'grep -q "Rust 1.95 or newer ($STABLE is 1.90.0)" "$work/out" && grep -qx "rustup update $STABLE" "$work/rust.log" && grep -qx "rustup component add --toolchain $STABLE llvm-tools" "$work/rust.log" && ! grep -q "target add" "$work/rust.log"'
 rust_all
 sed -i '/thumbv6m/d' "$work/rust/targets"
 touch "$work/rust/fail"
@@ -433,24 +547,24 @@ echo 1.97.0 >"$work/rust/version"
 sed -i '/thumbv7em/d' "$work/rust/targets"
 KISEKI_RUST=yes KISEKI_DIR=$work/r5n KISEKI_VERSION=v1 run
 check "Rust: a recent nightly is the active toolchain: the target added to it, named" \
-    'grep -qx "rustup target add --toolchain nightly-x86_64-unknown-linux-gnu thumbv7em-none-eabihf" "$work/rust.log" && grep -q "for nightly-x86_64-unknown-linux-gnu, the toolchain ks-fw builds with" "$work/out"'
+    'grep -qx "rustup target add --toolchain nightly-x86_64-unknown-linux-gnu thumbv7em-none-eabihf" "$work/rust.log" && grep -q "Missing for the toolchain nightly-x86_64-unknown-linux-gnu:" "$work/out"'
 rust_all
 echo 1.85.0-x86_64-unknown-linux-gnu >"$work/rust/active"
 echo 1.85.0 >"$work/rust/version"
 KISEKI_RUST=yes KISEKI_DIR=$work/r5p KISEKI_VERSION=v1 run && ok=1 || ok=
 check "Rust: a pinned toolchain older than 1.95: said, with the commands, nothing installed, exit 0" \
-    '[ -n "$ok" ] && grep -q "builds with the Rust toolchain 1.85.0-x86_64-unknown-linux-gnu .*Rust 1.85.0, older than 1.95: switch to stable (rustup default stable" "$work/out" && grep -q "rustup target add --toolchain stable thumbv6m" "$work/out" && ! grep -q "update\| add \|default" "$work/rust.log"'
+    '[ -n "$ok" ] && grep -q "toolchain, 1.85.0-x86_64-unknown-linux-gnu, is older than 1.95" "$work/out" && grep -q "switch to stable (rustup default stable" "$work/out" && grep -q "rustup target add --toolchain stable thumbv6m" "$work/out" && ! grep -q "update\| add \|default" "$work/rust.log"'
 rust_all
 : >"$work/rust/active"
 KISEKI_RUST=yes KISEKI_DIR=$work/r5d KISEKI_VERSION=v1 run
 check "Rust: rustup with no active toolchain: rustup default stable, then the rest on it" \
-    'grep -q "installing for firmware builds: Rust 1.95 or newer (stable), the targets" "$work/out" && grep -qx "rustup default stable" "$work/rust.log" && grep -qx "rustup target add --toolchain $STABLE thumbv6m-none-eabi thumbv7em-none-eabihf thumbv7m-none-eabi" "$work/rust.log"'
+    'grep -q "^      Rust 1.95 or newer (stable)$" "$work/out" && grep -qx "rustup default stable" "$work/rust.log" && grep -qx "rustup target add --toolchain $STABLE thumbv6m-none-eabi thumbv7em-none-eabihf thumbv7m-none-eabi" "$work/rust.log"'
 rust_all
 echo beta-x86_64-unknown-linux-gnu >"$work/rust/active"
 : >"$work/rust/version"
 KISEKI_RUST=yes KISEKI_DIR=$work/r5m KISEKI_VERSION=v1 run
 check "Rust: the active toolchain is named but not installed: installed" \
-    'grep -q "the Rust toolchain beta-x86_64-unknown-linux-gnu (not installed)" "$work/out" && grep -qx "rustup toolchain install beta-x86_64-unknown-linux-gnu" "$work/rust.log" && grep -q "target add --toolchain beta-x86_64-unknown-linux-gnu" "$work/rust.log"'
+    'grep -q "^      the toolchain beta-x86_64-unknown-linux-gnu$" "$work/out" && grep -qx "rustup toolchain install beta-x86_64-unknown-linux-gnu" "$work/rust.log" && grep -q "target add --toolchain beta-x86_64-unknown-linux-gnu" "$work/rust.log"'
 
 # No rustup at all: a PATH without rustup, cargo, rustc or cc, and a curl
 # that serves a fake rustup installer for https://sh.rustup.rs.
@@ -484,10 +598,10 @@ rust_all
 : >"$work/rust/active"
 KISEKI_RUST=no KISEKI_DIR=$work/r6 KISEKI_VERSION=v1 norust run
 check "no rustup, answer no: all of it named, the note, no download" \
-    'grep -q "needs: rustup, Rust 1.95 or newer (stable), the targets thumbv6m-none-eabi thumbv7em-none-eabihf thumbv7m-none-eabi, the llvm-tools component" "$work/out" && [ "$(grep -c "this is optional" "$work/out")" = 1 ] && ! grep -q "sh.rustup.rs\|rustup-init" "$work/rust.log" && ! grep -q "C compiler" "$work/out"'
+    '[ "$(grep -A6 "Missing:" "$work/out" | sed 1d | tr -s " " | tr -d "\n")" = " rustup Rust 1.95 or newer (stable) the target thumbv6m-none-eabi the target thumbv7em-none-eabihf the target thumbv7m-none-eabi the llvm-tools component" ] && [ "$(grep -c "This is optional" "$work/out")" = 1 ] && ! grep -q "sh.rustup.rs\|rustup-init" "$work/rust.log" && ! grep -q "C compiler" "$work/out"'
 KISEKI_DIR=$work/r7 KISEKI_VERSION=v1 norust run
 check "no rustup, no tty: the note once, no question, exit 0" \
-    '[ "$(grep -c "this is optional" "$work/out")" = 1 ] && ! grep -q "\[y/N\]" "$work/out" && ! grep -q "rustup-init" "$work/rust.log"'
+    '[ "$(grep -c "This is optional" "$work/out")" = 1 ] && ! grep -q "\[y/N\]" "$work/out" && ! grep -q "rustup-init" "$work/rust.log"'
 KISEKI_RUST=yes KISEKI_DIR=$work/r8 KISEKI_VERSION=v1 norust run
 check "no rustup, yes: the installer downloaded and run with -y, then the targets and llvm-tools" \
     'grep -q "curl .*https://sh.rustup.rs" "$work/rust.log" && grep -qx "rustup-init -y --default-toolchain stable" "$work/rust.log" && grep -qx "rustup target add --toolchain $STABLE thumbv6m-none-eabi thumbv7em-none-eabihf thumbv7m-none-eabi" "$work/rust.log" && grep -q "component add" "$work/rust.log" && grep -q "cargo is in $HOME/.cargo/bin, which is not on PATH here" "$work/out" && grep -q "C compiler (cc), not found" "$work/out"'
@@ -496,17 +610,17 @@ check "no rustup, yes: the installer downloaded and run with -y, then the target
 rust_all
 KISEKI_DIR=$work/r9 KISEKI_VERSION=v1 norust run
 check "rustup in ~/.cargo/bin only: found, nothing missing, cargo off PATH said" \
-    '! grep -q "firmware build on this computer needs" "$work/out" && grep -q "show active-toolchain" "$work/rust.log" && grep -q "cargo is in $HOME/.cargo/bin, which is not on PATH here (ks-fw runs cargo from PATH): open a new shell, or run: . \"$HOME/.cargo/env\"" "$work/out"'
+    'grep -q "Everything a firmware build needs" "$work/out" && grep -q "show active-toolchain" "$work/rust.log" && grep -q "cargo is in $HOME/.cargo/bin, which is not on PATH here" "$work/out" && grep -q "open a new shell, or run: . \"$HOME/.cargo/env\"" "$work/out"'
 rm -rf "$HOME/.cargo"
 
 # The package's bin/ on PATH in the shell profiles.
 cp "$work/profile.1" "$HOME/.profile"
 KISEKI_DIR=$work/p1 KISEKI_VERSION=v1 run
 check "PATH: another KISEKI_DIR replaces the marked line, adds none" \
-    '[ "$(grep -c "kiseki-install" "$HOME/.profile")" = 1 ] && grep -q "\"$work/p1/bin:" "$HOME/.profile" && ! grep -q "$HOME/kiseki/bin" "$HOME/.profile" && grep -q "on PATH in: $HOME/.profile;" "$work/out"'
+    '[ "$(grep -c "kiseki-install" "$HOME/.profile")" = 1 ] && grep -q "\"$work/p1/bin:" "$HOME/.profile" && ! grep -q "$HOME/kiseki/bin" "$HOME/.profile" && grep -qx "      $HOME/.profile" "$work/out"'
 cp "$HOME/.profile" "$work/profile.2"
 KISEKI_NO_MODIFY_PATH=1 KISEKI_DIR=$work/p2 KISEKI_VERSION=v1 run
-check "PATH: KISEKI_NO_MODIFY_PATH=1 leaves the profiles alone" 'cmp -s "$HOME/.profile" "$work/profile.2" && ! grep -q "on PATH" "$work/out"'
+check "PATH: KISEKI_NO_MODIFY_PATH=1 leaves the profiles alone" 'cmp -s "$HOME/.profile" "$work/profile.2" && ! grep -q "^    Added" "$work/out"'
 KISEKI_DIR="$work/p 3" KISEKI_VERSION=v1 run
 check "PATH: a directory with a space: refused with a message, installed all the same" \
     'cmp -s "$HOME/.profile" "$work/profile.2" && grep -q "not adding $work/p 3/bin to PATH" "$work/out" && [ -x "$work/p 3/bin/ks-printer" ]'
@@ -519,15 +633,15 @@ ln -s "$work/dotfiles/bashrc" "$h2/.bashrc"
 echo 'export A=1' >"$h2/.bash_profile"
 HOME=$h2 SHELL=/usr/bin/zsh ZDOTDIR=$h2/zdot KISEKI_DIR=$work/p4 KISEKI_VERSION=v1 run
 check "PATH: the existing bash files (through a symlink) and zsh's .zshenv in ZDOTDIR, no .profile" \
-    '[ -L "$h2/.bashrc" ] && [ "$(head -n 1 "$work/dotfiles/bashrc")" = "alias x=y" ] && grep -q "p4/bin" "$work/dotfiles/bashrc" && [ "$(head -n 1 "$h2/.bash_profile")" = "export A=1" ] && grep -q "p4/bin" "$h2/.bash_profile" && grep -q "p4/bin" "$h2/zdot/.zshenv" && [ ! -e "$h2/.profile" ] && [ ! -e "$h2/.zshenv" ] && grep -q "on PATH in: $h2/.bash_profile $h2/.bashrc $h2/zdot/.zshenv;" "$work/out"'
+    '[ -L "$h2/.bashrc" ] && [ "$(head -n 1 "$work/dotfiles/bashrc")" = "alias x=y" ] && grep -q "p4/bin" "$work/dotfiles/bashrc" && [ "$(head -n 1 "$h2/.bash_profile")" = "export A=1" ] && grep -q "p4/bin" "$h2/.bash_profile" && grep -q "p4/bin" "$h2/zdot/.zshenv" && [ ! -e "$h2/.profile" ] && [ ! -e "$h2/.zshenv" ] && grep -qx "      $h2/.bash_profile" "$work/out" && grep -qx "      $h2/.bashrc" "$work/out" && grep -qx "      $h2/zdot/.zshenv" "$work/out"'
 HOME=$h2 SHELL=/usr/bin/zsh ZDOTDIR=$h2/zdot KISEKI_DIR=$work/p4 KISEKI_VERSION=v1 KISEKI_FORCE=1 run
-check "PATH: a rerun changes nothing" '[ "$(grep -c kiseki-install "$work/dotfiles/bashrc")" = 1 ] && [ "$(grep -c kiseki-install "$h2/zdot/.zshenv")" = 1 ] && ! grep -q "on PATH" "$work/out"'
+check "PATH: a rerun changes nothing" '[ "$(grep -c kiseki-install "$work/dotfiles/bashrc")" = 1 ] && [ "$(grep -c kiseki-install "$h2/zdot/.zshenv")" = 1 ] && ! grep -q "^    Added" "$work/out"'
 # A profile that names the directory already (the user's own line).
 h3=$work/home3
 mkdir -p "$h3"
 echo 'PATH=$PATH:'"$work/p5/bin" >"$h3/.profile"
 HOME=$h3 KISEKI_DIR=$work/p5 KISEKI_VERSION=v1 run
-check "PATH: a profile that names it already is left alone" '[ "$(wc -l <"$h3/.profile")" = 1 ] && ! grep -q "on PATH" "$work/out"'
+check "PATH: a profile that names it already is left alone" '[ "$(wc -l <"$h3/.profile")" = 1 ] && ! grep -q "^    Added" "$work/out"'
 
 [ "$fails" = 0 ] || { echo "test-install: $fails failed"; exit 1; }
 echo "test-install: all passed"

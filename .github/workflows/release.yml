@@ -146,6 +146,11 @@ jobs:
           pattern: package-*
           merge-multiple: true
           path: packages
+      # scripts/install.sh refuses a package that is not listed here.
+      - name: List the packages' SHA-256
+        run: |
+          cd packages
+          sha256sum kiseki-*.tar.gz | tee SHA256SUMS
       - name: Attach the packages to the release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -154,4 +159,4 @@ jobs:
         run: |
           gh release view "$TAG" >/dev/null 2>&1 ||
             gh release create "$TAG" --verify-tag --title "$TAG" --generate-notes
-          gh release upload "$TAG" packages/*.tar.gz --clobber
+          gh release upload "$TAG" packages/*.tar.gz packages/SHA256SUMS --clobber

@@ -21,17 +21,23 @@ which it leaves alone.
 Environment:
   KISEKI_VERSION   release tag to install (default: the latest release)
   KISEKI_DIR       install directory (default: ~/kiseki)
-  KISEKI_SERVICE   yes|no: install the systemd user unit, without asking
+  KISEKI_SERVICE   yes|no: install and enable the systemd user service, or
+                   neither, without asking
   KISEKI_RUST      yes|no: install what a firmware build on this computer
                    needs (rustup, Rust, targets), without asking
-  KISEKI_YES=1     answer every question yes
+  KISEKI_YES=1     answer every question yes (a service you disabled stays so)
   KISEKI_FORCE=1   reinstall the version that is already installed
   KISEKI_NO_MODIFY_PATH=1
                    leave the shell profiles alone (by default the
                    package's bin/ is put on PATH in ~/.profile,
                    ~/.bash_profile, ~/.bashrc and, for zsh, ~/.zshenv)
   KISEKI_BASE      URL of the directory that holds <tag>/<package>
+                   and <tag>/SHA256SUMS
                    (default: https://github.com/vvuk/kiseki/releases/download)
+  NO_COLOR=1       no colours
+
+The package's SHA-256 is checked before it is unpacked; a package without
+a known one is not installed.
 
 Without a terminal every question is answered no. A printer config is
 created (empty) at ~/.config/kiseki/printer.kdl when there is none. An
@@ -42,63 +48,130 @@ EOF
 
 # State the EXIT trap needs (main's locals are gone when it runs on a
 # normal return).
-G_TMP= G_DIED= G_RESTART= G_SYSCTL= G_SWAP= G_DIR= G_PREV= G_RUST=
+G_TMP= G_DIED= G_RESTART= G_SYSCTL= G_SWAP= G_DIR= G_PREV= G_INSTALLED=
 
-die() { echo "install: $*" >&2; G_DIED=1; exit 1; }
-say() { echo "$*"; }
+# Colours, for stdout, stderr and the questions apart: only on a terminal,
+# never with NO_COLOR (docs/development.md, the CLI messages).
+BOLD= GREEN= CYAN= OFF= E_RED= E_YELLOW= E_OFF= Q_BOLD= Q_OFF=
+colours() {
+    [ -z "${NO_COLOR:-}" ] && [ "${TERM:-dumb}" != dumb ] || return 0
+    local e
+    e=$(printf '\033')
+    Q_BOLD="$e[1m" Q_OFF="$e[0m"
+    if [ -t 1 ]; then BOLD="$e[1m" GREEN="$e[32m" CYAN="$e[36m" OFF="$e[0m"; fi
+    if [ -t 2 ]; then E_RED="$e[1;31m" E_YELLOW="$e[1;33m" E_OFF="$e[0m"; fi
+}
 
-# Runs on every exit, also after INT, HUP and TERM: undoes a half-done
+# step TITLE: a new phase. say: a line in it. good: one that went well.
+# warn MESSAGE [HELP], fail MESSAGE [HELP]: on stderr.
+# die MESSAGE [HELP]: fail, and exit.
+step() { printf '\n%s==>%s %s%s%s\n' "$CYAN" "$OFF" "$BOLD" "$1" "$OFF"; }
+say() { printf '    %s\n' "$*"; }
+good() { printf '    %s%s%s\n' "$GREEN" "$*" "$OFF"; }
+help_line() { [ -z "$1" ] || printf '  help: %s\n' "$1" >&2; }
+warn() { printf '%swarning:%s %s\n' "$E_YELLOW" "$E_OFF" "$1" >&2; help_line "${2:-}"; }
+fail() { printf '%serror:%s %s\n' "$E_RED" "$E_OFF" "$1" >&2; help_line "${2:-}"; }
+die() { fail "$@"; G_DIED=1; exit 1; }
+
+# Runs on every exit, also after INT, HUP, TERM and PIPE: undoes a half-done
 # swap, starts the service again if the installer stopped it and did not
 # get as far as starting it, removes the temp dir.
 finish() {
     local rc=$?
     trap - EXIT
+    # The terminal or the reader of the output may be gone: no failed
+    # message and no second signal ends this before the service is started.
+    set +e
+    trap '' INT HUP TERM PIPE
     if [ -n "$G_SWAP" ] && [ ! -e "$G_DIR" ] && [ -e "$G_PREV" ]; then
-        mv "$G_PREV" "$G_DIR" && echo "install: interrupted: the old tree is back in $G_DIR" >&2
+        mv "$G_PREV" "$G_DIR" && warn "interrupted: the old install is back in $G_DIR"
     fi
     [ -z "$G_TMP" ] || rm -rf "$G_TMP"
-    if [ "$rc" != 0 ] && [ -n "$G_RUST" ]; then
-        echo "install: the Rust step was interrupted; Kiseki itself is installed" >&2
-    elif [ "$rc" != 0 ] && [ -z "$G_DIED" ]; then
-        echo "install: failed (exit status $rc); see the message above" >&2
+    if [ "$rc" != 0 ] && [ -z "$G_DIED" ]; then
+        if [ -n "$G_INSTALLED" ]; then
+            fail "stopped before the end (exit status $rc); Kiseki itself is installed" "to run every step again, set KISEKI_FORCE=1"
+        else
+            fail "the install failed (exit status $rc)"
+        fi
     fi
     if [ -n "$G_RESTART" ] && [ "$rc" != 0 ]; then
-        echo "install: starting the kiseki service again" >&2
+        echo "Starting the kiseki service again" >&2
         "$G_SYSCTL" --user start kiseki.service ||
-            echo "install: cannot start it: run systemctl --user start kiseki" >&2
+            warn "cannot start the service" "systemctl --user start kiseki"
     fi
     exit "$rc"
 }
 
-# The SHA-256 of a file (sha256sum on Linux, shasum on macOS).
+# The SHA-256 of a file (sha256sum on Linux, shasum on macOS). From stdin:
+# for a name with a backslash sha256sum puts one before the hash.
 sha256_of() {
     if command -v sha256sum >/dev/null 2>&1; then
-        sha256sum "$1" | cut -d' ' -f1
+        sha256sum <"$1" | cut -d' ' -f1
     else
-        shasum -a 256 "$1" | cut -d' ' -f1
+        shasum -a 256 <"$1" | cut -d' ' -f1
     fi
 }
 
-# listed_hash LIST PATH: the hash CONFIGS.sha256 lists for PATH.
+# listed_hash LIST PATH: the hash a sha256sum list has for PATH.
 listed_hash() {
     [ -f "$1" ] || return 0
     awk -v p="$2" '{ h = $1; sub(/^[^ ]+  /, ""); if ($0 == p) { print h; exit } }' "$1"
 }
 
-# Fetch URL to FILE (or stdout when FILE is -).
+# fetch URL FILE [progress]: curl never follows an https URL to
+# another protocol. "progress" shows a bar on a terminal.
 fetch() {
+    local url=$1 file=$2 bar=${3:-}
     if command -v curl >/dev/null 2>&1; then
-        curl -fsSL -o "$2" "$1"
+        if [ -n "$bar" ] && [ -t 2 ]; then set -- -fL --progress-bar; else set -- -fsSL; fi
+        case $url in https://*) set -- "$@" --proto '=https' --tlsv1.2 ;; esac
+        curl "$@" -o "$file" "$url"
     else
-        wget -q -O "$2" "$1"
+        wget -q -O "$file" "$url"
     fi
+}
+
+# known_hash PACKAGE: the SHA-256 of the packages released before releases
+# had a SHA256SUMS file. Later ones are not added here.
+known_hash() {
+    case $1 in
+    kiseki-v0.2.0-x86_64-unknown-linux-gnu.2.31.tar.gz) echo 0eceb6a7df7a656c081bf6e5eafa779ae57e0af183a6596545805c57409efff9 ;;
+    kiseki-v0.2.0-aarch64-unknown-linux-gnu.2.31.tar.gz) echo 69a269edec3da6c0d687820a1f337a404c70f1d35dcd170b199e659fef884599 ;;
+    kiseki-v0.2.0-aarch64-apple-darwin.tar.gz) echo 9421bbfb9315c8b4da46b496dc7bac7959758af764711a7c31a5bd328f5d3730 ;;
+    kiseki-v0.0.1-x86_64-unknown-linux-gnu.2.31.tar.gz) echo 1e4b45e987d0be8240aa675f2bfecb1be20cc97b3551d50990441370669f62c1 ;;
+    kiseki-v0.0.1-aarch64-unknown-linux-gnu.2.31.tar.gz) echo 8912096b33dcd6b8055ad39ac69ee0a525387ef8c81cf5b00dd5421dbb8b9c36 ;;
+    kiseki-v0.0.1-aarch64-apple-darwin.tar.gz) echo bdfe05aeac04b7cde99a6796d07ead69b21dd9148a822bc7231521a596d8a109 ;;
+    esac
+}
+
+# download URL PACKAGE TMP: the package in TMP/pkg.tar.gz, its SHA-256
+# checked against known_hash or the SHA256SUMS beside it. Dies without a
+# hash to check, or on another one.
+download() {
+    local url=$1 asset=$2 tmp=$3 want got
+    want=$(known_hash "$asset")
+    if [ -z "$want" ]; then
+        fetch "$url/SHA256SUMS" "$tmp/SHA256SUMS" ||
+            die "cannot download the release's SHA256SUMS" "check the network and the release name; nothing was changed"
+        want=$(listed_hash "$tmp/SHA256SUMS" "$asset")
+    fi
+    case $want in *[!0-9a-f]*) want= ;; esac
+    [ "${#want}" = 64 ] || die "SHA256SUMS has no SHA-256 for $asset; nothing was changed"
+    say "$asset"
+    fetch "$url/$asset" "$tmp/pkg.tar.gz" progress || die "download failed; nothing was changed"
+    got=$(sha256_of "$tmp/pkg.tar.gz")
+    if [ "$got" != "$want" ]; then
+        printf '  expected %s\n  received %s\n' "$want" "$got" >&2
+        die "the package's SHA-256 is wrong; nothing was changed" "run the installer again; if it repeats, report it and do not use the file"
+    fi
+    good "SHA-256 verified"
 }
 
 # The tag the latest release redirects to.
 latest_tag() {
     local url=https://github.com/vvuk/kiseki/releases/latest loc
     if command -v curl >/dev/null 2>&1; then
-        loc=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "$url") || return 1
+        loc=$(curl -fsSLI --proto '=https' --tlsv1.2 -o /dev/null -w '%{url_effective}' "$url") || return 1
     else
         loc=$(wget -S --spider --max-redirect=0 "$url" 2>&1 | sed -n 's/^ *[Ll]ocation: *//p' | tr -d '\r') || true
     fi
@@ -116,7 +189,7 @@ ask() {
     local a
     [ "${KISEKI_YES:-}" = 1 ] && return 0
     if ! have_tty; then return 1; fi
-    printf 'install: %s [y/N] ' "$1" >/dev/tty
+    printf '    %s%s%s [y/N] ' "$Q_BOLD" "$1" "$Q_OFF" >/dev/tty
     read -r a </dev/tty || return 1
     case $a in y | Y | yes | YES) return 0 ;; *) return 1 ;; esac
 }
@@ -209,14 +282,16 @@ cfg_is_empty() {
 # the login shell is zsh or the file exists. A marked line for another
 # directory is replaced; a profile that names DIR/bin already is left as
 # it is. Appends and in-place rewrites only: a symlinked profile is
-# written through. KISEKI_NO_MODIFY_PATH=1 skips it. Never fails.
+# written through. KISEKI_NO_MODIFY_PATH=1 skips it. Sets path_changed
+# (main's) when it wrote one. Never fails.
 PATH_MARK="# kiseki-install: the Kiseki package's programs on PATH"
 path_step() {
     local bin=$1/bin tmp=$2 f files= changed= line
     [ "${KISEKI_NO_MODIFY_PATH:-}" != 1 ] || return 0
+    step "Setting up PATH"
     case $bin in
     *[!A-Za-z0-9._/+@,-]*)
-        say "not adding $bin to PATH in your shell profile: its name has characters that are special to the shell; add it yourself"
+        warn "not adding $bin to PATH: the name has characters special to the shell" "add it to your shell profile yourself"
         return 0
         ;;
     esac
@@ -237,7 +312,7 @@ path_step() {
             # Ours: the same line once, or rewritten in place.
             if [ "$(grep -cF -- "$PATH_MARK" "$f")" = 1 ] && grep -qxF -- "$line" "$f"; then continue; fi
             awk -v m="$PATH_MARK" -v l="$line" 'index($0, m) { if (!d) print l; d = 1; next } { print }' "$f" >"$tmp/profile" &&
-                cat "$tmp/profile" >"$f" || { echo "install: warning: cannot update $f" >&2; continue; }
+                cat "$tmp/profile" >"$f" || { warn "cannot update $f"; continue; }
         elif [ -f "$f" ] && awk -v b="$bin" '{
                 s = $0
                 while ((i = index(s, b)) > 0) {
@@ -248,17 +323,16 @@ path_step() {
             continue
         else
             { if [ -s "$f" ] && [ -n "$(tail -c 1 "$f")" ]; then echo; fi; printf '%s\n' "$line"; } >>"$f" ||
-                { echo "install: warning: cannot write $f" >&2; continue; }
+                { warn "cannot write $f"; continue; }
         fi
-        changed="$changed $f"
+        [ -n "$changed" ] || say "Added $bin in:"
+        changed=1
+        say "  $f"
     done <<EOF
 $files
 EOF
-    if [ -n "$changed" ]; then
-        f=${changed# }
-        say "added $bin on PATH in:$changed"
-        say "  open a new shell (or run: . ${f%% *}) to run ks-printer, ks-fw and ks by name"
-    fi
+    path_changed=$changed
+    [ -n "$changed" ] || say "Your shell profiles already have $bin"
     return 0
 }
 
@@ -271,27 +345,26 @@ RUST_TARGETS="thumbv6m-none-eabi thumbv7em-none-eabihf thumbv7m-none-eabi"
 version_ge() { [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -n 1)" = "$2" ]; }
 
 rust_note() {
-    say "Firmware builds can take more than 10 minutes on small computers."
     say ""
-    say "It's possible to say no here and then build the firmware on a Linux"
-    say "or macOS machine using Kiseki's remote-build mechanism."
-    say "See section 5 in the user manual (Flashing) for more information."
-    echo ""
+    say "This is optional. A build can take over 10 minutes on a small computer;"
+    say "firmware can also be built on another one (user guide, chapter 4a,"
+    say "\"Building on another machine\")."
 }
 
 # rust_manual TC: the commands that finish the Rust step by hand for the
 # toolchain TC.
 rust_manual() {
-    echo "install:   rustup toolchain install $1   (or: rustup update $1)" >&2
-    echo "install:   rustup target add --toolchain $1 $RUST_TARGETS" >&2
-    echo "install:   rustup component add --toolchain $1 llvm-tools" >&2
+    echo "    rustup toolchain install $1   (or: rustup update $1)" >&2
+    echo "    rustup target add --toolchain $1 $RUST_TARGETS" >&2
+    echo "    rustup component add --toolchain $1 llvm-tools" >&2
 }
 
 # rust_failed WHAT RUSTUP TC: a failed Rust step, and the commands that
 # finish it by hand. The install itself is done: not an install failure.
 rust_failed() {
-    echo "install: $1 failed; Kiseki itself is installed. To finish the Rust step by hand:" >&2
-    [ -n "$2" ] || echo "install:   curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh" >&2
+    warn "$1 failed; Kiseki itself is installed"
+    echo "  To finish the Rust step by hand:" >&2
+    [ -n "$2" ] || echo "    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh" >&2
     rust_manual "${3:-stable}"
 }
 
@@ -313,9 +386,10 @@ active_toolchain() {
 # in the package's fw/), and the offer to install it (KISEKI_RUST, else
 # KISEKI_YES or the question). Never sudo. Always returns 0.
 rust_step() {
-    local tmp=$1 fw=$2 rustup= tc= v= have= t targets= comp= notc= old= pinned= what= declined=
+    local tmp=$1 fw=$2 nl=$'\n' rustup= tc= v= have= t targets= comp= notc= old= pinned= what= declined=
     local home=${CARGO_HOME:-$HOME/.cargo}
     [ -d "$fw" ] || fw=$(dirname "$fw")
+    step "Checking Rust, for building firmware on this computer"
     # A fresh rustup is not on this shell's PATH yet.
     if command -v rustup >/dev/null 2>&1; then rustup=$(command -v rustup)
     elif [ -x "$home/bin/rustup" ]; then rustup=$home/bin/rustup
@@ -343,57 +417,47 @@ rust_step() {
     fi
     if [ -n "$pinned" ]; then
         # Not a channel an update brings to $RUST_MIN: the user chooses.
-        say "Kiseki builds with the Rust toolchain $tc (rustup's active toolchain in $fw)"
-        say "  which is Rust ${v:-of unknown version}, older than $RUST_MIN"
-        say "Switch to stable (rustup default stable, or remove the override that selects $tc)"
-        say "then run:"
+        warn "the active Rust toolchain, $tc, is older than $RUST_MIN" "switch to stable (rustup default stable, or remove the override), then run:"
         rust_manual stable
         declined=1
     else
-        [ -n "$rustup" ] || what="rustup, "
-        if [ -n "$notc" ] && [ -z "$tc" ]; then what="${what}Rust $RUST_MIN or newer (stable), "
-        elif [ -n "$notc" ]; then what="${what}the Rust toolchain $tc (not installed), "
+        # One line per missing part.
+        [ -n "$rustup" ] || what="rustup$nl"
+        if [ -n "$notc" ] && [ -z "$tc" ]; then what="${what}Rust $RUST_MIN or newer (stable)$nl"
+        elif [ -n "$notc" ]; then what="${what}the toolchain $tc$nl"
         fi
-        [ -z "$old" ] || what="${what}Rust $RUST_MIN or newer (the toolchain $tc is ${v:-of unknown version}), "
-        [ -z "$targets" ] || what="${what}the targets${targets}, "
-        [ -z "$comp" ] || what="${what}the llvm-tools component, "
-        what=${what%, }
+        [ -z "$old" ] || what="${what}Rust $RUST_MIN or newer ($tc is ${v:-of unknown version})$nl"
+        for t in $targets; do what="${what}the target $t$nl"; done
+        [ -z "$comp" ] || what="${what}the llvm-tools component$nl"
+        [ -n "$what" ] || good "Everything a firmware build needs from Rust is installed"
     fi
     if [ -n "$what" ]; then
-        local go= noted=
+        local go=
+        say "Missing${tc:+ for the toolchain $tc}:"
+        while IFS= read -r t; do say "  $t"; done <<<"${what%"$nl"}"
         case ${KISEKI_RUST:-} in
         yes) go=1 ;;
-        no) ;;
+        no) rust_note ;;
         *)
-            if [ "${KISEKI_YES:-}" = 1 ]; then
-                go=1
-            elif have_tty; then
-                echo ""
-                say "Kiseki requires a Rust toolchain to be available. One or more components are missing:"
-                say "${what}"
-                echo ""
-                rust_note
-                noted=1
-                ask "install now via rustup (into your home directory, no sudo)?" && go=1
-            fi
+            rust_note
+            if ask "Install these now with rustup, into your home directory?"; then go=1; fi
             ;;
         esac
         if [ -z "$go" ]; then
-            [ -n "$noted" ] || { say "a firmware build on this computer needs: $what"; rust_note; }
+            say "Not installed. To be asked again, run the installer with KISEKI_FORCE=1"
             declined=1
         else
             rust_install || declined=1
         fi
     fi
     if ! command -v cargo >/dev/null 2>&1 && [ -x "$home/bin/cargo" ]; then
-        say "cargo is in $home/bin, which is not on PATH here (ks-fw runs cargo from PATH): open a new shell, or run: . \"$home/env\" (and add that line to your shell profile if a new shell does not have it)"
+        warn "cargo is in $home/bin, which is not on PATH here" "open a new shell, or run: . \"$home/env\""
     fi
     if [ -z "$declined" ] && ! command -v cc >/dev/null 2>&1; then
-        if [ "$(uname -s)" = Darwin ]; then
-            say "a firmware build also needs a C compiler (cc), not found here: install it (xcode-select --install)"
-        else
-            say "a firmware build also needs a C compiler (cc), not found here: install it (apt install build-essential, or your distribution's gcc)"
+        if [ "$(uname -s)" = Darwin ]; then t="xcode-select --install"
+        else t="apt install build-essential, or your distribution's gcc"
         fi
+        warn "a firmware build also needs a C compiler (cc), not found here" "$t"
     fi
     return 0
 }
@@ -401,9 +465,8 @@ rust_step() {
 # rust_install: rust_step's installing part, on its locals. Fails (after
 # saying what and how to finish by hand) when a step fails.
 rust_install() {
-    say "installing for firmware builds: $what"
     if [ -z "$rustup" ]; then
-        say "downloading the rustup installer (https://sh.rustup.rs)"
+        say "Downloading the rustup installer from https://sh.rustup.rs"
         fetch https://sh.rustup.rs "$tmp/rustup-init.sh" || { rust_failed "downloading the rustup installer" ""; return 1; }
         sh "$tmp/rustup-init.sh" -y --default-toolchain stable || { rust_failed "the rustup installer" ""; return 1; }
         rustup=$home/bin/rustup
@@ -411,14 +474,14 @@ rust_install() {
         tc=$(active_toolchain "$rustup" "$fw" "$tmp/toolchain.err") || tc=
         case $tc in '' | *" missing") tc=stable ;; esac
     elif [ -n "$notc" ] && [ -z "$tc" ]; then
-        say "no Rust toolchain is active: running rustup default stable"
+        say "Running rustup default stable"
         "$rustup" default stable || { rust_failed "rustup default stable" "$rustup" stable; return 1; }
         tc=$(active_toolchain "$rustup" "$fw" "$tmp/toolchain.err") || tc=
         case $tc in '' | *" missing") tc=stable ;; esac
     elif [ -n "$notc" ]; then
         "$rustup" toolchain install "$tc" || { rust_failed "rustup toolchain install $tc" "$rustup" "$tc"; return 1; }
     elif [ -n "$old" ]; then
-        say "the toolchain $tc is Rust ${v:-of unknown version}, older than $RUST_MIN: running rustup update $tc"
+        say "Running rustup update $tc"
         "$rustup" update "$tc" || { rust_failed "rustup update $tc" "$rustup" "$tc"; return 1; }
     fi
     if [ -n "$targets" ]; then
@@ -428,7 +491,7 @@ rust_install() {
     if [ -n "$comp" ]; then
         "$rustup" component add --toolchain "$tc" llvm-tools || { rust_failed "rustup component add llvm-tools" "$rustup" "$tc"; return 1; }
     fi
-    say "Rust for firmware builds is installed (toolchain $tc)"
+    good "Rust for firmware builds is installed (toolchain $tc)"
 }
 
 main() {
@@ -438,10 +501,15 @@ main() {
     *) usage >&2; return 2 ;;
     esac
 
+    colours
+    printf '%sKiseki installer%s\n' "$BOLD" "$OFF"
     [ -n "${HOME:-}" ] || die "HOME is not set"
     case ${KISEKI_RUST:-} in '' | yes | no) ;; *) die "KISEKI_RUST is yes or no" ;; esac
+    case ${KISEKI_SERVICE:-} in '' | yes | no) ;; *) die "KISEKI_SERVICE is yes or no" ;; esac
     command -v curl >/dev/null 2>&1 || command -v wget >/dev/null 2>&1 ||
-        die "needs curl or wget"
+        die "curl or wget is needed"
+    command -v sha256sum >/dev/null 2>&1 || command -v shasum >/dev/null 2>&1 ||
+        die "sha256sum or shasum is needed, to check the download"
     local os arch target
     os=$(uname -s) arch=$(uname -m)
     case $os-$arch in
@@ -454,15 +522,19 @@ main() {
         local g
         g=$(getconf GNU_LIBC_VERSION 2>/dev/null | sed -n 's/^glibc //p') || g=
         if [ -z "$g" ]; then
-            echo "install: warning: this is not glibc (musl?); the programs are built for glibc 2.31 or newer and may not run" >&2
+            warn "this is not glibc: the programs need glibc 2.31 or newer and may not run"
         elif [ "$(printf '%s\n2.31\n' "$g" | sort -V | head -n 1)" != 2.31 ]; then
-            echo "install: warning: glibc $g is older than 2.31; the programs may not run" >&2
+            warn "glibc $g is older than 2.31: the programs may not run"
         fi
+    fi
+
+    if [ "$(id -u)" = 0 ]; then
+        warn "running as root, which Kiseki does not need" "run the installer as the user who will run the printer"
     fi
 
     local tag=${KISEKI_VERSION:-}
     if [ -z "$tag" ]; then
-        tag=$(latest_tag) || die "cannot find the latest release (set KISEKI_VERSION)"
+        tag=$(latest_tag) || die "cannot find the latest release" "check the network, or set KISEKI_VERSION"
     fi
     case $tag in '' | *[!A-Za-z0-9._+-]*) die "bad version: $tag" ;; esac
     local dir=${KISEKI_DIR:-$HOME/kiseki}
@@ -477,20 +549,25 @@ main() {
     local old_id=
     if [ -e "$dir" ] || [ -L "$dir" ]; then
         if [ -L "$dir" ] || [ ! -f "$dir/RELEASE" ] || [ ! -f "$dir/bin/ks-printer" ]; then
-            die "$dir exists and is not a Kiseki release package install (a deploy tree or checkout?); left untouched"
+            die "$dir exists and is not a Kiseki release install; nothing was changed" "install somewhere else with KISEKI_DIR"
         fi
         old_id=$(release_field "$dir/RELEASE" id)
         if [ "$old_id" = "$tag" ] && [ "${KISEKI_FORCE:-}" != 1 ]; then
-            say "$tag is already installed in $dir (KISEKI_FORCE=1 reinstalls)"
+            good "$tag is already installed in $dir"
+            say "To install it again, run the installer with KISEKI_FORCE=1"
             return 0
         fi
         # An upgrade replaces $prev: only if it is one of ours.
         if [ -e "$prev" ] || [ -L "$prev" ]; then
             if [ -L "$prev" ] || [ ! -f "$prev/RELEASE" ] || [ ! -f "$prev/bin/ks-printer" ]; then
-                die "$prev exists and is not a Kiseki release install; an upgrade would replace it. Move it away and run again; nothing was changed"
+                die "$prev exists and is not a Kiseki release install; nothing was changed" "an upgrade would replace it: move it away and run again"
             fi
         fi
     fi
+
+    say "release    $BOLD$tag$OFF"
+    say "directory  $BOLD$dir$OFF"
+    if [ -n "$old_id" ]; then say "replaces   $old_id"; fi
 
     mkdir -p "$parent"
     local tmp asset
@@ -500,10 +577,10 @@ main() {
     trap 'exit 130' INT
     trap 'exit 129' HUP
     trap 'exit 143' TERM
+    trap 'exit 141' PIPE
     asset=kiseki-$tag-$target.tar.gz
-    say "downloading $asset"
-    fetch "${KISEKI_BASE:-https://github.com/vvuk/kiseki/releases/download}/$tag/$asset" "$tmp/pkg.tar.gz" ||
-        die "download failed"
+    step "Downloading"
+    download "${KISEKI_BASE:-https://github.com/vvuk/kiseki/releases/download}/$tag" "$asset" "$tmp"
 
     # Only kiseki/..., nothing absolute, no "..".
     local list m
@@ -515,7 +592,8 @@ main() {
         esac
         case /$m/ in */../*) die "bad package: member with '..': $m" ;; esac
     done <<<"$list"
-    tar -xzf "$tmp/pkg.tar.gz" -C "$tmp" || die "unpacking failed"
+    # -o: as root too, the files belong to who runs this.
+    tar -xzof "$tmp/pkg.tar.gz" -C "$tmp" || die "unpacking failed"
     local new=$tmp/kiseki
     [ -f "$new/RELEASE" ] && [ -x "$new/bin/ks-printer" ] && [ ! -L "$new/RELEASE" ] ||
         die "bad package: no kiseki/RELEASE or bin/ks-printer"
@@ -524,27 +602,30 @@ main() {
         die "bad package: RELEASE does not say $tag, $target"
 
     # A running service: stopping it cancels a print.
-    local sysctl=${KISEKI_SYSTEMCTL:-systemctl} have_sd= rc=0
+    step "Installing"
+    local sysctl=${KISEKI_SYSTEMCTL:-systemctl} have_sd= sd_rc=0
     G_SYSCTL=$sysctl
     if [ "$os" = Linux ] && command -v "$sysctl" >/dev/null 2>&1; then
         # is-active: 0 active, 3 inactive (4: no such unit); anything else
         # is no reachable user manager (no session bus: ssh without a
         # login session, sudo).
-        "$sysctl" --user is-active --quiet kiseki.service 2>/dev/null || rc=$?
-        case $rc in
+        "$sysctl" --user is-active --quiet kiseki.service 2>/dev/null || sd_rc=$?
+        case $sd_rc in
         0)
             have_sd=1
-            ask "the kiseki service is running; stop it (this cancels a print)?" ||
-                die "the kiseki service is running; stop it, or answer yes (KISEKI_YES=1), and run again"
-            "$sysctl" --user stop kiseki.service || die "cannot stop the kiseki service"
+            say "The kiseki service is running. Stopping it cancels a print."
+            ask "Stop it for the upgrade?" ||
+                die "the kiseki service is running; nothing was changed" "stop it, or answer yes (KISEKI_YES=1), and run again"
+            # Set first: an interrupted or failed stop may still stop it.
             G_RESTART=1
+            "$sysctl" --user stop kiseki.service || die "cannot stop the kiseki service"
             ;;
         3 | 4) have_sd=1 ;;
-        *) echo "install: warning: cannot talk to the systemd user manager (no session bus? try XDG_RUNTIME_DIR=/run/user/\$(id -u)); the service steps are skipped" >&2 ;;
+        *) warn "cannot reach the systemd user manager: the service is skipped" "log in as this user, or try XDG_RUNTIME_DIR=/run/user/\$(id -u)" ;;
         esac
     fi
     if command -v pgrep >/dev/null 2>&1 && pgrep -u "$(id -u)" -f '/bin/ks-printer serve' >/dev/null 2>&1; then
-        echo "install: warning: a ks-printer serve is running that this script did not stop (started by hand?); it keeps running the old programs" >&2
+        warn "a ks-printer serve started by hand is still running the old programs" "stop it and start it again"
     fi
 
     if [ -n "$old_id" ]; then
@@ -561,15 +642,17 @@ main() {
         mv "$dir" "$prev" || die "cannot move $dir to $prev"
         mv "$new" "$dir" || { mv "$prev" "$dir"; die "cannot move the new tree in; old one restored"; }
         G_SWAP=
-        say "upgraded ${old_id:-?} -> $tag; the old tree is $prev (it is replaced by the next upgrade)"
+        good "Upgraded $old_id to $tag"
+        say "The old install is in $prev until the next upgrade"
         if [ -s "$tmp/edited" ]; then
-            say "configs you changed were kept; the release's copies are beside them:"
-            sed 's/^/install:   /' "$tmp/edited"
+            say "Configs you changed were kept. The release's copies are beside them:"
+            sed 's/^/      /' "$tmp/edited"
         fi
     else
         mv "$new" "$dir"
-        say "Installed Kiseki $tag in $dir"
+        good "Installed Kiseki $tag"
     fi
+    G_INSTALLED=1
 
     # The printer config the programs find by default (ks-printer's
     # lookup, kiseki_config::lookup): an empty one when there is none, on
@@ -583,25 +666,43 @@ main() {
     if [ ! -e "$cfg" ] && [ ! -L "$cfg" ]; then
         if write_stub "$cfg" "$dir"; then
             empty=1
-            say "created an empty printer config, $cfg: configure your printer in it before the printer runs (the file says how; check it with $dir/bin/ks-printer check)"
+            say "Created an empty printer config: $cfg"
         else
-            echo "install: warning: cannot create $cfg; write your printer config there" >&2
+            warn "cannot create $cfg" "write your printer config there"
         fi
     elif cfg_is_empty "$cfg"; then
         empty=1
-        say "the printer config $cfg has no printer in it yet: configure your printer in it"
+        say "The printer config has no printer in it yet: $cfg"
     fi
 
-    echo ""
+    local path_changed=
     path_step "$dir" "$tmp"
+    service_step
 
     # The Rust step comes last: a long download cannot leave the rest
     # undone.
+    rust_step "$tmp" "$dir/fw"
+
+    step "Done"
+    good "Kiseki $tag is installed in $dir"
+    if [ -n "$path_changed" ]; then say "Open a new shell, so that it finds the programs"; fi
+    if [ -n "$empty" ]; then
+        say "Add your printer to $cfg"
+        say "Then check it: $dir/bin/ks-printer check"
+    fi
+    return 0
+}
+
+# service_step: installs the systemd user unit, then enables it, each after
+# its own question (KISEKI_SERVICE answers both), and starts a service that
+# was stopped for the upgrade. On main's locals.
+service_step() {
+    step "Setting up the service"
     if [ -z "$have_sd" ]; then
-        [ "$os" = Linux ] || say "no systemd here: start $dir/bin/ks-printer serve yourself"
-        [ "$os" != Linux ] || [ "$rc" != 0 ] || say "systemctl not found: no service installed"
-        G_RUST=1
-        rust_step "$tmp" "$dir/fw"
+        if [ "$sd_rc" != 0 ]; then say "Skipped"
+        else say "Skipped: there is no systemd here"
+        fi
+        say "To run the printer: $dir/bin/ks-printer serve"
         return 0
     fi
     local unit data
@@ -617,28 +718,19 @@ main() {
     unit=$cfgdir/systemd/user/kiseki.service
     # An existing unit (file or symlink, this script's or not) is never
     # rewritten, like printer.kdl: an upgrade keeps it as it is.
-    local want= have_unit=
+    local have_unit= new_unit= state= ready= enabled=
+    if [ -z "$empty" ] && [ -f "$cfg" ]; then ready=1; fi
     if [ -e "$unit" ] || [ -L "$unit" ]; then
         have_unit=1
-        say "kept the existing systemd unit $unit as it is (remove it to have the next install write a new one)"
+        say "Kept the existing unit: $unit"
+    elif [ -z "${KISEKI_SERVICE:-}" ] && [ -z "$G_RESTART" ]; then
+        say "A systemd user service can run the printer in the background."
     fi
-    case ${KISEKI_SERVICE:-} in
-    yes) want=1 ;;
-    no) ;;
-    '') if [ -z "$G_RESTART" ] && [ -z "$have_unit" ]; then
-            say "Kiseki can be installed to automatically start on boot."
-            if [ -n "$empty" ]; then
-                ask "install the systemd user unit (you start it once your printer is configured)?" && want=1
-            else
-                ask "install and start the systemd user unit?" && want=1
-            fi
-        fi ;;
-    *) die "KISEKI_SERVICE is yes or no" ;;
-    esac
-    if [ -n "$want" ]; then
-        if [ -z "$have_unit" ]; then
+    if [ -z "$have_unit" ]; then
+        if [ "${KISEKI_SERVICE:-}" = yes ] ||
+            { [ -z "${KISEKI_SERVICE:-}" ] && [ -z "$G_RESTART" ] && ask "Install the service?"; }; then
             case $dir$cfg$data in
-            *[[:space:]%\$\\\"\']*) die "the unit cannot name $dir, $cfg or $data (white space, % \$ \\ \" ' are special to systemd)" ;;
+            *[[:space:]%\$\\\"\']*) die "Kiseki is installed, but the service cannot be: a path has white space or one of % \$ \\ \" '" "the paths are $dir, $cfg and $data" ;;
             esac
             mkdir -p "$(dirname "$unit")"
             cat >"$unit" <<EOF
@@ -673,30 +765,83 @@ LimitRTPRIO=50
 WantedBy=default.target
 EOF
             "$sysctl" --user daemon-reload
+            have_unit=1 new_unit=1
+            good "Installed $unit"
+        elif [ -z "$G_RESTART" ]; then
+            say "Not installed. To be asked again, run the installer with KISEKI_FORCE=1"
         fi
-        if [ -z "$empty" ] && [ -f "$cfg" ]; then
-            "$sysctl" --user enable --now kiseki.service
-            G_RESTART=
-            say "service enabled and started"
+    fi
+
+    if [ -n "$have_unit" ] && [ "${KISEKI_SERVICE:-}" != no ]; then
+        if [ "${KISEKI_SERVICE:-}" = yes ]; then
+            enabled=1
+        elif [ -n "$G_RESTART" ]; then
+            : # in use as it is: started again below
         else
-            "$sysctl" --user enable kiseki.service
-            if [ -n "$empty" ]; then
-                say "service enabled, not started: the printer config is empty. Configure your printer in $cfg, check it ($dir/bin/ks-printer check), then: systemctl --user start kiseki (until then it starts at the next boot or login and waits, showing that error)"
-            else
-                say "service enabled, not started: no printer config at $cfg. Put one there, then: systemctl --user start kiseki"
+            state=$("$sysctl" --user is-enabled kiseki.service 2>/dev/null) || true
+            [ -z "$new_unit" ] || state=disabled
+        fi
+        case $state in
+        '') ;;
+        enabled)
+            if [ -n "$ready" ]; then say "The service is enabled, and not running. To start it:"
+            else say "The service is enabled. Once your printer is configured, start it:"
             fi
+            say "  systemctl --user start kiseki"
+            ;;
+        disabled)
+            if [ -z "$new_unit" ] && [ "${KISEKI_YES:-}" = 1 ]; then
+                : # disabled by the user: only an answer typed now enables it
+            elif [ -n "$ready" ]; then
+                say "Enabled, the service starts by itself when you log in."
+                if ask "Enable the service, and start it now?"; then enabled=1; fi
+            else
+                say "Enabled, the service starts by itself when you log in. It is not"
+                say "started now, because no printer is configured yet."
+                if ask "Enable the service?"; then enabled=1; fi
+            fi
+            if [ -z "$enabled" ]; then
+                say "Not enabled. To enable and start it later:"
+                say "  systemctl --user enable --now kiseki"
+            fi
+            ;;
+        *) say "The service is $state: left as it is" ;; # masked, static, linked
+        esac
+    fi
+    if [ -n "$enabled" ]; then
+        if [ -n "$ready" ]; then
+            if "$sysctl" --user enable --now kiseki.service; then
+                G_RESTART=
+                good "Service enabled and started"
+            else
+                enabled=
+            fi
+        elif ! "$sysctl" --user enable kiseki.service; then
+            enabled=
+        elif [ -n "$G_RESTART" ] && [ -z "$empty" ]; then
+            good "Service enabled"
+        else
+            good "Service enabled, not started"
+            say "Once your printer is configured in $cfg:"
+            say "  systemctl --user start kiseki"
+        fi
+        if [ -z "$enabled" ]; then
+            warn "cannot enable or start the service; Kiseki itself is installed" "systemctl --user status kiseki"
+        elif [ ! -e "/var/lib/systemd/linger/$(id -un)" ]; then
+            say "To have it start at boot, without a login:"
+            say "  loginctl enable-linger"
         fi
     fi
     if [ -n "$G_RESTART" ] && [ -n "$empty" ]; then
         G_RESTART=
-        say "service not started again: the printer config is empty. Configure your printer in $cfg, then: systemctl --user start kiseki"
+        if [ -z "$enabled" ]; then
+            warn "service not started again: no printer is configured" "configure it in $cfg, then: systemctl --user start kiseki"
+        fi
     elif [ -n "$G_RESTART" ]; then
         "$sysctl" --user start kiseki.service
         G_RESTART=
-        say "service started again"
+        good "Service started again"
     fi
-    G_RUST=1
-    rust_step "$tmp" "$dir/fw"
     return 0
 }
 

@@ -22,17 +22,19 @@ curl -fsSL https://raw.githubusercontent.com/vvuk/kiseki/main/scripts/install.sh
 
 This installs the latest release into `~/kiseki` and puts `~/kiseki/bin` on
 your `PATH`. Open a new shell afterwards so that the programs are found. The
-installer asks two questions:
+installer asks up to three questions:
 
 * whether to install the systemd user service `kiseki.service`, which runs
-  the printer when the computer starts. Say yes on the printer's computer.
+  the printer in the background. Say yes on the printer's computer.
   If the printer runs Klipper today, say no for now and read
   [Migrating from Klipper](02a-migrating-from-klipper.md);
+* whether to enable that service, so that it starts by itself when you log
+  in. The installer prints the command that makes it start at boot;
 * whether to install Rust, so that this computer can build firmware. A small
   computer can have its firmware
   [built on another machine](04a-building-on-another-machine.md) instead.
 
-Neither is needed to try the simulator. To upgrade, run the same command
+None of them is needed to try the simulator. To upgrade, run the same command
 again: your configs, your data and the service are kept.
 [Installer](14d-installer.md) describes the settings, such as choosing a
 particular release, and what is installed where.
