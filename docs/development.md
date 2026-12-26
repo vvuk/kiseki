@@ -983,8 +983,18 @@ dependencies, and which names about 190 more crates for `ks-gui`.
 **Release workflow** (`.github/workflows/release.yml`, K-771): a pushed
 tag `v*` builds the package for `x86_64-unknown-linux-gnu.2.31`,
 `aarch64-unknown-linux-gnu.2.31` and `aarch64-apple-darwin`, named by the
-tag (`--id`), and attaches them to the tag's GitHub release (created if
-missing; re-running replaces the files). A run by hand
+tag (`--id`), and publishes them with their `SHA256SUMS` as the tag's
+GitHub release. All files are attached before the release is published, so
+that GitHub's immutable releases can be on. To write the release notes
+first, save the release as a draft, then push the tag: the workflow fills
+the draft and you publish it. Do not publish a release by hand before the
+workflow has run: with immutable releases it can take no files any more.
+Re-running replaces the files of a draft, or of a release that is not
+immutable. It never publishes a draft, also not one that a broken-off run
+left behind: publish that by hand. The workflow also attests the packages' build provenance
+(`actions/attest`; the [installer page](user/14d-installer.md) says how to
+check it). Actions that are not GitHub's own are pinned to a commit, with
+the version in a comment; update both together. A run by hand
 (workflow_dispatch) keeps the packages as run artifacts, named by the
 commit. CI checks out with git, so the script uses git when there is no
 jj working copy (the files git tracks, the commit). The Linux programs

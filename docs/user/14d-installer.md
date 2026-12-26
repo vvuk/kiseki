@@ -65,6 +65,19 @@ bash install.sh
 To check a package you downloaded by hand, put it beside its `SHA256SUMS`
 and run `sha256sum --check --ignore-missing SHA256SUMS`.
 
+Packages after v0.2.0 also carry a build attestation: a record, signed
+through GitHub, that Kiseki's release workflow built this exact file for that
+release. It does protect against a package that was swapped on the releases
+page. The installer does not check it. To check a downloaded package
+yourself, with the [GitHub CLI](https://cli.github.com) logged in to any
+account:
+
+```sh
+gh attestation verify kiseki-<tag>-<target>.tar.gz --repo vvuk/kiseki \
+    --signer-workflow vvuk/kiseki/.github/workflows/release.yml \
+    --source-ref refs/tags/<tag>
+```
+
 ### Upgrades
 
 An upgrade, or a downgrade, moves the old tree to `~/kiseki.prev`, and the

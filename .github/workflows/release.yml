@@ -3,9 +3,11 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 # Builds the release packages (scripts/build-release-package.sh) when a tag
-# v* is pushed and attaches them to the tag's GitHub release, creating it
-# if there is none. Run by hand (workflow_dispatch), it builds the packages
-# as artifacts of the run and publishes nothing.
+# v* is pushed, attests where they were built, and publishes them as the
+# tag's GitHub release, with every file attached before it is published: a
+# repository with immutable releases takes no file afterwards. A draft made
+# by hand gets the files and stays a draft. Run by hand (workflow_dispatch),
+# it builds the packages as artifacts of the run and publishes nothing.
 #
 # Linux packages are cross-built with cargo-zigbuild against glibc 2.31.
 # The macOS package is built and packaged on a macOS runner, with GNU tar,
@@ -16,6 +18,9 @@
 # The packages build side by side; publish waits for every one, so a
 # release gets all its packages or none. Windows is not built: the host
 # programs do not build there yet (K-772).
+#
+# Actions that are not GitHub's own are pinned to a commit: a tag can be
+# moved to other code.
 name: release packages
 
 on:
@@ -38,8 +43,9 @@ jobs:
           - aarch64-unknown-linux-gnu.2.31
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-12-10
         with:
+          toolchain: stable
           targets: x86_64-unknown-linux-gnu,aarch64-unknown-linux-gnu
       - uses: actions/setup-node@v7
         with:
@@ -49,12 +55,12 @@ jobs:
       # Host links on x86_64 Linux ask for mold (.cargo/config.toml).
       - name: Install mold
         run: sudo apt-get update && sudo apt-get install -y mold
-      - uses: mlugg/setup-zig@v2
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: 0.17.1
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
-          tool: cargo-zigbuild
+          tool: cargo-zigbuild@0.25.1
       - name: Build the package
         env:
           TARGET: ${{ matrix.target }}
@@ -80,8 +86,9 @@ jobs:
       TARGET: aarch64-apple-darwin
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-12-10
         with:
+          toolchain: stable
           targets: ${{ env.TARGET }}
       - uses: actions/setup-node@v7
         with:
@@ -137,9 +144,14 @@ jobs:
     # Only a pushed tag publishes; a run by hand never does, even on a tag.
     if: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
     needs: [package-linux, package-macos]
+    # Two runs for one tag would both create its release.
+    concurrency: release-${{ github.ref }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      # For the attestation: the signing identity, and storing it.
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/download-artifact@v8
         with:
@@ -151,12 +163,36 @@ jobs:
         run: |
           cd packages
           sha256sum kiseki-*.tar.gz | tee SHA256SUMS
-      - name: Attach the packages to the release
+      - name: Attest where the packages were built
+        uses: actions/attest@v4
+        with:
+          subject-path: packages/kiseki-*.tar.gz
+      # A release that is published already (made by hand before this ran)
+      # still gets the files, unless it is immutable: then this fails.
+      - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
-          gh release view "$TAG" >/dev/null 2>&1 ||
-            gh release create "$TAG" --verify-tag --title "$TAG" --generate-notes
-          gh release upload "$TAG" packages/*.tar.gz packages/SHA256SUMS --clobber
+          set -- packages/kiseki-*.tar.gz packages/SHA256SUMS
+          draft=$(gh release list --limit 1000 --json tagName,isDraft \
+            --jq '.[] | select(.tagName == env.TAG) | .isDraft')
+          case $draft in
+          '')
+            # gh makes a draft, uploads the files, then publishes it.
+            gh release create "$TAG" "$@" --verify-tag --title "$TAG" --generate-notes
+            ;;
+          true)
+            gh release upload "$TAG" "$@" --clobber
+            echo "::notice::$TAG is a draft with all its files: publish it on the releases page"
+            ;;
+          false)
+            echo "::warning::$TAG was published already: adding or replacing its files"
+            gh release upload "$TAG" "$@" --clobber
+            ;;
+          *)
+            echo "::error::more than one release for $TAG: delete the extra drafts"
+            exit 1
+            ;;
+          esac
