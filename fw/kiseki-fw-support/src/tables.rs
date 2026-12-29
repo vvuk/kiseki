@@ -8058,7 +8058,7 @@ mod tests {
             let b = sovol_toolhead_with(
                 &format!("f1-spi-{name}"),
                 &[
-                    ("thermistor \"TH\" pin=\"PA5\" pullup-ohm=11500\n", ""),
+                    ("thermistor \"TH\" pin=\"PA5\" pullup-ohm=10000\n", ""),
                     (
                         "pwm-output \"HOTEND-FAN\" pin=\"PA6\"",
                         "pwm-output \"HOTEND-FAN\" pin=\"PC6\"",

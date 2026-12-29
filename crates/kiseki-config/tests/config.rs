@@ -1982,11 +1982,12 @@ temperature-sensor "box" sensor="main:TH0" {
 fn rising_points_turning_over_inside_the_device_margin_are_refused() {
     let t = std::fs::read_to_string(root().join("configs/printers/sovol-zero.kdl"))
         .unwrap()
-        .replace("point 25 1268.6", "point 0 1500")
-        .replace("point 180 1920.98", "point 200 3140")
-        .replace("point 300 2398.52", "point 400 3980")
         .replace(
-            "max-temp 355\n    max-target 340",
+            "sensor-type \"pt1000\"",
+            "sensor-type \"points\" { point 0 1500; point 200 3140; point 400 3980; }",
+        )
+        .replace(
+            "max-temp 344\n    max-target 329",
             "max-temp 500\n    max-target 490",
         );
     assert!(t.contains("max-temp 500"));

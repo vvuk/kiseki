@@ -901,14 +901,14 @@
     neopixel "off"
     log "on"
 
-[zero-toolhead] kiseki-fw-stm32 thumbv7m-none-eabi release-small features=stm32f103cb hash=0x018004852c1032e4
+[zero-toolhead] kiseki-fw-stm32 thumbv7m-none-eabi release-small features=stm32f103cb hash=0x0180048529ddd5ae
     board "sovol-zero-toolhead"
     link "can"
     can-bitrate "1000000"
     neopixel "off"
     log "off"
 
-[zero-toolhead-eddy] kiseki-fw-stm32 thumbv7m-none-eabi release-small features=stm32f103cb hash=0x01800485c3f30ca4
+[zero-toolhead-eddy] kiseki-fw-stm32 thumbv7m-none-eabi release-small features=stm32f103cb hash=0x01800485867fddf9
     board "sovol-zero-toolhead"
     link "can"
     can-bitrate "1000000"
@@ -916,7 +916,7 @@
     neopixel "off"
     log "off"
 
-[zero-toolhead-eddy-lis2dw] kiseki-fw-stm32 thumbv7m-none-eabi release-small features=stm32f103cb hash=0x01800485432650e8
+[zero-toolhead-eddy-lis2dw] kiseki-fw-stm32 thumbv7m-none-eabi release-small features=stm32f103cb hash=0x01800485c06b17ab
     board "sovol-zero-toolhead"
     link "can"
     can-bitrate "1000000"
@@ -926,7 +926,7 @@
     neopixel "off"
     log "off"
 
-[zero-toolhead-eddy-lis2dw-log] kiseki-fw-stm32 thumbv7m-none-eabi release-small features=stm32f103cb hash=0x018004857abcd8c3
+[zero-toolhead-eddy-lis2dw-log] kiseki-fw-stm32 thumbv7m-none-eabi release-small features=stm32f103cb hash=0x01800485858be1df
     board "sovol-zero-toolhead"
     link "can"
     can-bitrate "1000000"
@@ -937,7 +937,7 @@
     neopixel "off"
     log "on"
 
-[zero-toolhead-lis2dw] kiseki-fw-stm32 thumbv7m-none-eabi release-small features=stm32f103cb hash=0x01800485f769cd29
+[zero-toolhead-lis2dw] kiseki-fw-stm32 thumbv7m-none-eabi release-small features=stm32f103cb hash=0x01800485610dfaab
     board "sovol-zero-toolhead"
     link "can"
     can-bitrate "1000000"
@@ -946,7 +946,7 @@
     neopixel "off"
     log "off"
 
-[zero-toolhead-lis2dw-rtd-shared] kiseki-fw-stm32 thumbv7m-none-eabi release-small features=stm32f103cb hash=0x0180048544864e35
+[zero-toolhead-lis2dw-rtd-shared] kiseki-fw-stm32 thumbv7m-none-eabi release-small features=stm32f103cb hash=0x01800485103e5816
     board "sovol-zero-toolhead"
     link "can"
     can-bitrate "1000000"
@@ -957,7 +957,7 @@
     neopixel "off"
     log "off"
 
-[zero-toolhead-spi2] kiseki-fw-stm32 thumbv7m-none-eabi release-small features=stm32f103cb hash=0x018004850304f8f2
+[zero-toolhead-spi2] kiseki-fw-stm32 thumbv7m-none-eabi release-small features=stm32f103cb hash=0x01800485f8c22d0a
     board "sovol-zero-toolhead"
     link "can"
     can-bitrate "1000000"
@@ -965,14 +965,14 @@
     neopixel "off"
     log "off"
 
-[zero-toolhead-stack-overflow] kiseki-fw-stm32 thumbv7m-none-eabi release-small features=stm32f103cb,stack-overflow-test hash=0x018004850f467676
+[zero-toolhead-stack-overflow] kiseki-fw-stm32 thumbv7m-none-eabi release-small features=stm32f103cb,stack-overflow-test hash=0x01800485fe2c494a
     board "sovol-zero-toolhead"
     link "can"
     can-bitrate "1000000"
     neopixel "off"
     log "on"
 
-[zero-toolhead-stack-overflow-large] kiseki-fw-stm32 thumbv7m-none-eabi release-small features=stm32f103cb,stack-overflow-large-test hash=0x01800485c808e1c9
+[zero-toolhead-stack-overflow-large] kiseki-fw-stm32 thumbv7m-none-eabi release-small features=stm32f103cb,stack-overflow-large-test hash=0x0180048502d39e85
     board "sovol-zero-toolhead"
     link "can"
     can-bitrate "1000000"

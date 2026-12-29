@@ -246,24 +246,20 @@ probing {
 // Heaters and fans: thermal runaway protection at the defaults
 // (docs/thermal.md).
 //
-// Hotend on the toolhead: heater HE (PB7), sensor TH (PA5, 11.5K pull-up)
-// with a resistance that RISES with temperature: the stock setup's three
-// points. The limits are the stock ones: max-temp 355 °C, 55 °C past the
-// last point, so the top of the range is extrapolated (the loader warns);
-// the fit reads the same or hotter than RTD-like curves through the same
-// points up there (docs/thermal.md "Sensor models"). The readings hang on
-// the pull-up: 1 % off moves them about 6.7 °C at 300 °C, a larger real
-// pull-up reading cold. VERIFY the reading against an independent
-// thermometer, at room temperature and at a printing temperature, before
-// using the top of the range.
+// Hotend on the toolhead: heater HE (PB7), sensor TH (PA5), a PT1000 on a
+// 10K pull-up. Not the stock setup's sensor: it describes the same part by
+// three points and an 11.5K pull-up, which read high, so the stock nozzle
+// runs cold by about 5 °C at 200 °C, 8 at 250 and 10 at 300. Sovol's drawing
+// calls the part PT1000B, 3850 ppm/K, and its table is IEC 60751's
+// (Sovol3d/SOVOL-ZERO, PDF/温度传感器 PT1000B). With this curve and
+// pull-up, readings inside a Zero's heater block were within class B
+// (https://forum.sovol3d.com/t/10515/1). Temperatures tuned on the stock
+// firmware must come down by those amounts for the same nozzle.
+// The limits are the stock 355 °C on this curve, 344, and 15 °C below it.
 heater "hotend" output="toolhead:HE" sensor="toolhead:TH" {
-    sensor-type "points" {
-        point 25 1268.6
-        point 180 1920.98
-        point 300 2398.52
-    }
-    max-temp 355
-    max-target 340
+    sensor-type "pt1000"
+    max-temp 344
+    max-target 329
     control "bang-bang" { hysteresis 2; }
     // After calibration: control "model" { gain ...; time-constant ...; dead-time ...; fan "part"; }
 }
@@ -325,7 +321,7 @@ resonance-test {
 // HIGH_TEMP_SOAK_MIN minutes (`skip-dwell` ends the soak early).
 gcode-macro "START_PRINT" {
     description "Heat, home and soak before a print"
-    param "EXTRUDER" type="number" min=0 max=340 description="hotend target, °C"
+    param "EXTRUDER" type="number" min=0 max=329 description="hotend target, °C"
     param "BED" type="number" min=0 max=105 description="bed target, °C"
     param "CHAMBER" type="number" default=0 min=0 max=80 description="chamber target, °C: only decides the soak"
     param "HIGH_TEMP_SOAK_MIN" type="number" default=10 min=0 max=60 description="bed soak, minutes, when CHAMBER is above 30 °C"

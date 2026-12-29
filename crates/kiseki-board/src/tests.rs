@@ -1716,6 +1716,9 @@ fn based_on_switches_an_spi_bus_between_hardware_and_bit_banged() {
 /// `<X>-BUS`"): every board's buses are renamed (`TMC` -> `TMC-UART-BUS`,
 /// `SPI1` -> `SPI1-BUS`, ...); every board must be flashed again.
 /// Added (2026-12-17, K-957): the SKR Pico V1.0.
+/// Bumped on purpose: the Sovol Zero toolhead's thermistor pull-up is
+/// 10 000 ohm, not the stock setup's 11 500; a Zero toolhead must be flashed
+/// again.
 #[test]
 fn existing_board_hashes_are_pinned() {
     let sim = boards_dir().join("../sim");
@@ -1735,7 +1738,7 @@ fn existing_board_hashes_are_pinned() {
         (boards_dir(), "cartographer-v3", 0xd09b_db55_5a86_7cc9),
         (boards_dir(), "btt-skr-pico-v1.0", 0xbff3_6260_ead0_101f),
         (boards_dir(), "sovol-zero-main", 0x105c_184d_8492_e7b2),
-        (boards_dir(), "sovol-zero-toolhead", 0x1994_8b46_0f9c_1a99),
+        (boards_dir(), "sovol-zero-toolhead", 0xb3ce_d38d_2d65_ce3d),
         (sim.clone(), "kiseki-sim-mainboard", 0x1b36_ae7f_fdcc_c3b4),
         (sim.clone(), "sovol-zero-sim-main", 0xef67_c0d4_851d_da3d),
         (sim, "sovol-zero-sim-tool", 0x0f78_59cd_0a0a_cc55),
