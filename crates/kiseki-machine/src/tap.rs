@@ -9,7 +9,9 @@
 //! [`Inner::tap_ready`] refuses what can be refused before anything moves,
 //! [`Inner::tap_point`] measures one bed point with as many taps as it takes
 //! for enough of them to agree, and [`Machine::home_tap`] makes such a point
-//! Z's reference.
+//! Z's reference. The procedures (`PROBE`, bed mesh, Z tilt, gantry level)
+//! check every point of theirs with [`Inner::tap_start`] and measure one with
+//! [`Inner::tap_bed`] or [`Inner::tap_seen`].
 //!
 //! One tap ([`Inner::tap_once`]) is a descent that the device's contact
 //! trigger stops and a slow lift, both with every reading recorded. The
@@ -21,7 +23,7 @@ use crate::eddy_probe::device_fault;
 use crate::guard::Planned;
 use crate::homing::TrigErr;
 use crate::machine::{Inner, lock};
-use crate::probe::BedProbe;
+use crate::probe::{BedProbe, PointProbe, ProbeKind, mm};
 use crate::references::{MotorChange, Which};
 use crate::scan::RowScan;
 use crate::{HomingReport, Machine, MachineError, State};
@@ -51,6 +53,12 @@ const FOLLOW: f64 = 0.5;
 /// How far above where the coil reads the bed a contact may lie, mm: as far
 /// as a drift that the correction would put right.
 const DRIFT_ABOVE: f64 = crate::eddy_correction::MAX_OFFSET;
+/// The same with the correction in force and a bed read within
+/// [`CORRECTED_SPAN`] of `scan-height`, mm. The correction leaves up to 0.09
+/// there; a soft contact and play in the Z drive add about as much.
+const CORRECTED_ABOVE: f64 = 0.2;
+/// How far from `scan-height` the correction is that good, mm.
+const CORRECTED_SPAN: f64 = 1.0;
 /// What the error of a tap that was cut short ends with.
 pub(crate) const CUT: &str =
     "; the nozzle may be on the bed: home all axes with a Z `hop`, or raise Z first";
@@ -69,6 +77,8 @@ pub struct TapPoint {
     pub z: f64,
     /// The contacts used, mm (without `adjust`).
     pub used: Vec<f64>,
+    /// The setting `adjust`, in `z`, mm.
+    pub adjust: f64,
     /// Largest difference between them, mm.
     pub spread: f64,
     /// Every tap of the run, in order.
@@ -87,7 +97,7 @@ pub struct Tap {
 }
 
 /// Where a tap is to find the bed, by a reading of the coil over that place
-/// ([`Inner::tap_point`]).
+/// ([`Inner::tap_go`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Expected {
     /// Z of the contact, mm.
@@ -352,9 +362,148 @@ impl Inner {
         Ok(())
     }
 
+    /// Everything a procedure that taps at the bed points `at` can be
+    /// refused for with nothing moving ([`Inner::tap_ready`] and the reach of
+    /// every point); its settings. X, Y and Z homed.
+    pub(crate) fn tap_start(
+        &mut self,
+        op: &str,
+        at: &[(f64, f64)],
+    ) -> Result<TapConfig, MachineError> {
+        let refused =
+            |m: String| MachineError::Refused(format!("{op}: METHOD=tap: {m}; nothing moved"));
+        let r = self
+            .tap_ready()
+            .and_then(|t| at.iter().try_for_each(|&p| self.tap_reach(p)).map(|()| t));
+        r.map_err(|e| match e {
+            MachineError::Probe(m) | MachineError::Refused(m) => refused(m),
+            e => e,
+        })
+    }
+
+    /// Can the nozzle go to bed point `at`, and the coil?
+    fn tap_reach(&self, at: (f64, f64)) -> Result<(), MachineError> {
+        let off = self.cfg.probe_xy_offset();
+        let coil = (at.0 - off.0, at.1 - off.1);
+        for (what, p) in [
+            ("the nozzle there", at),
+            ("the coil there and the nozzle", coil),
+        ] {
+            for (a, v) in [(Axis::X, p.0), (Axis::Y, p.1)] {
+                let c = self.cfg.axis(a);
+                // Written so that a NaN refuses.
+                if !(v >= c.min - 1e-9 && v <= c.max + 1e-9) {
+                    return Err(err(format!(
+                        "the bed point X{} Y{} needs {what} at X{} Y{}, outside {a}{} to {}",
+                        mm(at.0),
+                        mm(at.1),
+                        mm(p.0),
+                        mm(p.1),
+                        mm(c.min),
+                        mm(c.max)
+                    )));
+                }
+            }
+        }
+        // A workspace that is not the box of the axis limits.
+        let z = self.cfg.probing.height.z();
+        let (a, b) = ([coil.0, coil.1, z], [at.0, at.1, z]);
+        self.motors_for(a, None)?;
+        self.motors_for(b, None)?;
+        self.check_line(a, b)
+    }
+
+    /// Measure bed point `at` by tapping, for a procedure (after
+    /// [`Inner::tap_start`]): `bp`, `depth` and `speed` as for
+    /// [`Inner::measure_bed_with`], which reads the bed there first. The
+    /// result's `nozzle` and `probe` are both `at`: the nozzle measures.
+    ///
+    /// Ends as [`Inner::tap_seen`].
+    pub(crate) fn tap_bed(
+        &mut self,
+        bp: &BedProbe,
+        op: &str,
+        t: &TapConfig,
+        at: (f64, f64),
+        depth: f64,
+        speed: Option<f64>,
+    ) -> Result<PointProbe, MachineError> {
+        let off = bp.offset();
+        self.tap_named(bp, op, at, |g| {
+            g.tap_cool(t)?;
+            let coil = (at.0 - off.0, at.1 - off.1);
+            let seen = g.measure_bed_with(bp, op, coil, depth, speed)?;
+            g.tap_over(bp, op, t, at, depth, speed, seen.z)
+        })
+    }
+
+    /// [`Inner::tap_bed`] where the coil stands over `at` and has just read
+    /// the bed there at Z `seen`.
+    ///
+    /// The nozzle ends over `at`, `start-height` above the bed or at the
+    /// travel height of `bp`, whichever is higher; after a
+    /// [`MachineError::Probe`], which names the point, at least at that
+    /// travel height. A fault leaves Z where it stopped.
+    pub(crate) fn tap_seen(
+        &mut self,
+        bp: &BedProbe,
+        op: &str,
+        t: &TapConfig,
+        at: (f64, f64),
+        depth: f64,
+        seen: f64,
+    ) -> Result<PointProbe, MachineError> {
+        self.tap_named(bp, op, at, |g| g.tap_over(bp, op, t, at, depth, None, seen))
+    }
+
+    fn tap_named(
+        &mut self,
+        bp: &BedProbe,
+        op: &str,
+        at: (f64, f64),
+        run: impl FnOnce(&mut Self) -> Result<TapPoint, MachineError>,
+    ) -> Result<PointProbe, MachineError> {
+        // One hold over the readings and every tap (K-553).
+        self.eddy_hold()?;
+        let r = run(self).and_then(|p| {
+            // A bed that lies low leaves `start-height` above it below the
+            // height the procedures travel at.
+            if self.toolhead()?[2] < bp.travel_z() - self.z_half_microstep() {
+                self.probe_move_z(bp.travel_z())?;
+            }
+            self.probe_abort_point(op).map(|()| p)
+        });
+        self.eddy_release();
+        match r {
+            Ok(p) => Ok(PointProbe {
+                nozzle: at,
+                probe: at,
+                z: p.z,
+                // As `z`, with `adjust`.
+                samples: p.used.iter().map(|z| z + p.adjust).collect(),
+                spread: p.spread,
+                kind: ProbeKind::Tap,
+            }),
+            Err(e @ (MachineError::Faulted(_) | MachineError::NotHomed { .. })) => Err(e),
+            Err(e) => {
+                let tail = self.probe_safe_lift(bp.travel_z());
+                let why = match e {
+                    MachineError::Probe(m) => m,
+                    e => e.to_string(),
+                };
+                Err(err(format!(
+                    "tapping at X{} Y{}: {why}{tail}",
+                    mm(at.0),
+                    mm(at.1)
+                )))
+            }
+        }
+    }
+
     /// Find the bed under the nozzle at bed point `at` by tapping
-    /// (after [`Inner::tap_ready`]; X, Y and Z homed, no bed mesh in
-    /// force). The coil reads the bed there first, which says where to
+    /// (after [`Inner::tap_ready`]; X, Y and Z homed). Every height is one of
+    /// the motors: a bed mesh in force changes none. The coil reads the bed
+    /// there first, which says where to
     /// expect the contact. Taps until `samples` of them lie within
     /// `tolerance`, at most `max-samples`; the first one that fails ends the
     /// run. Changes no reference. The nozzle ends at `at`, `start-height`
@@ -383,12 +532,11 @@ impl Inner {
         let bp = self.bed_probe(Some((depth, &format!("{depth} mm (the probe-at depth)"))))?;
         let off = bp.offset();
         let seen = self.measure_bed(&bp, op, (at.0 - off.0, at.1 - off.1), depth)?;
-        self.tap_follows(op, seen.z)?;
-        let probing = self.cfg.probing.clone();
-        self.probe_travel(&bp, op, &probing, at, depth, None)?;
         let expected = Expected {
-            z: self.contact_expected(seen.z),
+            // A homing is there to find the drift since the last one, which
+            // its correction does not know.
             above: DRIFT_ABOVE,
+            ..self.tap_go(&bp, op, t, at, depth, None, seen.z)?
         };
         self.tap_repeat(op, t, at, expected)
     }
@@ -435,6 +583,61 @@ impl Inner {
         )))
     }
 
+    /// The nozzle over `at`, where the coil has just read the bed at Z
+    /// `seen`, once that reading is proven ([`Inner::tap_follows`]); the
+    /// contact expected there. See [`Inner::tap_over`].
+    #[allow(clippy::too_many_arguments)]
+    fn tap_go(
+        &mut self,
+        bp: &BedProbe,
+        op: &str,
+        t: &TapConfig,
+        at: (f64, f64),
+        depth: f64,
+        speed: Option<f64>,
+        seen: f64,
+    ) -> Result<Expected, MachineError> {
+        self.tap_follows(op, seen)?;
+        let mut probing = self.cfg.probing.clone();
+        if let Some(v) = speed {
+            probing.speed = v;
+        }
+        let expected = self.contact_expected(seen);
+        let here = self.toolhead()?[2];
+        let near = (here - seen - probing.height.z()).abs() <= CORRECTED_SPAN;
+        let z = here.max(expected + t.start_height);
+        self.probe_travel(&bp.at_travel_z(z), op, &probing, at, depth, None)?;
+        Ok(Expected {
+            z: expected,
+            above: if near && self.eddy_correction().is_some() {
+                CORRECTED_ABOVE
+            } else {
+                DRIFT_ABOVE
+            },
+        })
+    }
+
+    /// From where the coil read the bed at `at` as Z `seen`: the nozzle
+    /// over `at`, and the taps.
+    ///
+    /// The nozzle goes there no lower than it stands and at least
+    /// `start-height` above the contact expected there, so the bed is clear at both ends
+    /// of the way; the travel guard watches it too, at `depth`'s height.
+    #[allow(clippy::too_many_arguments)]
+    fn tap_over(
+        &mut self,
+        bp: &BedProbe,
+        op: &str,
+        t: &TapConfig,
+        at: (f64, f64),
+        depth: f64,
+        speed: Option<f64>,
+        seen: f64,
+    ) -> Result<TapPoint, MachineError> {
+        let expected = self.tap_go(bp, op, t, at, depth, speed, seen)?;
+        self.tap_repeat(op, t, at, expected)
+    }
+
     /// The taps where the nozzle stands, over `at`.
     fn tap_repeat(
         &mut self,
@@ -461,6 +664,7 @@ impl Inner {
                     z: used.iter().sum::<f64>() / used.len() as f64 + t.adjust,
                     spread: spread(used),
                     used: used.clone(),
+                    adjust: t.adjust,
                     taps,
                 });
             }
@@ -541,9 +745,12 @@ impl Inner {
                 h
             }
             _ => {
+                let (here, off) = (self.toolhead()?, self.cfg.probe_xy_offset());
                 return Err(err(format!(
-                    "{:.2} mm above the expected contact the eddy probe reads {m}: check the probe and its calibration",
-                    t.start_height
+                    "{:.2} mm above the expected contact the eddy probe reads {m}: check the probe and its calibration, that the bed is under the coil at X{} Y{} too, and that the bed is not much out of level",
+                    t.start_height,
+                    mm(here[0] + off.0),
+                    mm(here[1] + off.1)
                 )));
             }
         };
@@ -848,5 +1055,37 @@ mod tests {
             Some(vec![0.0, 0.01, 0.02])
         );
         assert_eq!(closest(&[0.5], 1), Some(vec![0.5]));
+    }
+}
+
+/// The machine is locked for the whole of a procedure, so a client's new
+/// target waits for its end. What holds between two points is checked where
+/// both can be reached.
+#[cfg(all(test, feature = "sim"))]
+#[allow(clippy::unwrap_used)]
+mod between_points {
+    use crate::MachineError;
+    use crate::eddy_correction::separation::tapped;
+    use crate::machine::lock;
+
+    #[test]
+    fn a_target_raised_after_a_point_stops_the_next_before_it_moves() {
+        let (sim, m) = tapped();
+        let mut g = lock(&m.inner);
+        let at = [(90.0, 100.0), (130.0, 100.0)];
+        let t = g.tap_start("mesh", &at).unwrap();
+        let bp = g.bed_probe(None).unwrap();
+        g.tap_bed(&bp, "mesh", &t, at[0], 1.0, None).unwrap();
+        let i = g.peripherals.heater("hotend").unwrap();
+        g.peripherals.heaters[i].target = 200.0;
+        let before = sim.motor_steps();
+        let e = g.tap_bed(&bp, "mesh", &t, at[1], 1.0, None).unwrap_err();
+        assert!(matches!(e, MachineError::Probe(_)), "{e:?}");
+        assert!(e.to_string().contains("target 200 C"), "{e}");
+        // The tap itself, without the travel before it.
+        let e = g.tap_once("mesh", &t, 0.0).unwrap_err();
+        assert!(e.to_string().contains("target 200 C"), "{e}");
+        assert_eq!(sim.motor_steps(), before);
+        assert!(sim.nozzle_gap().unwrap() > 2.4);
     }
 }

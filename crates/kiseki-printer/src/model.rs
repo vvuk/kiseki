@@ -820,6 +820,7 @@ fn probe_last(r: &PointProbe) -> ProbeLast {
         samples: u32::try_from(r.samples.len()).unwrap_or(u32::MAX),
         method: match r.kind {
             ProbeKind::Eddy => "scan",
+            ProbeKind::Tap => "tap",
             ProbeKind::Switch | ProbeKind::LoadCell => "touch",
         }
         .into(),
@@ -1267,6 +1268,7 @@ mod tests {
     fn the_last_probe_says_how_it_was_measured() {
         for (kind, method) in [
             (ProbeKind::Eddy, "scan"),
+            (ProbeKind::Tap, "tap"),
             (ProbeKind::Switch, "touch"),
             (ProbeKind::LoadCell, "touch"),
         ] {

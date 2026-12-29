@@ -2449,6 +2449,7 @@ impl PrinterConfig {
                 m.tolerance,
                 match m.method {
                     mesh::MeshMethod::Static => String::new(),
+                    mesh::MeshMethod::Tap => ", tapped".into(),
                     mesh::MeshMethod::Scan => format!(", scanned at {} mm/s", m.scan_speed),
                 }
             );

@@ -639,7 +639,7 @@ misses the contact.
 (`kiseki-machine/src/tap.rs`). It needs a `tap` block in the `eddy-probe`
 ([config.md](config.md)). `G28` always homes by scan.
 
-**Before anything moves** (`tap_ready`) it refuses: X or Y not homed; no
+**Before anything moves** it refuses (`tap_ready`): X or Y not homed; no
 `tap` block; a probe that is not working or not calibrated; a hotend whose
 reading or target is above `max-nozzle-temperature`, or whose temperature is
 unknown; a conversion rate or `sensitivity` the contact trigger cannot work
@@ -651,7 +651,8 @@ the probe holds its bus.
 point is drawn once, evenly over the disc of `random-distance` about the
 place where the nozzle stands when Z homes by scan (`xy-position` minus the
 probe's `offset`). The coil goes over the point and reads the bed there at
-`scan-height`, which gives the expected contact. Then the nozzle goes there.
+`scan-height`, which gives the expected contact. Then the nozzle goes there,
+no lower than it stands and at least `start-height` above that reading.
 Both travels are guarded. Taps follow until `samples` of them lie within
 `tolerance`, at most `max-samples`. Their mean plus `adjust` is the height,
 and each tap expects the contact where the one before found it. The first
@@ -698,6 +699,64 @@ that lies more than `max-press` lower than read is not reached.
 until Z loses this reference. Three readings above the point then correct
 the probe ("Correction"), and the nozzle ends over the point again, at
 `start-height`.
+
+## Probing by tap
+
+`METHOD=tap` makes `PROBE`, `probe.at` (`method` `tap`), `BED_MESH_CALIBRATE`,
+`Z_TILT_ADJUST` and `QUAD_GANTRY_LEVEL` touch the bed at each of their points
+("Tap", `Inner::tap_bed`). It is a choice of the command: `bed-mesh { method }`
+does not take it, and without `METHOD` nothing taps.
+
+**The points.** A tap measures the bed under the nozzle. `PROBE X= Y=` touches
+it at that X and Y, by default where the nozzle stands. The mesh touches its
+grid points. Z tilt and the gantry level touch the bed points that the coil
+reads otherwise: for Z tilt those are its nozzle `point`s plus the probe's
+`offset`. At each point the coil reads the bed first, so both the coil and the
+nozzle have to get there, and while the nozzle taps the coil needs the bed
+under it too, `offset` further on.
+
+**Before anything moves** (`Inner::tap_start`) a run is refused for everything
+that refuses a homing tap, and for any point out of reach of the nozzle or the
+coil, the mesh's zero included. The hotend is checked again before every point
+and every tap. The machine is locked while a procedure runs, so a new target
+that a client sends takes effect after it.
+
+**The heights** are contacts in Z's reference, plus `adjust`. The correction
+("Correction") applies to the coil's reading that says where to expect the
+contact, never to a contact. Probing changes no reference, no correction and
+no mesh in force. The heights are those of the motors, so a mesh in force does
+not change them.
+
+**The way of the nozzle:**
+
+- To the point, the coil goes as for a reading at `scan-height`: guarded, or in
+  the first pass of the gantry level at `travel-height` with a guarded search.
+- From there the nozzle goes `offset` further, to the bed the coil has just
+  read. It goes no lower than it stands and at least `start-height` above that
+  bed, so it is clear at both ends, however tilted the bed is.
+- After the taps it stands `start-height` above the contact, or at
+  `scan-height` if that is higher.
+- Before Z tilt moves its motors, Z goes up by the most the bed under the
+  nozzle can rise, whichever motor is where. The gantry level's own clearance
+  counts from the tapped heights and includes the places the coil gets to.
+
+With `guard-height "off"` the travels at `scan-height` are not watched, as with
+every other method.
+
+**The limit on a tilt.** Where a tap starts, the coil has to read within 1 mm
+of `start-height`. A bed that rises or falls by more than that over the
+probe's `offset` cannot be tapped, and the run ends there.
+
+**A point that fails** ends the run, with the nozzle back up and the point
+named. The mesh in force before stays. Levelling undoes its corrections as for
+any point that cannot be measured.
+
+**What Z's reference is afterwards.** `PROBE` and the mesh leave it. The mesh is
+zero at the bed point where Z is 0: the tapped point after a homing by tap, else
+the place under the nozzle at the homing spot. That point is tapped as well and
+subtracted, so with a drifted probe the mesh has the bed's shape, while Z 0
+keeps the error of the homing by scan. Z tilt and the gantry level home Z by
+scan at their end, which drops the tapped point and the correction.
 
 ## Correction
 

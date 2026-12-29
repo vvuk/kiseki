@@ -779,7 +779,7 @@ impl Interpreter {
                 | Command::ForceMove(..)
                 | Command::ForceMoveStepper { .. }
                 | Command::StepperBuzz(_)
-                | Command::ZTiltAdjust
+                | Command::ZTiltAdjust(_)
                 | Command::QuadGantryLevel(_)
                 | Command::BedMeshCalibrate { .. }
                 | Command::Probe(_)
@@ -873,7 +873,7 @@ impl Interpreter {
             | Command::ForceMove(..)
             | Command::ForceMoveStepper { .. }
             | Command::StepperBuzz(_)
-            | Command::ZTiltAdjust
+            | Command::ZTiltAdjust(_)
             | Command::QuadGantryLevel(_)
             | Command::BedMeshCalibrate { .. }
             | Command::Probe(_)

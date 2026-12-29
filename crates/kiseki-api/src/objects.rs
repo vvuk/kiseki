@@ -1117,7 +1117,8 @@ pub struct Axes2 {
 /// The last single measurement of a probe (`PROBE`, `probe.at`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ProbeLast {
-    /// The measured point of the bed (the nozzle plus the probe's offset).
+    /// The measured point of the bed (the nozzle plus the probe's offset; for
+    /// `tap` the nozzle's own place).
     #[schemars(extend("x-unit" = "mm"))]
     pub x: f64,
     /// As `x`.
@@ -1133,8 +1134,9 @@ pub struct ProbeLast {
     /// How many readings were used.
     #[schemars(extend("x-unit" = "count"))]
     pub samples: u32,
-    /// `scan` for an eddy probe, `touch` for a switch or a load cell.
-    #[schemars(extend("x-unit" = "none", "enum" = ["scan", "touch"]))]
+    /// `scan` for an eddy probe, `tap` when the nozzle touched the bed under
+    /// one, `touch` for a switch or a load cell.
+    #[schemars(extend("x-unit" = "none", "enum" = ["scan", "tap", "touch"]))]
     pub method: String,
 }
 

@@ -6028,8 +6028,15 @@ impl CommandThread {
                         "probe.at: x and y must be finite numbers (mm)",
                     ))
                 } else {
-                    m.probe_point(p.x, p.y)
-                        .map_err(|e| machine_error(&m, &e))
+                    probe_method(p.method.as_deref())
+                        .and_then(|method| {
+                            m.probe(&kiseki_machine::ProbeRequest {
+                                x: Some(p.x),
+                                y: Some(p.y),
+                                method,
+                            })
+                            .map_err(|e| machine_error(&m, &e))
+                        })
                         .and_then(|r| {
                             to_value(&convert::probe_at(p.x, p.y, &r, m.state().to_string()))
                         })
@@ -7895,6 +7902,19 @@ fn gcode_error(m: &Machine, e: &GcodeError) -> ApiError {
         GcodeError::Io(e) => ApiError::new(ErrorCode::Io, e.to_string()),
     };
     a.mark_nozzle_on_bed()
+}
+
+/// The `method` of `probe.at`.
+fn probe_method(m: Option<&str>) -> Result<Option<kiseki_machine::ProbeMethod>, ApiError> {
+    match m {
+        None => Ok(None),
+        Some("scan") => Ok(Some(kiseki_machine::ProbeMethod::Scan)),
+        Some("tap") => Ok(Some(kiseki_machine::ProbeMethod::Tap)),
+        Some(o) => Err(ApiError::new(
+            ErrorCode::BadRequest,
+            format!("probe.at: method must be scan or tap, got `{o}`"),
+        )),
+    }
 }
 
 #[cfg(test)]

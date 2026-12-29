@@ -84,7 +84,7 @@ fn switch_and_eddy_give_the_same_bed_height() {
                 config_text("probe-agree-switch", &text("trident-manta-ebb36.kdl")),
                 [150.0, 150.0, 30.0],
             ),
-            ProbeKind::Eddy | ProbeKind::LoadCell => {
+            ProbeKind::Eddy | ProbeKind::LoadCell | ProbeKind::Tap => {
                 (ender("agree-eddy", |t| t), [30.0, 25.0, 12.0])
             }
         };
@@ -98,7 +98,7 @@ fn switch_and_eddy_give_the_same_bed_height() {
         // (as the mesh's physical-zero bound).
         let tol = match kind {
             ProbeKind::Switch => 3.0 * zus(&cfg),
-            ProbeKind::Eddy | ProbeKind::LoadCell => 0.01,
+            ProbeKind::Eddy | ProbeKind::LoadCell | ProbeKind::Tap => 0.01,
         };
         let mut zs = Vec::new();
         for &(dx, dy) in &d {
@@ -707,7 +707,7 @@ fn a_failed_probe_leaves_no_last() {
     };
     for (what, bad, why) in [
         ("outside", at(1000.0, None), "1000"),
-        ("tap", at(100.0, Some(ProbeMethod::Tap)), "not available"),
+        ("tap", at(100.0, Some(ProbeMethod::Tap)), "`tap` block"),
     ] {
         m.probe(&at(100.0, Some(ProbeMethod::Scan))).unwrap();
         assert!(last(&m).is_some());

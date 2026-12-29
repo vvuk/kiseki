@@ -58,9 +58,10 @@
 
 use crate::machine::Inner;
 use crate::planner;
-use crate::probe::{BedProbe, PointProbe, out_of_window};
-use crate::{MachineError, ProbeKind};
+use crate::probe::{BedProbe, PointProbe, out_of_window, scan_needs_eddy};
+use crate::{MachineError, ProbeKind, ProbeMethod};
 use kiseki_config::Axis;
+use kiseki_config::eddy_tap::TapConfig;
 
 /// Progress of a Z tilt run.
 #[derive(Debug, Clone)]
@@ -464,6 +465,7 @@ impl Inner {
     /// The whole procedure (see the module docs). Requires X, Y, Z homed.
     pub(crate) fn z_tilt_run(
         &mut self,
+        method: Option<ProbeMethod>,
         progress: &mut dyn FnMut(&ZTiltEvent),
     ) -> Result<ZTiltReport, MachineError> {
         let t = self.z_tilt_cfg()?;
@@ -503,11 +505,25 @@ impl Inner {
         let bp = self
             .bed_probe(None)
             .map_err(|e| Self::zt_err(probe_msg(e)))?;
+        scan_needs_eddy("z-tilt", &bp, method)?;
         let depth = self.zt_depth(&t, &bp)?;
+        let tap = match method {
+            Some(ProbeMethod::Tap) => {
+                let off = bp.offset();
+                let beds: Vec<_> = t
+                    .points
+                    .iter()
+                    .map(|p| (p.0 + off.0, p.1 + off.1))
+                    .collect();
+                Some(self.tap_start("z-tilt", &beds)?)
+            }
+            _ => None,
+        };
         let mut run = Run::new(motors.len());
         let g = Geometry {
             t: &t,
             bp,
+            tap,
             depth,
             motors: &motors,
             names: &names,
@@ -731,6 +747,29 @@ impl Inner {
         Ok(())
     }
 
+    /// Before the motors move by `corr` where the toolhead stands, with
+    /// `METHOD=tap`: Z up by the most the bed there can rise, wherever the
+    /// motors are and whichever way they turn. The clearance checked for the
+    /// eddy probe (`correction_clearance_problem`) is that of the places the
+    /// nozzle stands at while the coil reads, and a tap leaves it at another.
+    fn zt_tap_lift(&mut self, g: &Geometry<'_>, corr: &[f64]) -> Result<(), MachineError> {
+        if g.tap.is_none() {
+            return Ok(());
+        }
+        let here = self.toolhead()?;
+        let most = corr.iter().fold(0.0, |a: f64, d| a.max(d.abs()));
+        let mut reach = 0.0;
+        for k in 0..g.pivots.len() {
+            let mut one = vec![0.0; g.pivots.len()];
+            one[k] = 1.0;
+            reach += home_shift(g.pivots, &one, (here[0], here[1]))
+                .ok_or_else(|| Self::zt_err("the pivots do not define a plane"))?
+                .abs();
+        }
+        self.probe_move_z(here[2] + reach * most)?;
+        self.zt_abort_point()
+    }
+
     /// The travel speed of Z tilt's passes and parks: `probing { speed }`,
     /// but with the eddy probe at most [`crate::guard::KEEP_HOMED_SPEED`]
     /// once a coarse step is applied and until the hand-over. A coarse step
@@ -784,7 +823,7 @@ impl Inner {
         } else {
             String::new()
         };
-        let mut r = Ok(());
+        let mut r;
         if !run.handed_over && run.coarse > 0 {
             // The bed under the nozzle over G rises by at most the largest
             // pivot total (+ = the bed was lowered there).
@@ -798,6 +837,8 @@ impl Inner {
             if r.as_ref().is_err_and(crate::guard::guard_stopped) {
                 r = self.zt_park(g, z, v);
             }
+        } else {
+            r = self.zt_tap_lift(g, &run.phase);
         }
         let r = r.and_then(|()| self.apply_corrections("Z tilt", Some(Axis::Z), &undo, speed));
         match r {
@@ -874,7 +915,11 @@ impl Inner {
     ) -> Result<(), MachineError> {
         let t = g.t;
         let corr_speed = self.cfg.probing.probe_speed;
-        let sample_tolerance = self.cfg.probing.sample_tolerance;
+        let sample_tolerance = g
+            .tap
+            .map_or(0.0, |t| t.tolerance)
+            .max(self.cfg.probing.sample_tolerance);
+        let off = g.bp.offset();
         let centre = t.pivot_centre();
         let step_cap = coarse_step_cap(t.max_total_correction, t.max_correction);
         // The pass before the last coarse step and what that step moved:
@@ -885,7 +930,14 @@ impl Inner {
             let v = self.zt_speed(g, run);
             let speed = (v != self.cfg.probing.speed).then_some(v);
             for &(x, y) in &t.points {
-                match self.measure_bed_with(&g.bp, "z-tilt", (x, y), g.depth, speed) {
+                let r = match &g.tap {
+                    Some(t) => {
+                        let at = (x + off.0, y + off.1);
+                        self.tap_bed(&g.bp, "z-tilt", t, at, g.depth, speed)
+                    }
+                    None => self.measure_bed_with(&g.bp, "z-tilt", (x, y), g.depth, speed),
+                };
+                match r {
                     Ok(p) => points.push(p),
                     Err(e @ MachineError::Faulted(_)) => return Err(e),
                     Err(e) => {
@@ -1176,7 +1228,10 @@ impl Inner {
             }
             self.zt_abort_point()?;
             let corr: Vec<(usize, f64)> = g.motors.iter().copied().zip(c.iter().copied()).collect();
-            let moved = match self.apply_corrections("Z tilt", Some(Axis::Z), &corr, corr_speed) {
+            let r = self
+                .zt_tap_lift(g, &c)
+                .and_then(|()| self.apply_corrections("Z tilt", Some(Axis::Z), &corr, corr_speed));
+            let moved = match r {
                 Ok(m) => m,
                 Err(e @ MachineError::Faulted(_)) => return Err(e),
                 Err(e) => return Err(self.zt_fail(g, run, format!("correction refused: {e}"))),
@@ -1352,6 +1407,8 @@ impl Inner {
 struct Geometry<'a> {
     t: &'a kiseki_config::ztilt::ZTiltConfig,
     bp: BedProbe,
+    /// `METHOD=tap`: the nozzle touches the bed points the coil would read.
+    tap: Option<TapConfig>,
     depth: f64,
     motors: &'a [usize],
     names: &'a [String],

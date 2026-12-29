@@ -499,6 +499,7 @@ const TEN: GantryLevelParams = GantryLevelParams {
     retries: None,
     max_correction: Some(10.0),
     travel_height: None,
+    method: None,
 };
 
 /// The first correction starts from `travel-height`: with a large step and

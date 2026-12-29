@@ -14,8 +14,8 @@
 
 use kiseki_api::{
     ApiError, Call, EddyAcceptParams, EddyAcceptResult, EddyStartResult, EddyStatusResult,
-    ErrorCode, ForceMoveParams, GcodeRunParams, HomeParams, Notification, ReloadOutcome,
-    ReloadResult, StateDoc, Summary, objects::ObjectsSubscribeParams,
+    ErrorCode, ForceMoveParams, GcodeRunParams, HomeParams, Notification, ProbeAtParams,
+    ProbeAtResult, ReloadOutcome, ReloadResult, StateDoc, Summary, objects::ObjectsSubscribeParams,
 };
 use kiseki_config::{LoadOptions, PrinterConfig};
 use kiseki_machine::sim::SimOptions;
@@ -836,6 +836,23 @@ fn the_correction_of_a_tap_is_shown_while_it_is_in_force() {
     assert!((read.height_mm.unwrap() - 3.0).abs() < 0.02, "{read:?}");
     assert!(read.text.contains("; corrected 3.0"), "{read:?}");
     assert_eq!(c.state().unwrap().eddy.unwrap().correction, Some(k));
+
+    // `probe.at` by tap: the result says so, and an unknown method runs
+    // nothing.
+    let at = |method: &str| {
+        let p = ProbeAtParams {
+            x: 100.0,
+            y: 100.0,
+            method: Some(method.into()),
+        };
+        c.call_within(Call::ProbeAt(p), Duration::from_secs(120))
+    };
+    let p: ProbeAtResult = serde_json::from_value(at("tap").unwrap()).unwrap();
+    assert_eq!((p.kind.as_str(), p.samples.len()), ("tap", 3), "{p:?}");
+    assert_eq!((p.nozzle, p.probe), ([100.0; 2], [100.0; 2]));
+    assert!(p.z.abs() < 0.01, "{p:?}");
+    let e = at("static").unwrap_err();
+    assert_eq!(e.code, ErrorCode::BadRequest, "{e:?}");
 
     home(&c, &["z"]).unwrap();
     let st = status();

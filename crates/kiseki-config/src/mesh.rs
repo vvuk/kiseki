@@ -29,6 +29,9 @@ pub enum MeshMethod {
     /// Eddy probe only: one move per row, read while moving
     /// (`docs/eddy-probe.md`, "Bed mesh by scanning").
     Scan,
+    /// Eddy probe with a `tap` block only: the nozzle touches the bed at
+    /// every grid point. A choice of the command, not of `method`.
+    Tap,
 }
 
 /// `scan-speed` when not set, mm/s. PROPOSED.

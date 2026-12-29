@@ -1857,7 +1857,7 @@ eddy-probe "eddy" bus="probe" {
     calibration-xy 117.5 117.5   // COIL X/Y of the calibration (default: Z homing xy-position)
     far-flags "amplitude-high"   // chip flags read as "far" (default; `far-flags` alone: all fatal)
     calibrate { height 5; step 0.1; settle-ms 50; dwell-ms 100; speed 2; }  // defaults
-    tap { }                 // optional: allow HOME_AXIS Z METHOD=tap ("Tap" below)
+    tap { }                 // optional: allow METHOD=tap ("Tap" below)
 }
 axis "z" {
     endstop eddy-probe="eddy"
@@ -1867,8 +1867,8 @@ axis "z" {
 
 #### Tap
 
-`tap { ... }` allows homing Z by touching the bed with the nozzle
-([eddy-probe.md](eddy-probe.md) "Tap"). Every setting has a default.
+`tap { ... }` allows homing Z and measuring the bed by touching it with the
+nozzle ([eddy-probe.md](eddy-probe.md) "Tap", "Probing by tap"). Every setting has a default.
 Give Z's `homing` a `hop` (`hop 5`) with it: a tap that is cut short can leave
 the nozzle on the bed, and homing X or Y alone does not run Z's hop.
 

@@ -1413,7 +1413,8 @@ export interface ProbeLast {
   /** The largest difference between the readings used. */
   spread: number;
   samples: number;
-  /** `scan` (eddy probe) or `touch` (switch, load cell). */
+  /** `scan` (eddy probe), `tap` (the nozzle, seen by an eddy probe) or
+   *  `touch` (switch, load cell). */
   method: string;
 }
 export interface AccelerometerObj {
@@ -1534,7 +1535,7 @@ export interface Methods {
   'heater.last': { params: Empty; result: HeaterLastResult };
   /** Save and use a set of gains of the heater's last PID calibration; the heater off; refused during a job. */
   'heater.apply': { params: { heater: string; gains: HeaterGains }; result: HeaterApplyResult };
-  'probe.at': { params: { x: number; y: number }; result: ProbeAtResult };
+  'probe.at': { params: { x: number; y: number; method?: 'scan' | 'tap' }; result: ProbeAtResult };
   'mesh.get': { params: Empty; result: MeshGetResult };
   'macros.list': { params: Empty; result: MacrosResult };
   /** Set the live G-code offset of the given axes (mm); applies at the next planned move, also while printing. */

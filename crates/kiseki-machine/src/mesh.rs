@@ -816,7 +816,8 @@ impl Inner {
             .clone()
             .ok_or_else(|| Self::mesh_err("the Z axis has no homing"))?;
         let eddy = zc.eddy_probe.is_some();
-        let scan = method.unwrap_or(mc.method) == MeshMethod::Scan;
+        let method = method.unwrap_or(mc.method);
+        let scan = method == MeshMethod::Scan;
         if scan && !eddy {
             return Err(MachineError::Refused(
                 "bed-mesh: METHOD=scan needs the eddy probe as the Z endstop: this printer's probe has to touch down at every point (use METHOD=static); nothing moved".into(),
@@ -865,6 +866,18 @@ impl Inner {
         let n = region.count;
         let order = serpentine(n);
         let total = order.len();
+        // The nozzle goes to the bed points themselves then: every one is
+        // checked before the first, the zero's too.
+        let tap = if method == MeshMethod::Tap {
+            let mut at: Vec<(f64, f64)> = order
+                .iter()
+                .map(|&(i, j)| grid_xy(region.min, region.max, n, i, j))
+                .collect();
+            at.push(reference);
+            Some(self.tap_start("bed-mesh", &at)?)
+        } else {
+            None
+        };
         let mut measured = vec![f64::NAN; total];
         // Measured in steps of one point, a scan in steps of one row.
         let step = if scan { n.0 } else { 1 };
@@ -890,7 +903,7 @@ impl Inner {
             } else {
                 let mut v = Vec::with_capacity(beds.len());
                 for bed in &beds {
-                    v.push(self.mesh_point(&bp, bed.0 - off.0, bed.1 - off.1, mc.max_range)?);
+                    v.push(self.mesh_point(&bp, tap.as_ref(), *bed, mc.max_range)?);
                 }
                 v
             };
@@ -926,7 +939,7 @@ impl Inner {
                     "the zero reading needs the nozzle at X{nx} Y{ny}, outside the X/Y limits; no mesh applied"
                 )));
             }
-            let (z, spread) = self.mesh_point(&bp, nx, ny, mc.max_range)?;
+            let (z, spread) = self.mesh_point(&bp, tap.as_ref(), reference, mc.max_range)?;
             if z.abs() > mc.max_range {
                 return Err(Self::mesh_err(format!(
                     "the bed at the homing point X{} Y{} reads {z:+.4} mm from the homing reference, more than max-range {} mm; no mesh applied",
@@ -1019,19 +1032,23 @@ impl Inner {
         })
     }
 
-    /// One point with the nozzle at `nx`, `ny` ([`Inner::measure_bed`]):
+    /// The bed point `bed` ([`Inner::measure_bed`], or by tapping with `tap`):
     /// the bed's height there from the homing reference and the samples'
     /// spread; errors say that no mesh was applied.
     fn mesh_point(
         &mut self,
         bp: &crate::probe::BedProbe,
-        nx: f64,
-        ny: f64,
+        tap: Option<&kiseki_config::eddy_tap::TapConfig>,
+        bed: (f64, f64),
         depth: f64,
     ) -> Result<(f64, f64), MachineError> {
-        self.measure_bed(bp, "bed-mesh", (nx, ny), depth)
-            .map(|p| (p.z, p.spread))
-            .map_err(Self::no_mesh)
+        let off = bp.offset();
+        match tap {
+            Some(t) => self.tap_bed(bp, "bed-mesh", t, bed, depth, None),
+            None => self.measure_bed(bp, "bed-mesh", (bed.0 - off.0, bed.1 - off.1), depth),
+        }
+        .map(|p| (p.z, p.spread))
+        .map_err(Self::no_mesh)
     }
 
     /// A failed measurement as the mesh run reports it.

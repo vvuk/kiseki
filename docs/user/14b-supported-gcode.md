@@ -362,15 +362,15 @@ tilt, the quad gantry level and the bed mesh, and
 
 | command | parameters | effect |
 |---|---|---|
-| `Z_TILT_ADJUST` | | Level the bed with the Z motors, using the Z probe, then home Z again. |
-| `QUAD_GANTRY_LEVEL` | `TOLERANCE=<mm>` (above 0, at most 1), `RETRIES=<n>` (1 to 50), `MAX_CORRECTION=<mm>` (above 0, at most 10), `TRAVEL_HEIGHT=<mm>` (above 0, at most 100), all optional | Level a gantry that hangs from four Z motors, then home Z again. A parameter replaces the setting of `quad-gantry-level` for this run. |
+| `Z_TILT_ADJUST` | `METHOD=scan` or `METHOD=tap`, optional | Level the bed with the Z motors, using the Z probe, then home Z again. |
+| `QUAD_GANTRY_LEVEL` | `TOLERANCE=<mm>` (above 0, at most 1), `RETRIES=<n>` (1 to 50), `MAX_CORRECTION=<mm>` (above 0, at most 10), `TRAVEL_HEIGHT=<mm>` (above 0, at most 100), `METHOD=scan` or `METHOD=tap`, all optional | Level a gantry that hangs from four Z motors, then home Z again. A number replaces the setting of `quad-gantry-level` for this run. |
 | `BED_MESH_CALIBRATE`, `G29` | | Probe the whole region of the config's `bed-mesh` block and apply the mesh. |
 | `BED_MESH_CALIBRATE` | `MESH_MIN=<x>,<y> MESH_MAX=<x>,<y>` (mm) | Probe only that rectangle. |
 | `BED_MESH_CALIBRATE` | `ADAPTIVE=1`, `ADAPTIVE_MARGIN=<mm>` (0 to 100) | Probe only the area the running print extrudes in, grown on every side by the margin. Without `ADAPTIVE_MARGIN`, by 10 % of the area's width in X and of its depth in Y. |
-| `BED_MESH_CALIBRATE` | `METHOD=scan` or `METHOD=static`, alone or with the parameters above | Read each row in one move (eddy probe only), or stop at every point. Without it, and for `G29`, the config's `method` applies. |
+| `BED_MESH_CALIBRATE` | `METHOD=scan`, `METHOD=static` or `METHOD=tap`, alone or with the parameters above | Read each row in one move (eddy probe only), stop at every point, or touch the bed with the nozzle at every point. Without it, and for `G29`, the config's `method` applies. |
 | `BED_MESH_CLEAR` | | Drop the mesh. |
 | `HOME_AXIS` | `X`, `Y` or `Z`; for `Z` also `METHOD=scan` or `METHOD=tap` | Home one axis as `G28` does. `METHOD=tap` touches the bed with the nozzle to find Z 0; it needs an eddy probe with a [`tap` block](13a-eddy-probe.md#homing-z-by-tap). |
-| `PROBE` | `X=<mm>`, `Y=<mm>`, `METHOD=scan`, all optional | Measure the bed at one point and print the point, its height and the spread of the readings. |
+| `PROBE` | `X=<mm>`, `Y=<mm>`, `METHOD=scan` or `METHOD=tap`, all optional | Measure the bed at one point and print the point, its height and the spread of the readings. |
 | `STALLGUARD_TUNE` | `AXIS=X\|Y\|Z`, `DISTANCE=<mm>` | Move one axis, record its StallGuard readings, and suggest a sensorless homing threshold. |
 
 With the eddy probe, `Z_TILT_ADJUST` leaves Z homed, shifted by the bed
@@ -395,8 +395,11 @@ for an eddy probe, `lift` for a switch or a load cell. A `G1` with only X
 and Y that follows runs at that height, so give a Z as well if you need
 another one.
 
-`METHOD=scan` names what an eddy probe always does, and is
-refused with any other probe. `PROBE` does not change where Z is zero.
+`METHOD=scan` names what an eddy probe does by default, and is refused with
+any other probe. With `METHOD=tap` the nozzle touches the bed at `X` and `Y`,
+or where it stands, and stays above that place. This needs an eddy probe with a
+[`tap` block](13a-eddy-probe.md#homing-z-by-tap), and works for
+`Z_TILT_ADJUST`, `QUAD_GANTRY_LEVEL` and `BED_MESH_CALIBRATE` too. `PROBE` does not change where Z is zero.
 [Measuring one point](11-calibration.md#measuring-one-point) explains the
 height, and [Macros](12-macros.md#using-a-probed-height) how a macro uses it.
 

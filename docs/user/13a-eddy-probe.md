@@ -317,6 +317,26 @@ axis "z" {
 }
 ```
 
+### Measuring the bed by tap
+
+`PROBE`, `BED_MESH_CALIBRATE`, `Z_TILT_ADJUST` and `QUAD_GANTRY_LEVEL` touch the
+bed at every point when you add `METHOD=tap`. The heights are then those of the
+nozzle, whatever the probe reads. The same rules hold: a clean nozzle, at
+150 °C or less for the whole run.
+
+Each point takes about 10 seconds, so a mesh of 25 points takes about 4
+minutes. After `HOME_AXIS Z METHOD=tap` a mesh with `METHOD=scan` is much faster
+and corrected for drift, so use a tapped mesh to check it.
+
+The nozzle and the probe both have to reach every point, and the probe has to
+be over the bed while the nozzle taps. A mesh region that suits the probe can
+be too large for this. A point that the axis limits exclude is refused before
+anything moves. If the probe hangs over the edge of the bed, the run stops at
+that point; give a smaller region with `MESH_MIN` and `MESH_MAX`.
+
+Levelling homes Z with the probe above the bed at its end, also with
+`METHOD=tap`. To print from a tapped zero, tap again after it.
+
 If the first layer is always too high or too low by the same amount, put
 the correction in `adjust`, in mm. A positive value raises Z 0. The other
 settings are in [the config reference](../config.md#tap).
@@ -404,10 +424,10 @@ that has moved since homing.
 | `ks eddy abort` | Ends the calibration without saving. |
 | `G28 Z`, `ks home z` | Homes Z on the probe. |
 | `HOME_AXIS Z METHOD=tap` | Homes Z by touching the bed with the nozzle. |
-| `ks probe-at X Y`, `PROBE` | Measures the bed at one point. |
-| `Z_TILT_ADJUST` | Levels the bed with the Z motors. |
-| `QUAD_GANTRY_LEVEL` | Levels a gantry on four Z motors. |
-| `BED_MESH_CALIBRATE` | Measures the bed mesh; with `METHOD=scan`, while moving. |
+| `ks probe-at X Y`, `PROBE` | Measures the bed at one point; `PROBE METHOD=tap` touches it with the nozzle. |
+| `Z_TILT_ADJUST` | Levels the bed with the Z motors; also with `METHOD=tap`. |
+| `QUAD_GANTRY_LEVEL` | Levels a gantry on four Z motors; also with `METHOD=tap`. |
+| `BED_MESH_CALIBRATE` | Measures the bed mesh; with `METHOD=scan`, while moving; with `METHOD=tap`, by touching every point. |
 
 ## When something goes wrong
 

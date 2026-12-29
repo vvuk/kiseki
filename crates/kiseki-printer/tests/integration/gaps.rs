@@ -297,13 +297,18 @@ fn endstops_probe_at_mesh_and_z_tilt_progress() {
     let m: MeshGetResult = serde_json::from_value(c.call(Call::MeshGet).unwrap()).unwrap();
     assert!(m.mesh.is_none());
     let err = c
-        .call(Call::ProbeAt(ProbeAtParams { x: 150.0, y: 150.0 }))
+        .call(Call::ProbeAt(ProbeAtParams {
+            x: 150.0,
+            y: 150.0,
+            ..Default::default()
+        }))
         .unwrap_err();
     assert_eq!(err.code, ErrorCode::Refused, "{err:?}");
     let err = c
         .call(Call::ProbeAt(ProbeAtParams {
             x: f64::NAN,
             y: 1.0,
+            ..Default::default()
         }))
         .unwrap_err();
     // NaN does not survive JSON in-process either way: refused one way or
@@ -316,8 +321,12 @@ fn endstops_probe_at_mesh_and_z_tilt_progress() {
     run(&c, "M17");
     run(&c, "G28");
     let p: ProbeAtResult = serde_json::from_value(
-        c.call(Call::ProbeAt(ProbeAtParams { x: 150.0, y: 150.0 }))
-            .unwrap(),
+        c.call(Call::ProbeAt(ProbeAtParams {
+            x: 150.0,
+            y: 150.0,
+            ..Default::default()
+        }))
+        .unwrap(),
     )
     .unwrap();
     assert_eq!(p.nozzle, [150.0, 150.0]);
@@ -331,6 +340,7 @@ fn endstops_probe_at_mesh_and_z_tilt_progress() {
         .call(Call::ProbeAt(ProbeAtParams {
             x: 9999.0,
             y: 150.0,
+            ..Default::default()
         }))
         .unwrap_err();
     assert_eq!(err.code, ErrorCode::Refused, "{err:?}");
@@ -378,7 +388,11 @@ fn endstops_probe_at_mesh_and_z_tilt_progress() {
     c.call(Call::Estop).unwrap();
     for call in [
         Call::MachineEndstops,
-        Call::ProbeAt(ProbeAtParams { x: 150.0, y: 150.0 }),
+        Call::ProbeAt(ProbeAtParams {
+            x: 150.0,
+            y: 150.0,
+            ..Default::default()
+        }),
         Call::HeaterCalibrate(HeaterCalibrateParams {
             heater: "hotend".into(),
             target: 100.0,

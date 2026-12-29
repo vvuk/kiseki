@@ -1138,7 +1138,8 @@ The facts beside it are static fields of the objects:
 
 `probes.<name>.last` beside them is live: the last single measurement
 (`PROBE`, `probe.at`) as `x`, `y`, `z`, `spread`, `samples` and `method`
-(`scan` for an eddy probe, `touch` for a switch or a load cell), or `null`.
+(`scan` for an eddy probe, `tap` for the nozzle on the bed under one, `touch`
+for a switch or a load cell), or `null`.
 It comes from `Status::last_probe`, which `Machine::probe` clears when it
 starts and sets when it succeeds. `Inner::reference_lost` clears it with
 Z's reference. Only the probe Z homes against has one, since no other

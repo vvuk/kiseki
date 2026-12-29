@@ -795,6 +795,9 @@ outside the workspace before anything moves. `Inner::probe_return` then
 takes such an axis back to where it stood, by the same `probe_travel`
 (guarded with the eddy probe), so that a repeated `PROBE` measures the same
 point. A way back that fails is an error, and the result is not kept.
+With `METHOD=tap` the four measure with `Inner::tap_bed` instead, which reads
+the point with `measure_bed` and then touches it with the nozzle
+([eddy-probe.md](eddy-probe.md) "Probing by tap").
 `Inner::bed_probe` resolves the probe once per procedure and makes every
 refusal that needs no motion: no Z homing, Z homing not toward min or
 without `xy-position`, no probe as the Z endstop, an eddy probe not
@@ -1274,7 +1277,7 @@ MESH_MAX=x,y` measures that rectangle; `ADAPTIVE=1 [ADAPTIVE_MARGIN=mm]`
 (0 to 100) the running job's print area grown on every side by the margin,
 or without one by 10 % of its size along that axis;
 `ADAPTIVE=0`, no parameters and `G29` the whole region.
-`METHOD=scan|static` goes with any of them; without it, and for `G29`, the
+`METHOD=scan|static|tap` goes with any of them; without it, and for `G29`, the
 config's `method` applies. `ADAPTIVE=1` with
 no print area known (outside a job, a stream or macro job, a file without
 an extruding move) falls back to the whole region with a line saying why.

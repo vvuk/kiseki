@@ -46,6 +46,9 @@ pub enum ProbeKind {
     /// The nozzle's load cell as the Z endstop: triggered descents, each
     /// height the contact fitted from the force samples.
     LoadCell,
+    /// The nozzle on the bed, seen by the eddy probe (`METHOD=tap`,
+    /// `crate::tap`).
+    Tap,
 }
 
 impl ProbeKind {
@@ -55,6 +58,7 @@ impl ProbeKind {
             ProbeKind::Switch => "switch",
             ProbeKind::Eddy => "eddy",
             ProbeKind::LoadCell => "load-cell",
+            ProbeKind::Tap => "tap",
         }
     }
 }
@@ -71,7 +75,8 @@ pub struct PointProbe {
     /// Nozzle X/Y.
     pub nozzle: (f64, f64),
     /// Where the bed was measured: nozzle + `probe-offset` (switch) or
-    /// nozzle + the eddy probe's `offset` (the coil centre).
+    /// nozzle + the eddy probe's `offset` (the coil centre). The nozzle's
+    /// own place for a tap.
     pub probe: (f64, f64),
     /// Bed surface Z there (mean of the samples), mm, in the frame the last
     /// Z homing set: 0 = the bed where Z homing measured it, + = higher
@@ -85,13 +90,13 @@ pub struct PointProbe {
     pub kind: ProbeKind,
 }
 
-/// How [`crate::Machine::probe`] is asked to measure (`PROBE METHOD=`).
+/// How the bed is asked to be measured (`METHOD=` of `PROBE`,
+/// `Z_TILT_ADJUST` and `QUAD_GANTRY_LEVEL`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProbeMethod {
     /// Readings at the scan height: the eddy probe only.
     Scan,
-    /// The nozzle touches the bed under an eddy probe: refused, no probe
-    /// does it.
+    /// The nozzle touches the bed under an eddy probe (`crate::tap`).
     Tap,
 }
 
@@ -177,7 +182,7 @@ impl BedProbe {
 
 /// A coordinate in an error message: at most three decimals, no trailing
 /// zeros.
-fn mm(v: f64) -> String {
+pub(crate) fn mm(v: f64) -> String {
     let s = format!("{v:.3}");
     let s = s.trim_end_matches('0').trim_end_matches('.');
     if s == "-0" { "0".into() } else { s.into() }
@@ -199,6 +204,21 @@ pub(crate) const OUT_OF_WINDOW: &str = "outside the eddy reading window";
 /// as opposed to a sensor error, a far reading or noise?
 pub(crate) fn out_of_window(e: &MachineError) -> bool {
     matches!(e, MachineError::Probe(m) if m.contains(OUT_OF_WINDOW))
+}
+
+/// `METHOD=scan` is the eddy probe's.
+pub(crate) fn scan_needs_eddy(
+    op: &str,
+    bp: &BedProbe,
+    method: Option<ProbeMethod>,
+) -> Result<(), MachineError> {
+    if method == Some(ProbeMethod::Scan) && bp.kind() != ProbeKind::Eddy {
+        return Err(MachineError::Refused(format!(
+            "{op}: METHOD=scan needs an eddy probe, and Z homes with a {} probe",
+            bp.kind()
+        )));
+    }
+    Ok(())
 }
 
 fn probe_err(msg: impl Into<String>) -> MachineError {
@@ -356,11 +376,6 @@ impl Inner {
 
     /// [`crate::Machine::probe`] under the lock, the machine at rest.
     pub(crate) fn probe_run(&mut self, req: &ProbeRequest) -> Result<PointProbe, MachineError> {
-        if req.method == Some(ProbeMethod::Tap) {
-            return Err(MachineError::Refused(
-                "probe: METHOD=tap is not available".into(),
-            ));
-        }
         for (v, a) in [(req.x, Axis::X), (req.y, Axis::Y)] {
             let c = self.cfg.axis(a);
             if let Some(v) = v
@@ -376,12 +391,10 @@ impl Inner {
         }
         let depth = self.default_probe_depth();
         let bp = self.bed_probe(Some((depth, &format!("{depth} mm (the probe-at depth)"))))?;
-        if req.method == Some(ProbeMethod::Scan) && bp.kind() != ProbeKind::Eddy {
-            return Err(MachineError::Refused(format!(
-                "probe: METHOD=scan needs an eddy probe, and Z homes with a {} probe",
-                bp.kind()
-            )));
+        if req.method == Some(ProbeMethod::Tap) {
+            return self.probe_tap(&bp, req, depth);
         }
+        scan_needs_eddy("probe", &bp, req.method)?;
         let [nozzle, back] = match (req.x, req.y) {
             (Some(x), Some(y)) => [(x, y); 2],
             _ => self.probe_under_nozzle(&bp, req)?,
@@ -401,6 +414,29 @@ impl Inner {
             self.eddy_release();
         }
         r
+    }
+
+    /// `PROBE METHOD=tap`: the nozzle touches the bed at the request's X and
+    /// Y, by default where it stands.
+    fn probe_tap(
+        &mut self,
+        bp: &BedProbe,
+        req: &ProbeRequest,
+        depth: f64,
+    ) -> Result<PointProbe, MachineError> {
+        self.probe_needs_homed()?;
+        let here = self.toolhead()?;
+        let along = |given: Option<f64>, a: Axis| {
+            let (v, c) = (here[a.index()], self.cfg.axis(a));
+            given.unwrap_or(if (v.clamp(c.min, c.max) - v).abs() <= AT_LIMIT {
+                v.clamp(c.min, c.max)
+            } else {
+                v
+            })
+        };
+        let at = (along(req.x, Axis::X), along(req.y, Axis::Y));
+        let t = self.tap_start("probe", &[at])?;
+        self.tap_bed(bp, "probe", &t, at, depth, None)
     }
 
     /// After a measurement: the nozzle to `back` at the travel height, by

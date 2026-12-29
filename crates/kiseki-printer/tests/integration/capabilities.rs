@@ -90,6 +90,7 @@ fn call(c: &LocalClient, cfg: &PrinterConfig, name: &str) -> Result<(), String> 
             .call(Call::ProbeAt(ProbeAtParams {
                 x: mid(0),
                 y: mid(1),
+                ..Default::default()
             }))
             .map(|_| ())
             .map_err(|e| e.message),

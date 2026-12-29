@@ -44,11 +44,11 @@
 //! | `FORCE_MOVE [X=<mm>] [Y=<mm>] [Z=<mm>] [SPEED=<mm/s>]` | relative move (default 5 mm/s, capped by the axis limits) of the named axes, homed or not, no limit checks; every moved axis becomes unhomed (its offset resets); flushes the queue | `force_move` |
 //! | `FORCE_MOVE STEPPER=<name> DISTANCE=<mm> [SPEED=<mm/s>]` | one motor by itself (default 2 mm/s; at most 5 mm where its axis has other motors), + in the axis's + direction, homed or not; the axis becomes unhomed (its offset resets); flushes the queue | `force_move_stepper` |
 //! | `STEPPER_BUZZ STEPPER=<name>` | one motor 1 mm in its + direction and back, five times, to see which it is and which way it turns; motors that are off are switched on (`Machine::stepper_buzz`); not during a print |
-//! | `Z_TILT_ADJUST` | level the Z motors from probed heights (`z-tilt` in the config), then home Z again; flushes the queue; resets the Z offset | `z_tilt_adjust` |
-//! | `QUAD_GANTRY_LEVEL [TOLERANCE=<mm>] [RETRIES=<n>] [MAX_CORRECTION=<mm>] [TRAVEL_HEIGHT=<mm>]` | level a gantry on four Z motors from probed heights (`quad-gantry-level` in the config; the parameters replace its values for this run), then home Z again; flushes the queue; resets the Z offset | `quad_gantry_level` |
-//! | `BED_MESH_CALIBRATE`, `G29` | measure the bed mesh (`bed-mesh` in the config) and apply it to later moves; flushes the queue; prints the mesh. `BED_MESH_CALIBRATE MESH_MIN=x,y MESH_MAX=x,y`: only that area; `ADAPTIVE=1 [ADAPTIVE_MARGIN=mm]`: only the running job's print area, grown by the margin or by 10 % ([`extents`]); `METHOD=scan` or `static` on any of them: how it is measured (default the config's `method`) | `bed_mesh_calibrate_with` |
+//! | `Z_TILT_ADJUST [METHOD=scan\|tap]` | level the Z motors from probed heights (`z-tilt` in the config; `METHOD` as for `PROBE`), then home Z again; flushes the queue; resets the Z offset | `z_tilt_adjust_with` |
+//! | `QUAD_GANTRY_LEVEL [TOLERANCE=<mm>] [RETRIES=<n>] [MAX_CORRECTION=<mm>] [TRAVEL_HEIGHT=<mm>] [METHOD=scan\|tap]` | level a gantry on four Z motors from probed heights (`quad-gantry-level` in the config; the parameters replace its values for this run, `METHOD` is as for `PROBE`), then home Z again; flushes the queue; resets the Z offset | `quad_gantry_level` |
+//! | `BED_MESH_CALIBRATE`, `G29` | measure the bed mesh (`bed-mesh` in the config) and apply it to later moves; flushes the queue; prints the mesh. `BED_MESH_CALIBRATE MESH_MIN=x,y MESH_MAX=x,y`: only that area; `ADAPTIVE=1 [ADAPTIVE_MARGIN=mm]`: only the running job's print area, grown by the margin or by 10 % ([`extents`]); `METHOD=scan`, `static` or `tap` on any of them: how it is measured (default the config's `method`; `tap` touches the bed with the nozzle at every point) | `bed_mesh_calibrate_with` |
 //! | `HOME_AXIS X\|Y\|Z [METHOD=scan\|tap]` | home one axis as `G28` does; `METHOD` is for Z with an eddy probe: `scan` as `G28`, `tap` touches the bed with the nozzle; flushes the queue | `home`, `home_tap` |
-//! | `PROBE [X=<mm>] [Y=<mm>] [METHOD=scan]` | measure the bed with the nozzle at X/Y (machine coordinates; an axis left out: the bed where the nozzle stands) and report point, height and spread; flushes the queue; changes no reference | `probe` |
+//! | `PROBE [X=<mm>] [Y=<mm>] [METHOD=scan\|tap]` | measure the bed with the nozzle at X/Y (machine coordinates; an axis left out: the bed where the nozzle stands), with `METHOD=tap` by touching it there with the nozzle, and report point, height and spread; flushes the queue; changes no reference | `probe` |
 //! | `BED_MESH_CLEAR` | stop compensating (drop the mesh); flushes the queue | `bed_mesh_clear` |
 //! | `SET_PRESSURE_ADVANCE [ADVANCE=<s>] [SMOOTH_TIME=<s>]`, `M900 K<s>` | pressure advance for moves queued after it (0: off); inside a run without a stop when the run can take it, else waits for queued motion to end; no parameters: report | `set_pressure_advance` |
 //! | `SET_VELOCITY_LIMIT [VELOCITY=<mm/s>] [ACCEL=<mm/s^2>] [SQUARE_CORNER_VELOCITY=<mm/s>]` | toolhead limits for moves queued after it (capped at the config's, one note; `MINIMUM_CRUISE_RATIO`, `ACCEL_TO_DECEL` ignored with one note each); reset at job start and end; no parameters: report | `set_toolhead_limits` |
@@ -245,8 +245,8 @@ pub enum Command {
         /// `SPEED=`, mm/s.
         speed: Option<f64>,
     },
-    /// Z_TILT_ADJUST.
-    ZTiltAdjust,
+    /// Z_TILT_ADJUST, and its METHOD.
+    ZTiltAdjust(Option<kiseki_machine::ProbeMethod>),
     /// QUAD_GANTRY_LEVEL, with what it changes for this run.
     QuadGantryLevel(kiseki_machine::GantryLevelParams),
     /// SET_TMC_FIELD STEPPER= FIELD= VALUE=: one field of a stepper's TMC
@@ -379,7 +379,7 @@ pub const MAX_ADAPTIVE_MARGIN: f64 = 100.0;
 
 fn parse_bed_mesh_calibrate(args: &[Arg]) -> Result<Command, String> {
     const CMD: &str = "BED_MESH_CALIBRATE";
-    const USAGE: &str = "BED_MESH_CALIBRATE [MESH_MIN=<x>,<y> MESH_MAX=<x>,<y> | ADAPTIVE=1 [ADAPTIVE_MARGIN=<mm>]] [METHOD=scan|static]; its other settings are the config's `bed-mesh`";
+    const USAGE: &str = "BED_MESH_CALIBRATE [MESH_MIN=<x>,<y> MESH_MAX=<x>,<y> | ADAPTIVE=1 [ADAPTIVE_MARGIN=<mm>]] [METHOD=scan|static|tap]; its other settings are the config's `bed-mesh`";
     let (mut lo, mut hi, mut adaptive, mut margin) = (None, None, None, None);
     let mut method = None;
     let point = |k: &str, v: &str| -> Result<(f64, f64), String> {
@@ -430,7 +430,12 @@ fn parse_bed_mesh_calibrate(args: &[Arg]) -> Result<Command, String> {
                 method = Some(match v.trim().to_ascii_lowercase().as_str() {
                     "static" => kiseki_machine::MeshMethod::Static,
                     "scan" => kiseki_machine::MeshMethod::Scan,
-                    _ => return Err(format!("{CMD}: METHOD must be scan or static, got `{v}`")),
+                    "tap" => kiseki_machine::MeshMethod::Tap,
+                    _ => {
+                        return Err(format!(
+                            "{CMD}: METHOD must be scan, static or tap, got `{v}`"
+                        ));
+                    }
                 });
             }
             _ => return Err(format!("{CMD}: unexpected `{k}={v}` ({USAGE})")),
@@ -463,8 +468,31 @@ fn parse_bed_mesh_calibrate(args: &[Arg]) -> Result<Command, String> {
     Ok(Command::BedMeshCalibrate { area: req, method })
 }
 
+/// `METHOD=` of the commands that measure with the probe.
+fn probe_method(cmd: &str, v: &str) -> Result<kiseki_machine::ProbeMethod, String> {
+    match v.trim().to_ascii_lowercase().as_str() {
+        "scan" => Ok(kiseki_machine::ProbeMethod::Scan),
+        "tap" => Ok(kiseki_machine::ProbeMethod::Tap),
+        _ => Err(format!("{cmd}: METHOD must be scan or tap, got `{v}`")),
+    }
+}
+
+fn parse_z_tilt_adjust(args: &[Arg]) -> Result<Command, String> {
+    const NAME: &str = "Z_TILT_ADJUST";
+    const USAGE: &str = "Z_TILT_ADJUST [METHOD=scan|tap]; its settings are the config's `z-tilt`";
+    let mut method = None;
+    for (k, v) in kv(NAME, args, &[], USAGE)? {
+        if !k.eq_ignore_ascii_case("METHOD") {
+            return Err(format!("{NAME}: unexpected `{k}={v}` ({USAGE})"));
+        }
+        if method.replace(probe_method(NAME, &v)?).is_some() {
+            return Err(format!("{NAME}: `{k}` given twice"));
+        }
+    }
+    Ok(Command::ZTiltAdjust(method))
+}
+
 fn parse_home_axis(args: &[Arg]) -> Result<Command, String> {
-    use kiseki_machine::ProbeMethod;
     const NAME: &str = "HOME_AXIS";
     const USAGE: &str = "HOME_AXIS X, Y or Z; Z also with METHOD=scan or METHOD=tap";
     let (words, rest): (Vec<Arg>, Vec<Arg>) = args.iter().cloned().partition(|a| a.key.is_none());
@@ -482,12 +510,7 @@ fn parse_home_axis(args: &[Arg]) -> Result<Command, String> {
         if !k.eq_ignore_ascii_case("METHOD") {
             return Err(format!("{NAME}: unexpected `{k}={v}` ({USAGE})"));
         }
-        let m = match v.trim().to_ascii_lowercase().as_str() {
-            "scan" => ProbeMethod::Scan,
-            "tap" => ProbeMethod::Tap,
-            _ => return Err(format!("{NAME}: METHOD must be scan or tap, got `{v}`")),
-        };
-        if method.replace(m).is_some() {
+        if method.replace(probe_method(NAME, &v)?).is_some() {
             return Err(format!("{NAME}: `{k}` given twice"));
         }
     }
@@ -499,10 +522,9 @@ fn parse_home_axis(args: &[Arg]) -> Result<Command, String> {
 }
 
 fn parse_probe(args: &[Arg]) -> Result<Command, String> {
-    use kiseki_machine::ProbeMethod;
     const NAME: &str = "PROBE";
     const USAGE: &str =
-        "PROBE [X=<mm>] [Y=<mm>] [METHOD=scan]; its settings are the config's `probing`";
+        "PROBE [X=<mm>] [Y=<mm>] [METHOD=scan|tap]; its settings are the config's `probing`";
     let mut p = kiseki_machine::ProbeRequest::default();
     for (k, v) in kv(NAME, args, &[], USAGE)? {
         let key = k.to_ascii_uppercase();
@@ -512,15 +534,7 @@ fn parse_probe(args: &[Arg]) -> Result<Command, String> {
                 let at = finite(&v, || format!("{NAME}: {key} must be in mm, got `{v}`"))?;
                 slot.replace(at).is_some()
             }
-            "METHOD" => {
-                let m = match v.trim().to_ascii_lowercase().as_str() {
-                    "scan" => ProbeMethod::Scan,
-                    // Refused by the machine, as every probe that fails.
-                    "tap" => ProbeMethod::Tap,
-                    _ => return Err(format!("{NAME}: METHOD must be scan, got `{v}`")),
-                };
-                p.method.replace(m).is_some()
-            }
+            "METHOD" => p.method.replace(probe_method(NAME, &v)?).is_some(),
             _ => return Err(format!("{NAME}: unexpected `{k}={v}` ({USAGE})")),
         };
         if twice {
@@ -533,7 +547,7 @@ fn parse_probe(args: &[Arg]) -> Result<Command, String> {
 fn parse_quad_gantry_level(args: &[Arg]) -> Result<Command, String> {
     use kiseki_config::gantry_level::{MAX_CORRECTION, MAX_RETRIES};
     const NAME: &str = "QUAD_GANTRY_LEVEL";
-    const USAGE: &str = "QUAD_GANTRY_LEVEL [TOLERANCE=<mm>] [RETRIES=<n>] [MAX_CORRECTION=<mm>] [TRAVEL_HEIGHT=<mm>]; its other settings are the config's `quad-gantry-level`";
+    const USAGE: &str = "QUAD_GANTRY_LEVEL [TOLERANCE=<mm>] [RETRIES=<n>] [MAX_CORRECTION=<mm>] [TRAVEL_HEIGHT=<mm>] [METHOD=scan|tap]; its other settings are the config's `quad-gantry-level`";
     let mut p = kiseki_machine::GantryLevelParams::default();
     for (k, v) in kv(NAME, args, &[], USAGE)? {
         let key = k.to_ascii_uppercase();
@@ -547,6 +561,7 @@ fn parse_quad_gantry_level(args: &[Arg]) -> Result<Command, String> {
             }
         };
         let twice = match key.as_str() {
+            "METHOD" => p.method.replace(probe_method(NAME, &v)?).is_some(),
             "TOLERANCE" => p.tolerance.replace(length(1.0)?).is_some(),
             "MAX_CORRECTION" => p.max_correction.replace(length(MAX_CORRECTION)?).is_some(),
             "TRAVEL_HEIGHT" => p.travel_height.replace(length(100.0)?).is_some(),
@@ -1949,10 +1964,7 @@ pub fn parse_call(name: &str, args: &[Arg]) -> Result<Command, String> {
             Command::BedMeshClear,
             "; its settings are the config's `bed-mesh`",
         ),
-        "Z_TILT_ADJUST" => none(
-            Command::ZTiltAdjust,
-            "; its settings are the config's `z-tilt`",
-        ),
+        "Z_TILT_ADJUST" => parse_z_tilt_adjust(args),
         "QUAD_GANTRY_LEVEL" => parse_quad_gantry_level(args),
         "GET_GCODE_OFFSET" => none(Command::GetGcodeOffset, ""),
         "SET_LED" => parse_set_led(args),
@@ -2860,12 +2872,12 @@ impl Interpreter {
                 let r = m.load_cell_calibrate_delay(samples)?;
                 return Ok(Some(format_load_cell_delay(&r)));
             }
-            Command::ZTiltAdjust => {
+            Command::ZTiltAdjust(method) => {
                 // A flush point like G28: queued motion runs to its end.
                 m.wait_idle()?;
                 let mut out = Vec::new();
                 let sink = self.progress.clone();
-                let r = m.z_tilt_adjust(&mut |ev| {
+                let r = m.z_tilt_adjust_with(method, &mut |ev| {
                     let l = format_ztilt_event(ev);
                     if let Some(p) = &sink {
                         (p.0)("z-tilt", &l);
@@ -4673,16 +4685,30 @@ mod tests {
         );
         assert_eq!(
             parse_line("z_tilt_adjust ; level").unwrap(),
-            Some(Command::ZTiltAdjust)
+            Some(Command::ZTiltAdjust(None))
         );
-        assert!(parse_line("Z_TILT_ADJUST RETRIES=3").is_err());
+        assert_eq!(
+            parse_line("z_tilt_adjust METHOD=tap").unwrap(),
+            Some(Command::ZTiltAdjust(Some(kiseki_machine::ProbeMethod::Tap)))
+        );
+        for bad in [
+            "RETRIES=3",
+            "METHOD=static",
+            "METHOD=tap METHOD=scan",
+            "tap",
+        ] {
+            assert!(
+                parse_line(&format!("Z_TILT_ADJUST {bad}")).is_err(),
+                "{bad}"
+            );
+        }
         assert_eq!(
             parse_line("QUAD_GANTRY_LEVEL").unwrap(),
             Some(Command::QuadGantryLevel(Default::default()))
         );
         assert_eq!(
             parse_line(
-                "quad_gantry_level tolerance=0.03 RETRIES=4 MAX_CORRECTION=2.5 TRAVEL_HEIGHT=20 ; x"
+                "quad_gantry_level tolerance=0.03 RETRIES=4 MAX_CORRECTION=2.5 TRAVEL_HEIGHT=20 method=Tap ; x"
             )
             .unwrap(),
             Some(Command::QuadGantryLevel(
@@ -4691,6 +4717,7 @@ mod tests {
                     retries: Some(4),
                     max_correction: Some(2.5),
                     travel_height: Some(20.0),
+                    method: Some(ProbeMethod::Tap),
                 }
             ))
         );

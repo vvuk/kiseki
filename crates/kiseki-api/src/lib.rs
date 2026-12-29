@@ -808,13 +808,18 @@ pub struct ResonanceApplyParams {
     pub shaper: Option<String>,
 }
 
-/// `probe.at` parameters: the nozzle X/Y, mm.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// `probe.at` parameters: the nozzle X/Y, mm, and how to measure.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ProbeAtParams {
     /// Nozzle X, mm.
     pub x: f64,
     /// Nozzle Y, mm.
     pub y: f64,
+    /// `scan` (an eddy probe above the bed) or `tap` (the nozzle touches the
+    /// bed, seen by an eddy probe with a `tap` block). Absent: what the
+    /// probe does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub method: Option<String>,
 }
 
 /// `gcode_offset.set` / `gcode_offset.adjust` parameters: per axis a new
@@ -1005,7 +1010,7 @@ pub enum Call {
     HeaterApply(HeaterApplyParams),
     /// `probe.at` -> [`ProbeAtResult`]: one measurement of the bed with
     /// the nozzle at X/Y by the Z endstop's probe, switch or eddy (X, Y, Z
-    /// homed).
+    /// homed), or by touching it there with the nozzle (`method` `tap`).
     ProbeAt(ProbeAtParams),
     /// `mesh.get` -> [`MeshGetResult`]: the bed mesh held, from the last
     /// look at the machine.
@@ -2561,7 +2566,8 @@ pub struct ProbeAtResult {
     /// Nozzle X/Y, mm.
     pub nozzle: [f64; 2],
     /// Probe X/Y (nozzle + the probe's offset; the coil centre for the
-    /// eddy probe): where the bed was measured, mm.
+    /// eddy probe; the nozzle itself for a tap): where the bed was measured,
+    /// mm.
     pub probe: [f64; 2],
     /// Bed surface Z there (mean of the samples), mm, in the frame the
     /// last Z homing set: 0 = the bed where Z homing measured it, + = the
@@ -2569,7 +2575,8 @@ pub struct ProbeAtResult {
     pub z: f64,
     /// Every sample (switch: descent, eddy: reading), as a bed surface Z, mm.
     pub samples: Vec<f64>,
-    /// The probe that measured: `"switch"`, `"eddy"` or `"load-cell"`.
+    /// The probe that measured: `"switch"`, `"eddy"` or `"load-cell"`;
+    /// `"tap"` when the nozzle touched the bed under an eddy probe.
     pub kind: String,
     /// Max - min of the samples, mm.
     pub spread: f64,
@@ -3766,7 +3773,11 @@ mod tests {
                 heater: "hotend".into(),
                 gains: HeaterGains::Aggressive,
             }),
-            Call::ProbeAt(ProbeAtParams { x: 10.0, y: 20.5 }),
+            Call::ProbeAt(ProbeAtParams {
+                x: 10.0,
+                y: 20.5,
+                method: Some("tap".into()),
+            }),
             Call::MeshGet,
             Call::MacrosList,
             Call::GcodeOffsetSet(GcodeOffsetParams {

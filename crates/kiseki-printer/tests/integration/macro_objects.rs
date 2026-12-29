@@ -776,6 +776,7 @@ gcode-macro "HOMED" {
     c.call(Call::ProbeAt(kiseki_api::ProbeAtParams {
         x: 80.0,
         y: 90.0,
+        ..Default::default()
     }))
     .unwrap();
     assert_eq!(api_leaf(&c, "probes.eddy", "last.x").as_f64(), Some(80.0));
@@ -800,6 +801,7 @@ gcode-macro "HOMED" {
     c.call(Call::ProbeAt(kiseki_api::ProbeAtParams {
         x: 999.0,
         y: 90.0,
+        ..Default::default()
     }))
     .unwrap_err();
     none("after a failed probe.at");

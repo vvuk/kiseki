@@ -1555,6 +1555,7 @@ pub fn run(c: &mut Conn, cmd: &Cmd, out: &mut dyn Write, console: bool) -> Res<u
             let p = ProbeAtParams {
                 x: num(*x)?,
                 y: num(*y)?,
+                method: None,
             };
             let r: ProbeAtResult = call_live(c, &Call::ProbeAt(p), out)?;
             for l in &r.output {

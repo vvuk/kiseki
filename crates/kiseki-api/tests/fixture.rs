@@ -936,7 +936,11 @@ fn fixture() -> Value {
             heater: "hotend".into(),
             gains: HeaterGains::Aggressive,
         }),
-        Call::ProbeAt(ProbeAtParams { x: 100.0, y: 120.5 }),
+        Call::ProbeAt(ProbeAtParams {
+            x: 100.0,
+            y: 120.5,
+            method: Some("tap".into()),
+        }),
         Call::MeshGet,
         Call::MacrosList,
         Call::GcodeOffsetSet(GcodeOffsetParams {

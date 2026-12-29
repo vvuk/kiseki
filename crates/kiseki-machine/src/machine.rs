@@ -4078,6 +4078,16 @@ impl Machine {
         &self,
         progress: &mut dyn FnMut(&crate::ZTiltEvent),
     ) -> Result<crate::ZTiltReport, MachineError> {
+        self.z_tilt_adjust_with(None, progress)
+    }
+
+    /// [`Machine::z_tilt_adjust`] with the points measured by `method`
+    /// (`None`: what the probe does).
+    pub fn z_tilt_adjust_with(
+        &self,
+        method: Option<crate::ProbeMethod>,
+        progress: &mut dyn FnMut(&crate::ZTiltEvent),
+    ) -> Result<crate::ZTiltReport, MachineError> {
         // Busy by itself (the idle timeout): it may run with the machine
         // lock free, and a caller need not hold the machine busy.
         let _busy = self.hold_busy();
@@ -4092,7 +4102,7 @@ impl Machine {
         self.forget_tail();
         g.last_dir = None;
         g.seg_budget.reset();
-        g.z_tilt_run(progress)
+        g.z_tilt_run(method, progress)
     }
 
     /// What the eddy travel guard recorded at its last stop
@@ -4181,7 +4191,8 @@ impl Machine {
     /// [`Machine::bed_mesh_calibrate_area`] measured with `method`
     /// (`None`: the config's). [`crate::MeshMethod::Scan`] reads each row
     /// in one move, with the eddy probe only; `progress` then sees a row's
-    /// points when the row is done.
+    /// points when the row is done. [`crate::MeshMethod::Tap`] touches the bed
+    /// with the nozzle at every point.
     pub fn bed_mesh_calibrate_with(
         &self,
         area: Option<crate::MeshArea>,

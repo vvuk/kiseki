@@ -1152,6 +1152,7 @@
       "id": 38,
       "method": "probe.at",
       "params": {
+        "method": "tap",
         "x": 100.0,
         "y": 120.5
       }
@@ -5295,9 +5296,10 @@
             },
             {
               "class": "live",
-              "doc": "`scan` for an eddy probe, `touch` for a switch or a load cell.",
+              "doc": "`scan` for an eddy probe, `tap` when the nozzle touched the bed under one, `touch` for a switch or a load cell.",
               "enum": [
                 "scan",
+                "tap",
                 "touch"
               ],
               "items": null,
@@ -5328,7 +5330,7 @@
             },
             {
               "class": "live",
-              "doc": "The measured point of the bed (the nozzle plus the probe's offset).",
+              "doc": "The measured point of the bed (the nozzle plus the probe's offset; for `tap` the nozzle's own place).",
               "enum": null,
               "items": null,
               "nullable": false,

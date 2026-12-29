@@ -44,11 +44,12 @@ Everywhere the default stays what it is today. `METHOD=tap` is refused,
 before anything moves, on a printer without an `eddy-probe` that has a
 `tap` block.
 
-`HOME_AXIS` is built. `probe.at` in the API gains the same `method`.
+Built: [eddy-probe.md](../eddy-probe.md) "Tap", "Probing by tap". `probe.at`
+in the API has the same `method`.
 
 ### The result of a probe
 
-`probes.<name>` gains `last`, for every kind of probe. It is `null` until
+Built. `probes.<name>` has `last`, for every kind of probe. It is `null` until
 the first `PROBE` or `probe.at`, and again whenever Z loses its reference
 or gets another one, because the height belongs to that reference.
 
@@ -210,7 +211,7 @@ starts in this order: level, tap, mesh.
 3. **Trigger.** Built.
 4. **Homing.** The tap, `HOME_AXIS`, the `tap` block, `random-distance`
    and the reference point that follows the last homing. Built.
-5. **Probing.** `PROBE` with `last`, and `METHOD` on the procedures.
+5. **Probing.** `PROBE` with `last`, and `METHOD` on the procedures. Built.
 6. **Correction.** Built.
 7. **Convenience.** Measuring the trigger's sensitivity, tap results in
    the front ends, and saving a live Z offset into `adjust`.

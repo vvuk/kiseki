@@ -43,11 +43,13 @@
 //! ([`crate::guard`]).
 
 use crate::MachineError;
+use crate::ProbeMethod;
 use crate::guard::{GUARD_LIFT_MARGIN, GuardLift, GuardedTravel, guard_stopped};
 use crate::machine::Inner;
-use crate::probe::{BedProbe, PointProbe, READS_FAR, out_of_window};
+use crate::probe::{BedProbe, PointProbe, READS_FAR, out_of_window, scan_needs_eddy};
 use kiseki_config::Axis;
 use kiseki_config::eddy_probe::MapHeight;
+use kiseki_config::eddy_tap::TapConfig;
 use kiseki_config::gantry_level::{
     CORNERS, DESCENT_CLEARANCE, EddyAround, Gantry, GantryLevelConfig, LevelSettings,
     covered_depth, first_pass_depth, prediction_limit, settings_problems,
@@ -79,6 +81,8 @@ pub struct GantryLevelParams {
     pub max_correction: Option<f64>,
     /// `travel-height`, mm.
     pub travel_height: Option<f64>,
+    /// How the points are measured; `None`: what the probe does.
+    pub method: Option<ProbeMethod>,
 }
 
 /// Progress of a run.
@@ -152,6 +156,8 @@ struct Level {
     reach: f64,
     /// What only an eddy probe needs.
     eddy: Option<Eddy>,
+    /// `METHOD=tap`: after the coil has read a point, the nozzle touches it.
+    tap: Option<TapConfig>,
 }
 
 /// The heights of the coil over the bed that an eddy probe is held to, mm.
@@ -431,6 +437,11 @@ impl Inner {
         params: &GantryLevelParams,
     ) -> Result<Level, MachineError> {
         let bp = self.bed_probe(None).map_err(|e| err(text(e)))?;
+        scan_needs_eddy(OP, &bp, params.method)?;
+        let tap = match params.method {
+            Some(ProbeMethod::Tap) => Some(self.tap_start(OP, &q.points)?),
+            _ => None,
+        };
         let trigger = match bp {
             BedProbe::Switch { trigger, .. } => trigger,
             // The coil touches nothing.
@@ -463,7 +474,10 @@ impl Inner {
             .ok_or_else(|| err("refused: the probe points do not tell the corners apart"))?;
         let offset = bp.offset();
         let nozzles = q.points.map(|p| (p.0 - offset.0, p.1 - offset.1));
-        let all = || q.points.iter().chain(&nozzles);
+        // Where the coil is while the nozzle taps.
+        let beyond = q.points.map(|p| (p.0 + offset.0, p.1 + offset.1));
+        let beyond = beyond.iter().filter(|_| tap.is_some());
+        let all = || q.points.iter().chain(&nozzles).chain(beyond.clone());
         let pick = |f: fn(f64, f64) -> f64, from: f64| {
             (
                 all().map(|p| p.0).fold(from, f),
@@ -482,12 +496,13 @@ impl Inner {
             names: q.motors.map(|i| self.motors[i].stepper.clone()),
             s,
             max_depth: q.max_depth,
-            sample_tolerance,
+            sample_tolerance: tap.map_or(0.0, |t| t.tolerance).max(sample_tolerance),
             bp,
             offset,
             trigger: trigger.max(0.0),
             reach,
             eddy,
+            tap,
         })
     }
 
@@ -569,7 +584,10 @@ impl Inner {
             let mut wrong: Option<String> = None;
             for i in order {
                 let corner = format!("the {} corner ({})", CORNERS[i], l.names[i]);
-                let p = match self.gantry_level_point(l, run, bed.as_ref(), i) {
+                let r = self
+                    .gantry_level_point(l, run, bed.as_ref(), i)
+                    .and_then(|p| self.gantry_level_tap(l, p));
+                let p = match r {
                     Ok(p) => p,
                     Err(e @ MachineError::Faulted(_)) => return Err(e),
                     // Nothing was corrected since the bed was last measured.
@@ -635,8 +653,9 @@ impl Inner {
                     if beyond {
                         break;
                     }
-                    close &=
-                        run.step == 0.0 || self.toolhead()?[2] - z <= l.gap(0.0) + AT_SCAN_HEIGHT;
+                    close &= l.tap.is_some()
+                        || run.step == 0.0
+                        || self.toolhead()?[2] - z <= l.gap(0.0) + AT_SCAN_HEIGHT;
                 } else {
                     points[i] = Some(p);
                 }
@@ -661,7 +680,7 @@ impl Inner {
                 run.first = corners;
             }
             if spread <= l.s.tolerance {
-                if close || l.eddy.is_none() {
+                if close || l.eddy.is_none() || l.tap.is_some() {
                     return Ok(());
                 }
                 // Level, but read from further away than the probe is good
@@ -789,6 +808,20 @@ impl Inner {
         self.measure_bed(&l.bp.at_travel_z(z), OP, to, depth)
     }
 
+    /// With `METHOD=tap`: the point the coil has just read as `seen`,
+    /// touched by the nozzle. Every travel height of the next moves counts
+    /// from the tapped height.
+    fn gantry_level_tap(
+        &mut self,
+        l: &Level,
+        seen: PointProbe,
+    ) -> Result<PointProbe, MachineError> {
+        let (Some(t), Some(e)) = (&l.tap, &l.eddy) else {
+            return Ok(seen);
+        };
+        self.tap_seen(&l.bp, OP, t, seen.probe, e.depth, seen.z)
+    }
+
     /// Eddy probe, first pass: travel to `to` at `travel-height`, and
     /// unless the bed reads from there go down until it does, but no lower
     /// than where a bed `max-depth` below the expected one comes into
@@ -883,9 +916,17 @@ impl Inner {
         };
         // The predicted bed says how much nearer the nozzle is than the
         // coil. The guard never stops over a bed the check accepts.
-        let nearer = l.nozzles.iter().fold(0.0, |a: f64, &n| {
-            a.max(l.gantry.height(bed, n) - l.gantry.height(bed, l.probe_at(n)))
-        });
+        // After a tap the nozzle starts where the coil read.
+        let taps = l.nozzles.iter().filter(|_| l.tap.is_some());
+        let starts = taps.map(|&n| l.probe_at(n));
+        let nearer = l
+            .nozzles
+            .iter()
+            .copied()
+            .chain(starts)
+            .fold(0.0, |a: f64, n| {
+                a.max(l.gantry.height(bed, n) - l.gantry.height(bed, l.probe_at(n)))
+            });
         let guard = self.travel_guard_height(need, e.depth).map(|g| {
             g.max(nearer + need.drop + GUARD_CLEARANCE)
                 .min(l.gap(step) - limit(l, step) - GUARD_MARGIN)
@@ -1145,6 +1186,7 @@ mod tests {
             trigger: 2.0,
             reach: 1.0,
             eddy: None,
+            tap: None,
         }
     }
 

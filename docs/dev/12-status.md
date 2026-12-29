@@ -163,7 +163,7 @@ Image sizes and their budgets are in "Size" in
 | load cell (HX711): device trigger, stream, tare, contact fit | built: wire, device trigger, simulator, STM32 reader (`load-cell` option), board and printer-config nodes with the speed check, configured at bring-up and recover, `LOAD_CELL_READ` summary of raw readings, Z homing and probing by the contact fit (`endstop load-cell=`), `LOAD_CELL_CALIBRATE_DELAY`, raw readings with tare and trigger on the monitor feed, in recordings and the web Load cell panel | `docs/load-cell.md` |
 | eddy calibration | built | `docs/eddy-probe.md` |
 | Z homing by the eddy probe | built | `docs/eddy-probe.md` |
-| Z homing by eddy tap (`HOME_AXIS Z METHOD=tap`) with the contact trigger on the device, and the correction of the probe's drift after it | built | `docs/eddy-probe.md` "Tap", "Correction" |
+| Z homing by eddy tap (`HOME_AXIS Z METHOD=tap`) with the contact trigger on the device, the correction of the probe's drift after it, and `METHOD=tap` for `PROBE`, the bed mesh, Z tilt and the quad gantry level | built | `docs/eddy-probe.md` "Tap", "Probing by tap", "Correction" |
 | eddy travel guard | built | `docs/host-architecture.md` |
 | switch probe, `probe-at`, `PROBE` with `probes.<name>.last` | built | `docs/triggered-stops.md` |
 | Z tilt, with a switch or eddy probe, with coarse steps, with two or more Z motors | built | `docs/host-architecture.md` |

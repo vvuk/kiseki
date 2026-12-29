@@ -711,7 +711,7 @@ fn region_parameters_parse() {
 
 #[test]
 fn method_parses_alone_and_with_a_region() {
-    use kiseki_machine::MeshMethod::{Scan, Static};
+    use kiseki_machine::MeshMethod::{Scan, Static, Tap};
     for (line, area, method) in [
         ("BED_MESH_CALIBRATE METHOD=scan", MeshRequest::Full, Scan),
         (
@@ -728,6 +728,11 @@ fn method_parses_alone_and_with_a_region() {
             "BED_MESH_CALIBRATE METHOD=scan ADAPTIVE=1 ADAPTIVE_MARGIN=5",
             MeshRequest::Adaptive { margin: Some(5.0) },
             Scan,
+        ),
+        (
+            "BED_MESH_CALIBRATE ADAPTIVE=1 METHOD=tap",
+            MeshRequest::Adaptive { margin: None },
+            Tap,
         ),
     ] {
         assert_eq!(

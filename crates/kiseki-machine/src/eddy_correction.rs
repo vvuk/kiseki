@@ -381,7 +381,7 @@ mod tests {
 /// The triggers do not see the correction.
 #[cfg(all(test, feature = "sim"))]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
-mod separation {
+pub(crate) mod separation {
     use super::*;
     use crate::machine::lock;
     use crate::sim::{SimOptions, SimPrinter, with_model_calibration};
@@ -391,7 +391,7 @@ mod separation {
     use std::time::Duration;
 
     /// A printer homed by tap with the coil 15 mm beside the nozzle.
-    fn tapped() -> (SimPrinter, Machine) {
+    pub(crate) fn tapped() -> (SimPrinter, Machine) {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let mut cfg = with_model_calibration(
             PrinterConfig::load(
