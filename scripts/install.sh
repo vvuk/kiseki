@@ -903,6 +903,15 @@ EOF
             say "  loginctl enable-linger"
         fi
     fi
+    # LimitRTPRIO in a user unit cannot go above the user manager's own
+    # limit, which pam_limits sets when the manager starts. Said for a
+    # service just enabled, enabled before, or in use.
+    if { [ -n "$enabled$G_RESTART" ] || [ "$state" = enabled ]; } &&
+        [ "$("$sysctl" --user show --property=DefaultLimitRTPRIO --value 2>/dev/null)" = 0 ]; then
+        say "To let its motion and link threads run at real-time priority, run this,"
+        say "then restart the computer:"
+        say "  echo '$(id -un) - rtprio 50' | sudo tee /etc/security/limits.d/kiseki.conf"
+    fi
     if [ -n "$G_RESTART" ] && [ -n "$empty" ]; then
         G_RESTART=
         if [ -z "$enabled" ]; then

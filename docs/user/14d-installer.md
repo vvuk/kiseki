@@ -162,7 +162,9 @@ systemctl --user enable --now kiseki
 ```
 
 To have an enabled service start at boot, without a login, run
-`loginctl enable-linger`.
+`loginctl enable-linger`. If your user may not use real-time priority, the
+installer also prints how to allow it
+([Real-time priority](06-running-kiseki.md#real-time-priority)).
 
 The unit, `~/.config/systemd/user/kiseki.service`, runs `ks-printer serve`
 with `KISEKI_CONFIG` set to the printer config and no other option. It also

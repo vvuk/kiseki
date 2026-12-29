@@ -1119,4 +1119,7 @@ sudo setcap cap_sys_nice=ep target/release/ks
 ```
 
 Under systemd: `LimitRTPRIO=20` (or `AmbientCapabilities=CAP_SYS_NICE`) in
-the service unit. Tests and the simulator never request it.
+the unit of a system service. A user unit cannot go above the limit of the
+user manager, which reads `limits.d` when it starts: restart it
+(`sudo systemctl restart user@$(id -u)`, which stops every service of the
+user) or the computer. Tests and the simulator never request it.

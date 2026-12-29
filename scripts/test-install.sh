@@ -43,6 +43,7 @@ if [ "\$2" = is-enabled ]; then
     [ ! -e "$work/enabled" ] || { cat "$work/enabled"; exit 0; }
     echo disabled; exit 1
 fi
+if [ "\$2" = show ] && [ -e "$work/rtprio" ]; then cat "$work/rtprio"; fi
 if [ "\$2" = stop ] && [ -e "$work/slowstop" ]; then sleep 1; fi
 if [ "\$2" = stop ] && [ -e "$work/intstop" ]; then kill -INT \$PPID; fi
 if [ "\$2" = enable ] && [ -e "$work/failenable" ]; then exit 1; fi
@@ -406,10 +407,25 @@ rm -f "$work/enabled"
 : >"$work/sd.log"
 KISEKI_YES=1 KISEKI_VERSION=v2 run
 check "service: disabled by the user, KISEKI_YES=1: stays disabled" '[ -f "$unit" ] && ! grep -q "user enable" "$work/sd.log" && grep -q "Not enabled" "$work/out"'
+echo 0 >"$work/rtprio"
+KISEKI_SERVICE=yes KISEKI_VERSION=v2 run && ok=1 || ok=
+check "service: no real-time priority for the user: how to allow it" '[ -n "$ok" ] && grep -q "$(id -un) - rtprio 50" "$work/out"'
+echo enabled >"$work/enabled"
+KISEKI_VERSION=v2 run && ok=1 || ok=
+check "service: enabled before, no real-time priority: how to allow it" '[ -n "$ok" ] && grep -q "The service is enabled" "$work/out" && grep -q "$(id -un) - rtprio 50" "$work/out"'
+rm -f "$work/enabled"
+touch "$work/active"
+KISEKI_YES=1 KISEKI_VERSION=v2 run && ok=1 || ok=
+check "service: in use, no real-time priority: how to allow it, started again" '[ -n "$ok" ] && grep -q "$(id -un) - rtprio 50" "$work/out" && grep -q "Service started again" "$work/out"'
+rm -f "$work/active"
+echo 50 >"$work/rtprio"
+KISEKI_SERVICE=yes KISEKI_VERSION=v2 run && ok=1 || ok=
+check "service: real-time priority allowed: not mentioned" '[ -n "$ok" ] && ! grep -q "rtprio" "$work/out"'
+echo 0 >"$work/rtprio"
 touch "$work/failenable"
 KISEKI_SERVICE=yes KISEKI_VERSION=v2 run && ok=1 || ok=
-check "service: enabling fails: a warning, the rest goes on" '[ -n "$ok" ] && grep -q "cannot enable or start" "$work/out" && grep -q "==> Done" "$work/out"'
-rm -f "$work/failenable"
+check "service: enabling fails: a warning, the rest goes on" '[ -n "$ok" ] && grep -q "cannot enable or start" "$work/out" && ! grep -q "rtprio" "$work/out" && grep -q "==> Done" "$work/out"'
+rm -f "$work/failenable" "$work/rtprio"
 
 # The service was stopped and the installer dies: it is started again.
 touch "$work/active"

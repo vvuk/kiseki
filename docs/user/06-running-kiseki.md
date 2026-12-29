@@ -55,6 +55,22 @@ s; a print is not resumed.
 The daemon needs access to the serial devices
 ([Access to the boards](05-flashing.md#access-to-the-boards)).
 
+### Real-time priority
+
+The daemon asks for real-time priority for the threads that feed motion and
+talk to the boards, so that other programs on a busy computer do not delay
+them. Many Linux systems do not allow it to a normal user, and the
+`LimitRTPRIO` line in the unit cannot raise the user's own limit. The daemon
+then runs at normal priority, and `ks log` shows `real-time priority refused`.
+To allow it, run this once, then restart the computer:
+
+```sh
+echo "$USER - rtprio 50" | sudo tee /etc/security/limits.d/kiseki.conf
+```
+
+Logging out and in again is not enough with lingering on, because the
+user's services keep running with the old limit.
+
 ### Changing its options
 
 The unit runs `ks-printer serve` with the config named in `KISEKI_CONFIG`.
