@@ -25,6 +25,12 @@
 // `home z`.
 format-version 1
 
+// Motors, heaters and free fans off after 30 minutes without use, as in
+// Sovol's own printer.cfg. A running or paused print is never idle.
+machine {
+    idle-timeout 1800
+}
+
 device "main" board="sovol-zero-main" {
     // A placeholder id: `cargo fw` bakes the config's id into the
     // image; each machine's file gives its own (configs/machines/).
@@ -58,9 +64,9 @@ kinematics "corexy" {
 }
 
 // X/Y: GT2 belt, 40 mm per rotation, 1.8 degree motors, 64 microsteps (320
-// steps/mm), run current 2.4 A (stock). The motor rating is not known:
-// max-current 2.5 A is a bound just above the stock current. VERIFY it
-// against the motor's rating.
+// steps/mm), run current 2.4 A. The motors are 42BYGH3025, rated 4.0 A per
+// phase (Sovol3d/SOVOL-ZERO, PDF/电机); Sovol's own printer.cfg runs them
+// at 3.5 A. max-current 2.5 A is a bound just above the run current.
 // The stock setup inverts the DIR line on X, Y and Z (not E) in its own
 // convention; Kiseki needs `invert-direction` on all three (+X right, +Y
 // to the back, +Z lowers the bed).
@@ -278,10 +284,15 @@ heater "hotend" output="toolhead:HE" sensor="toolhead:TH" {
 // gradient through the plate stack: 6 °C at 80 and 12.5 °C at 105 (IR,
 // textured PEI, a 23.5 °C room). The curve stays true to the
 // thermistor, so the limits protect the heater.
+// The bed is on mains, behind a triac board with zero-cross optocouplers
+// (MOC3063, read off a v1.1 board): 1000 ms per period, as for any
+// zero-cross switch (docs/thermal.md "Outputs"). At the default 100 ms a
+// period holds 10 to 12 half-waves, too few for a calibrated controller.
 heater "bed" output="main:BED" sensor="main:TB" {
     sensor-type "ntc-100k-3950"
     max-temp 115
     max-target 105
+    pwm-period-ms 1000
     control "bang-bang" { hysteresis 1; }
 }
 // Chamber thermistor TC (PC4): an EPCOS 100K B57560G104F (stock), read

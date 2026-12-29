@@ -6,9 +6,12 @@
 // chip facts DS5319 Rev 20 (STM32F103x8/xB datasheet), Table 5
 // "Medium-density STM32F103xx pin definitions", pp. 28-31, and RM0008
 // Rev 21 (the pin numbers below were first checked against DS5792 Rev 13,
-// the xC/D/E datasheet, Table 5, pp. 31-37: the same functions). No pinout, photo or schematic of the toolhead has been read:
-// connector labels, external pulls and what an undriven pin does are
-// to VERIFY on the board, and the resource names below are ours.
+// the xC/D/E datasheet, Table 5, pp. 31-37: the same functions). Sovol's
+// "Extra_Pin_definition.pdf" (https://github.com/Sovol3d/SOVOL-ZERO, folder
+// Motherboard) is a labelled photo of this board: it agrees on the heater,
+// thermistor, fan, X endstop, extruder, CAN and eddy I2C pins. No schematic
+// is published: external pulls and what an undriven pin does are to VERIFY
+// on the board, and the resource names below are ours.
 //
 // Known from the stock setup:
 //   * MCU STM32F103 (Cortex-M3) with an 8 MHz crystal, run at 72 MHz.

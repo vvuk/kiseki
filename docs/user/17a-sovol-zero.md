@@ -16,8 +16,10 @@ That decides the order of the steps:
 ## What you need
 
 * The Katapult bootloader on both boards.
-* Katapult's source in `~/katapult` on the printer's computer, for its
-  `flashtool.py`.
+* Katapult's `flashtool.py` on the printer's computer. The commands below
+  use a copy of Katapult's source in `~/katapult`. Sovol's image has none,
+  but it has an older copy of the tool with the same options:
+  `~/printer_data/build/flash_can.py`. Either works for step 4.
 * A shell on the printer's computer, for example over `ssh`. All commands
   on this page run there.
 * A copy of your `printer.cfg`, for the values that you carry over.
