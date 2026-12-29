@@ -766,7 +766,10 @@ impl ThermalCore {
                 *slot = Some((i as u8, code, detail));
             }
         }
-        // Fan links (device-side hold at the link's duty).
+        // Fan links (device-side hold at the link's duty). A reading that
+        // is missing or outside its heater's valid range says nothing about
+        // the heater, which may be hot: the fan runs. An open NTC and a
+        // shorted RTD both read cold.
         let mut forced_mask = 0u8;
         for (i, f) in self.outputs.iter_mut().enumerate().take(nf) {
             let forced = f.link.is_some_and(|l| {
@@ -774,7 +777,13 @@ impl ThermalCore {
                     .get(usize::from(l.channel))
                     .copied()
                     .unwrap_or(RAW_INVALID);
-                r != RAW_INVALID && hot_or_eq(l.rising, r, l.raw_on)
+                r == RAW_INVALID
+                    || hot_or_eq(l.rising, r, l.raw_on)
+                    || self
+                        .heaters
+                        .iter()
+                        .filter_map(|h| h.cfg.as_ref())
+                        .any(|c| c.channel == l.channel && (r < c.raw_min || r > c.raw_max))
             });
             if forced != f.forced {
                 f.forced = forced;

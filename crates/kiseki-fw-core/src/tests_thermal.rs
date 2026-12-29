@@ -877,6 +877,47 @@ fn wide_adc_has_no_channels() {
     assert_eq!(configure(&mut d, cfg(0)), Err(ThermalError::NoSuchChannel));
 }
 
+/// A sensor that fails while the hotend is hot must not stop its heat-sink
+/// fan: an open NTC (and a shorted RTD) reads cold, a stalled ADC nothing.
+#[test]
+fn linked_fan_is_forced_on_by_a_failed_sensor() {
+    for rising in [false, true] {
+        // (reading of a cold but working sensor, one past the cold limit)
+        let (cold, failed) = if rising { (100, 0) } else { (3_900, 4_095) };
+        for bad in [Some(failed), None] {
+            let mut d = dev();
+            d.hal_mut().adc[0] = Some(cold);
+            let mut c = cfg(0);
+            c.rising = rising;
+            c.raw_hot = if rising { 60_000 } else { 8_000 };
+            assert_eq!(configure(&mut d, c), Ok(()));
+            let mut o = out();
+            send(
+                &mut d,
+                &mut o,
+                PwmConfigEp::REQ_ID,
+                &PwmConfig {
+                    output: 1,
+                    max_duty: u16::MAX,
+                    link: Some(FanLink {
+                        channel: 0,
+                        rising,
+                        raw_on: 40_000,
+                        duty: u16::MAX,
+                    }),
+                },
+            );
+            assert_eq!(o.all::<ThermalResult>(PwmConfigEp::RESP_ID)[0], Ok(()));
+            let (_, r) = run(&mut d, 501);
+            assert_eq!(r[1].outputs_forced, 0, "cold, rising {rising}");
+            d.hal_mut().adc[0] = bad;
+            let (_, r) = run(&mut d, 501);
+            assert_eq!(r[1].outputs_forced, 2, "{bad:?}, rising {rising}");
+            assert!(d.hal().pwm[1]);
+        }
+    }
+}
+
 #[test]
 fn linked_fan_is_forced_on_while_hot() {
     let mut d = dev();

@@ -3160,7 +3160,9 @@ pub struct PwmSet {
 
 /// Device-side heater-linked fan ([`PwmConfig::link`]): the fan runs at
 /// least at `duty`, whatever the host commands, while ADC channel `channel`
-/// reads at or hot-ward of `raw_on` (a higher commanded duty still wins).
+/// reads at or hot-ward of `raw_on` (a higher commanded duty still wins), and
+/// while the channel has no reading or one outside the raw limits of a heater
+/// configured on it (a failed sensor).
 #[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FanLink {
     /// ADC channel.

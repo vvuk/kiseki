@@ -93,7 +93,7 @@ users from driving the same printer.
 | a sensor whose reading is frozen while its heater is on | A sensor fault after 60 seconds (`stuck-time`). |
 | a heater at 90 % power or more whose reading does not rise by 2 °C (`device-rise`) | Fault `HeatingStalled` after 30 seconds for a hotend, 90 for a bed (`device-window`). |
 | any latched fault | Every heater is off, and stays off until the host configures it again. A heater command that arrives late does nothing. |
-| a fan linked to a heater (`heater` and `on-above` on the fan) | The device keeps the fan running whenever that heater reads above `on-above`, with or without the host. |
+| a fan linked to a heater (`heater` and `on-above` on the fan) | The device keeps the fan running whenever that heater reads above `on-above`, or its sensor has failed, with or without the host. |
 | a firmware panic or processor fault | Heater, fan, driver enable and STEP pins are forced inactive at once, which also releases the motors. The watchdog then resets the chip. |
 | the motion interrupt stops | The firmware's supervisor forces every output safe within about 150 ms. |
 | the supervisor stops while the motion interrupt runs | Every heater is off within about 350 ms. |

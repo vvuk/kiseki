@@ -515,6 +515,9 @@ A heat-sink fan: held on while its heater is at or above `on-above`.
   (`PwmOutputState::effective`), checked at every ADC sample and kept with
   the host gone (fans have no host-loss rule). Reported as `forced`
   (`outputs_forced`).
+* **Failed sensor**: with no reading, or one outside the heater's valid
+  range, both rules hold the fan on. An open NTC and a shorted RTD read
+  cold, but the heater may still be hot.
 * **Refused at load**: `on-duty` 0 or a product `on-duty` x `max-power`
   that rounds to a device duty of 0 (the link would hold nothing), above
   1, or without `heater`; `heater` without `on-above` and the reverse.

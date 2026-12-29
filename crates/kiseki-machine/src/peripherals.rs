@@ -649,7 +649,9 @@ impl Peripherals {
                         self.heaters
                             .iter()
                             .find(|h| h.cfg.name == *hn)
-                            .is_some_and(|h| h.temp.is_none_or(|v| v >= *t))
+                            // No reading, or one below `min-temp` (a failed
+                            // sensor): the heater may be hot.
+                            .is_some_and(|h| h.temp.is_none_or(|v| v >= *t || v < h.cfg.min_temp))
                     });
                     let dt = match f.last_tick.replace(r.tick) {
                         Some(t) => f64::from(r.tick.wrapping_sub(t)) / rate,

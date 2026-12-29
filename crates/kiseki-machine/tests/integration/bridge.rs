@@ -656,6 +656,11 @@ fn zero_hotend_fault(fault: &str, lag: f64) {
             peak = peak.max(th.lock().unwrap().plants[0].block);
         }
     }
+    let fan = m
+        .fans()
+        .into_iter()
+        .find(|f| f.name == "hotend-fan")
+        .unwrap();
     let g = th.lock().unwrap();
     peak = peak.max(g.plants[0].block);
     println!(
@@ -667,6 +672,11 @@ fn zero_hotend_fault(fault: &str, lag: f64) {
         "open" | "short" => {
             assert!(why.contains("SensorRange"), "{fault}: {why}");
             assert!(dt < Duration::from_secs(2), "{fault}: {dt:?}");
+            // The block is still hot: its heat-sink fan runs, on the board
+            // and in the host's rule, also when the reading is a cold one.
+            assert!(g.plants[0].block > 150.0, "{fault}: block cooled");
+            assert!(fan.forced, "{fault}: {fan:?}");
+            assert!(g.pwm_on[1], "{fault}: hotend fan off");
         }
         _ => {
             assert!(why.contains("stuck on"), "{fault}: {why}");
