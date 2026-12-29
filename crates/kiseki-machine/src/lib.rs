@@ -92,6 +92,7 @@ pub use shaping::Shaping;
 #[cfg(feature = "sim")]
 pub mod sim;
 mod stall;
+mod tap;
 mod tmc_field;
 pub use tmc_field::{TmcField, TmcFieldSet};
 pub mod telemetry;
@@ -133,3 +134,4 @@ pub use queue::{
 };
 pub use references::{MotorChange, MotorEvent, MotorMark};
 pub use stall::StallTuneReport;
+pub use tap::{Tap, TapPoint};

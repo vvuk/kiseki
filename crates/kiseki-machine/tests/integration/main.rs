@@ -84,6 +84,7 @@ mod stall_tune;
 mod step_edges;
 mod stepper_move;
 mod sv06_ace;
+mod tap;
 mod telemetry;
 mod thermal;
 mod tmc5160;

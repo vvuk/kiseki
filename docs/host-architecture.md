@@ -1244,7 +1244,8 @@ measures in steps of one row, so `MeshEvent::Point` comes for each of a
 row's points when the row is done.
 
 **The mesh's zero.** The grid is shifted so the mesh is exactly 0 at the
-nozzle's Z homing X/Y (eddy: `xy-position - offset`). Homing makes Z right
+nozzle's Z homing X/Y (eddy: `xy-position - offset`), or the tapped point
+after a homing by tap. Homing makes Z right
 for the nozzle there, so a first layer at Z0.2 is 0.2 above the bed at the
 homing point with or without the mesh. No mean or plane removal. When the
 reference is not a grid point (always for the eddy probe; for the switch

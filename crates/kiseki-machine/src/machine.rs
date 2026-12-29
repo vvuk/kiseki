@@ -552,6 +552,9 @@ pub struct MachineOptions {
     /// raises it for each session, so that no epoch comes back. So is every
     /// handle of [`Machine::moves_begin`].
     pub epochs_above: u64,
+    /// Seed of the points homing taps draw (`random-distance`). `None`:
+    /// from the system. Tests and a simulated printer give one.
+    pub tap_seed: Option<u64>,
 }
 
 impl Default for MachineOptions {
@@ -568,6 +571,7 @@ impl Default for MachineOptions {
             queue: QueueOptions::default(),
             allow_firmware_mismatch: false,
             epochs_above: 0,
+            tap_seed: None,
         }
     }
 }
@@ -1022,6 +1026,11 @@ pub(crate) struct Inner {
     /// (`crate::guard`, "at most one blind lift"), so repeated homing
     /// attempts cannot walk an unhomed Z into its top.
     pub guard_blind_lift: bool,
+    /// The bed point where the last Z homing touched, when it was a tap
+    /// (`crate::tap`): Z's reference is there, not at the config's spot.
+    pub tapped: Option<(f64, f64)>,
+    /// State of the generator that draws a homing tap's point.
+    pub tap_rng: u64,
     pub state: State,
     pub homed: [bool; 3],
     /// A sensorless homing could not restore a driver's run settings (run
@@ -2021,6 +2030,8 @@ impl Machine {
                 groups,
                 guard_stop: None,
                 guard_blind_lift: false,
+                tapped: None,
+                tap_rng: opts.tap_seed.unwrap_or_else(crate::tap::system_seed),
                 mesh: None,
                 last_probe: None,
                 measuring: false,
@@ -3672,7 +3683,7 @@ impl Machine {
 
     /// The motors moved outside the queue (homing, a single move,
     /// recovery): the queued view is where they stand.
-    fn forget_tail(&self) {
+    pub(crate) fn forget_tail(&self) {
         let mut s = self.queue.lock();
         s.tail = None;
         s.last = None;

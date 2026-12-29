@@ -357,6 +357,7 @@ const PRINTER_EDDY_PROBE_CHILDREN: &[&str] = &[
     "calibration-xy",
     "calibration",
     "calibrate",
+    "tap",
 ];
 
 /// A child in a form independent of formatting and comments: its name, then

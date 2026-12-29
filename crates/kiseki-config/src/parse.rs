@@ -151,7 +151,7 @@ const EXTRUDER_CHILDREN: &str = "stepper, max-velocity, max-accel, max-extrude-o
      max-extrude-cross-section, allow-cold-extrusion, min-extrude-temp, retraction";
 const RETRACTION_CHILDREN: &str = "length, speed, unretract-speed, unretract-extra-length, z-hop";
 const AXIS_CHILDREN: &str = "position-min, position-max, max-velocity, max-accel, endstop, homing, probe-offset, input-shaper";
-const HOMING_CHILDREN: &str = "direction, position, speed, second-speed, second-approach, retract, accel, xy-position, xy-speed, hop";
+const HOMING_CHILDREN: &str = "direction, position, speed, second-speed, second-approach, retract, accel, xy-position, xy-speed, random-distance, hop";
 
 /// What a parse keeps: the whole config, or only what a firmware build needs
 /// (`device`, the buses and their users' bus facts: `i2c-bus`, `spi-bus`,
@@ -2400,6 +2400,7 @@ fn homing(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawHoming> {
         accel: None,
         xy: None,
         xy_speed: None,
+        random_distance: None,
         hop: None,
     };
     let mut seen = Vec::new();
@@ -2452,6 +2453,19 @@ fn homing(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawHoming> {
             "xy-speed" => {
                 h.xy_speed = positive(ctx, c);
                 ok &= h.xy_speed.is_some();
+            }
+            "random-distance" => {
+                h.random_distance = number(ctx, c).filter(|v| {
+                    let good = (0.0..=100.0).contains(v);
+                    if !good {
+                        ctx.err(
+                            c.span().offset(),
+                            format!("`random-distance` must be 0 to 100 mm, got {v}"),
+                        );
+                    }
+                    good
+                });
+                ok &= h.random_distance.is_some();
             }
             "hop" => {
                 h.hop = number(ctx, c);

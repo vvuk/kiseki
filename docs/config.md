@@ -632,6 +632,7 @@ without homing is a warning. Mechanism: [host-architecture.md](host-architecture
 | `accel` | the axis limit | |
 | `xy-position X Y` | none | Z only: home Z there (inside the X/Y limits; needs X/Y homed) |
 | `xy-speed` | the slower X/Y homing `speed` | Z only, with `xy-position`: mm/s of the move there; its acceleration is the smaller X/Y homing `accel` |
+| `random-distance` | 0 | Z only, with `xy-position` and an eddy probe's `tap`: mm, up to 100; how far from the nozzle's place at the homing spot a homing tap may touch the bed. Nozzle and coil must reach the whole disc |
 | `hop` | 0 | mm, signed (+ toward `position-max`), below the axis travel: the axis moves by it before a homing that includes it (below) |
 
 **Hop** (`hop`): at the start of every homing that includes the axis
@@ -1856,12 +1857,39 @@ eddy-probe "eddy" bus="probe" {
     calibration-xy 117.5 117.5   // COIL X/Y of the calibration (default: Z homing xy-position)
     far-flags "amplitude-high"   // chip flags read as "far" (default; `far-flags` alone: all fatal)
     calibrate { height 5; step 0.1; settle-ms 50; dwell-ms 100; speed 2; }  // defaults
+    tap { }                 // optional: allow HOME_AXIS Z METHOD=tap ("Tap" below)
 }
 axis "z" {
     endstop eddy-probe="eddy"
     homing { direction "min"; speed 5; retract 2; xy-position 117.5 117.5; }
 }
 ```
+
+#### Tap
+
+`tap { ... }` allows homing Z by touching the bed with the nozzle
+([eddy-probe.md](eddy-probe.md) "Tap"). Every setting has a default.
+Give Z's `homing` a `hop` (`hop 5`) with it: a tap that is cut short can leave
+the nozzle on the bed, and homing X or Y alone does not run Z's hop.
+
+| setting | default | |
+|---|---|---|
+| `speed` | 3 | mm/s of the descent, 0.5 to 5 |
+| `lift-speed` | 1 | mm/s of the first millimetre of the lift, 0.5 to 5 |
+| `start-height` | 3 | mm above the expected contact, 1.5 to 5, at least 0.5 below `calibrate { height }`; a tap starts and ends here |
+| `arm-height` | none | mm above the expected contact, at least 0.3: the trigger looks for the contact only below it. Without it, from where 0.35 s of the descent have passed |
+| `max-press` | 0.25 | mm the descent may go below the expected contact, 0.05 to 0.5 |
+| `sensitivity` | 800 | Hz the filtered signal must fall to count as the contact, 10 to 100 000 |
+| `samples` | 3 | taps that must agree, 1 to 10 |
+| `max-samples` | 5 | most taps of one run, up to 20 |
+| `tolerance` | 0.02 | mm the taps used may lie apart, 0.001 to 0.2 |
+| `adjust` | 0 | mm added to the contact height, -0.5 to 0.5 |
+| `max-nozzle-temperature` | 150 | °C, 30 to 300; a tap is refused with the hotend's reading or target above it |
+
+Refused at load: a trigger that would look from less than 0.3 mm above the
+bed (`speed` too high for `start-height`), and a descent that begins to slow
+down before the trigger can have seen the contact (`speed` too high for
+`max-press` and Z's `max-accel`).
 
 #### A probe the board declares
 

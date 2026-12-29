@@ -268,6 +268,54 @@ and Y, fails at Z and leaves every axis unhomed. Home in three steps
 instead: `G28 X Y`, a `G1` that puts the coil over the bed, then
 `G28 Z`.
 
+## Homing Z by tap
+
+The probe's readings change with temperature, and they do not know how long
+the nozzle is. A tap finds the bed with the nozzle itself: the nozzle
+presses lightly on the bed, and the probe sees that the toolhead comes no
+closer. Turn it on with a `tap` block in the probe's config:
+
+```kdl
+eddy-probe "probe" {
+    tap
+}
+```
+
+1. Clean the nozzle. Filament on its tip makes the bed read too high, and
+   the printer cannot see that.
+2. Let the nozzle cool to 150 °C or less. A tap with a hotter nozzle is
+   refused, because it would mark the bed. The bed may be hot.
+3. Home X and Y, then send `HOME_AXIS Z METHOD=tap`.
+
+If Z is not homed, it homes with the probe first. Then the nozzle touches
+the bed three times or more until three results agree within 0.02 mm. That
+height is Z 0. `G28` never taps: it always homes with the probe above the
+bed, and replaces the tapped zero.
+
+Watch the first tap on a printer, and be ready to press the emergency stop.
+The nozzle presses at most about 0.25 mm below the bed the probe expects.
+If the probe has drifted since its calibration, the first tap can press
+deeper by that drift.
+
+In the start G-code, level the bed first, because levelling homes Z with the
+probe again. Then tap, then measure the bed mesh. The mesh takes its zero
+from the tapped point.
+
+To spare the build plate, let each run touch another place near the homing
+spot:
+
+```kdl
+axis "z" {
+    homing {
+        random-distance 5
+    }
+}
+```
+
+If the first layer is always too high or too low by the same amount, put
+the correction in `adjust`, in mm. A positive value raises Z 0. The other
+settings are in [the config reference](../config.md#tap).
+
 ## Measuring the bed
 
 With an eddy probe, [Z tilt](11-calibration.md#z-tilt),
@@ -350,6 +398,7 @@ that has moved since homing.
 | `ks eddy accept` | Takes the present position as Z = 0, measures and saves. |
 | `ks eddy abort` | Ends the calibration without saving. |
 | `G28 Z`, `ks home z` | Homes Z on the probe. |
+| `HOME_AXIS Z METHOD=tap` | Homes Z by touching the bed with the nozzle. |
 | `ks probe-at X Y`, `PROBE` | Measures the bed at one point. |
 | `Z_TILT_ADJUST` | Levels the bed with the Z motors. |
 | `QUAD_GANTRY_LEVEL` | Levels a gantry on four Z motors. |
@@ -364,5 +413,9 @@ that has moved since homing.
 | `ks eddy status` says `far` close to the bed | The coil does not see metal. Check that it hangs over the bed, and check its cable. |
 | Z homing faults and says that the reading does not follow the motion | Z moves the wrong way (`invert-direction`), its `rotation-distance` is wrong, or the coil is loose. |
 | A point is refused with "level it by hand first" | The bed is outside the calibrated range there. Level it by hand. |
-| The first layer changes with the bed temperature | Calibrate and home with the bed at printing temperature. |
+| The first layer changes with the bed temperature | Calibrate and home with the bed at printing temperature, or home Z by tap. |
+| A tap fails with "no contact down to" | The bed is lower than the probe reads: calibrate it again. If the nozzle did press on the bed, lower `sensitivity`. |
+| A tap fails with "it fired above the bed" | Something disturbs the coil's signal. Set `arm-height` below the height where it fired, or raise `sensitivity`. |
+| A tap is refused because readings are lost | Set the probe's `sample-rate` to 250. |
+| The taps do not agree | Clean the nozzle and the bed, and check that the bed and the Z drive are not loose. |
 | The probe's readings fail during a move | The move stops and the printer faults. Fix the cable, then `ks recover`. |

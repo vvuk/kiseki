@@ -87,6 +87,7 @@ file yet.
 |---|---|
 | homing on endstop switches | tested |
 | Z homing with an eddy probe | tested |
+| Z homing by tap with an eddy probe | not tested |
 | eddy probe calibration | tested |
 | sensorless homing | tested |
 | emergency stop button on a board input | not tested |

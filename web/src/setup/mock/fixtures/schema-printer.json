@@ -1898,6 +1898,21 @@
         {
           "count": 1,
           "default": 0.0,
+          "help": "Z only, with an eddy probe's `tap`: how far from the homing spot a homing tap may touch the bed",
+          "many": false,
+          "name": "random-distance",
+          "range": [
+            0.0,
+            100.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "mm"
+        },
+        {
+          "count": 1,
+          "default": 0.0,
           "help": "Move the axis by this much (positive toward position-max) before a homing that includes it; blind when the axis is not homed",
           "many": false,
           "name": "hop",
@@ -2130,7 +2145,7 @@
         {
           "count": 1,
           "default": 50,
-          "help": "What the heater draws at full duty. Only a toolhead's heater uses it: the runaway rules allow for the heat its filament takes away",
+          "help": "What the heater draws at full duty. Only a toolhead's heater uses it: the runaway rules allow for the heat its filament takes away. A PTC heater: at printing temperature",
           "many": false,
           "name": "wattage",
           "range": [
@@ -2141,6 +2156,16 @@
           "required": false,
           "type": "f64",
           "unit": "W"
+        },
+        {
+          "count": 1,
+          "default": false,
+          "help": "A PTC heater, whose power falls as it warms. The model calibration then measures by how much (`power-fall`)",
+          "many": false,
+          "name": "ptc",
+          "repeat": "single",
+          "required": false,
+          "type": "bool"
         },
         {
           "count": 1,
@@ -2327,12 +2352,12 @@
         },
         {
           "count": 1,
-          "help": "`model`, required: the rise above ambient at full power (from calibration)",
+          "help": "`model`, required: the rise above ambient at full power (from calibration). With `power-fall`, at the power the heater has when cold",
           "many": false,
           "name": "gain",
           "range": [
             1.0,
-            5000.0
+            20000.0
           ],
           "repeat": "single",
           "required": false,
@@ -2373,6 +2398,20 @@
           "help": "`model`: extra heat loss with `fan` at full speed, as a fraction of the still-air loss",
           "many": false,
           "name": "fan-loss",
+          "range": [
+            0.0,
+            10.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64"
+        },
+        {
+          "count": 1,
+          "default": 0.0,
+          "help": "`model`, a PTC heater: 100 °C above ambient its power is 1 / (1 + this) of that when cold (from calibration)",
+          "many": false,
+          "name": "power-fall",
           "range": [
             0.0,
             10.0
@@ -3530,6 +3569,7 @@
         "reference-clock",
         "offset",
         "calibrate",
+        "tap",
         "calibration"
       ],
       "doc": "config.md#eddy-current-probe",
@@ -3980,6 +4020,183 @@
           "required": false,
           "type": "f64",
           "unit": "mm/s"
+        }
+      ]
+    },
+    {
+      "args": [],
+      "children": [],
+      "doc": "eddy-probe.md#tap",
+      "example": "tap {\n    speed 3\n    arm-height 0.8\n}",
+      "help": "Lets `HOME_AXIS Z METHOD=tap` find the bed by touching it with the nozzle.",
+      "name": "tap",
+      "open": false,
+      "parent": "eddy-probe",
+      "props": [],
+      "repeat": "single",
+      "required": false,
+      "values": [
+        {
+          "count": 1,
+          "default": 3,
+          "help": "Speed of the descent",
+          "many": false,
+          "name": "speed",
+          "range": [
+            0.5,
+            5.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "mm/s"
+        },
+        {
+          "count": 1,
+          "default": 1,
+          "help": "Speed of the first millimetre of the lift",
+          "many": false,
+          "name": "lift-speed",
+          "range": [
+            0.5,
+            5.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "mm/s"
+        },
+        {
+          "count": 1,
+          "default": 3,
+          "help": "Start and end of a tap above the expected contact",
+          "many": false,
+          "name": "start-height",
+          "range": [
+            1.5,
+            5.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "mm"
+        },
+        {
+          "count": 1,
+          "help": "Look for the contact only below this height above the expected contact (default: once the trigger's filter has settled)",
+          "many": false,
+          "name": "arm-height",
+          "range": [
+            0.3,
+            5.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "mm"
+        },
+        {
+          "count": 1,
+          "default": 0.25,
+          "help": "How far below the expected contact the descent may go",
+          "many": false,
+          "name": "max-press",
+          "range": [
+            0.05,
+            0.5
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "mm"
+        },
+        {
+          "count": 1,
+          "default": 800,
+          "help": "Fall of the filtered signal that counts as the contact",
+          "many": false,
+          "name": "sensitivity",
+          "range": [
+            10.0,
+            100000.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "Hz"
+        },
+        {
+          "count": 1,
+          "default": 3,
+          "help": "Taps that must agree",
+          "many": false,
+          "name": "samples",
+          "range": [
+            1.0,
+            10.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "u32"
+        },
+        {
+          "count": 1,
+          "default": 5,
+          "help": "Most taps of one run",
+          "many": false,
+          "name": "max-samples",
+          "range": [
+            1.0,
+            20.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "u32"
+        },
+        {
+          "count": 1,
+          "default": 0.02,
+          "help": "How far apart the taps used may lie",
+          "many": false,
+          "name": "tolerance",
+          "range": [
+            0.001,
+            0.2
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "mm"
+        },
+        {
+          "count": 1,
+          "default": 0,
+          "help": "Added to the contact height",
+          "many": false,
+          "name": "adjust",
+          "range": [
+            -0.5,
+            0.5
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "mm"
+        },
+        {
+          "count": 1,
+          "default": 150,
+          "help": "A tap is refused with the hotend's reading or target above this",
+          "many": false,
+          "name": "max-nozzle-temperature",
+          "range": [
+            30.0,
+            300.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "C"
         }
       ]
     },

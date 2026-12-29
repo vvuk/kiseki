@@ -168,6 +168,8 @@ impl Inner {
             Which::One(i) => self.kin.motor_axes(i)[Axis::Z.index()],
         } {
             self.last_probe = None;
+            // Only a homing tap sets it, after this.
+            self.tapped = None;
         }
         self.refs.last += 1;
         let epoch = self.refs.last;

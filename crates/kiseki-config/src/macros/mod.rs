@@ -86,6 +86,7 @@ pub const BUILTIN_COMMANDS: &[&str] = &[
     "BED_MESH_CALIBRATE",
     "BED_MESH_CLEAR",
     "PROBE",
+    "HOME_AXIS",
     "M900",
     "SET_PRESSURE_ADVANCE",
     "SET_INPUT_SHAPER",

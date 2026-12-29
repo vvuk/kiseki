@@ -20,7 +20,8 @@ then has two methods, and the command chooses one:
 
 * The parameter is `METHOD`, as in `BED_MESH_CALIBRATE METHOD=scan`.
 * `G28` always scans. Homing with a tap is `HOME_AXIS Z METHOD=tap`.
-* A homing tap happens at the Z homing spot, moved by a random distance
+* A homing tap happens at the Z homing spot (where the nozzle stands when Z
+  homes by scan), moved by a random distance
   up to a configured limit, so that the nozzle does not press the same
   place of the build plate each time.
 * `PROBE` leaves its result in the `printer` object.
@@ -43,9 +44,7 @@ Everywhere the default stays what it is today. `METHOD=tap` is refused,
 before anything moves, on a printer without an `eddy-probe` that has a
 `tap` block.
 
-`HOME_AXIS` takes the axis as a bare word, which the parser for extended
-commands does not accept today. `probe.at` in the API gains the same
-`method`.
+`HOME_AXIS` is built. `probe.at` in the API gains the same `method`.
 
 ### The result of a probe
 
@@ -92,6 +91,8 @@ eddy-probe "probe" {
 }
 ```
 
+Built: [config.md](../config.md) "Tap", which also has `arm-height`.
+
 `tap` turns the method on; every setting in it has a default.
 
 * `sensitivity`: the fall of the filtered signal that counts as the
@@ -113,16 +114,17 @@ nozzle and the coil can reach. The daemon seeds the generator from the
 system; a test or a simulated printer gives a fixed seed.
 
 The tapped point is Z 0, so it becomes the reference bed point: the bed
-mesh reads its zero there. Today the mesh takes that point from the
-config. It will take it from the last Z homing.
+mesh reads its zero there.
 
 ## 4. The tap
 
+Built: [eddy-probe.md](../eddy-probe.md) "Tap".
+
 1. **Checks.** X and Y homed, the probe calibrated, the hotend cool
    enough. A Z that is not homed is homed by scan first.
-2. **Approach.** With the coil near the point the ordinary eddy trigger
-   stops Z at the start height. The start then follows the bed that is
-   there, also with a tilted bed or a drifted sensor.
+2. **Approach.** The coil reads the bed at the point, and the start height
+   counts from there. The start then follows the bed that is there, also
+   with a tilted bed or a drifted sensor.
 3. **Descent.** One triggered move at `speed` toward `max-press` below
    the expected contact, with the contact trigger armed.
 4. **Lift.** The first millimetre at `lift-speed`, with every reading
@@ -156,14 +158,12 @@ machine fault leaves Z where it stopped.
 
 ## 5. The contact trigger
 
-Built: [eddy-probe.md](../eddy-probe.md) "Contact trigger". The `tap` block
-gains `sensitivity`, the fall in Hz that fires, 800 by default.
-
-The tap has to do two things with it:
+Built: [eddy-probe.md](../eddy-probe.md) "Contact trigger". The tap does two
+things with it:
 
 * choose the reading it looks from, `from`: at a height the descent reaches
   at least 0.3 s after its start, and on the Sovol Zero below the height of
-  its 6 MHz reading;
+  its 6 MHz reading (`arm-height`);
 * take a trigger that comes while the descent slows down as no contact.
 
 ## 6. The correction after a homing tap
@@ -207,7 +207,7 @@ starts in this order: level, tap, mesh.
    printer was recorded, so the 800 Hz are known to fit one coil only.
 3. **Trigger.** Built.
 4. **Homing.** The tap, `HOME_AXIS`, the `tap` block, `random-distance`
-   and the reference point that follows the last homing.
+   and the reference point that follows the last homing. Built.
 5. **Probing.** `PROBE` with `last`, and `METHOD` on the procedures.
 6. **Correction.**
 7. **Convenience.** Measuring the trigger's sensitivity, tap results in

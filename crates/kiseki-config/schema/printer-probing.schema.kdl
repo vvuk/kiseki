@@ -127,6 +127,28 @@ node "calibrate" parent="eddy-probe" {
         """#
 }
 
+node "tap" parent="eddy-probe" {
+    help "Lets `HOME_AXIS Z METHOD=tap` find the bed by touching it with the nozzle."
+    doc "eddy-probe.md#tap"
+    value "speed" type="f64" unit="mm/s" default=3 range="0.5..5" help="Speed of the descent"
+    value "lift-speed" type="f64" unit="mm/s" default=1 range="0.5..5" help="Speed of the first millimetre of the lift"
+    value "start-height" type="f64" unit="mm" default=3 range="1.5..5" help="Start and end of a tap above the expected contact"
+    value "arm-height" type="f64" unit="mm" range="0.3..5" help="Look for the contact only below this height above the expected contact (default: once the trigger's filter has settled)"
+    value "max-press" type="f64" unit="mm" default=0.25 range="0.05..0.5" help="How far below the expected contact the descent may go"
+    value "sensitivity" type="f64" unit="Hz" default=800 range="10..100000" help="Fall of the filtered signal that counts as the contact"
+    value "samples" type="u32" default=3 range="1..10" help="Taps that must agree"
+    value "max-samples" type="u32" default=5 range="1..20" help="Most taps of one run"
+    value "tolerance" type="f64" unit="mm" default=0.02 range="0.001..0.2" help="How far apart the taps used may lie"
+    value "adjust" type="f64" unit="mm" default=0 range="-0.5..0.5" help="Added to the contact height"
+    value "max-nozzle-temperature" type="f64" unit="C" default=150 range="30..300" help="A tap is refused with the hotend's reading or target above this"
+    example #"""
+        tap {
+            speed 3
+            arm-height 0.8
+        }
+        """#
+}
+
 node "calibration" parent="eddy-probe" overridable=#true {
     help "The saved calibration map: written by the calibration run into the saved data (`<stem>.saved-data.kdl`), never by hand. Without a block: not calibrated."
     doc "config.md#calibration"

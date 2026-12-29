@@ -750,8 +750,8 @@ fn in_place_config_calibrates_at_calibration_xy_and_homes_there() {
     assert!((z - (r.height() - h0)).abs() < 0.01, "Z {z}");
 }
 
-/// `eddy.status` carries the device's poll timing (the simulator measures
-/// none) and, with the nozzle far above the bed, the far reading and the
+/// `eddy.status` carries the device's poll timing (the simulator's
+/// own poll period) and, with the nozzle far above the bed, the far reading and the
 /// advice to check a numeric height before homing Z (slice 6 gap round).
 #[test]
 fn status_reports_poll_timing_and_far_advice() {
@@ -759,13 +759,12 @@ fn status_reports_poll_timing_and_far_advice() {
     c.call(Call::MachineEnable).unwrap();
     let st: EddyStatusResult = serde_json::from_value(c.call(Call::EddyStatus).unwrap()).unwrap();
     let p = st.polls.clone().expect("poll timing");
-    assert_eq!(p.polls, 0, "{st:?}");
+    assert!(p.polls > 0 && p.interval_max_us == 1090, "{st:?}");
     assert!(st.polls_error.is_none(), "{st:?}");
     assert!(
         st.output
             .iter()
-            .any(|l| l
-                == "  eddy probe polls with data: none measured (simulator, or no conversion)"),
+            .any(|l| l.starts_with("  eddy probe polls with data since")),
         "{:?}",
         st.output
     );

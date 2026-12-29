@@ -47,6 +47,7 @@
 //! | `Z_TILT_ADJUST` | level the Z motors from probed heights (`z-tilt` in the config), then home Z again; flushes the queue; resets the Z offset | `z_tilt_adjust` |
 //! | `QUAD_GANTRY_LEVEL [TOLERANCE=<mm>] [RETRIES=<n>] [MAX_CORRECTION=<mm>] [TRAVEL_HEIGHT=<mm>]` | level a gantry on four Z motors from probed heights (`quad-gantry-level` in the config; the parameters replace its values for this run), then home Z again; flushes the queue; resets the Z offset | `quad_gantry_level` |
 //! | `BED_MESH_CALIBRATE`, `G29` | measure the bed mesh (`bed-mesh` in the config) and apply it to later moves; flushes the queue; prints the mesh. `BED_MESH_CALIBRATE MESH_MIN=x,y MESH_MAX=x,y`: only that area; `ADAPTIVE=1 [ADAPTIVE_MARGIN=mm]`: only the running job's print area, grown by the margin or by 10 % ([`extents`]); `METHOD=scan` or `static` on any of them: how it is measured (default the config's `method`) | `bed_mesh_calibrate_with` |
+//! | `HOME_AXIS X\|Y\|Z [METHOD=scan\|tap]` | home one axis as `G28` does; `METHOD` is for Z with an eddy probe: `scan` as `G28`, `tap` touches the bed with the nozzle; flushes the queue | `home`, `home_tap` |
 //! | `PROBE [X=<mm>] [Y=<mm>] [METHOD=scan]` | measure the bed with the nozzle at X/Y (machine coordinates; an axis left out: the bed where the nozzle stands) and report point, height and spread; flushes the queue; changes no reference | `probe` |
 //! | `BED_MESH_CLEAR` | stop compensating (drop the mesh); flushes the queue | `bed_mesh_clear` |
 //! | `SET_PRESSURE_ADVANCE [ADVANCE=<s>] [SMOOTH_TIME=<s>]`, `M900 K<s>` | pressure advance for moves queued after it (0: off); inside a run without a stop when the run can take it, else waits for queued motion to end; no parameters: report | `set_pressure_advance` |
@@ -123,8 +124,10 @@ pub enum Command {
     },
     /// G4.
     Dwell(Duration),
-    /// G28 with the named axes (empty: all).
+    /// G28 with the named axes (empty: all), and HOME_AXIS without METHOD.
     Home(Vec<Axis>),
+    /// HOME_AXIS Z with a METHOD.
+    HomeZ(kiseki_machine::ProbeMethod),
     /// G90.
     Absolute,
     /// G91.
@@ -458,6 +461,41 @@ fn parse_bed_mesh_calibrate(args: &[Arg]) -> Result<Command, String> {
         return Err(format!("{CMD}: ADAPTIVE_MARGIN needs ADAPTIVE=1"));
     }
     Ok(Command::BedMeshCalibrate { area: req, method })
+}
+
+fn parse_home_axis(args: &[Arg]) -> Result<Command, String> {
+    use kiseki_machine::ProbeMethod;
+    const NAME: &str = "HOME_AXIS";
+    const USAGE: &str = "HOME_AXIS X, Y or Z; Z also with METHOD=scan or METHOD=tap";
+    let (words, rest): (Vec<Arg>, Vec<Arg>) = args.iter().cloned().partition(|a| a.key.is_none());
+    let axis = match words.as_slice() {
+        [w] => match w.value.text().to_ascii_uppercase().as_str() {
+            "X" => Axis::X,
+            "Y" => Axis::Y,
+            "Z" => Axis::Z,
+            other => return Err(format!("{NAME}: no axis `{other}` ({USAGE})")),
+        },
+        _ => return Err(format!("{NAME}: name one axis ({USAGE})")),
+    };
+    let mut method = None;
+    for (k, v) in kv(NAME, &rest, &[], USAGE)? {
+        if !k.eq_ignore_ascii_case("METHOD") {
+            return Err(format!("{NAME}: unexpected `{k}={v}` ({USAGE})"));
+        }
+        let m = match v.trim().to_ascii_lowercase().as_str() {
+            "scan" => ProbeMethod::Scan,
+            "tap" => ProbeMethod::Tap,
+            _ => return Err(format!("{NAME}: METHOD must be scan or tap, got `{v}`")),
+        };
+        if method.replace(m).is_some() {
+            return Err(format!("{NAME}: `{k}` given twice"));
+        }
+    }
+    match method {
+        None => Ok(Command::Home(vec![axis])),
+        Some(_) if axis != Axis::Z => Err(format!("{NAME}: METHOD is only for Z ({USAGE})")),
+        Some(m) => Ok(Command::HomeZ(m)),
+    }
 }
 
 fn parse_probe(args: &[Arg]) -> Result<Command, String> {
@@ -1906,6 +1944,7 @@ pub fn parse_call(name: &str, args: &[Arg]) -> Result<Command, String> {
     match name {
         "BED_MESH_CALIBRATE" => parse_bed_mesh_calibrate(args),
         "PROBE" => parse_probe(args),
+        "HOME_AXIS" => parse_home_axis(args),
         "BED_MESH_CLEAR" => none(
             Command::BedMeshClear,
             "; its settings are the config's `bed-mesh`",
@@ -2657,7 +2696,19 @@ impl Interpreter {
             Command::Retract => return self.retract(m),
             Command::Unretract => return self.unretract(m),
             Command::Dwell(d) => m.queue_dwell(d)?,
-            Command::Home(axes) => {
+            cmd @ (Command::Home(_) | Command::HomeZ(_)) => {
+                let (axes, method) = match cmd {
+                    Command::Home(axes) => (axes, None),
+                    Command::HomeZ(method) => (vec![Axis::Z], Some(method)),
+                    _ => (Vec::new(), None),
+                };
+                if method == Some(kiseki_machine::ProbeMethod::Scan)
+                    && m.config().axis(Axis::Z).eddy_probe.is_none()
+                {
+                    return Err(MachineError::Refused(
+                        "HOME_AXIS: METHOD=scan needs an eddy probe as the Z endstop".into(),
+                    ));
+                }
                 if axes.is_empty() || axes.contains(&Axis::Z) {
                     // Z gets a new frame: the hop is forgotten. Also when
                     // homing fails, even before Z moved: the safe side (the
@@ -2667,7 +2718,11 @@ impl Interpreter {
                 }
                 let was = m.homed();
                 let mut moved = false;
-                let r = m.home_moved(&axes, &mut moved);
+                let r = if method == Some(kiseki_machine::ProbeMethod::Tap) {
+                    m.home_tap(&mut moved)
+                } else {
+                    m.home_moved(&axes, &mut moved)
+                };
                 if r.is_err() {
                     // A failure after motion started unhomed every axis
                     // (`Machine::home`): each loses its G-code state, also
@@ -4048,6 +4103,7 @@ impl Interpreter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kiseki_machine::ProbeMethod;
 
     #[test]
     fn coarse_check_lines_say_passed_or_failed() {
@@ -4718,6 +4774,27 @@ mod tests {
             parse_line("G28 X Z").unwrap(),
             Some(Command::Home(vec![Axis::X, Axis::Z]))
         );
+        for (line, want) in [
+            ("HOME_AXIS X", Command::Home(vec![Axis::X])),
+            ("home_axis z", Command::Home(vec![Axis::Z])),
+            ("HOME_AXIS Z METHOD=tap", Command::HomeZ(ProbeMethod::Tap)),
+            ("HOME_AXIS METHOD=Scan Z", Command::HomeZ(ProbeMethod::Scan)),
+        ] {
+            assert_eq!(parse_line(line).unwrap(), Some(want), "{line}");
+        }
+        for (line, says) in [
+            ("HOME_AXIS", "name one axis"),
+            ("HOME_AXIS X Y", "name one axis"),
+            ("HOME_AXIS E", "no axis"),
+            ("HOME_AXIS X METHOD=tap", "only for Z"),
+            ("HOME_AXIS Y METHOD=scan", "only for Z"),
+            ("HOME_AXIS Z METHOD=touch", "scan or tap"),
+            ("HOME_AXIS Z METHOD=tap METHOD=tap", "twice"),
+            ("HOME_AXIS Z SPEED=3", "unexpected"),
+        ] {
+            let e = parse_line(line).unwrap_err();
+            assert!(e.contains(says), "{line}: {e}");
+        }
         assert_eq!(parse_line("G28").unwrap(), Some(Command::Home(vec![])));
         assert_eq!(
             parse_line("G4 P250").unwrap(),

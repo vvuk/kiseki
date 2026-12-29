@@ -19,7 +19,7 @@ use std::path::Path;
 
 const EDDY_PROBE_CHILDREN: &str = "chip, reference-clock, fin-divider, fref-divider, drive-current, \
      sample-rate, settle-us, deglitch, trigger-samples, offset, home-trigger-height, \
-     safe-start-offset, home-max-approach, calibration-xy, calibration, calibrate, far-flags";
+     safe-start-offset, home-max-approach, calibration-xy, calibration, calibrate, tap, far-flags";
 const CALIBRATE_CHILDREN: &str = "height, step, settle-ms, dwell-ms, speed";
 const CALIBRATION_CHILDREN: &str =
     "settings, frequency-range, height-range, coefficients, rms, max-residual, point";
@@ -235,6 +235,8 @@ pub struct EddyProbeConfig {
     pub chip_settings: Vec<String>,
     /// Calibration run settings.
     pub calibrate: CalibrateConfig,
+    /// `tap`: the nozzle may touch the bed to find it.
+    pub tap: Option<crate::eddy_tap::TapConfig>,
     /// The calibration from the saved data, if there is one and it
     /// matches.
     pub calibration: Option<FreqMap>,
@@ -793,6 +795,7 @@ pub(crate) struct RawEddyProbe {
     offset: (f64, f64),
     trigger_height: f64,
     safe_start: f64,
+    tap: Option<crate::eddy_tap::TapConfig>,
     max_approach: Option<f64>,
     calibration_xy: Option<(f64, f64)>,
     /// The calibration (`calibration { ... }`, from the saved data or an
@@ -807,7 +810,7 @@ pub(crate) struct RawEddyProbe {
     spots: kiseki_kdl::Spots,
 }
 
-fn int_child(ctx: &mut Ctx<'_>, c: &KdlNode, lo: i128, hi: i128) -> Option<i128> {
+pub(crate) fn int_child(ctx: &mut Ctx<'_>, c: &KdlNode, lo: i128, hi: i128) -> Option<i128> {
     shape(ctx, c, 1, &[], false);
     let v = arg(ctx, c, 0, "an integer").and_then(|e| v_int::<i128>(ctx, e))?;
     if !(lo..=hi).contains(&v) {
@@ -847,6 +850,7 @@ impl RawEddyProbe {
             calibration: None,
             chip_settings: Vec::new(),
             calibrate: CalibrateConfig::default(),
+            tap: None,
             origin,
             spots: kiseki_kdl::Spots::default(),
         }
@@ -1169,6 +1173,7 @@ fn apply_child(ctx: &mut Ctx<'_>, c: &KdlNode, p: &mut RawEddyProbe, bus_only: b
                     return None;
                 }
             }
+            "tap" => p.tap = Some(crate::eddy_tap::parse(ctx, c)?),
             _ => {
                 unknown_child(ctx, "eddy-probe", c, EDDY_PROBE_CHILDREN);
                 return None;
@@ -1514,6 +1519,7 @@ pub(crate) fn resolve(
             calibration_xy: r.calibration_xy.unwrap_or((f64::NAN, f64::NAN)),
             chip_settings: r.chip_settings.clone(),
             calibrate: r.calibrate,
+            tap: r.tap,
             calibration: None,
             calibration_problem: Some(CalibrationProblem::Missing),
             origin: r.origin.clone(),

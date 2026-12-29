@@ -30,6 +30,7 @@ pub mod capabilities;
 pub mod data_dir;
 pub use data_dir::data_dir;
 pub mod eddy_probe;
+pub mod eddy_tap;
 pub mod exclude_object;
 pub mod firmware_options;
 pub mod gantry_level;
@@ -297,6 +298,7 @@ pub(crate) struct RawHoming {
     pub accel: Option<f64>,
     pub xy: Option<(f64, f64)>,
     pub xy_speed: Option<f64>,
+    pub random_distance: Option<f64>,
     pub hop: Option<f64>,
 }
 
@@ -1026,6 +1028,9 @@ pub struct HomingConfig {
     /// Z with `xy-position`: acceleration of the move there, mm/s^2 (the
     /// smaller of X's and Y's homing `accel`); 0 without `xy-position`.
     pub xy_accel: f64,
+    /// How far from the nozzle's place at `xy` a homing tap may touch the
+    /// bed, mm.
+    pub random_distance: f64,
     /// Move the axis by this much, mm (positive toward `position-max`),
     /// before any axis of a homing that includes it moves: clamped to the
     /// limits when the axis is homed, blind when it is not. 0: none.
@@ -5574,6 +5579,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
                 // Resolved below, once X and Y are known.
                 xy_speed: h.xy_speed.unwrap_or(0.0),
                 xy_accel: 0.0,
+                random_distance: h.random_distance.unwrap_or(0.0),
                 hop,
             })
         });
@@ -6060,6 +6066,36 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
                         }
                     }
                 }
+                if let Some(t) = &p.tap
+                    && let Some((m, help)) = t.problem(z.max_accel, p.calibrate.height)
+                {
+                    e.at(
+                        &p.origin,
+                        format!("eddy-probe `{}`: {m}", p.name),
+                        Some(help),
+                    );
+                }
+                // A homing tap's nozzle, and before it the coil, anywhere
+                // over the disc about the homing spot.
+                if let (Some(x), Some(y), Some(h), Some((cx, cy))) =
+                    (&axes[0], &axes[1], &z.homing, xy)
+                    && p.tap.is_some()
+                {
+                    let r = h.random_distance;
+                    let reach = |c: f64, a: &AxisConfig| a.min <= c - r && c + r <= a.max;
+                    for (who, (px, py)) in [
+                        ("nozzle", (cx - p.offset.0, cy - p.offset.1)),
+                        ("coil", (cx - 2.0 * p.offset.0, cy - 2.0 * p.offset.1)),
+                    ] {
+                        if !(reach(px, x) && reach(py, y)) {
+                            e.at(
+                                &p.origin,
+                                format!("eddy-probe `{}`: a tap within {r} mm (`random-distance`) of where the nozzle stands at the Z `xy-position` needs the {who} there, so the toolhead within {r} mm of X{px} Y{py}, which is not all inside the X/Y limits X{}..{} Y{}..{}", p.name, x.min, x.max, y.min, y.max),
+                                Some("lower `random-distance`, or move `xy-position`".into()),
+                            );
+                        }
+                    }
+                }
             }
             // A device whose board did not load may have carried the probe.
             _ if board_failed => {}
@@ -6068,6 +6104,25 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
                 format!("axis Z: `endstop eddy-probe=\"{pn}\"`: no eddy-probe named `{pn}`"),
                 None,
             ),
+        }
+    }
+    for ax in Axis::ALL {
+        if let Some(a) = &axes[ax.index()]
+            && let Some(h) = &a.homing
+            && h.random_distance > 0.0
+            && !board_failed
+            && !(ax == Axis::Z
+                && h.xy.is_some()
+                && a.eddy_probe.is_some()
+                && eddy_probe.as_ref().is_some_and(|p| p.tap.is_some()))
+        {
+            e.at(
+                axis_spots[ax.index()]
+                    .as_ref()
+                    .map_or(&file_origin, |s| s.at(&["homing/random-distance"])),
+                format!("axis {ax}: `random-distance` is for homing Z by tap: it needs `xy-position` and an eddy probe with a `tap` block"),
+                Some("remove `random-distance`".into()),
+            );
         }
     }
     if let Some(p) = &eddy_probe

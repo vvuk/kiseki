@@ -586,8 +586,7 @@ it moves, and a stop leaves Z where it stopped.
 
 `TriggerCondition::EddyContact` stops the motors when the nozzle meets the
 bed. While Z sinks at a constant speed the reading rises steadily; once the
-nozzle rests on the bed the rise stops. No command uses it yet
-([proposals/eddy-tap-proposal.md](proposals/eddy-tap-proposal.md)).
+nozzle rests on the bed the rise stops. The tap uses it (below).
 
 The device runs each reading through a band-pass filter (5 to 25 Hz,
 Butterworth, two second-order sections) in integers. A steady rise gives an
@@ -621,7 +620,7 @@ zero. Its tick is that of the reading that showed it.
   the device polls it loses readings all the time, and the trigger can then
   miss the contact or fire above the bed. On a 100 kHz bus the polls are up to
   2.2 ms apart, so 500 conversions a second are already too many. The device
-  does not check this.
+  does not check this; the tap does.
 - **The end of a move looks like a contact**, because the rise stops when Z
   does. A move that reaches its planned end can report a trigger. The host has
   to take a trigger tick after the move began to slow down as no contact.
@@ -632,6 +631,73 @@ device's filter fires with the nozzle pressed 0.04 mm at 1 mm/s, 0.06 mm at
 3 mm/s and 0.08 to 0.09 mm at 5 mm/s. The stop's delay comes on top. The margin
 is smallest at 1 mm/s: there 500 Hz fires at the 6 MHz spot, and 1200 Hz
 misses the contact.
+
+## Tap
+
+`HOME_AXIS Z METHOD=tap` homes Z by touching the bed with the nozzle
+(`kiseki-machine/src/tap.rs`). It needs a `tap` block in the `eddy-probe`
+([config.md](config.md)). `G28` always homes by scan.
+
+**Before anything moves** (`tap_ready`) it refuses: X or Y not homed; no
+`tap` block; a probe that is not working or not calibrated; a hotend whose
+reading or target is above `max-nozzle-temperature`, or whose temperature is
+unknown; a conversion rate or `sensitivity` the contact trigger cannot work
+with; and conversions shorter than the longest interval between two polls.
+The device measures that interval, and the host watches it for 0.3 s while
+the probe holds its bus.
+
+**The run** (`tap_point`): with Z not homed, Z homes by scan first. The
+point is drawn once, evenly over the disc of `random-distance` about the
+place where the nozzle stands when Z homes by scan (`xy-position` minus the
+probe's `offset`). The coil goes over the point and reads the bed there at
+`scan-height`, which gives the expected contact. Then the nozzle goes there.
+Both travels are guarded. Taps follow until `samples` of them lie within
+`tolerance`, at most `max-samples`. Their mean plus `adjust` is the height,
+and each tap expects the contact where the one before found it. The first
+tap that fails ends the run.
+
+**One tap** (`tap_once`):
+
+1. Z goes to `start-height` above the expected contact. The coil's reading
+   there must be within 1 mm of it. From this reading comes the raw value at
+   which the trigger begins to look, so a bed that is higher or lower under
+   the coil than under the nozzle does not matter.
+2. The descent at `speed`, planned to end `max-press` below the expected
+   contact, with the contact trigger armed. It looks from where 0.35 s of
+   the descent have passed, or from `arm-height` if that is lower.
+3. A trigger tick at or after the start of the deceleration is no contact,
+   and neither is a descent that ran to its end.
+4. The lift, 1 mm at `lift-speed`, then on to the start height at the homing
+   speed.
+5. The lift-off fit gives the contact. The descent's readings must show one
+   too (`descent_contact`, the same fit on the descent backwards, with at
+   least 4 readings and 0.02 mm in contact), at most 0.06 mm from the
+   lift's.
+
+The descent is the proof and the lift the measurement. A trigger in free
+air, from noise, a lost reading or a disturbed signal, leaves a descent with
+no change of slope, while play in the Z drive makes the lift after it look
+like a contact. On the Sovol Zero the contacts of the descent and the lift
+lie 0.014 to 0.022 mm apart, and none of its recorded descents shows a
+contact when it is cut off above the bed.
+
+**Ends.** A tap that fails goes back to the start height and then reports.
+As with any homing, a failure after something moved unhomes every axis. A
+fault (abort, emergency stop, a failed or silent sensor, a lost device)
+leaves Z where it stopped, which may be on the bed. If the host is lost, a
+device that has both the probe and the Z motors finishes the queued descent,
+so the nozzle is pressed by at most `max-press`.
+
+**Bounds that rest on the calibration.** The first tap expects the contact
+where the coil reads the bed. If the sensor drifted, that tap may press
+deeper than `max-press` by the drift when its trigger does not fire. A bed
+that lies more than `max-press` lower than read is not reached.
+
+**After it** the tapped point is Z 0, and a bed mesh takes its zero there
+until Z loses this reference. The nozzle stays at `start-height`. The
+probe's readings are not corrected, so `PROBE` and the scan show the
+sensor's drift against the tapped zero; a bed mesh subtracts its reading at
+the reference point.
 
 ## Bed mesh by static readings, probe-at and Z tilt
 
@@ -764,8 +830,7 @@ on a bed sloping 0.3 %).
 `kiseki_host::lift_fit::fit_lift` finds the height at which a nozzle
 pressed on the bed leaves it, from the toolhead Z and the signal of each
 reading of a slow lift. The signal is the raw data or the frequency; its
-unit and direction do not matter, and no calibration is used. No command
-uses the fit yet.
+unit and direction do not matter, and no calibration is used.
 
 While the nozzle presses, the frame unbends and the signal changes little.
 Above the contact it follows the height. The model is `a + b (z - c)` below
@@ -801,8 +866,8 @@ drive or readings placed late, its signal is flat at first and then
 follows the height, exactly as with a contact. `ShortContact` catches less
 than 0.04 mm of this. A lift in free air with 0.05 mm or more of Z lash is
 accepted, at a height that has nothing to do with the bed. Whoever uses
-the fit must check by other means that there was a contact. With a real
-contact the lash is added to the height.
+the fit must check by other means that there was a contact, as the tap
+does with its descent. With a real contact the lash is added to the height.
 
 On the simulated coil at 250 readings per second, with a press of 0.15 mm
 and a lift of 1 mm, a rigid contact is found about 1 µm low, because a
@@ -820,7 +885,8 @@ is an offset of the machine, not scatter. With 30 Hz of noise the scatter
 2.75 mm) / 2 mm)` (about 2.5 % spread, like a BTT Eddy), ±5 Hz noise,
 conversions at Eq. 7 timing averaging the height over each window, 12 MHz
 or 43.4 MHz clocks, amplitude-high above 8 mm (`ahe_above_mm`), faults:
-missing chip, bus error, amplitude-low, stuck value, silent, no metal.
+missing chip, bus error, amplitude-low, stuck value, silent, no metal, and
+single lost readings (`lose`).
 `SimEddyProbeSpec.bus` makes it check the configured bus. The simulated
 printer gives the probe the bed model's gap at the coil's X/Y
 (`SimPrinter::bed_gap`, with `SimOptions::bed_tilt` and `bed_surface`, so
@@ -835,7 +901,8 @@ stop). Over the first `knee_mm` of the press its share falls evenly from 1
 to `share`. The coil's height is its own gap to the bed under it plus what
 the contact holds it up by, so the coil may sit beside the nozzle over a
 tilted bed. `min_nozzle_gap` and the chip's `min_height` record the
-commanded gap, with contact or without. Without contact the frequency
+commanded gap, with contact or without. `SimOptions::z_lash` adds play to
+the Z drive, which the coil and the contact feel. Without contact the frequency
 below height 0 stays at its value for height 0.
 
 `sim::model_calibration` builds a calibration from the model for tests and

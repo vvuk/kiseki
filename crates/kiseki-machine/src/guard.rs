@@ -273,7 +273,7 @@ fn mm(v: f64) -> String {
 pub(crate) struct Planned {
     from: [f64; 3],
     to: [f64; 3],
-    prof: Profile,
+    pub(crate) prof: Profile,
     pub(crate) motors: Vec<MotorMove>,
     pub(crate) members: Vec<usize>,
 }

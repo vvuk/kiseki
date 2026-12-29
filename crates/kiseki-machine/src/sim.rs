@@ -166,6 +166,11 @@ pub struct SimOptions {
     /// [`SimPrinter::bed_gap`]. Both simulated probes see it (the switch
     /// probe when it is the Z endstop, the eddy probe at its coil).
     pub bed_tilt: [f64; 3],
+    /// Play of the Z drive, mm (default 0), felt by the eddy probe and by
+    /// the nozzle it sees meeting the bed: the toolhead follows Z down
+    /// this much above it, and stands still for the first part of a lift.
+    /// [`SimPrinter::nozzle_gap`] is the commanded gap, without it.
+    pub z_lash: f64,
     /// With `quad-gantry-level`: the gap each corner of the gantry starts
     /// with on equal Z motors, mm, in the order of
     /// [`kiseki_config::gantry_level::CORNERS`] (default 0: level). Between
@@ -703,6 +708,7 @@ impl Default for SimOptions {
             load_cell_chip_rate_sps: None,
             bed_z: 0.0,
             bed_tilt: [0.0; 3],
+            z_lash: 0.0,
             gantry_corners: [0.0; 4],
             bed_surface: BedSurface::default(),
             probe_noise: 0.0,
@@ -1616,10 +1622,29 @@ impl SimPrinter {
             // Where the nozzle meets the bed (`SimEddyProbeSpec::contact`):
             // under the nozzle, not under the coil.
             let (n_phys, n_bed) = (phys.clone(), b.clone());
+            // How far the play lets the toolhead stand above Z.
+            let play = {
+                let (phys, lash) = (phys.clone(), opts.z_lash.max(0.0));
+                let at = Mutex::new(phys.toolhead()[2]);
+                Arc::new(move || {
+                    if lash == 0.0 {
+                        return 0.0;
+                    }
+                    let z = phys.toolhead()[2];
+                    at.lock().map_or(0.0, |mut at| {
+                        *at = at.clamp(z, z + lash);
+                        *at - z
+                    })
+                })
+            };
+            let n_play = play.clone();
             if let Ok(mut g) = h.lock() {
-                g.nozzle = Some(Arc::new(move || match &n_bed {
-                    Some(b) => b.gap_at(&n_phys, (0.0, 0.0)) - bed_z,
-                    None => n_phys.toolhead()[2] - bed_z,
+                g.nozzle = Some(Arc::new(move || {
+                    n_play()
+                        + match &n_bed {
+                            Some(b) => b.gap_at(&n_phys, (0.0, 0.0)) - bed_z,
+                            None => n_phys.toolhead()[2] - bed_z,
+                        }
                 }));
                 g.height = Some(Arc::new(move || {
                     // The nozzle's own gap (same bed, no coil offset),
@@ -1635,7 +1660,7 @@ impl SimPrinter {
                     if let Ok(mut m) = mn.lock() {
                         *m = m.min(nozzle);
                     }
-                    coil
+                    coil + play()
                 }));
             }
             eddy_probe = Some(h);

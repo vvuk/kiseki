@@ -994,6 +994,8 @@ fn run(o: Opts) -> Result<i32, String> {
     };
     let mut mopts = kiseki_machine::MachineOptions {
         allow_firmware_mismatch: o.allow_firmware_mismatch,
+        // The same points in every simulated run.
+        tap_seed: o.sim.then_some(0),
         ..Default::default()
     };
     mopts.queue.stop_at_corners = o.stop_at_corners;

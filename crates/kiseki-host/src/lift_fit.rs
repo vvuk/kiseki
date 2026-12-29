@@ -350,6 +350,28 @@ pub fn fit_lift(points: &[(f64, f64)], lim: &LiftLimits) -> Result<LiftContact, 
     })
 }
 
+/// Limits for [`descent_contact`]: the device stops the descent soon after
+/// the contact, so fewer readings and less travel lie in it than on a lift.
+pub const DESCENT: LiftLimits = LiftLimits {
+    min_readings: 20,
+    max_readings: 2000,
+    min_lift: 0.4,
+    max_lift: 1.0,
+    min_in_contact: 4,
+    min_contact_travel: 0.02,
+    min_free: 10,
+    max_slope_ratio: 0.8,
+};
+
+/// Where the readings of a descent change slope: [`fit_lift`] over the
+/// descent backwards. `points` are in time order and end where the descent
+/// stopped, before anything else moved the axis. A descent stopped in free
+/// air has no such place, whatever the lift after it shows.
+pub fn descent_contact(points: &[(f64, f64)]) -> Result<LiftContact, LiftFitError> {
+    let back: Vec<(f64, f64)> = points.iter().rev().copied().collect();
+    fit_lift(&back, &DESCENT)
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -822,6 +844,62 @@ mod tests {
         };
         for n in 0..12 {
             let _ = fit_lift(&p[..n], &none);
+        }
+    }
+
+    /// A recorded descent of the Sovol Zero (`data/test-data/eddy-descents`),
+    /// and the contact its lift gave.
+    fn recorded(name: &str) -> (Option<f64>, Vec<(f64, f64)>) {
+        let f = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../data/test-data/eddy-descents")
+            .join(name);
+        let text = std::fs::read_to_string(f).unwrap();
+        let contact = text
+            .lines()
+            .find_map(|l| l.strip_prefix("# contact="))
+            .and_then(|v| v.parse().ok());
+        let points = text
+            .lines()
+            .filter_map(|l| {
+                let (z, d) = l.split_once(',')?;
+                Some((z.parse().ok()?, d.parse().ok()?))
+            })
+            .collect();
+        (contact, points)
+    }
+
+    #[test]
+    fn a_recorded_descent_shows_its_contact_and_none_in_free_air() {
+        for (name, press) in [
+            ("cold-s1-001.csv", 0.05),
+            ("hot-s1-d030-001.csv", 0.05),
+            ("cold-main-001.csv", 0.08),
+            ("cold-s5-001.csv", 0.12),
+        ] {
+            let (contact, all) = recorded(name);
+            let contact = contact.unwrap();
+            for more in [0.0, 0.02, 0.04] {
+                let end = contact - press - more;
+                let p: Vec<_> = all.iter().copied().take_while(|p| p.0 >= end).collect();
+                // The lift's is higher by the lash and the readings' lag.
+                let above = contact - descent_contact(&p).unwrap().z;
+                assert!((0.0..0.03).contains(&above), "{name}, {more}: {above}");
+            }
+        }
+        // Stopped anywhere above the bed, also at the 6 MHz spot: none.
+        for (name, lowest) in [
+            ("cold-above-first-001.csv", 0.26),
+            ("cold-above005-001.csv", -0.11),
+            ("cold-main-001.csv", -0.14),
+            ("cold-s5-001.csv", -0.14),
+        ] {
+            let (_, all) = recorded(name);
+            for i in 0..200 {
+                let end = lowest + 0.01 * f64::from(i);
+                let p: Vec<_> = all.iter().copied().take_while(|p| p.0 >= end).collect();
+                let found = descent_contact(&p);
+                assert!(found.is_err(), "{name} stopped at {end:.3}: {found:?}");
+            }
         }
     }
 }

@@ -164,6 +164,9 @@ pub struct SimEddyProbe {
     pub nozzle: Option<HeightFn>,
     /// Injected fault.
     pub fault: SimEddyProbeFault,
+    /// So many of the next conversions are lost: the poll came too late and
+    /// found the one after.
+    pub lose: u32,
     cfg: Option<EddyProbeConfig>,
     /// The bus clock and pull-ups in force (the firmware applies the
     /// configuration's mode at run time; power-on default 400 kHz,
@@ -200,6 +203,7 @@ impl SimEddyProbe {
             height: None,
             nozzle: None,
             fault: SimEddyProbeFault::None,
+            lose: 0,
             cfg: None,
             mode: kiseki_proto::EddyProbeBusMode::DEFAULT,
             next: 0.0,
@@ -347,6 +351,10 @@ impl SimEddyProbe {
                     }
                 }
             };
+            if self.lose > 0 {
+                self.lose -= 1;
+                continue;
+            }
             self.conversions += 1;
             out.push((self.next - t_c + delay, reading));
             if out.len() > 64 {

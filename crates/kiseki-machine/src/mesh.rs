@@ -756,6 +756,21 @@ impl Inner {
         Ok((region, switch_zero))
     }
 
+    /// The bed point where Z is 0: where the last homing touched if it was
+    /// a tap, else under the nozzle at the homing spot `hxy` (where an eddy
+    /// probe's coil goes, or a switch's nozzle).
+    pub(crate) fn z_reference_point(&self, hxy: (f64, f64)) -> (f64, f64) {
+        if let Some(p) = self.tapped {
+            return p;
+        }
+        if self.cfg.axis(Axis::Z).eddy_probe.is_some() {
+            let off = self.cfg.probe_xy_offset();
+            (hxy.0 - off.0, hxy.1 - off.1)
+        } else {
+            hxy
+        }
+    }
+
     /// The grid a run for `area` would measure (grown toward the homing
     /// point for a switch probe that cannot reach it), for the G-code
     /// layer's note. `None` when the config has no bed mesh or no Z homing
@@ -766,11 +781,7 @@ impl Inner {
         let hxy = zc.homing.as_ref()?.xy?;
         let eddy = zc.eddy_probe.is_some();
         let off = self.cfg.probe_xy_offset();
-        let reference = if eddy {
-            (hxy.0 - off.0, hxy.1 - off.1)
-        } else {
-            hxy
-        };
+        let reference = self.z_reference_point(hxy);
         self.mesh_plan_region(mc, Some(area), eddy, off, reference)
             .ok()
             .map(|r| r.0)
@@ -815,12 +826,8 @@ impl Inner {
         let Some(hxy) = h.xy else {
             return Err(Self::mesh_err("Z homing has no `xy-position`"));
         };
-        // The nozzle's homing point: the mesh's zero.
-        let reference = if eddy {
-            (hxy.0 - off.0, hxy.1 - off.1)
-        } else {
-            hxy
-        };
+        // The mesh's zero.
+        let reference = self.z_reference_point(hxy);
         // Which probe, and its refusals (eddy: not working, not
         // calibrated, a calibration session open, the scan height outside
         // the reading window of depth `max-range`), before anything moves.

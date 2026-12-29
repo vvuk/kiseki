@@ -1978,6 +1978,7 @@ pub(crate) fn flushes(c: &Command) -> bool {
         Command::WaitIdle
             | Command::SetTemp { wait: Some(_), .. }
             | Command::Home(_)
+            | Command::HomeZ(_)
             | Command::Enable
             | Command::Disable
             | Command::ForceMove(..)
@@ -2002,7 +2003,8 @@ fn command_name(c: &Command) -> String {
         Command::Move { .. } => "a move (G0/G1)".into(),
         Command::Arc { .. } => "an arc (G2/G3)".into(),
         Command::Dwell(_) => "G4".into(),
-        Command::Home(_) => "G28".into(),
+        Command::Home(_) => "homing (G28, HOME_AXIS)".into(),
+        Command::HomeZ(_) => "HOME_AXIS".into(),
         Command::Absolute => "G90".into(),
         Command::Relative => "G91".into(),
         Command::SetPosition { .. } => "G92".into(),

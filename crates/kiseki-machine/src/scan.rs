@@ -26,7 +26,7 @@ use kiseki_config::mesh::BedMeshConfig;
 use kiseki_config::probing::GuardNeed;
 use kiseki_host::motion::Mirror;
 use kiseki_host::relay::HubLink;
-use kiseki_host::trigger::{Device, Outcome, TriggeredReport};
+use kiseki_host::trigger::{Device, MotorResult, Outcome, TriggeredReport};
 use kiseki_proto::{EddyProbeReading, TriggerCondition};
 use std::time::{Duration, Instant};
 
@@ -60,28 +60,32 @@ pub(crate) struct RowScan {
     /// how many it dropped since.
     host_before: u64,
     host_dropped: u64,
+    /// Also receive what was read up to a stop by the trigger (a tap's
+    /// descent); a guard stop needs none of it.
+    pub(crate) through_stop: bool,
     /// Receiving the end of the row failed.
     failed: Option<MachineError>,
     /// The samples taken during the travel, oldest first
     /// ([`Inner::place_samples`]).
-    samples: Vec<RowSample>,
+    pub(crate) samples: Vec<RowSample>,
 }
 
 /// One sample of a row.
-struct RowSample {
+pub(crate) struct RowSample {
     /// Toolhead position at the middle of the sample's conversion.
-    at: [f64; 3],
-    reading: EddyProbeReading,
+    pub(crate) at: [f64; 3],
+    pub(crate) reading: EddyProbeReading,
 }
 
 impl RowScan {
-    fn new(device: usize) -> Self {
+    pub(crate) fn new(device: usize) -> Self {
         Self {
             device,
             readings: Vec::new(),
             dropped: 0,
             host_before: 0,
             host_dropped: 0,
+            through_stop: false,
             failed: None,
             samples: Vec::new(),
         }
@@ -182,6 +186,15 @@ fn point_value(
         ));
     }
     Ok((fit.value, width, fit.rms))
+}
+
+/// How far the device ran a stream: a trigger cuts it short.
+fn ran_ticks(m: &Mirror, r: &MotorResult) -> u64 {
+    if r.final_position == r.planned_end {
+        m.total_ticks()
+    } else {
+        u64::from(r.final_stream_ticks).min(m.total_ticks())
+    }
 }
 
 fn err(msg: impl Into<String>) -> MachineError {
@@ -357,7 +370,10 @@ impl Inner {
         let on = self.devs[sensor].client.eddy_probe_stream(0, dec);
         let r = match on {
             Ok(()) => {
-                *scan = RowScan::new(sensor);
+                *scan = RowScan {
+                    through_stop: scan.through_stop,
+                    ..RowScan::new(sensor)
+                };
                 // What came before the stream started is not this row's.
                 let c = &mut self.devs[sensor].client;
                 let _ = c.take_eddy_probe();
@@ -371,8 +387,11 @@ impl Inner {
                     Some(&mut *scan),
                 );
                 if let Ok((rep, _)) = &r
-                    && matches!(rep.outcome, Outcome::NotTriggered)
-                    && !Self::ended_early(rep)
+                    && match rep.outcome {
+                        Outcome::NotTriggered => !Self::ended_early(rep),
+                        Outcome::Triggered => scan.through_stop,
+                        _ => false,
+                    }
                 {
                     scan.failed = self.receive_row_end(plan, rep, scan).err();
                 }
@@ -465,9 +484,9 @@ impl Inner {
             .collect()
     }
 
-    /// First start and last end of the travel's streams, in ticks of
-    /// `device`.
-    fn travel_ticks(
+    /// First start and last end of the travel's streams as far as they
+    /// ran, in ticks of `device`.
+    pub(crate) fn travel_ticks(
         &self,
         plan: &Planned,
         rep: &TriggeredReport,
@@ -476,7 +495,7 @@ impl Inner {
         let (mut start, mut end) = (f64::INFINITY, f64::NEG_INFINITY);
         for (m, r) in self.mirrors(plan, rep)?.iter().zip(&rep.motors) {
             let s = r.start_tick_ext as f64;
-            let e = s + m.total_ticks() as f64 * self.motion_tick(r.device);
+            let e = s + ran_ticks(m, r) as f64 * self.motion_tick(r.device);
             start = start.min(self.tick_on(r.device, s, device));
             end = end.max(self.tick_on(r.device, e, device));
         }
@@ -546,7 +565,7 @@ impl Inner {
                 let n = if k < 0.0 {
                     0
                 } else {
-                    (k as u64 + 1).min(m.total_ticks())
+                    (k as u64 + 1).min(ran_ticks(m, r))
                 };
                 at[i] = self.motors[i].mm_at(m.position_at(n).unwrap_or(r.start_position));
             }

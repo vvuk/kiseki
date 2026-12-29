@@ -3476,8 +3476,11 @@ impl<const M: usize, const Q: usize> Core for CoreN<M, Q> {
                 // the chip only while the eddy probe holds them: the
                 // conversions in between are never read.
                 let read = l.eddy_probe_holds_dma(&*hal);
+                // Polls run up to 9 % late on a board (2.18 ms at 100 kHz).
+                let poll_us = (p.poll_s() * 1e6) as u32;
                 for (_, reading) in p.advance(self.eddy_probe_secs) {
                     if read {
+                        l.eddy_probe_poll_time(0, poll_us / 2, poll_us * 109 / 100);
                         l.eddy_probe_sample(0, now, reading);
                     }
                 }

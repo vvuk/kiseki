@@ -775,6 +775,7 @@ impl Interpreter {
                 | Command::SetPosition { .. }
                 | Command::ReportPosition
                 | Command::Home(_)
+                | Command::HomeZ(_)
                 | Command::ForceMove(..)
                 | Command::ForceMoveStepper { .. }
                 | Command::StepperBuzz(_)
@@ -868,6 +869,7 @@ impl Interpreter {
             // Partial homing, probing and the like: the machine is made
             // consistent first (the file's X/Y/Z), then the command runs.
             Command::Home(_)
+            | Command::HomeZ(_)
             | Command::ForceMove(..)
             | Command::ForceMoveStepper { .. }
             | Command::StepperBuzz(_)

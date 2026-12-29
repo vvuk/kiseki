@@ -369,6 +369,7 @@ tilt, the quad gantry level and the bed mesh, and
 | `BED_MESH_CALIBRATE` | `ADAPTIVE=1`, `ADAPTIVE_MARGIN=<mm>` (0 to 100) | Probe only the area the running print extrudes in, grown on every side by the margin. Without `ADAPTIVE_MARGIN`, by 10 % of the area's width in X and of its depth in Y. |
 | `BED_MESH_CALIBRATE` | `METHOD=scan` or `METHOD=static`, alone or with the parameters above | Read each row in one move (eddy probe only), or stop at every point. Without it, and for `G29`, the config's `method` applies. |
 | `BED_MESH_CLEAR` | | Drop the mesh. |
+| `HOME_AXIS` | `X`, `Y` or `Z`; for `Z` also `METHOD=scan` or `METHOD=tap` | Home one axis as `G28` does. `METHOD=tap` touches the bed with the nozzle to find Z 0; it needs an eddy probe with a [`tap` block](13a-eddy-probe.md#homing-z-by-tap). |
 | `PROBE` | `X=<mm>`, `Y=<mm>`, `METHOD=scan`, all optional | Measure the bed at one point and print the point, its height and the spread of the readings. |
 | `STALLGUARD_TUNE` | `AXIS=X\|Y\|Z`, `DISTANCE=<mm>` | Move one axis, record its StallGuard readings, and suggest a sensorless homing threshold. |
 

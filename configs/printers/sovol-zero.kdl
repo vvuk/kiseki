@@ -225,6 +225,13 @@ eddy-probe "probe" bus="ldc-i2c" {
         step 0.1
         speed 2
     }
+    // `HOME_AXIS Z METHOD=tap` touches the bed with the nozzle. 800 Hz, the
+    // default `sensitivity`, was chosen on this printer.
+    tap {
+        // The reading sticks for a moment at exactly 6 MHz, 0.97 to 1.01 mm
+        // above Z 0, which looks like a contact: look for it below.
+        arm-height 0.8
+    }
 }
 
 // Measuring the bed at a point (`ks probe-at`): coil height of the
