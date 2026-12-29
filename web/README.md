@@ -484,7 +484,7 @@ is it alone with fit rows, 8). It shows one tool at a time:
   later `hashchange` switches.
 - The page owns the tools' views (`HeaterCalView`, `EddyCalView`,
   `ResonanceView`), so an answer that arrives while another tool is shown
-  is kept. The connection's chips and banners are the page's too.
+  is kept. The connection's warnings are the page's too.
 - `Steps.svelte` is the one "Step n of m", `calib.css` the one look, on
   top of the panels' `.pp`. The step comes from the daemon's state: the
   objects, `heater.last`, `resonance.last`, and for the load cell the

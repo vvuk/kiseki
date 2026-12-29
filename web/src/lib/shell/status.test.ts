@@ -46,9 +46,9 @@ describe('pill', () => {
     expect(pill('open', o, true)).toEqual({ label: 'Faulted', detail: 'heater hotend: runaway', tone: 'fault' });
   });
 
-  it('says what runs while idle', () => {
-    expect(pill('open', objs({ daemon: daemon('idle', { queue_running: 'G28' }) }), true).detail).toBe('busy');
-    expect(pill('open', objs({ daemon: daemon('idle') }), true).detail).toBeNull();
+  it('is busy, not idle, while a command runs without a job', () => {
+    expect(pill('open', objs({ daemon: daemon('idle', { queue_running: 'G28' }) }), true)).toEqual({ label: 'Busy', detail: null, tone: 'busy' });
+    expect(pill('open', objs({ daemon: daemon('idle') }), true)).toEqual({ label: 'Idle', detail: null, tone: 'ok' });
   });
 
   it('does not show stale state without the link', () => {

@@ -8,10 +8,10 @@
   // The Calibrate page as one panel: one tool at a time (`tools.ts`), each
   // a sequence of steps. Switching stops nothing: what runs in a tool that
   // is not shown keeps a mark on its tab and a line with its stop. The
-  // connection's chips and banners are here once, for every tool.
+  // connection's warnings are here once, for every tool.
   // `#/calibrate?section=ID` opens a tool.
   import { onDestroy, onMount, tick, untrack } from 'svelte';
-  import type { DaemonObj, MachineObj } from '../api/types';
+  import type { DaemonObj } from '../api/types';
   import BedMeshPanel from '../panels/calibration/BedMeshPanel.svelte';
   import BedRest from '../control/BedRest.svelte';
   import type { PanelProps } from '../panels/types';
@@ -44,7 +44,6 @@
   });
 
   const daemon = $derived(objs.get<DaemonObj>('daemon'));
-  const machine = $derived(objs.get<MachineObj>('machine'));
   const running = $derived(runningTool(objs, app));
   const tools = $derived(toolsOf(objs, running?.tool ?? null));
 
@@ -120,12 +119,7 @@
     {/each}
   </div>
 
-  <div class="chips">
-    <span class="chip {app.link === 'open' ? 'ok' : 'warn'}">{app.link === 'open' ? 'connected' : app.link === 'reconnecting' ? `daemon away (attempt ${app.attempt})` : 'connecting'}</span>
-    {#if daemon}<span class="chip">{daemon.summary}</span>{/if}
-    {#if machine?.state}<span class="chip">{machine.state}</span>{/if}
-    {#if !app.panelsLive}<span class="chip warn" role="status" title={app.staleWhy ?? ''}>values not live</span>{/if}
-  </div>
+  {#if !app.panelsLive}<div class="chips"><span class="chip warn" role="status" title={app.staleWhy ?? ''}>values not live</span></div>{/if}
   {#if app.problem}<p class="banner" role="alert">{app.problem}</p>{/if}
   {#if app.link === 'reconnecting'}<p class="banner warn" role="status" data-testid="away">No connection to the printer.</p>{/if}
   {#if elsewhere}

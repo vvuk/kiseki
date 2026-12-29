@@ -5,9 +5,9 @@
 -->
 
 <script lang="ts">
-  // Monitor controls: the feed's state, the machine's state and the job
-  // as the telemetry stream says them (what a replay has, without the
-  // daemon's API), and the time view of this tab: the window, pause,
+  // Monitor controls: the feed's state, the job as the telemetry stream
+  // says it, in a replay also the machine's state (live, the top bar's
+  // pill has it), and the time view of this tab: the window, pause,
   // zoom out and back, the devices shown. Every monitor panel on the tab
   // follows them; the keys (1-4, space, -, Esc) do the same.
   import { untrack } from 'svelte';
@@ -64,7 +64,7 @@
         <span class="dot" aria-hidden="true"></span>{b.conn.label}
       </span>
       {#if b.hello}
-        <span class="chip {stateTone}" title="The machine's state in the telemetry stream">{b.last?.state ?? 'no data yet'}</span>
+        {#if meta.monitor?.mode === 'replay'}<span class="chip {stateTone}" title="The machine's state in the recording" data-testid="monitor-state">{b.last?.state ?? 'no data yet'}</span>{/if}
         {#if b.hello.printer}<span class="pname" title="The printer of the stream">{b.hello.printer}</span>{/if}
       {:else}
         <span class="why">{b.conn.tone === 'muted' && view.link === 'open' ? 'Waiting for the host' : b.conn.detail}</span>

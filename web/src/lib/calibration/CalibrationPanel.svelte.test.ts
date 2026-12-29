@@ -220,9 +220,9 @@ describe('which tools, which one opens', () => {
     expect(p.q('tool')!.getAttribute('aria-labelledby')).toBe(p.q('tool-heaters')!.id);
   });
 
-  it('the connection shows once, for every tool', async () => {
+  it('a lost connection shows once, for every tool; a working one not at all', async () => {
     const p = await page();
-    expect(p.target.querySelectorAll('.chips').length).toBe(1);
+    expect(p.target.querySelector('.chips')).toBeNull();
     expect(p.target.textContent).not.toContain('values not live');
     vi.useFakeTimers({ toFake: ['setTimeout'] });
     p.s.close();
@@ -230,6 +230,7 @@ describe('which tools, which one opens', () => {
     vi.useRealTimers();
     expect(p.text('away')).toContain('No connection');
     expect(p.target.textContent).toContain('values not live');
+    expect(p.target.querySelectorAll('.chips').length).toBe(1);
   });
 
   it('the panel is not removed while something of it runs, whichever tool', async () => {

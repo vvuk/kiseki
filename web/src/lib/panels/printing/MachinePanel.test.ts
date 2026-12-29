@@ -25,10 +25,11 @@ const D = ALL.daemon as Record<string, unknown>;
 const daemon = (summary: string, more: Record<string, unknown> = {}) => ({ daemon: { ...D, summary, queue_running: null, queue_pending: 0, ...more } as never });
 
 describe('machine panel', () => {
-  it('shows the summary, the session, the devices and the homed axes', async () => {
+  it('shows the session, the devices and the homed axes', async () => {
     const p = await panel('machine', daemon('idle'));
-    expect(p.text('machine-summary')).toBe('Idle');
-    expect(p.target.textContent).toContain('session up');
+    expect(p.text('machine-session')).toBe('session up');
+    // The printer's state is the top bar's pill, not here again.
+    expect(p.target.querySelector('.pp-chip')).toBeNull();
     expect(p.text('device-main')).toMatch(/main\s*btt-manta-m8p-v2\.0\s*link failed: timeout/);
     expect(p.q('device-main')!.classList.contains('down')).toBe(true);
     expect([...p.q('machine-homed')!.querySelectorAll('.ax.on')].map((a) => a.textContent)).toEqual(['X', 'Y']);
@@ -52,7 +53,7 @@ describe('machine panel', () => {
 
   it('renders with every object absent', async () => {
     const p = await panel('machine', {}, 'advanced', false);
-    expect(p.text('machine-summary')).toBe('State not live');
+    expect(p.q('machine-session')).toBeNull();
     expect(p.text('machine-lock')).toMatch(/State not live/);
     expect(p.q<HTMLButtonElement>('machine-recover')!.disabled).toBe(true);
     const q = await panel('machine', { daemon: null, machine: null, toolhead: null, 'devices.main': null, 'steppers.stepper_x': null, config: null }, 'advanced');

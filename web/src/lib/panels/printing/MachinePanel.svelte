@@ -5,10 +5,9 @@
 -->
 
 <script lang="ts">
-  // Machine. Basic: the
-  // daemon's summary and session in words, each device with its board
-  // and link, the homed axes (and the motors' release after a fault), and
-  // the actions grouped by intent, each with a line saying what it does:
+  // Machine. Basic: the session in words (the printer's state is the top
+  // bar's pill), each device with its board and link, the homed axes (and
+  // the motors' release after a fault), and the actions grouped by intent, each with a line saying what it does:
   // Recover (the main action while faulted), Reconnect and Reload config
   // (both end the session: they ask first unless the settings say not
   // to), and under "More" Abort, Clear queue (both ask too) and Skip
@@ -25,7 +24,7 @@
   import { machineReasons, stateWhy, type MachineReasons } from '../../control/controls';
   import { dash, fmt } from '../../monitor/format';
   import { prefs } from '../../shell/prefs.svelte';
-  import { summaryWords, timeLeft } from '../../shell/status';
+  import { timeLeft } from '../../shell/status';
   import Aside from '../Aside.svelte';
   import AskButton from '../../control/AskButton.svelte';
   import { Ask } from '../../control/ask.svelte';
@@ -49,8 +48,6 @@
   const blocked = $derived(stateWhy(app));
   const why = $derived<MachineReasons>(machineReasons(blocked, summary, daemon?.queue_running, daemon?.queue_pending));
   const lockId = $derived(`${uid}-lock`);
-  const words = $derived(summary ? summaryWords(summary) : null);
-  const TONE = { ok: 'var(--state-idle)', busy: 'var(--state-busy)', warn: 'var(--state-warn)', fault: 'var(--state-fault)', off: 'var(--state-off)' };
   const SESSION: Record<string, string> = { none: 'no session', connecting: 'bringing the devices up', up: 'session up', closing: 'closing the session' };
   const inPopover = $derived(options.popover === true);
   // The machine is busy with one operation (a job, a homing): its values,
@@ -163,14 +160,7 @@
 </Aside>
 
 <div class="pp mach" class:pop={inPopover}>
-  <div class="head">
-    {#if words}
-      <span class="pp-chip" style:--c={TONE[words[1]]} data-testid="machine-summary">{words[0]}</span>
-    {:else}
-      <span class="pp-chip" data-testid="machine-summary">{blocked ? 'State not live' : 'No state'}</span>
-    {/if}
-    <span class="hint">{daemon ? SESSION[daemon.session] ?? daemon.session : ''}{daemon?.queue_pending ? ` · ${daemon.queue_pending} waiting` : ''}</span>
-  </div>
+  {#if daemon}<p class="hint" data-testid="machine-session">{SESSION[daemon.session] ?? daemon.session}{daemon.queue_pending ? ` · ${daemon.queue_pending} waiting` : ''}</p>{/if}
   {#if summary === 'faulted' && machine?.reason}<p class="fault" data-testid="machine-reason">{machine.reason}{machine.fault_released ? ' · motors released' : machine.release_in_s != null ? ` · motors released in ${timeLeft(machine.release_in_s) ?? dash}` : ''}</p>{/if}
 
   {#if summary !== 'faulted' && machine?.idle_release_in_s != null}<p class="hint" data-testid="machine-idle" title="The printer config's idle-timeout: any command restarts it">Idle: motors released, heaters and fans off in {timeLeft(machine.idle_release_in_s) ?? dash}</p>{/if}
@@ -287,12 +277,6 @@
   .mach {
     gap: var(--s2);
     overflow-y: auto;
-  }
-  .head {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex-wrap: wrap;
   }
   .fault {
     font-size: var(--f-sm);

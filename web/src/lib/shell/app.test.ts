@@ -116,7 +116,7 @@ describe('App: one connection', () => {
     // The new subscription is on its way: the panels wait, the bar does not.
     expect(app.panelsLive).toBe(false);
     expect(app.live).toBe(true);
-    expect(pill(app.link, app.objs, app.live).label).toBe('Idle');
+    expect(pill(app.link, app.objs, app.live).label).toBe('Busy');
     await serve(s);
     expect(app.panelsLive).toBe(true);
     // A new connection: nothing is current until its own snapshot.

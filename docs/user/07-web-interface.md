@@ -44,7 +44,8 @@ Every tab has the same frame. **The top bar** shows, from the left:
 * the printer's name, from its config;
 * the *state pill*: the printer's state in words and colour, with the
   percentage and time left while a job prints, and the reason after a
-  fault. Click it for the Machine panel's actions;
+  fault. Without a job it is `Idle`, or `Busy` while a command runs. Click
+  it for the Machine panel's actions;
 * a chip for each heater, `now / target`. Click one to set its target;
 * the devices whose link works;
 * **Edit layout**; **Setup**, which opens the config editor
@@ -131,7 +132,7 @@ has these nine:
 | **Console** | Every client's console lines and the event log, in one list. | Send a console line. Up recalls the last 50 lines typed in this browser, Tab completes a macro's name. **Clear** empties the panel, not the shared console. |
 | **Files** | The print files, with the running one marked. | Print, download, delete, upload (with the button, or by dropping a file on the panel). |
 | **Macros** | A button for each macro that is not hidden. | Run a macro. One with parameters opens a short form in place of the list first; **Close** or Escape goes back. |
-| **Machine** | The state, a fault's reason, the devices and their links, the homed axes. | Recover, Reconnect, Reload config; under **More**, Abort, Clear queue and Skip dwell. |
+| **Machine** | The session with the devices, a fault's reason, the devices and their links, the homed axes. | Recover, Reconnect, Reload config; under **More**, Abort, Clear queue and Skip dwell. |
 
 Most panels have a **Basic** and an **Advanced** view, switched in the
 panel's header. The advanced view adds what is needed less often: the

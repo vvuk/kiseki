@@ -33,11 +33,6 @@ const WORDS: Record<Summary, [string, Tone]> = {
   shutdown: ['Shut down', 'off'],
 };
 
-/** The daemon's summary in words and its tone. */
-export function summaryWords(s: Summary): [string, Tone] {
-  return WORDS[s];
-}
-
 /** Seconds as `1h 38m`, `12m`, `40s` (null: unknown). */
 export function timeLeft(s: number | null | undefined): string | null {
   if (s == null || !Number.isFinite(s) || s < 0) return null;
@@ -101,6 +96,8 @@ export function pill(link: Link, objs: Objects, live: boolean, error: string | n
   if (error !== null) return { label: 'State unknown', detail: error, tone: 'warn' };
   const d = live ? objs.get<DaemonObj>('daemon') : null;
   if (!d) return { label: 'Updating', detail: null, tone: 'off' };
+  // No job, but a command runs (a homing, a macro): not idle.
+  if (d.summary === 'idle' && d.queue_running) return { label: 'Busy', detail: null, tone: 'busy' };
   const [label, tone] = WORDS[d.summary] ?? [d.summary, 'off'];
   let detail: string | null = null;
   switch (d.summary) {
@@ -110,9 +107,6 @@ export function pill(link: Link, objs: Objects, live: boolean, error: string | n
       break;
     case 'faulted':
       detail = objs.get<MachineObj>('machine')?.reason ?? null;
-      break;
-    case 'idle':
-      detail = d.queue_running ? 'busy' : null;
       break;
   }
   return { label, detail, tone };

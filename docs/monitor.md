@@ -309,9 +309,10 @@ feed is one line and the charts stay.
 
 * **Monitor controls**: the feed's state (`live`, `loading` the backlog,
   `reconnecting` with backoff 0.5 s to 8 s, `host away` when the
-  monitor has lost the tap, `replay`/`replay ended`), the machine state,
-  the printer, the job (file, state, the heater it waits for, progress
-  bar; advanced: layer, Z, elapsed, remaining, line). The toolbar: window
+  monitor has lost the tap, `replay`/`replay ended`), the machine state
+  (in a replay only: live, the top bar's pill has it), the printer, the
+  job (file, state, the heater it waits for, progress bar; advanced:
+  layer, Z, elapsed, remaining, line). The toolbar: window
   30 s / 2 min / 10 min / all, pause (the tab's charts, numbers and bars
   freeze together; data keeps arriving), zoom out, reset zoom, device
   show/hide, real drops only: "snapshots missing (tap)" from the

@@ -320,6 +320,9 @@ describe("monitor controls", () => {
     r.src.away = null;
     r.feed([fixture.monitor, fixture.hello, fixture.snap, fixture.backlog_end]);
     expect(conn()).toBe("live");
+    // The machine's state: a replay's only (live, the top bar has it).
+    const state = () => r.target.querySelector('[data-testid="monitor-state"]');
+    expect(state()).toBeNull();
     r.feed([
       {
         ...fixture.monitor,
@@ -329,6 +332,7 @@ describe("monitor controls", () => {
       },
     ]);
     expect(conn()).toBe("replay ended");
+    expect(state()).not.toBeNull();
     const wins = [
       ...r.target.querySelectorAll<HTMLButtonElement>(
         '[data-testid="monitor-window"]',
