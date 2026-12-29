@@ -16,7 +16,7 @@ use kiseki_machine::sim::{SimOptions, SimPrinter};
 use kiseki_machine::*;
 use kiseki_proto::{
     EndpointId, Enqueue, EnqueueEnd, EnqueueError, EnqueueResult, EnqueueSegment, Fault, FaultCode,
-    FaultSource, Severity, StartStream, StreamStart, WireKey,
+    FaultSource, HostAliveEp, Position, Severity, StartStream, StreamStart, WireKey,
 };
 use kiseki_sim::{RequestFate, SimStepOutput, SimTimedSpec};
 use std::sync::{Arc, Mutex};
@@ -333,6 +333,22 @@ fn losses_that_repeat() {
         let most = 2 + took.as_secs() / 10;
         assert!(!w.is_empty() && w.len() as u64 <= most, "{took:?}: {w:#?}");
     }
+}
+
+/// The same where every request can be lost but the position reads at the
+/// run's end, which are sent once: clock samples among them.
+#[test]
+fn losses_that_repeat_among_all_requests() {
+    let (m, sim) = ready();
+    let mut n = 0;
+    sim.device(0).hook_requests(Some(Box::new(move |key, _| {
+        n += 1;
+        lose_if(n % 31 == 0 && key != Position::REQ_ID)
+    })));
+    zigzag(&m, 300).unwrap();
+    sim.device(0).hook_requests(None);
+    settle(&m, &sim);
+    assert!(m.motion_stats().lost_segments > 20);
 }
 
 /// The last segment is lost: nothing follows that would show it. Alone, or
@@ -763,4 +779,106 @@ fn a_joined_group() {
     m.wait_idle().unwrap();
     settle(&m, &sim);
     assert!(m.motion_stats().lost_segments > 5);
+}
+
+/// Frames of segments lost on a CAN bus with the toolhead on it, single
+/// ones and a few in a row.
+#[test]
+fn frames_lost_on_the_bus() {
+    let text = std::fs::read_to_string(root().join("configs/sim/corexy-4z-ebb36.kdl"))
+        .unwrap()
+        .replace(
+            "link \"can\" interface=\"can0\" id=\"corexy-tool\"",
+            "link \"can\" sim=#true",
+        )
+        .replace("link \"usb\" path=", "link \"usb\" sim=#true //");
+    let cfg = config_text("resend-bus", &text);
+    for (every, run) in [(40, 1), (70, 5)] {
+        let mut so = sim_opts([150.0, 150.0, 10.0]);
+        so.can_bus = true;
+        let (m, sim) = bring_up(&cfg, &so);
+        m.set_extrusion_guard(Arc::new(AllowExtrusion));
+        m.home(&[]).unwrap();
+        m.move_to([Some(150.0), Some(150.0), Some(5.0)], 100.0)
+            .unwrap();
+        let mut n = 0;
+        let bus = sim.can_bus().unwrap().clone();
+        // Full frames to the node (its first id is even, the second is its
+        // own): parts of segments. A request that is sent once, as a
+        // position read, is shorter.
+        bus.set_fault(Some(Box::new(move |f, _, _| {
+            if f.bytes().len() < 8 || f.id % 2 != 0 {
+                return true;
+            }
+            n += 1;
+            n % every >= run
+        })));
+        zigzag(&m, 200).unwrap();
+        bus.set_fault(None);
+        settle(&m, &sim);
+        assert!(m.motion_stats().lost_segments > 2);
+    }
+}
+
+/// Clock samples: the request lost, its answer lost, two in a row, while
+/// the machine stands idle and while a run streams. The machine goes on.
+#[test]
+fn a_lost_clock_sample() {
+    for fate in [RequestFate::Lose, RequestFate::LoseReply] {
+        for (every, run) in [(5, 1), (7, 2)] {
+            let (m, sim) = ready();
+            let (f, mut n) = (fate.clone(), 0);
+            sim.device(0).hook_requests(Some(Box::new(move |key, _| {
+                if key != HostAliveEp::REQ_ID {
+                    return RequestFate::Pass;
+                }
+                n += 1;
+                if n % every < run {
+                    f.clone()
+                } else {
+                    RequestFate::Pass
+                }
+            })));
+            m.clock().sleep(Duration::from_secs(5));
+            assert_eq!(m.state(), State::Ready);
+            zigzag(&m, 40).unwrap();
+            settle(&m, &sim);
+        }
+    }
+}
+
+/// A device that answers no clock sample any more: found within the
+/// interval of the samples and the wait of one request, as with a single
+/// try.
+#[test]
+fn a_device_that_answers_no_clock_sample() {
+    for streaming in [false, true] {
+        let (m, sim) = ready();
+        let clk = m.clock().clone();
+        let first = Arc::new(Mutex::new(None));
+        let (f, c) = (first.clone(), clk.clone());
+        let t0 = clk.now();
+        sim.device(0).hook_requests(Some(Box::new(move |key, _| {
+            if key != HostAliveEp::REQ_ID || c.now() - t0 < Duration::from_secs(1) {
+                return RequestFate::Pass;
+            }
+            f.lock().unwrap().get_or_insert(c.now());
+            RequestFate::Lose
+        })));
+        if streaming {
+            zigzag(&m, 40).unwrap_err();
+        } else {
+            while m.state() == State::Ready {
+                clk.sleep(Duration::from_millis(1));
+            }
+        }
+        let took = clk.elapsed(first.lock().unwrap().unwrap());
+        println!("streaming {streaming}: {took:?}");
+        // The answers to the halt and the counters may add to it.
+        assert!(took < Duration::from_millis(100 + 500 + 60), "{took:?}");
+        let State::Faulted(r) = m.state() else {
+            panic!("{:?}", m.state())
+        };
+        assert!(r.contains("stopped answering"), "{r}");
+    }
 }

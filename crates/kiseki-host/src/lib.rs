@@ -716,7 +716,28 @@ where
     /// Take one clock sample: `(sent, tick, received)` for
     /// [`clock::ClockModel::add`]. A session's sample is also its
     /// lifeline ([`Client::set_session`]).
+    ///
+    /// It is asked for again when no answer comes: a link can lose one
+    /// message of a device that is well. All tries together wait as long as
+    /// one request ([`Client::timeout`]), so a dead device is found as fast;
+    /// the first are short, because a caller may have other devices to
+    /// feed. Each try has its own sequence number, so an answer that comes
+    /// late is never paired with a later request's send time.
     pub fn clock_sample(&mut self) -> Result<(Instant, Tick, Instant), HostError> {
+        let whole = self.timeout;
+        let mut r = Err(HostError::Timeout("a clock sample"));
+        for tenths in [1, 3, 6] {
+            self.timeout = whole * tenths / 10;
+            r = self.clock_sample_once();
+            if !matches!(r, Err(HostError::Timeout(_))) {
+                break;
+            }
+        }
+        self.timeout = whole;
+        r
+    }
+
+    fn clock_sample_once(&mut self) -> Result<(Instant, Tick, Instant), HostError> {
         let (s, t0, t1) = if self.session {
             self.request_timed::<HostAliveEp>(&())?
         } else {
@@ -1396,5 +1417,106 @@ mod load_cell_error_tests {
             no_load_cell_reader(HostError::Decode("x"), 0),
             HostError::Decode("x")
         ));
+    }
+}
+
+#[cfg(test)]
+mod clock_sample_tests {
+    use super::*;
+    use kiseki_link::{BlockingLink, Link, mem::MemError};
+    use kiseki_proto::{ClockSample, GetClock, VarSeq, encode, split};
+    use kiseki_time::Clock;
+    use std::time::{Duration, Instant};
+
+    /// Answers the clock request `i` after `delays[i]` (`None`: never) with
+    /// the tick `i`.
+    struct Slow {
+        clock: Clock,
+        delays: Vec<Option<Duration>>,
+        due: Vec<(Instant, u8, u32)>,
+        sent: u32,
+    }
+
+    impl Link for Slow {
+        type Error = MemError;
+        fn mtu(&self) -> usize {
+            64
+        }
+        fn send(&mut self, msg: &[u8]) -> Result<(), MemError> {
+            let (h, _) = split(msg).unwrap();
+            let VarSeq::Seq1(seq) = h.seq_no else {
+                panic!("{h:?}")
+            };
+            if let Some(d) = self.delays.get(self.sent as usize).copied().flatten() {
+                self.due.push((self.clock.now() + d, seq, self.sent));
+            }
+            self.sent += 1;
+            Ok(())
+        }
+        fn try_recv(&mut self, buf: &mut [u8]) -> Result<Option<usize>, MemError> {
+            self.recv_timeout(buf, Duration::ZERO)
+        }
+    }
+
+    impl BlockingLink for Slow {
+        fn clock(&self) -> Clock {
+            self.clock.clone()
+        }
+        fn recv_timeout(&mut self, buf: &mut [u8], t: Duration) -> Result<Option<usize>, MemError> {
+            let now = self.clock.now();
+            self.due.sort();
+            if self.due.first().is_none_or(|d| d.0 > now + t) {
+                self.clock.sleep(t);
+                return Ok(None);
+            }
+            let (at, seq, tick) = self.due.remove(0);
+            self.clock.sleep(at.saturating_duration_since(now));
+            Ok(encode(buf, GetClock::RESP_ID, seq, &ClockSample { tick }).ok())
+        }
+    }
+
+    /// The sample (its tick, when its request went out, its round trip), or
+    /// `None`; and the time it took.
+    fn run(delays: &[Option<u64>]) -> (Option<(u32, Duration, Duration)>, Duration) {
+        let clock = kiseki_time::World::new(1);
+        let mut c = Client::new(Slow {
+            clock: clock.clone(),
+            delays: delays
+                .iter()
+                .map(|d| d.map(Duration::from_millis))
+                .collect(),
+            due: Vec::new(),
+            sent: 0,
+        });
+        let (t, whole) = (clock.now(), c.timeout);
+        let r = c.clock_sample();
+        assert_eq!(c.timeout, whole);
+        let r = match r {
+            Ok((sent, tick, got)) => Some((tick, sent - t, got - sent)),
+            Err(HostError::Timeout(_)) => None,
+            Err(e) => panic!("{e}"),
+        };
+        (r, clock.elapsed(t))
+    }
+
+    #[test]
+    fn it_asks_again_within_the_time_of_one_request() {
+        let ms = Duration::from_millis;
+        assert_eq!(run(&[Some(2)]), (Some((0, ms(0), ms(2))), ms(2)));
+        // The request or its answer lost, once and twice.
+        assert_eq!(run(&[None, Some(2)]), (Some((1, ms(50), ms(2))), ms(52)));
+        assert_eq!(run(&[None, None, Some(2)]).0, Some((2, ms(200), ms(2))));
+        // A dead device: as long as one request waits.
+        assert_eq!(run(&[None; 9]), (None, ms(500)));
+    }
+
+    #[test]
+    fn a_late_answer_is_not_taken_for_a_later_one() {
+        let ms = Duration::from_millis;
+        // The first answer comes while the second is waited for: the sample
+        // is the second one, with its own round trip.
+        assert_eq!(run(&[Some(70), Some(60)]).0, Some((1, ms(50), ms(60))));
+        // Only the late one comes: no sample.
+        assert_eq!(run(&[Some(70), None, None]), (None, ms(500)));
     }
 }

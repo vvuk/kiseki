@@ -568,6 +568,10 @@ struct WinItem {
 /// at most this plus the horizon). impl.
 const DWELL_PIECE: Duration = Duration::from_millis(250);
 
+/// An unanswered clock sample of a streaming device is lost after this
+/// long, and after three round trips of the link.
+const SAMPLE_ANSWER: Duration = Duration::from_millis(40);
+
 /// One motor's stream log: the segments not known to be completed, for
 /// probes and the final check (bit-exact, like `Mirror`).
 #[derive(Debug, Default)]
@@ -1888,13 +1892,14 @@ impl Inner {
         let clk = self.clock();
         for rd in &mut r.devs {
             let d = rd.dev;
-            let stale = rd
-                .sample
-                .is_some_and(|(_, t)| clk.elapsed(t) > Duration::from_millis(500));
-            if stale {
-                rd.sample = None;
-            }
-            if rd.sample.is_some() || clk.now() < self.sample_due(rd) {
+            // An unanswered one is lost: the next goes out at once, still
+            // without a wait, and as part of the same try: `last_sample`
+            // stays, so `Inner::service` asks a silent device with a wait
+            // when it always would.
+            let rtt = self.devs[d].clock.recent_rtt().unwrap_or_default();
+            let limit = SAMPLE_ANSWER.max(rtt * 3);
+            let lost = rd.sample.is_some_and(|(_, t)| clk.elapsed(t) > limit);
+            if !lost && (rd.sample.is_some() || clk.now() < self.sample_due(rd)) {
                 continue;
             }
             let t0 = clk.now();
@@ -1902,7 +1907,9 @@ impl Inner {
                 rd.sample = Some((seq, t0));
                 rd.dither = kiseki_host::clock::sample_dither(&clk);
                 // The background pass does not sample this device meanwhile.
-                self.last_sample[d] = t0;
+                if !lost {
+                    self.last_sample[d] = t0;
+                }
             }
         }
     }

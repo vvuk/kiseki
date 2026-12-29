@@ -1311,6 +1311,8 @@ device's queue runs dry (`QueueUnderrun`).
 - **The log.** One warning per device and 10 s at most, with the motor, the
   segment, the number of segments sent again and the device's link
   counters (`kiseki/link/stats`).
+- A clock sample, which changes nothing on the device, is asked for again
+  as well: three times within the 500 ms that any request waits.
 - Any other request is sent once, and no answer within 500 ms is an error.
 - Moves that wait for each answer (homing, probing, the alignment move) and
   the bench tool send nothing again: a lost segment ends them.
