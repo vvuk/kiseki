@@ -317,6 +317,23 @@ fn touches_that_creep_down_end_the_measurement() {
     assert!(e.contains("the contacts of 3 touches"), "{e}");
 }
 
+/// A trigger that never fires: the tap presses to its planned end, fails and
+/// goes back up. Nothing was cut short, so no error says that the nozzle may
+/// be on the bed.
+#[test]
+fn a_tap_that_fails_and_lifts_does_not_say_the_nozzle_is_on_the_bed() {
+    // The sensitivity's measurement does not use the configured one.
+    for by in [By::Homing, By::Probe] {
+        let (sim, m) = homed(cfg(|t| t.sensitivity = 10_000.0), |_| {});
+        let e = by.run(&m).unwrap_err().to_string();
+        let (pressed, gap) = (-sim.min_nozzle_gap(), sim.nozzle_gap().unwrap());
+        println!("{by:?}: pressed {pressed:.3}, now {gap:.3} above, {e}");
+        assert!(pressed > 0.0, "{by:?}: it never touched");
+        assert!(gap > 1.0, "{by:?}: not lifted, {gap}");
+        assert!(!e.contains("may be on the bed"), "{by:?}: {e}");
+    }
+}
+
 /// How far the toolhead goes in X and Y while the nozzle is on the bed,
 /// during `f`, and how far Z had gone up when X or Y began to move.
 fn dragged<R>(sim: &SimPrinter, m: &Machine, f: impl FnOnce() -> R) -> (R, f64, f64) {
