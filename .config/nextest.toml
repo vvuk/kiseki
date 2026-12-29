@@ -82,6 +82,7 @@ default-filter = """
           | test(=liveness::idle_usb_and_can_session_holds_ten_minutes)
           | test(=liveness::bare_idle_usb_and_can_session_holds_ten_minutes)
           | test(=load_cell_homing::a_mesh_keeps_each_reading_with_its_approach_s_tare)
+          | test(=load_cell_homing::each_homing_touches_another_point_and_the_mesh_is_zero_there)
           | test(=load_cell_homing::an_approach_longer_than_half_the_tick_wrap_homes)
           | test(=load_cell_homing::a_slower_approach_longer_than_half_the_tick_wrap_homes)
           | test(=mesh::clearing_is_refused_while_moving_and_when_logical_z_would_leave_the_limits)

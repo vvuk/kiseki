@@ -460,7 +460,9 @@ on the trigger, at the force limit and on a failed, frozen or missing
 reading; the last three and the force limit are device faults, which
 fault the machine.
 
-**Homing** (`home_load_cell_run`): at the `xy-position`, after a rise to
+**Homing** (`home_load_cell_run`): at a point drawn once per homing, evenly
+over the disc of `random-distance` (default 0) about the `xy-position`,
+which a bed mesh then takes as its zero; after a rise to
 `position + retract` when Z is homed and lower; one approach over the
 whole travel plus `2 x retract`; its contact is the reference (the
 motors' positions at the contact replace those at the trigger in

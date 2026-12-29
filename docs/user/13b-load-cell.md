@@ -133,6 +133,21 @@ The first approach runs at `probe-speed` over the whole distance to the
 bed. From the top of a tall printer that can take two minutes. Each
 approach prints a line that says how far the nozzle pressed.
 
+To spare the build plate, let each homing touch another place near
+`xy-position`:
+
+```kdl
+axis "z" {
+    homing {
+        random-distance 5
+    }
+}
+```
+
+The nozzle then touches the bed up to 5 mm from `xy-position`, both times at
+the same place, and the homing report says where. A bed mesh is zero at that
+place.
+
 The force at rest is taken as it is, whatever it was the last time: a hot
 nozzle shifts it. `G28` raises Z by 5 mm first, so a nozzle that rests on
 the bed comes off it. With `hop 0` in the Z axis's `homing` it does not: the

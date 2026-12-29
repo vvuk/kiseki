@@ -390,7 +390,7 @@ node "homing" parent="axis" {
     value "accel" type="f64" unit="mm/s^2" range="0..10000000" help="Homing acceleration (default: the axis limit)"
     value "xy-position" type="f64" unit="mm" count=2 help="Z only: the X Y position to home Z at (needs X/Y homed)"
     value "xy-speed" type="f64" unit="mm/s" range="0..10000" help="Z only, with xy-position: speed of the move there (default: the slower of X's and Y's homing speed)"
-    value "random-distance" type="f64" unit="mm" default=0.0 range="0..100" help="Z only, with an eddy probe's `tap`: how far from the homing spot a homing tap may touch the bed"
+    value "random-distance" type="f64" unit="mm" default=0.0 range="0..100" help="Z only, with a load cell or an eddy probe's `tap`: how far from the homing spot the nozzle may touch the bed to home"
     value "hop" type="f64" unit="mm" range="-100000..100000" help="Move the axis by this much (positive toward position-max) before a homing that includes it; blind when the axis is not homed (default: 5 for a Z that homes to \"min\", at most half its travel, else 0; 0 turns it off)"
     example #"""
         homing {

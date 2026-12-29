@@ -552,8 +552,8 @@ pub struct MachineOptions {
     /// raises it for each session, so that no epoch comes back. So is every
     /// handle of [`Machine::moves_begin`].
     pub epochs_above: u64,
-    /// Seed of the points homing taps draw (`random-distance`). `None`:
-    /// from the system. Tests and a simulated printer give one.
+    /// Seed of the points where homing touches the bed (`random-distance`).
+    /// `None`: from the system. Tests and a simulated printer give one.
     pub tap_seed: Option<u64>,
 }
 
@@ -1053,7 +1053,11 @@ pub(crate) struct Inner {
     /// The tap of the last homing of Z, if that was by tap; unlike `tapped`
     /// kept when the motors are released.
     pub tap_homed: Option<crate::TapPoint>,
-    /// State of the generator that draws a homing tap's point.
+    /// The bed point the last homing of Z through a load cell touched. Read
+    /// it through [`Inner::z_reference_point`].
+    pub load_cell_homed_at: Option<(f64, f64)>,
+    /// State of the generator that draws the point where a homing touches
+    /// the bed (`random-distance`).
     pub tap_rng: u64,
     pub state: State,
     pub homed: [bool; 3],
@@ -2059,6 +2063,7 @@ impl Machine {
                 hop_from: [None; 3],
                 tapped: None,
                 tap_homed: None,
+                load_cell_homed_at: None,
                 tap_rng: opts.tap_seed.unwrap_or_else(crate::tap::system_seed),
                 mesh: None,
                 last_probe: None,

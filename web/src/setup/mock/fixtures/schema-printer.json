@@ -1898,7 +1898,7 @@
         {
           "count": 1,
           "default": 0.0,
-          "help": "Z only, with an eddy probe's `tap`: how far from the homing spot a homing tap may touch the bed",
+          "help": "Z only, with a load cell or an eddy probe's `tap`: how far from the homing spot the nozzle may touch the bed to home",
           "many": false,
           "name": "random-distance",
           "range": [

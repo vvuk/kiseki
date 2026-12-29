@@ -1091,7 +1091,11 @@ impl Inner {
         // Homing brings an eddy probe's coil to `xy-position`, and the
         // nozzle for every other probe.
         let shift = home.map_or(0.0, |xy| {
-            let probe = if l.eddy.is_some() { xy } else { l.probe_at(xy) };
+            let probe = if l.eddy.is_some() {
+                xy
+            } else {
+                l.probe_at(self.z_reference_point(xy))
+            };
             l.gantry.height(&run.total, probe)
         });
         let r = (|| {

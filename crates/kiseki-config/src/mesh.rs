@@ -353,7 +353,7 @@ pub(crate) fn resolve(
                 Some(h) if h.xy.is_some() => {}
                 _ => e.at(
                     o,
-                    "bed-mesh needs Z homing on the probe at an `xy-position` (the mesh is zero there)",
+                    "bed-mesh needs Z homing on the probe at an `xy-position`",
                     None,
                 ),
             }

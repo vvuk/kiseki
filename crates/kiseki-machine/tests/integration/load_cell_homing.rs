@@ -132,6 +132,62 @@ fn either_direction_homes_with_a_negative_cell() {
     });
 }
 
+/// Each homing touches one point of the disc of `random-distance`, with both
+/// approaches, and another the next time. Z 0 and the mesh's zero are there,
+/// on a sloping bed.
+#[test]
+fn each_homing_touches_another_point_and_the_mesh_is_zero_there() {
+    let cfg = lc_with(
+        "random",
+        "axis \"z\" { homing { random-distance 5; } }\nbed-mesh {\n min 100 100\n max 120 120\n count 2 2\n max-range 1\n}\n",
+    );
+    let so = SimOptions {
+        // Steep: another point 1 mm away is 0.02 mm higher or lower.
+        bed_tilt: [-0.04 * 110.0, 0.02, 0.02],
+        ..so(SimLoadCellSpec::default())
+    };
+    let (sim, links) = SimPrinter::spawn(&cfg, &so).unwrap();
+    let mo = MachineOptions {
+        tap_seed: Some(7),
+        ..Default::default()
+    };
+    let m = Machine::start(cfg, links, mo).unwrap();
+    m.enable().unwrap();
+    let mut seen: Vec<[f64; 3]> = Vec::new();
+    for _ in 0..2 {
+        let r = home(&m).unwrap();
+        assert_eq!(r[0].approaches.len(), 2);
+        // The second approach found the bed where the first did.
+        let shift = r[0].approaches[1].shift;
+        assert!(shift.abs() <= 2.0 * CONTACT_TOL, "shift {shift}");
+        let at = sim.toolhead();
+        let far = (at[0] - 110.0).hypot(at[1] - 110.0);
+        assert!(far < 5.01, "{at:?}");
+        assert!(
+            seen.iter()
+                .all(|s| (at[0] - s[0]).hypot(at[1] - s[1]) > 0.1),
+            "{at:?} {seen:?}"
+        );
+        seen.push(at);
+        let note = r[0].notes.last().unwrap();
+        let (x, y) = note
+            .strip_prefix("Z homed at X")
+            .and_then(|n| n.split_once(" Y"))
+            .unwrap();
+        let (x, y): (f64, f64) = (x.parse().unwrap(), y.parse().unwrap());
+        assert!((x - at[0]).hypot(y - at[1]) < 0.02, "{note} {at:?}");
+        let mesh = m.bed_mesh_calibrate(&mut |_| {}).unwrap();
+        let off = (mesh.reference.0 - at[0]).hypot(mesh.reference.1 - at[1]);
+        assert!(off < 0.02, "{:?} {at:?}", mesh.reference);
+        m.move_to([Some(at[0]), Some(at[1]), Some(0.0)], 5.0)
+            .unwrap();
+        let g = sim.bed_gap().unwrap();
+        assert!(g.abs() <= 2.0 * CONTACT_TOL, "gap at Z0: {g}");
+    }
+    drop(m);
+    sim.stop();
+}
+
 #[test]
 fn a_probed_point_is_the_bed_there() {
     let cfg = sv06_lc();

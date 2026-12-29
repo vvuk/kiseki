@@ -809,7 +809,8 @@ impl Inner {
         Ok(())
     }
 
-    /// Home Z through the load cell `name`: at the `xy-position`, a lift
+    /// Home Z through the load cell `name`: at a point within
+    /// `random-distance` of the `xy-position`, a lift
     /// to `retract` above the homing position first when Z is homed and
     /// lower; an approach over the whole travel at `probe-speed`, its
     /// fitted contact the reference (`position`); with a second approach
@@ -822,12 +823,15 @@ impl Inner {
         moved: &mut bool,
     ) -> Result<crate::HomingReport, MachineError> {
         let zc = self.cfg.axis(Axis::Z).clone();
-        let Some(h) = zc.homing.clone() else {
+        let Some(mut h) = zc.homing.clone() else {
             return Err(MachineError::Homing {
                 axis: Axis::Z,
                 msg: "the axis has no `homing` in the config".into(),
             });
         };
+        // One point for both approaches, another for the next homing.
+        h.xy =
+            h.xy.map(|xy| crate::tap::random_point(&mut self.tap_rng, xy, h.random_distance));
         self.move_to_homing_xy(Axis::Z, &h, moved)?;
         // Before the lift, which is not part of the hop.
         let hopped = self.hopped_away(Axis::Z)?;
@@ -880,6 +884,10 @@ impl Inner {
             self.abort_point(Axis::Z)?;
         }
         self.homed[2] = true;
+        self.load_cell_homed_at = h.xy;
+        if let Some((x, y)) = h.xy.filter(|_| h.random_distance > 0.0) {
+            notes.push(format!("Z homed at X{x:.2} Y{y:.2}"));
+        }
         let homed = self.homed;
         self.retract_axis_to(Axis::Z, lift_to, h.speed, h.accel, homed)?;
         let correction = approaches.last().map_or(0.0, |a| a.shift);

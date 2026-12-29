@@ -7380,6 +7380,26 @@ fn load_cell_endstop_refusals_are_explained() {
             }),
             "probe-speed 2 mm/s is above the Z axis limit 1.5 mm/s",
         ),
+        (
+            "random-far",
+            Box::new(|t| {
+                to_load_cell(t).replace(
+                    "xy-position 110 110",
+                    "xy-position 110 2\n        random-distance 10",
+                )
+            }),
+            "within 10 mm (`random-distance`) of `xy-position` X110 Y2 is not all inside the X/Y limits",
+        ),
+        (
+            "random-switch",
+            Box::new(|t| {
+                t.replace(
+                    "xy-position 110 110",
+                    "xy-position 110 110\n        random-distance 5",
+                )
+            }),
+            "or through a load cell",
+        ),
     ];
     for (name, edit, want) in cases {
         let e = sv06_edited(&format!("lc-z-{name}"), edit, None)

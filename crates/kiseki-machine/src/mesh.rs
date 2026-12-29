@@ -23,8 +23,8 @@
 //! (Z homing set Z from such a reading). A higher bed is a larger value
 //! (the nozzle must go up there). The grid is then shifted so that the
 //! mesh is exactly 0 at the nozzle's Z homing X/Y (for the eddy probe
-//! `xy-position - offset`): homing, through the paper test behind the
-//! switch probe's `position` or the eddy calibration, makes Z right for
+//! `xy-position - offset`; [`Inner::z_reference_point`]): homing, through
+//! the paper test behind the switch probe's `position` or the eddy calibration, makes Z right for
 //! the NOZZLE there, so a first layer at Z0.2 is 0.2 above the bed at the
 //! homing point with or without the mesh, and elsewhere it follows the
 //! measured bed relative to that point.
@@ -757,8 +757,8 @@ impl Inner {
     }
 
     /// The bed point where Z is 0: where the last homing touched if it was
-    /// a tap, else under the nozzle at the homing spot `hxy` (where an eddy
-    /// probe's coil goes, or a switch's nozzle).
+    /// a tap or through a load cell, else under the nozzle at the homing
+    /// spot `hxy` (where an eddy probe's coil goes, or a switch's nozzle).
     pub(crate) fn z_reference_point(&self, hxy: (f64, f64)) -> (f64, f64) {
         if let Some(p) = self.tapped_at() {
             return p;
@@ -767,7 +767,9 @@ impl Inner {
             let off = self.cfg.probe_xy_offset();
             (hxy.0 - off.0, hxy.1 - off.1)
         } else {
-            hxy
+            self.load_cell_homed_at
+                .filter(|_| self.homed[2])
+                .unwrap_or(hxy)
         }
     }
 

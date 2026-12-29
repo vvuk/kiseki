@@ -633,7 +633,7 @@ without homing is a warning. Mechanism: [host-architecture.md](host-architecture
 | `accel` | the axis limit | |
 | `xy-position X Y` | none | Z only: home Z there (inside the X/Y limits; needs X/Y homed) |
 | `xy-speed` | the slower X/Y homing `speed` | Z only, with `xy-position`: mm/s of the move there; its acceleration is the smaller X/Y homing `accel` |
-| `random-distance` | 0 | Z only, with `xy-position` and an eddy probe's `tap`: mm, up to 100; how far from the nozzle's place at the homing spot a homing tap may touch the bed. Nozzle and coil must reach the whole disc |
+| `random-distance` | 0 | Z only, with `xy-position` and a load cell or an eddy probe's `tap`: mm, up to 100; how far from the nozzle's place at the homing spot the nozzle may touch the bed to home. The nozzle, and for a tap the coil, must reach the whole disc |
 | `hop` | 5 for a Z with `direction "min"`, at most half its travel; else 0 | mm, signed (+ toward `position-max`), below the axis travel: the axis moves by it before a homing that includes it (below) |
 
 **Hop** (`hop`): at the start of every homing that includes the axis
@@ -1341,8 +1341,9 @@ bed-mesh {
 * **Grid**: `min` below `max` on both axes; every point reachable by the
   probe (nozzle at `point - offset`: X within `position-min + ox ..
   position-max + ox`, likewise Y).
-* **Z homing** on the probe (switch with `probe-offset`, or eddy) at an
-  `xy-position`; the mesh is zero there.
+* **Z homing** on the probe (switch with `probe-offset`, eddy or load cell)
+  at an `xy-position`; the mesh is zero where homing touched or read the bed,
+  within `random-distance` of it.
 * **Fade**: `fade-end` above `fade-start`, at most `position-max`; the
   span at least twice `max-range`.
 * **Switch probe**: the `probing` checks, and `lift` at least `max-range +

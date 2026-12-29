@@ -1028,8 +1028,8 @@ pub struct HomingConfig {
     /// Z with `xy-position`: acceleration of the move there, mm/s^2 (the
     /// smaller of X's and Y's homing `accel`); 0 without `xy-position`.
     pub xy_accel: f64,
-    /// How far from the nozzle's place at `xy` a homing tap may touch the
-    /// bed, mm.
+    /// How far from the nozzle's place at `xy` a homing tap, or homing
+    /// through a load cell, may touch the bed, mm.
     pub random_distance: f64,
     /// Move the axis by this much, mm (positive toward `position-max`),
     /// before any axis of a homing that includes it moves: clamped to the
@@ -6133,15 +6133,35 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             && !board_failed
             && !(ax == Axis::Z
                 && h.xy.is_some()
-                && a.eddy_probe.is_some()
-                && eddy_probe.as_ref().is_some_and(|p| p.tap.is_some()))
+                && (a.load_cell.is_some()
+                    || a.eddy_probe.is_some()
+                        && eddy_probe.as_ref().is_some_and(|p| p.tap.is_some())))
         {
             e.at(
                 axis_spots[ax.index()]
                     .as_ref()
                     .map_or(&file_origin, |s| s.at(&["homing/random-distance"])),
-                format!("axis {ax}: `random-distance` is for homing Z by tap: it needs `xy-position` and an eddy probe with a `tap` block"),
+                format!("axis {ax}: `random-distance` is for homing Z by tap or through a load cell: it needs `xy-position`, and a load cell or an eddy probe with a `tap` block"),
                 Some("remove `random-distance`".into()),
+            );
+        }
+    }
+    // Load-cell homing's nozzle, anywhere over the disc.
+    if let (Some(x), Some(y), Some(z)) = (&axes[0], &axes[1], &axes[2])
+        && z.load_cell.is_some()
+        && let Some(h) = &z.homing
+        && let Some((px, py)) = h.xy
+        && h.random_distance > 0.0
+    {
+        let r = h.random_distance;
+        let reach = |c: f64, a: &AxisConfig| a.min <= c - r && c + r <= a.max;
+        if !(reach(px, x) && reach(py, y)) {
+            e.at(
+                axis_spots[2]
+                    .as_ref()
+                    .map_or(&file_origin, |s| s.at(&["homing/random-distance"])),
+                format!("axis Z: homing within {r} mm (`random-distance`) of `xy-position` X{px} Y{py} is not all inside the X/Y limits X{}..{} Y{}..{}", x.min, x.max, y.min, y.max),
+                Some("lower `random-distance`, or move `xy-position`".into()),
             );
         }
     }

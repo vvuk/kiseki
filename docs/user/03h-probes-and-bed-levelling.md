@@ -80,7 +80,8 @@ reads each row in one move ([Scanning the
 bed](11-calibration.md#scanning-the-bed)).
 
 A bed mesh needs Z to home on the probe at an `xy-position`. The mesh is
-zero at that point. How to run it:
+zero where homing found the bed: at that point, or within `random-distance`
+of it. How to run it:
 [Z tilt and bed mesh](11-calibration.md#z-tilt-and-bed-mesh).
 
 ## Z tilt
