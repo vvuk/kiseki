@@ -32,6 +32,7 @@ use crate::can_link_common::{Control, Device, ErrState, Port, Receive, Sent, Tra
 use crate::motion;
 use crate::outbox::ChannelOutbox;
 use core::cell::{Cell, RefCell};
+use core::sync::atomic::{AtomicU32, Ordering};
 use defmt::{error, info};
 use embassy_futures::select::{Either3, select3};
 use embassy_rp::Peri;
@@ -39,6 +40,7 @@ use embassy_rp::peripherals::PIO1;
 use embassy_rp::pio::PioPin;
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+use embassy_sync::once_lock::OnceLock;
 use embassy_sync::signal::Signal;
 use embassy_time::Timer;
 use kiseki_fw_core::can_node::{IDENTITY_MSG_MAX, identity_reply};
@@ -59,6 +61,27 @@ const NONCE_WORDS: u32 = 32;
 
 /// The frame in flight belongs to a node id that is gone: take it back.
 static CANCEL: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+
+/// The controller, for [`link_counters`]. Set once, by [`run`].
+static CAN: OnceLock<Can<'static>> = OnceLock::new();
+
+/// Node messages dropped because a fragment was missing, since boot
+/// (wrapping). Written by the receive loop only.
+static RX_GAPS: AtomicU32 = AtomicU32::new(0);
+
+/// The link's part of `kiseki/link/stats`, read from the controller at the
+/// call, so that a loss just before the request is in it. Request handling
+/// only.
+pub fn link_counters() -> kiseki_proto::LinkStats {
+    let c = CAN.try_get().map(Can::counters).unwrap_or_default();
+    kiseki_proto::LinkStats {
+        line_overrun: c.overruns,
+        line_framing: c.receive_errors,
+        rx_overruns: c.refused.wrapping_add(c.overruns),
+        frames_dropped: RX_GAPS.load(Ordering::Relaxed),
+        ..Default::default()
+    }
+}
 
 /// The 32 random bits that tell two boards with one unique id apart
 /// (`docs/protocol.md`, "CAN firmware duties"): the ring oscillator's phase
@@ -97,7 +120,7 @@ pub async fn run(
         ..Config::default()
     };
     let can = match Can::new(pio, rx, tx, CanIrqs, board::CAN_BITRATE, config) {
-        Ok(can) => can,
+        Ok(can) => CAN.get_or_init(|| can),
         // The build checked the bit rate and the pins. The device's own
         // timers still act.
         Err(e) => {
@@ -115,10 +138,10 @@ pub async fn run(
     );
     let port: Port = Mutex::new(RefCell::new(port));
     let ctl = Ctl {
-        can: &can,
+        can,
         lost: Cell::new(0),
     };
-    crate::can_link_common::run::<Dev>(&can, &ctl, &can, &port, &motion::TX).await;
+    crate::can_link_common::run::<Dev>(can, &ctl, can, &port, &motion::TX).await;
 }
 
 /// The accept filters for the port's ids.
@@ -243,6 +266,12 @@ impl Device for Dev {
             let msg = p.message().get(..n).unwrap_or(&[]);
             motion::with_link(|l| l.ctx.handle(&mut l.hal, msg, arrived, out));
         });
+    }
+
+    /// Thread mode is the only writer (no RMW on the M0+).
+    fn note_dropped(&mut self) {
+        let n = RX_GAPS.load(Ordering::Relaxed);
+        RX_GAPS.store(n.wrapping_add(1), Ordering::Relaxed);
     }
 
     fn end_session(&mut self) {

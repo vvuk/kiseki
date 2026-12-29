@@ -92,6 +92,12 @@ pub async fn start(
     Some((rx, Ctl { can }, Tx { tx }))
 }
 
+/// Receive FIFO overruns [`Ctl::take_rx_lost`] has not taken yet.
+pub fn pending_rx_lost() -> u32 {
+    let ir = board::CAN_REGS.ir().read();
+    u32::from(ir.rfl(0)) + u32::from(ir.rfl(1))
+}
+
 impl Control for Ctl {
     /// Program the accept filters for the port's ids.
     fn set_filters(&self, port: &CanPort) {
@@ -115,6 +121,13 @@ impl Control for Ctl {
             });
         }
         lost
+    }
+
+    /// Thread mode is the only writer (no RMW on the M0+).
+    fn note_rx_lost(&self, lost: u32) {
+        use core::sync::atomic::Ordering::Relaxed;
+        let n = crate::sites::RX_OVERRUNS.load(Relaxed);
+        crate::sites::RX_OVERRUNS.store(n.wrapping_add(lost), Relaxed);
     }
 
     /// Bus-off and error passive (PSR), the counters (ECR).

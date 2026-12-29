@@ -252,6 +252,11 @@ pub async fn start(mut can: Can<'static>, port: &Port) -> Option<(BufferedCanRec
     Some((reader, Ctl { _can: can }, Tx { tx }))
 }
 
+/// Receive FIFO overruns [`Ctl::take_rx_lost`] has not taken yet.
+pub fn pending_rx_lost() -> u32 {
+    RX_LOST.load(core::sync::atomic::Ordering::Relaxed)
+}
+
 impl Control for Ctl {
     /// Program the node id filter for the port's ids (the discovery bank
     /// never changes: `accept_ids().discovery` is the constant 0x7E0).
@@ -282,6 +287,13 @@ impl Control for Ctl {
             board::CAN_REGS.ier().modify(|w| w.set_fmpie(0, !hold));
         }
         RX_LOST.swap(0, core::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Thread mode is the only writer (no RMW on the M0+).
+    fn note_rx_lost(&self, lost: u32) {
+        use core::sync::atomic::Ordering::Relaxed;
+        let n = crate::sites::RX_OVERRUNS.load(Relaxed);
+        crate::sites::RX_OVERRUNS.store(n.wrapping_add(lost), Relaxed);
     }
 
     /// Bus-off, error passive and the counters (ESR).

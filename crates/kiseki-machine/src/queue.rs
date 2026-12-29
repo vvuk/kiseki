@@ -2919,6 +2919,15 @@ impl Inner {
                                 }
                             }
                             Err(e) => {
+                                if let EnqueueError::SequenceGap { expected, got } = e {
+                                    self.segment_lost = Some((
+                                        d,
+                                        format!(
+                                            "stepper `{}`: segment {expected} was lost on the link (segment {got} came instead)",
+                                            self.motors[st.motor].stepper
+                                        ),
+                                    ));
+                                }
                                 return Err(lost(format!(
                                     "device `{name}`: stepper `{}` segment rejected: {e:?}",
                                     self.motors[st.motor].stepper
@@ -2934,6 +2943,10 @@ impl Inner {
             // its stream silently until the progress timeout) is a
             // firmware bug, reported as the cause.
             if rd.inflight.lost() > 0 {
+                self.segment_lost = Some((
+                    d,
+                    "a segment or its answer was lost on the link".to_string(),
+                ));
                 return Err(lost(format!(
                     "device `{name}` dropped {} stream request replies (firmware bug: replies are never dropped)",
                     rd.inflight.lost()

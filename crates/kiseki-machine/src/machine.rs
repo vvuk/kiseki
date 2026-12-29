@@ -819,24 +819,28 @@ pub(crate) fn keepalive_lost_text(
             ms(since(s.deadline, s.last_alive))
         );
     }
-    match stats {
-        Some(c) => {
-            m += &format!(
-                "\n  device line errors: overrun {}, framing {}, noise {}, parity {}\n  device receive ring overruns: {}\n  device frames: dropped {}, refused {}, alives for no arming {}\n  device receive task longest stall: {:.1} ms since the previous counter read",
-                c.line_overrun,
-                c.line_framing,
-                c.line_noise,
-                c.line_parity,
-                c.rx_overruns,
-                c.frames_dropped,
-                c.rx_bad,
-                c.alive_unmatched,
-                ms(c.rx_gap_max.min(i32::MAX as u32) as i32)
-            );
-        }
-        None => m += "\n  device link counters: not read",
-    }
+    m += &link_stats_text(stats, rate);
     m
+}
+
+/// A device's `kiseki/link/stats` as the indented lines of a message;
+/// `rate`: its ticks per second.
+pub(crate) fn link_stats_text(stats: Option<&LinkStats>, rate: f64) -> String {
+    let Some(c) = stats else {
+        return "\n  device link counters: not read".into();
+    };
+    format!(
+        "\n  device line errors: overrun {}, framing {}, noise {}, parity {}\n  device receive overruns: {}\n  device frames: dropped {}, refused {}, alives for no arming {}\n  device receive task longest stall: {:.1} ms since the previous counter read",
+        c.line_overrun,
+        c.line_framing,
+        c.line_noise,
+        c.line_parity,
+        c.rx_overruns,
+        c.frames_dropped,
+        c.rx_bad,
+        c.alive_unmatched,
+        f64::from(c.rx_gap_max) * 1e3 / rate.max(1.0)
+    )
 }
 
 /// The host relay's lines of a keepalive-lost message: `t` as the
@@ -1171,6 +1175,9 @@ pub(crate) struct Inner {
     /// Warnings raised after bring-up (a load cell's configuration failed
     /// at a recover), taken by [`Machine::take_warnings`].
     pub(crate) late_warnings: Vec<String>,
+    /// The device and segment of a run that ended on a lost segment, for
+    /// [`Inner::note_segment_lost`].
+    pub(crate) segment_lost: Option<(usize, String)>,
     /// The bed mesh in force (`crate::mesh`): applied while X, Y and Z are
     /// homed; discarded when Z is homed again.
     pub mesh: Option<crate::mesh::BedMesh>,
@@ -2132,6 +2139,7 @@ impl Machine {
                 load_cells,
                 lc_tele: crate::load_cell::LcTele::default(),
                 late_warnings: Vec::new(),
+                segment_lost: None,
             },
         ));
         // A driver may already be energised (a host restart inside the
@@ -6438,6 +6446,7 @@ impl Inner {
             self.halt_all(l.device);
             self.history_fault();
             self.note_keepalive_lost();
+            self.note_segment_lost();
             self.homed = [false; 3];
             self.refs.all_unhomed();
             if matches!(self.state, State::Faulted(_)) {
@@ -6486,15 +6495,7 @@ impl Inner {
             let Some(s) = self.devs[i].client.take_keepalive_lost() else {
                 continue;
             };
-            let stats = if self.hub.link_failed(i).is_none() {
-                self.devs[i].client.request::<LinkStatsEp>(&()).ok()
-            } else {
-                None
-            };
-            let now = self.clock().now();
-            if let Some(st) = stats {
-                self.link_stats[i] = Some((now, st));
-            }
+            let stats = self.read_link_stats(i);
             let mut msg =
                 keepalive_lost_text(&self.dname(i), &s, stats.as_ref(), self.devs[i].clock.rate);
             match self.hub.take_keepalive_lost(i, s.group) {
@@ -6504,6 +6505,33 @@ impl Inner {
             note!("machine: {msg}");
             self.late_warnings.push(msg);
         }
+    }
+
+    /// A run that ended on a lost segment: the device's link counters, read
+    /// now, on stderr and as one warning event.
+    fn note_segment_lost(&mut self) {
+        let Some((i, what)) = self.segment_lost.take() else {
+            return;
+        };
+        let stats = self.read_link_stats(i);
+        let msg = format!(
+            "device `{}`: {what}{}",
+            self.dname(i),
+            link_stats_text(stats.as_ref(), self.devs[i].clock.rate)
+        );
+        note!("machine: {msg}");
+        self.late_warnings.push(msg);
+    }
+
+    /// Device `i`'s link counters, waited for; `None` when its link failed
+    /// or it does not answer.
+    fn read_link_stats(&mut self, i: usize) -> Option<LinkStats> {
+        if self.hub.link_failed(i).is_some() {
+            return None;
+        }
+        let st = self.devs[i].client.request::<LinkStatsEp>(&()).ok()?;
+        self.link_stats[i] = Some((self.clock().now(), st));
+        Some(st)
     }
 
     /// While the telemetry tap runs, ask device `i` for its link counters

@@ -1739,24 +1739,31 @@ pub struct GroupStopped {
 
 /// Response of [`LinkStatsEp`]: the device's receive counters, for
 /// diagnosing a link that loses messages. Counters are since boot
-/// (wrapping) unless said otherwise; the UART ones are 0 on other links.
+/// (wrapping) unless said otherwise; one that a link does not count is 0
+/// (docs/protocol.md lists what each link counts).
 ///
 /// A device sends it as its [`LinkStats::wire`].
 #[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct LinkStats {
     /// UART line errors: overrun (a byte arrived before the last was
-    /// taken).
+    /// taken). RP2040 on CAN: times the CAN interrupt came so late that
+    /// received bits were dropped.
     pub line_overrun: u32,
-    /// UART line errors: framing (no stop bit where one was due).
+    /// UART line errors: framing (no stop bit where one was due). RP2040 on
+    /// CAN: frames of other nodes that ended in an error (stuff, checksum
+    /// or form).
     pub line_framing: u32,
     /// UART line errors: noise on a sample of a bit.
     pub line_noise: u32,
     /// UART line errors: parity.
     pub line_parity: u32,
     /// UART receive ring overruns and receive stream restarts: bytes lost
-    /// before the frame decoder.
+    /// before the frame decoder. CAN: receive overruns, each with frames
+    /// lost; on the RP2040 `line_overrun` and the frames refused for want of
+    /// room.
     pub rx_overruns: u32,
-    /// Received frames the link's framing dropped (COBS or CRC error).
+    /// Received frames the link's framing dropped (COBS or CRC error). CAN:
+    /// messages dropped because a frame of them was missing.
     pub frames_dropped: u32,
     /// Frames that passed the framing but were refused: no message, a body
     /// that does not decode, or a topic the motion core had no room for.

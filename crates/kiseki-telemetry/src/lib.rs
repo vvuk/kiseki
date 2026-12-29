@@ -414,23 +414,24 @@ pub struct LinkSnap {
 }
 
 /// The device side of one device's link (`kiseki/link/stats`): counters
-/// since the device booted; the UART ones are 0 on other links.
+/// since the device booted; one that its link does not count is 0.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DeviceLinkSnap {
     /// Seconds since the counters were read.
     pub age_s: f64,
-    /// UART line errors: overrun.
+    /// UART line errors: overrun. RP2040 on CAN: late receive interrupts.
     pub line_overrun: u64,
-    /// UART line errors: framing.
+    /// UART line errors: framing. RP2040 on CAN: frames received in error.
     pub line_framing: u64,
     /// UART line errors: noise.
     pub line_noise: u64,
     /// UART line errors: parity.
     pub line_parity: u64,
-    /// UART receive ring overruns and receive restarts.
+    /// UART receive ring overruns and receive restarts; CAN receive overruns.
     pub rx_overruns: u64,
-    /// Frames the framing dropped (COBS or CRC).
+    /// Frames the framing dropped (COBS or CRC, a CAN message with a frame
+    /// missing).
     pub frames_dropped: u64,
     /// Frames refused after the framing (no message, undecodable body, no
     /// room for the motion core).

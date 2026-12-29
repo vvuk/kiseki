@@ -131,6 +131,17 @@ impl<const LINK: bool> Clock for Hal<LINK> {
         }
     }
 
+    /// `kiseki/link/stats`: the CAN controller's counters (the link half
+    /// only: request handling, core 0's thread mode).
+    #[cfg(link_can)]
+    fn link_counters(&mut self) -> kiseki_proto::LinkStats {
+        if LINK {
+            crate::can_link::link_counters()
+        } else {
+            Default::default()
+        }
+    }
+
     /// `bench-stream`: the fast path's and the chore's ends for the tick
     /// statistics (the motion half only: fw-core marks only on core 1).
     #[cfg(feature = "bench-stream")]

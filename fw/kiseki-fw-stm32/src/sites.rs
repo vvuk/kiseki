@@ -106,9 +106,9 @@ pub static RX_RESET: AtomicU32 = AtomicU32::new(0);
 /// overrun, framing, noise, parity. 0 on the other links.
 #[cfg_attr(not(link_uart), allow(dead_code))]
 pub static LINE_ERRORS: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
-/// UART receive ring overruns and receive stream restarts since boot
-/// (wrapping).
-#[cfg_attr(not(link_uart), allow(dead_code))]
+/// UART receive ring overruns and receive stream restarts, or a CAN
+/// controller's receive FIFO overruns, since boot (wrapping).
+#[cfg_attr(not(any(link_uart, link_can)), allow(dead_code))]
 pub static RX_OVERRUNS: AtomicU32 = AtomicU32::new(0);
 /// UART: the longest the receive task went without reading the ring
 /// since the last `kiseki/link/stats` (device ticks), a quiet line not
@@ -225,12 +225,17 @@ pub fn link_counters(take: bool) -> kiseki_proto::LinkStats {
     if take {
         RX_GAP_MAX.store(0, Ordering::Relaxed);
     }
+    let rx_overruns = RX_OVERRUNS.load(Ordering::Relaxed);
+    // What the monitor has not taken yet (it does every 100 ms): a loss
+    // just before the request is in the answer.
+    #[cfg(link_can)]
+    let rx_overruns = rx_overruns.wrapping_add(crate::can_link::pending_rx_lost());
     kiseki_proto::LinkStats {
         line_overrun: l(0),
         line_framing: l(1),
         line_noise: l(2),
         line_parity: l(3),
-        rx_overruns: RX_OVERRUNS.load(Ordering::Relaxed),
+        rx_overruns,
         frames_dropped: RX_DROPPED.load(Ordering::Relaxed),
         rx_gap_max: gap,
         ..Default::default()

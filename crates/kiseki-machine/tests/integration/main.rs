@@ -73,6 +73,7 @@ mod review;
 mod review2;
 mod rotor_error;
 mod rt_default;
+mod segment_resend;
 mod sensor_dma;
 mod sensor_only;
 mod sensorless;

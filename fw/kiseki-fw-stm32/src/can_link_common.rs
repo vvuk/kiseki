@@ -105,6 +105,9 @@ pub trait Control {
     fn cancel_pending(&self);
     /// Frames that may have been for this node, lost since the last call.
     fn take_rx_lost(&self) -> u32;
+    /// `lost` more of them were found (every 100 ms), for the board's
+    /// `kiseki/link/stats`.
+    fn note_rx_lost(&self, _lost: u32) {}
     /// Bus-off, error passive, the counters.
     fn error_state(&self) -> ErrState;
     /// Called every 100 ms while bus-off: start the recovery, if the
@@ -311,6 +314,7 @@ async fn monitor(ctl: &impl Control, port: &Port) -> ! {
     loop {
         let lost = ctl.take_rx_lost();
         if lost > 0 {
+            ctl.note_rx_lost(lost);
             port.lock(|p| {
                 if let Ok(mut p) = p.try_borrow_mut() {
                     p.note_rx_lost(lost);

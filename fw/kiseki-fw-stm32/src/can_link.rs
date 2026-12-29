@@ -142,7 +142,7 @@ mod backend;
 /// The bxCAN's receive-interrupt overrun latch (`board::CanIrqs`).
 #[cfg(can_bxcan)]
 pub(crate) use backend::FovrLatch;
-pub(crate) use backend::{Raw, set_can_priorities};
+pub(crate) use backend::{Raw, pending_rx_lost, set_can_priorities};
 
 /// Receive buffer depth in frames (see the module docs for the sizing).
 pub const RX_BUF_FRAMES: usize = 64;

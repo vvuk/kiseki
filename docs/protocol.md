@@ -378,10 +378,9 @@ The stop-group relay uses topics so it is fire-and-forget; semantics,
   [fw/README.md](../fw/README.md) "Tick code guard and bench variants".
 - `kiseki/link/stats` (every image; a read, never counts for host
   liveness): the device's receive counters, since boot and wrapping:
-  UART line errors by kind (`line_overrun`, `line_framing`, `line_noise`,
-  `line_parity`), UART receive ring overruns and stream restarts
-  (`rx_overruns`), frames the framing dropped (`frames_dropped`: COBS or
-  CRC), frames refused after it (`rx_bad`: no message, a body that does
+  line errors by kind (`line_overrun`, `line_framing`, `line_noise`,
+  `line_parity`), receive overruns (`rx_overruns`), frames the framing
+  dropped (`frames_dropped`), frames refused after it (`rx_bad`: no message, a body that does
   not decode, a topic the motion core had no room for), `group/alive`
   messages for an arming the device does not hold (`alive_unmatched`);
   and `rx_gap_max`, the longest the UART receive task went between two
@@ -390,10 +389,25 @@ The stop-group relay uses topics so it is fire-and-forget; semantics,
   sleeps on an empty ring until the line wakes it, and that sleep counts
   only past its 1 ms backstop timer); time spent
   blocked on one frame (waiting for transmit room or for the link core
-  to take a command) does. The UART fields are 0 on other links and on a
-  simulated device; `frames_dropped` is counted on the STM32's USB, CAN
-  and UART links and is always 0 on the RP2040 images. The daemon reads it on a keepalive fault, and every
-  10 s while its telemetry tap runs (the first read when the tap starts) ([triggered-stops.md](triggered-stops.md) "Device (fw-core)").
+  to take a command) does. The daemon reads the counters when a device
+  stops on a lost keepalive ([triggered-stops.md](triggered-stops.md)
+  "Device (fw-core)"), when a segment was lost, and every 10 s while its
+  telemetry tap runs (the first read when the tap starts).
+
+  What each link counts; the rest is 0, as on a simulated device:
+
+  | field | UART | CAN, STM32 | CAN, RP2040 | USB |
+  |---|---|---|---|---|
+  | `line_overrun` | a byte came before the last was taken | | the CAN interrupt came so late that received bits were dropped | |
+  | `line_framing` | no stop bit | | frames of other nodes that ended in an error: a bit read wrong | |
+  | `line_noise`, `line_parity` | noise, parity | | | |
+  | `rx_overruns` | ring overruns, stream restarts | overruns of the controller's receive FIFO | `line_overrun` plus the frames refused because the receive buffer was full | |
+  | `frames_dropped` | COBS or CRC errors | messages dropped because a frame was missing | as the STM32 | COBS or CRC errors (STM32 only) |
+
+  On an RP2040 on CAN a loss with `line_framing` up and `rx_overruns`
+  unchanged is a bit error; one with `line_overrun` up is the firmware
+  being late. The two can also rise together, because an overrun cuts the
+  frame it hits short.
 
 ### Inputs
 
