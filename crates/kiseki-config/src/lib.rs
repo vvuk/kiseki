@@ -51,6 +51,7 @@ mod parse;
 pub mod plugin;
 pub use motor_group::MotorGroupConfig;
 pub use parse::DEVICE_CHILD_NAMES;
+pub mod overlay;
 pub mod probing;
 pub mod saved_data;
 pub mod search;
@@ -102,6 +103,7 @@ use parse::{Item, Top};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 // ------------------------------------------------------------------ raw (pre-validation)
 
@@ -1395,6 +1397,17 @@ impl std::fmt::Debug for Source {
     }
 }
 
+/// What a config with overlays is computed from. `Debug` shows nothing of
+/// it, as of [`Source`].
+#[derive(Clone, Default)]
+struct Base(Option<Arc<overlay::Layers>>);
+
+impl std::fmt::Debug for Base {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("..")
+    }
+}
+
 /// A loaded, validated printer config.
 #[derive(Clone, Debug)]
 pub struct PrinterConfig {
@@ -1408,6 +1421,11 @@ pub struct PrinterConfig {
     pub saved_data: PathBuf,
     /// How `file` was loaded, for [`Self::with_saved`].
     source: Source,
+    /// The merged config and its overlays, for [`Self::with_overlays`].
+    base: Base,
+    /// The overlays the config has (`overlay` nodes), in the order written.
+    /// None is applied unless by [`Self::with_overlays`].
+    pub overlays: Vec<overlay::OverlayConfig>,
     /// Devices.
     pub devices: Vec<DeviceConfig>,
     /// Steppers.
@@ -1700,11 +1718,80 @@ impl PrinterConfig {
     pub fn load(path: impl AsRef<Path>, opts: &LoadOptions) -> Result<PrinterConfig, Error> {
         let path = path.as_ref();
         check_dirs(path, opts)?;
-        let (items, warnings, overridden) = resolve(path, parse::Mode::Full, opts)?;
+        let (mut ctx, merged) = read_merged(path, opts)?;
+        let below = ctx.fork();
+        let merge_warnings = std::mem::take(&mut ctx.warnings);
+        let overlays = overlay::collect(&mut ctx, &merged.nodes, &merged.overlays);
+        let items = parse::parse_items(&mut ctx, &merged.nodes, parse::Mode::Full);
+        if !ctx.errors.is_empty() {
+            return Err(Error(ctx.errors));
+        }
         let mut cfg = build(path, items, opts)?;
-        cfg.warnings.splice(0..0, warnings);
-        cfg.overridden = overridden;
+        let mut warnings = merge_warnings.clone();
+        warnings.append(&mut ctx.warnings);
+        warnings.append(&mut cfg.warnings);
+        let layers = Arc::new(overlay::Layers {
+            ctx: below,
+            nodes: merged.nodes,
+            overlays,
+            merge_warnings,
+            warnings: warnings.iter().cloned().collect(),
+            overridden: merged.overridden,
+        });
+        // Each overlay alone on the config: a wrong value is found now.
+        let mut errors = Vec::new();
+        for o in &layers.overlays {
+            let opts = LoadOptions {
+                overrides: opts.overrides.recounted(),
+                ..opts.clone()
+            };
+            match layers.build(path, &opts, &[o]) {
+                Ok(c) => {
+                    // The merge's come first, the same for every overlay.
+                    let new = c.warnings.into_iter().skip(layers.merge_warnings.len());
+                    warnings.extend(new.filter(|w| !layers.warnings.contains(w)));
+                }
+                Err(e) => errors.extend(e.0),
+            }
+        }
+        if !errors.is_empty() {
+            return Err(Error(errors));
+        }
+        cfg.warnings = warnings;
+        cfg.overridden.clone_from(&layers.overridden);
+        cfg.set_layers(&layers);
         Ok(cfg)
+    }
+
+    fn set_layers(&mut self, layers: &Arc<overlay::Layers>) {
+        self.overlays = layers.overlays.iter().map(|o| o.config.clone()).collect();
+        self.base = Base(Some(layers.clone()));
+    }
+
+    /// The overlay called `name` (its name or an alias, without regard to
+    /// case).
+    pub fn overlay(&self, name: &str) -> Option<&overlay::OverlayConfig> {
+        self.overlays.iter().find(|o| o.is_called(name))
+    }
+
+    /// The config with the overlays `names` (names or aliases) applied in
+    /// that order, a later one winning, and the result fully checked. One
+    /// given twice counts where it was given last. Always computed from the
+    /// config as [`Self::load`] read it, without any overlay, whatever was
+    /// applied to `self`; `self` stays as it is. The config, its includes
+    /// and its saved data are not read again, but the files they name
+    /// (boards, macro bodies, plugin manifests) are. A change made to the
+    /// config after the load (the simulator's) is not in the result.
+    pub fn with_overlays(&self, names: &[&str]) -> Result<PrinterConfig, Error> {
+        let Some(layers) = &self.base.0 else {
+            return Ok(self.clone());
+        };
+        let picks = layers.pick(&self.file, names)?;
+        let opts = LoadOptions {
+            overrides: self.source.0.overrides.recounted(),
+            ..self.source.0.clone()
+        };
+        layers.build(&self.file, &opts, &picks)
     }
 
     /// The config as the next start would load it with `block` saved
@@ -1777,7 +1864,7 @@ impl PrinterConfig {
     /// with their `firmware` nodes, the eddy probe's bus, clock and pull-ups,
     /// and the `neopixel` nodes. Every other top-level node is skipped
     /// unread (of a heater or temperature sensor only which input it names
-    /// is looked at), so a config whose measured values are still PLACEHOLDERs (the
+    /// is looked at), `overlay` nodes too, so a config whose measured values are still PLACEHOLDERs (the
     /// firmware is needed to measure them) loads; this is not a validation of
     /// the config, [`PrinterConfig::load`] is. What it does read is parsed and
     /// resolved by the same code as the full load.
@@ -1787,7 +1874,8 @@ impl PrinterConfig {
     ) -> Result<FirmwareView, Error> {
         let path = path.as_ref();
         check_dirs(path, opts)?;
-        let (items, ..) = resolve(path, parse::Mode::Firmware, opts)?;
+        let (mut ctx, merged) = read_merged(path, opts)?;
+        let items = firmware_items(&mut ctx, &merged)?;
         build_firmware(path, items, opts, false)
     }
 
@@ -1840,13 +1928,9 @@ impl PrinterConfig {
         if !errors.is_empty() {
             return Err(Error(errors));
         }
-        let (items, ..) = merge_and_parse(
-            map,
-            file_layers,
-            None,
-            parse::Mode::Firmware,
-            "the config so far",
-        )?;
+        let mut ctx = Ctx::with_map(map);
+        let merged = merge_all(&mut ctx, file_layers, None, "the config so far")?;
+        let items = firmware_items(&mut ctx, &merged)?;
         build_firmware(path, items, opts, true)
     }
 
@@ -1882,19 +1966,50 @@ impl PrinterConfig {
     /// relative to `path`'s directory, so the text saved beside `path`
     /// loads to the same config. The saved data (`saved_data`) is the
     /// last layer, as in a load.
+    /// The `overlay` nodes stand at the end as written, none applied.
     pub fn effective(path: impl AsRef<Path>, opts: &LoadOptions) -> Result<String, Error> {
+        Self::effective_with(path, opts, &[])
+    }
+
+    /// [`Self::effective`] with the overlays `names` applied as
+    /// [`Self::with_overlays`] does. With any, the text is the resulting
+    /// config and has no `overlay` nodes.
+    pub fn effective_with(
+        path: impl AsRef<Path>,
+        opts: &LoadOptions,
+        names: &[&str],
+    ) -> Result<String, Error> {
         let path = path.as_ref();
         check_dirs(path, opts)?;
-        let mut map = kiseki_kdl::SourceMap::new();
-        let mut layers = Vec::new();
-        read_files(path, &mut Vec::new(), opts, &mut map, &mut layers)?;
-        let saved = read_saved_data(path, &opts.overrides, &mut map)?;
-        let has_saved = saved.is_some();
-        let mut ctx = Ctx::with_map(map.clone());
-        let (merged, _) = merge_all(&mut ctx, layers, saved, "the included files");
-        if !ctx.errors.is_empty() {
-            return Err(Error(ctx.errors));
-        }
+        let (mut ctx, merged) = read_merged(path, opts)?;
+        let has_saved = merged.has_saved;
+        let map = ctx.source_map();
+        let mut applied = String::new();
+        let nodes = if names.is_empty() {
+            let mut nodes = merged.nodes;
+            nodes.extend(merged.overlays);
+            nodes
+        } else {
+            let overlays = overlay::collect(&mut ctx, &merged.nodes, &merged.overlays);
+            if !ctx.errors.is_empty() {
+                return Err(Error(ctx.errors));
+            }
+            let layers = overlay::Layers {
+                ctx,
+                nodes: merged.nodes,
+                overlays,
+                merge_warnings: Vec::new(),
+                warnings: Default::default(),
+                overridden: Vec::new(),
+            };
+            let picks = layers.pick(path, names)?;
+            let shown: Vec<String> = picks.iter().map(|o| quoted(&o.config.name)).collect();
+            applied = format!(
+                "\n// then the overlays {}, in this order;",
+                shown.join(", ")
+            );
+            layers.apply(&picks)?.1
+        };
         let top_dir = path.parent().unwrap_or(Path::new(""));
         let show_file = |f: &Path| -> String {
             if f == path {
@@ -1932,7 +2047,7 @@ impl PrinterConfig {
             Some(p.display().to_string().into())
         };
         let body = kiseki_kdl::effective::render(
-            &merged,
+            &nodes,
             &kiseki_kdl::effective::Render {
                 map: &map,
                 show_file: &show_file,
@@ -1950,7 +2065,7 @@ impl PrinterConfig {
         };
         Ok(format!(
             "// The effective config of {}:\n\
-             // {layers} `remove`s applied and `depends-on`\n\
+             // {layers}{applied} `remove`s applied and `depends-on`\n\
              // checked (`ks-printer check --effective`). Each line ends with\n\
              // the file and line that wrote it. Saved beside it, it loads to\n\
              // the same config.\n\
@@ -2226,8 +2341,10 @@ impl PrinterConfig {
                         m.h_hi,
                         m.rms
                     ),
-                    (None, Some(eddy_probe::CalibrationProblem::Mismatch { .. })) =>
-                        "made with other chip settings: calibrate again (`ks eddy start`)".into(),
+                    (None, Some(eddy_probe::CalibrationProblem::Mismatch { origin, .. })) =>
+                        format!(
+                            "the one at {origin} was made with other chip settings: calibrate again (`ks eddy start`)"
+                        ),
                     (None, _) => "none: calibrate first (`ks eddy start`) before homing Z".into(),
                 }
             );
@@ -2335,6 +2452,20 @@ impl PrinterConfig {
         for p in &self.plugins {
             let _ = writeln!(s, "{}", p.summary());
         }
+        for o in &self.overlays {
+            let aliases: Vec<String> = o.aliases.iter().map(|a| quoted(a)).collect();
+            let _ = writeln!(
+                s,
+                "overlay {}{} ({})",
+                quoted(&o.name),
+                if aliases.is_empty() {
+                    String::new()
+                } else {
+                    format!(", alias {}", aliases.join(", "))
+                },
+                o.origin
+            );
+        }
         // The warnings are not repeated here: the program prints them
         // itself, in their styles (`docs/development.md`, "CLI messages").
         s
@@ -2363,21 +2494,42 @@ fn check_dirs(path: &Path, opts: &LoadOptions) -> Result<(), Error> {
 
 // ------------------------------------------------------------------ includes
 
-/// A config's items, the layering's warnings, and the notes on what the
-/// saved data overrides.
-type Resolved = (Vec<Item>, Vec<Diagnostic>, Vec<String>);
+/// The merged tree of a config before its typed parse.
+struct Merged {
+    /// The top-level nodes but the `overlay`s.
+    nodes: Vec<kiseki_kdl::kdl::KdlNode>,
+    /// Every `overlay` block, in merge order.
+    overlays: Vec<kiseki_kdl::kdl::KdlNode>,
+    /// The notes on what the saved data overrides
+    /// (`saved_data::overridden`).
+    overridden: Vec<String>,
+    /// Whether saved data was merged in.
+    has_saved: bool,
+}
 
-/// Load `path` and its includes: each file read and checked alone
-/// ([`parse::file_head`]), the trees merged in include order
-/// (`kiseki_kdl::merge_layer`), then the typed parse once on the merged
-/// document. Returns the items, the layering's warnings and the notes on
-/// what the saved data overrides.
-fn resolve(path: &Path, mode: parse::Mode, opts: &LoadOptions) -> Result<Resolved, Error> {
+/// Read `path` and its includes, each file checked alone
+/// ([`parse::file_head`]), and its saved data, and merge the trees in
+/// include order (`kiseki_kdl::merge_layer`). The context has the
+/// layering's warnings.
+fn read_merged(path: &Path, opts: &LoadOptions) -> Result<(Ctx<'static>, Merged), Error> {
     let mut map = kiseki_kdl::SourceMap::new();
     let mut layers = Vec::new();
     read_files(path, &mut Vec::new(), opts, &mut map, &mut layers)?;
     let saved = read_saved_data(path, &opts.overrides, &mut map)?;
-    merge_and_parse(map, layers, saved, mode, "the included files")
+    let mut ctx = Ctx::with_map(map);
+    let merged = merge_all(&mut ctx, layers, saved, "the included files")?;
+    Ok((ctx, merged))
+}
+
+/// The items a firmware build reads. The overlays are left out unread: no
+/// setting an overlay can change is in an image.
+fn firmware_items(ctx: &mut Ctx<'_>, merged: &Merged) -> Result<Vec<Item>, Error> {
+    let items = parse::parse_items(ctx, &merged.nodes, parse::Mode::Firmware);
+    if ctx.errors.is_empty() {
+        Ok(items)
+    } else {
+        Err(Error(std::mem::take(&mut ctx.errors)))
+    }
 }
 
 /// What a saved-data layer's messages call the layers below it.
@@ -2425,6 +2577,17 @@ fn read_saved_data(
             ),
         );
     }
+    for n in layer.iter().filter(|n| {
+        let t = n.name().value();
+        let removed = || n.get(0).and_then(|v| v.as_string());
+        t == overlay::NODE || (t == "remove" && removed() == Some(overlay::NODE))
+    }) {
+        ctx.err_help(
+            n.span().offset(),
+            "the saved data takes no `overlay`",
+            Some("write overlays in the config or a file it includes"),
+        );
+    }
     if !ctx.errors.is_empty() {
         return Err(Error(ctx.errors));
     }
@@ -2459,47 +2622,38 @@ fn in_device(layer: Vec<kiseki_kdl::kdl::KdlNode>, device: &str) -> Vec<kiseki_k
     rest
 }
 
-/// Merge `layers`, then the saved data `saved` (last), into one tree.
-/// Also the notes on what the saved data overrides
-/// (`saved_data::overridden`).
+/// Merge `layers`, then the saved data `saved` (last), into one tree, the
+/// `overlay` nodes apart.
 fn merge_all(
     ctx: &mut Ctx<'_>,
     layers: Vec<Vec<kiseki_kdl::kdl::KdlNode>>,
     saved: Option<Vec<kiseki_kdl::kdl::KdlNode>>,
     below: &str,
-) -> (Vec<kiseki_kdl::kdl::KdlNode>, Vec<String>) {
+) -> Result<Merged, Error> {
     let mut merged = Vec::new();
     let mut overridden = Vec::new();
     for layer in layers {
         kiseki_kdl::merge_layer(ctx, &parse::MERGE_RULES, &mut merged, layer, below);
     }
+    let (overlays, mut nodes): (Vec<_>, Vec<_>) = merged
+        .into_iter()
+        .partition(|n| n.name().value() == overlay::NODE);
+    let has_saved = saved.is_some();
     if let Some(layer) = saved {
-        let own = merged.clone();
+        let own = nodes.clone();
         let from = layer.first().map_or(usize::MAX, |n| n.span().offset());
-        kiseki_kdl::merge_layer(ctx, &parse::MERGE_RULES, &mut merged, layer, BELOW_SAVED);
-        overridden = saved_data::overridden(ctx, &parse::MERGE_RULES, &own, &merged, from);
+        kiseki_kdl::merge_layer(ctx, &parse::MERGE_RULES, &mut nodes, layer, BELOW_SAVED);
+        overridden = saved_data::overridden(ctx, &parse::MERGE_RULES, &own, &nodes, from);
     }
-    (merged, overridden)
-}
-
-fn merge_and_parse(
-    map: kiseki_kdl::SourceMap,
-    layers: Vec<Vec<kiseki_kdl::kdl::KdlNode>>,
-    saved: Option<Vec<kiseki_kdl::kdl::KdlNode>>,
-    mode: parse::Mode,
-    below: &str,
-) -> Result<Resolved, Error> {
-    let mut ctx = Ctx::with_map(map);
-    let (merged, overridden) = merge_all(&mut ctx, layers, saved, below);
     if !ctx.errors.is_empty() {
-        return Err(Error(ctx.errors));
+        return Err(Error(std::mem::take(&mut ctx.errors)));
     }
-    let items = parse::parse_items(&mut ctx, &merged, mode);
-    if ctx.errors.is_empty() {
-        Ok((items, ctx.warnings, overridden))
-    } else {
-        Err(Error(ctx.errors))
-    }
+    Ok(Merged {
+        nodes,
+        overlays,
+        overridden,
+        has_saved,
+    })
 }
 
 /// Read `path` into `map`, its includes first (recursively), and push each
@@ -6173,6 +6327,8 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             overrides: opts.overrides.renewed(),
             ..opts.clone()
         }),
+        base: Base::default(),
+        overlays: Vec::new(),
         devices,
         steppers,
         motor_groups,

@@ -1,8 +1,9 @@
 # Config overlays
 
-Status: not built. The layering of config files, `depends-on` and the
-saved data as they are today are described in [config.md](../config.md),
-"Includes" and "Saved data".
+Status: stage 1 of section 10 is built and described in
+[config.md](../config.md), "Overlays". The rest is not built. The layering
+of config files, `depends-on` and the saved data as they are today are
+described there under "Includes" and "Saved data".
 
 Some settings depend on what is on the printer at the moment. Each build
 plate needs its own eddy probe calibration. PETG wants its first layer
@@ -182,9 +183,25 @@ CREATE=plate-smooth` writes an empty one there and loads it, and a front
 end can offer the same as a button. A new plate then needs no edit of the
 config. An existing name or alias is refused.
 
+A new overlay changes nothing (user decision 2026-12-28), so a new plate
+uses the eddy calibration below it until one is saved into its overlay.
+Calibrate a plate that differs before homing Z with the probe on it. Or
+write `eddy-probe "<name>" { calibration; }` in its overlay, so that
+homing is refused until then. `CREATE` has no option for this.
+
 **`depends-on`** inside an overlay is checked when the overlay is applied,
 against the config with the overlays below it. A skipped block gives its
 warning then, in the answer to the command and in the event log.
+
+A skipped block that holds a `calibration` leaves the probe not
+calibrated, unless a block applied later brings one that fits. Otherwise
+the calibration below it, made on another plate, would stay in force after
+a change of the chip settings. In `saved-data`, which is the lowest
+overlay, the effect is the same: there may be a calibration in the config
+below it.
+
+A `calibration` always replaces the one below it whole. An incomplete one
+is an error.
 
 ### Where a calibration is saved
 
@@ -250,7 +267,7 @@ macro that loads its plate corrects the list before homing.
 
 | hazard | bound |
 |---|---|
-| the calibration of another plate is used | a change of calibration makes Z unhomed; a name that is not found stops the print unless `OPTIONAL=1`; the destination of a calibration is never guessed |
+| the calibration of another plate is used | a plate's calibration that no longer fits leaves the probe not calibrated; a change of calibration makes Z unhomed; a name that is not found stops the print unless `OPTIONAL=1`; the destination of a calibration is never guessed |
 | the plate on the bed is not the one loaded | not detected; the loaded overlays are shown, and the start macro names its plate |
 | a print goes on after its calibration changed | Z is unhomed, so the next move of Z is refused and the print stops |
 | an overlay raises a safety limit | limits of axes, motors and heaters are not overridable |
@@ -258,8 +275,10 @@ macro that loads its plate corrects the list before homing.
 
 ## 10. Stages
 
-1. The `overlay` node: parsing, names and aliases, the marks in the schema,
-   the check of each overlay, `check --overlay`. `ks-fw` ignores it.
+1. Built: the `overlay` node, names and aliases, the marks in the schema,
+   the check of each overlay, `check --overlay`. `ks-fw` ignores it. Only
+   the eddy probe's `calibration` is marked. Each later stage marks the
+   settings it makes changeable.
 2. The saved data as `overlay "saved-data"`, with the conversion of an
    existing file and saving into a named overlay.
 3. Loading and unloading in the machine and the daemon: the `OVERLAY`

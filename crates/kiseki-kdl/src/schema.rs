@@ -30,6 +30,10 @@
 //! `/`-separated (`""` the top level, `"axis/homing"`). A `value` is a
 //! child that is a plain value (`microsteps 16`): a leaf with arguments
 //! only. A child with properties or children of its own is a `node`.
+//!
+//! `overridable=#true` on a `node`, `prop` or `value` marks a setting that
+//! an overlay may change (`docs/config.md` "Overlays"); on a node it covers
+//! everything in it.
 
 use crate::{Ctx, Error, KdlNode, KdlValue, children, prop, shape, str_arg, unknown_child, v_str};
 use std::path::Path;
@@ -106,6 +110,8 @@ pub struct Field {
     pub many: bool,
     /// For a value child: how often it may appear.
     pub repeat: Repeat,
+    /// A property or value child an overlay may change.
+    pub overridable: bool,
 }
 
 /// One node type.
@@ -122,6 +128,8 @@ pub struct SchemaNode {
     /// It takes children the schema does not list (a plugin's own
     /// settings).
     pub open: bool,
+    /// An overlay may change it, with everything in it.
+    pub overridable: bool,
     /// Left out of the generated test fixture (`include`, `based-on`:
     /// they name other files).
     pub fixture: bool,
@@ -218,6 +226,25 @@ impl Schema {
         }
         v.extend(self.children_of(path).map(|n| n.name.clone()));
         v
+    }
+
+    /// The settings an overlay may change: the path of each marked node
+    /// and value child, and `<path>/<key>=` for a property.
+    pub fn overridable(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for n in &self.nodes {
+            let path = n.path();
+            if n.overridable {
+                out.push(path.clone());
+            }
+            for f in n.values.iter().filter(|f| f.overridable) {
+                out.push(join(&path, &f.name));
+            }
+            for f in n.props.iter().filter(|f| f.overridable) {
+                out.push(format!("{}=", join(&path, &f.name)));
+            }
+        }
+        out
     }
 
     /// Parse the schema file `file` with text `src`.
@@ -352,7 +379,14 @@ fn parse_node(ctx: &mut Ctx<'_>, n: &KdlNode) -> Option<SchemaNode> {
         ctx,
         n,
         1,
-        &["parent", "repeat", "required", "open", "fixture"],
+        &[
+            "parent",
+            "repeat",
+            "required",
+            "open",
+            "overridable",
+            "fixture",
+        ],
         true,
     );
     let name = str_arg(ctx, n, 0, "the node name")?;
@@ -362,6 +396,7 @@ fn parse_node(ctx: &mut Ctx<'_>, n: &KdlNode) -> Option<SchemaNode> {
         repeat: repeat_of(ctx, n),
         required: bool_prop(ctx, n, "required", false),
         open: bool_prop(ctx, n, "open", false),
+        overridable: bool_prop(ctx, n, "overridable", false),
         fixture: bool_prop(ctx, n, "fixture", true),
         help: String::new(),
         doc: None,
@@ -400,8 +435,18 @@ fn parse_node(ctx: &mut Ctx<'_>, n: &KdlNode) -> Option<SchemaNode> {
 fn parse_field(ctx: &mut Ctx<'_>, c: &KdlNode) -> Option<Field> {
     let what = c.name().value();
     let field_props: &[&str] = &[
-        "type", "kind", "unit", "default", "enum", "range", "required", "help", "count", "many",
+        "type",
+        "kind",
+        "unit",
+        "default",
+        "enum",
+        "range",
+        "required",
+        "help",
+        "count",
+        "many",
         "repeat",
+        "overridable",
     ];
     shape(ctx, c, 1, field_props, false);
     let name = str_arg(ctx, c, 0, "the field name")?;
@@ -446,6 +491,14 @@ fn parse_field(ctx: &mut Ctx<'_>, c: &KdlNode) -> Option<Field> {
         None => 1,
         Some(e) => crate::v_int::<u32>(ctx, e).unwrap_or(1),
     };
+    let overridable = bool_prop(ctx, c, "overridable", false);
+    if overridable && what == "arg" {
+        ctx.err_help(
+            off,
+            format!("arg `{name}`: an argument cannot be `overridable`"),
+            Some("mark its node"),
+        );
+    }
     let help = str_prop(ctx, c, "help").unwrap_or_default();
     if help.is_empty() {
         ctx.err(off, format!("{what} `{name}` has no help"));
@@ -463,6 +516,7 @@ fn parse_field(ctx: &mut Ctx<'_>, c: &KdlNode) -> Option<Field> {
         count,
         many: bool_prop(ctx, c, "many", false),
         repeat: repeat_of(ctx, c),
+        overridable,
     })
 }
 
@@ -763,6 +817,24 @@ pub mod check {
             }
         }
         out
+    }
+
+    /// Every setting marked `overridable` is one the parser allows where
+    /// the schema has it (`rec`: a recording of the probe fixture).
+    pub fn marks(schema: &Schema, rec: &Recording) -> Vec<String> {
+        let known = |m: &str| {
+            let (parent, name) = m.rsplit_once('/').unwrap_or(("", m));
+            match name.strip_suffix('=') {
+                Some(k) => rec.shapes.get(parent).is_some_and(|s| s.props.contains(k)),
+                None => rec.allowed.get(parent).is_some_and(|a| a.contains(name)),
+            }
+        };
+        schema
+            .overridable()
+            .into_iter()
+            .filter(|m| !known(m))
+            .map(|m| format!("`{m}` is marked overridable, but the parser does not know it"))
+            .collect()
     }
 
     /// `repeat` of every node and value equals the format's merge rule

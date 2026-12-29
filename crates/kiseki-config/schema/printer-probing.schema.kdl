@@ -127,8 +127,8 @@ node "calibrate" parent="eddy-probe" {
         """#
 }
 
-node "calibration" parent="eddy-probe" {
-    help "The saved calibration map: written by the calibration run into the saved data (`<stem>.saved-data.kdl`), never by hand."
+node "calibration" parent="eddy-probe" overridable=#true {
+    help "The saved calibration map: written by the calibration run into the saved data (`<stem>.saved-data.kdl`), never by hand. Without a block: not calibrated."
     doc "config.md#calibration"
     value "settings" type="string" required=#true help="Every chip setting the map was measured with; a map whose settings differ is not used"
     value "frequency-range" type="f64" unit="Hz" count=2 many=#true required=#true help="Lowest and highest calibrated frequency (two numbers)"

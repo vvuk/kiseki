@@ -3470,6 +3470,8 @@ fn same_config(a: &PrinterConfig, b: &PrinterConfig) -> bool {
         let mut c = c.clone();
         c.warnings.clear();
         c.overridden.clear();
+        // Which overlays there are and what they set: none is in force.
+        c.overlays.clear();
         without_blocks(&format!("{c:?}"), POSITIONS)
     };
     match (text(a), text(b)) {
@@ -8008,6 +8010,33 @@ mod tests {
             start += line.len();
         }
         assert!(changed > 40, "{changed}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// No overlay is in force, so what the config's overlays set, and
+    /// which there are, is no change to the running printer.
+    #[test]
+    fn an_edited_overlay_is_no_change() {
+        let dir = std::env::temp_dir().join(format!("kiseki-same-overlay-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let load = |text: &str| {
+            let file = dir.join("p.kdl");
+            let head = "format-version 1\ninclude \"ender3-skr-mini-test-fixture.kdl\"\n";
+            std::fs::write(&file, format!("{head}{text}\n")).unwrap();
+            let opts = LoadOptions {
+                board_dirs: vec![root.join("configs/boards")],
+                include_dirs: vec![root.join("configs/printers")],
+                ..Default::default()
+            };
+            PrinterConfig::load(&file, &opts).unwrap()
+        };
+        let a = load("");
+        let b = load("overlay \"x\" { eddy-probe \"eddy\" { calibration; }; }");
+        let c = load("overlay \"x\" { alias \"y\"; }\noverlay \"z\"");
+        assert!(same_config(&a, &b) && same_config(&b, &c));
+        let d = load("overlay \"x\"\nstepper \"stepper-x\" { run-current 0.31; }");
+        assert!(!same_config(&c, &d));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -81,6 +81,7 @@ pub(crate) const MERGE_RULES: MergeRules = MergeRules {
         ("z-tilt", "pivot"),
         (crate::macros::NODE, "param"),
         ("resonance-test", "accel"),
+        (crate::overlay::NODE, "alias"),
     ],
     lists: &[
         ("z-tilt", "point"),
@@ -90,6 +91,9 @@ pub(crate) const MERGE_RULES: MergeRules = MergeRules {
     ],
     kinds: &[("heater", "control")],
     whole: &[(crate::macros::NODE, crate::macros::RENAME_PREVIOUS)],
+    replaced: &[("eddy-probe", "calibration", "the probe is not calibrated")],
+    opaque: &[crate::overlay::NODE],
+    overlay: false,
 };
 
 /// Named node types (identified by type and name when layered).
@@ -112,9 +116,10 @@ pub(crate) const NAMED_TYPES: &[&str] = &[
     "toolhead",
     crate::macros::NODE,
     crate::plugin::NODE,
+    crate::overlay::NODE,
 ];
 
-pub(crate) const TOP_TYPES: &str = "format-version, include, remove, machine, device, stepper, kinematics, axis, bed-bounds, heater, temperature-sensor, fan, led, neopixel, toolhead, i2c-bus, spi-bus, eddy-probe, probing, z-tilt, quad-gantry-level, bed-mesh, gcode-offset, exclude-object, accelerometer, rtd, load-cell, emergency-stop, resonance-test, stepper-mirror, gcode-macro, plugin";
+pub(crate) const TOP_TYPES: &str = "format-version, include, remove, machine, device, stepper, kinematics, axis, bed-bounds, heater, temperature-sensor, fan, led, neopixel, toolhead, i2c-bus, spi-bus, eddy-probe, probing, z-tilt, quad-gantry-level, bed-mesh, gcode-offset, exclude-object, accelerometer, rtd, load-cell, emergency-stop, resonance-test, stepper-mirror, gcode-macro, plugin, overlay";
 
 /// Top-level node types of the planned vocabulary that this format version
 /// does not have yet (reported as such rather than as typos).

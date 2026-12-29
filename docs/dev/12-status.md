@@ -202,6 +202,7 @@ Image sizes and their budgets are in "Size" in
 | actions that do not wait for the queue (heater and fan targets, factors) | built | [chapter 9](09-host.md) "Typed methods for the panels" |
 | password and API tokens | built | [chapter 9](09-host.md) |
 | saved data (`depends-on`; the eddy, load cell, heater and input shaper results) | built | `docs/config.md` "Saved data" |
+| overlays: named sets of settings, for a build plate or a filament | partly built: the `overlay` node, its checks and `check --overlay`; not the loading and unloading while the printer runs | `docs/config.md` "Overlays", `docs/proposals/config-overlays-proposal.md` |
 | the `toolhead` node: extruder, hotend heater and part fan of one toolhead | built: the config node, the machine's active toolhead (E axis, cold-extrusion heater, per-toolhead pressure advance), `T<n>` of the one toolhead, `M104`/`M109 T<n>`, M106 through it; the API's `toolheads.t<n>` with name, tool number and relations, Moonraker's `extruder`/`extruder<n>`, the web, `ks-tui` and `ks-gui` find the hotend and part fan through the toolhead. Tool changing is not built | `docs/config.md` "Toolhead", `docs/host-architecture.md` "The active toolhead", `docs/dev/09-host.md` "The object model" |
 | telemetry, the monitor feed, recordings and replay | built | `docs/monitor.md` |
 | sessions: a series of moves and G-code from one API client (`session.*`, `motion.position`) | built | [chapter 9](09-host.md) |
@@ -250,7 +251,6 @@ Image sizes and their budgets are in "Size" in
 | Python extensions | `docs/proposals/extensions-proposal.md` |
 | building firmware on the printer's host from the Setup page | `docs/proposals/config-ui-proposal.md` |
 | for plugins: excitation, waits, more sources of their streams (the trace of a motion stage among them), artifacts, API methods, hooks | `docs/proposals/plugin-interface-proposal.md` |
-| overlays: named sets of settings, for a build plate or a filament, loaded and unloaded while the printer runs | `docs/proposals/config-overlays-proposal.md` |
 | a stop broadcast on CAN | `docs/triggered-stops.md` |
 | housekeeping in an interrupt of its own | issue K-1345 |
 | the simulator's model of the `precise-pio` output's timing (it runs that output as `burst`) | issue K-1078 |
@@ -258,7 +258,7 @@ Image sizes and their budgets are in "Size" in
 | eddy probe: homing and probing by touching the bed with the nozzle (tap) | `docs/proposals/eddy-tap-proposal.md` |
 | the CAN link on the RP2350 | issue K-1347 |
 | a firmware backup of an RP2040 through its ROM bootloader | issue K-1165 |
-| config overlays and conditionals | `docs/config.md` |
+| conditionals in a config | `docs/config.md` |
 
 ## Known problems
 

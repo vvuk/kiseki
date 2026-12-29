@@ -185,3 +185,16 @@ node "plugin" parent="" repeat="keyed" open=#true fixture=#false {
         }
         """#
 }
+
+node "overlay" parent="" repeat="keyed" open=#true {
+    help "A named set of settings on top of the config, such as a build plate's. It holds top-level nodes of the config, with only the values that change; only overridable settings are allowed."
+    doc "config.md#overlays"
+    arg "name" type="string" required=#true help="Its name: not empty, without `*` or control characters"
+    value "alias" type="string" repeat="keyed" help="Another name for it, such as the slicer's name of the plate"
+    example #"""
+        overlay "plate-smooth" {
+            alias "Smooth PEI Plate"
+            eddy-probe "probe" { calibration; }
+        }
+        """#
+}

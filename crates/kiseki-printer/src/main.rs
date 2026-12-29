@@ -228,6 +228,8 @@ struct Opts {
     quiet: bool,
     /// `check --effective`: print the merged config.
     effective: bool,
+    /// `check --overlay`: the overlays to apply, in order.
+    overlays: Vec<String>,
     /// Simulator shape (`--sim` only).
     sim_pty: bool,
     sim_scale: Option<f64>,
@@ -438,6 +440,7 @@ impl Opts {
             telemetry: false,
             quiet: false,
             effective: false,
+            overlays: Vec::new(),
             sim_pty: false,
             sim_scale: None,
             sim_start: None,
@@ -533,6 +536,7 @@ fn from_cli(c: cli::Cli, find: FindConfig<'_>) -> Result<Parsed, String> {
             o.load(a.load);
             o.sim = a.sim;
             o.effective = a.effective;
+            o.overlays = a.overlay;
             o
         }
         Sub::Run(a) => {
@@ -752,11 +756,16 @@ fn load_config(
     board_dirs: &[PathBuf],
     include_dirs: &[PathBuf],
     sim: bool,
+    overlays: &[String],
 ) -> Result<PrinterConfig, kiseki_config::Error> {
     PrinterConfig::load(
         path,
         &LoadOptions::for_program(board_dirs.to_vec(), include_dirs.to_vec()),
     )
+    .and_then(|cfg| match overlays {
+        [] => Ok(cfg),
+        names => cfg.with_overlays(&names.iter().map(String::as_str).collect::<Vec<_>>()),
+    })
     .map(|cfg| if sim { sim_config(cfg) } else { cfg })
 }
 
@@ -819,7 +828,7 @@ fn run(o: Opts) -> Result<i32, String> {
         let setup = setup.clone();
         move || match &setup {
             Some(s) => s.load(),
-            None => load_config(&path, &boards, &includes, sim),
+            None => load_config(&path, &boards, &includes, sim, &[]),
         }
     };
     if !o.quiet {
@@ -1885,7 +1894,13 @@ fn check(o: &Opts) -> i32 {
     if o.effective {
         return check_effective(o);
     }
-    match load_config(&o.config, &o.board_dirs, &o.include_dirs, o.sim) {
+    match load_config(
+        &o.config,
+        &o.board_dirs,
+        &o.include_dirs,
+        o.sim,
+        &o.overlays,
+    ) {
         Ok(cfg) => {
             show_diagnostics(&cfg.warnings, kiseki_term::Level::Warning);
             // Hints on motor groups (not used by a device's step output,
@@ -1899,6 +1914,14 @@ fn check(o: &Opts) -> i32 {
             }
             show_overridden(&cfg);
             out!("{}", cfg.summary());
+            if !o.overlays.is_empty() {
+                let mut names: Vec<&str> = Vec::new();
+                for x in o.overlays.iter().filter_map(|n| cfg.overlay(n)) {
+                    names.retain(|n| *n != x.name);
+                    names.push(&x.name);
+                }
+                out!("checked with overlays, in this order: {}", names.join(", "));
+            }
             check_buildable(&cfg, o.sim)
         }
         Err(e) => {
@@ -1948,14 +1971,21 @@ fn check_buildable(cfg: &PrinterConfig, sim: bool) -> i32 {
 /// the errors.
 fn check_effective(o: &Opts) -> i32 {
     let opts = LoadOptions::for_program(o.board_dirs.clone(), o.include_dirs.clone());
-    match PrinterConfig::effective(&o.config, &opts) {
+    let overlays: Vec<&str> = o.overlays.iter().map(String::as_str).collect();
+    match PrinterConfig::effective_with(&o.config, &opts, &overlays) {
         Ok(text) => out!("{text}"),
         Err(e) => {
             show_diagnostics(&e.0, kiseki_term::Level::Error);
             return oneshot::EXIT_FAILED;
         }
     }
-    match load_config(&o.config, &o.board_dirs, &o.include_dirs, o.sim) {
+    match load_config(
+        &o.config,
+        &o.board_dirs,
+        &o.include_dirs,
+        o.sim,
+        &o.overlays,
+    ) {
         Ok(cfg) => {
             show_diagnostics(&cfg.warnings, kiseki_term::Level::Warning);
             show_overridden(&cfg);
@@ -2810,7 +2840,7 @@ mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let cfg = root.join("configs/printers/ender3-skr-mini-test-fixture.kdl");
         let file = |sim| {
-            load_config(&cfg, &[], &[], sim)
+            load_config(&cfg, &[], &[], sim, &[])
                 .ok()
                 .map(|c| c.saved_data)
                 .unwrap_or_default()
@@ -2836,12 +2866,18 @@ mod tests {
     fn a_missing_board_dir_is_a_config_error_even_when_the_board_is_found() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let cfg = root.join("configs/printers/ender3-skr-mini-test-fixture.kdl");
-        assert!(load_config(&cfg, &[], &[], true).is_ok());
-        let e = load_config(&cfg, &[PathBuf::from("/nonexistent-board-dir")], &[], true)
-            .expect_err("a missing board dir fails the load")
-            .to_string();
+        assert!(load_config(&cfg, &[], &[], true, &[]).is_ok());
+        let e = load_config(
+            &cfg,
+            &[PathBuf::from("/nonexistent-board-dir")],
+            &[],
+            true,
+            &[],
+        )
+        .expect_err("a missing board dir fails the load")
+        .to_string();
         assert!(e.contains("--board-dir /nonexistent-board-dir"), "{e}");
-        let e = load_config(&cfg, &[], &[PathBuf::from("/nonexistent-inc")], true)
+        let e = load_config(&cfg, &[], &[PathBuf::from("/nonexistent-inc")], true, &[])
             .expect_err("a missing include dir fails the load")
             .to_string();
         assert!(e.contains("--include-dir"), "{e}");

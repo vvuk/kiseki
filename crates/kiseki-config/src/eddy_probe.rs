@@ -152,8 +152,8 @@ impl Default for CalibrateConfig {
 /// Why there is no usable calibration.
 #[derive(Clone, Debug, PartialEq)]
 pub enum CalibrationProblem {
-    /// None is saved, or the saved one was skipped (its `depends-on` does
-    /// not hold: a warning of the load).
+    /// There is none, or it was skipped (its `depends-on` does not hold: a
+    /// warning of the load), or an overlay took it away.
     Missing,
     /// It was made with other chip settings.
     Mismatch {
@@ -161,6 +161,8 @@ pub enum CalibrationProblem {
         saved: String,
         /// The config's.
         config: String,
+        /// Where the calibration is written.
+        origin: Origin,
     },
 }
 
@@ -681,8 +683,9 @@ fn nums(ctx: &mut Ctx<'_>, c: &KdlNode, n: Option<usize>) -> Option<Vec<f64>> {
 }
 
 /// A probe's `calibration` block (saved data, written by the calibration
-/// run): the map, or `None` after an error.
-fn calibration_node(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<FreqMap> {
+/// run): the map, `Some(None)` without a block (not calibrated, whatever
+/// a lower layer has), or `None` after an error.
+fn calibration_node(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<Option<FreqMap>> {
     if node.entries().iter().any(|e| e.name().is_none()) {
         ctx.err_help(
             node.span().offset(),
@@ -692,6 +695,9 @@ fn calibration_node(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<FreqMap> {
         return None;
     }
     shape(ctx, node, 0, &[], true);
+    if node.children().is_none() {
+        return Some(None);
+    }
     let mut settings = None;
     let (mut fr, mut hr, mut co, mut rms, mut mr) = (None, None, None, None, None);
     let mut pts = Vec::new();
@@ -755,7 +761,7 @@ fn calibration_node(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<FreqMap> {
         }
         prev = v;
     }
-    Some(m)
+    Some(Some(m))
 }
 
 // ------------------------------------------------------------------ raw
@@ -789,8 +795,9 @@ pub(crate) struct RawEddyProbe {
     safe_start: f64,
     max_approach: Option<f64>,
     calibration_xy: Option<(f64, f64)>,
-    /// The saved calibration (`calibration { ... }`, from the saved data).
-    calibration: Option<FreqMap>,
+    /// The calibration (`calibration { ... }`, from the saved data or an
+    /// overlay), and where it is written.
+    calibration: Option<(FreqMap, Origin)>,
     /// The chip settings as written ([`EddyProbeConfig::chip_settings`]).
     chip_settings: Vec<String>,
     calibrate: CalibrateConfig,
@@ -949,8 +956,12 @@ fn eddy_probe_node(
         // none, `apply_child` refuses it there).
         if c.name().value() == "calibration" {
             if !bus_only {
-                p.calibration = calibration_node(ctx, c);
-                ok &= p.calibration.is_some();
+                match calibration_node(ctx, c) {
+                    Some(m) => {
+                        p.calibration = m.map(|m| (m, ctx.origin(c.span().offset())));
+                    }
+                    None => ok = false,
+                }
             }
             continue;
         }
@@ -1555,36 +1566,35 @@ pub(crate) fn resolve(
         if p.calibration_xy.0.is_nan() {
             // Filled from the Z homing `xy-position` by the caller.
         }
-        take_calibration(&mut p, r.calibration.take(), saved_data, warnings);
+        take_calibration(&mut p, r.calibration.take(), warnings);
         old_calibration_file(&p, config_file, saved_data, warnings);
         out = Some(p);
     }
     out
 }
 
-/// The saved calibration `m` into `p` when it was made with `p`'s chip
+/// The calibration `m`, with its place, into `p` when it was made with `p`'s chip
 /// settings; else a warning, and Z homing is refused until it is re-run.
 fn take_calibration(
     p: &mut EddyProbeConfig,
-    m: Option<FreqMap>,
-    saved_data: &Path,
+    m: Option<(FreqMap, Origin)>,
     warnings: &mut Vec<Diagnostic>,
 ) {
-    let Some(m) = m else {
+    let Some((m, origin)) = m else {
         return;
     };
     if m.settings != p.settings() {
-        warnings.push(p.origin.diag(
+        warnings.push(origin.diag(
             format!(
-                "eddy probe `{}`: the calibration in {} was made with other chip settings; Z homing is refused until it is re-run",
-                p.name,
-                saved_data.display()
+                "eddy probe `{}`: the calibration at {origin} was made with other chip settings; Z homing is refused until it is re-run",
+                p.name
             ),
             Some(format!("saved: {}\nconfig: {}", m.settings, p.settings())),
         ));
         p.calibration_problem = Some(CalibrationProblem::Mismatch {
             saved: m.settings,
             config: p.settings(),
+            origin,
         });
     } else {
         p.calibration = Some(m);

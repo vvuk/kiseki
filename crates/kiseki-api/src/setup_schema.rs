@@ -83,6 +83,10 @@ pub struct SchemaNode {
     /// It also takes children the schema does not list (a plugin's own
     /// settings, from its manifest).
     pub open: bool,
+    /// An overlay may change it, with everything in it. Sent only when
+    /// true.
+    #[serde(skip_serializing_if = "std::ops::Not::not", default)]
+    pub overridable: bool,
 }
 
 /// One argument, property or value child.
@@ -124,6 +128,10 @@ pub struct Field {
     /// How often a value child may appear (`single` for arguments and
     /// properties).
     pub repeat: Repeat,
+    /// An overlay may change this property or value child. Sent only when
+    /// true.
+    #[serde(skip_serializing_if = "std::ops::Not::not", default)]
+    pub overridable: bool,
 }
 
 /// Parameters of `setup.board_resources`.

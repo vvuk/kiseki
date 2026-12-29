@@ -320,6 +320,8 @@ remove stepper "z3"
   earlier one whole (a `pull=` not written again is gone). A child with a
   block (`homing {}`, `retraction {}`, `firmware {}`, `calibrate {}`,
   `runaway {}`) merges recursively.
+* An eddy probe's `calibration` never merges, since its values belong to
+  one measurement. Written again, it replaces the earlier one whole.
 * Keyed children are identified by their first argument as well: a
   device's `jumper`, a `stepper-mirror`'s `stepper`, a `z-tilt` `pivot`,
   a macro's `param`, a `resonance-test`'s `accel`. A plugin's options are
@@ -430,9 +432,11 @@ include it:
   the values it names. Otherwise the whole block (its properties too) is
   skipped with a warning at the `depends-on` line (with a did-you-mean
   for a misspelt type or name, or the value found), and the result so far
-  stays as it was. A skipped block stays in the file; a skipped
-  calibration leaves the defaults in force (a skipped eddy calibration:
-  the probe is not calibrated, Z homing refuses).
+  stays as it was. A skipped block stays in the file. A skipped
+  calibration leaves the value of a lower layer in force, or the default.
+  An eddy probe without a calibration in a lower layer is then not
+  calibrated, and homing Z with it is refused. In an overlay a skipped
+  eddy calibration has a further effect ("Overlays" below).
 * `<path>` is always the full path from the top, type and key pairs:
   `depends-on toolhead "t0" extruder`, `depends-on device "main" jumper
   "X-DIAG"`, also inside a nested block. A word after a named type (or a
@@ -1977,10 +1981,14 @@ config writes, as merged: change one and the block is skipped with a
 warning (not calibrated, Z homing refuses until the run is repeated). The
 `settings` line records all of them with their defaults and a board
 probe's values (`from=`); a calibration whose `settings` differ from the
-config's is not used either, with a warning naming both. Missing means
-not calibrated; a damaged block (a value missing or not a number, a map
-that is not monotonic) is a load error at its line. The `point`s are a
-list (a layer's set replaces the one below). The former
+config's is not used either, with a warning at its line naming both.
+
+A `calibration` replaces one from a lower layer whole. Without a block it
+means that the probe is not calibrated, as when there is none. A damaged
+block is a load error at its line: a value missing or not a number, a map
+that is not monotonic. An empty block has every value missing.
+
+The former
 `<stem>.eddy-probe.kdl` file and the `calibration "<file>"` option are
 gone (K-864): the option is an error, and an old file beside the config
 gets a warning that it is no longer read; calibrate again.
@@ -2695,6 +2703,81 @@ value must be exactly one KDL value (no comment, `;`, line continuation
 or second entry after it). The text must parse before the edits and
 after each one, or the edits are refused as a whole (`bad-request`).
 
+## Overlays
+
+Some settings depend on what is on the printer at the moment, such as the
+build plate. An *overlay* is a named set of settings on top of the config.
+This section assumes the layering rules under "Board and include search"
+above.
+
+```kdl
+overlay "plate-smooth" {
+    alias "Smooth PEI Plate"
+    eddy-probe "probe" { calibration; }
+}
+```
+
+An overlay holds `alias` lines and top-level nodes of the config, written
+as an including file writes them, with only the values that change. The
+config is loaded as if the `overlay` nodes were not there;
+`ks-printer check --overlay` applies them. A running printer cannot load
+one.
+
+**Names.** An alias is another name for the overlay, for example the name
+the slicer uses. The names and aliases of all overlays must differ from
+each other, without regard to case, so an alias cannot repeat its own
+overlay's name either. A name or alias is not empty and has no `*`, no
+control characters and no spaces around it. `saved-data` is reserved. A config has at most 64
+overlays.
+
+**What an overlay can set.** Only settings marked *overridable* in the
+schema ("The schema" below). Anything else is an error when the config
+loads, at its file and line, whether or not the overlay is used.
+
+| setting | in an overlay |
+|---|---|
+| `eddy-probe` `calibration` | The calibration of the probe for this plate. Without a block (`calibration;`) the probe is not calibrated, and homing Z with it is refused. |
+
+The node that holds the setting must be in the config: an overlay cannot
+add one. `remove` is refused inside an overlay.
+
+**Several blocks of one name.** An overlay may be written in several
+places, for example in an included file and in the file that includes it.
+The name must then be spelled the same. The blocks are kept apart and
+applied one after another, in the order of the files. `remove overlay
+"<name>"` removes all blocks written before it.
+
+**`depends-on`** inside a node of an overlay is checked when the overlay
+is applied, against the config with the overlays before it. When it does
+not hold, only the block it stands in is skipped.
+
+A skipped block that holds a `calibration` also takes the calibration
+below it out of force: that one belongs to another plate, and homing Z
+with it could drive the nozzle into the bed. The probe is then not
+calibrated, unless a block applied later brings a calibration that fits.
+The warning says so. It makes no difference whether the `depends-on`
+stands in the `eddy-probe` block or in the `calibration` itself.
+
+**Order.** Overlays apply after the config, its includes and its saved
+data, in the order they are asked for. Of two that set the same value, the
+later one wins. A `calibration` with a block after a `calibration` without
+one gives a calibrated probe. The saved data itself takes no `overlay`
+nodes.
+
+**Checks.** When the config loads, each overlay is applied alone and the
+whole result is checked like any config. An error or a warning that the
+config does not have by itself starts with the overlay's name. Firmware
+builds do not read overlays, and overlays change no image.
+
+`ks-printer check` lists the overlays. `--overlay <name>`, which may be
+repeated, checks the config with those overlays, in that order. With
+`--effective` it prints that config. `--effective` alone prints the
+`overlay` nodes as written, at the end of the text.
+
+In the code, `PrinterConfig::with_overlays` gives the config with a list
+of overlays. It computes from the config as it was loaded and leaves that
+unchanged (`crates/kiseki-config/src/overlay.rs`).
+
 ## The schema
 
 The vocabulary of this format is also kept as data, in the schema files
@@ -2702,8 +2785,10 @@ The vocabulary of this format is also kept as data, in the schema files
 is described in `crates/kiseki-kdl/src/schema.rs`). Each node type has
 its parent, how often it may appear, one line of help, a link to its
 section here, its arguments, properties and value children with type,
-unit, default, allowed words and range, and an example. The Setup web
-page builds its forms, tree and catalogue from it (API method
+unit, default, allowed words and range, and an example.
+`overridable=#true` on a node, a property or a value marks what an overlay
+may set ("Overlays" above); on a node it covers everything in it. The Setup
+web page builds its forms, tree and catalogue from it (API method
 `setup.schema`).
 
 The parser stays the authority; the schema is the guidance. Tests in
@@ -2711,7 +2796,8 @@ The parser stays the authority; the schema is the guidance. Tests in
 of the configs in `configs/` is in the schema; while those configs and a
 document built from every example load, the parser's checks record the
 properties, argument counts, children and enum words they allow at each
-node path, and these must equal the schema's; every example reaches the
+node path, and these must equal the schema's; every setting marked
+overridable is one the parser knows; every example reaches the
 parser without a vocabulary error; `repeat` equals the merge rules; and
 every doc link names a heading that exists. Help text and units are not
 machine-checked. A change to the vocabulary changes the schema in the

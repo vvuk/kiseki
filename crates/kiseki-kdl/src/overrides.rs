@@ -79,6 +79,15 @@ impl Overrides {
         }
     }
 
+    /// The same drafts and [`Limits`] with nothing counted yet: for a
+    /// further check in one load, which reads the same files again.
+    pub fn recounted(&self) -> Self {
+        Overrides {
+            files: self.files.clone(),
+            ..self.renewed()
+        }
+    }
+
     /// Whether there are none.
     pub fn is_empty(&self) -> bool {
         self.files.is_empty()

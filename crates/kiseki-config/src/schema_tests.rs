@@ -60,6 +60,9 @@ fn opts() -> LoadOptions {
 /// Load `path` with the recorder on; the diagnostics (errors and
 /// warnings) and the recording of the printer config files.
 fn record(paths: &[PathBuf]) -> (Vec<kiseki_kdl::Diagnostic>, recorder::Recording) {
+    // Read the schema's marks first: the recorder would take its files for
+    // printer configs.
+    crate::overlay::marks().unwrap();
     recorder::start();
     let mut diags = Vec::new();
     for p in paths {
@@ -171,6 +174,30 @@ fn children_follow_the_parser() {
     }
     let _ = std::fs::remove_dir_all(p.parent().unwrap());
     fail("children against the parser", &out);
+}
+
+/// Every `overridable` mark is on a setting the parser knows, and a mark on
+/// one it does not know is found.
+#[test]
+fn marks_name_settings_of_the_parser() {
+    let mut s = schema();
+    let p = fixture("marks", &check::fixture(&s, true));
+    let (_, rec) = record(std::slice::from_ref(&p));
+    let _ = std::fs::remove_dir_all(p.parent().unwrap());
+    assert_eq!(s.overridable(), ["eddy-probe/calibration"]);
+    fail("overridable marks", &check::marks(&s, &rec));
+    let i = s.nodes.iter().position(|n| n.path() == "eddy-probe");
+    let n = &mut s.nodes[i.unwrap()];
+    let mut f = n.values[0].clone();
+    f.overridable = true;
+    n.values.push(f.clone());
+    f.name = "no-such-setting".into();
+    n.values.push(f.clone());
+    n.props.push(f);
+    let bad = check::marks(&s, &rec);
+    assert_eq!(bad.len(), 2, "{bad:?}");
+    assert!(bad[0].contains("`eddy-probe/no-such-setting`"), "{bad:?}");
+    assert!(bad[1].contains("`eddy-probe/no-such-setting=`"), "{bad:?}");
 }
 
 /// `repeat` equals the merge rule of every parent and child.

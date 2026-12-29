@@ -67,6 +67,7 @@ fn field(f: &Field) -> api::Field {
         count: f.count,
         many: f.many,
         repeat: repeat(f.repeat),
+        overridable: f.overridable,
     }
 }
 
@@ -84,6 +85,7 @@ fn node(s: &Schema, n: &SchemaNode) -> api::SchemaNode {
         example: n.example.clone(),
         required: n.required,
         open: n.open,
+        overridable: n.overridable,
     }
 }
 

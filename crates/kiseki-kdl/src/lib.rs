@@ -50,7 +50,7 @@ pub use overrides::{Limits, Overrides, normalize as normalize_path};
 // ------------------------------------------------------------------ errors
 
 /// One problem in a file.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Diagnostic {
     /// The file the problem is in.
     pub file: PathBuf,
@@ -230,7 +230,7 @@ impl Spots {
             self.values.push((
                 key,
                 ctx.origin(offset),
-                (ctx.trace.rank(ctx.file_index(offset)), offset),
+                (ctx.trace.rank(ctx.file_index(offset), offset), offset),
             ));
         }
     }
@@ -436,6 +436,15 @@ impl<'s> Ctx<'s> {
             errors: Vec::new(),
             warnings: Vec::new(),
             trace: merge::Trace::default(),
+        }
+    }
+
+    /// The same sources and what a merge left, with no diagnostics: for
+    /// layering more on a merged tree.
+    pub fn fork(&self) -> Ctx<'static> {
+        Ctx {
+            trace: self.trace.clone(),
+            ..Ctx::with_map(self.source_map())
         }
     }
 

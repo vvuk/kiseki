@@ -410,6 +410,10 @@ pub struct CheckArgs {
     /// wrote it. The check's warnings and errors go to standard error.
     #[arg(long)]
     pub effective: bool,
+    /// Check it with this overlay applied (its name or an alias). May be
+    /// repeated: they are applied in the order given, a later one winning.
+    #[arg(long, value_name = "NAME")]
+    pub overlay: Vec<String>,
 }
 
 /// What `run` and `exec` share.

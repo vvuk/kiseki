@@ -18,11 +18,16 @@
 //!   it replaces the earlier one whole;
 //! * a **kind** child type (a heater's `control`): one written with another
 //!   first argument replaces the earlier one whole, the same kind merges;
+//! * a **replaced** child type (an eddy probe's `calibration`): one written
+//!   again replaces the earlier one whole, with a block or without;
 //! * a **list** child type (`point`): the layer's set replaces the set
 //!   below;
 //! * a **whole** top-level type (`gcode-macro`) never merges: one written
 //!   again replaces the earlier one whole, or, with the type's stacking
 //!   property (`rename-previous=`), goes after it and both stay;
+//! * an **opaque** top-level type (`overlay`) is not merged at all: every
+//!   block written stays, in order and with its content untouched
+//!   (`depends-on` lines included), for its reader to apply later;
 //! * `remove <type> [<key>]` at any depth removes a node from the result so
 //!   far (an error if there is none; a warning if this same file defined
 //!   it); a definition after a `remove` defines the node anew;
@@ -34,7 +39,9 @@
 //!   block is skipped with a warning unless the node at `<path>` (the full
 //!   path from the top, type and key pairs) exists in the result so far,
 //!   with the values named in the optional child block; the line itself
-//!   is removed ([`guard`], `docs/config.md` "depends-on").
+//!   is removed ([`guard`], `docs/config.md` "depends-on"). In a block of
+//!   an overlay ([`MergeRules::overlay`]) a skip also takes the replaced
+//!   children it holds out of the result ([`unset_skipped`]).
 //!
 //! The rule tables ([`MergeRules`]) name each format's keyed, list and kind
 //! children; every other child type appears at most once.
@@ -67,11 +74,25 @@ pub struct MergeRules {
     /// replaces the earlier child whole, one that writes the same kind (or
     /// none) merges into it.
     pub kinds: &'static [(&'static str, &'static str)],
+    /// `(parent type, child type, what is the case without it)` of children
+    /// whose values belong together: one written again replaces the earlier
+    /// one whole, and without a block it means that there is none. The text
+    /// completes the warning of a skipped overlay block ("the probe is not
+    /// calibrated").
+    pub replaced: &'static [(&'static str, &'static str, &'static str)],
     /// `(type, property)` of named top-level types that never merge: a
     /// node written again replaces the earlier ones of its name whole.
     /// With the property it is stacked: added after them, and the typed
     /// parse reads all of them, in order.
     pub whole: &'static [(&'static str, &'static str)],
+    /// Named top-level types (also in `top_named`) whose blocks are kept
+    /// one by one, in order, their content untouched. `remove` takes out
+    /// all blocks of a name.
+    pub opaque: &'static [&'static str],
+    /// The layer is one block of an overlay, not a file. A `replaced` child
+    /// in a skipped block then takes the one below out of force, and the
+    /// layer ranks by its own nodes ([`Trace::rank`]), not by its file.
+    pub overlay: bool,
 }
 
 impl MergeRules {
@@ -92,15 +113,26 @@ impl MergeRules {
             ChildKind::Single
         }
     }
+
+    /// Of a [`Self::replaced`] child: what is the case without it.
+    fn without(&self, parent: &str, child: &str) -> Option<&'static str> {
+        self.replaced
+            .iter()
+            .find(|r| r.0 == parent && r.1 == child)
+            .map(|r| r.2)
+    }
 }
 
 /// What a merge leaves in its [`Ctx`] for the typed parse and the checks
 /// after it: diagnostics about a merged node then point at the file that
 /// wrote the value ([`crate::Spots`], [`Ctx::missing_at`]).
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Trace {
     /// The file index of each layer, in merge order.
     layers: Vec<usize>,
+    /// The span (start, end) of each node of the overlay blocks applied
+    /// after the layers, in order.
+    overlays: Vec<(usize, usize)>,
     /// `(parent node offset, child type, offset of the remove, name of a
     /// keyed child)`.
     removed: Vec<(usize, String, usize, Option<KdlValue>)>,
@@ -109,10 +141,15 @@ pub(crate) struct Trace {
 }
 
 impl Trace {
-    /// The rank of file `index` in merge order (later layers higher; 0
-    /// when no merge ran).
-    pub(crate) fn rank(&self, index: usize) -> usize {
-        self.layers.iter().rposition(|&i| i == index).unwrap_or(0)
+    /// The rank in merge order of what is at `offset`, in file `index`
+    /// (later layers higher, overlay blocks above all files; 0 when no
+    /// merge ran).
+    pub(crate) fn rank(&self, index: usize, offset: usize) -> usize {
+        let block = |s: &(usize, usize)| (s.0..s.1).contains(&offset);
+        match self.overlays.iter().rposition(block) {
+            Some(i) => self.layers.len() + i,
+            None => self.layers.iter().rposition(|&i| i == index).unwrap_or(0),
+        }
     }
 
     /// The last `remove <child>` that took a node out of the node at
@@ -159,7 +196,13 @@ pub fn merge_layer(
     layer: Vec<KdlNode>,
     below: &str,
 ) {
-    if let Some(n) = layer.first() {
+    if rules.overlay {
+        let spans = layer.iter().map(|n| {
+            let at = n.span().offset();
+            (at, at + n.span().len())
+        });
+        ctx.trace.overlays.extend(spans);
+    } else if let Some(n) = layer.first() {
         let i = ctx.file_index(n.span().offset());
         ctx.trace.layers.push(i);
     }
@@ -252,8 +295,23 @@ fn merge_children(
             );
             continue;
         }
-        if !guard(ctx, rules, &mut node, parent.is_empty(), result, up) {
+        if parent.is_empty() && rules.opaque.contains(&ty.as_str()) {
+            let key = first_arg(&node);
+            if key.is_some() {
+                let created = !result.iter().any(|n| matches(n, &ty, key.as_ref()));
+                let id = (ty, key);
+                if !written.iter().any(|w| w.0 == parent_off && w.1 == id) {
+                    written.push((parent_off, id, created));
+                }
+            }
+            result.push(node);
+            continue;
+        }
+        if !guard(ctx, rules, &mut node, parent, result, up) {
             check_discarded(ctx, &node);
+            if rules.overlay {
+                unset_skipped(rules, parent, result, &node);
+            }
             continue;
         }
         let kind = rules.kind(parent, &ty);
@@ -283,7 +341,9 @@ fn merge_children(
         };
         let id = (ty, key);
         let pos = result.iter().position(|n| matches(n, &id.0, id.1.as_ref()));
-        // Another kind: nothing of the earlier one stays.
+        // Another kind, or a child replaced whole: nothing of the earlier
+        // one stays.
+        let replaces = rules.without(parent, &id.0).is_some();
         let other_kind = pos.is_some_and(|i| {
             rules.kinds.contains(&(parent, id.0.as_str()))
                 && first_arg(&node).is_some_and(|k| first_arg(&result[i]).is_some_and(|o| o != k))
@@ -312,7 +372,7 @@ fn merge_children(
         }
         match pos {
             None => push_fresh(ctx, rules, result, node, below, written, up),
-            Some(i) if other_kind => {
+            Some(i) if other_kind || replaces => {
                 check_discarded(ctx, &result[i]);
                 result.remove(i);
                 push_fresh(ctx, rules, result, node, below, written, up);
@@ -725,12 +785,13 @@ type Step = (String, Option<KdlValue>);
 /// does not hold (a warning) or is malformed (an error). A top-level
 /// block left empty is dropped (the node merges as one written without a
 /// block); below, an empty block stays (without it the node would be a
-/// leaf that replaces the one below whole).
+/// leaf that replaces the one below whole). `parent` is the type of the
+/// node's parent (`""` at the top level).
 fn guard(
     ctx: &mut Ctx<'_>,
     rules: &MergeRules,
     node: &mut KdlNode,
-    top: bool,
+    parent: &str,
     cur: &[KdlNode],
     up: Option<&Up<'_>>,
 ) -> bool {
@@ -745,7 +806,7 @@ fn guard(
         .partition(|n| n.name().value() == DEPENDS_ON);
     let empty = rest.is_empty();
     *c.nodes_mut() = rest;
-    if empty && top {
+    if empty && parent.is_empty() {
         *node.children_mut() = None;
     }
     let block = what(node.name().value(), first_arg(node).as_ref());
@@ -756,6 +817,19 @@ fn guard(
         u = x.up;
     }
     levels.reverse();
+    // What the skip of an overlay's block takes out of force.
+    let mut lost = Vec::new();
+    if rules.overlay {
+        unset_by(rules, parent, node, &mut lost);
+    }
+    let (lost, unless) = if lost.is_empty() {
+        (String::new(), "")
+    } else {
+        (
+            format!("; {}", lost.join(", ")),
+            ". What a lower layer has does not count in its place; a block applied later can set it",
+        )
+    };
     for d in &deps {
         let Some(path) = dep_path(ctx, rules, d) else {
             return false;
@@ -771,10 +845,10 @@ fn guard(
                 ctx.warn(
                     off,
                     format!(
-                        "skipped this `{block}` block: it depends on `{shown}`, which is not defined at this point"
+                        "skipped this `{block}` block: it depends on `{shown}`, which is not defined at this point{lost}"
                     ),
                     Some(format!(
-                        "{dym}a node is defined at this point when a lower layer (an included file; for saved data, the config) or this file above defines it; one a later include defines is not there yet. The block stays in the file, unused"
+                        "{dym}a node is defined at this point when a lower layer (an included file; for saved data, the config) or this file above defines it; one a later include defines is not there yet. The block stays in the file, unused{unless}"
                     )),
                 );
                 return false;
@@ -785,11 +859,11 @@ fn guard(
                     ctx.warn(
                         off,
                         format!(
-                            "skipped this `{block}` block: it depends on `{shown}` with {diff}"
+                            "skipped this `{block}` block: it depends on `{shown}` with {diff}{lost}"
                         ),
-                        Some(
-                            "the block was made for other values (a saved result: run it again with these values, or put the values back). The block stays in the file, unused",
-                        ),
+                        Some(format!(
+                            "the block was made for other values (a saved result: run it again with these values, or put the values back). The block stays in the file, unused{unless}"
+                        )),
                     );
                     return false;
                 }
@@ -797,6 +871,56 @@ fn guard(
         }
     }
     true
+}
+
+/// What is the case without the `replaced` children in `node`, a child of
+/// a `parent`, into `out`.
+fn unset_by(rules: &MergeRules, parent: &str, node: &KdlNode, out: &mut Vec<&'static str>) {
+    let ty = node.name().value();
+    if let Some(w) = rules.without(parent, ty) {
+        if !out.contains(&w) {
+            out.push(w);
+        }
+        return;
+    }
+    for c in node.children().map_or(&[][..], |c| c.nodes()) {
+        unset_by(rules, ty, c, out);
+    }
+}
+
+/// An overlay's block `skipped`, a child of a `parent`, does not apply: it
+/// was to replace each `replaced` child it holds, so the one in `result` is
+/// not the right one either. It becomes the child without a block, at the
+/// skipped one's place in its file. Nothing is added to `result`.
+fn unset_skipped(rules: &MergeRules, parent: &str, result: &mut [KdlNode], skipped: &KdlNode) {
+    let ty = skipped.name().value();
+    if rules.without(parent, ty).is_some() {
+        if let Some(old) = result.iter_mut().find(|n| n.name().value() == ty) {
+            let mut none = skipped.clone();
+            none.entries_mut().clear();
+            *none.children_mut() = None;
+            *old = none;
+        }
+        return;
+    }
+    let key = match rules.kind(parent, ty) {
+        ChildKind::Single => None,
+        ChildKind::Keyed => match first_arg(skipped) {
+            Some(k) => Some(k),
+            None => return,
+        },
+        ChildKind::List => return,
+    };
+    let Some(below) = result
+        .iter_mut()
+        .find(|n| matches(n, ty, key.as_ref()))
+        .and_then(|n| n.children_mut().as_mut())
+    else {
+        return;
+    };
+    for c in skipped.children().map_or(&[][..], |c| c.nodes()) {
+        unset_skipped(rules, ty, below.nodes_mut(), c);
+    }
 }
 
 /// The path of a `depends-on` line: its arguments split into type and key
@@ -854,6 +978,14 @@ fn dep_path(ctx: &mut Ctx<'_>, rules: &MergeRules, d: &KdlNode) -> Option<Vec<St
             return None;
         };
         i += 1;
+        if parent.is_empty() && rules.opaque.contains(&ty.as_str()) {
+            ctx.err_help(
+                off,
+                format!("`depends-on` cannot name `{ty}`"),
+                Some("name a node of the config itself"),
+            );
+            return None;
+        }
         let key = if rules.kind(&parent, ty) == ChildKind::Keyed {
             let Some(k) = args.get(i) else {
                 ctx.err_help(
@@ -988,11 +1120,14 @@ mod tests {
     use std::path::Path;
 
     const RULES: MergeRules = MergeRules {
-        top_named: &["stepper", "heater", "device", "axis", "macro"],
+        top_named: &["stepper", "heater", "device", "axis", "macro", "set"],
         keyed: &[("device", "jumper"), ("z-tilt", "pivot")],
         lists: &[("z-tilt", "point")],
         kinds: &[("axis", "shape")],
         whole: &[("macro", "over")],
+        replaced: &[("axis", "map", "the axis has no map")],
+        opaque: &["set"],
+        overlay: false,
     };
 
     fn show_nodes(nodes: &[KdlNode]) -> String {
@@ -1019,6 +1154,11 @@ mod tests {
 
     /// Merge the files in order; returns the result and the context.
     fn run(files: &[&str]) -> (String, Ctx<'static>) {
+        run_with(files, usize::MAX)
+    }
+
+    /// [`run`], the files from `overlays` on being blocks of overlays.
+    fn run_with(files: &[&str], overlays: usize) -> (String, Ctx<'static>) {
         let mut map = SourceMap::new();
         let docs: Vec<_> = files
             .iter()
@@ -1030,9 +1170,13 @@ mod tests {
             .collect();
         let mut ctx = Ctx::with_map(map);
         let mut result = Vec::new();
-        for mut d in docs {
+        for (i, mut d) in docs.into_iter().enumerate() {
             let nodes = std::mem::take(d.nodes_mut());
-            merge_layer(&mut ctx, &RULES, &mut result, nodes, "the included files");
+            let rules = MergeRules {
+                overlay: i >= overlays,
+                ..RULES
+            };
+            merge_layer(&mut ctx, &rules, &mut result, nodes, "the included files");
         }
         (show_nodes(&result), ctx)
     }
@@ -1216,6 +1360,98 @@ mod tests {
             ]),
             format!("{two}; stepper \"s\" {{ k 1 }}")
         );
+    }
+
+    /// A replaced child never merges, in any layer.
+    #[test]
+    fn a_replaced_child_replaces_whole() {
+        let base = "axis \"x\" { map { a 1; b 2 }; max 3 }";
+        for (over, want) in [
+            ("map { a 5 }", "axis \"x\" { max 3; map { a 5 } }"),
+            ("map {}", "axis \"x\" { max 3; map {  } }"),
+            ("map", "axis \"x\" { max 3; map }"),
+            ("max 4", "axis \"x\" { map { a 1; b 2 }; max 4 }"),
+        ] {
+            assert_eq!(ok(&[base, &format!("axis \"x\" {{ {over} }}")]), want);
+        }
+        assert_eq!(
+            ok(&["axis \"x\" { map { a 1 }; map { b 2 } }"]),
+            "axis \"x\" { map { b 2 } }"
+        );
+    }
+
+    /// A skipped overlay block takes out the replaced child it holds,
+    /// wherever the guard stands, and nothing else; an ordinary layer's
+    /// takes out nothing.
+    #[test]
+    fn a_skipped_overlay_block_unsets() {
+        let base = "axis \"x\" { map { a 1 }; max 3 }; axis \"y\" { map { a 2 } }";
+        let y = "axis \"y\" { map { a 2 } }";
+        for over in [
+            "axis \"x\" { depends-on axis \"q\"; map { a 5 } }",
+            "axis \"x\" { map { depends-on axis \"q\"; a 5 } }",
+            "axis \"x\" { depends-on axis \"q\"; map }",
+            "axis \"x\" { depends-on axis \"x\" { max 4 }; map { a 5 } }",
+        ] {
+            let (r, ctx) = run_with(&[base, over], 1);
+            assert_eq!(r, format!("axis \"x\" {{ map; max 3 }}; {y}"), "{over}");
+            let w = &ctx.warnings;
+            assert_eq!(w.len(), 1, "{w:?}");
+            assert!(w[0].message.ends_with("; the axis has no map"), "{w:?}");
+            let (r, ctx) = run(&[base, over]);
+            assert_eq!(r, format!("axis \"x\" {{ map {{ a 1 }}; max 3 }}; {y}"));
+            assert!(!ctx.warnings[0].message.contains("no map"));
+            // A later block sets it again.
+            let (r, _) = run_with(&[base, over, "axis \"x\" { map { a 7 } }"], 1);
+            assert_eq!(r, format!("axis \"x\" {{ max 3; map {{ a 7 }} }}; {y}"));
+        }
+        // No such child in the block, and none below.
+        let (r, ctx) = run_with(&[base, "axis \"x\" { depends-on axis \"q\"; max 5 }"], 1);
+        assert_eq!(r, base);
+        assert!(!ctx.warnings[0].message.contains("no map"));
+        for none in ["axis \"x\" { max 3 }", "axis \"y\""] {
+            let (r, _) = run_with(
+                &[none, "axis \"x\" { depends-on axis \"q\"; map { a 5 } }"],
+                1,
+            );
+            assert_eq!(r, none);
+        }
+    }
+
+    /// An overlay ranks above every file by its own nodes; the rest of its
+    /// file keeps its rank.
+    #[test]
+    fn an_overlay_ranks_by_its_nodes() {
+        let block = "axis \"y\" {\n  map { a 5 }\n}";
+        let (_, mut ctx) = run_with(&["axis \"x\"; axis \"y\"", block], 1);
+        // As if the first file had written the block too, below another.
+        let (start, end) = ctx.trace.overlays[0];
+        assert!(end - start > block.find("a 5").unwrap(), "{start} {end}");
+        ctx.trace.layers = vec![7, 8];
+        assert_eq!(ctx.trace.rank(7, 0), 0);
+        assert_eq!(ctx.trace.rank(8, 0), 1);
+        assert_eq!(ctx.trace.rank(7, start + block.find("a 5").unwrap()), 2);
+    }
+
+    /// Blocks of an opaque type stay apart and unread, in the order
+    /// written; `remove` takes out all of a name.
+    #[test]
+    fn opaque_blocks_are_collected() {
+        let a = "axis \"x\"; set \"a\" { axis \"x\" { depends-on axis \"q\"; v 1 } }";
+        let b = "set \"b\"; set \"a\" { axis \"x\" { v 2 } }";
+        assert_eq!(
+            ok(&[a, b]),
+            "axis \"x\"; set \"a\" { axis \"x\" { depends-on \"axis\" \"q\"; v 1 } }; set \"b\"; set \"a\" { axis \"x\" { v 2 } }"
+        );
+        assert_eq!(ok(&[a, b, "remove set \"a\""]), "axis \"x\"; set \"b\"");
+        let e = errors(&[a, "remove set \"c\"", "remove set"]);
+        assert!(e[0].contains("cannot remove set \"c\""), "{e:?}");
+        assert!(e[1].contains("needs the name"), "{e:?}");
+        let (r, w) = warnings(&["axis \"x\"", "set \"a\"; remove set \"a\""]);
+        assert_eq!(r, "axis \"x\"");
+        assert!(w[0].0.contains("which this file defined above"), "{w:?}");
+        let e = errors(&["set \"a\"; axis \"x\" { depends-on set \"a\" }"]);
+        assert!(e[0].contains("cannot name `set`"), "{e:?}");
     }
 
     #[test]

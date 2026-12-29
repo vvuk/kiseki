@@ -368,6 +368,61 @@ fn exit_codes_of_check_run_print_exec_and_usage() {
     }
     std::fs::remove_file(&over).unwrap();
     std::fs::remove_file(&saved).unwrap();
+    // `check --overlay`: the overlays applied, in order; plain `check` lists
+    // them; an unknown name is an error.
+    let plates = tmp.0.join("plates.kdl");
+    std::fs::write(
+        &plates,
+        "format-version 1\ninclude \"ender3-skr-mini-test-fixture.kdl\"\noverlay \"smooth\" {\n    alias \"Smooth PEI\"\n    eddy-probe \"eddy\" { calibration; }\n}\noverlay \"rough\"\n",
+    )
+    .unwrap();
+    let includes = root().join("configs/printers");
+    for (extra, code, out, err) in [
+        (&[][..], 0, "overlay \"smooth\", alias \"Smooth PEI\" (", ""),
+        (
+            &["--overlay", "smooth pei", "--overlay", "rough"],
+            0,
+            "checked with overlays, in this order: smooth, rough",
+            "",
+        ),
+        (
+            &["--effective", "--overlay", "smooth"],
+            0,
+            "calibration  // plates.kdl:5",
+            "",
+        ),
+        (
+            &["--effective"],
+            0,
+            "overlay \"smooth\" {  // plates.kdl:3",
+            "",
+        ),
+        (&["--overlay", "smoth"], 1, "", "did you mean `smooth`?"),
+        (
+            &["--effective", "--overlay", "smoth"],
+            1,
+            "",
+            "did you mean `smooth`?",
+        ),
+    ] {
+        let mut args = vec![
+            "--board-dir",
+            boards,
+            "--include-dir",
+            includes.to_str().unwrap(),
+            "check",
+        ];
+        args.extend(extra);
+        let o = finish(Proc::new(&mut cmd_with(&plates, &tmp, &rt, &args)), 60);
+        assert_eq!(o.status.code(), Some(code), "{}", text(&o));
+        assert!(
+            String::from_utf8_lossy(&o.stdout).contains(out)
+                && String::from_utf8_lossy(&o.stderr).contains(err),
+            "{extra:?}: {}",
+            text(&o)
+        );
+    }
+    std::fs::remove_file(&plates).unwrap();
     // A macro body error is a config error with the body's line.
     let badm = tmp.0.join("badm.kdl");
     std::fs::write(

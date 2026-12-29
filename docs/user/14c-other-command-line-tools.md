@@ -66,7 +66,7 @@ experiments on the simulator.
 
 | command | does |
 |---|---|
-| `check` | Loads and checks the config and prints a summary, or its errors. Opens no device. With `--effective` it prints the merged config instead. |
+| `check` | Loads and checks the config and prints a summary, or its errors. Opens no device. With `--effective` it prints the merged config instead. `--overlay NAME` applies an overlay of the config first, and may be repeated. |
 | `run FILE` | Prints FILE as a job, with progress, and with pause, resume and cancel. `print` is another name for it. |
 | `exec LINE...` | Runs console lines in order, one per argument; `-` reads them from standard input. Stops at the first line that fails. |
 | `exec --file FILE [--stats]` | Runs the file's lines as console G-code, with lookahead across them and no job; `-` reads standard input. `--stats` adds motion statistics. |

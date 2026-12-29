@@ -776,7 +776,7 @@ How-to and flags: `docs/user/04-building-firmware.md`,
   in load order; only settings Kiseki marks as overridable. The saved
   data becomes the overlay `saved-data`, always loaded and first, and
   existing files are converted without asking. A calibration made with
-  other overlays loaded needs an explicit destination. Not built:
+  other overlays loaded needs an explicit destination. Partly built:
   `docs/proposals/config-overlays-proposal.md`.
 - `depends-on <path> [{ <values> }]`, in any layer of any file: the
   enclosing block (the node whose children include it) is skipped with

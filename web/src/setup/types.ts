@@ -254,6 +254,8 @@ export interface Field {
   many?: boolean;
   /** A value child that may repeat (`also-connector`). */
   repeat?: Repeat;
+  /** An overlay may change it; absent: no. */
+  overridable?: boolean;
   /** Page-side (`tidySchema`): a field the parser knows only to refuse
    *  it; shown only when the file has it. */
   hidden?: boolean;
@@ -276,6 +278,8 @@ export interface SchemaNode {
   required: boolean;
   /** Takes children the schema does not list (a plugin's settings). */
   open?: boolean;
+  /** An overlay may change it, with everything in it; absent: no. */
+  overridable?: boolean;
   /** Page-side (`tidySchema`): not offered to add (saved data a run
    *  writes, as `eddy-probe/calibration`). */
   hidden?: boolean;

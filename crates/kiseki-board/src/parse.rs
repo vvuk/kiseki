@@ -76,6 +76,9 @@ pub(crate) const MERGE_RULES: MergeRules = MergeRules {
     lists: &[],
     kinds: &[],
     whole: &[],
+    replaced: &[],
+    opaque: &[],
+    overlay: false,
 };
 
 /// A file's own lines, checked and taken out before the merge:

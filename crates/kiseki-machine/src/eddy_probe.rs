@@ -560,15 +560,16 @@ impl EddyProbeRt {
         let problem = match &p.calibration_problem {
             None => None,
             Some(kiseki_config::eddy_probe::CalibrationProblem::Missing) => Some(format!(
-                "not calibrated (no calibration of it in {}, or one skipped because the chip settings changed: see the config warnings): run `ks eddy start`",
+                "not calibrated (no calibration of it in the config or in {}, or one skipped because the chip settings changed: see the config warnings): run `ks eddy start`",
                 cfg.saved_data.display()
             )),
-            Some(kiseki_config::eddy_probe::CalibrationProblem::Mismatch { saved, config }) => {
-                Some(format!(
-                    "the calibration in {} was made with other chip settings (saved: {saved}; config: {config}): run `ks eddy start` again",
-                    cfg.saved_data.display()
-                ))
-            }
+            Some(kiseki_config::eddy_probe::CalibrationProblem::Mismatch {
+                saved,
+                config,
+                origin,
+            }) => Some(format!(
+                "the calibration at {origin} was made with other chip settings (saved: {saved}; config: {config}): run `ks eddy start` again"
+            )),
         };
         // The STM32F103 image with the accelerometer too shares their DMA
         // channels (K-553): the device says so, whatever the config.
