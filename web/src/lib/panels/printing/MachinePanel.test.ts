@@ -41,11 +41,12 @@ describe('machine panel', () => {
   // devices are from before it, and say so.
   it('marks the homed axes and devices as from before the operation under way', async () => {
     const p = await panel('machine', { ...daemon('printing'), machine: { ...(ALL.machine as object), age_s: 16 } as never });
-    expect(p.text('machine-old')).toMatch(/from before the operation under way \(16 s ago\)/);
+    for (const id of ['machine-homed', 'machine-devices']) expect(p.q(id)!.title).toMatch(/are from before it$/);
+    expect(p.q('machine-homed')!.querySelector<HTMLElement>('.ax')!.title).toMatch(/homed\n.*from before it$/);
     expect(p.q('machine-homed')!.classList.contains('old')).toBe(true);
     expect(p.q('machine-devices')!.classList.contains('old')).toBe(true);
     const q = await panel('machine', daemon('idle'));
-    expect(q.q('machine-old')).toBeNull();
+    expect(q.q('machine-homed')!.title).toBe('');
     expect(q.q('machine-homed')!.classList.contains('old')).toBe(false);
   });
 

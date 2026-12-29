@@ -230,11 +230,10 @@
   {:else if !mesh || !fig || !scale}
     <div class="cal-empty" data-testid="mesh-none">
       <p class="big">No bed mesh held</p>
-      <p class="hint">Measure mesh probes the bed at the config's mesh points and applies the result; until then moves are not corrected for the bed's shape.</p>
     </div>
   {:else}
     <div class="body">
-      <figure class="map" aria-labelledby={`${uid}-cap`}>
+      <figure class="map" aria-label="Bed mesh map">
         <div class="ylab m" aria-hidden="true"><span>Y {posMm(mesh.max[1])}</span><span>Y {posMm(mesh.min[1])}</span></div>
         <div
           class="grid"
@@ -281,7 +280,7 @@
           {/each}
         </div>
         <div class="xlab m" aria-hidden="true"><span>X {posMm(mesh.min[0])}</span><span>X {posMm(mesh.max[0])} mm</span></div>
-        <figcaption id={`${uid}-cap`} class="readout" class:m={!!shown} data-testid="mesh-readout">{shown ? pointLabel(shown) : 'Seen from above, front (min Y) at the bottom. Tap, hover or focus a point for its height.'}</figcaption>
+        <figcaption class="readout" class:m={!!shown} data-testid="mesh-readout">{shown ? pointLabel(shown) : ''}</figcaption>
       </figure>
 
       <div class="side">
@@ -408,9 +407,8 @@
           <div><dt>Mesh there</dt><dd data-testid="corr-mesh">{signedMm(correction.mesh)} mm</dd></div>
           <div><dt>Fade factor</dt><dd>{fmt(correction.fade, 2)}</dd></div>
           <div><dt>Logical Z</dt><dd>{fmt(correction.logical_z, 3)} mm</dd></div>
-          <div><dt>Motor Z</dt><dd data-testid="corr-motor">{fmt(correction.motor_z, 3)} mm</dd></div>
+          <div title="Motor Z = logical Z + mesh × fade: the motors follow the bed's height under the nozzle, fully below the fade start, not at all above its end"><dt>Motor Z</dt><dd data-testid="corr-motor">{fmt(correction.motor_z, 3)} mm</dd></div>
         </dl>
-        <p class="hint">Motor Z = logical Z + mesh × fade: the motors follow the bed's height under the nozzle, fully below the fade start, not at all above its end.</p>
       {:else}
         <p class="hint">{dash} No correction applied now (no mesh in force, or no machine).</p>
       {/if}

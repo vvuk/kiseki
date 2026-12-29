@@ -240,7 +240,6 @@
       {#if report?.output?.length}
         <pre class="out" data-testid="job-output">{report.output.join('\n')}</pre>
       {/if}
-      {#if job}<p class="hint">The running job's holds and output come with its report when it ends.</p>{/if}
     </div>
   {/if}
 

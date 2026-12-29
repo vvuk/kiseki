@@ -160,7 +160,6 @@
     {#if homed?.z}
       <p data-testid="lc-done">Done: Z is homed with the delay in force.</p>
       {#if delayWhy && !passingWhy(delayWhy)}<p class="muted" id={`${uid}-why`} data-testid="lc-why">{delayWhy}</p>{/if}
-      <p class="muted">Measuring again touches the bed several times: nozzle cold and clean, bed clean.</p>
       <div class="row">{@render measureButton('Measure again', false)}</div>
     {:else}
       <p>The delay changed, so Z is no longer homed.</p>

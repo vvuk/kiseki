@@ -39,7 +39,7 @@ describe('Toolhead panel', () => {
     expect(p.text('th-heater')).toMatch(/melt 201\.5/);
     expect(p.text('th-fan')).toMatch(/fan blower 50%/);
     expect(p.text('th-extruder')).toMatch(/extruder feed/);
-    expect(p.target.textContent).toMatch(/Needs heater melt at its min-extrude-temp.*now 201\.5/);
+    expect(p.q('extrude')!.title).toMatch(/Needs heater melt at its min-extrude-temp.*now 201\.5/);
   });
 
   it('an axis the config gives no homing has its Home button disabled with the reason; the others stay', async () => {
@@ -151,7 +151,6 @@ describe('Toolhead panel', () => {
     type(p.q<HTMLInputElement>('e-speed'), '4');
     p.click(p.q('extrude'));
     expect(p.sent('machine.jog').at(-1)!.params).toEqual({ e: 12, speed: 4 });
-    expect(p.target.textContent).toContain('min-extrude-temp');
     expect(p.text('endstops')).toBe('not read');
     p.click(p.q('endstops-read'));
     expect(p.sent('machine.endstops')).toHaveLength(1);

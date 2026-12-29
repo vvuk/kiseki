@@ -195,7 +195,7 @@
   // The fans' section: its heading, a row each, and the "Held on" line of
   // one linked to a heater (always, so the chart keeps its height).
   const fansH = $derived(fans.length ? 45 + fans.reduce((h, f) => h + (f.value.heater ? 82 : 56), 0) : 0);
-  const chartH = $derived(size.px.h ? Math.max(130, Math.min(320, Math.floor(size.px.h - 32 - 30 - 40 * rows - 80 - 34 * heaters.length - fansH - 44 - 40))) : 130);
+  const chartH = $derived(size.px.h ? Math.max(130, Math.min(320, Math.floor(size.px.h - 32 - 30 - 40 * rows - 56 - 34 * heaters.length - fansH - 44 - 40))) : 130);
   const miniRoom = $derived(size.px.h ? Math.min(260, Math.floor(size.px.h - 32 - 30 - 40 * rows - 44 - 20)) : 100);
   // No small chart in the top bar's popover (`popover` option).
   const miniFits = $derived(miniRoom >= 70 && options.popover !== true);
@@ -385,11 +385,10 @@
         <span class="grow"></span>
         <div class="seg" role="radiogroup" aria-label="Span">
           {#each SPANS as [s, label] (s)}
-            <button role="radio" aria-checked={span === s} title={s === 'job' ? (jobSpanWhy ?? 'Since the job started') : `The last ${label}`} onclick={() => setSpan(s)}>{label}</button>
+            <button role="radio" aria-checked={span === s} title={`${s === 'job' ? (jobSpanWhy ?? 'Since the job started') : `The last ${label}`}\n${sourceLine}`} onclick={() => setSpan(s)}>{label}</button>
           {/each}
         </div>
       </div>
-      <p class="hint" data-testid="chart-source">{sourceLine}</p>
     </div>
     {#if fans.length}
       <div class="sect" data-testid="temps-fans">

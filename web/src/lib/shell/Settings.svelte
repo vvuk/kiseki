@@ -13,12 +13,12 @@
   // this browser only (`prefs.svelte.ts`, `theme.svelte.ts`). A non-modal
   // box under the top bar and the banners (`Popout`): the page and the
   // emergency stop stay usable while it is open.
-  import { CONFIRM_LABELS, SLIDER_RELOCK_MS, type Prefs, type SliderLock, type TabsAt } from './prefs.svelte';
+  import { CONFIRM_LABELS, type Prefs, type SliderLock, type TabsAt } from './prefs.svelte';
   import { ACCENTS, ACCENT_NAMES, SCHEME_NAMES, type Density, type Motion, type SchemeChoice, type Theme } from '../theme.svelte';
   import type { LayoutStore } from '../panels/store.svelte';
   import Popout from './Popout.svelte';
   import LayoutFiles from '../panels/LayoutFiles.svelte';
-  import { clearHistory, HISTORY_MAX, readHistory } from '../panels/printing/console-history';
+  import { clearHistory, readHistory } from '../panels/printing/console-history';
 
   let {
     theme,
@@ -52,7 +52,7 @@
   <div class="set">
     <section>
       <h3>Ask before</h3>
-      <p class="hint">The first press turns the button into Confirm, with an X beside it to cancel; the second press acts (not within half a second, so a double click does nothing). Left alone it goes back after 10 s. The emergency stop never asks.</p>
+      <p class="hint">The emergency stop never asks.</p>
       {#each CONFIRM_LABELS as [k, label, where] (k)}
         <label class="tg">
           <input type="checkbox" checked={prefs.confirm(k)} onchange={(e) => prefs.setConfirm(k, (e.currentTarget as HTMLInputElement).checked)} data-testid={`confirm-${k}`} />
@@ -63,7 +63,7 @@
 
     <section>
       <h3>Touch slider lock</h3>
-      <p class="hint">A locked slider needs a tap on its lock first, so a stray touch does not change a fan or the speed; it locks again {SLIDER_RELOCK_MS / 1000} s after its last use.</p>
+      <p class="hint">A locked slider needs a tap on its lock first.</p>
       <div class="seg" role="radiogroup" aria-label="Touch slider lock">
         {#each LOCKS as [v, label] (v)}
           <button role="radio" aria-checked={prefs.sliderLock === v} onclick={() => prefs.setSliderLock(v)} data-testid={`lock-${v}`}>{label}</button>
@@ -114,7 +114,6 @@
           <span class="pv-track"><span></span></span>
         </div>
       </div>
-      <p class="hint">Changes show at once, on every tab. Heater, state and fault colours and the emergency stop keep their colours whatever the accent. On a touch screen controls stay 40 px high in either density.</p>
     </section>
 
     <section>
@@ -124,7 +123,6 @@
           <button role="radio" aria-checked={prefs.tabs === v} onclick={() => prefs.setTabs(v as TabsAt)} data-testid={`set-tabs-${v}`}>{label}</button>
         {/each}
       </div>
-      <p class="hint">Below 900 px the tabs are a bar at the bottom.</p>
     </section>
 
     <section data-testid="keyboard">
@@ -133,7 +131,7 @@
         <input type="checkbox" checked={prefs.shortcuts} onchange={(e) => prefs.setShortcuts((e.currentTarget as HTMLInputElement).checked)} data-testid="set-shortcuts" />
         <span><span class="what">Keyboard shortcuts</span><span class="where">Press ? for the list</span></span>
       </label>
-      <p class="hint">Keys go to tabs, edit mode, the settings and the console line; no shortcut acts on the printer (none stops, pauses, cancels, homes or heats). / only moves the typing into the console line, where Enter sends what you typed and Esc leaves. The monitor's keys work either way.</p>
+      <p class="hint">No shortcut acts on the printer.</p>
     </section>
 
     <section>
@@ -142,7 +140,6 @@
         <button class="lb" disabled={histCount === 0} onclick={clearHist} data-testid="set-clear-history">Clear the typed lines</button>
         <span class="hint" data-testid="history-count">{histCount === 0 ? 'None kept.' : `${histCount} kept in this browser.`}</span>
       </div>
-      <p class="hint">The Console keeps the last {HISTORY_MAX} lines typed here (up and down recall them), for every Console panel of this browser.</p>
     </section>
 
     {#if layouts}

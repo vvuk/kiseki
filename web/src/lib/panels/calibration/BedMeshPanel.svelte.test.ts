@@ -241,7 +241,7 @@ describe("the height map", () => {
     expect(p.text("mesh-readout")).toBe("X 110, Y 20: 0.000 mm");
     p.q("mesh-grid")!.dispatchEvent(new MouseEvent("mouseleave"));
     flushSync();
-    expect(p.text("mesh-readout")).toMatch(/^Seen from above/);
+    expect(p.text("mesh-readout")).toBe("");
     cells[0].focus();
     flushSync();
     expect(p.text("mesh-readout")).toBe("X 10, Y 120: +0.020 mm");
@@ -283,7 +283,6 @@ describe("the empty states", () => {
   it("no mesh held", async () => {
     const p = await rig({ ...idle, mesh: { mesh: null, age_s: 0 } as never });
     expect(p.text("mesh-none")).toMatch(/^No bed mesh held/);
-    expect(p.text("mesh-none")).toContain("Measure mesh probes the bed");
     expect(p.q("mesh-grid")).toBeNull();
     expect(p.q<HTMLButtonElement>("mesh-measure")!.disabled).toBe(false);
   });

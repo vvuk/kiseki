@@ -6,9 +6,9 @@
 │   flow          100 %  █████▉░░░░░░░░░░░░░  ││  ■ bed       39.6°     40°  ░░░░░░░░░   0% ││                         ✕ right.stl_id_2_c… │
 │   part fan        0 %  ░░░░░░░░░░░░░░░░░░░  ││                                            ││                                             │
 │                                             ││ 100│                                       ││                                             │
-│ Minus is closer to the bed. A job sets      ││    │                                       ││                                             │
-│ speed and flow to 100 % when it starts and  ││    │                                       ││                                             │
-│ ends.                                       ││    │                                       ││                                             │
+│                                             ││    │                                       ││                                             │
+│                                             ││    │                                       ││                                             │
+│                                             ││    │                                       ││                                             │
 │                                             ││    │                                       ││                                             │
 │                                             ││    │                                       ││                                             │
 │                                             ││    │                                       ││                                             │

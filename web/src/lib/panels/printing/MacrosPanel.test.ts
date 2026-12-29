@@ -186,7 +186,7 @@ describe('macros panel', () => {
     expect(p.actions()).toEqual([]);
     const q = await rig({ daemon: { ...(ALL.daemon as object), summary: 'printing' } as never });
     expect(q.q<HTMLButtonElement>('macro-PARK')!.disabled).toBe(false);
-    expect(q.text('macros-job')).toMatch(/allow-list/);
+    expect(q.q('macro-PARK')!.title).toMatch(/allow-list/);
   });
 
   it('advanced: hidden macros, descriptions and the line before it is sent', async () => {

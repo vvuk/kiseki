@@ -15,7 +15,7 @@
   // text), its default as the placeholder, required ones marked; Run
   // sends the console line `macroLine` builds (one `gcode.run`). During
   // a job a macro still runs, every line it yields through the job's
-  // allow-list (said in a line). Advanced: the hidden macros too, each
+  // allow-list (the buttons' tooltips say so). Advanced: the hidden macros too, each
   // macro's and parameter's description, the call line shown before it
   // is sent.
   import { onDestroy, tick } from 'svelte';
@@ -43,6 +43,8 @@
   const blocked = $derived(stateWhy(app));
   const why = $derived(reasons(blocked, summary).macro);
   const inJob = $derived(summary === 'printing' || summary === 'paused');
+  /** During a job each line goes through the job's allow-list. */
+  const jobNote = $derived(inJob ? '\nDuring a job it stops at a line that moves or waits (allow-list).' : '');
   const lockId = $derived(`${uid}-lock`);
 
   const shown = $derived(model.macros.filter((m) => m.visible || view === 'advanced'));
@@ -145,7 +147,6 @@
 <!-- tabindex: a click between the controls keeps the focus, and so Escape, here. -->
 <div class="pp macros" bind:this={box} tabindex="-1" onkeydown={key}>
   <LockLine reason={why} id={lockId} testid="macros-lock" />
-  {#if inJob && !why}<p class="hint" data-testid="macros-job" title="Each line a macro runs during the job goes through the job's allow-list: one that moves or waits is refused at that line.">During a job, a macro stops at a move or wait (allow-list).</p>{/if}
 
   {#if openMacro}
     {@const m = openMacro}
@@ -187,7 +188,7 @@
         {#if builtWhy}<p class="fielderr" id={`${uid}-err`} data-testid="macro-error">{builtWhy}</p>{/if}
         {#if view === 'advanced' && built && 'line' in built}<p class="line m" data-testid="macro-line"><span class="lbl">Sends</span> {built.line}</p>{/if}
         <div class="row">
-          <button class="btn sm primary" type="submit" disabled={why !== null || builtWhy !== null} aria-describedby={why ? lockId : builtWhy ? `${uid}-err` : undefined} data-testid="macro-run"><PlayIcon aria-hidden="true" />Run</button>
+          <button class="btn sm primary" type="submit" disabled={why !== null || builtWhy !== null} aria-describedby={why ? lockId : builtWhy ? `${uid}-err` : undefined} title={why ?? builtWhy ?? `Run ${m.name}${jobNote}`} data-testid="macro-run"><PlayIcon aria-hidden="true" />Run</button>
         </div>
       </form>
     </div>
@@ -209,7 +210,7 @@
                 data-macro={m.name}
                 disabled={why !== null}
                 aria-describedby={why ? lockId : undefined}
-                title={why ?? (m.description || (m.params.length ? `${m.name}: set its parameters` : `Run ${m.name}`))}
+                title={why ?? `${m.description || (m.params.length ? `${m.name}: set its parameters` : `Run ${m.name}`)}${jobNote}`}
                 onclick={(e) => void click(m, e)}
                 data-testid={`macro-${m.name}`}
                 >{m.name}{#if m.params.length}<SlidersIcon class="pmark" aria-label="has parameters" />{/if}</button

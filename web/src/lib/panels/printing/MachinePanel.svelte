@@ -56,7 +56,10 @@
   // The machine is busy with one operation (a job, a homing): its values,
   // the homed axes and the devices' links among them, are from before it.
   // Shown dimmed and said so, never as current fact.
+  const OLD = 'The machine is busy with one operation: the devices and homed axes are from before it';
   const old = $derived(machine != null && machine.age_s >= 1);
+  /** The same, after the tooltip of a value inside. */
+  const oldNote = $derived(old ? `\n${OLD}` : '');
 
   // What an abort does (`Machine::abort` and the `machine.abort` /
   // `heater.calibrate` docs): every case it ends; the main ones are in
@@ -156,7 +159,7 @@
 {/snippet}
 
 <Aside>
-  {#if machine && machine.age_s >= 1}<span title="The machine is busy with one operation; these values are from before it">values {fmt(machine.age_s, 0, 's')} old</span>{/if}
+  {#if machine && machine.age_s >= 1}<span title={OLD}>values {fmt(machine.age_s, 0, 's')} old</span>{/if}
 </Aside>
 
 <div class="pp mach" class:pop={inPopover}>
@@ -173,17 +176,16 @@
   {#if summary !== 'faulted' && machine?.idle_release_in_s != null}<p class="hint" data-testid="machine-idle" title="The printer config's idle-timeout: any command restarts it">Idle: motors released, heaters and fans off in {timeLeft(machine.idle_release_in_s) ?? dash}</p>{/if}
 
   <LockLine reason={blocked} id={lockId} testid="machine-lock" />
-  {#if old}<p class="hint" data-testid="machine-old">Devices and homed axes: from before the operation under way ({fmt(machine?.age_s, 0, 's')} ago).</p>{/if}
 
   {#if devices.length}
-    <ul class="devs" class:old aria-label="Devices" data-testid="machine-devices">
+    <ul class="devs" class:old title={old ? OLD : undefined} aria-label="Devices" data-testid="machine-devices">
       {#each devices as { name, value: d } (name)}
         <li class:down={d.link_failed != null} data-testid={`device-${name}`}>
           <i class="dot" aria-hidden="true"></i>
           <span class="dn">{name}</span>
           <span class="board">{d.board}</span>
           <span class="grow"></span>
-          <span class="link" title={d.link_failed ?? 'The link works'}>{d.link_failed ? `link failed: ${d.link_failed}` : d.drivers_unreleased ? 'releasing drivers' : 'link up'}</span>
+          <span class="link" title={`${d.link_failed ?? 'The link works'}${oldNote}`}>{d.link_failed ? `link failed: ${d.link_failed}` : d.drivers_unreleased ? 'releasing drivers' : 'link up'}</span>
         </li>
       {/each}
     </ul>
@@ -191,10 +193,10 @@
     <p class="hint">{summary === 'connecting' ? 'Bring-up is running.' : 'No devices reported.'}</p>
   {/if}
 
-  <div class="homed" class:old data-testid="machine-homed">
+  <div class="homed" class:old title={old ? OLD : undefined} data-testid="machine-homed">
     <span class="lbl">Homed</span>
     {#each ['x', 'y', 'z'] as const as a (a)}
-      <span class="ax" class:on={homed?.[a] === true} title={homed ? (homed[a] ? `${a.toUpperCase()} is homed` : `${a.toUpperCase()} is not homed`) : 'No toolhead'}>{a.toUpperCase()}</span>
+      <span class="ax" class:on={homed?.[a] === true} title={`${homed ? (homed[a] ? `${a.toUpperCase()} is homed` : `${a.toUpperCase()} is not homed`) : 'No toolhead'}${oldNote}`}>{a.toUpperCase()}</span>
     {/each}
     <span class="hint">{homed ? (homed.x && homed.y && homed.z ? 'all axes' : !homed.x && !homed.y && !homed.z ? 'none' : '') : machine ? '' : 'no machine'}</span>
   </div>

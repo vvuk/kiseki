@@ -1255,7 +1255,7 @@ impl Panel for TunePanel {
         4
     }
 
-    fn draw(&self, buf: &mut Buffer, area: Rect, cx: &Cx, view: View) {
+    fn draw(&self, buf: &mut Buffer, area: Rect, cx: &Cx, _view: View) {
         let th = cx.th;
         let w = area.width as usize;
         let bw = w.saturating_sub(2 + 10 + 10 + 2).max(4);
@@ -1308,14 +1308,6 @@ impl Panel for TunePanel {
                 },
             }
             v.push(Line::from(s));
-        }
-        if view == View::Zoomed {
-            v.push(Line::raw(""));
-            v.push(Line::styled(
-                "Minus is closer to the bed. A job sets speed and flow to 100 % when it starts \
-                 and ends.",
-                th.dim(),
-            ));
         }
         Paragraph::new(v)
             .wrap(Wrap { trim: false })

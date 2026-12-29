@@ -181,7 +181,6 @@ describe('resonance section', () => {
     expect(f).toContain('up to 6000 mm/s²');
     expect(f).toContain('-5.01 to +0.00 mm from 150.00 (a stop at any moment included)');
     expect(f).toContain('30.5 mm/s (a stop at any moment included)');
-    expect(p.text()).toContain('This check is good for 60 s');
     expect(p.q('measure-note-x')!.textContent).toContain('The toolhead will move back and forth along X for about 63 s');
     expect(p.q('measure-note-x')!.textContent).toContain('between X 145.0 and 150.0 mm');
     const m = p.b('measure-x')!;
@@ -277,10 +276,9 @@ describe('resonance section', () => {
     for (const e of events.slice(0, 3)) p.s.push({ topic: 'event', data: e });
     flushSync();
     expect(p.q('progress')!.textContent).toBe('X: 30 Hz');
-    const t = p.q('running')!.textContent!;
     expect(p.step()).toBe('Step 3 of 4: Measure X');
-    expect(t).toContain('Leaving this page does not stop the measurement.');
-    expect(t).toContain('If you stop it, the shaking will end within about 1.5 s, without a result, and the axis will stay where it is then.');
+    expect(p.b('abort')!.title).toContain('Leaving this page does not stop the measurement.');
+    expect(p.b('abort')!.title).toContain('The shaking ends within about 1.5 s, without a result, and the axis stays where it is then.');
     expect(p.b('abort')!.disabled).toBe(false);
     expect(p.b('estop')).toBeNull();
     p.b('abort')!.click();
@@ -579,6 +577,7 @@ describe('resonance section', () => {
     p.b('again-x')!.click();
     flushSync();
     expect(p.b('check-x')!.disabled).toBe(true);
+    expect(p.b('check-x')!.title).toContain('A print is running');
     p.axis('y');
     expect(p.b('check-y')!.disabled).toBe(true);
   });

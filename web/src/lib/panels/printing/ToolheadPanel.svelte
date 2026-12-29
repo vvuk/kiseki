@@ -51,6 +51,8 @@
   // A related object's config name (`heaters.melt` -> `melt`).
   const member = (id: string | null | undefined) => (id ? id.slice(id.indexOf('.') + 1) : null);
   const heaterName = $derived(member(toolhead?.heater));
+  /** What extruding needs (the config's rule; the daemon refuses below it). */
+  const hotText = $derived(`Needs ${heaterName ? `heater ${heaterName}` : 'the hotend'} at its min-extrude-temp or hotter${hotend ? `: now ${fmt(hotend.temp, 1, '°C')}` : ''}`);
   const jogging = $derived(app.isBusy('machine.jog'));
   const homing = $derived(app.isBusy('machine.home'));
 
@@ -210,8 +212,8 @@
         {#if speedWhy}<p class="fielderr" id={ids.speed} data-testid="jog-speed-err">{speedWhy}</p>{/if}
       {:else}
         <div class="er">
-          <button class="btn" disabled={jw('e') !== null} aria-describedby={described('e')} title={jw('e') ?? `Extrude ${eMm} mm (only when the hotend is hot enough)`} onclick={() => extrude(1)} data-testid="extrude">Extrude {eMm ?? dash} mm</button>
-          <button class="btn" disabled={jw('e') !== null} aria-describedby={described('e')} title={jw('e') ?? `Retract ${eMm} mm`} onclick={() => extrude(-1)} data-testid="retract">Retract {eMm ?? dash} mm</button>
+          <button class="btn" disabled={jw('e') !== null} aria-describedby={described('e')} title={jw('e') ?? `Extrude ${eMm} mm. ${hotText}`} onclick={() => extrude(1)} data-testid="extrude">Extrude {eMm ?? dash} mm</button>
+          <button class="btn" disabled={jw('e') !== null} aria-describedby={described('e')} title={jw('e') ?? `Retract ${eMm} mm. ${hotText}`} onclick={() => extrude(-1)} data-testid="retract">Retract {eMm ?? dash} mm</button>
         </div>
         {#if eFieldWhy && !why.move}<p class="fielderr" id={ids.e} data-testid="e-err">{eFieldWhy} (the advanced view's field)</p>{/if}
       {/if}
@@ -248,13 +250,10 @@
           aria-describedby={eFieldWhy ? ids.e : undefined}
           data-testid="e-speed"
         />
-        <button class="btn" disabled={jw('e') !== null} aria-describedby={described('e')} title={jw('e') ?? `Extrude ${eMm} mm`} onclick={() => extrude(1)} data-testid="extrude">Extrude {eMm ?? dash} mm</button>
-        <button class="btn" disabled={jw('e') !== null} aria-describedby={described('e')} title={jw('e') ?? `Retract ${eMm} mm`} onclick={() => extrude(-1)} data-testid="retract">Retract {eMm ?? dash} mm</button>
+        <button class="btn" disabled={jw('e') !== null} aria-describedby={described('e')} title={jw('e') ?? `Extrude ${eMm} mm. ${hotText}`} onclick={() => extrude(1)} data-testid="extrude">Extrude {eMm ?? dash} mm</button>
+        <button class="btn" disabled={jw('e') !== null} aria-describedby={described('e')} title={jw('e') ?? `Retract ${eMm} mm. ${hotText}`} onclick={() => extrude(-1)} data-testid="retract">Retract {eMm ?? dash} mm</button>
       </div>
       {#if eFieldWhy}<p class="fielderr" id={ids.e} data-testid="e-err">{eFieldWhy}</p>{/if}
-      <p class="hint">
-        Needs {heaterName ? `heater ${heaterName}` : 'the hotend'} at its min-extrude-temp or hotter (the config's; the daemon refuses below it){#if hotend}: now {fmt(hotend.temp, 1, '°C')}{/if}.
-      </p>
     </div>
     <dl class="kv">
       <div>

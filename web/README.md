@@ -314,8 +314,8 @@ The other panels there have the same style:
   placeholder, required ones marked; the line is built by `macroLine`,
   refused with the reason while a field does not parse. Runs during a
   job too (the daemon checks each line against the allow-list; the
-  panel says so). Advanced: hidden macros, descriptions, the line before
-  it is sent.
+  buttons' tooltips say so). Advanced: hidden macros, descriptions, the
+  line before it is sent.
 - `MachinePanel.svelte`: the summary and session in words, the fault
   reason, the devices (board, link), the homed axes; the actions, each
   with a tooltip saying what it does (or, when disabled, why): Recover (the

@@ -16,7 +16,7 @@
   import ConfigText from './ConfigText.svelte';
   import ResonancePlot from './ResonancePlot.svelte';
   import { hasMissing, plotModel, responseModel } from './resonance-plot';
-  import { AXES, CHECK_TTL_MS, GLIDE_MM, RAISE_BY, SWEEP_HZ, lastView, leftText, oneLeft, type Axis, type ResonanceView } from './resonance-view.svelte';
+  import { AXES, GLIDE_MM, RAISE_BY, SWEEP_HZ, lastView, leftText, oneLeft, type Axis, type ResonanceView } from './resonance-view.svelte';
   import Steps, { type Done } from './Steps.svelte';
 
   let { view }: { view: ResonanceView } = $props();
@@ -177,8 +177,7 @@
       </div>
     {/if}
     <div class="row">
-      <button class="btn primary big" data-testid={`check-${a}`} disabled={!free || blockedMeasure !== null || view.unavailableWhy(a) !== null || typeof p === 'string'} onclick={() => view.check(a)}>Check {U(a)}</button>
-      <span class="muted">Nothing will move: this only shows what the measurement will do.</span>
+      <button class="btn primary big" data-testid={`check-${a}`} disabled={!free || blockedMeasure !== null || view.unavailableWhy(a) !== null || typeof p === 'string'} title={measureWhy ?? (typeof p === 'string' ? p : null) ?? 'Nothing will move: this only shows what the measurement will do'} onclick={() => view.check(a)}>Check {U(a)}</button>
     </div>
     <details bind:open={rangeOpen} data-testid="range">
       <summary>Range and strength</summary>
@@ -210,9 +209,8 @@
         <p class="muted">Waiting for the first progress line.</p>
       {/if}
       <div class="row">
-        <button class="btn danger big" data-testid="abort" disabled={view.link !== 'open' || !view.running} onclick={() => view.abort()}>Stop the measurement</button>
+        <button class="btn danger big" data-testid="abort" disabled={view.link !== 'open' || !view.running} title={view.link !== 'open' ? 'Not connected to the daemon' : !view.running ? 'The measurement is not running' : 'The shaking ends within about 1.5 s, without a result, and the axis stays where it is then. The printer stays ready. Leaving this page does not stop the measurement.'} onclick={() => view.abort()}>Stop the measurement</button>
       </div>
-      <p class="muted">If you stop it, the shaking will end within about 1.5 s, without a result, and the axis will stay where it is then. The printer stays ready. Leaving this page does not stop the measurement.</p>
       {#if view.progress.length > 1}<details><summary>All lines</summary><pre class="out">{view.progress.join('\n')}</pre></details>{/if}
     </div>
   {:else if step === 3 && ok}
@@ -222,7 +220,6 @@
     <div class="row">
       <AskButton {ask} key="measure" text={measureText} onyes={measure} askid="measure-ask" danger={false} class="btn primary big" data-testid={`measure-${a}`} disabled={measureWhy !== null} onclick={() => ask.arm('measure', measureText)}>Measure {U(a)}…</AskButton>
     </div>
-    <p class="muted">This check is good for {CHECK_TTL_MS / 1000} s, or until something moves or changes.</p>
     <details>
       <summary>All figures of the check</summary>
       <dl class="facts" data-testid={`check-result-${a}`}>
