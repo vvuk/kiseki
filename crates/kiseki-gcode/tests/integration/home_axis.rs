@@ -52,6 +52,98 @@ fn home_axis_homes_as_g28_and_z_by_tap() {
     assert_eq!(m.homed(), [true; 3]);
 }
 
+/// A Sovol Zero config with `nodes` added.
+fn load_with(name: &str, nodes: &str) -> Result<PrinterConfig, String> {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let dir = std::env::temp_dir().join(format!("kiseki-home-axis-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("top.kdl");
+    let text = format!("format-version 1\ninclude \"sovol-zero.kdl\"\n{nodes}\n");
+    std::fs::write(&file, text).unwrap();
+    let opts = LoadOptions {
+        board_dirs: vec![root.join("configs/boards")],
+        include_dirs: vec![root.join("configs/printers")],
+        ..Default::default()
+    };
+    let r = PrinterConfig::load(&file, &opts).map_err(|e| e.to_string());
+    std::fs::remove_dir_all(&dir).unwrap();
+    r
+}
+
+fn machine(cfg: PrinterConfig) -> (Machine, SimPrinter) {
+    let cfg = with_model_calibration(cfg);
+    let so = SimOptions {
+        clock: Some(kiseki_time::World::new(5)),
+        eddy_probe_spec: Some(SimEddyProbeSpec {
+            contact: Some(SimNozzleContact::default()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let (sim, links) = SimPrinter::spawn(&cfg, &so).unwrap();
+    let m = Machine::start(cfg, links, Default::default()).unwrap();
+    m.enable().unwrap();
+    (m, sim)
+}
+
+/// The axis is a bare word in a macro body too; the command checks it.
+#[test]
+fn a_macro_homes_with_home_axis() {
+    let cfg = load_with(
+        "body",
+        r#"
+gcode-macro "HOME_TAP" {
+    param "FIRST" type="string" default="X"
+    gcode """
+        HOME_AXIS {FIRST}
+        home_axis Y
+        HOME_AXIS Z METHOD=tap
+        """
+}
+gcode-macro "HOME_NO_AXIS" { gcode "HOME_AXIS Q"; }
+"#,
+    )
+    .unwrap();
+    let (m, sim) = machine(cfg);
+    let mut it = Interpreter::default();
+    let e = it.run_line(&m, "HOME_NO_AXIS", 1).unwrap_err();
+    assert!(e.to_string().contains("no axis `Q`"), "{e}");
+    it.run_line(&m, "HOME_TAP", 1).unwrap();
+    assert_eq!(m.homed(), [true; 3]);
+    assert!(sim.min_nozzle_gap() < -0.03, "{}", sim.min_nozzle_gap());
+}
+
+/// `HOME_AXIS` under its new name takes its axis in a body, and so does a
+/// call of an override that hands on `{args}`; one without `{args}` takes
+/// `KEY=VALUE` only.
+#[test]
+fn an_overridden_home_axis_takes_its_axis_in_a_macro() {
+    let cfg = load_with(
+        "override",
+        r#"
+gcode-macro "CALLS_IT" { gcode "HOME_AXIS X"; }
+gcode-macro "HOME_AXIS" rename-previous="HOME_AXIS_BASE" { gcode "HOME_AXIS_BASE {args}"; }
+gcode-macro "CALLS_BASE" { gcode "HOME_AXIS_BASE Y"; }
+"#,
+    )
+    .unwrap();
+    let (m, _sim) = machine(cfg);
+    let mut it = Interpreter::default();
+    it.run_line(&m, "CALLS_IT", 1).unwrap();
+    assert_eq!(m.homed(), [true, false, false]);
+    it.run_line(&m, "CALLS_BASE", 1).unwrap();
+    assert_eq!(m.homed(), [true, true, false]);
+    let e = load_with(
+        "refused",
+        r#"
+gcode-macro "HOME_AXIS" rename-previous="HOME_AXIS_BASE" { gcode "HOME_AXIS_BASE X"; }
+gcode-macro "CALLS_IT" { gcode "HOME_AXIS X"; }
+"#,
+    )
+    .unwrap_err();
+    assert!(e.contains("HOME_AXIS: `X` is not KEY=VALUE"), "{e}");
+}
+
 /// A macro of that name overrides the command only with `rename-previous`.
 #[test]
 fn a_macro_named_home_axis_needs_rename_previous() {

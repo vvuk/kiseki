@@ -2320,18 +2320,31 @@ fn compile_one(
                 line::Class::Macro(n) | line::Class::Extended(n) => Some(n.clone()),
                 _ => None,
             };
+            let takes_word = match &class {
+                // Under the name `rename-previous` gave it too.
+                line::Class::Extended(n) => {
+                    cfg.macros.builtin(n).unwrap_or(n.as_str()) == "HOME_AXIS"
+                }
+                // `{args}` over a built-in: any argument, which the command
+                // checks when it gets it.
+                line::Class::Macro(n) => all
+                    .iter()
+                    .any(|x| x.name == *n && x.rest.is_some_and(|r| r.any)),
+                _ => false,
+            };
             let call = |word: WordT, scope: &dyn Scope| -> At<Option<StepKind>> {
                 // A lexing error points past the word (where the
                 // arguments start).
                 let ws = line::words(&rest, true).map_err(|(_, m)| (h.end, m))?;
-                // A macro or a built-in takes `KEY=VALUE` only; a computed
-                // word may turn out to take text, a harmless word is
-                // skipped.
+                // A macro or a built-in takes `KEY=VALUE` only, but for
+                // `takes_word`; a computed word may turn out to take text,
+                // a harmless word is skipped.
                 let is_args = |w: &line::Word| {
                     m.rest.is_some()
                         && matches!(w.value.as_slice(), [line::Piece::Expr(e, _)] if e.trim() == ARGS)
                 };
-                if let Some(n) = &named
+                if !takes_word
+                    && let Some(n) = &named
                     && let Some(w) = ws.iter().find(|w| w.key.is_none() && !is_args(w))
                 {
                     let src = w.value.iter().map(|p| match p {
@@ -2887,7 +2900,8 @@ fn check_call_keys(
         |b: &Option<RawBound>| compile_bound("", b.as_ref(), cfg, &mut Vec::new()).unwrap_or(None);
     let mut given = Vec::new();
     // Bare words are refused before (`compile_one`), for a macro and a
-    // plugin command alike.
+    // plugin command alike; where `{args}` takes them, the command that gets
+    // them checks them.
     for a in args.iter() {
         let Some(k) = &a.key else { continue };
         let ku = k.to_ascii_uppercase();
