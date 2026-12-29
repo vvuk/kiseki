@@ -163,7 +163,7 @@ Image sizes and their budgets are in "Size" in
 | load cell (HX711): device trigger, stream, tare, contact fit | built: wire, device trigger, simulator, STM32 reader (`load-cell` option), board and printer-config nodes with the speed check, configured at bring-up and recover, `LOAD_CELL_READ` summary of raw readings, Z homing and probing by the contact fit (`endstop load-cell=`), `LOAD_CELL_CALIBRATE_DELAY`, raw readings with tare and trigger on the monitor feed, in recordings and the web Load cell panel | `docs/load-cell.md` |
 | eddy calibration | built | `docs/eddy-probe.md` |
 | Z homing by the eddy probe | built | `docs/eddy-probe.md` |
-| Z homing by eddy tap (`HOME_AXIS Z METHOD=tap`) with the contact trigger on the device | built | `docs/eddy-probe.md` "Tap" |
+| Z homing by eddy tap (`HOME_AXIS Z METHOD=tap`) with the contact trigger on the device, and the correction of the probe's drift after it | built | `docs/eddy-probe.md` "Tap", "Correction" |
 | eddy travel guard | built | `docs/host-architecture.md` |
 | switch probe, `probe-at`, `PROBE` with `probes.<name>.last` | built | `docs/triggered-stops.md` |
 | Z tilt, with a switch or eddy probe, with coarse steps, with two or more Z motors | built | `docs/host-architecture.md` |
@@ -255,7 +255,7 @@ Image sizes and their budgets are in "Size" in
 | housekeeping in an interrupt of its own | issue K-1345 |
 | the simulator's model of the `precise-pio` output's timing (it runs that output as `burst`) | issue K-1078 |
 | lighter USB traffic on a shared hub | `docs/proposals/usb-traffic-proposal.md` |
-| eddy probe: homing and probing by touching the bed with the nozzle (tap) | `docs/proposals/eddy-tap-proposal.md` |
+| eddy probe: probing by touching the bed with the nozzle (tap) | `docs/proposals/eddy-tap-proposal.md` |
 | the CAN link on the RP2350 | issue K-1347 |
 | a firmware backup of an RP2040 through its ROM bootloader | issue K-1165 |
 | conditionals in a config | `docs/config.md` |

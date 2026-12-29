@@ -10,7 +10,8 @@
 //! brought to the bed by `machine.force_move` (user decision 2026-12-02).
 
 use kiseki_api::{
-    EddyCalibration, EddyLastResult, EddyPolls, EddyReading, EddySessionState, EddyState, EddySweep,
+    EddyCalibration, EddyCorrection, EddyLastResult, EddyPolls, EddyReading, EddySessionState,
+    EddyState, EddySweep,
 };
 use kiseki_config::eddy_probe::{FreqMap, MapHeight};
 use kiseki_machine::{EddyProbeMeasurement, EddyProbeSessionInfo};
@@ -90,6 +91,11 @@ impl EddyLive {
             problem: info.ready.clone().err(),
             calibrated: info.calibration.as_ref().ok().map(calibration),
             uncalibrated: info.calibration.clone().err(),
+            correction: info.correction.map(|c| EddyCorrection {
+                at_mm: c.at(),
+                offset_mm: c.offset(),
+                scale: c.scale(),
+            }),
             session: self.session.as_ref().map(|s| EddySessionState {
                 id: s.id,
                 started_by: s.started_by,
@@ -115,11 +121,11 @@ pub(crate) fn calibration(m: &FreqMap) -> EddyCalibration {
     }
 }
 
-/// A reading.
-pub(crate) fn reading(m: &EddyProbeMeasurement) -> EddyReading {
+/// A reading; `corrected`: its height with the correction of a homing tap.
+pub(crate) fn reading(m: &EddyProbeMeasurement, corrected: Option<f64>) -> EddyReading {
     let (at, height_mm) = match m.height {
         _ if m.far > 0 => ("far", None),
-        Some(MapHeight::Height(h)) => ("height", Some(h)),
+        Some(MapHeight::Height(h)) => ("height", Some(corrected.unwrap_or(h))),
         Some(MapHeight::BelowRange) => ("below", None),
         Some(MapHeight::AboveRange) => ("above", None),
         None => ("uncalibrated", None),
@@ -132,6 +138,14 @@ pub(crate) fn reading(m: &EddyProbeMeasurement) -> EddyReading {
         far: m.far as u32,
         at: at.into(),
         height_mm,
-        text: m.to_string(),
+        text: reading_text(m, corrected),
+    }
+}
+
+/// A reading in words: the calibration's height, then the corrected one.
+pub(crate) fn reading_text(m: &EddyProbeMeasurement, corrected: Option<f64>) -> String {
+    match corrected {
+        Some(h) => format!("{m}; corrected {h:.4} mm"),
+        None => m.to_string(),
     }
 }

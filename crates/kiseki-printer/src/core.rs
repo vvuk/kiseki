@@ -6187,6 +6187,11 @@ impl CommandThread {
                     )),
                     Err(e) => output.push(format!("  {e}")),
                 }
+                if let Some(c) = &st.correction {
+                    output.push(format!(
+                        "  corrected by the homing tap: {c} (measured heights only)"
+                    ));
+                }
                 let mut reading_error = None;
                 match &st.reading {
                     Some(Ok(r)) => {
@@ -6194,9 +6199,12 @@ impl CommandThread {
                             output.push(format!("  reading: far (amplitude-high): {r}"));
                             output.push(eddy::FAR_ADVICE.into());
                         } else {
-                            output.push(format!("  reading: {r}"));
+                            output.push(format!(
+                                "  reading: {}",
+                                eddy::reading_text(r, st.corrected)
+                            ));
                         }
-                        lock(&s.eddy).last_reading = Some((eddy::reading(r), now_t));
+                        lock(&s.eddy).last_reading = Some((eddy::reading(r, st.corrected), now_t));
                     }
                     Some(Err(e)) => {
                         output.push(format!("  reading: {e}"));
@@ -6240,7 +6248,7 @@ impl CommandThread {
                 match m.eddy_probe_calibrate_start() {
                     Ok(r) => {
                         let id = (s.clock.random_u64() & eddy::SESSION_ID_MASK).max(1);
-                        let reading = eddy::reading(&r);
+                        let reading = eddy::reading(&r, None);
                         {
                             let mut e = lock(&s.eddy);
                             e.session = Some(EddyOpen {

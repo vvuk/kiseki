@@ -399,6 +399,13 @@ export interface EddyCalibration {
   max_residual_mm: number;
 }
 
+/** A reading h means at_mm + offset_mm + scale * (h - at_mm). */
+export interface EddyCorrection {
+  at_mm: number;
+  offset_mm: number;
+  scale: number;
+}
+
 export interface EddySessionState {
   /** Below 2^53 (exact as a number). Named by eddy.accept. */
   id: number;
@@ -424,6 +431,8 @@ export interface EddyState {
   problem: S;
   calibrated: EddyCalibration | null;
   uncalibrated: S;
+  /** Since a homing tap; null: none. */
+  correction: EddyCorrection | null;
   session: EddySessionState | null;
   last_reading: EddyReading | null;
   last_reading_t_s: N;
@@ -1372,6 +1381,8 @@ export interface EddyCalibrationObj {
   problem: S;
   calibrated: EddyCalibration | null;
   uncalibrated: S;
+  /** Since a homing tap; null: none. */
+  correction: EddyCorrection | null;
   session: EddySessionState | null;
   last_reading: EddyReading | null;
   last_reading_t_s: N;

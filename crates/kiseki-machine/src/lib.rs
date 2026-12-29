@@ -61,6 +61,7 @@ pub mod mesh;
 pub mod neopixel;
 pub use kiseki_config::mesh::MeshMethod;
 pub use mesh::{BedMesh, MeshArea, MeshEvent, MeshReadout, MeshRegion, MeshStats, mesh_region};
+mod eddy_correction;
 pub mod eddy_probe;
 pub mod load_cell;
 mod load_cell_probe;
@@ -104,6 +105,7 @@ pub use gantry_level::{CorrectionLimit, GantryLevelEvent, GantryLevelParams, Gan
 pub use ztilt::{ZTiltEvent, ZTiltReport};
 
 pub use driver_reg::DriverRegister;
+pub use eddy_correction::EddyCorrection;
 pub use eddy_probe::{
     EddyProbeCalibrationReport, EddyProbeMeasurement, EddyProbeSessionInfo, EddyProbeStatus,
     SweepEvent,

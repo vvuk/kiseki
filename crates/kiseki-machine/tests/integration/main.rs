@@ -31,6 +31,7 @@ mod continuous;
 mod corexy_mapping;
 mod determinism;
 mod driver_reg;
+mod eddy_correction;
 mod eddy_guard;
 mod eddy_probe;
 mod emergency_stop;

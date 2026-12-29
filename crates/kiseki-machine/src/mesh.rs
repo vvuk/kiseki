@@ -760,7 +760,7 @@ impl Inner {
     /// a tap, else under the nozzle at the homing spot `hxy` (where an eddy
     /// probe's coil goes, or a switch's nozzle).
     pub(crate) fn z_reference_point(&self, hxy: (f64, f64)) -> (f64, f64) {
-        if let Some(p) = self.tapped {
+        if let Some(p) = self.tapped_at() {
             return p;
         }
         if self.cfg.axis(Axis::Z).eddy_probe.is_some() {

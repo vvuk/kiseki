@@ -399,7 +399,8 @@ pub struct EddyProbeMeasurement {
     pub freq: f64,
     /// Standard deviation of the frequency over the samples, Hz.
     pub freq_std: f64,
-    /// Through the calibration, if there is one.
+    /// Through the calibration, if there is one: the plain height, without
+    /// the correction of a homing tap (`crate::eddy_correction`).
     pub height: Option<MapHeight>,
 }
 
@@ -456,10 +457,14 @@ pub struct EddyProbeStatus {
     pub ready: Result<EddyProbeChipId, String>,
     /// The calibration in force, or why there is none.
     pub calibration: Result<FreqMap, String>,
+    /// The correction in force since a homing tap.
+    pub correction: Option<crate::EddyCorrection>,
     /// A calibration session is open.
     pub session: bool,
     /// A reading now (if the eddy probe is ready).
     pub reading: Option<Result<EddyProbeMeasurement, String>>,
+    /// Its height with the correction, mm; `None` without either.
+    pub corrected: Option<f64>,
     /// The device's poll timing over that reading (since the previous
     /// status; `kiseki/eddy-probe/stats`, ksk-yr89), if the eddy probe is ready.
     pub eddy_polls: Option<Result<kiseki_proto::EddyProbeStats, String>>,
@@ -475,6 +480,8 @@ pub struct EddyProbeSessionInfo {
     pub ready: Result<(), String>,
     /// The calibration in force, or why there is none.
     pub calibration: Result<FreqMap, String>,
+    /// The correction in force since a homing tap.
+    pub correction: Option<crate::EddyCorrection>,
     /// `None`: no session; `Some(z_known)`: a session is open (Z was
     /// homed when it started).
     pub session: Option<bool>,
@@ -856,7 +863,11 @@ impl Inner {
                 .map
                 .clone()
                 .ok_or_else(|| p.problem.clone().unwrap_or_default()),
+            correction: self.eddy_correction(),
             session: p.session.is_some(),
+            corrected: reading
+                .as_ref()
+                .and_then(|r| self.eddy_shown_height(r.as_ref().ok()?)),
             reading,
             eddy_polls,
         })
@@ -955,6 +966,7 @@ impl Inner {
                 .map
                 .clone()
                 .ok_or_else(|| p.problem.clone().unwrap_or_else(|| "not calibrated".into())),
+            correction: self.eddy_correction(),
             session: p.session.map(|s| s.z_known),
         })
     }

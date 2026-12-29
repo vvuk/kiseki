@@ -289,8 +289,11 @@ eddy-probe "probe" {
 
 If Z is not homed, it homes with the probe first. Then the nozzle touches
 the bed three times or more until three results agree within 0.02 mm. That
-height is Z 0. `G28` never taps: it always homes with the probe above the
-bed, and replaces the tapped zero.
+height is Z 0. The probe then reads the bed from three heights above that
+place, and the bed heights it measures from then on are corrected by what it
+finds. This removes most of the error of a probe that has warmed up since its
+calibration. `G28` never taps: it always homes with the probe above the
+bed, and replaces the tapped zero and the correction.
 
 Watch the first tap on a printer, and be ready to press the emergency stop.
 The nozzle presses at most about 0.25 mm below the bed the probe expects.
@@ -299,7 +302,9 @@ deeper by that drift.
 
 In the start G-code, level the bed first, because levelling homes Z with the
 probe again. Then tap, then measure the bed mesh. The mesh takes its zero
-from the tapped point.
+from the tapped point. Levelling after the tap would undo both.
+
+`ks eddy status` shows whether a correction is in force, and its values.
 
 To spare the build plate, let each run touch another place near the homing
 spot:
@@ -393,7 +398,7 @@ that has moved since homing.
 
 | command | what it does |
 |---|---|
-| `ks eddy status` | Shows whether the probe is calibrated and what it reads now. |
+| `ks eddy status` | Shows whether the probe is calibrated, the correction of a homing by tap, and what it reads now. |
 | `ks eddy start` | Opens a calibration and moves the coil to the calibration point. |
 | `ks eddy accept` | Takes the present position as Z = 0, measures and saves. |
 | `ks eddy abort` | Ends the calibration without saving. |
@@ -417,5 +422,6 @@ that has moved since homing.
 | A tap fails with "no contact down to" | The bed is lower than the probe reads: calibrate it again. If the nozzle did press on the bed, lower `sensitivity`. |
 | A tap fails with "it fired above the bed" | Something disturbs the coil's signal. Set `arm-height` below the height where it fired, or raise `sensitivity`. |
 | A tap is refused because readings are lost | Set the probe's `sample-rate` to 250. |
+| A tap fails with "too far from its calibration to be corrected" | Clean the nozzle and home again. If it stays so, calibrate the probe with the bed at printing temperature. |
 | The taps do not agree | Clean the nozzle and the bed, and check that the bed and the Z drive are not loose. |
 | The probe's readings fail during a move | The move stops and the printer faults. Fix the cable, then `ks recover`. |

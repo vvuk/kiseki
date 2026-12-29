@@ -25,10 +25,10 @@
 
 use crate::{
     ApiError, ConfigState, DeviceDiagnostics, DeviceState, Diagnostics, EddyCalibration,
-    EddyLastResult, EddyReading, EddySessionState, EddyState, EddySweep, ErrorCode, FanState,
-    FileInfo, GcodeOffsetState, HeaterDiagnostics, HeaterHold, HeaterState, JobReport, JobStatus,
-    LedState, LinkCounters, MachineState, MeshCorrection, MeshState, MotorDiagnostics, QueueState,
-    SensorState, Session, StateDoc, Summary,
+    EddyCorrection, EddyLastResult, EddyReading, EddySessionState, EddyState, EddySweep, ErrorCode,
+    FanState, FileInfo, GcodeOffsetState, HeaterDiagnostics, HeaterHold, HeaterState, JobReport,
+    JobStatus, LedState, LinkCounters, MachineState, MeshCorrection, MeshState, MotorDiagnostics,
+    QueueState, SensorState, Session, StateDoc, Summary,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -1082,6 +1082,9 @@ pub struct EddyCalibrationObj {
     /// Why there is none.
     #[schemars(extend("x-unit" = "none", "x-class" = "live"))]
     pub uncalibrated: Option<String>,
+    /// The correction in force since a homing tap (`null`: none).
+    #[schemars(extend("x-unit" = "mixed", "x-class" = "live"))]
+    pub correction: Option<EddyCorrection>,
     /// The open session.
     #[schemars(extend("x-unit" = "none", "x-class" = "live"))]
     pub session: Option<EddySessionState>,
@@ -1462,6 +1465,7 @@ impl Model {
                 problem: e.problem.clone(),
                 calibrated: e.calibrated.clone(),
                 uncalibrated: e.uncalibrated.clone(),
+                correction: e.correction,
                 session: e.session.clone(),
                 last_reading: e.last_reading.clone(),
                 last_reading_t_s: e.last_reading_t_s,

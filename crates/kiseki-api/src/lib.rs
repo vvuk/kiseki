@@ -3236,7 +3236,8 @@ pub struct EddyReading {
     /// (amplitude-high: no height) or `uncalibrated`.
     #[schemars(extend("x-unit" = "none"))]
     pub at: String,
-    /// The height through the calibration in force, mm (`at` = `height`).
+    /// The height through the calibration in force, mm (`at` = `height`),
+    /// and through the correction of a homing tap if there is one.
     #[schemars(extend("x-unit" = "mm"))]
     pub height_mm: Option<f64>,
     /// The reading as the CLI prints it.
@@ -3262,6 +3263,22 @@ pub struct EddyCalibration {
     /// Largest residual, mm.
     #[schemars(extend("x-unit" = "mm"))]
     pub max_residual_mm: f64,
+}
+
+/// The correction of the eddy probe's readings that a homing tap found: a
+/// reading `h` means the height `at_mm + offset_mm + scale * (h - at_mm)`.
+/// Measured bed heights use it; homing and the travel guard do not.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct EddyCorrection {
+    /// The height it is centred on (`scan-height`), mm.
+    #[schemars(extend("x-unit" = "mm"))]
+    pub at_mm: f64,
+    /// Added to a reading of `at_mm`, mm.
+    #[schemars(extend("x-unit" = "mm"))]
+    pub offset_mm: f64,
+    /// True millimetres per millimetre read.
+    #[schemars(extend("x-unit" = "none"))]
+    pub scale: f64,
 }
 
 /// An open calibration session.
@@ -3304,6 +3321,8 @@ pub struct EddyState {
     pub calibrated: Option<EddyCalibration>,
     /// Why there is none (`calibrated` is `null`).
     pub uncalibrated: Option<String>,
+    /// The correction in force since a homing tap.
+    pub correction: Option<EddyCorrection>,
     /// The open session.
     pub session: Option<EddySessionState>,
     /// The last reading (`eddy.status`, `eddy.start`).

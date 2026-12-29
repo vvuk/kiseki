@@ -78,7 +78,13 @@ impl Rig {
         let p = cfg.eddy_probe.as_ref().unwrap();
         assert!(p.calibration.is_none() && cfg.saved_data.starts_with(&dir));
         let clock = kiseki_time::World::new(seed);
+        // The bed stops the nozzle where a tap needs it to.
+        let tap = p.tap.is_some();
         let (source, sim) = kiseki_printer::sim_source(SimOptions {
+            eddy_probe_spec: tap.then(|| kiseki_sim::SimEddyProbeSpec {
+                contact: Some(Default::default()),
+                ..Default::default()
+            }),
             clock: Some(clock.clone()),
             seed,
             start: Some([30.0, 25.0, 12.0]),
@@ -780,4 +786,64 @@ fn status_reports_poll_timing_and_far_advice() {
         "{:?}",
         st.output
     );
+}
+
+/// A homing by tap corrects the probe: the homing's output, `eddy.status`
+/// and `calibration.eddy` say by how much, until Z homes by scan.
+#[test]
+fn the_correction_of_a_tap_is_shown_while_it_is_in_force() {
+    let (r, c) = Rig::up_with(1, |t| {
+        t.replace(
+            "    home-trigger-height 2 ",
+            "    tap\n    home-trigger-height 2 ",
+        )
+    });
+    open(&c);
+    paper(&r, &c);
+    c.call_within(accept_call(&c), Duration::from_secs(120))
+        .unwrap();
+    let chip = r.sim.lock().unwrap().as_ref().unwrap().eddy_probe();
+    chip.unwrap().lock().unwrap().spec.f_far -= 2000.0;
+    let status = || -> EddyStatusResult {
+        serde_json::from_value(c.call(Call::EddyStatus).unwrap()).unwrap()
+    };
+    let told = c
+        .call_within(
+            Call::GcodeRun(GcodeRunParams {
+                line: "HOME_AXIS Z METHOD=tap".into(),
+            }),
+            Duration::from_secs(120),
+        )
+        .unwrap()
+        .to_string();
+    assert!(
+        told.contains("eddy probe readings corrected: -0."),
+        "{told}"
+    );
+    let st = status();
+    println!("{:#?}", st.output);
+    let k = st.eddy.correction.unwrap();
+    assert_eq!(k.at_mm, 2.5);
+    assert!((-0.25..-0.1).contains(&k.offset_mm), "{k:?}");
+    assert!((0.85..0.95).contains(&k.scale), "{k:?}");
+    let line = st
+        .output
+        .iter()
+        .find(|l| l.starts_with("  corrected by the homing tap: -0."));
+    assert!(line.is_some(), "{:?}", st.output);
+    // The nozzle ends 3 mm above the bed, and the coil sits at its tip.
+    let read = st.eddy.last_reading.unwrap();
+    assert!((read.height_mm.unwrap() - 3.0).abs() < 0.02, "{read:?}");
+    assert!(read.text.contains("; corrected 3.0"), "{read:?}");
+    assert_eq!(c.state().unwrap().eddy.unwrap().correction, Some(k));
+
+    home(&c, &["z"]).unwrap();
+    let st = status();
+    assert_eq!(st.eddy.correction, None);
+    assert!(
+        !st.output.iter().any(|l| l.contains("corrected")),
+        "{:?}",
+        st.output
+    );
+    assert_eq!(c.state().unwrap().eddy.unwrap().correction, None);
 }

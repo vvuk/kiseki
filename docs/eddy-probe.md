@@ -445,13 +445,14 @@ one is found; calibrate again). On `--sim` the probe uses a calibration
 from the simulator's own model and saves to `$TMPDIR`, never next to the
 config.
 
-**Temperature drift** (no compensation, user decision 2026-12-01). The
-coil's and bed's conductivity change with temperature, so the frequency
+**Temperature drift** (no compensation by temperature, user decision
+2026-12-01). The coil's and bed's conductivity change with temperature, so the frequency
 at a height drifts (eddy-ng's docs: usually under 1 mm hot vs the
-calibration temperature). Kiseki neither compensates nor detects it (the
+calibration temperature). Homing by scan neither compensates nor detects it (the
 trigger and the stationary reading use the same map, so a drifted map
 passes the agreement check); calibrating and homing at the same
-temperature keeps it small.
+temperature keeps it small. Homing by tap measures it, and corrects the
+bed heights measured afterwards ("Correction").
 
 ## Z homing
 
@@ -694,10 +695,87 @@ deeper than `max-press` by the drift when its trigger does not fire. A bed
 that lies more than `max-press` lower than read is not reached.
 
 **After it** the tapped point is Z 0, and a bed mesh takes its zero there
-until Z loses this reference. The nozzle stays at `start-height`. The
-probe's readings are not corrected, so `PROBE` and the scan show the
-sensor's drift against the tapped zero; a bed mesh subtracts its reading at
-the reference point.
+until Z loses this reference. Three readings above the point then correct
+the probe ("Correction"), and the nozzle ends over the point again, at
+`start-height`.
+
+## Correction
+
+A tap finds the bed without the calibration, so readings at known heights
+above the tapped point show how far the coil has drifted since it was
+calibrated (`kiseki-machine/src/eddy_correction.rs`). A bed mesh subtracts
+its reading at the reference point, and so ignores an error that is the
+same at every height. Drift is not: it also changes how many hertz a
+millimetre is worth.
+
+**Measuring it.** Every homing by tap ends with it. The coil goes over the
+tapped point, where the bed is at Z 0, by the guarded travel of any bed
+measurement. Z rises to 0.5 mm above the highest of the three heights and
+comes down through them, because the calibration and the bed measurements
+also approach from above. At each height the probe reads as for a bed
+measurement, with `settle-ms`, `samples`, `dwell-ms` and `sample-tolerance`
+of `probing`. The descent between the heights is not guarded: the tap has
+just shown where the bed under the coil is.
+
+The heights are `scan-height` and 0.5 mm to either side of it. They move
+together, and closer to each other if they must, to stay
+
+- at least 1.5 mm above the bed, clear of the height of about 1 mm where the
+  Sovol Zero's reading sticks at 6 MHz;
+- 0.5 mm below the top of the calibration, so that a drifted reading still
+  has a height;
+- 0.5 mm below Z's `position-max`.
+
+A printer that leaves less than 0.5 mm between the lowest and the highest
+is refused before anything moves.
+
+**The correction** is the straight line that fits the three readings best:
+a reading `h` means the height `s + offset + scale * (h - s)`, with `s` the
+`scan-height`. The offset is thus what the probe is off by at the height
+where it measures. It includes `adjust`, with the opposite sign.
+
+**What it applies to.** Measured bed heights: `PROBE`, `probe.at`, the bed
+mesh by either method, Z tilt, the quad gantry level, the expected contact of
+a later tap, and the height shown by `eddy.status`. The homing trigger, the
+travel guard, the contact trigger, the check at the start of a tap and the
+edges of the calibrated range use the plain calibration, because the
+protection of the machine must not rest on a value measured a moment ago.
+The code keeps the two apart by type. `FreqMap`, which alone turns a height
+into a threshold, does not know the correction, and
+`EddyProbeMeasurement::height` is always the plain height. The correction
+is applied only inside its own module, which gives out the Z of the bed
+(`Inner::bed_under_coil`) and a height to display. Code that measures the bed
+has to call the first; code that arms a trigger has nothing to call.
+
+**The plausible range** is an offset of at most 0.5 mm, `adjust` left out, and a scale from 0.75
+to 1.25. The two belong together. The signal falls off with the height as
+`exp(-h / l)`, with `l` about 2 mm, so a shift of the frequency that makes
+the reading wrong by `d` changes the scale by about `d / l`: a quarter for
+half a millimetre. Within this range a straight line is good enough. For
+such a coil it leaves at most 0.015 mm on a bed that lies within 0.3 mm of
+the tapped point's height, and up to 0.09 mm where the bed is 1 mm off.
+Beyond the range the error grows quickly, and a calibration at the working
+temperature is the better answer. The three readings must also lie within
+0.02 mm of the line.
+
+A correction out of range, a failed or noisy reading, or a reading outside
+the calibration fails the homing as a failed tap does: Z goes up and every
+axis is unhomed. An abort or an emergency stop faults the machine. A reading
+that freezes shows as an impossible scale, unless it freezes at the last
+height.
+
+**How long it lasts.** The correction and the tapped point are one value,
+dropped together with Z's reference (`Inner::reference_lost`): by any other
+homing of Z, a new calibration, released motors, a fault, a recover, and the
+homing by scan that ends a Z tilt or a quad gantry level. Neither counts
+while Z is not homed. The correction is never saved. A levelling procedure
+that runs after a tap measures with it until its own homing.
+
+**Seeing it.** The homing report has a line with the offset and the scale.
+`ks eddy status` shows the same line while the correction is in force, and
+both the calibration's height and the corrected one for its reading. In the
+API and in macros it is `calibration.eddy.correction`, `null` when there is
+none; `last_reading.height_mm` is the corrected height.
 
 ## Bed mesh by static readings, probe-at and Z tilt
 
@@ -711,7 +789,7 @@ The eddy-specific parts:
   no device trigger; the travel there is guarded (above). After
   `settle-ms`, `samples` readings of `dwell-ms` each are averaged over the
   samples whose whole conversion lies inside the window and mapped through
-  the calibration.
+  the calibration and, after a homing by tap, the correction.
 - Refused: any sample with an error flag, any far sample, a mean outside
   the calibrated range, readings that spread more than
   `sample-tolerance`.
@@ -773,7 +851,7 @@ is the kinematics of those. The speed, the acceleration and the time a
 sample took to arrive do not enter.
 
 **Values.** Each sample gives a bed height, `toolhead Z - calibrated
-height`, at the coil's X. The value of a grid point is the least-squares
+height` (corrected after a homing by tap), at the coil's X. The value of a grid point is the least-squares
 line through the samples within `w` of it, evaluated at the point:
 
 - `w` is half the grid's X spacing, at most 5 mm.
@@ -997,6 +1075,6 @@ pass).
 ## Limits
 
 One probe per device, one channel. A single trigger threshold (no
-safe-start-time check). No temperature compensation. With Z unhomed a
+safe-start-time check). No compensation by temperature. With Z unhomed a
 probe that never sees the bed travels the whole Z travel (accepted
 trade-off above).

@@ -203,6 +203,11 @@ fn eddy_state() -> EddyState {
         problem: Some("chip ids do not match".into()),
         calibrated: Some(eddy_calibration()),
         uncalibrated: Some("not calibrated".into()),
+        correction: Some(EddyCorrection {
+            at_mm: 2.5,
+            offset_mm: -0.125,
+            scale: 0.9375,
+        }),
         session: Some(EddySessionState {
             id: 4_503_599_627_370_495,
             started_by: 2,
@@ -798,6 +803,7 @@ fn kinds() -> Vec<(&'static str, Object)> {
                     problem: e.problem,
                     calibrated: e.calibrated,
                     uncalibrated: e.uncalibrated,
+                    correction: e.correction,
                     session: e.session,
                     last_reading: e.last_reading,
                     last_reading_t_s: e.last_reading_t_s,

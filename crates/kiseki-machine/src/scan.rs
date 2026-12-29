@@ -343,7 +343,7 @@ impl Inner {
                     )));
                 };
                 match map.height(cfg.freq_of_data(data)) {
-                    MapHeight::Height(h) => Ok((x, z - h)),
+                    MapHeight::Height(h) => Ok((x, self.bed_under_coil(z, h))),
                     MapHeight::BelowRange => Err(bad(&bed_too_high(z, map.h_lo))),
                     MapHeight::AboveRange => Err(bad(&bed_too_low(z, map.h_hi))),
                 }

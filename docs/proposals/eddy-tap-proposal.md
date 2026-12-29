@@ -168,6 +168,8 @@ things with it:
 
 ## 6. The correction after a homing tap
 
+Built: [eddy-probe.md](../eddy-probe.md) "Correction".
+
 A bed mesh already ignores a constant error of the sensor, since it
 subtracts a reading at the reference point. Drift also changes how much
 the frequency moves per millimetre, and that error stays.
@@ -209,7 +211,7 @@ starts in this order: level, tap, mesh.
 4. **Homing.** The tap, `HOME_AXIS`, the `tap` block, `random-distance`
    and the reference point that follows the last homing. Built.
 5. **Probing.** `PROBE` with `last`, and `METHOD` on the procedures.
-6. **Correction.**
+6. **Correction.** Built.
 7. **Convenience.** Measuring the trigger's sensitivity, tap results in
    the front ends, and saving a live Z offset into `adjust`.
 

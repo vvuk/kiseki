@@ -16,10 +16,10 @@ use kiseki_machine::*;
 use kiseki_sim::{SimEddyProbeFault, SimEddyProbeSpec, SimNozzleContact};
 use std::time::Duration;
 
-const BED_Z: f64 = 0.37;
-const SPOT: (f64, f64) = (117.5, 117.5);
+pub(crate) const BED_Z: f64 = 0.37;
+pub(crate) const SPOT: (f64, f64) = (117.5, 117.5);
 
-fn cfg(change: impl FnOnce(&mut TapConfig)) -> PrinterConfig {
+pub(crate) fn cfg(change: impl FnOnce(&mut TapConfig)) -> PrinterConfig {
     let mut c = config("ender3-skr-mini-test-fixture.kdl");
     let mut t = TapConfig::default();
     change(&mut t);
@@ -27,7 +27,7 @@ fn cfg(change: impl FnOnce(&mut TapConfig)) -> PrinterConfig {
     c
 }
 
-fn opts() -> SimOptions {
+pub(crate) fn opts() -> SimOptions {
     let mut so = sim_opts([30.0, 25.0, 8.0]);
     so.bed_z = BED_Z;
     so.eddy_probe_spec = Some(SimEddyProbeSpec {
@@ -37,7 +37,7 @@ fn opts() -> SimOptions {
     so
 }
 
-fn start(cfg: PrinterConfig, so: &SimOptions) -> (SimPrinter, Machine) {
+pub(crate) fn start(cfg: PrinterConfig, so: &SimOptions) -> (SimPrinter, Machine) {
     let (sim, links) = SimPrinter::spawn(&cfg, so).unwrap();
     let mo = MachineOptions {
         tap_seed: Some(7),
@@ -49,12 +49,12 @@ fn start(cfg: PrinterConfig, so: &SimOptions) -> (SimPrinter, Machine) {
     (sim, m)
 }
 
-fn tap(m: &Machine) -> Result<Vec<HomingReport>, MachineError> {
+pub(crate) fn tap(m: &Machine) -> Result<Vec<HomingReport>, MachineError> {
     m.home_tap(&mut false)
 }
 
 /// The Z shown less the nozzle's true height.
-fn error(sim: &SimPrinter, m: &Machine) -> f64 {
+pub(crate) fn error(sim: &SimPrinter, m: &Machine) -> f64 {
     m.status().position[2].unwrap() - sim.nozzle_gap().unwrap()
 }
 
@@ -145,6 +145,23 @@ fn a_drifted_sensor_does_not_move_the_tapped_zero() {
         "{}",
         error(&sim, &m)
     );
+}
+
+/// A large `adjust` puts Z 0 off the contact. The next tap still expects the
+/// contact where it is, and the correction takes no `adjust` for drift.
+#[test]
+fn a_tap_after_a_tap_knows_a_large_adjust() {
+    for adjust in [0.5, -0.5] {
+        let (sim, m) = start(cfg(|t| t.adjust = adjust), &opts());
+        for run in ["after a homing by scan", "after a tap"] {
+            sim.reset_min_nozzle_gap();
+            tap(&m).unwrap();
+            let (e, low) = (error(&sim, &m), sim.min_nozzle_gap());
+            println!("{adjust} {run}: error {e}, pressed {}", -low);
+            assert!((e + adjust).abs() < 0.008, "{adjust} {run}: {e}");
+            assert!((-0.2..0.0).contains(&low), "{adjust} {run}: {low}");
+        }
+    }
 }
 
 /// All taps of a run touch one point of the disc, and the mesh is zero

@@ -648,6 +648,7 @@ pub(crate) fn eddy(e: Option<&EddyState>) -> EddyCalibrationObj {
         problem: e.and_then(|e| e.problem.clone()),
         calibrated: e.and_then(|e| e.calibrated.clone()),
         uncalibrated: e.and_then(|e| e.uncalibrated.clone()),
+        correction: e.and_then(|e| e.correction),
         session: e.and_then(|e| e.session.clone()),
         last_reading: e.and_then(|e| e.last_reading.clone()),
         last_reading_t_s: e.and_then(|e| e.last_reading_t_s),

@@ -168,7 +168,8 @@ impl Inner {
             Which::One(i) => self.kin.motor_axes(i)[Axis::Z.index()],
         } {
             self.last_probe = None;
-            // Only a homing tap sets it, after this.
+            // The tapped point and the correction of the eddy probe with
+            // it. Only a homing tap sets them, after this.
             self.tapped = None;
         }
         self.refs.last += 1;

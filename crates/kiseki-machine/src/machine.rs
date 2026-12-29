@@ -1026,9 +1026,11 @@ pub(crate) struct Inner {
     /// (`crate::guard`, "at most one blind lift"), so repeated homing
     /// attempts cannot walk an unhomed Z into its top.
     pub guard_blind_lift: bool,
-    /// The bed point where the last Z homing touched, when it was a tap
-    /// (`crate::tap`): Z's reference is there, not at the config's spot.
-    pub tapped: Option<(f64, f64)>,
+    /// What the last Z homing left when it was a tap (`crate::tap`): the bed
+    /// point where Z's reference is, instead of the config's spot, and the
+    /// correction of the eddy probe's readings. Read it through
+    /// [`Inner::tapped_at`] and [`Inner::eddy_correction`].
+    pub tapped: Option<crate::eddy_correction::Tapped>,
     /// State of the generator that draws a homing tap's point.
     pub tap_rng: u64,
     pub state: State,

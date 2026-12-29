@@ -309,6 +309,11 @@
         "rms_mm": 0.0025
       },
       "closed": "machine.disable: the motors were released",
+      "correction": {
+        "at_mm": 2.5,
+        "offset_mm": -0.125,
+        "scale": 0.9375
+      },
       "last_reading": {
         "at": "height",
         "errors": 1,
@@ -1552,6 +1557,11 @@
           "rms_mm": 0.0025
         },
         "closed": "machine.disable: the motors were released",
+        "correction": {
+          "at_mm": 2.5,
+          "offset_mm": -0.125,
+          "scale": 0.9375
+        },
         "last_reading": {
           "at": "height",
           "errors": 1,
@@ -2153,6 +2163,11 @@
             "rms_mm": 0.0025
           },
           "closed": "machine.disable: the motors were released",
+          "correction": {
+            "at_mm": 2.5,
+            "offset_mm": -0.125,
+            "scale": 0.9375
+          },
           "last_reading": {
             "at": "height",
             "errors": 1,
@@ -3608,6 +3623,46 @@
             },
             {
               "class": "live",
+              "doc": "The correction in force since a homing tap (`null`: none).",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "correction",
+              "type": "object",
+              "unit": "mixed"
+            },
+            {
+              "class": "live",
+              "doc": "The height it is centred on (`scan-height`), mm.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "correction.at_mm",
+              "type": "number",
+              "unit": "mm"
+            },
+            {
+              "class": "live",
+              "doc": "Added to a reading of `at_mm`, mm.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "correction.offset_mm",
+              "type": "number",
+              "unit": "mm"
+            },
+            {
+              "class": "live",
+              "doc": "True millimetres per millimetre read.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "correction.scale",
+              "type": "number",
+              "unit": "none"
+            },
+            {
+              "class": "live",
               "doc": "The last reading.",
               "enum": null,
               "items": null,
@@ -3658,7 +3713,7 @@
             },
             {
               "class": "live",
-              "doc": "The height through the calibration in force, mm (`at` = `height`).",
+              "doc": "The height through the calibration in force, mm (`at` = `height`), and through the correction of a homing tap if there is one.",
               "enum": null,
               "items": null,
               "nullable": true,
@@ -6018,6 +6073,11 @@
             "rms_mm": 0.0025
           },
           "closed": "machine.disable: the motors were released",
+          "correction": {
+            "at_mm": 2.5,
+            "offset_mm": -0.125,
+            "scale": 0.9375
+          },
           "last_reading": {
             "at": "height",
             "errors": 1,
@@ -7092,6 +7152,11 @@
           "rms_mm": 0.0025
         },
         "closed": "machine.disable: the motors were released",
+        "correction": {
+          "at_mm": 2.5,
+          "offset_mm": -0.125,
+          "scale": 0.9375
+        },
         "last_reading": {
           "at": "height",
           "errors": 1,

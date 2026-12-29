@@ -48,9 +48,9 @@ const START_AGREE: f64 = 1.0;
 /// reading says of the bed may change by half of this meanwhile: drift, and
 /// play in the Z drive.
 const FOLLOW: f64 = 0.5;
-/// How far above where the coil reads the bed a contact may lie, mm: more
-/// than a coil drifts.
-const DRIFT_ABOVE: f64 = 0.5;
+/// How far above where the coil reads the bed a contact may lie, mm: as far
+/// as a drift that the correction would put right.
+const DRIFT_ABOVE: f64 = crate::eddy_correction::MAX_OFFSET;
 /// What the error of a tap that was cut short ends with.
 pub(crate) const CUT: &str =
     "; the nozzle may be on the bed: home all axes with a Z `hop`, or raise Z first";
@@ -202,7 +202,9 @@ enum Descent {
 impl Machine {
     /// Home Z by tap (G-code `HOME_AXIS Z METHOD=tap`): with Z not homed by
     /// scan first, then a tapped bed point within `random-distance` of the
-    /// homing spot becomes Z 0. The nozzle ends `start-height` above it.
+    /// homing spot becomes Z 0, and the coil's readings above it correct the
+    /// probe (`crate::eddy_correction`). The nozzle ends `start-height` above
+    /// the point.
     ///
     /// Refused with nothing moved: X or Y not homed, no `tap` block, the
     /// probe not calibrated, the hotend too hot, a conversion rate the
@@ -218,12 +220,14 @@ impl Machine {
                 return Err(MachineError::Refused(format!("{OP}: home X and Y first")));
             }
             g.eddy_probe_refuse_xy("home", true)?;
-            g.tap_ready().map_err(|e| match e {
-                MachineError::Probe(m) | MachineError::Refused(m) => {
-                    MachineError::Refused(format!("{OP}: {m}"))
-                }
-                e => e,
-            })
+            g.tap_ready()
+                .and_then(|t| g.correction_heights(t.adjust).map(|_| t))
+                .map_err(|e| match e {
+                    MachineError::Probe(m) | MachineError::Refused(m) => {
+                        MachineError::Refused(format!("{OP}: {m}"))
+                    }
+                    e => e,
+                })
         };
         self.wait_idle()?;
         let mut g = lock(&self.inner);
@@ -383,7 +387,7 @@ impl Inner {
         let probing = self.cfg.probing.clone();
         self.probe_travel(&bp, op, &probing, at, depth, None)?;
         let expected = Expected {
-            z: seen.z,
+            z: self.contact_expected(seen.z),
             above: DRIFT_ABOVE,
         };
         self.tap_repeat(op, t, at, expected)
@@ -420,7 +424,7 @@ impl Inner {
         let (m, here) = read.ok_or_else(|| err("Z has no room to move at the bed point"))?;
         if m.errors == 0
             && let Some(MapHeight::Height(h)) = m.height
-            && (here - h - seen).abs() <= FOLLOW / 2.0
+            && (self.bed_under_coil(here, h) - seen).abs() <= FOLLOW / 2.0
         {
             return Ok(());
         }
@@ -754,8 +758,8 @@ impl Inner {
             .collect()
     }
 
-    /// Tap within `random-distance` of the homing spot and make the contact
-    /// Z 0.
+    /// Tap within `random-distance` of the homing spot, make the contact Z 0
+    /// and correct the probe there.
     fn home_tap_run(&mut self, op: &str, t: &TapConfig) -> Result<HomingReport, MachineError> {
         let h = self
             .cfg
@@ -772,25 +776,34 @@ impl Inner {
         let p = self.tap_point(op, t, at)?;
         let z = self.toolhead()?[2] - p.z;
         self.set_axis_here(Axis::Z, z)?;
+        // Z is right from here on, but homed only with the readings right
+        // too: nothing has reported it as homed again.
+        let tapped = self.measure_correction(op, t, at)?;
         self.homed[2] = true;
         self.guard_blind_lift = false;
         self.reference_changed(Which::Axis(Axis::Z), MotorChange::Homed);
-        self.tapped = Some(at);
+        self.tapped = Some(tapped);
         let pressed = p.taps.iter().map(|t| t.pressed).fold(0.0, f64::max);
         Ok(HomingReport {
             axis: Axis::Z,
             correction: -p.z,
             approaches: Vec::new(),
             eddy_probe: None,
-            notes: vec![format!(
-                "Z homed by tap at X{:.2} Y{:.2}: {} of {} taps within {:.4} mm, pressed at most {pressed:.3} mm; the bed was {:+.4} mm from the last Z 0",
-                at.0,
-                at.1,
-                p.used.len(),
-                p.taps.len(),
-                p.spread,
-                p.z
-            )],
+            notes: vec![
+                format!(
+                    "Z homed by tap at X{:.2} Y{:.2}: {} of {} taps within {:.4} mm, pressed at most {pressed:.3} mm; the bed was {:+.4} mm from the last Z 0",
+                    at.0,
+                    at.1,
+                    p.used.len(),
+                    p.taps.len(),
+                    p.spread,
+                    p.z
+                ),
+                match self.eddy_correction() {
+                    Some(c) => format!("eddy probe readings corrected: {c}"),
+                    None => "eddy probe readings not corrected".into(),
+                },
+            ],
         })
     }
 }

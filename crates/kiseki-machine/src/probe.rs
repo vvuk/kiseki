@@ -970,17 +970,31 @@ impl Inner {
         Ok(self.toolhead_of(&at)?[2])
     }
 
-    /// `settle-ms`, then `samples` stationary readings of `dwell-ms` at
-    /// the lift height: each the bed surface Z (toolhead Z - the
-    /// calibrated height). Nothing moves. Refused on any error sample, any
-    /// far sample, a height outside the calibrated range (the message
-    /// contains [`OUT_OF_WINDOW`] and how far the bed at least lies from
-    /// its height at the homing point), no samples.
+    /// [`Inner::eddy_heights`] as the bed surface Z under the coil, with the
+    /// correction in force (`crate::eddy_correction`).
     fn eddy_samples(
         &mut self,
         op: &str,
         t: &kiseki_config::probing::ProbingConfig,
     ) -> Result<Vec<f64>, MachineError> {
+        let (z, read) = self.eddy_heights(op, t)?;
+        Ok(read
+            .into_iter()
+            .map(|h| self.bed_under_coil(z, h))
+            .collect())
+    }
+
+    /// `settle-ms`, then `samples` stationary readings of `dwell-ms` where
+    /// the toolhead stands: its Z, and each reading's height by the plain
+    /// calibration. Nothing moves. Refused on any error sample, any
+    /// far sample, a height outside the calibrated range (the message
+    /// contains [`OUT_OF_WINDOW`] and how far the bed at least lies from
+    /// its height at the homing point), no samples.
+    pub(crate) fn eddy_heights(
+        &mut self,
+        op: &str,
+        t: &kiseki_config::probing::ProbingConfig,
+    ) -> Result<(f64, Vec<f64>), MachineError> {
         self.wait_serviced(Duration::from_secs_f64(t.settle_ms / 1000.0))?;
         let z = self.toolhead()?[2];
         let (h_lo, h_hi) = self
@@ -1007,7 +1021,7 @@ impl Inner {
                 return Err(bad(READS_FAR));
             }
             match m.height {
-                Some(MapHeight::Height(v)) => samples.push(z - v),
+                Some(MapHeight::Height(v)) => samples.push(v),
                 Some(MapHeight::BelowRange) => return Err(bad(&bed_too_high(z, h_lo))),
                 Some(MapHeight::AboveRange) => return Err(bad(&bed_too_low(z, h_hi))),
                 None => return Err(bad("not calibrated")),
@@ -1017,7 +1031,7 @@ impl Inner {
         if samples.is_empty() {
             return Err(probe_err("no readings (probing samples 0)"));
         }
-        Ok(samples)
+        Ok((z, samples))
     }
 }
 
