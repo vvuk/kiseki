@@ -157,6 +157,7 @@ a few times. It prints each measurement and their spread.
 | what you see | what to do |
 |---|---|
 | The switch "stays triggered" | `trigger` is the wrong way round, the switch is stuck, or its wire is broken. Check with `ks endstops`. |
+| The axis "does not back off again" | The switch still reads triggered after an earlier homing backed off. Check it as above. If the axis really is on its switch, move it off by hand or with `FORCE_MOVE`, then home. |
 | The axis runs into the end of its travel | The switch did not trigger. Use `ks estop`, then check the wiring and `trigger`. |
 | The axis moves away from the switch | `direction` in `homing` or `invert-direction` in the stepper is wrong. |
 | `ks endstops` says that a reading means nothing | The input has no pull resistor. Add `pull="up"` or `pull="down"`. |

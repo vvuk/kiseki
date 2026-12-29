@@ -150,6 +150,74 @@ fn wrong_trigger_polarity_fails_after_one_bounded_back_off() {
 }
 
 #[test]
+fn repeated_homings_on_a_stuck_switch_back_off_only_once() {
+    let cfg = config_text("stuck-repeat", &ender_z_switch());
+    let (m, sim) = bring_up(&cfg, &sim_opts([20.0, 20.0, 4.0]));
+    let idx = usize::from(cfg.axis(Axis::Z).endstop.as_ref().unwrap().index);
+    let stuck = |on| {
+        sim.device(0)
+            .set_input(idx, kiseki_sim::InputSource::Level(on));
+    };
+    let fail = |what: &str| {
+        let err = m.home(&[Axis::Z]).unwrap_err().to_string();
+        assert!(err.contains(what), "{err}");
+    };
+    stuck(true);
+    let z0 = sim.toolhead()[2];
+    let up = || sim.toolhead()[2] - z0;
+    fail("stays triggered after backing off 4 mm");
+    assert!((up() - 4.0).abs() < 0.01, "first back-off {}", up());
+    let steps = sim.motor_steps();
+    for _ in 0..3 {
+        fail("does not back off again");
+    }
+    assert_eq!(sim.motor_steps(), steps, "nothing may move again");
+
+    // Moved back by hand: only up to where the first back-off ended.
+    m.force_move([None, None, Some(-1.0)], None).unwrap();
+    fail("stays triggered after backing off");
+    assert!((up() - 4.0).abs() < 0.01, "second back-off {}", up());
+
+    // The switch reads open to a homing, which finds no endstop: not stuck,
+    // so the next one that finds it triggered backs off the whole way.
+    stuck(false);
+    fail("did not trigger");
+    stuck(true);
+    let z1 = up();
+    fail("stays triggered after backing off 4 mm");
+    assert!((up() - z1 - 4.0).abs() < 0.01, "from {z1} to {}", up());
+    drop(m);
+    sim.stop();
+}
+
+#[test]
+fn a_homed_axis_that_backed_off_to_its_limit_does_not_pass_it_unhomed() {
+    // From just below position-max, and from position-max itself, where the
+    // homed axis has no room to back off at all.
+    for (from, first) in [(249.0, "after backing off 1 mm"), (250.0, "at the far end")] {
+        let cfg = config_text("stuck-limit", &ender_z_switch());
+        let (m, sim) = bring_up(&cfg, &sim_opts([20.0, 20.0, 4.0]));
+        m.home(&[Axis::Z]).unwrap();
+        m.move_to([None, None, Some(from)], 5.0).unwrap();
+        let idx = usize::from(cfg.axis(Axis::Z).endstop.as_ref().unwrap().index);
+        sim.device(0)
+            .set_input(idx, kiseki_sim::InputSource::Level(true));
+        let err = m.home(&[Axis::Z]).unwrap_err().to_string();
+        assert!(err.contains(first), "from {from}: {err}");
+        let steps = sim.motor_steps();
+        // Z is unhomed now and stands at position-max.
+        let err = m.home(&[Axis::Z]).unwrap_err().to_string();
+        assert!(
+            err.contains("does not back off again"),
+            "from {from}: {err}"
+        );
+        assert_eq!(sim.motor_steps(), steps, "from {from}");
+        drop(m);
+        sim.stop();
+    }
+}
+
+#[test]
 fn back_off_of_a_homed_axis_stays_inside_its_limits() {
     let cfg = config_text("backoff", &ender_z_switch());
     let (m, sim) = bring_up(&cfg, &sim_opts([20.0, 20.0, 4.0]));

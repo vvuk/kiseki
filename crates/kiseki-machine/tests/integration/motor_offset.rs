@@ -2331,8 +2331,14 @@ fn a_stage_without_the_position_stays_over_every_change() {
                 dead.store(true, Relaxed);
                 m.home(&[Axis::Y, Axis::X]).unwrap_err();
                 dead.store(false, Relaxed);
-                // Far past the switch: each try backs off a little.
-                let n = (0..40).position(|_| m.home(&[Axis::X]).is_ok());
+                // Far past the switch, where no frame stopped it: only the
+                // first try backs off, so it is moved off by hand.
+                let n = (0..40).position(|_| {
+                    m.home(&[Axis::X]).is_ok() || {
+                        m.force_move([Some(10.0), None, None], None).unwrap();
+                        false
+                    }
+                });
                 assert!(n.unwrap() > 0);
             }),
             "home",

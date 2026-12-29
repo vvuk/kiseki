@@ -175,6 +175,10 @@ impl Inner {
                 self.tap_homed = None;
             }
         }
+        if let (Which::Axis(a), MotorChange::Homed) = (which, change) {
+            // Measured in the reference this one replaces.
+            self.back_off_end[a.index()] = None;
+        }
         self.refs.last += 1;
         let epoch = self.refs.last;
         let motors = self.motors_in(which);

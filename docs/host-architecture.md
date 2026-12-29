@@ -666,7 +666,10 @@ Then per axis:
    anywhere) that reads triggered is refused before motion, except a stall
    endstop, whose line the driver drives. Pressed: back off 2 x retract (bounded by the limits when the
    axis was homed, otherwise blind); still pressed: error before any
-   approach.
+   approach. Until a homing reads the switch open or the axis gets a
+   reference, later homings of the unhomed axis back off no further than
+   where that back-off was to end (`Inner::back_off_end`), so a switch
+   that always reads triggered moves the axis once, not at every attempt.
 3. Fast approach (at most the axis travel + 2 x retract), retract to
    `position -/+ retract` (absolute, limit-checked), slow approach (at
    most 2 x retract), retract again. With `second-approach #false` the

@@ -84,6 +84,10 @@ pub(crate) struct Hop {
     pub accel: f64,
 }
 
+/// What is left of a blind back-off below this is not moved, mm: the
+/// first one ended on a whole microstep.
+const BACK_OFF_LEAST: f64 = 0.05;
+
 /// Group slot used for homing.
 pub(crate) const HOMING_GROUP: u8 = 1;
 
@@ -760,7 +764,8 @@ impl Inner {
             .ok_or_else(|| self.homing_err(axis, "no endstop"))?;
         // Position known (axis homed before this homing): the back-off is
         // bounded by the axis limits; otherwise it is a blind move of
-        // 2 x retract away from the endstop.
+        // 2 x retract away from the endstop, less what earlier attempts
+        // already moved (`Inner::back_off_end`).
         // Read only for an axis homed before (a kinematics with no position
         // until homed has none to give otherwise); without one it is read
         // from the axis's own motors, and counts as unknown where it
@@ -780,7 +785,8 @@ impl Inner {
         if triggered {
             // Pressed before the approach (an axis resting on its switch):
             // back off, then it must read open. Unhomed this is the one
-            // blind move of homing: 2 x retract away from the endstop.
+            // blind move of homing: 2 x retract away from the endstop, and
+            // never past where the first such back-off was to end.
             backed_off = true;
             let mut d = h.retract * 2.0;
             if let Some(here) = here {
@@ -790,7 +796,19 @@ impl Inner {
                     here - ac.min
                 };
                 d = d.min(room.max(0.0));
+            } else if let Some(left) = self.back_off_left(axis, dir)? {
+                if left < BACK_OFF_LEAST {
+                    return Err(self.homing_err(
+                        axis,
+                        "the endstop still reads triggered after an earlier homing backed off, so the axis does not back off again: check its wiring and `trigger=` (run `endstops` with the switch open and pressed); if the axis really is on its switch, move it off first",
+                    ));
+                }
+                d = d.min(left);
             }
+            // Before the move, as one that is cut short counts too, and
+            // before the return below: the axis is unhomed from here on.
+            let (from, absolute) = self.homing_coord_here(axis)?;
+            self.back_off_end[axis.index()] = Some((from - dir * d, absolute));
             if d <= 0.0 {
                 return Err(self.homing_err(
                     axis,
@@ -802,6 +820,7 @@ impl Inner {
             self.abort_point(axis)?;
             triggered = self.endstop_state(axis)?.is_some_and(|e| e.2);
             if triggered {
+                let d = (d * 100.0).round() / 100.0;
                 return Err(self.homing_err(
                     axis,
                     format!(
@@ -810,6 +829,8 @@ impl Inner {
                 ));
             }
         }
+        // The switch reads open: it is not stuck.
+        self.back_off_end[axis.index()] = None;
         // At most the whole travel plus a little: from anywhere on the axis
         // the endstop is within the travel. Wrong polarity is caught above;
         // a wrong direction or a dead sensor drives into the far end for at
@@ -883,6 +904,22 @@ impl Inner {
             eddy_probe: None,
             notes: Vec::new(),
         })
+    }
+
+    /// How far an unhomed `axis` that homes towards `dir` may still back
+    /// off, mm: to [`Inner::back_off_end`]. `None`: no back-off since its
+    /// switch last read open.
+    fn back_off_left(&self, axis: Axis, dir: f64) -> Result<Option<f64>, MachineError> {
+        let Some((end, absolute)) = self.back_off_end[axis.index()] else {
+            return Ok(None);
+        };
+        let (here, now_absolute) = self.homing_coord_here(axis)?;
+        // Not comparable: no further.
+        Ok(Some(if absolute == now_absolute {
+            (here - end) * dir
+        } else {
+            0.0
+        }))
     }
 
     /// Relative move of one axis's motors (homing back-off before the axis

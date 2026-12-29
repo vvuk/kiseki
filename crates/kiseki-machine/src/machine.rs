@@ -1026,6 +1026,14 @@ pub(crate) struct Inner {
     /// (`crate::guard`, "at most one blind lift"), so repeated homing
     /// attempts cannot walk an unhomed Z into its top.
     pub guard_blind_lift: bool,
+    /// Per axis, where the back-off of a homing that found its switch
+    /// triggered was to end ([`Inner::homing_coord_here`]). While the axis
+    /// is unhomed and the switch has not read open since, later homings
+    /// back off to there and no further, so a switch that always reads
+    /// triggered cannot walk the axis into its far end. Cleared by a homing
+    /// that reads the switch open and where the axis gets a reference
+    /// ([`Inner::reference_lost`]).
+    pub back_off_end: [Option<(f64, bool)>; 3],
     /// What the last Z homing left when it was a tap (`crate::tap`): the bed
     /// point where Z's reference is, instead of the config's spot, and the
     /// correction of the eddy probe's readings. Read it through
@@ -2035,6 +2043,7 @@ impl Machine {
                 groups,
                 guard_stop: None,
                 guard_blind_lift: false,
+                back_off_end: [None; 3],
                 tapped: None,
                 tap_homed: None,
                 tap_rng: opts.tap_seed.unwrap_or_else(crate::tap::system_seed),
