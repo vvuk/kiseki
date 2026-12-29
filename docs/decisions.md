@@ -771,6 +771,13 @@ How-to and flags: `docs/user/04-building-firmware.md`,
   the eddy calibration (K-864); the other calibrations follow (K-422).
   Heater and input shaper results are saved and in force, nothing to
   paste (user, 2026-12-22).
+- Config overlays (user, 2026-12-28, K-1567): named sets of settings,
+  without types, loaded and unloaded at run time by `OVERLAY` and applied
+  in load order; only settings Kiseki marks as overridable. The saved
+  data becomes the overlay `saved-data`, always loaded and first, and
+  existing files are converted without asking. A calibration made with
+  other overlays loaded needs an explicit destination. Not built:
+  `docs/proposals/config-overlays-proposal.md`.
 - `depends-on <path> [{ <values> }]`, in any layer of any file: the
   enclosing block (the node whose children include it) is skipped with
   a warning (with a did-you-mean) unless the node at `<path>` exists in

@@ -250,6 +250,7 @@ Image sizes and their budgets are in "Size" in
 | Python extensions | `docs/proposals/extensions-proposal.md` |
 | building firmware on the printer's host from the Setup page | `docs/proposals/config-ui-proposal.md` |
 | for plugins: excitation, waits, more sources of their streams (the trace of a motion stage among them), artifacts, API methods, hooks | `docs/proposals/plugin-interface-proposal.md` |
+| overlays: named sets of settings, for a build plate or a filament, loaded and unloaded while the printer runs | `docs/proposals/config-overlays-proposal.md` |
 | a stop broadcast on CAN | `docs/triggered-stops.md` |
 | housekeeping in an interrupt of its own | issue K-1345 |
 | the simulator's model of the `precise-pio` output's timing (it runs that output as `burst`) | issue K-1078 |
