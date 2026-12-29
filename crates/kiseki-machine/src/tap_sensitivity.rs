@@ -15,7 +15,7 @@
 
 use crate::machine::{Inner, lock};
 use crate::scan::RowScan;
-use crate::tap::{AGREE, CUT, NEVER, cut_short, err, fit_text, spread};
+use crate::tap::{AGREE, CUT, NEVER, cut_short, err, fit_text, reach_deeper, spread};
 use crate::{Machine, MachineError};
 use kiseki_config::eddy_tap::TapConfig;
 use kiseki_host::lift_fit::{LiftContact, LiftFitError, LiftLimits, descent_contact, fit_lift};
@@ -218,8 +218,9 @@ impl Inner {
         }
         let Some(mut contact) = found else {
             return Err(err(format!(
-                "no contact down to {} mm below where the coil reads the bed. The likely cause is a coil that has drifted since its calibration and reads the bed too high: calibrate the probe at the temperature you tap at (`ks eddy start`)",
-                t.max_press
+                "no contact down to {} mm below where the coil reads the bed. {}",
+                t.max_press,
+                reach_deeper(t)
             )));
         };
         if done.len() == 1 {

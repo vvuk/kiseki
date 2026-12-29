@@ -234,7 +234,7 @@ fn a_false_contact_is_refused_unless_drift_explains_it() {
     band(&sim, 0.4, 0.12);
     let e = tap(&m).unwrap_err().to_string();
     assert!(e.contains(SAYS), "{e}");
-    assert_eq!(m.homed(), [false; 3]);
+    assert_eq!(m.homed(), [true; 3]);
 }
 
 /// A second homing tap finds what the coil drifted since the first, also
@@ -259,7 +259,11 @@ fn a_drift_that_reads_the_bed_too_high_is_named() {
         assert_eq!(r.is_ok(), works, "{hz}: {r:?}");
         if let Err(e) = r {
             let e = e.to_string();
-            for part in ["no contact down to", "drifted", "ks eddy start"] {
+            for part in [
+                "no contact down to",
+                "`max-press` to 0.5 mm",
+                "ks eddy start",
+            ] {
                 assert!(e.contains(part), "{part}: {e}");
             }
         }
@@ -509,4 +513,44 @@ fn trouble_in_the_sensitivity_ends_it() {
 #[test]
 fn trouble_in_the_sensitivity_with_the_probe_on_its_own_board_ends_it() {
     trouble(true, false, 3..6);
+}
+
+/// A link that turns bad while the nozzle is on the bed: the lift is refused
+/// with the machine Ready. Nothing stays homed, so X cannot drag the nozzle,
+/// and homing all axes lifts it first.
+#[test]
+fn a_tap_that_could_not_lift_keeps_no_axis_homed() {
+    for z_homed in [true, false] {
+        let mut c = cfg(|t| t.sensitivity = 10_000.0);
+        // The pressed Z is inside the limits: they do not stop X.
+        c.axes[2].min = -1.0;
+        let (sim, m) = start(c, &opts());
+        if z_homed {
+            m.home(&[Axis::Z]).unwrap();
+        }
+        let jitter = |sim: &SimPrinter, d: Duration| {
+            let (a, b) = sim.jitter(0).unwrap();
+            a.set(d);
+            b.set(d);
+        };
+        // Early enough in the descent for the clock model to go bad by its end.
+        let bad = Duration::from_millis(12);
+        let r = on(&sim, &m, |g| g < 0.3, |s, _| jitter(s, bad), || tap(&m));
+        let e = r.unwrap_err().to_string();
+        println!("{z_homed}: {e}");
+        assert_eq!(m.state(), State::Ready);
+        assert!(e.contains("may be on the bed"), "{e}");
+        assert!(!e.contains("stay homed"), "{e}");
+        assert!(sim.nozzle_gap().unwrap() < -0.1);
+        assert_eq!(m.homed(), [false; 3]);
+        jitter(&sim, Duration::ZERO);
+        m.clock().sleep(Duration::from_secs(5));
+        let steps = sim.motor_steps();
+        m.move_to([Some(60.0), None, None], 100.0).unwrap_err();
+        assert_eq!(sim.motor_steps(), steps);
+        let (r, far, up) = dragged(&sim, &m, || m.home(&[]));
+        r.unwrap();
+        assert_eq!(far, 0.0, "dragged");
+        assert!(up > 4.99, "{up}");
+    }
 }

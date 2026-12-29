@@ -221,7 +221,8 @@ the move. `STALLGUARD_TUNE` runs the same setup while it reads the
 drivers' `SG_RESULT`, on a shared UART or a line of its own; every motor
 of the axis must be on the device of the DIAG input.
 
-A homing failure after motion has started unhomes every axis.
+A homing failure after motion has started unhomes every axis, except that a
+failed tap leaves the axes homed as they were before the command.
 
 ## Measuring the bed
 

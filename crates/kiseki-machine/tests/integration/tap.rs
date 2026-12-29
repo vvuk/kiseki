@@ -58,15 +58,20 @@ pub(crate) fn error(sim: &SimPrinter, m: &Machine) -> f64 {
     m.status().position[2].unwrap() - sim.nozzle_gap().unwrap()
 }
 
-/// A tap that has to fail with the machine Ready, every axis unhomed and the
-/// nozzle back up. The message, and how far the nozzle was pressed.
+/// A tap that has to fail with the machine Ready, every axis homed as before
+/// and the nozzle back up. The message, and how far the nozzle was pressed.
 fn refused(c: PrinterConfig, so: &SimOptions) -> (String, f64) {
     let (sim, m) = start(c, so);
     m.home(&[Axis::Z]).unwrap();
+    let was = error(&sim, &m);
+    m.take_motor_events();
     sim.reset_min_nozzle_gap();
     let e = tap(&m).unwrap_err();
     assert!(matches!(e, MachineError::Homing { .. }), "{e:?}");
-    assert_eq!(m.homed(), [false; 3]);
+    assert_eq!(m.homed(), [true; 3]);
+    assert_eq!(m.take_motor_events(), []);
+    // Z 0 is where it was.
+    assert!((error(&sim, &m) - was).abs() < 0.006, "{was}");
     assert!(sim.nozzle_gap().unwrap() > 2.0, "{:?}", sim.nozzle_gap());
     (e.to_string(), -sim.min_nozzle_gap())
 }
@@ -247,6 +252,71 @@ fn max_press_bounds_the_descent() {
     assert!((0.2..0.27).contains(&pressed), "{pressed}");
 }
 
+/// Each failed tap leaves one line, which tells a descent that never reached
+/// the bed from one that pressed and one that the trigger ended.
+#[test]
+fn a_failed_tap_leaves_its_reason_and_its_descent() {
+    let mut above = cfg(|_| {});
+    let map = above.eddy_probe.as_mut().unwrap();
+    map.calibration.as_mut().unwrap().coeffs[0] -= 0.35;
+    let deaf = cfg(|t| t.sensitivity = 10_000.0);
+    for (c, pressed) in [(above, false), (deaf, true)] {
+        let (sim, m) = start(c, &opts());
+        m.home(&[Axis::Z]).unwrap();
+        m.take_warnings();
+        sim.reset_min_nozzle_gap();
+        // By how much the shown Z is off the true height.
+        let off = error(&sim, &m);
+        tap(&m).unwrap_err();
+        let w = m.take_warnings();
+        println!("{w:?}");
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(w[0].starts_with("homing Z by tap failed: "), "{w:?}");
+        assert!(w[0].contains("no contact down to"), "{w:?}");
+        assert!(w[0].contains("contact expected at Z"), "{w:?}");
+        let low = w[0].split_once("lowest Z").unwrap().1;
+        let low: f64 = low.split_once(',').unwrap().0.parse().unwrap();
+        let gap = low - off;
+        assert!((gap - sim.min_nozzle_gap()).abs() < 0.01, "{gap}: {w:?}");
+        assert_eq!(gap < 0.0, pressed, "{w:?}");
+        if pressed {
+            assert!(w[0].ends_with("the trigger did not fire"), "{w:?}");
+        }
+        // Another command that taps, too.
+        m.probe(&ProbeRequest {
+            x: None,
+            y: None,
+            method: Some(ProbeMethod::Tap),
+        })
+        .unwrap_err();
+        let w = m.take_warnings();
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(w[0].starts_with("probe failed: "), "{w:?}");
+    }
+    // A trigger in free air, with the Z at which it fired.
+    let mut so = opts();
+    so.eddy_probe_spec.as_mut().unwrap().noise_hz = 40.0;
+    let (_sim, m) = start(cfg(|t| t.sensitivity = 20.0), &so);
+    m.home(&[Axis::Z]).unwrap();
+    m.take_warnings();
+    tap(&m).unwrap_err();
+    let w = m.take_warnings();
+    println!("{w:?}");
+    assert_eq!(w.len(), 1, "{w:?}");
+    let fired = w[0].split_once("the trigger fired at Z").unwrap().1;
+    assert!(fired.parse::<f64>().unwrap() > 0.5, "{w:?}");
+}
+
+/// Z was not homed before the command, so a tap that fails after its scan
+/// leaves it so. X and Y stay homed.
+#[test]
+fn a_failed_tap_leaves_an_unhomed_z_unhomed() {
+    let (_sim, m) = start(cfg(|t| t.sensitivity = 10_000.0), &opts());
+    let e = tap(&m).unwrap_err().to_string();
+    assert!(e.contains("Z is not homed"), "{e}");
+    assert_eq!(m.homed(), [true, true, false]);
+}
+
 #[test]
 fn refusals_before_anything_moves() {
     let check = |c: PrinterConfig, says: &str| {
@@ -399,7 +469,7 @@ fn a_lost_reading(lash: f64) {
             }
             Err(e) => {
                 assert!(matches!(e, MachineError::Homing { .. }), "{e:?}");
-                assert_eq!(m.homed(), [false; 3]);
+                assert_eq!(m.homed(), [true; 3]);
                 early += u32::from(pressed < 0.0);
             }
         }

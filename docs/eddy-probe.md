@@ -424,7 +424,9 @@ host moves Z up once to the top point (default 5 mm) plus 0.5 mm and
 samples **top down** to exactly 0 in 0.1 mm steps, each height approached
 downward as homing does (lead-screw backlash taken up the same way;
 nothing is commanded below the accepted zero). Each height: settle 50 ms,
-average 100 ms. Then fit, report residuals, and save the result in the
+average 100 ms. The nozzle then goes up to where homing Z by scan ends
+(`home-trigger-height + retract`, or 3 mm if Z has no homing), also when a
+reading failed. Then fit, report residuals, and save the result in the
 config's saved data (`<printer>.saved-data.kdl` beside the top-level
 config, `docs/config.md` "Saved data"): one block under the probe's node,
 replaced on the next calibration, the rest of the file kept, written
@@ -705,8 +707,23 @@ lie 0.014 to 0.022 mm apart, and none of its recorded descents shows a
 contact when it is cut off above the bed.
 
 **Ends.** A tap that fails goes back to the start height and then reports.
-As with any homing, a failure after something moved unhomes every axis. A
-fault (abort, emergency stop, a failed or silent sensor, a lost device)
+Z's reference changes only when everything has succeeded, the correction
+included. A homing by tap that fails therefore leaves the axes homed as they
+were before the command, with Z 0, the bed mesh, the tapped point and the
+correction that were in force (`Inner::home_tap_failed`). If Z was not homed
+before, it is not homed afterwards, and X and Y stay homed. Every axis is
+unhomed by a fault, by an abort, by a failure of the scan that comes first
+with Z not homed, by a guard stop too fast to keep the homing, and by a tap
+whose lift did not get back up (the nozzle may be on the bed, and X and Y must
+not move).
+
+Every failed tap that is no fault, of a homing or of a procedure that measures
+the bed (not of the sensitivity's measurement), leaves one
+warning in the event log and in the daemon's output: the reason, where the
+last descent expected the contact, the lowest Z it reached, and the Z at which
+the trigger fired, if it did.
+
+A fault (abort, emergency stop, a failed or silent sensor, a lost device)
 leaves Z where it stopped, which may be on the bed. If the host is lost, a
 device that has both the probe and the Z motors finishes the queued descent,
 so the nozzle is pressed by at most `max-press`.
@@ -740,8 +757,8 @@ A bed more than `max-press` lower than read is not reached, and the tap fails
 with "no contact down to". A coil that drifted to read the bed too high does
 this. On the simulated coil a drift of 0.10 mm still works and one of 0.14 mm
 fails, less than `max-press` because the trigger needs some travel at full
-speed. The tap does not look lower. The probe has to be calibrated at the
-temperature the tap is made at.
+speed. The tap does not look lower. A larger `max-press` (at most 0.5 mm)
+reaches a lower bed, and so does a new calibration.
 
 **A false contact.** A signal that stands still over a band of heights, as at
 6 MHz, looks like a contact on the way down and on the way up, at the same
@@ -834,8 +851,8 @@ its reading at the reference point, and so ignores an error that is the
 same at every height. Drift is not: it also changes how many hertz a
 millimetre is worth.
 
-**Measuring it.** Every homing by tap ends with it. The coil goes over the
-tapped point, where the bed is at Z 0, by the guarded travel of any bed
+**Measuring it.** Every homing by tap ends with it, before the tapped point
+becomes Z 0. The coil goes over the tapped point by the guarded travel of any bed
 measurement. Z rises to 0.5 mm above the highest of the three heights and
 comes down through them, because the calibration and the bed measurements
 also approach from above. At each height the probe reads as for a bed
@@ -843,7 +860,7 @@ measurement, with `settle-ms`, `samples`, `dwell-ms` and `sample-tolerance`
 of `probing`. The descent between the heights is not guarded: the tap has
 just shown where the bed under the coil is.
 
-The heights are Z `scan-height` and 0.5 mm to either side of it. They move
+The heights, counted from the tapped point, are `scan-height` and 0.5 mm to either side of it. They move
 together, and closer to each other if they must, to stay
 
 - at least 1.5 mm above the bed, clear of the height of about 1 mm where the
@@ -887,8 +904,8 @@ temperature is the better answer. The three readings must also lie within
 0.02 mm of the line.
 
 A correction out of range, a failed or noisy reading, or a reading outside
-the calibration fails the homing as a failed tap does: Z goes up and every
-axis is unhomed. An abort or an emergency stop faults the machine. A reading
+the calibration fails the homing as a failed tap does: Z goes up, and what was
+homed before stays homed, with the correction that was in force. An abort or an emergency stop faults the machine. A reading
 that freezes shows as an impossible scale, unless it freezes at the last
 height.
 

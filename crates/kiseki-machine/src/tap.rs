@@ -28,7 +28,7 @@ use crate::references::{MotorChange, Which};
 use crate::scan::RowScan;
 use crate::{HomingReport, Machine, MachineError, State};
 use kiseki_config::eddy_probe::{EddyProbeConfig, MapHeight};
-use kiseki_config::eddy_tap::TapConfig;
+use kiseki_config::eddy_tap::{MAX_PRESS_LIMIT, TapConfig};
 use kiseki_config::{Axis, HeaterKind};
 use kiseki_host::HostError;
 use kiseki_host::contact::contact_trigger;
@@ -208,6 +208,32 @@ pub(crate) fn fit_text(e: LiftFitError) -> String {
     }
 }
 
+/// What is known of the last descent of a tap, for the log when it fails.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct DescentSeen {
+    /// Z at which the contact was expected, mm.
+    expected: f64,
+    /// The lowest Z reached, mm.
+    lowest: f64,
+    /// Z when the trigger fired, mm, if it did; NaN if it is not known.
+    trigger: Option<f64>,
+}
+
+impl std::fmt::Display for DescentSeen {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "last descent: contact expected at Z{:.3}, lowest Z{:.3}, ",
+            self.expected, self.lowest
+        )?;
+        match self.trigger {
+            Some(z) if z.is_nan() => f.write_str("the trigger fired at an unknown Z"),
+            Some(z) => write!(f, "the trigger fired at Z{z:.3}"),
+            None => f.write_str("the trigger did not fire"),
+        }
+    }
+}
+
 /// How a descent ended.
 enum Descent {
     /// The trigger, while Z moved at full speed.
@@ -225,9 +251,12 @@ impl Machine {
     ///
     /// Refused with nothing moved: X or Y not homed, no `tap` block, the
     /// probe not calibrated, the hotend too hot, a conversion rate the
-    /// trigger cannot work with. As for [`Machine::home`] any failure after
-    /// something moved unhomes every axis and is never
-    /// [`MachineError::Refused`]; `moved` as in [`Machine::home_moved`].
+    /// trigger cannot work with. A failure after something moved is never
+    /// [`MachineError::Refused`]. A tap that fails leaves the axes homed as
+    /// they were, with Z's reference, the bed mesh and an earlier tap's
+    /// correction; a fault, an abort, a guard stop that lost the homing, a
+    /// lift that did not get back up and a failure of the scan before it
+    /// unhome every axis as in [`Machine::home`]. `moved` as in [`Machine::home_moved`].
     pub fn home_tap(&self, moved: &mut bool) -> Result<Vec<HomingReport>, MachineError> {
         const OP: &str = "homing Z by tap";
         let _busy = self.hold_busy();
@@ -253,42 +282,78 @@ impl Machine {
         }
         g.begin_op()?;
         let mut t = ready(&mut g)?;
+        g.tap_descent = None;
+        g.tap_left_down = false;
         let mut out = Vec::new();
-        if !g.homed[2] {
+        let z_was_homed = g.homed[2];
+        if !z_was_homed {
             drop(g);
             out = self.home_moved(&[Axis::Z], moved)?;
             g = lock(&self.inner);
             g.require_ready("home")?;
-            t = ready(&mut g).map_err(|e| g.homing_failed_after_move(Axis::Z, e, false))?;
+            t = ready(&mut g).map_err(|e| g.home_tap_failed(OP, e, z_was_homed))?;
         }
         self.forget_tail();
         g.last_dir = None;
         g.seg_budget.reset();
-        // Relative to the reference this replaces, as in any Z homing.
-        g.mesh = None;
+        *moved = true;
         match g.home_tap_run(OP, &t) {
             Ok(r) => {
-                *moved = true;
                 out.push(r);
                 Ok(out)
             }
-            Err(e) => {
-                *moved = true;
-                if !matches!(g.state, State::Faulted(_)) {
-                    g.homed[2] = false;
-                    g.reference_changed(Which::Axis(Axis::Z), MotorChange::Unhomed);
-                }
-                let e = match e {
-                    MachineError::Probe(msg) => MachineError::Homing { axis: Axis::Z, msg },
-                    e => e,
-                };
-                Err(g.homing_failed_after_move(Axis::Z, e, false))
-            }
+            Err(e) => Err(g.home_tap_failed(OP, e, z_was_homed)),
         }
     }
 }
 
 impl Inner {
+    /// The error of a homing by tap that failed after something had moved.
+    /// Nothing has changed Z's reference yet, so the axes stay homed as they
+    /// were before the command, unless the position was lost on the way or
+    /// the nozzle did not come back up.
+    /// `z_was_homed`: before the command, so without its scan.
+    fn home_tap_failed(&mut self, op: &str, e: MachineError, z_was_homed: bool) -> MachineError {
+        self.log_failed_tap(op, &e);
+        let e = match e {
+            MachineError::Probe(msg) => MachineError::Homing { axis: Axis::Z, msg },
+            e => e,
+        };
+        let kept = matches!(self.state, State::Ready)
+            && self.homed == [true; 3]
+            // X and Y must not move with the nozzle on the bed.
+            && !self.tap_left_down
+            && !self.abort.load(Ordering::SeqCst);
+        if kept && z_was_homed {
+            return stays(e, "X, Y and Z stay homed, with Z 0 where it was");
+        }
+        self.mesh = None;
+        if !matches!(self.state, State::Faulted(_)) {
+            self.homed[2] = false;
+            self.reference_changed(Which::Axis(Axis::Z), MotorChange::Unhomed);
+        }
+        if kept {
+            return stays(e, "X and Y stay homed, Z is not homed");
+        }
+        self.homing_failed_after_move(Axis::Z, e, false)
+    }
+
+    /// One line in the log for a tap that failed: why, and what is known of
+    /// its descent. A fault has its own.
+    fn log_failed_tap(&mut self, op: &str, e: &MachineError) {
+        if matches!(e, MachineError::Faulted(_)) || matches!(self.state, State::Faulted(_)) {
+            return;
+        }
+        let why = e.to_string();
+        let why = why.strip_prefix(&format!("{op}: ")).unwrap_or(&why);
+        let descent = self
+            .tap_descent
+            .map_or("no descent was made".into(), |d| d.to_string());
+        let line = format!("{op} failed: {why}; {descent}");
+        note!("{line}");
+        self.late_warnings.push(line);
+    }
+
     /// Everything a tap needs that can be checked with nothing moving; the
     /// settings. Watches the probe's polls for 0.3 s.
     pub(crate) fn tap_ready(&mut self) -> Result<TapConfig, MachineError> {
@@ -472,6 +537,7 @@ impl Inner {
     ) -> Result<PointProbe, MachineError> {
         // One hold over the readings and every tap (K-553).
         self.eddy_hold()?;
+        self.tap_descent = None;
         let r = run(self).and_then(|p| {
             // A bed that lies low leaves `start-height` above it below the
             // height the procedures travel at.
@@ -498,11 +564,13 @@ impl Inner {
                     MachineError::Probe(m) => m,
                     e => e.to_string(),
                 };
-                Err(err(format!(
+                let e = err(format!(
                     "tapping at X{} Y{}: {why}{tail}",
                     mm(at.0),
                     mm(at.1)
-                )))
+                ));
+                self.log_failed_tap(op, &e);
+                Err(e)
             }
         }
     }
@@ -715,6 +783,7 @@ impl Inner {
                 self.probe_safe_lift(start)
             };
             if self.left_down(start) {
+                self.tap_left_down = true;
                 tail.push_str(CUT);
             }
             let why = match e {
@@ -803,7 +872,20 @@ impl Inner {
         let mut touch = || {
             let rep = self.tap_move(op, "descent", &down, cfg.device, cond, &mut scan)?;
             // Read before the lift moves the motors.
-            let ended = self.tap_descent(t, &down, &rep, cfg.device)?;
+            let trigger = rep.trigger_tick.map(|tick| {
+                let tick = self.devs[cfg.device]
+                    .clock
+                    .extend_near(tick, self.clock().now());
+                self.mirrors(&down, &rep)
+                    .and_then(|m| self.travel_at(&down, &rep, &m, cfg.device, tick))
+                    .map_or(f64::NAN, |p| p[2])
+            });
+            self.tap_descent = Some(DescentSeen {
+                expected,
+                lowest: self.toolhead()?[2],
+                trigger,
+            });
+            let ended = self.tap_ended(t, &down, &rep, cfg.device)?;
             let descent = match ended {
                 Descent::Contact => self.tap_readings(&down, &rep, &mut scan),
                 Descent::None(why) => Err(err(why)),
@@ -934,7 +1016,7 @@ impl Inner {
 
     /// What the end of a descent says. The rise of the signal also stops
     /// when Z slows down, so only a trigger before that is a contact.
-    fn tap_descent(
+    fn tap_ended(
         &self,
         t: &TapConfig,
         plan: &Planned,
@@ -942,8 +1024,9 @@ impl Inner {
         sensor: usize,
     ) -> Result<Descent, MachineError> {
         let none = format!(
-            "no contact down to {} mm below where the bed was expected. The likely cause is a coil that has drifted since its calibration and reads the bed too high: calibrate the probe at the temperature you tap at (`ks eddy start`). If the nozzle did press on the bed, `sensitivity` is too high for this coil",
-            t.max_press
+            "no contact down to {} mm below where the bed was expected. {}. If the nozzle did press on the bed, `sensitivity` is too high for this coil",
+            t.max_press,
+            reach_deeper(t)
         );
         if matches!(rep.outcome, Outcome::AlreadyTriggered) {
             return Ok(Descent::None(
@@ -1013,11 +1096,12 @@ impl Inner {
     fn home_tap_run(&mut self, op: &str, t: &TapConfig) -> Result<HomingReport, MachineError> {
         let at = self.tap_spot()?;
         let p = self.tap_point(op, t, at)?;
+        // Still in the old reference: a failure up to here changes nothing.
+        let tapped = self.measure_correction(op, t, at, p.z)?;
         let z = self.toolhead()?[2] - p.z;
         self.set_axis_here(Axis::Z, z)?;
-        // Z is right from here on, but homed only with the readings right
-        // too: nothing has reported it as homed again.
-        let tapped = self.measure_correction(op, t, at)?;
+        // Relative to the reference this replaces, as in any Z homing.
+        self.mesh = None;
         self.homed[2] = true;
         self.guard_blind_lift = false;
         self.reference_changed(Which::Axis(Axis::Z), MotorChange::Homed);
@@ -1045,6 +1129,29 @@ impl Inner {
                 },
             ],
         })
+    }
+}
+
+/// The error of a homing by tap that failed with the position kept: never
+/// [`MachineError::Refused`], and it says what is still homed.
+fn stays(e: MachineError, homed: &str) -> MachineError {
+    let msg = match e {
+        MachineError::Homing { msg, .. } | MachineError::Refused(msg) => msg,
+        e => e.to_string(),
+    };
+    MachineError::Homing {
+        axis: Axis::Z,
+        msg: format!("{msg}; {homed}"),
+    }
+}
+
+/// What to do about a descent that ended above the bed.
+pub(crate) fn reach_deeper(t: &TapConfig) -> String {
+    let again = "recalibrating the eddy probe (`ks eddy start`)";
+    if t.max_press < MAX_PRESS_LIMIT {
+        format!("Consider increasing `max-press` to {MAX_PRESS_LIMIT} mm, or {again}")
+    } else {
+        format!("Consider {again}")
     }
 }
 

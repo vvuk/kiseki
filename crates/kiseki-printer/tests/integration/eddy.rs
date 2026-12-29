@@ -863,6 +863,28 @@ fn the_correction_of_a_tap_is_shown_while_it_is_in_force() {
         st.output
     );
     assert_eq!(c.state().unwrap().eddy.unwrap().correction, None);
+
+    // A tap that fails: its reason is in the event log, and Z stays homed.
+    let chip = r.sim.lock().unwrap().as_ref().unwrap().eddy_probe();
+    chip.unwrap().lock().unwrap().spec.f_far += 5500.0;
+    let tap = Call::GcodeRun(GcodeRunParams {
+        line: "HOME_AXIS Z METHOD=tap".into(),
+    });
+    c.call_within(tap, Duration::from_secs(120)).unwrap_err();
+    let failed = |c: &LocalClient| {
+        let p = kiseki_api::LogGetParams::default();
+        let log: kiseki_api::LogResult =
+            serde_json::from_value(c.call(Call::LogGet(p)).unwrap()).unwrap();
+        let lines = log.events.into_iter().map(|e| e.message);
+        lines
+            .filter(|m| m.starts_with("homing Z by tap failed: "))
+            .collect::<Vec<_>>()
+    };
+    wait(&c, 10, |_| !failed(&c).is_empty());
+    let lines = failed(&c);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("lowest Z"), "{lines:?}");
+    assert_eq!(c.state().unwrap().machine.unwrap().homed, [true; 3]);
 }
 
 /// Measuring the tap's sensitivity and saving it, then a live Z offset:

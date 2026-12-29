@@ -81,7 +81,11 @@ If `G28` fails after anything has moved, whatever the reason (a missed
 trigger, a fault, a cancel, a later axis refused), every axis is
 unhomed. That includes axes it did not name and an axis it had just
 homed. Each axis loses its `G92` offset, and Z also its z-hop. A `G28`
-refused before anything moved changes nothing.
+refused before anything moved changes nothing. A failed
+`HOME_AXIS Z METHOD=tap` is different: the axes stay homed as they were
+before it, unless the printer faulted or was stopped, the
+nozzle could not be lifted off the bed, or the homing with the
+probe that comes first with Z not homed failed.
 
 With an eddy probe and no `xy-position` for Z homing, `G28 Z` is refused
 while the coil is outside the bed. A bare `G28` there homes X and Y, then

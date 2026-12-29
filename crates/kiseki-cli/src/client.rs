@@ -2130,7 +2130,7 @@ fn eddy(c: &mut Conn, what: &EddyCmd, out: &mut dyn Write) -> Res {
             let session = eddy_session(c)?;
             writeln!(
                 out,
-                "this position is Z = 0; up to the top, then sampling every height on the way down"
+                "this position is Z = 0; up to the top, then sampling every height on the way down, and up off the bed again"
             )?;
             let r: EddyAcceptResult =
                 c.call(&Call::EddyAccept(EddyAcceptParams { session }), ignore)?;

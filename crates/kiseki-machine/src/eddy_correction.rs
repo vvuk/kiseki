@@ -225,25 +225,28 @@ impl Inner {
         .map_err(MachineError::Probe)
     }
 
-    /// After a homing tap at bed point `at`, with Z already 0 there: read
-    /// the bed with the coil over the point at three heights and fit the
-    /// correction. Puts nothing in force. The nozzle ends where it began,
-    /// `start-height` above the point; after a [`MachineError::Probe`] it is
-    /// at least that high, and a fault leaves it where it stopped.
+    /// After a homing tap at bed point `at` that found Z `zero` there, in the
+    /// reference still in force: read the bed with the coil over the point at
+    /// three heights above `zero` and fit the correction for the reference in
+    /// which `zero` is 0. Changes no reference and puts nothing in force. The
+    /// nozzle ends where it began, `start-height` above the point; after a
+    /// [`MachineError::Probe`] it is at least that high, and a fault leaves it
+    /// where it stopped.
     pub(crate) fn measure_correction(
         &mut self,
         op: &str,
         t: &TapConfig,
         at: (f64, f64),
+        zero: f64,
     ) -> Result<Tapped, MachineError> {
         self.eddy_hold()?;
-        let r = self.measure_correction_held(op, t, at);
+        let r = self.measure_correction_held(op, t, at, zero);
         self.eddy_release();
         r.map_err(|e| {
             if matches!(e, MachineError::Faulted(_)) {
                 return e;
             }
-            let tail = self.probe_safe_lift(t.start_height.max(self.cfg.probing.height.z()));
+            let tail = self.probe_safe_lift(zero + t.start_height.max(self.cfg.probing.height.z()));
             let why = match e {
                 MachineError::Probe(m) => m,
                 e => e.to_string(),
@@ -257,20 +260,23 @@ impl Inner {
         op: &str,
         t: &TapConfig,
         at: (f64, f64),
+        zero: f64,
     ) -> Result<Tapped, MachineError> {
         let heights = self.correction_heights(t.adjust)?;
         let depth = self.default_probe_depth();
         let bp = self.bed_probe(Some((depth, &format!("{depth} mm (the probe-at depth)"))))?;
+        let travel = zero + bp.travel_z();
+        let bp = bp.at_travel_z(travel);
         let off = bp.offset();
         let probing = self.cfg.probing.clone();
         self.probe_travel(&bp, op, &probing, (at.0 - off.0, at.1 - off.1), depth, None)?;
         // Not guarded: the tap has just shown where the bed under the coil
         // is, which is all a guard could see.
-        self.probe_move_z(heights[0] + OVERSHOOT)?;
+        self.probe_move_z(zero + heights[0] + OVERSHOOT)?;
         let mut points = Vec::with_capacity(heights.len());
         for h in heights {
             self.probe_abort_point(op)?;
-            self.probe_move_z(h)?;
+            self.probe_move_z(zero + h)?;
             let (z, read) = self.eddy_heights(op, &probing)?;
             let (lo, hi) = read
                 .iter()
@@ -284,12 +290,12 @@ impl Inner {
                     probing.sample_tolerance
                 )));
             }
-            points.push((read.iter().sum::<f64>() / read.len() as f64, z));
+            points.push((read.iter().sum::<f64>() / read.len() as f64, z - zero));
         }
         let correction = EddyCorrection::fit(probing.height.z(), &points, t.adjust)
             .map_err(MachineError::Probe)?;
         self.probe_travel(&bp, op, &probing, at, depth, None)?;
-        self.probe_move_z(t.start_height)?;
+        self.probe_move_z(zero + t.start_height)?;
         self.probe_abort_point(op)?;
         Ok(Tapped {
             at,

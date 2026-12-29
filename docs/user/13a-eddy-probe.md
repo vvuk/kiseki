@@ -229,11 +229,12 @@ ks home z
 > you type, and nothing stops it at the bed. Use small steps near the bed.
 
 After `eddy accept` the printer lifts Z to the top of the calibrated
-range and reads the probe at every 0.1 mm on the way down. Then it saves
-the calibration and prints how well it fits:
+range and reads the probe at every 0.1 mm on the way down. It then lifts the
+nozzle off the bed to the height where homing Z ends, saves the calibration
+and prints how well it fits:
 
 ```text
-this position is Z = 0; up to the top, then sampling every height on the way down
+this position is Z = 0; up to the top, then sampling every height on the way down, and up off the bed again
 51 points 0.000..5.000 mm, 3005098..3062101 Hz, fit RMS 0.0009 mm (largest 0.0025 mm); written to /home/me/.config/kiseki/printer.saved-data.kdl
 ```
 
@@ -294,6 +295,11 @@ place, and the bed heights it measures from then on are corrected by what it
 finds. This removes most of the error of a probe that has warmed up since its
 calibration. `G28` never taps: it always homes with the probe above the
 bed, and replaces the tapped zero and the correction.
+
+A tap that fails lifts the nozzle and leaves the axes homed as they were
+before the command, with the old Z 0, bed mesh and correction. If Z was not
+homed before, it is not homed afterwards. The reason, and how far down the
+nozzle went, are also in `ks log`.
 
 Watch the first tap on a printer, and be ready to press the emergency stop.
 The nozzle goes at most about 0.25 mm (`max-press`) below where the probe reads
@@ -490,7 +496,7 @@ that has moved since homing.
 | Z homing faults and says that the reading does not follow the motion | Z moves the wrong way (`invert-direction`), its `rotation-distance` is wrong, or the coil is loose. |
 | A point is refused with "level it by hand first" | The bed is outside the calibrated range there. Level it by hand. |
 | The first layer changes with the bed temperature | Calibrate and home with the bed at printing temperature, or home Z by tap. |
-| A tap fails with "no contact down to" | The probe has probably drifted since its calibration and reads the bed too high; about 0.14 mm is enough. Calibrate it with the bed at the temperature you tap at. If the nozzle did press on the bed, lower `sensitivity`. |
+| A tap fails with "no contact down to" | The nozzle stopped above the bed, because the probe reads the bed too high; about 0.14 mm is enough. Increase `max-press` to 0.5 mm, or calibrate the probe again. If the nozzle did press on the bed, lower `sensitivity`. |
 | A tap fails with "does not follow Z" | The probe's reading is frozen, or far from its calibration. Check the probe and its cable, then calibrate it. |
 | A tap fails with "above where the coil reads the bed" | Something disturbs the coil's signal at that height: set `arm-height` lower. If the probe has warmed up since, home by tap again or calibrate it. |
 | A tap ends with "the nozzle may be on the bed" | It was cut short. Recover, then home all axes with `G28`, which lifts the nozzle first. With `hop 0` for axis `z`, or to home X or Y alone, raise Z with `FORCE_MOVE Z=2` first. |

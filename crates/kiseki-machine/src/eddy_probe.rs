@@ -351,6 +351,9 @@ pub(crate) struct Session {
     pub z_known: bool,
 }
 
+/// Where the nozzle goes after the calibration sweep when Z has no homing, mm.
+const SWEEP_LIFT: f64 = 3.0;
+
 /// The Z targets of the calibration sweep from the accepted Z = 0: first
 /// up to the top point plus [`SWEEP_OVERSHOOT`], then every point from the
 /// top down to exactly 0 (each one approached downward, the direction of
@@ -998,7 +1001,8 @@ impl Inner {
         }
     }
 
-    /// Accept the current position as Z = 0, sweep up, fit, write the file.
+    /// Accept the current position as Z = 0, sweep, lift the nozzle off the
+    /// bed, fit, write the file.
     pub(crate) fn eddy_probe_cal_accept(
         &mut self,
         progress: &mut dyn FnMut(&SweepEvent),
@@ -1011,7 +1015,22 @@ impl Inner {
         }
         // Whatever happens next, the session is over.
         self.eddy_probe_cal_abort();
-        let r = self.eddy_probe_sweep(&p, progress);
+        let r = self.set_axis_here(Axis::Z, 0.0).and_then(|()| {
+            let points = self.eddy_probe_sweep(&p, progress);
+            // Off the bed also when a reading failed.
+            let up = self.eddy_probe_sweep_lift(&p);
+            let points = match (points, up) {
+                (Ok(p), Ok(())) => p,
+                (Err(e), Ok(())) | (_, Err(e @ MachineError::Faulted(_))) => return Err(e),
+                (r, Err(up)) => {
+                    let why = r.err().map_or(String::new(), |e| format!("{e}; "));
+                    return Err(MachineError::EddyProbe(format!(
+                        "{why}lifting the nozzle after the calibration failed: {up}; the nozzle may be on the bed: raise Z first (`ks force-move z=2`)"
+                    )));
+                }
+            };
+            self.eddy_probe_cal_save(&p, &points)
+        });
         if r.is_err() {
             // Z is only known relative to the paper test: not homed.
             self.homed[2] = false;
@@ -1019,13 +1038,35 @@ impl Inner {
         r
     }
 
+    /// After the sweep, which ends on the bed: up to where a homing of Z by
+    /// scan ends, or [`SWEEP_LIFT`] with no homing of Z. Nothing when Z is
+    /// higher, or after a fault.
+    fn eddy_probe_sweep_lift(&mut self, p: &EddyProbeRt) -> Result<(), MachineError> {
+        if !matches!(self.state, crate::State::Ready) {
+            return Ok(());
+        }
+        self.abort_point(Axis::Z)?;
+        let z = self.cfg.axis(Axis::Z);
+        let to = z
+            .homing
+            .as_ref()
+            .map_or(SWEEP_LIFT, |h| p.cfg.trigger_height + h.retract)
+            .min(z.max);
+        let accel = z.max_accel;
+        if self.toolhead()?[2] < to {
+            let speed = p.cfg.calibrate.speed;
+            self.retract_axis_to(Axis::Z, to, speed, accel, [false, false, true])?;
+        }
+        self.abort_point(Axis::Z)
+    }
+
+    /// The readings at every height: Z and frequency.
     fn eddy_probe_sweep(
         &mut self,
         p: &EddyProbeRt,
         progress: &mut dyn FnMut(&SweepEvent),
-    ) -> Result<EddyProbeCalibrationReport, MachineError> {
+    ) -> Result<Vec<(f64, f64)>, MachineError> {
         let c = p.cfg.calibrate;
-        self.set_axis_here(Axis::Z, 0.0)?;
         let zmax = self.cfg.axis(Axis::Z).max;
         let accel = self.cfg.axis(Axis::Z).max_accel;
         let plan = sweep_plan(c.height, c.step, zmax);
@@ -1076,8 +1117,16 @@ impl Inner {
                 freq: m.freq,
             });
         }
+        Ok(points)
+    }
+
+    fn eddy_probe_cal_save(
+        &mut self,
+        p: &EddyProbeRt,
+        points: &[(f64, f64)],
+    ) -> Result<EddyProbeCalibrationReport, MachineError> {
         let (map, warnings) =
-            FreqMap::fit(&points, p.cfg.settings()).map_err(MachineError::EddyProbe)?;
+            FreqMap::fit(points, p.cfg.settings()).map_err(MachineError::EddyProbe)?;
         let file = self.cfg.saved_data.clone();
         kiseki_config::saved_data::save(&file, &map.saved_block(&p.cfg))
             .map_err(|e| MachineError::EddyProbe(format!("saving the calibration: {e}")))?;

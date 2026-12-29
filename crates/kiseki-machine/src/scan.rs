@@ -468,7 +468,11 @@ impl Inner {
     }
 
     /// The mirror of each member's stream, as the device ran it.
-    fn mirrors(&self, plan: &Planned, rep: &TriggeredReport) -> Result<Vec<Mirror>, MachineError> {
+    pub(crate) fn mirrors(
+        &self,
+        plan: &Planned,
+        rep: &TriggeredReport,
+    ) -> Result<Vec<Mirror>, MachineError> {
         plan.motors
             .iter()
             .zip(&rep.motors)
@@ -482,6 +486,32 @@ impl Inner {
                 Ok(mirror)
             })
             .collect()
+    }
+
+    /// The toolhead at extended tick `tick` of `device` during a finished
+    /// travel, by its [`Inner::mirrors`].
+    pub(crate) fn travel_at(
+        &self,
+        plan: &Planned,
+        rep: &TriggeredReport,
+        mirrors: &[Mirror],
+        device: usize,
+        tick: u64,
+    ) -> Result<[f64; 3], MachineError> {
+        let mut at: Vec<f64> = self.motors.iter().map(crate::machine::Motor::mm).collect();
+        for ((m, r), &i) in mirrors.iter().zip(&rep.motors).zip(&plan.members) {
+            let t = self.tick_on(device, tick as f64, r.device);
+            // Motion sample k is at start + k motion ticks: the
+            // position at t is the one after every sample up to t.
+            let k = (t - r.start_tick_ext as f64) / self.motion_tick(r.device);
+            let n = if k < 0.0 {
+                0
+            } else {
+                (k as u64 + 1).min(ran_ticks(m, r))
+            };
+            at[i] = self.motors[i].mm_at(m.position_at(n).unwrap_or(r.start_position));
+        }
+        self.toolhead_of(&at)
     }
 
     /// First start and last end of the travel's streams as far as they
@@ -554,23 +584,7 @@ impl Inner {
             )));
         }
         let mirrors = self.mirrors(plan, rep)?;
-        let still: Vec<f64> = self.motors.iter().map(crate::machine::Motor::mm).collect();
-        let place = |tick: u64| -> Result<[f64; 3], MachineError> {
-            let mut at = still.clone();
-            for ((m, r), &i) in mirrors.iter().zip(&rep.motors).zip(&plan.members) {
-                let t = self.tick_on(scan.device, tick as f64, r.device);
-                // Motion sample k is at start + k motion ticks: the
-                // position at t is the one after every sample up to t.
-                let k = (t - r.start_tick_ext as f64) / self.motion_tick(r.device);
-                let n = if k < 0.0 {
-                    0
-                } else {
-                    (k as u64 + 1).min(ran_ticks(m, r))
-                };
-                at[i] = self.motors[i].mm_at(m.position_at(n).unwrap_or(r.start_position));
-            }
-            self.toolhead_of(&at)
-        };
+        let place = |tick| self.travel_at(plan, rep, &mirrors, scan.device, tick);
         // From the last sample before the row to the first one after it.
         let hole = period * HOLE_PERIODS * self.devs[scan.device].clock.rate;
         for w in r[from - 1..=to].windows(2) {

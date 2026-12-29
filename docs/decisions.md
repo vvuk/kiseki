@@ -131,7 +131,9 @@ representative and machine configs, `PROTOCOL_VERSION`).
   across recover, reconnect and reload (user, 2026-12-03).
 - A `G28` that fails after anything moved unhomes every axis and clears
   their G-code state, like a failed `STALLGUARD_TUNE`; one refused before
-  anything moved changes nothing (user, 2026-12-06).
+  anything moved changes nothing (user, 2026-12-06). A homing by tap that
+  fails without a fault leaves the axes homed as before the command (user,
+  2026-12-29).
 - Force-move accepts any relative X/Y/Z distance, homed or not, with no
   limit or direction check; every moved axis becomes unhomed (user,
   2026-12-02). One motor of several on an axis, moved alone, goes at most

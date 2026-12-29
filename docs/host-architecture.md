@@ -755,7 +755,8 @@ moved changes nothing; any other error before motion unhomes only the
 axis being homed. `Machine::home_moved` says whether anything moved; the
 G-code layer then clears the G92 offset, applied offset and z-hop of every
 axis the failed `G28` unhomed. Z tilt's re-home of Z has its own rule
-(only Z unhomed unless it faults). Tests:
+(only Z unhomed unless it faults), and so has a homing by tap, which leaves
+the axes homed as they were ([eddy-probe.md](eddy-probe.md) "Tap"). Tests:
 `crates/kiseki-machine/tests/integration/g28_unhome.rs`,
 `crates/kiseki-gcode/tests/integration/gcode.rs` `failed_g28_*`.
 

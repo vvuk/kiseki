@@ -1053,6 +1053,11 @@ pub(crate) struct Inner {
     /// The tap of the last homing of Z, if that was by tap; unlike `tapped`
     /// kept when the motors are released.
     pub tap_homed: Option<crate::TapPoint>,
+    /// The last descent of the tap that runs or ran last.
+    pub tap_descent: Option<crate::tap::DescentSeen>,
+    /// A tap of the homing by tap that runs or ran last failed, and its lift
+    /// did not get back up: the nozzle may be on the bed.
+    pub tap_left_down: bool,
     /// The bed point the last homing of Z through a load cell touched. Read
     /// it through [`Inner::z_reference_point`].
     pub load_cell_homed_at: Option<(f64, f64)>,
@@ -2063,6 +2068,8 @@ impl Machine {
                 hop_from: [None; 3],
                 tapped: None,
                 tap_homed: None,
+                tap_descent: None,
+                tap_left_down: false,
                 load_cell_homed_at: None,
                 tap_rng: opts.tap_seed.unwrap_or_else(crate::tap::system_seed),
                 mesh: None,
@@ -4441,8 +4448,8 @@ impl Machine {
     }
 
     /// Accept the current position as Z = 0 (the nozzle just grips the
-    /// paper), sweep up, fit and save the calibration in the saved data. Z is left
-    /// unhomed: home it with the eddy probe next.
+    /// paper), sweep, lift the nozzle to where homing Z by scan ends, fit and
+    /// save the calibration in the saved data. Z is left unhomed: home it with the eddy probe next.
     pub fn eddy_probe_calibrate_accept(
         &self,
     ) -> Result<crate::EddyProbeCalibrationReport, MachineError> {

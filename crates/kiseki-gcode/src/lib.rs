@@ -2737,7 +2737,8 @@ impl Interpreter {
                 };
                 if r.is_err() {
                     // A failure after motion started unhomed every axis
-                    // (`Machine::home`): each loses its G-code state, also
+                    // (`Machine::home`; a tap that failed keeps what was
+                    // homed): each unhomed one loses its G-code state, also
                     // a named axis this G28 had just homed. One that
                     // failed before anything moved changed nothing.
                     let named = Axis::ALL.map(|a| axes.is_empty() || axes.contains(&a));

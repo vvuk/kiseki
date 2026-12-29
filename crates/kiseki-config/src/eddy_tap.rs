@@ -9,6 +9,9 @@ use crate::eddy_probe::int_child;
 use kiseki_kdl::kdl::KdlNode;
 use kiseki_kdl::*;
 
+/// The largest `max-press`, mm.
+pub const MAX_PRESS_LIMIT: f64 = 0.5;
+
 const TAP_CHILDREN: &str = "speed, lift-speed, start-height, arm-height, max-press, sensitivity, \
      samples, max-samples, tolerance, adjust, max-nozzle-temperature";
 
@@ -198,7 +201,7 @@ pub(crate) fn parse(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<TapConfig> {
                 "lift-speed" => t.lift_speed = ranged(ctx, c, 0.5, 5.0)?,
                 "start-height" => t.start_height = ranged(ctx, c, 1.5, 5.0)?,
                 "arm-height" => t.arm_height = Some(ranged(ctx, c, LEAST_ARM, 5.0)?),
-                "max-press" => t.max_press = ranged(ctx, c, 0.05, 0.5)?,
+                "max-press" => t.max_press = ranged(ctx, c, 0.05, MAX_PRESS_LIMIT)?,
                 "sensitivity" => t.sensitivity = ranged(ctx, c, 10.0, 100_000.0)?,
                 "samples" => t.samples = int_child(ctx, c, 1, 10)? as usize,
                 "max-samples" => t.max_samples = int_child(ctx, c, 1, 20)? as usize,

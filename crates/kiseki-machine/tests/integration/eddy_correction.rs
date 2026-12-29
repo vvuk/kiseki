@@ -180,7 +180,7 @@ fn dropped_after(some: std::ops::Range<usize>) {
     let c = cfg(|_| {});
     let x = usize::from(c.axis(Axis::X).endstop.as_ref().unwrap().index);
     type Do<'a> = &'a dyn Fn(&SimPrinter, &Machine);
-    let ways: [(&str, Do<'_>); 7] = [
+    let ways: [(&str, Do<'_>); 6] = [
         ("a scan homing", &|_, m| {
             m.home(&[Axis::Z]).unwrap();
         }),
@@ -193,12 +193,6 @@ fn dropped_after(some: std::ops::Range<usize>) {
         }),
         ("a calibration", &|_, m| {
             m.eddy_probe_calibrate_start().unwrap();
-        }),
-        ("a tap that failed", &|s, m| {
-            // Now off by too much to be corrected.
-            drift(s, DRIFT);
-            drift(s, DRIFT);
-            tap(m).unwrap_err();
         }),
         ("released motors", &|_, m| m.disable().unwrap()),
         ("a fault", &|s, m| {
@@ -228,17 +222,39 @@ fn dropped_after(some: std::ops::Range<usize>) {
 }
 
 #[test]
-fn homing_calibration_and_a_failed_tap_drop_the_correction() {
-    dropped_after(0..4);
+fn homing_and_calibration_drop_the_correction() {
+    dropped_after(0..3);
+}
+
+/// A tap that fails leaves what was in force: the homing with its Z 0, the correction, the tapped point and the bed mesh.
+#[test]
+fn a_failed_tap_keeps_the_homing_the_correction_and_the_mesh() {
+    let (sim, m) = start(cfg(|_| {}), &opts());
+    tap(&m).unwrap();
+    m.bed_mesh_calibrate(&mut |_| {}).unwrap();
+    let kept = |m: &Machine| {
+        let s = m.eddy_probe_session().unwrap();
+        (m.homed(), s.correction, s.tap_homed, m.bed_mesh())
+    };
+    let (was, off) = (kept(&m), error(&sim, &m));
+    assert!(was.1.is_some() && was.2.is_some() && was.3.is_some());
+    m.take_warnings();
+    drift(&sim, -5500.0);
+    let e = tap(&m).unwrap_err().to_string();
+    assert!(e.contains("stay homed"), "{e}");
+    assert_eq!(kept(&m), was);
+    assert!((error(&sim, &m) - off).abs() < 0.01, "{off}");
+    assert!(sim.nozzle_gap().unwrap() > 2.4);
+    assert_eq!(m.take_warnings().len(), 1);
 }
 
 #[test]
 fn a_stop_and_released_motors_drop_the_correction() {
-    dropped_after(4..7);
+    dropped_after(3..6);
 }
 
 /// Drift that no straight line can put right, and a coil that says the same
-/// at every height: the homing fails, with Z up and nothing homed.
+/// at every height: the homing fails, with Z up and not homed, as before.
 #[test]
 fn an_implausible_correction_fails_the_homing() {
     let (sim, m) = start(cfg(|_| {}), &opts());
@@ -252,10 +268,22 @@ fn an_implausible_correction_fails_the_homing() {
     let e = e.to_string();
     assert!(e.contains("too far from its calibration"), "{e}");
     assert!(e.contains("ks eddy start"), "{e}");
-    assert_eq!(m.homed(), [false; 3]);
+    assert_eq!(m.homed(), [true, true, false]);
     assert_eq!(m.state(), State::Ready);
     assert_eq!(correction(&m), None);
     assert!(sim.nozzle_gap().unwrap() > 2.4, "{:?}", sim.nozzle_gap());
+
+    // The same with Z homed before: it keeps its Z 0, although the tap had
+    // found another.
+    let (sim, m) = start(cfg(|_| {}), &opts());
+    drift(&sim, -5500.0);
+    m.home(&[Axis::Z]).unwrap();
+    let off = error(&sim, &m);
+    assert!(off.abs() > 0.3, "{off}");
+    let e = tap(&m).unwrap_err().to_string();
+    assert!(e.contains("too far from its calibration"), "{e}");
+    assert_eq!(m.homed(), [true; 3]);
+    assert!((error(&sim, &m) - off).abs() < 0.01, "{off}");
 }
 
 /// Something goes wrong at the second or at the third reading.
@@ -308,7 +336,7 @@ fn trouble(some: std::ops::Range<usize>) {
             });
             let e = r.unwrap_err();
             println!("{what} at {height}: {e}");
-            assert_eq!(m.homed(), [false; 3], "{what}");
+            assert_eq!(m.homed(), [!faults; 3], "{what}");
             assert_eq!(correction(&m), None, "{what}");
             assert_eq!(matches!(m.state(), State::Faulted(_)), faults, "{what}");
             let gap = sim.nozzle_gap().unwrap();

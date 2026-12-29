@@ -119,6 +119,11 @@ fn calibrate_then_home_z_within_tolerance() {
     assert!(rep.map.rms < 0.005, "{}", rep.map.rms);
     assert!(rep.file.is_file());
     assert!(!m.homed()[2], "calibration leaves Z unhomed");
+    // Off the bed again, as high as a homing of Z ends.
+    let up = cfg.eddy_probe.as_ref().unwrap().trigger_height
+        + cfg.axis(Axis::Z).homing.as_ref().unwrap().retract;
+    let gap = height(&sim) - h0;
+    assert!((gap - up).abs() < 0.01, "{gap} {up}");
     // Home Z from high up: Z is then the height above the paper-test zero.
     m.move_to([Some(60.0), Some(70.0), None], 100.0).unwrap();
     let r = m.home(&[Axis::Z]).unwrap();
