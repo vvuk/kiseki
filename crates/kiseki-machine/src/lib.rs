@@ -49,6 +49,7 @@ mod motor_groups;
 mod motor_offset;
 mod move_log;
 mod references;
+mod resend;
 pub use accel_record::{AccelRecordRequest, AccelRecording};
 pub use kiseki_thermal::pid::PidGains;
 pub use measure::{

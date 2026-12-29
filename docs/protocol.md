@@ -823,9 +823,12 @@ Design and safety argument: [thermal.md](thermal.md).
 - Severity >= `StopMotion`: all motors stop, scheduled toggles are
   discarded, every heater turns off, the first such fault is latched;
   motion and pin requests then return `Faulted`.
-- `SequenceGap` (`detail = expected << 16 | got`), `QueueUnderrun`, `Late`,
+- `QueueUnderrun`, `Late`,
   `KeepaliveLost` (detail = seq), `HostLost`: see the sections above and
   [triggered-stops.md](triggered-stops.md).
+- `SequenceGap` (`detail = expected << 16 | got`): not raised. Firmware that
+  does not know "Lost segments" raises it on a gap; the host then ends the
+  run and says to flash the device.
 - `PositionMismatch` (`Motor(i)`, `StopMotion`, detail = seq): at a segment
   start the motor's position is not the one the segment was validated
   against ([motion.md](motion.md) "Validation at enqueue"). Defensive; no
@@ -1216,8 +1219,8 @@ simulator's CAN device). Where the RP2040 differs is in
   buffer (`RX_BUF_FRAMES`: 21.3 frames/ms at 1 Mbit/s x 2 ms task latency
   = 43). Hardware overruns (`rx lost`) and node fragment gaps (`rx gaps`)
   are counted and logged; frames dropped when the RAM buffer is full are
-  not. **A lost node frame during a print stops it**: a lost `enq` is a
-  `SequenceGap`; there is no link-level retransmission.
+  not. **A node message with a lost frame is lost**: there is no link-level
+  retransmission. The host sends a lost segment again ("Lost segments").
 - Bus-off recovers automatically. Link loss of any kind has no event on
   CAN: the host-loss timer and the heater deadlines act in `Device::poll`
   with no frame needed.
@@ -1242,9 +1245,10 @@ simulator's CAN device). Where the RP2040 differs is in
 - First segment `kiseki/motion/start` with an absolute device `start`
   tick; middle `enq`; last `end`, or `start` with `end: true` for one
   segment. The position in the stream is carried by the key.
-- Sequence: per-motor wrapping `u8`, previous + 1. A gap raises a
-  `SequenceGap` `StopMotion` fault and returns `SequenceGap`. A start on an
-  idle motor may use any `seq` and resets the sequence.
+- Sequence: per-motor wrapping `u8`, previous + 1. Any other number is
+  refused with `SequenceGap { expected, got }` and changes nothing: no
+  fault, and the queue runs on ("Lost segments"). A start on an idle motor
+  may use any `seq` and resets the sequence.
 - A start on a busy motor is a plain `BadStart`, no fault. `enq`/`end` on
   an idle motor, or after an end segment that has not finished, is
   `BadStart`.
@@ -1261,9 +1265,9 @@ simulator's CAN device). Where the RP2040 differs is in
   tail: [motion.md](motion.md) "Validation at enqueue"); `QueueFull` (the
   host exceeded credit, or a stop raced the enqueue). The host never
   retries a `QueueFull`.
-- A refused segment, or a request answered with a wire error, is not
-  queued and ends the stream for that motor on the host: it reports the
-  first refusal and sends nothing more for that motor
+- A segment refused for another reason than its number is not queued and
+  ends the stream for that motor on the host: it reports the first refusal
+  and sends nothing more for that motor
   (`kiseki-host/tests/enqueue_error.rs`).
 - End at rest: the end segment must leave |next per-tick delta| <=
   `END_D1_TOLERANCE` (2^-12 µstep/tick), else `EndNotAtRest`; the device
@@ -1271,6 +1275,45 @@ simulator's CAN device). Where the RP2040 differs is in
 - Empty queue after an end segment = clean stop. Empty queue without it =
   `QueueUnderrun` `StopMotion`, even at rest: moves are synchronised across
   devices, so one device silently stopping is unsafe.
+
+## Lost segments
+
+A link can lose a request or its answer. The print-time queue
+(`crates/kiseki-machine/src/resend.rs`) sends lost segments again, bit for
+bit as they were; motion stops only when that does not arrive before the
+device's queue runs dry (`QueueUnderrun`).
+
+- **The device** takes a stream's segments strictly in order and refuses
+  every other with the number it expects. `expected` behind the request's
+  number: a segment is missing. Ahead of it: the device has the segment
+  already, and only an answer was lost. This holds after the end segment
+  too, also once the stream has run.
+- **The host finds a loss** by the refusal of the next segment, by a later
+  answer from the device that passes an older request over, or by time when
+  nothing follows the request: 30 ms without an answer to any segment, at
+  least three round trips of the link.
+- **It goes back to the first segment the device does not have** and sends
+  from there. The refusals of what was under way behind the lost segment
+  belong to an earlier round and start nothing.
+- **One at a time.** Until the device has all that had been sent, the
+  motor's stream has one unanswered request at most; a missing answer then
+  counts as lost after 10 ms, at least two round trips. A link that loses
+  frames in bursts so still takes one segment per round trip. The segments
+  that were made meanwhile follow with at most three unanswered, until none
+  waits. Other motors stream on as usual.
+- **A lost stream start** goes out again while its start tick is ahead.
+  `BadStart` as the answer to a start sent again means that the device has
+  it. Past the tick the device answers `StartInPast` and the run ends.
+- **The end.** The run ends with an error that names the segment when one
+  has been sent again for 1 s without being taken, or when by the host's
+  account the device ran dry more than 50 ms ago. A run is over only when
+  every segment was answered for, so nothing of it is sent into the next.
+- **The log.** One warning per device and 10 s at most, with the motor, the
+  segment, the number of segments sent again and the device's link
+  counters (`kiseki/link/stats`).
+- Any other request is sent once, and no answer within 500 ms is an error.
+- Moves that wait for each answer (homing, probing, the alignment move) and
+  the bench tool send nothing again: a lost segment ends them.
 
 ## Credit
 
@@ -1305,8 +1348,8 @@ simulator's CAN device). Where the RP2040 differs is in
   answers the oldest outstanding request with its seq; older ones are
   counted lost. At most `MAX_IN_FLIGHT` (128) tracked requests, so the
   1-byte seq never aliases; a new request whose seq an outstanding entry
-  holds drops that entry and every older one. The print-time queue ends a
-  run on a lost reply ("dropped N stream request replies (firmware bug)").
+  holds drops that entry and every older one. The print-time queue sends a
+  segment without a reply again ("Lost segments").
 - **The wait for room ends with the session**
   (`kiseki_fw_support::tx_room`): it races the session's end (a DTR edge,
   a USB disconnect or bus reset, a CAN node id dropped), which clears the

@@ -18,8 +18,9 @@
 //!   seq, 256 requests on, and credit the wrong stream (hardware bug,
 //!   2026-11-29: four motors over USB, ksk-t9n3).
 //!
-//! Devices do not drop replies (`docs/protocol.md` "Transmit queue");
-//! a lost reply is counted here, not relied on.
+//! A device does not drop replies (`docs/protocol.md` "Transmit queue"),
+//! but a link can lose a request or its reply. The requests a later reply
+//! passed over are handed back, so that the caller can send them again.
 
 use std::collections::VecDeque;
 
@@ -61,13 +62,19 @@ impl<T> InFlight<T> {
     /// An outstanding entry with the same seq is at least 256 requests old
     /// (untracked ones count too): its reply was lost, and it would take
     /// the new request's reply. It and everything older are dropped and
-    /// counted as lost (review round 4, minor 6).
-    pub fn push(&mut self, seq: u8, tag: T) {
-        if let Some(pos) = self.q.iter().position(|x| x.0 == seq) {
-            self.lost += pos as u64 + 1;
-            self.q.drain(..=pos);
-        }
+    /// counted as lost (review round 4, minor 6). Returns their tags,
+    /// oldest first.
+    pub fn push(&mut self, seq: u8, tag: T) -> Vec<T> {
+        let n = self.q.iter().position(|x| x.0 == seq).map_or(0, |p| p + 1);
+        let passed = self.pass(n);
         self.q.push_back((seq, tag));
+        passed
+    }
+
+    /// Drop the `n` oldest as lost.
+    fn pass(&mut self, n: usize) -> Vec<T> {
+        self.lost += n as u64;
+        self.q.drain(..n).map(|x| x.1).collect()
     }
 
     /// The tag of the request a reply with `seq` answers: the oldest
@@ -75,10 +82,21 @@ impl<T> InFlight<T> {
     /// as lost replies. `None` (nothing changed): no tracked request has
     /// that seq.
     pub fn answer(&mut self, seq: u8) -> Option<T> {
+        self.answer_passing(seq).map(|(t, _)| t)
+    }
+
+    /// [`InFlight::answer`], with the tags of the older requests it passed
+    /// over, oldest first.
+    pub fn answer_passing(&mut self, seq: u8) -> Option<(T, Vec<T>)> {
         let pos = self.q.iter().position(|x| x.0 == seq)?;
-        self.lost += pos as u64;
-        self.q.drain(..pos);
-        self.q.pop_front().map(|x| x.1)
+        let passed = self.pass(pos);
+        self.q.pop_front().map(|x| (x.1, passed))
+    }
+
+    /// Forget every outstanding request: a reply that still comes answers
+    /// none. They count as lost.
+    pub fn clear(&mut self) {
+        self.pass(self.q.len());
     }
 
     /// Replies that never came (requests passed over by a later reply).
@@ -113,7 +131,9 @@ mod tests {
         }
         assert_eq!(f.answer(5), Some(5));
         assert_eq!(f.lost(), 5);
-        assert_eq!(f.answer(6), Some(6));
+        assert_eq!(f.answer_passing(6), Some((6, vec![])));
+        assert_eq!(f.answer_passing(9), Some((9, vec![7, 8])));
+        assert_eq!(f.lost(), 7);
         // A seq nobody holds changes nothing.
         let mut g: InFlight<u32> = InFlight::new();
         g.push(1, 1);
@@ -129,7 +149,7 @@ mod tests {
         let mut f = InFlight::new();
         f.push(7u8, 1u8); // its reply is lost
         // 256 untracked requests: nothing pushed; seqs wrap to 7 again.
-        f.push(7, 0);
+        assert_eq!(f.push(7, 0), [1]);
         assert_eq!((f.len(), f.lost()), (1, 1));
         assert_eq!(f.answer(7), Some(0));
     }

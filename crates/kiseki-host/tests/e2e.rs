@@ -8,7 +8,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
 use kiseki_host::World;
-use kiseki_host::motion::{Streamer, decel_to_rest, segment_from_poly, wait_fault};
+use kiseki_host::motion::{Streamer, decel_to_rest, segment_from_poly};
 use kiseki_host::{Client, HostError, clock::ClockModel};
 use kiseki_link::can::frames_for;
 use kiseki_link::canlink::CanLink;
@@ -514,14 +514,19 @@ fn end_to_end() {
             got: 202
         })
     );
-    let f = wait_fault(&mut c, Duration::from_millis(200)).unwrap();
-    println!("sequence-gap fault: {f:?}");
-    assert_eq!(f.code, FaultCode::SequenceGap);
-    assert!(c.clear_fault().unwrap().is_some());
+    // Refused without a fault; the stream takes the one it expects.
+    let r = c.request::<EnqueueEnd>(&EnqueueSegment {
+        motor: 0,
+        seq: 201,
+        segment: seg,
+    });
+    assert!(r.unwrap().is_ok());
+    c.pump(Duration::from_millis(300)).unwrap();
+    assert_eq!(c.clear_fault().unwrap(), None);
     let _ = c.drain_events();
 
     // --- a dropped CAN frame inside an Enqueue: message lost at the framing
-    // layer, then caught as a sequence gap by the next segment. The first
+    // layer, then refused as a sequence gap with the next segment. The first
     // segment is a long dwell so the stream cannot run dry (an unterminated
     // stream running dry is an underrun) while the host waits out the lost
     // request's timeout.
@@ -573,9 +578,17 @@ fn end_to_end() {
             got: 12
         })
     );
-    let f = wait_fault(&mut c, Duration::from_millis(200)).unwrap();
-    assert_eq!(f.code, FaultCode::SequenceGap);
-    assert!(c.clear_fault().unwrap().is_some());
+    // No fault: the lost one is taken when it comes again.
+    let r = c
+        .request::<Enqueue>(&EnqueueSegment {
+            motor: 0,
+            seq: 11,
+            segment: seg,
+        })
+        .unwrap();
+    assert!(r.is_ok(), "{r:?}");
+    assert_eq!(c.clear_fault().unwrap(), None);
+    c.halt().unwrap();
 
     // --- per-link limit: the device reports the CAN link's 255 bytes and
     // the client refuses anything larger.
@@ -587,6 +600,49 @@ fn end_to_end() {
     ));
 
     sim.stop().unwrap();
+}
+
+/// The streamer sends nothing again: a request lost on the bus ends the
+/// stream with the device's refusal, one with nothing behind it with the
+/// stop that follows.
+#[test]
+fn streamer_reports_a_lost_segment() {
+    for last in [false, true] {
+        let (mut c, sim, inj) = setup();
+        let caps = c.identify().unwrap().caps;
+        let clk = c.clock().clone();
+        let mut clock = ClockModel::new(caps.tick_rate_hz, &clk);
+        for _ in 0..10 {
+            let (t0, tick, t1) = c.clock_sample().unwrap();
+            clock.add(t0, tick, t1);
+            clk.sleep(Duration::from_millis(5));
+        }
+        let start = clock.tick_in(Duration::from_millis(60));
+        let mut st = Streamer::new(0, &caps, &clock, 0, 0, start);
+        let segs = vec![segment_from_poly(0.0, 0.0, 0.0, 400); 40];
+        // Frames of the stream's requests: all from the 30th on, for a
+        // while, or the last ones.
+        let mut n = 0;
+        let from = if last { 78 } else { 30 };
+        inj.set(Some(Box::new(move |_| {
+            n += 1;
+            if n >= from && (last || n < from + 4) {
+                Fate::Drop
+            } else {
+                Fate::Pass
+            }
+        })));
+        let t0 = clk.now();
+        let r = st.run(&mut c, &segs, 0);
+        assert!(clk.elapsed(t0) < Duration::from_secs(5), "{r:?}");
+        match (last, &r) {
+            (false, Err(HostError::Enqueue(EnqueueError::SequenceGap { .. }))) => {}
+            (true, Err(HostError::Fault(_) | HostError::Timeout(_))) => {}
+            _ => panic!("last {last}: {r:?}"),
+        }
+        inj.set(None);
+        sim.stop().unwrap();
+    }
 }
 
 #[test]

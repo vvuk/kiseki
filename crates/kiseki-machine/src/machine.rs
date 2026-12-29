@@ -1175,9 +1175,9 @@ pub(crate) struct Inner {
     /// Warnings raised after bring-up (a load cell's configuration failed
     /// at a recover), taken by [`Machine::take_warnings`].
     pub(crate) late_warnings: Vec<String>,
-    /// The device and segment of a run that ended on a lost segment, for
-    /// [`Inner::note_segment_lost`].
-    pub(crate) segment_lost: Option<(usize, String)>,
+    /// Per device: lost segments, for their warning
+    /// ([`Inner::report_segment_loss`]).
+    pub(crate) segment_loss: Vec<crate::resend::SegmentLoss>,
     /// The bed mesh in force (`crate::mesh`): applied while X, Y and Z are
     /// homed; discarded when Z is homed again.
     pub mesh: Option<crate::mesh::BedMesh>,
@@ -2139,7 +2139,7 @@ impl Machine {
                 load_cells,
                 lc_tele: crate::load_cell::LcTele::default(),
                 late_warnings: Vec::new(),
-                segment_lost: None,
+                segment_loss: (0..n).map(|_| Default::default()).collect(),
             },
         ));
         // A driver may already be energised (a host restart inside the
@@ -6129,6 +6129,7 @@ impl Inner {
             }
             self.take_link_stats(i);
             self.ask_link_stats(i);
+            self.report_segment_loss(i, false);
         }
         // Periodic host tasks: every wait loop of the machine runs this pass.
         self.run_periodic()
@@ -6446,7 +6447,9 @@ impl Inner {
             self.halt_all(l.device);
             self.history_fault();
             self.note_keepalive_lost();
-            self.note_segment_lost();
+            for i in 0..self.devs.len() {
+                self.report_segment_loss(i, true);
+            }
             self.homed = [false; 3];
             self.refs.all_unhomed();
             if matches!(self.state, State::Faulted(_)) {
@@ -6507,25 +6510,9 @@ impl Inner {
         }
     }
 
-    /// A run that ended on a lost segment: the device's link counters, read
-    /// now, on stderr and as one warning event.
-    fn note_segment_lost(&mut self) {
-        let Some((i, what)) = self.segment_lost.take() else {
-            return;
-        };
-        let stats = self.read_link_stats(i);
-        let msg = format!(
-            "device `{}`: {what}{}",
-            self.dname(i),
-            link_stats_text(stats.as_ref(), self.devs[i].clock.rate)
-        );
-        note!("machine: {msg}");
-        self.late_warnings.push(msg);
-    }
-
     /// Device `i`'s link counters, waited for; `None` when its link failed
     /// or it does not answer.
-    fn read_link_stats(&mut self, i: usize) -> Option<LinkStats> {
+    pub(crate) fn read_link_stats(&mut self, i: usize) -> Option<LinkStats> {
         if self.hub.link_failed(i).is_some() {
             return None;
         }

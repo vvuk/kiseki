@@ -82,7 +82,8 @@ representative and machine configs, `PROTOCOL_VERSION`).
 - The host owns time and converts per device; every device needs a clock
   model, there is no fallback.
 - Any device fault, lost link or unanswered request faults the whole
-  machine: every reachable device is halted, homing is lost, motion is
+  machine (a lost segment is sent again first: "Protocol and links"):
+  every reachable device is halted, homing is lost, motion is
   refused until an explicit `recover`. Anything decided before sending is a
   refusal that changes nothing (2026-11-26).
 - Halt only stops; clearing a fault is a separate step, so a halt cannot
@@ -99,7 +100,8 @@ representative and machine configs, `PROTOCOL_VERSION`).
 - Per-motor polynomial segments (order <= 3, fixed point, microsteps over
   motion ticks). Position is continuous, never sent per segment; host and
   device share one integer evaluator and must stay bit-exact. Hence a
-  reliable ordered link; a sequence gap is a fault.
+  device takes segments only in sequence; a lost one is sent again
+  ("Protocol and links").
 - Bounded per-motor device queues with credit; the host releases only
   motion planned to rest; an underrun is a fault that stops the device.
 - Input shaping and pressure advance are a host transform stage between
@@ -438,6 +440,10 @@ representative and machine configs, `PROTOCOL_VERSION`).
 - Point-to-point per link, no routing layer. A link is reliable ordered
   datagrams: USB is CDC-ACM with COBS and CRC-16; CAN has its own
   fragmentation (not ISO-TP).
+- A gap in a motor's segment sequence does not stop motion: the device
+  refuses the segment and runs on, and the host sends again from the one it
+  expects. Motion stops only if that does not arrive before the queue runs
+  dry (user, 2026-12-29; `docs/protocol.md` "Lost segments").
 - A sensor wired to the Linux host is a device like any other: a process
   that runs the firmware core and speaks the protocol, started by the
   daemon from its own executable, never something the machine reads

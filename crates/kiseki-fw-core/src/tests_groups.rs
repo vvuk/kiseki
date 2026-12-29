@@ -419,6 +419,66 @@ fn relayed_stop_is_idempotent_and_ignores_stale_seq() {
     assert!(pos(&d, 0).moving);
 }
 
+/// A segment is missing when the group stops (its trigger, a relayed stop,
+/// a lost keepalive): neither the segment sent again nor the stream's start
+/// moves the motor.
+#[test]
+fn a_group_stop_while_a_segment_is_missing() {
+    #[derive(Debug, PartialEq)]
+    enum By {
+        Trigger,
+        Relay,
+        Keepalive,
+    }
+    for by in [By::Trigger, By::Relay, By::Keepalive] {
+        let mut d = dev();
+        let mut o = Out::default();
+        let keepalive = if by == By::Keepalive { 500 } else { 0 };
+        join(&mut d, G, 0b001, keepalive).unwrap();
+        arm(&mut d, G, 0, 0, 0).unwrap();
+        if by == By::Keepalive {
+            send(&mut d, &mut o, GroupAliveTopic::TOPIC_ID, &G);
+        }
+        stream(&mut d, 0, 1100);
+        let segment = start_req(0, 0).segment;
+        let enq = |d: &mut Dev, seq| -> EnqueueResult {
+            let s = EnqueueSegment {
+                motor: 0,
+                seq,
+                segment,
+            };
+            reply(d, Enqueue::REQ_ID, Enqueue::RESP_ID, &s)
+        };
+        let gap = EnqueueError::SequenceGap {
+            expected: 1,
+            got: 2,
+        };
+        assert_eq!(enq(&mut d, 2), Err(gap), "{by:?}");
+        advance(&mut d, &mut o, 1300);
+        assert!(pos(&d, 0).moving, "{by:?}");
+        match by {
+            By::Trigger => d.hal_mut().inputs[0] = true,
+            By::Relay => send(&mut d, &mut o, GroupStopTopic::TOPIC_ID, &G),
+            By::Keepalive => {}
+        }
+        advance(&mut d, &mut o, 1600);
+        let p = pos(&d, 0);
+        assert!(!p.moving, "{by:?}: {p:?}");
+        let want = Err(match by {
+            By::Keepalive => EnqueueError::Faulted,
+            _ => EnqueueError::GroupStopped,
+        });
+        for seq in [1, 2, 0] {
+            assert_eq!(enq(&mut d, seq), want, "{by:?} {seq}");
+        }
+        let start = start_req(0, 1700);
+        let r: EnqueueResult = reply(&mut d, StartStream::REQ_ID, StartStream::RESP_ID, &start);
+        assert_eq!(r, want, "{by:?}");
+        advance(&mut d, &mut o, 3000);
+        assert_eq!(pos(&d, 0).position, p.position, "{by:?}");
+    }
+}
+
 #[test]
 fn stop_with_idle_members_is_reported() {
     let mut d = dev();

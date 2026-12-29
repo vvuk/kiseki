@@ -93,7 +93,7 @@ pub const NAMES: [&str; SITES] = [
 
 /// Received frames dropped by the link's framing since boot (USB: COBS or
 /// CRC errors, a frame over the size limit), wrapping. A dropped segment
-/// request shows up at the device as the next one's `SequenceGap`.
+/// request shows up as the next one's `SequenceGap`; the host sends it again.
 pub static RX_DROPPED: AtomicU32 = AtomicU32::new(0);
 
 /// Partial received frames discarded by a new link session (USB line-state

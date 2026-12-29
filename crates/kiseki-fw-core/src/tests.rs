@@ -567,25 +567,59 @@ fn underrun_faults_and_stops() {
 }
 
 #[test]
-fn sequence_gap_faults() {
+fn a_sequence_gap_refuses_and_runs_on() {
+    let mut d = dev();
+    let mut o = Out::default();
+    let gap = |expected, got| Err(EnqueueError::SequenceGap { expected, got });
+    let mut o2 = Out::default();
+    // One step per tick, then segments at rest.
+    let one = kiseki_motion_eval::ONE;
+    enq(&mut d, &mut o, &seg(0, StreamMark::Start(10), 20, one));
+    // 1 is lost: 2 and the end behind it are refused, however often, and
+    // so is 0 again.
+    enq(&mut d, &mut o, &seg(2, StreamMark::Mid, 20, 0));
+    enq(&mut d, &mut o, &seg(3, StreamMark::End, 20, 0));
+    enq(&mut d, &mut o, &seg(0, StreamMark::Mid, 20, 0));
+    let r: Vec<EnqueueResult> = o.acks();
+    assert_eq!(r[1..], [gap(1, 2), gap(1, 3), gap(1, 0)]);
+    // The queue runs on meanwhile.
+    advance(&mut d, &mut o, 20);
+    assert!(d.hal().steps[0] > 0);
+    // 1 to 3 again: each is taken once.
+    enq(&mut d, &mut o2, &seg(1, StreamMark::Mid, 20, 0));
+    enq(&mut d, &mut o2, &seg(1, StreamMark::Mid, 20, 0));
+    enq(&mut d, &mut o2, &seg(2, StreamMark::Mid, 20, 0));
+    enq(&mut d, &mut o2, &seg(3, StreamMark::End, 20, 0));
+    // The stream is closed: its end again is refused as one it has.
+    enq(&mut d, &mut o2, &seg(3, StreamMark::End, 20, 0));
+    let r: Vec<EnqueueResult> = o2.acks();
+    assert!(r[0].is_ok() && r[2].is_ok() && r[3].is_ok(), "{r:?}");
+    assert_eq!([r[1], r[4]], [gap(2, 1), gap(4, 3)]);
+    advance(&mut d, &mut o, 200);
+    assert_eq!(d.hal().steps[0], 20);
+    // Also once it has run.
+    let mut o3 = Out::default();
+    enq(&mut d, &mut o3, &seg(3, StreamMark::End, 20, 0));
+    assert_eq!(o3.acks(), [gap(4, 3)]);
+    for o in [&mut o, &mut o2, &mut o3] {
+        assert_eq!(o.take::<Fault>(FaultTopic::TOPIC_ID), []);
+    }
+}
+
+/// The segment sent again comes too late: the queue runs dry, and that is
+/// the fault.
+#[test]
+fn a_gap_not_filled_ends_in_an_underrun() {
     let mut d = dev();
     let mut o = Out::default();
     enq(&mut d, &mut o, &seg(0, StreamMark::Start(10), 5, 0));
-    enq(&mut d, &mut o, &seg(2, StreamMark::Mid, 5, 0));
-    let r: Vec<EnqueueResult> = o.acks();
-    assert_eq!(
-        r[1],
-        Err(EnqueueError::SequenceGap {
-            expected: 1,
-            got: 2
-        })
-    );
-    let f: Vec<Fault> = o.take(FaultTopic::TOPIC_ID);
-    assert_eq!(f[0].code, FaultCode::SequenceGap);
-    assert_eq!(f[0].detail, (1 << 16) | 2);
-    // queue discarded
+    enq(&mut d, &mut o, &seg(2, StreamMark::End, 5, 0));
     advance(&mut d, &mut o, 200);
-    assert_eq!(d.hal().steps[0], 0);
+    let f: Vec<Fault> = o.take(FaultTopic::TOPIC_ID);
+    assert_eq!(f.len(), 1);
+    assert_eq!(f[0].code, FaultCode::QueueUnderrun);
+    enq(&mut d, &mut o, &seg(1, StreamMark::Mid, 5, 0));
+    assert_eq!(o.acks().last(), Some(&Err(EnqueueError::Faulted)));
 }
 
 #[test]
@@ -861,10 +895,8 @@ fn start_resets_sequence_after_clean_stop() {
     assert!(r[..6].iter().all(Result::is_ok), "{r:?}");
     assert_eq!(r[6], Err(EnqueueError::BadStart)); // motor still busy
     assert_eq!(r[7], Err(EnqueueError::BadStart));
-    // The only fault is the mid-stream gap below.
-    let f: Vec<Fault> = o.take(FaultTopic::TOPIC_ID);
-    assert_eq!(f.len(), 1);
-    assert_eq!(f[0].code, FaultCode::SequenceGap);
+    // Refusals only, no fault.
+    assert_eq!(o.take::<Fault>(FaultTopic::TOPIC_ID), []);
     assert_eq!(
         r[8],
         Err(EnqueueError::SequenceGap {

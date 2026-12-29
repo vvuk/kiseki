@@ -28,10 +28,11 @@
 
 use crate::lookahead::{self, Cornering, Kind, MoveSpec, Speeds, Trapezoid};
 use crate::machine::{Inner, Lost, secs, step_cap};
+use crate::resend::{self, Delivery, Sent};
 use crate::trajectory::{DeviceGen, FitOptions, MotorGen, SampleGrid};
-use kiseki_host::Event;
 use kiseki_host::relay::HubLink;
 use kiseki_host::trigger::Device;
+use kiseki_host::{Event, HostError};
 use kiseki_motion_eval::{RawPosition, Segment, end_state, state_after};
 use kiseki_proto::*;
 use kiseki_time::Monitor;
@@ -379,8 +380,14 @@ pub struct MotionStats {
     pub last_fault: Option<String>,
     /// Actions fired.
     pub actions: u64,
+    /// Segments found lost on a link.
+    pub lost_segments: u64,
+    /// Segments sent again after a loss.
+    pub resent_segments: u64,
     /// Per device: the least sent-but-not-run motion seen on any of its
-    /// motors while a run streamed (end of runs excluded), s.
+    /// motors while a run streamed (end of runs excluded), s. After a lost
+    /// segment only what the device has taken counts, until the stream has
+    /// caught up.
     pub min_buffered: Vec<f64>,
     /// Per device: time spent below `min_queue_time`, s.
     pub below_guarantee: Vec<f64>,
@@ -602,6 +609,16 @@ impl StreamLog {
             .count();
         self.dropped + n as u64
     }
+    /// Segment `k` (absolute index) as it goes on the wire.
+    fn wire(&self, k: u64) -> Option<WireSegment> {
+        let i = usize::try_from(k.checked_sub(self.dropped)?).ok()?;
+        self.segs.get(i).map(|(_, _, s)| WireSegment {
+            duration: s.duration,
+            d1: s.d1,
+            d2: s.d2,
+            d3: s.d3,
+        })
+    }
     fn position_at(&self, ticks: u64) -> Option<RawPosition> {
         if ticks >= self.tail_ticks {
             return (ticks == self.tail_ticks).then_some(self.tail);
@@ -640,10 +657,25 @@ impl StreamLog {
 struct Completions {
     last: u8,
     total: u64,
+    /// `last` is the device's count. It is not when the answer to the
+    /// stream's start was lost and came too late to learn it: completions
+    /// then come from position reads only.
+    known: bool,
 }
 
 impl Completions {
+    /// The device's count before the stream's first segment completes.
+    fn base(c: u8) -> Self {
+        Self {
+            last: c,
+            total: 0,
+            known: true,
+        }
+    }
     fn observe(&mut self, c: u8) -> bool {
+        if !self.known {
+            return false;
+        }
         let d = c.wrapping_sub(self.last) as i8;
         if d > 0 {
             self.total += d as u64;
@@ -671,6 +703,8 @@ struct RunStream {
     last_progress: Instant,
     last_probe: Instant,
     end_sent: bool,
+    /// What of `sent` the device has.
+    dl: Delivery,
 }
 
 impl Engine {
@@ -693,6 +727,24 @@ impl Engine {
 }
 
 impl RunStream {
+    /// Stream ticks of the motion the device holds: what was sent, but
+    /// after a loss only what it is known to have taken.
+    fn held_ticks(&self) -> u64 {
+        if self.dl.paced() {
+            self.accepted_ticks()
+        } else {
+            self.log.tail_ticks
+        }
+    }
+
+    /// Stream ticks at the end of the last segment the device has.
+    fn accepted_ticks(&self) -> u64 {
+        match self.dl.accepted {
+            0 => 0,
+            n => self.log.ticks_after(n - 1),
+        }
+    }
+
     /// `seg` went out, on a stream whose first sample is at `start`.
     fn push(
         &mut self,
@@ -715,8 +767,10 @@ struct RunDev {
     /// Extended device tick of sample 1.
     start_tick: u64,
     mt: f64,
-    /// Outstanding fire-and-forget requests: (header seq, stream slot).
-    inflight: kiseki_host::inflight::InFlight<usize>,
+    /// Outstanding fire-and-forget segment requests.
+    inflight: kiseki_host::inflight::InFlight<Sent>,
+    /// When the device last answered one.
+    heard: Instant,
     done: bool,
     /// Asynchronous clock sample in flight: (seq, sent at).
     sample: Option<(u8, Instant)>,
@@ -1112,12 +1166,32 @@ impl Inner {
         if r.is_ok() && active {
             self.note_history();
         }
-        if let Err(l) = r {
+        if let Err(mut l) = r {
+            self.name_lost_segments(&mut l);
             let reason = l.reason.clone();
             self.fault_lost(l);
             self.drop_queue(q, &reason);
         }
         wake
+    }
+
+    /// What ended a run on a device that a segment did not reach says so.
+    fn name_lost_segments(&self, l: &mut Lost) {
+        let now = self.clock().now();
+        let devs = self.engine.run.iter().flat_map(|r| &r.devs);
+        for st in devs
+            .filter(|rd| Some(rd.dev) == l.device)
+            .flat_map(|rd| &rd.streams)
+        {
+            if let Some(t) = st.dl.lost_for(now) {
+                l.reason += &format!(
+                    "; segment {} of stepper `{}` was lost on the link and sending it again for {:.0} ms did not bring it across",
+                    st.dl.accepted,
+                    self.motors[st.motor].stepper,
+                    t.as_secs_f64() * 1e3
+                );
+            }
+        }
     }
 
     /// Drop everything queued after a fault (the fault path halted the
@@ -1629,6 +1703,9 @@ impl Inner {
             for rd in &r.devs {
                 let g = self.grid1(r.epoch, rd);
                 for st in &rd.streams {
+                    if st.dl.paced() {
+                        wake = wake.min(resend::CATCH_UP_WAKE);
+                    }
                     if st.end_sent {
                         continue;
                     }
@@ -2038,6 +2115,7 @@ impl Inner {
                     last_progress: epoch,
                     last_probe: epoch,
                     end_sent: false,
+                    dl: Delivery::new(epoch),
                 });
             }
             let n_slots = streams.len();
@@ -2048,6 +2126,7 @@ impl Inner {
                 start_tick,
                 mt,
                 inflight: kiseki_host::inflight::InFlight::new(),
+                heard: clk.now(),
                 done: false,
                 sample: None,
                 dither: kiseki_host::clock::sample_dither(&self.clock()),
@@ -2091,7 +2170,7 @@ impl Inner {
         }
     }
 
-    /// Instrumentation: the least sent motion per device.
+    /// Instrumentation: the least motion each device holds.
     fn measure_buffer(&mut self, eng: &mut Engine) {
         let now = self.clock().now();
         let dt = eng
@@ -2124,7 +2203,7 @@ impl Inner {
             let left = rd
                 .streams
                 .iter()
-                .map(|s| grid.t(s.log.tail_ticks) - npt)
+                .map(|s| grid.t(s.held_ticks()) - npt)
                 .fold(f64::INFINITY, f64::min);
             st.min_buffered[rd.dev] = st.min_buffered[rd.dev].min(left);
             st.min_buffered_interval[rd.dev] = st.min_buffered_interval[rd.dev].min(left);
@@ -2137,10 +2216,15 @@ impl Inner {
                 if !eng.warned[rd.dev] {
                     eng.warned[rd.dev] = true;
                     note!(
-                        "warning: device {}: queued motion fell to {:.1} ms, below the {:.0} ms guarantee (a host stall now could underrun the device; the segment rate is too high for this path)",
+                        "warning: device {}: queued motion fell to {:.1} ms, below the {:.0} ms guarantee (a host stall now could underrun the device; {})",
                         self.cfg.devices[rd.dev].name,
                         left * 1e3,
-                        g * 1e3
+                        g * 1e3,
+                        if rd.streams.iter().any(|s| s.dl.paced()) {
+                            "segments lost on the link are being sent again"
+                        } else {
+                            "the segment rate is too high for this path"
+                        }
                     );
                 }
             }
@@ -2703,6 +2787,8 @@ impl Inner {
                 return Ok(());
             }
             self.history_run();
+            let clk = self.clock();
+            let rtt = self.link_rtts();
             let mut first = true;
             for rd in run.devs.iter_mut() {
                 for slot in 0..rd.streams.len() {
@@ -2723,21 +2809,53 @@ impl Inner {
                     };
                     let dn = self.cfg.devices[rd.dev].name.clone();
                     let c = &mut self.devs[rd.dev].client;
+                    let sent = st.dl.send(slot, clk.now());
                     if first {
                         // The first start synchronously: a start already in
                         // the past is found before anything runs.
                         first = false;
-                        let r = c.request::<StartStream>(&body).map_err(|e| Lost {
-                            device: Some(rd.dev),
-                            reason: format!("device `{dn}`: {e}"),
-                        })?;
+                        let limit = resend::answer_limit(rtt[rd.dev]);
+                        let mut again = false;
+                        let r = loop {
+                            let (_, r) =
+                                c.request_within::<StartStream>(&body, limit).map_err(|e| {
+                                    Lost {
+                                        device: Some(rd.dev),
+                                        reason: format!("device `{dn}`: {e}"),
+                                    }
+                                })?;
+                            match r {
+                                // Lost, or its answer: once more while there
+                                // is time before the start.
+                                Err(HostError::Timeout(_)) if clk.now() < run.epoch => {
+                                    let l = &mut self.segment_loss[rd.dev];
+                                    if !again {
+                                        l.found(&self.motors[st.motor].stepper, 0, clk.now());
+                                        eng.stats.lost_segments += 1;
+                                    }
+                                    l.resent += 1;
+                                    eng.stats.resent_segments += 1;
+                                    again = true;
+                                }
+                                r => {
+                                    break r.map_err(|e| Lost {
+                                        device: Some(rd.dev),
+                                        reason: format!("device `{dn}`: {e}"),
+                                    })?;
+                                }
+                            }
+                        };
                         match r {
                             Ok(a) => {
-                                st.completions = Completions {
-                                    last: a.completed,
-                                    total: 0,
-                                };
+                                st.completions = Completions::base(a.completed);
                                 st.based = true;
+                                st.dl.has(1, clk.now());
+                            }
+                            // The device has it from the time before: only
+                            // the answer was lost.
+                            Err(EnqueueError::BadStart) if again => {
+                                st.based = true;
+                                st.dl.has(1, clk.now());
                             }
                             Err(e) => {
                                 return Err(Lost {
@@ -2756,7 +2874,7 @@ impl Inner {
                         })?;
                         // Not gated by `has_room`: one start per stream
                         // slot, far below `MAX_IN_FLIGHT`.
-                        rd.inflight.push(seq, slot);
+                        let _ = rd.inflight.push(seq, sent);
                     }
                     st.push(&seg, rd.start_tick, self.history.as_ref())
                         .map_err(|e| Lost {
@@ -2783,20 +2901,42 @@ impl Inner {
                 });
             }
         }
+        let clk = self.clock();
         for rd in run.devs.iter_mut() {
             let planned = run.finished_planning && rd.tg.closed();
             for slot in 0..rd.streams.len() {
                 loop {
-                    let st = &rd.streams[slot];
+                    let st = &mut rd.streams[slot];
+                    if !st.dl.may_send() || !rd.inflight.has_room() {
+                        break;
+                    }
+                    if st.dl.next < st.sent {
+                        // Sent before, and lost: again, bit for bit.
+                        let k = st.dl.next;
+                        let c = &mut self.devs[rd.dev].client;
+                        let seq = resend_segment(c, st, k, rd.start_tick).map_err(|e| Lost {
+                            device: Some(rd.dev),
+                            reason: format!("device `{}`: {e}", self.cfg.devices[rd.dev].name),
+                        })?;
+                        let sent = st.dl.send(slot, clk.now());
+                        // One it passes over is found lost by its age.
+                        let _ = rd.inflight.push(seq, sent);
+                        self.segment_loss[rd.dev].resent += 1;
+                        eng.stats.resent_segments += 1;
+                        continue;
+                    }
                     if !st.based {
                         break; // its start's ack (with the count base) first
                     }
                     let outstanding = st.sent - st.completions.total;
-                    if outstanding >= st.depth || st.end_sent || !rd.inflight.has_room() {
+                    if outstanding >= st.depth || st.end_sent {
                         break;
                     }
                     let out = &mut rd.tg.motors[slot].1.out;
-                    let Some(seg) = out.pop_front() else { break };
+                    let Some(seg) = out.pop_front() else {
+                        rd.streams[slot].dl.nothing_waits();
+                        break;
+                    };
                     let end = planned && out.is_empty();
                     let st = &mut rd.streams[slot];
                     let body = EnqueueSegment {
@@ -2814,7 +2954,7 @@ impl Inner {
                         device: Some(rd.dev),
                         reason: format!("device `{}`: {e}", self.cfg.devices[rd.dev].name),
                     })?;
-                    rd.inflight.push(seq, slot);
+                    let _ = rd.inflight.push(seq, st.dl.send(slot, clk.now()));
                     st.push(&seg, rd.start_tick, self.history.as_ref())
                         .map_err(|e| Lost {
                             device: Some(rd.dev),
@@ -2843,8 +2983,15 @@ impl Inner {
         Ok(())
     }
 
-    /// Acks, credit, faults; probes when credit is overdue.
+    /// Every device's recent round trip, for the answer limits.
+    fn link_rtts(&self) -> Vec<Duration> {
+        let rtt = |d: &Device<HubLink>| d.clock.recent_rtt().unwrap_or_default();
+        self.devs.iter().map(rtt).collect()
+    }
+
+    /// Acks, credit, faults, lost segments; probes when credit is overdue.
     fn pump_run(&mut self, eng: &mut Engine) -> Result<(), Lost> {
+        let rtt = self.link_rtts();
         let Some(run) = &mut eng.run else {
             return Ok(());
         };
@@ -2863,8 +3010,20 @@ impl Inner {
             for ev in c.drain_events() {
                 match ev {
                     Event::Fault(f) => {
+                        let mut hint = "";
+                        if f.code == FaultCode::SequenceGap {
+                            // Firmware from before segments were sent again.
+                            hint = ": a segment was lost on the link and this firmware stops on that; flash the device with this version, which recovers";
+                            if let FaultSource::Motor(m) = f.source
+                                && let Some(st) = rd.streams.iter().find(|s| s.index == m)
+                            {
+                                let k = u64::from(f.detail >> 16);
+                                let l = &mut self.segment_loss[d];
+                                l.found(&self.motors[st.motor].stepper, k, now);
+                            }
+                        }
                         return Err(lost(format!(
-                            "device `{name}` fault {:?} on {:?} ({:?})",
+                            "device `{name}` fault {:?} on {:?} ({:?}){hint}",
                             f.code, f.source, f.severity
                         )));
                     }
@@ -2890,68 +3049,102 @@ impl Inner {
                             }
                         }
                     }
-                    Event::Response { key, seq, body, .. }
+                    Event::Response { key, seq, body, at }
                         if key == StartStream::RESP_ID
                             || key == Enqueue::RESP_ID
-                            || key == EnqueueEnd::RESP_ID =>
+                            || key == EnqueueEnd::RESP_ID
+                            || key == ERROR_KEY =>
                     {
                         let VarSeq::Seq1(s) = seq else { continue };
                         // In order: a lost reply never hands a later one to
                         // the wrong stream (`kiseki_host::inflight`).
-                        let Some(slot) = rd.inflight.answer(s) else {
+                        let Some((req, passed)) = rd.inflight.answer_passing(s) else {
                             continue;
                         };
-                        let r: EnqueueResult = decode(&body)
-                            .map_err(|_| lost(format!("device `{name}`: bad enqueue reply")))?;
-                        let st = &mut rd.streams[slot];
-                        match r {
-                            Ok(a) => {
-                                if !st.based {
-                                    // The start's ack: the count base. The
-                                    // start itself completes later.
-                                    st.completions = Completions {
-                                        last: a.completed,
-                                        total: 0,
-                                    };
+                        rd.heard = now;
+                        let st = &mut rd.streams[req.slot];
+                        let mut gone = Vec::new();
+                        if key == ERROR_KEY {
+                            // It arrived as something the device could not
+                            // read: not queued, as if it had not arrived.
+                            gone.push(req);
+                        } else {
+                            let r: EnqueueResult = decode(&body)
+                                .map_err(|_| lost(format!("device `{name}`: bad enqueue reply")))?;
+                            match r {
+                                Ok(a) => {
+                                    st.dl.has(req.k + 1, now);
+                                    if !st.based {
+                                        // The start's ack: the count base. The
+                                        // start itself completes later.
+                                        st.completions = Completions::base(a.completed);
+                                        st.based = true;
+                                    } else if !st.completions.known {
+                                        // Nothing completes before the start,
+                                        // so an ack from then has the base.
+                                        if st.completions.total == 0
+                                            && at + Duration::from_millis(1) < epoch
+                                        {
+                                            st.completions = Completions::base(a.completed);
+                                        }
+                                    } else if st.completions.observe(a.completed) {
+                                        st.last_progress = now;
+                                    }
+                                }
+                                Err(EnqueueError::SequenceGap { expected, .. }) if req.k > 0 => {
+                                    let stepper = &self.motors[st.motor].stepper;
+                                    if st.dl.refused(req, expected, st.sent, now).map_err(|e| {
+                                        lost(format!("device `{name}`: stepper `{stepper}`: {e}"))
+                                    })? {
+                                        gone.push(req);
+                                    }
+                                }
+                                // A start sent again that the device had
+                                // already: only its answer was lost.
+                                Err(EnqueueError::BadStart) if req.k == 0 && st.dl.sent_again() => {
+                                    st.dl.has(1, now);
                                     st.based = true;
-                                } else if st.completions.observe(a.completed) {
-                                    st.last_progress = now;
+                                }
+                                Err(e) => {
+                                    return Err(lost(format!(
+                                        "device `{name}`: stepper `{}` segment rejected: {e:?}",
+                                        self.motors[st.motor].stepper
+                                    )));
                                 }
                             }
-                            Err(e) => {
-                                if let EnqueueError::SequenceGap { expected, got } = e {
-                                    self.segment_lost = Some((
-                                        d,
-                                        format!(
-                                            "stepper `{}`: segment {expected} was lost on the link (segment {got} came instead)",
-                                            self.motors[st.motor].stepper
-                                        ),
-                                    ));
-                                }
-                                return Err(lost(format!(
-                                    "device `{name}`: stepper `{}` segment rejected: {e:?}",
-                                    self.motors[st.motor].stepper
-                                )));
+                        }
+                        for r in passed.into_iter().chain(gone) {
+                            let st = &mut rd.streams[r.slot];
+                            if st.dl.is_lost(r) && st.dl.again(st.sent, now) {
+                                eng.stats.lost_segments += 1;
+                                let stepper = &self.motors[st.motor].stepper;
+                                self.segment_loss[d].found(stepper, st.dl.accepted, now);
                             }
                         }
                     }
                     _ => {}
                 }
             }
-            // Devices never drop replies (`docs/protocol.md` "Transmit
-            // queue"): a lost one (a StartStream ack would otherwise stall
-            // its stream silently until the progress timeout) is a
-            // firmware bug, reported as the cause.
-            if rd.inflight.lost() > 0 {
-                self.segment_lost = Some((
-                    d,
-                    "a segment or its answer was lost on the link".to_string(),
-                ));
-                return Err(lost(format!(
-                    "device `{name}` dropped {} stream request replies (firmware bug: replies are never dropped)",
-                    rd.inflight.lost()
-                )));
+            // Requests that nothing followed, so that no later answer tells
+            // of them.
+            let owes = |st: &RunStream| st.dl.overdue(now, rd.heard, rtt[d]);
+            if rd.streams.iter().any(owes) {
+                // A silent link: do not let what it lost fill the window.
+                let all = rd.inflight.len() > kiseki_host::inflight::MAX_IN_FLIGHT / 2;
+                if all {
+                    rd.inflight.clear();
+                }
+                for st in &mut rd.streams {
+                    if (st.dl.overdue(now, rd.heard, rtt[d]) || all && st.dl.next > st.dl.accepted)
+                        && st.dl.again(st.sent, now)
+                    {
+                        eng.stats.lost_segments += 1;
+                        let stepper = &self.motors[st.motor].stepper;
+                        self.segment_loss[d].found(stepper, st.dl.accepted, now);
+                    }
+                }
             }
+            self.segment_loss[d].catching_up = rd.streams.iter().any(|s| s.dl.catching_up());
             // Probe streams blocked on credit whose next report is overdue.
             let grid = {
                 let c = &self.devs[d].clock;
@@ -2965,12 +3158,29 @@ impl Inner {
             let npt = pt(epoch, now);
             for slot in 0..rd.streams.len() {
                 let st = &rd.streams[slot];
-                if !st.based {
+                if st.dl.lost_for(now).is_some_and(|t| t >= resend::DRY_MARGIN) {
+                    // The device has run out by now, whether it can say so
+                    // or not.
+                    let dry = npt > grid.t(st.accepted_ticks()) + resend::DRY_MARGIN.as_secs_f64();
+                    if dry || st.dl.given_up(now) {
+                        return Err(lost(format!(
+                            "device `{name}` does not take the segments sent to it{}",
+                            if dry {
+                                " and has run out of motion"
+                            } else {
+                                ""
+                            }
+                        )));
+                    }
+                }
+                // Not while segments are sent again: their answers say more.
+                if !st.based || st.dl.catching_up() {
                     continue;
                 }
                 let blocked = st.sent - st.completions.total >= st.depth
                     && !rd.tg.motors[slot].1.out.is_empty();
-                let tail_wait = st.end_sent && st.completions.total < st.sent;
+                let tail_wait =
+                    st.dl.accepted == st.sent && st.end_sent && st.completions.total < st.sent;
                 if !(blocked || tail_wait) {
                     continue;
                 }
@@ -2982,12 +3192,7 @@ impl Inner {
                 {
                     continue;
                 }
-                let motor = st.index;
-                let rep = self.devs[d]
-                    .client
-                    .request::<kiseki_proto::Position>(&GetPosition { motor })
-                    .map_err(|e| lost(format!("device `{name}`: {e}")))?
-                    .map_err(|e| lost(format!("device `{name}`: position: {e:?}")))?;
+                let rep = self.read_position(st.motor)?;
                 let st = &mut rd.streams[slot];
                 st.last_probe = now;
                 // The device counts in u32 (wraps after 59.6 h at 20 kHz, 119 h at 10 kHz,
@@ -3032,7 +3237,9 @@ impl Inner {
             return Ok(false);
         }
         let all_sent = run.devs.iter().all(|rd| {
-            rd.streams.iter().all(|s| s.end_sent && s.based)
+            rd.streams
+                .iter()
+                .all(|s| s.end_sent && s.based && s.dl.accepted == s.sent)
                 && rd.tg.motors.iter().all(|(_, m)| m.out.is_empty())
         });
         if !all_sent {
@@ -3126,6 +3333,38 @@ impl Inner {
 /// within a queue's time of the reference).
 pub(crate) fn extend_ticks(got: u32, near: u64) -> u64 {
     kiseki_proto::extend_tick(got, near)
+}
+
+/// Send segment `k` of `st` again, as it went out the first time.
+fn resend_segment(
+    c: &mut kiseki_host::Client<HubLink>,
+    st: &RunStream,
+    k: u64,
+    start_tick: u64,
+) -> Result<u8, HostError> {
+    let segment = st.log.wire(k).ok_or_else(|| {
+        HostError::Invalid(format!("lost segment {k} is not kept any more (a bug)"))
+    })?;
+    let end = st.end_sent && k + 1 == st.sent;
+    if k == 0 {
+        return c.send_request::<StartStream>(&StreamStart {
+            motor: st.index,
+            seq: 0,
+            start: start_tick as u32,
+            end,
+            segment,
+        });
+    }
+    let body = EnqueueSegment {
+        motor: st.index,
+        seq: k as u8,
+        segment,
+    };
+    if end {
+        c.send_request::<EnqueueEnd>(&body)
+    } else {
+        c.send_request::<Enqueue>(&body)
+    }
 }
 
 /// Encoded size (header included) of a stream start.

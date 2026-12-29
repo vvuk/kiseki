@@ -17,8 +17,9 @@ helpers in `crates/kiseki-host/src/motion.rs` (`segment_from_poly`,
 - Steps are generated in firmware by fixed-rate forward-differencing
   sampling (works on a Cortex-M0 without FPU); the precisely timed outputs
   below place the sampled steps inside the tick.
-- Position is continuous and never sent per segment. So: the link is
-  reliable and ordered; a sequence gap is a fault; the host absorbs
+- Position is continuous and never sent per segment. So: the device
+  takes segments only in sequence and the host sends a lost one again
+  ([protocol.md](protocol.md) "Lost segments"); the host absorbs
   rounding by running the bit-exact shared evaluator; position is checked
   periodically; the host re-anchors after a halt.
 - Canonical position is integer. Float only inside a step-timing

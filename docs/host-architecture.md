@@ -1471,7 +1471,8 @@ horizon 250 ms; `gather` 20 ms; lead 100 ms or more ("Moves").
   the run's last move is committed only with its stop (end flag). The
   motion thread sends as soon as credit returns, wakes every 1 ms or
   sooner, and takes the run's clock samples **asynchronously**, so no
-  round trip to one device delays feeding another.
+  round trip to one device delays feeding another. A segment lost on the
+  link goes out again ([protocol.md](protocol.md) "Lost segments").
 * **Faults**: every fault bumps the queue's fault generation and drops
   pending items under the machine lock; queue calls read the generation
   with their Ready check, so nothing checked before a fault is queued
@@ -1506,7 +1507,8 @@ more segments of one motor than its kept queue holds, limiting the path
 speed where it would ("Segment rate limits"). Where no quadratic covers a dense stretch one cubic is tried,
 and the corner tolerance follows the merge tolerance
 ([motion.md](motion.md), "Corners", "Cubic fit of dense stretches").
-`MotionStats::min_buffered` and `below_guarantee` per device; a miss is
+`MotionStats::min_buffered` and `below_guarantee` per device (after a lost
+segment they count only what the device has taken); a miss is
 reported once per device as a warning; nothing slows or faults on it. A
 host stall longer than the queue underruns: `QueueUnderrun`, a fault.
 

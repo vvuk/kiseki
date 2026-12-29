@@ -1690,18 +1690,14 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
         if r.start.is_some() && status & ENABLED == 0 {
             return Err(EnqueueError::MotorDisabled);
         }
+        // A segment that is not the next one: refused, and nothing else. The
+        // queue runs on and the host sends again from `exp` (it reads from
+        // the answer whether a segment is missing or came twice); if that
+        // comes too late the queue runs dry, which is the fault.
         if let Some(exp) = m.expected_seq
             && !restart
             && r.seq != exp
         {
-            let f = Fault {
-                source: FaultSource::Motor(r.motor),
-                code: FaultCode::SequenceGap,
-                severity: Severity::StopMotion,
-                tick: now,
-                detail: (u32::from(exp) << 16) | u32::from(r.seq),
-            };
-            self.raise(hal, p, f);
             return Err(EnqueueError::SequenceGap {
                 expected: exp,
                 got: r.seq,

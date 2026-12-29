@@ -135,7 +135,7 @@ Image sizes and their budgets are in "Size" in
 | feature | state | read |
 |---|---|---|
 | cartesian and CoreXY kinematics | built | [chapter 4](04-motion.md) |
-| bit-exact segment streaming with credit | built | `docs/motion.md` |
+| bit-exact segment streaming with credit; lost segments sent again | built | `docs/motion.md`, `docs/protocol.md` "Lost segments" |
 | print-time queue with lookahead; the extruder as a motion axis | built | `docs/host-architecture.md` |
 | cubic segments for dense stretches | built | `docs/motion.md` |
 | queue-time segment budget per motor; device queues of 127 segments (64 on the STM32F103, which runs dense curves slower) | built | `docs/host-architecture.md` "Segment rate limits" |

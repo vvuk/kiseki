@@ -143,7 +143,8 @@ motion: 9 moves (9 queued), 1 dwells, 1 runs, 1 full stops inside runs; 689.6 mm
 ```
 
 `least queued motion` is the smallest amount of motion a device had in
-its queue during the run. It should stay above 100 ms. If the run set
+its queue during the run. It should stay above 100 ms; segments lost on
+the link lower it until they have been sent again. If the run set
 heater targets, `--stats` also reports how closely each heater held its
 target; `data/test-data/heat.gcode` is an example.
 

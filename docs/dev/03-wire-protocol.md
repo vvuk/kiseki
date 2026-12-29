@@ -274,8 +274,9 @@ sequenceDiagram
   `kiseki/motion/enq` and the last to `kiseki/motion/end`. The endpoint
   says where a segment stands in its stream; no field in the body does.
 * Each segment carries an 8-bit sequence number, per motor, which must
-  be the previous one plus one. A gap refuses the segment and raises a
-  `SequenceGap` fault.
+  be the previous one plus one. Any other is refused with the number the
+  device expects, and the queue runs on. The host sends from that number
+  again ([protocol.md](../protocol.md), "Lost segments").
 * *Credit* is the number of free slots in the motor's queue on the
   device. Its size is `Capabilities::queue_depth`: 127 on the STM32 and
   RP2040 firmware and in the simulator, 64 on the STM32F103, 2 on an
@@ -287,11 +288,10 @@ sequenceDiagram
 * The end segment must leave the motor at rest, within
   `END_D1_TOLERANCE`. A queue that runs empty after an end segment is a
   clean stop; one that runs empty without it raises `QueueUnderrun`.
-* A refused segment is not queued, and the host ends the stream: the
-  next segment could only be refused as a gap. The reasons for a refusal
-  are the variants of `EnqueueError`, such as `BadStart`, `StartInPast`,
-  `BadSegment`, `QueueFull`, `MotorDisabled`, `DriverUnconfigured`,
-  `GroupStopped` and `Faulted`.
+* A segment refused for any other reason ends the stream on the host. The
+  reasons for a refusal are the variants of `EnqueueError`, such as
+  `BadStart`, `StartInPast`, `BadSegment`, `QueueFull`, `MotorDisabled`,
+  `DriverUnconfigured`, `GroupStopped` and `Faulted`.
 
 Position is never sent with a segment. Both sides compute it with the
 same integer arithmetic ([chapter 4](04-motion.md)), and the host's
