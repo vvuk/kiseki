@@ -314,7 +314,9 @@ In the start G-code, level the bed first, because levelling homes Z with the
 probe again. Then tap, then measure the bed mesh. The mesh takes its zero
 from the tapped point. Levelling after the tap would undo both.
 
-`ks eddy status` shows whether a correction is in force, and its values.
+`ks eddy status` shows whether a correction is in force, and its values. The
+Eddy probe tool of the web page, the terminal interface and the touchscreen
+shows them too, and has buttons for the commands of this section.
 
 To spare the build plate, let each run touch another place near the homing
 spot:

@@ -12,6 +12,7 @@
   import AskButton from '../control/AskButton.svelte';
   import { Ask } from '../control/ask.svelte';
   import { homeAsk, LOW_Z, RAISED_Z, sidewaysText } from '../control/homing';
+  import EddyTap from './EddyTap.svelte';
   import Steps, { type Done } from './Steps.svelte';
   import { stopText, SWEEP } from './tools';
   import type { EddyCalView } from './eddy.svelte';
@@ -147,6 +148,7 @@
       </div>
     {/if}
   </Steps>
+  {#if e.tap && !e.session}<EddyTap {view} eddy={e} tap={e.tap} />{/if}
 {/if}
 
 <style>

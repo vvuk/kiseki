@@ -15,7 +15,7 @@
 
 use crate::ask::{Question, Target};
 pub use crate::calib_tools::{LoadCellPanel, ModelsPanel, ProbePanel, calibrate_spec};
-use crate::oper::{HALTS, MESH_LINE, Op, OpEnd};
+use crate::oper::{HALTS, HALTS_TAP, MESH_LINE, Op, OpEnd, SENSITIVITY, TAP_HOME};
 use crate::panel::{
     Cx, Effect, KeyHint, KeyId, Panel, PanelId, Pick, Req, View, clean, dur, fit, num, strong,
 };
@@ -116,7 +116,11 @@ fn short_what(o: &Op) -> String {
 /// when the abort halts the machine; another client's (or ours whose
 /// connection dropped, which may now be another client's) asks first.
 pub fn abort_label(o: &Op) -> String {
-    let halts = if o.abort_halts() { HALTS } else { "" };
+    let halts = match o.name.as_deref() {
+        Some(TAP_HOME | SENSITIVITY) => HALTS_TAP,
+        _ if o.abort_halts() => HALTS,
+        _ => "",
+    };
     if o.ours() {
         format!("abort {}{halts}", short_what(o))
     } else if o.dropped {
@@ -293,9 +297,12 @@ const HOME_ALL: &str = "home all axes";
 /// Z alone.
 const HOME_Z: &str = "home Z";
 
+/// Z by touching the bed with the nozzle.
+pub(crate) const HOME_TAP: &str = "home Z by tap";
+
 /// The request named `what` homes Z.
 pub fn homes_z(what: &str) -> bool {
-    [HOME_ALL, HOME_Z].contains(&what)
+    [HOME_ALL, HOME_Z, HOME_TAP].contains(&what)
 }
 
 /// The key that homes `axes` (none: all), in every tool: X and Y at once;

@@ -264,12 +264,17 @@ fn every_question_fits(w: u32, h: u32, never: &[&str]) {
 fn calibrate_lines_fit(w: u32, h: u32) {
     let mut r = rig(w, h);
     let mut bad = Vec::new();
-    let runs: [(&str, Option<&str>, &str); 6] = [
+    let runs: [(&str, Option<&str>, &str); 7] = [
         ("gcode.run", Some("bed-mesh"), "Abort (halts)"),
         ("gcode.run", Some("z-tilt"), "Abort (halts)"),
         ("gcode.run", Some("quad-gantry-level"), "Abort (halts)"),
         ("machine.home", None, "Abort (halts)"),
         ("resonance.measure", Some("resonance"), "Abort"),
+        (
+            "eddy.sensitivity",
+            Some("eddy-sensitivity"),
+            "Abort (halts)",
+        ),
         ("heater.calibrate", Some("heater-fit"), "Abort"),
     ];
     let menu = if r.g.app().get_medium() { 0 } else { -1 };
@@ -331,7 +336,7 @@ fn calibrate_lines_fit(w: u32, h: u32) {
     assert!(bad.is_empty(), "{w}x{h}: {bad:#?}");
 }
 
-/// Every step of the heater, load cell and input shaper pages at `w` x
+/// Every step of the heater, load cell, input shaper and tap pages at `w` x
 /// `h`: its text (in full or in short) and its buttons are whole.
 fn steps_fit(w: u32, h: u32) {
     let mut r = rig(w, h);
@@ -470,6 +475,42 @@ fn steps_fit(w: u32, h: u32) {
     d.queue.running = Some("resonance.measure".into());
     r.show(d, 4, 0);
     look(&mut r, "shaper 3");
+    // The tap, with long numbers.
+    let mut e = cal::tapped();
+    let t = e.tap.as_mut().unwrap();
+    t.adjust_mm = -0.123;
+    t.homed.as_mut().unwrap().z = -0.412;
+    let f = t.measured.as_mut().unwrap();
+    (f.lowest_hz, f.highest_hz, f.recommended_hz) = (1210.0, 11500.0, 10890.0);
+    r.g.message(UiMsg::Session(SessionUi::Extra(Box::new(Extra {
+        eddy_last: serde_json::from_value(serde_json::json!({
+            "x": 60.0, "y": 60.0, "z": -0.131, "spread": 0.014, "samples": 10, "method": "scan"
+        }))
+        .unwrap(),
+        ..Default::default()
+    }))));
+    let tapped = |homed: [bool; 3], e: &kiseki_api::EddyState| {
+        let mut d = cal::with(fixture("idle"), homed, Some(e.clone()));
+        d.gcode_offset.z = -0.125;
+        d
+    };
+    let mut unmeasured = e.clone();
+    unmeasured.tap.as_mut().unwrap().measured = None;
+    for (homed, e) in [([true; 3], &e), ([false; 3], &e), ([true; 3], &unmeasured)] {
+        r.show(tapped(homed, e), 4, 0);
+        page(&mut r, 2);
+        for i in 1..=3 {
+            go(&mut r, 1);
+            look(&mut r, &format!("tap {i}, homed {homed:?}"));
+        }
+        for _ in 0..3 {
+            go(&mut r, 0);
+        }
+    }
+    let mut d = tapped([true; 3], &e);
+    d.queue.running = Some("eddy.sensitivity".into());
+    r.show(d, 4, 0);
+    look(&mut r, "tap measuring");
     assert!(n > 15, "{n} steps looked at");
     assert!(bad.is_empty(), "{w}x{h}: {bad:#?}");
 }

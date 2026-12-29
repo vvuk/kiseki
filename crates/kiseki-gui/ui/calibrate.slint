@@ -713,6 +713,10 @@ component ProbePage inherits VerticalLayout {
         a-text: root.small && Calib.step == 3 ? "Accept" : Calib.step-button;
         yes-a: Calib.step-yes;
         a-enabled: Calib.why-eddy == "" && Calib.step-key != "";
+        right: Calib.tap-button;
+        go(i) => {
+            Calib.go(i);
+        }
         note: Calib.why-eddy;
     }
 }
@@ -733,13 +737,13 @@ component Page inherits Rectangle {
         small: root.small;
         tight: root.tight;
     }
-    if Calib.page == 2: ProbePage {
+    if Calib.page == 2 && !Calib.tap: ProbePage {
         width: root.width;
         height: root.height;
         small: root.small;
         tight: root.tight;
     }
-    if Calib.page >= 3: StepPage {
+    if Calib.page >= 3 || (Calib.page == 2 && Calib.tap): StepPage {
         width: root.width;
         height: root.height;
         small: root.small;

@@ -684,6 +684,7 @@ pub fn extra_of(model: &kiseki_api::objects::Model) -> Extra {
     let (mut files, mut daemon, mut config) = (None, None, None);
     let (mut mesh, mut shaper, mut capabilities) = (None, None, None);
     let mut load_cell = false;
+    let mut eddy_last = None;
     for (id, o) in &model.objects {
         match o {
             Object::Device(d) => {
@@ -696,6 +697,7 @@ pub fn extra_of(model: &kiseki_api::objects::Model) -> Extra {
             Object::Config(c) => config = Some((c.file.clone(), c.ok)),
             Object::Mesh(x) => mesh = x.mesh.clone(),
             Object::Shaper(x) => shaper = Some(x.clone()),
+            Object::Probe(x) if x.kind == "eddy" => eddy_last = x.last.clone(),
             Object::Probe(x) => load_cell |= x.kind == "load_cell",
             Object::Capabilities(x) => capabilities = Some(x.clone()),
             _ => {}
@@ -704,6 +706,7 @@ pub fn extra_of(model: &kiseki_api::objects::Model) -> Extra {
     Extra {
         mesh,
         load_cell,
+        eddy_last,
         shaper,
         capabilities,
         files,

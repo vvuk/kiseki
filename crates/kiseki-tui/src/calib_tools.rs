@@ -10,16 +10,19 @@
 
 use crate::ask::{Question, Target};
 use crate::calib::{
-    abort_effect, abort_hint, busy_why, draw_op, home, home_hint, homed_why, lift, lift_hint,
-    op_of, press_lines, start_why, steps, unhomed, why, words, z_text,
+    HOME_TAP, abort_effect, abort_hint, busy_why, draw_op, home, home_hint, homed_why, lift,
+    lift_hint, op_of, press_lines, start_why, steps, unhomed, why, words, z_text,
 };
 use crate::field::{Field, FieldUse};
 use crate::numbers::{self, Empty, NumSpec, TARGET_MAX_UNKNOWN};
-use crate::oper::{CELL_DELAY, CELL_DELAY_LINE, CELL_READ, CELL_READ_LINE, Op, OpEnd};
+use crate::oper::{
+    CELL_DELAY, CELL_DELAY_LINE, CELL_READ, CELL_READ_LINE, Op, OpEnd, TAP_HOME_LINE,
+};
 use crate::panel::{
     Cx, Effect, KeyHint, KeyId, Panel, PanelId, Pick, Req, View, clean, fit, num, pad, strong,
 };
 use crate::theme;
+use kiseki_api::objects::Object;
 use kiseki_api::{
     Call, EddyAcceptParams, ForceMoveParams, GcodeRunParams, HeaterApplyParams,
     HeaterCalibrateMethod, HeaterCalibrateParams, HeaterCalibrateResult, HeaterGains, HeaterLast,
@@ -112,6 +115,193 @@ impl ProbePanel {
         }
     }
 
+    /// The probe's tap, shown while no calibration session is open (`None`
+    /// without a `tap` block).
+    fn tap<'a>(cx: &'a Cx) -> Option<&'a kiseki_api::EddyTap> {
+        cx.eddy()
+            .filter(|e| e.session.is_none())
+            .and_then(|e| e.tap.as_ref())
+    }
+
+    /// The tap's rows: the last homing by tap, the correction, the last
+    /// probed point, the settings with the live offset, the measurement.
+    fn tap_rows(cx: &Cx, w: usize) -> Vec<Line<'static>> {
+        let Some(t) = Self::tap(cx) else {
+            return Vec::new();
+        };
+        let plain = cx.th.fg(theme::TEXT_2);
+        let n = |v: f64, d: usize| num(Some(v), d);
+        let mut v = vec![row(
+            cx,
+            w,
+            "last homing",
+            &t.homed.as_ref().map_or("none by tap yet".into(), |h| {
+                let of = format!(
+                    "bed {} mm from the old Z 0, spread {} mm",
+                    n(h.z, 3),
+                    n(h.spread, 3)
+                );
+                // The result stays when Z is lost.
+                if cx.toolhead().is_some_and(|t| t.homed.z) {
+                    format!("{of}, {} of {} taps", h.samples, h.taps)
+                } else {
+                    format!("Z not homed; {of}")
+                }
+            }),
+            plain,
+        )];
+        v.push(row(
+            cx,
+            w,
+            "correction",
+            &cx.eddy()
+                .and_then(|e| e.correction.as_ref())
+                .map_or("none in force".into(), |c| {
+                    format!(
+                        "in force: offset {} mm, scale {}",
+                        n(c.offset_mm, 3),
+                        n(c.scale, 3)
+                    )
+                }),
+            plain,
+        ));
+        let last = cx.eddy().and_then(|e| match cx.m?.get(e.probe.as_ref()?)? {
+            Object::Probe(p) => p.last.as_ref(),
+            _ => None,
+        });
+        if let Some(l) = last {
+            v.push(row(
+                cx,
+                w,
+                "last probe",
+                &format!(
+                    "bed Z {} mm, spread {} mm, {} readings, by {}",
+                    n(l.z, 3),
+                    n(l.spread, 3),
+                    l.samples,
+                    clean(&l.method)
+                ),
+                plain,
+            ));
+        }
+        let live = cx.m.and_then(|m| m.gcode_offset()).map(|o| o.z);
+        v.push(row(
+            cx,
+            w,
+            "tap",
+            &format!(
+                "sensitivity {} Hz, adjust {} mm, live Z offset {} mm",
+                n(t.sensitivity_hz, 0),
+                n(t.adjust_mm, 3),
+                num(live, 3)
+            ),
+            plain,
+        ));
+        if let Some(f) = &t.measured {
+            v.push(row(
+                cx,
+                w,
+                "measured",
+                &format!(
+                    "{} to {} Hz, use {} Hz, press {} mm (at most {})",
+                    n(f.lowest_hz, 0),
+                    n(f.highest_hz, 0),
+                    n(f.recommended_hz, 0),
+                    n(f.press_mm, 3),
+                    n(f.press_max_mm, 3)
+                ),
+                plain,
+            ));
+        }
+        v
+    }
+
+    /// The tap's keys.
+    fn tap_keys(cx: &Cx) -> Vec<KeyHint> {
+        let Some(t) = Self::tap(cx) else {
+            return Vec::new();
+        };
+        let why = Self::base_why(cx).or_else(|| start_why(cx));
+        let homed = |n, what: &str| why.clone().or_else(|| homed_why(cx, n, what));
+        let mut v = vec![
+            KeyHint::one('t', "home Z by tap…", homed(2, "a tap")),
+            KeyHint::one('m', "measure sensitivity…", homed(3, "the measurement")),
+        ];
+        if let Some(f) = &t.measured {
+            let hz = num(Some(f.recommended_hz), 0);
+            v.push(KeyHint::one('a', format!("use {hz} Hz…"), why.clone()));
+        }
+        v.push(KeyHint::one('o', "save Z offset…", why));
+        v
+    }
+
+    /// The question of one of [`ProbePanel::tap_keys`].
+    fn tap_ask(cx: &Cx, key: char) -> Effect {
+        let Some(t) = Self::tap(cx) else {
+            return Effect::None;
+        };
+        let live = cx.m.and_then(|m| m.gcode_offset()).map(|o| o.z);
+        let (text, yes, call, what, target) = match (key, &t.measured) {
+            ('t', _) => (
+                z_text(
+                    cx,
+                    PanelId::Probe,
+                    "Home Z by tap? The nozzle touches the bed several times: both must be clean.",
+                ),
+                "home",
+                Call::GcodeRun(GcodeRunParams {
+                    line: TAP_HOME_LINE.into(),
+                }),
+                HOME_TAP,
+                Target::Machine,
+            ),
+            ('m', _) => (
+                z_text(
+                    cx,
+                    PanelId::Probe,
+                    "Measure the tap's sensitivity? The nozzle touches the bed again and again for about two minutes: both must be clean. Nothing is saved.",
+                ),
+                "measure",
+                Call::EddySensitivity,
+                "measure the tap's sensitivity",
+                Target::Machine,
+            ),
+            ('a', Some(f)) => (
+                format!(
+                    "Use a sensitivity of {} Hz from the next tap on (now {} Hz)? It is saved.",
+                    num(Some(f.recommended_hz), 0),
+                    num(Some(t.sensitivity_hz), 0)
+                ),
+                "use it",
+                Call::EddySensitivityApply,
+                "save the tap's sensitivity",
+                Target::Sensitivity(f.recommended_hz.to_bits()),
+            ),
+            ('o', _) => (
+                format!(
+                    "Add the live Z offset, {} mm, to the tap's adjust and set it to 0? It is saved. Nothing moves.",
+                    num(live, 3)
+                ),
+                "save",
+                Call::EddyOffsetApply,
+                "save the Z offset",
+                live.map_or(Target::Machine, |z| Target::ZOffset(z.to_bits())),
+            ),
+            _ => return Effect::None,
+        };
+        Effect::Ask(Question {
+            panel: PanelId::Probe,
+            key,
+            text,
+            yes: yes.into(),
+            no: "keep".into(),
+            call: Req::Call(call),
+            what: what.into(),
+            target,
+            opened: cx.now,
+        })
+    }
+
     fn mm(&self) -> f64 {
         NUDGES.get(self.nudge).copied().unwrap_or(NUDGES[0])
     }
@@ -127,14 +317,15 @@ impl Panel for ProbePanel {
     fn reads(&self) -> &'static [&'static str] {
         &[
             "calibration.eddy",
+            "gcode_offset",
             "probes.",
             "toolhead",
             "daemon",
             "capabilities",
         ]
     }
-    fn rows(&self, _cx: &Cx) -> u16 {
-        12
+    fn rows(&self, cx: &Cx) -> u16 {
+        if Self::tap(cx).is_some() { 17 } else { 12 }
     }
     fn shown(&self, cx: &Cx) -> bool {
         cx.m.is_none() || cx.eddy().is_some() || op_of(cx, PanelId::Probe).is_some_and(Op::running)
@@ -239,6 +430,7 @@ impl Panel for ProbePanel {
             ),
             (None, None) => row(cx, w, "calibration", "—", th.dim()),
         });
+        v.extend(Self::tap_rows(cx, w));
         // A failure is said once: by the operation's rows while they show it.
         let said = op_of(cx, PanelId::Probe).is_some_and(|o| !o.running());
         let failed = e.last_result.as_ref().is_some_and(|r| !r.ok);
@@ -295,6 +487,7 @@ impl Panel for ProbePanel {
                     .or_else(|| start_why(cx))
                     .or_else(|| homed_why(cx, 2, "the calibration")),
             ));
+            v.extend(Self::tap_keys(cx));
         }
         match (abort_hint(cx, PanelId::Probe), session) {
             (Some(h), _) => v.push(h),
@@ -386,6 +579,7 @@ impl Panel for ProbePanel {
                 call: Call::EddyAbort,
                 what: "abort the eddy session".into(),
             },
+            KeyId::Char(c @ ('t' | 'm' | 'a' | 'o')) => Self::tap_ask(cx, c),
             _ => Effect::None,
         }
     }

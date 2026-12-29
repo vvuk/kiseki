@@ -44,6 +44,10 @@ pub struct Running {
 pub const CELL_READ: &str = "load-cell-read";
 /// The delay's measurement.
 pub const CELL_DELAY: &str = "load-cell-delay";
+/// This display's name for its own homing of Z by tap.
+pub const HOME_TAP: &str = "home-tap";
+/// The line that homes so.
+pub const HOME_TAP_LINE: &str = "HOME_AXIS Z METHOD=tap";
 
 /// What the daemon runs now, from its state and the operation name of
 /// the progress events seen while it runs (`op`, kept by the view only
@@ -82,6 +86,8 @@ pub fn running(doc: &StateDoc, op: Option<&str>) -> Option<Running> {
         // progress for these.
         ("gcode.run", Some(CELL_READ)) => run("Reading the load cell", false, m, true),
         ("gcode.run", Some(CELL_DELAY)) => run("Measuring the delay", true, m, true),
+        ("gcode.run", Some(HOME_TAP)) => run("Homing Z by tap", true, m, true),
+        ("eddy.sensitivity", _) => run("Measuring the tap", true, m, true),
         ("machine.home", _) => run("Homing", true, m, true),
         ("eddy.start", _) => run("Starting the eddy probe session", true, m, true),
         ("gcode.run", _) => run("A G-code command is running", true, m, false),

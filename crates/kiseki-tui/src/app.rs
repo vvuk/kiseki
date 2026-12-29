@@ -2460,6 +2460,14 @@ impl<B: Backend> App<B> {
                 .eddy()
                 .and_then(|e| e.session.as_ref())
                 .is_some_and(|s| s.id == *id && s.step == "open"),
+            Target::Sensitivity(hz) => !cx
+                .eddy()
+                .and_then(|e| e.tap.as_ref()?.measured.as_ref())
+                .is_some_and(|f| f.recommended_hz.to_bits() == *hz),
+            Target::ZOffset(z) => !cx
+                .m
+                .and_then(|m| m.gcode_offset())
+                .is_some_and(|o| o.z.to_bits() == *z),
         };
         // Every question also needs its opening key enabled still (the
         // panel's own rule: recover, reconnect, delete, exclude...).

@@ -1030,6 +1030,22 @@ pub fn stage3(o: &mut serde_json::Value, session: bool) {
     }
 }
 
+/// The eddy probe with a `tap` block: Z homed by tap, a correction in force,
+/// a point probed by tap, the sensitivity measured, a live Z offset.
+pub fn tapped(o: &mut serde_json::Value) {
+    o["calibration.eddy"]["correction"] =
+        serde_json::json!({"at_mm": 2.0, "offset_mm": -0.084, "scale": 1.031});
+    o["calibration.eddy"]["tap"] = serde_json::json!({
+        "sensitivity_hz": 800.0, "adjust_mm": -0.02,
+        "homed": {"x": 117.5, "y": 110.0, "z": 0.012, "spread": 0.006,
+                  "samples": 3, "taps": 4, "pressed": 0.11},
+        "measured": {"lowest_hz": 390.0, "highest_hz": 980.0, "recommended_hz": 730.0,
+                     "press_mm": 0.041, "press_max_mm": 0.058, "touches": 6, "above_bed": 9}});
+    o["gcode_offset"]["z"] = 0.05.into();
+    o["probes.eddy"]["last"] = serde_json::json!({
+        "x": 60.0, "y": 60.0, "z": 0.031, "spread": 0.004, "samples": 3, "method": "tap"});
+}
+
 /// A PID calibration of the hotend as `heater.last` gives it; `saved`: in
 /// the saved data, else refused by it.
 pub fn fixture_heat(saved: bool) -> kiseki_api::HeaterLastResult {
@@ -1163,6 +1179,21 @@ pub fn stage3_variants(
     crate::app::sync_for_dump(&mut s, now);
     show(&mut s, PanelId::Probe);
     v.push(("eddy-result".into(), s));
+    let tap = || -> Result<Screen, String> {
+        let mut s = dash_with(DashFixture::Idle, dir, theme, now, &|o| {
+            stage3(o, false);
+            tapped(o);
+        })?;
+        s.tab = Tab::Calibrate;
+        crate::app::sync_for_dump(&mut s, now);
+        show(&mut s, PanelId::Probe);
+        Ok(s)
+    };
+    v.push(("eddy-tap".into(), tap()?));
+    let mut s = tap()?;
+    let e = press(&mut s, PanelId::Probe, KeyId::Char('m'), now);
+    open(&mut s, e);
+    v.push(("eddy-ask-sensitivity".into(), s));
     let cell = |homed: bool| -> Result<Screen, String> {
         let mut s = dash_with(DashFixture::Idle, dir, theme, now, &|o| {
             stage3(o, false);

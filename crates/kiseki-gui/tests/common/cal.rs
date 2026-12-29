@@ -138,6 +138,25 @@ pub fn eddy(session: Option<&str>, last: Option<bool>) -> EddyState {
     .unwrap()
 }
 
+/// The `eddy` object of a probe with a `tap` block: calibrated, Z homed by
+/// tap, a correction in force, the sensitivity measured.
+pub fn tapped() -> EddyState {
+    let mut e = eddy(None, Some(true));
+    e.correction = Some(kiseki_api::EddyCorrection {
+        at_mm: 2.0,
+        offset_mm: -0.084,
+        scale: 1.031,
+    });
+    e.tap = serde_json::from_value(json!({
+        "sensitivity_hz": 800.0, "adjust_mm": -0.02,
+        "homed": {"x": 75.0, "y": 75.0, "z": 0.012, "spread": 0.006,
+                  "samples": 3, "taps": 4, "pressed": 0.11},
+        "measured": {"lowest_hz": 390.0, "highest_hz": 980.0, "recommended_hz": 730.0,
+                     "press_mm": 0.041, "press_max_mm": 0.058, "touches": 6, "above_bed": 9}}))
+    .unwrap();
+    e
+}
+
 /// `doc` homed on the axes given, with the eddy object given.
 pub fn with(mut doc: StateDoc, homed: [bool; 3], e: Option<EddyState>) -> StateDoc {
     if let Some(m) = &mut doc.machine {
@@ -149,7 +168,7 @@ pub fn with(mut doc: StateDoc, homed: [bool; 3], e: Option<EddyState>) -> StateD
 }
 
 /// Every question of the Calibrate screen (`Ask.key`).
-pub const KEYS: [&str; 18] = [
+pub const KEYS: [&str; 22] = [
     "mesh",
     "clear-mesh",
     "level",
@@ -168,13 +187,17 @@ pub const KEYS: [&str; 18] = [
     "eddy-start",
     "eddy-accept",
     "eddy-home-z",
+    "tap-home",
+    "tap-offset",
+    "tap-measure",
+    "tap-apply",
 ];
 
 /// Calibrate's page where `key` is asked (0 otherwise).
 pub fn page_of(key: &str) -> i32 {
     match key {
         "level" => 1,
-        k if k.starts_with("eddy-") => 2,
+        k if k.starts_with("eddy-") || k.starts_with("tap-") => 2,
         k if k.starts_with("shaper-") || k.starts_with("apply-") => 3,
         "home-xy" => 3,
         "fit" | "gains" => 4,
@@ -193,6 +216,7 @@ pub fn doc_for(key: &str, idle: StateDoc) -> StateDoc {
         "eddy-start" => with(idle, [true, true, false], Some(eddy(None, None))),
         "eddy-accept" => with(idle, [true, true, false], Some(eddy(Some("open"), None))),
         "eddy-home-z" => with(idle, [true, true, false], Some(eddy(None, Some(true)))),
+        k if k.starts_with("tap-") => with(idle, [true; 3], Some(tapped())),
         _ => with(idle, [true; 3], Some(eddy(None, None))),
     }
 }
@@ -212,6 +236,15 @@ pub fn toward(app: &kiseki_gui::ui::App, key: &str) -> bool {
     let axis = i32::from(key.ends_with("-y"));
     if page == 3 && key != "home-xy" && c.get_axis() != axis {
         c.invoke_choose_axis(axis);
+        return true;
+    }
+    if key.starts_with("tap-") {
+        let head = c.get_head();
+        if c.get_tap() && (c.get_key() == key || c.get_b_key() == key) {
+            return false;
+        }
+        let back = head == "Tap: sensitivity" || (c.get_tap() && key == "tap-home");
+        c.invoke_go(i32::from(!back));
         return true;
     }
     let step = match key {

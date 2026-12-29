@@ -1836,7 +1836,8 @@ fn heat_go(d: &Driver, i: i32) {
 }
 
 /// The eddy probe's guided session from the panel on the simulated
-/// Ender 3, each step as the daemon's state says it, then a bed mesh
+/// Ender 3, each step as the daemon's state says it, then its tap's
+/// actions, then a bed mesh
 /// measured and shown, then a heater fit started and aborted (the
 /// heater off, the machine not halted).
 #[test]
@@ -1845,7 +1846,7 @@ fn calibrate_the_eddy_probe_measure_a_mesh_and_abort_a_fit() {
     // saved beside it, not beside the fixture in the repository.
     let mut rig = Rig::with(
         31,
-        "// the eddy calibration is saved beside this file\n",
+        "eddy-probe \"eddy\" { tap; }\n",
         &[],
         kiseki_gui::defaults::Choices::default(),
     );
@@ -1906,6 +1907,36 @@ fn calibrate_the_eddy_probe_measure_a_mesh_and_abort_a_fit() {
         ask_and_answer(&d, "eddy-home-z");
         step(&d, 6);
         assert!(d.doc().machine.unwrap().homed[2]);
+
+        // The tap: the offset refused in the daemon's words, Z homed by
+        // tap, the sensitivity measured and taken.
+        let tap = || d.doc().eddy.unwrap().tap.unwrap();
+        let until = |what: &str, f: &dyn Fn(&kiseki_api::EddyTap) -> bool| {
+            let end = d.clock.now() + Duration::from_secs(400);
+            while !f(&tap()) || d.doc().queue.running.is_some() {
+                assert!(d.clock.now() < end, "{what}: {:?}", d.seen().notice_detail);
+                d.clock.sleep(ms(100));
+            }
+            // The display shows it too.
+            d.clock.sleep(ms(1000));
+        };
+        heat_go(&d, 1);
+        heat_go(&d, 1);
+        ask_and_answer(&d, "tap-offset");
+        d.clock.sleep(ms(1000));
+        let said = d.seen().notice_detail;
+        assert!(said.contains("not last homed by tap"), "{said}");
+        heat_go(&d, 0);
+        ask_and_answer(&d, "tap-home");
+        until("homed by tap", &|t| t.homed.is_some());
+        assert!(d.doc().eddy.unwrap().correction.is_some());
+        heat_go(&d, 1);
+        heat_go(&d, 1);
+        ask_and_answer(&d, "tap-measure");
+        until("measured", &|t| t.measured.is_some());
+        let hz = tap().measured.unwrap().recommended_hz;
+        ask_and_answer(&d, "tap-apply");
+        until("applied", &|t| t.sensitivity_hz == hz);
 
         // The mesh.
         d.ui(|app| {

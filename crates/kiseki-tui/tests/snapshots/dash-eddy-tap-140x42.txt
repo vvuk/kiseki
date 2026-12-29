@@ -1,0 +1,42 @@
+ KISEKI  ender3-skr-mini-test-fixture  ● idle   hotend 61/60  bed 41/40  devices 1/1                                              STOP ^\^\ 
+  1 Dashboard   2 Tune   3 Files   4 Calibrate   5 Monitor   6 Console   7 Machine                               unix socket · daemon 0.1.0 
+  Heaters [Eddy probe] Bed mesh  Input shaper                                                                               2/4 · Tab moves 
+╭ Eddy probe ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ ✓ Home X and Y                                                                                                                           │
+│ Step 2 of 5: Start  then: Lower the nozzle, Calibration moves, Home Z                                                                    │
+│                                                                                                                                          │
+│ Heat the bed to the temperature you print at. e starts: the toolhead moves so that the probe's coil is over the bed.                     │
+│                                                                                                                                          │
+│ calibration 51 points, 0.0–5.0 mm, RMS 0.0009 mm                                                                                         │
+│ last homing bed 0.012 mm from the old Z 0, spread 0.006 mm, 3 of 4 taps                                                                  │
+│ correction  in force: offset -0.084 mm, scale 1.031                                                                                      │
+│ last probe  bed Z 0.031 mm, spread 0.004 mm, 3 readings, by tap                                                                          │
+│ tap         sensitivity 800 Hz, adjust -0.020 mm, live Z offset 0.050 mm                                                                 │
+│ measured    390 to 980 Hz, use 730 Hz, press 0.041 mm (at most 0.058)                                                                    │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│  e  start…   t  home Z by tap…   m  measure sensitivity…   a  use 730 Hz…   o  save Z offset…                                            │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+  e  start…   t  home Z by tap…   m  measure sensitivity…   a  use 730 Hz…   o  save Z offset…   Tab  next tool   /  command   ^\ ^\  stop  

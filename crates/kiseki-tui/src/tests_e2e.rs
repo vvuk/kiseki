@@ -40,6 +40,8 @@ struct Rig {
     clock: Clock,
     daemon: Option<Daemon>,
     dir: PathBuf,
+    /// The config written for this rig ([`TAP`]: saving reads it again).
+    config: Option<PathBuf>,
 }
 
 impl Drop for Rig {
@@ -48,6 +50,9 @@ impl Drop for Rig {
             d.shutdown();
         }
         let _ = std::fs::remove_dir_all(&self.dir);
+        if let Some(c) = &self.config {
+            let _ = std::fs::remove_file(c);
+        }
     }
 }
 
@@ -74,7 +79,15 @@ impl Rig {
             src
         } else {
             // Next to the original, so its includes resolve.
-            let text = std::fs::read_to_string(&src).unwrap() + "\n" + extra;
+            let text = std::fs::read_to_string(&src).unwrap();
+            // `tap`: the probe gets a `tap` block instead.
+            let text = if extra == TAP {
+                let at = "    home-trigger-height 2 ";
+                assert!(text.contains(at));
+                text.replace(at, &format!("    tap\n{at}"))
+            } else {
+                text + "\n" + extra
+            };
             let p = src.with_file_name(format!(
                 "tui-e2e-{}-{}.kdl",
                 std::process::id(),
@@ -84,7 +97,8 @@ impl Rig {
             p
         };
         let loaded = PrinterConfig::load(&path, &LoadOptions::default());
-        if !extra.is_empty() {
+        let config = (extra == TAP).then(|| path.clone());
+        if !extra.is_empty() && config.is_none() {
             let _ = std::fs::remove_file(&path);
         }
         let mut cfg = kiseki_machine::sim::with_model_calibration(loaded.unwrap());
@@ -103,6 +117,7 @@ impl Rig {
             clock,
             daemon: Some(daemon),
             dir,
+            config,
         };
         let d = r
             .local()
@@ -2508,6 +2523,7 @@ impl Rig {
             clock,
             daemon: Some(daemon),
             dir,
+            config: None,
         };
         let c = r.local();
         c.wait_state(Duration::from_secs(30), |d| {
@@ -2558,6 +2574,7 @@ impl Rig {
             clock,
             daemon: Some(daemon),
             dir,
+            config: None,
         };
         let d = r
             .local()
@@ -3129,6 +3146,9 @@ fn a_calibration_already_running_can_be_aborted_at_once() {
 
 /// Steps of 1 mm from the session's start to the bed.
 const EDDY_DOWN: u64 = 10;
+
+/// [`Rig::with`]: the eddy probe with a `tap` block.
+const TAP: &str = "tap";
 
 /// A PID calibration by the tool's keys: the method, the target, the run,
 /// the result saved and in force, then the more aggressive gains in place
@@ -3702,4 +3722,55 @@ fn the_keys_stop_beside_the_mouse() {
     );
     // The keys disarmed by the click, the chip by its window passing.
     assert_eq!(o.count(|n| matches!(n, StopNote::Disarmed)), 2);
+}
+
+/// The tap by the tool's keys on a calibrated probe: the offset refused in
+/// the daemon's words while Z is homed by scan, the sensitivity measured and
+/// taken, Z homed by tap, the live offset saved into `adjust`.
+#[test]
+fn an_eddy_tap_by_keys() {
+    let r = Rig::with(83, TAP);
+    let mut keys = colon(0, "enable");
+    keys.push(at(1_000, KeyCode::Tab));
+    keys.extend(keys_at(1_500, "h"));
+    keys.extend(keys_at(16_000, "e"));
+    keys.extend(keys_at(16_700, "y"));
+    keys.push(at(23_000, KeyCode::Right));
+    for n in 0..EDDY_DOWN {
+        keys.push(at(24_000 + 1_500 * n, KeyCode::Down));
+    }
+    keys.extend(keys_at(42_000, "s"));
+    keys.extend(keys_at(42_700, "y"));
+    keys.extend(keys_at(200_000, "h"));
+    keys.extend(keys_at(260_000, "o"));
+    keys.extend(keys_at(261_000, "y"));
+    keys.extend(keys_at(270_000, "m"));
+    keys.extend(keys_at(271_000, "y"));
+    keys.extend(keys_at(600_000, "a"));
+    keys.extend(keys_at(601_000, "y"));
+    keys.extend(keys_at(610_000, "t"));
+    keys.extend(keys_at(611_000, "y"));
+    keys.extend(colon(700_000, "SET_GCODE_OFFSET Z=0.1"));
+    keys.extend(keys_at(705_000, "o"));
+    keys.extend(keys_at(706_000, "y"));
+    keys.extend(keys_at(715_000, "q"));
+    let o = r.tui(on_tab(
+        Tab::Calibrate,
+        (140, 42),
+        keys,
+        &[264_000, 290_000, 599_000, 699_000, 714_000],
+    ));
+    assert_eq!(o.res, Ok(EXIT_OK));
+    let log = o.log();
+    assert!(log.contains("not last homed by tap"), "{log}");
+    for (i, w) in [
+        (1, "descent"),
+        (2, "measured"),
+        (3, "3 of 3 taps"),
+        (4, "adjust 0.100 mm, live Z offset 0.000 mm"),
+    ] {
+        assert!(o.shots[i].contains(w), "{w}: {}\n{log}", o.shots[i]);
+    }
+    assert!(o.shots[3].contains("in force: offset"), "{}", o.shots[3]);
+    assert!(!o.shots[3].contains("sensitivity 800 Hz"), "{}", o.shots[3]);
 }

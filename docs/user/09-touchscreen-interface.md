@@ -234,7 +234,7 @@ you left it.
 | tool | its steps |
 |---|---|
 | Heaters | Choose the heater and the method, set the target, watch it run, read the result. |
-| Eddy probe | Home X and Y, start the session, lower the nozzle onto paper with the Z keys, wait for the sweep, home Z. |
+| Eddy probe | Home X and Y, start the session, lower the nozzle onto paper with the Z keys, wait for the sweep, home Z. With a `tap` block, **Tap** opens [the tap](#the-tap). |
 | Load cell | Read it at rest and pressed, home, measure the delay, home Z again. |
 | Level Z | One button: levels Z with `Z_TILT_ADJUST` or `QUAD_GANTRY_LEVEL`, whichever the config is set up for, then homes it. |
 | Bed mesh | Measure or clear the mesh; the grid shows it from above. |
@@ -242,6 +242,27 @@ you left it.
 
 Level Z, Bed mesh and Input shaper offer to home first when the axes they
 need are not homed.
+
+### The tap
+
+**Tap** on the Eddy probe page is there when the probe has a `tap` block.
+**Next** and **Back** go through its three steps:
+
+* **Home Z** shows the result of the last homing by tap and whether a
+  correction is in force. **Tap Z** homes Z by touching the bed.
+* **Save Z offset** adds the live Z offset to the tap's `adjust`, saves it and
+  sets the live offset to 0.
+* **Sensitivity** shows the value in use. **Measure** touches the bed for about
+  two minutes and recommends a value, and **Use it** saves that value.
+
+**Tap Z** and **Measure** press the nozzle on the bed, so clean both first.
+**Abort (halts)** always ends the measurement of the sensitivity. It ends a
+homing by tap only if this display started it and has not lost its connection
+since; otherwise use **STOP**. Afterwards recover. The nozzle may still press
+on the bed: home all axes with a Z `hop`, or raise Z first. Homing X and Y
+alone does not lift it. Every button that acts asks first, and none works
+while a job prints or is paused. See [Homing Z by
+tap](13a-eddy-probe.md#homing-z-by-tap).
 
 ### Heaters
 

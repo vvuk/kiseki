@@ -472,6 +472,10 @@ fn answer_of(key: &str) -> Request {
         "eddy-start" => Request::EddyStart,
         "eddy-accept" => Request::EddyAccept(4242),
         "eddy-home-z" => Request::Home(Homing::Z),
+        "tap-home" => gcode("HOME_AXIS Z METHOD=tap", "Home Z by tap"),
+        "tap-measure" => Request::TapMeasure,
+        "tap-apply" => Request::TapApply,
+        "tap-offset" => Request::TapOffset,
         "cancel" => Request::Cancel,
         "all-off" => Request::AllOff,
         "print" => Request::Print("a.gcode".into()),
@@ -769,6 +773,12 @@ sizes! {
     eddy_accept_1920x360: 1920 x 360, "eddy-accept";
     eddy_home_z_800x480: 800 x 480, "eddy-home-z";
     eddy_home_z_480x272: 480 x 272, "eddy-home-z";
+    tap_home_800x480: 800 x 480, "tap-home";
+    tap_home_240x320: 240 x 320, "tap-home";
+    tap_measure_320x240: 320 x 240, "tap-measure";
+    tap_measure_800x480: 800 x 480, "tap-measure";
+    tap_apply_480x272: 480 x 272, "tap-apply";
+    tap_offset_320x240: 320 x 240, "tap-offset";
 }
 
 /// The glance layout (160 x 160) offers Home alone, without Files, Heat,

@@ -250,7 +250,7 @@ impl Op {
 pub fn abort_halts(name: Option<&str>) -> bool {
     matches!(
         name,
-        Some("bed-mesh" | "z-tilt" | "quad-gantry-level" | CELL_DELAY)
+        Some("bed-mesh" | "z-tilt" | "quad-gantry-level" | CELL_DELAY | TAP_HOME | SENSITIVITY)
     )
 }
 
@@ -266,6 +266,11 @@ pub fn quit_text(o: &Op) -> String {
             "The load cell's delay measure",
             "the nozzle keeps touching the bed",
         ),
+        Some(TAP_HOME) => ("Homing Z by tap", "the nozzle keeps touching the bed"),
+        Some(SENSITIVITY) => (
+            "The sensitivity measure",
+            "the nozzle keeps touching the bed",
+        ),
         Some("resonance") => ("The resonance measure", "the toolhead keeps shaking"),
         _ => ("The eddy calibration sweep", "the toolhead keeps moving"),
     };
@@ -275,6 +280,9 @@ pub fn quit_text(o: &Op) -> String {
 /// What an abort label adds for an operation whose abort halts the
 /// machine.
 pub const HALTS: &str = " (halts the machine: recover and home after)";
+/// The same for a tap, which may leave the nozzle on the bed.
+pub const HALTS_TAP: &str =
+    " (halts the machine: recover, then home all axes with a Z hop, or raise Z first)";
 
 /// What a long request is: its panel, its words, its progress name.
 #[derive(Debug, Clone, PartialEq)]
@@ -302,6 +310,13 @@ pub const CELL_READ: &str = "load-cell-read";
 /// The delay's.
 pub const CELL_DELAY: &str = "load-cell-delay";
 
+/// The G-code line that homes Z by touching the bed with the nozzle.
+pub const TAP_HOME_LINE: &str = "HOME_AXIS Z METHOD=tap";
+/// Its name here (the daemon sends no progress of it).
+pub const TAP_HOME: &str = "home-tap";
+/// The progress name of `eddy.sensitivity`.
+pub const SENSITIVITY: &str = "eddy-sensitivity";
+
 /// Whether `call` starts a long operation, and which.
 pub fn long(call: &Call) -> Option<Long> {
     Some(match call {
@@ -327,6 +342,18 @@ pub fn long(call: &Call) -> Option<Long> {
             panel: PanelId::LoadCell,
             what: "measure the load cell's delay".into(),
             name: Some(CELL_DELAY),
+            heater: None,
+        },
+        Call::GcodeRun(p) if p.line.trim().eq_ignore_ascii_case(TAP_HOME_LINE) => Long {
+            panel: PanelId::Probe,
+            what: "home Z by tap".into(),
+            name: Some(TAP_HOME),
+            heater: None,
+        },
+        Call::EddySensitivity => Long {
+            panel: PanelId::Probe,
+            what: "measure the tap's sensitivity".into(),
+            name: Some(SENSITIVITY),
             heater: None,
         },
         Call::ResonanceMeasure(p) => Long {
@@ -367,6 +394,7 @@ pub fn panel_of(name: &str) -> PanelId {
     match name {
         "bed-mesh" | "z-tilt" | "quad-gantry-level" => PanelId::Mesh,
         "heater-calibrate" => PanelId::Models,
+        SENSITIVITY => PanelId::Probe,
         _ => PanelId::Shaper,
     }
 }
@@ -428,6 +456,11 @@ pub fn of_method(method: &str) -> Option<Long> {
         ),
         "resonance.measure" => (PanelId::Shaper, "resonance", Some("resonance")),
         "eddy.accept" => (PanelId::Probe, "eddy calibration sweep", None),
+        "eddy.sensitivity" => (
+            PanelId::Probe,
+            "measure the tap's sensitivity",
+            Some(SENSITIVITY),
+        ),
         _ => return None,
     };
     Some(Long {

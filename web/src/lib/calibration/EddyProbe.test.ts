@@ -10,6 +10,7 @@ import { askGuard } from '../control/ask.svelte';
 import EddyProbe from './EddyProbe.svelte';
 import type { EddyCalView } from './eddy.svelte';
 import { doc, reread, rig, session, tick } from './testkit';
+import type { EddyTap } from '../api/types';
 import { LIST, delta } from '../api/objects-testkit';
 
 // What a press sends is tested without the guard time (`Steps.svelte`).
@@ -158,5 +159,95 @@ describe('eddy page markup', () => {
     p.q('done')!.click();
     flushSync();
     expect(p.q('step-title')!.textContent).toContain('Step 2 of 5');
+  });
+});
+
+describe('the tap', () => {
+  const base = { session: null, last_result: null, closed: null };
+  const all = { homed: { x: true, y: true, z: true } };
+  const tap: EddyTap = {
+    sensitivity_hz: 800,
+    adjust_mm: -0.02,
+    homed: { x: 75, y: 75, z: 0.012, spread: 0.006, samples: 3, taps: 4, pressed: 0.11 },
+    measured: { lowest_hz: 390, highest_hz: 980, recommended_hz: 730, press_mm: 0.041, press_max_mm: 0.058, touches: 6, above_bed: 9 },
+  };
+  const correction = { at_mm: 2, offset_mm: -0.084, scale: 1.031 };
+  /** The objects, no command running. */
+  const idle = (e: Parameters<typeof doc>[0], over: Parameters<typeof doc>[1] = all) => {
+    const d = doc(e, over);
+    return { ...d, daemon: { ...d.daemon, queue_running: null } };
+  };
+  const text = (e: HTMLElement | null) => e?.textContent?.replace(/\s+/g, ' ').trim();
+
+  it('is there only with a tap block, and not in an open session', async () => {
+    const p = page(rig());
+    await reread(p.s, doc({ ...base, tap: null }, all));
+    flushSync();
+    expect(p.q('start')).not.toBeNull();
+    expect(p.q('eddy-tap')).toBeNull();
+    await reread(p.s, doc({ ...base, tap, session: session() }, all));
+    flushSync();
+    expect(p.q('eddy-tap')).toBeNull();
+    await reread(p.s, doc({ ...base, tap }, all));
+    flushSync();
+    expect(p.q('eddy-tap')).not.toBeNull();
+  });
+
+  it('shows the result, the correction and the measurement', async () => {
+    const p = page(rig());
+    await reread(p.s, doc({ ...base, tap, correction }, all));
+    flushSync();
+    expect(text(p.q('tap-homed'))).toMatch(/^bed .?0\.012.*from the Z 0 before.*0\.006.*3 of 4 taps used/);
+    // Kept when Z is lost, but not as the present state.
+    await reread(p.s, doc({ ...base, tap, correction }, { ...all, homed: { x: true, y: true, z: false } }));
+    flushSync();
+    expect(text(p.q('tap-homed'))).toMatch(/^Z is not homed now; bed/);
+    expect(text(p.q('tap-correction'))).toMatch(/in force: offset .0\.084.*scale 1\.031/);
+    expect(text(p.q('tap-measured'))).toMatch(/390 to 980.*use 730.*0\.041.*0\.058/);
+    await reread(p.s, doc({ ...base, tap: { ...tap, homed: null, measured: null }, correction: null }, all));
+    flushSync();
+    expect(text(p.q('tap-homed'))).toBe('none yet');
+    expect(text(p.q('tap-correction'))).toBe('none in force');
+    expect(p.q('tap-apply')).toBeNull();
+  });
+
+  it.each([
+    ['home', 'gcode.run', { line: 'HOME_AXIS Z METHOD=tap' }, 'must be clean'],
+    ['measure', 'eddy.sensitivity', {}, 'must be clean'],
+    ['apply', 'eddy.sensitivity_apply', {}, '730'],
+    ['offset', 'eddy.offset_apply', {}, 'live Z offset'],
+  ])('%s asks, then sends its request; a refusal is kept as worded', async (k, method, params, says) => {
+    const p = page(rig());
+    await reread(p.s, idle({ ...base, tap }));
+    flushSync();
+    p.q(`tap-${k}`)!.click();
+    flushSync();
+    expect(p.s.of(method)).toEqual([]);
+    expect(text(p.q('tap-question'))).toContain(says);
+    p.q(`tap-ask-${k}-yes`)!.click();
+    expect(p.s.of(method).map((r) => r.params)).toEqual([params]);
+    p.s.refuse(method, 'refused', 'Z was not last homed by tap');
+    await tick();
+    expect(p.app.failure?.message).toContain('Z was not last homed by tap');
+  });
+
+  it.each(['printing', 'paused'] as const)('nothing can be pressed while %s', async (summary) => {
+    const p = page(rig());
+    await reread(p.s, idle({ ...base, tap }, { ...all, summary }));
+    flushSync();
+    for (const k of ['home', 'measure', 'apply', 'offset']) expect(p.q(`tap-${k}`)!.disabled, k).toBe(true);
+  });
+
+  it('while it measures, one press stops it', async () => {
+    const p = page(rig());
+    const d = doc({ ...base, tap }, all);
+    await reread(p.s, { ...d, daemon: { ...d.daemon, queue_running: 'eddy.sensitivity' } });
+    flushSync();
+    expect(text(p.q('tap-running'))).toContain("measuring the tap's sensitivity");
+    expect(p.q('tap-measure')!.disabled).toBe(true);
+    expect(p.q('tap-stop')!.textContent).toBe('Stop (halts the printer)');
+    expect(p.q('tap-stop')!.nextElementSibling!.textContent).toContain('home all axes');
+    p.q('tap-stop')!.click();
+    expect(p.s.of('machine.abort').length).toBe(1);
   });
 });

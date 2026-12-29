@@ -76,6 +76,11 @@ pub enum Target {
     /// The eddy calibration session by its id: valid while it is open
     /// (not sweeping).
     Eddy(u64),
+    /// The recommended sensitivity of the tap (its bits): valid while the
+    /// last measurement recommends it.
+    Sensitivity(u64),
+    /// The live Z offset (its bits): valid while it is this.
+    ZOffset(u64),
 }
 
 /// An open question.

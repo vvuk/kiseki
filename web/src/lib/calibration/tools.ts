@@ -68,17 +68,25 @@ export interface Running {
   /** Its stop halts the machine: it has to be recovered and homed again.
    *  `maybe`: that depends on the line. */
   halts: boolean | 'maybe';
+  /** It may leave the nozzle on the bed: homing lifts it only with a hop of Z. */
+  taps?: true;
 }
 
 /** What a stop button and the line beside it say, before it is pressed. */
-export function stopText(r: Pick<Running, 'stop' | 'halts'>): { label: string; after: string | null } {
+export function stopText(r: Pick<Running, 'stop' | 'halts' | 'taps'>): { label: string; after: string | null } {
   if (r.stop === 'eddy.abort') return { label: 'Abort', after: null };
   if (r.halts === 'maybe') return { label: 'Stop (may halt the printer)', after: 'If it halts the printer: Recover, then home again.' };
-  return r.halts ? { label: 'Stop (halts the printer)', after: 'After it: Recover, then home again.' } : { label: 'Stop', after: null };
+  return r.halts ? { label: 'Stop (halts the printer)', after: r.taps ? 'After it: Recover, then home all axes with a Z hop, or raise Z first (FORCE_MOVE Z=2).' : 'After it: Recover, then home again.' } : { label: 'Stop', after: null };
 }
 
 /** What stops the eddy probe's calibration moves. */
 export const SWEEP: Running = { tool: 'eddy-probe', text: 'the calibration moves', stop: 'machine.abort', halts: true };
+/** The line that homes Z by touching the bed with the nozzle. */
+export const TAP_HOME = 'HOME_AXIS Z METHOD=tap';
+/** The progress name of `eddy.sensitivity`. */
+export const SENSITIVITY_OP = 'eddy-sensitivity';
+/** What stops a homing by tap and the sensitivity's measurement. */
+export const TAPPING = { stop: 'machine.abort', halts: true, taps: true } as const;
 /** What stops the bed mesh and Level Z; the load cell's delay is the same. */
 export const HALTING = { stop: 'machine.abort', halts: true } as const;
 
@@ -130,7 +138,9 @@ export function runningTool(o: Objects, logs: Logs): Running | null {
       : { tool: 'eddy-probe', text: 'a calibration is open', stop: 'eddy.abort', halts: false };
   }
   if (queue === 'resonance.measure') return { tool: 'input-shaper', text: 'a resonance measurement', stop: 'machine.abort', halts: false };
+  if (queue === 'eddy.sensitivity') return { tool: 'eddy-probe', text: "measuring the tap's sensitivity", ...TAPPING };
   if (queue === 'gcode.run') {
+    if (logs.lines.includes(TAP_HOME)) return { tool: 'eddy-probe', text: 'homing Z by tap', ...TAPPING };
     for (const line of logs.lines) {
       const tool = lineTool(line);
       // Only a reading of the load cell moves nothing.
@@ -170,7 +180,7 @@ export function calibrationBusy(o: Objects, logs: Logs): string | null {
     case 'heaters':
       return 'a heater calibration is running in it';
     case 'eddy-probe':
-      return 'an eddy probe calibration is open in it';
+      return o.get<EddyCalibrationObj>('calibration.eddy')?.session ? 'an eddy probe calibration is open in it' : 'the eddy probe is tapping the bed in it';
     case 'load-cell':
       return 'a load cell command is running in it';
     case 'bed-mesh':

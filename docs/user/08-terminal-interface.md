@@ -332,7 +332,7 @@ is held until it is cleared or the daemon stops.
 | tool | keys |
 |---|---|
 | Heaters | `↑↓` heater, `p` method (Model or PID), `f` fan (Model only), `t` target and start, `g` the other PID gains, `s` the standard ones (while none are saved) |
-| Eddy probe | `h` home, `e` start, `↓` `↑` nozzle down and up, `←→` size of the step, `s` set Z = 0 here, `d` end the session |
+| Eddy probe | `h` home, `e` start, `↓` `↑` nozzle down and up, `←→` size of the step, `s` set Z = 0 here, `d` end the session; with a `tap` block also `t` home Z by tap, `m` measure the sensitivity, `a` use it, `o` save the Z offset |
 | Load cell | `v` read it, `h` home, `m` measure the delay |
 | Bed mesh | `h` home, `l` level Z, `m` measure, arrows a point, `b` the table of points or the map, `c` clear |
 | Input shaper | `←→` axis, `h` home, `k` check, `r` measure, `↑↓` shaper, `a` apply |
@@ -361,6 +361,15 @@ key held down never lowers the nozzle further than that. At the larger
 steps a held key moves once; wait a second between presses. When the
 paper just drags, `s` takes this height as Z = 0 and the calibration
 moves run. Then `h` homes Z with the result.
+
+For a probe with a `tap` block the tool also shows the result of the last
+homing by tap, the correction, the last probed point and the tap's settings.
+`t` homes Z by tap and `m` measures the sensitivity, for about two minutes.
+Both press the nozzle on the bed, so clean both first. `a` saves the
+sensitivity that `m` recommended, and `o` adds the live Z offset to the tap's
+`adjust`, saves it and sets the live offset to 0. All four ask first, and none
+works while a job prints or is paused. See
+[Homing Z by tap](13a-eddy-probe.md#homing-z-by-tap).
 
 > **Warning:** Nothing stops the nozzle at the bed while you lower it.
 > Use the small steps as soon as it is close.
@@ -397,16 +406,20 @@ offered as before and the daemon refuses what it cannot do.
 ## Stopping a calibration
 
 The Calibrate tab (`4`) runs one long operation at a time: a heater
-calibration, the eddy probe's calibration moves, a load cell measurement,
+calibration, the eddy probe's calibration moves, homing Z by tap, measuring
+the tap's sensitivity, a load cell measurement,
 a bed mesh measure, Z levelling or a resonance measure. While it runs, `x`
 in its tool or Ctrl-C from any tab and tool aborts it, even with help, a
 field or a question open (a console line that is running keeps Ctrl-C for
 itself). Changing the tool or the tab stops nothing: the strip marks the
 tool with `▶`, and a line under the tabs names what runs and its abort.
 An eddy probe calibration that is open and waits for you is marked `●`.
-Aborting a bed mesh measure, Z levelling or the load cell's delay
-measurement halts the machine, as `ks abort` does: the key's
+Aborting a bed mesh measure, Z levelling, a homing by tap, the tap's
+sensitivity measurement or the load cell's delay measurement halts the machine, as `ks abort` does: the key's
 label says so beforehand, and afterwards you recover and home again.
+After a tap was stopped, the nozzle may still press on the bed: home all axes
+with a Z `hop`, or raise Z first (`FORCE_MOVE Z=2`). Homing X or Y alone does
+not lift it.
 One abort goes out per operation: once the daemon has answered it,
 Ctrl-C and `x` say "abort sent and answered" and send nothing more, and
 holding the key never aborts what runs next. An operation another

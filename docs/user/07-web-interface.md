@@ -299,10 +299,12 @@ that belongs to none of the tools shows there too once it has run for a
 second.
 
 Some of these runs cannot be stopped without halting the printer: a bed
-mesh, **Level Z**, the load cell's delay and the eddy probe's calibration
-moves. Their button says **Stop (halts the printer)**. Afterwards, press
-**Recover** and home again. The other stops end the run and leave the
-printer ready.
+mesh, **Level Z**, the load cell's delay, and the eddy probe's calibration
+moves and taps. Their button says **Stop (halts the printer)**. Afterwards,
+press **Recover** and home again. If a tap was stopped, the nozzle may
+still press on the bed: home all axes with a Z `hop`, or raise Z first
+(`FORCE_MOVE Z=2`). Homing X or Y alone does not lift it. The other stops end
+the run and leave the printer ready.
 
 What moves or heats the printer needs a second press, on **Confirm**.
 Homing, the buttons that raise Z and the eddy probe's steps at the bed do
@@ -351,6 +353,22 @@ says how high the nozzle is, if Z is homed), start, and lower the nozzle with th
 Z buttons until a sheet of paper just drags. After you confirm, the
 calibration moves run. Then press **Home Z**. See
 [Calibrating the eddy probe](13a-eddy-probe.md#calibrating-the-eddy-probe).
+
+For a probe with a `tap` block, a section **Tap** follows the steps. It shows
+the result of the last homing by tap, whether a correction is in force, the
+last probed point, and the tap's settings. Each of its buttons asks for a
+second press.
+
+| button | what it does |
+|---|---|
+| **Home Z by tap…** | homes Z by touching the bed with the nozzle |
+| **Measure sensitivity…** | touches the bed for about two minutes and recommends a value; nothing is saved |
+| **Use … Hz…** | saves the recommended value; shown once there is one |
+| **Save Z offset…** | adds the live Z offset to the tap's `adjust`, saves it and sets the live offset to 0 |
+
+The first two press the nozzle on the bed, so clean both first. **Stop (halts
+the printer)** ends them. None of the four can be used while a job prints or is
+paused. See [Homing Z by tap](13a-eddy-probe.md#homing-z-by-tap).
 
 ### Load cell
 

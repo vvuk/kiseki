@@ -115,6 +115,7 @@ default-filter = """
           | test(=capabilities::capabilities_agree_with_the_refusals_on_every_config)))
     | (package(kiseki-tui) & kind(lib) & (
             test(=tests_e2e::check_measure_and_apply_a_resonance_result)
+          | test(=tests_e2e::an_eddy_tap_by_keys)
           | test(=tests_s5::every_look_at_the_thresholds)))
     | (package(kiseki-printer) & binary(ownership))
     | (package(kiseki-config) & binary(config) & test(=mutated_configs_never_panic))

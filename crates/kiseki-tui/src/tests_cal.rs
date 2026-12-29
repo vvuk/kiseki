@@ -948,3 +948,158 @@ fn without_heater_last_a_failed_run_ends() {
     assert!(s.contains("Step 1 of 4"), "{s}");
     assert!(s.contains("the sensor failed"), "{s}");
 }
+
+/// The probe's tool with [`dump::tapped`] changed by `f`.
+fn tap_tool(f: impl Fn(&mut Value)) -> (Tui, kiseki_time::Clock) {
+    let (mut a, clock) = app(DashFixture::Idle, (140, 42));
+    state(&mut a, false, |o| {
+        dump::tapped(o);
+        f(o);
+    });
+    show(&mut a, PanelId::Probe);
+    (a, clock)
+}
+
+#[test]
+fn the_tap_shows_only_with_a_tap_block() {
+    let all = [
+        "home Z by tap",
+        "measure sensitivity",
+        "save Z offset",
+        "correction",
+    ];
+    let (mut a, _) = tap_tool(|_| {});
+    let s = screen(&mut a);
+    for w in all.iter().chain(&[
+        "bed 0.012 mm from the old Z 0, spread 0.006 mm, 3 of 4 taps",
+        "in force: offset -0.084 mm, scale 1.031",
+        "bed Z 0.031 mm, spread 0.004 mm, 3 readings, by tap",
+        "390 to 980 Hz, use 730 Hz, press 0.041 mm (at most 0.058)",
+        "use 730 Hz…",
+    ]) {
+        assert!(s.contains(w), "{w}: {s}");
+    }
+    let (mut a, clock) = tap_tool(|o| o["calibration.eddy"]["tap"] = json!(null));
+    let s = screen(&mut a);
+    for w in all {
+        assert!(!s.contains(w), "{w}: {s}");
+    }
+    for c in ['t', 'm', 'a', 'o'] {
+        assert_eq!(call(a.handle(key(c), clock.now())), None);
+        assert!(a.screen.question.is_none(), "{c}");
+    }
+    // Homed another way, nothing measured.
+    let (mut a, _) = tap_tool(|o| {
+        o["calibration.eddy"]["correction"] = json!(null);
+        o["calibration.eddy"]["tap"]["homed"] = json!(null);
+        o["calibration.eddy"]["tap"]["measured"] = json!(null);
+    });
+    let s = screen(&mut a);
+    assert!(
+        s.contains("none by tap yet") && s.contains("none in force"),
+        "{s}"
+    );
+    assert!(!s.contains("use 730 Hz"), "{s}");
+}
+
+/// The last homing by tap does not read as Z's state when Z is lost, and
+/// the row is whole at the smallest width.
+#[test]
+fn a_homing_by_tap_is_not_shown_as_the_present_state() {
+    for z in [true, false] {
+        let (mut a, _) = app(DashFixture::Idle, (80, 24));
+        state(&mut a, false, |o| {
+            dump::tapped(o);
+            o["toolhead"]["homed"]["z"] = json!(z);
+            o["calibration.eddy"]["tap"]["homed"]["z"] = json!(-0.412);
+        });
+        show(&mut a, PanelId::Probe);
+        let s = screen(&mut a);
+        let row = s.lines().find(|l| l.contains("last homing")).unwrap();
+        assert!(
+            row.contains("bed -0.412 mm from the old Z 0, spread 0.006 mm"),
+            "{row}"
+        );
+        assert_eq!(row.contains("Z not homed; "), !z, "{row}");
+        assert_eq!(row.contains("3 of 4 taps"), z, "{row}");
+    }
+}
+
+/// Stopping a tap says to home with a hop of Z, or to raise Z first.
+#[test]
+fn stopping_a_tap_says_to_lift_the_nozzle() {
+    let (mut a, _) = tap_tool(|_| {});
+    run(&mut a, &Call::EddySensitivity, dump::tapped);
+    let s = screen(&mut a);
+    assert!(
+        s.contains("home all axes with a Z hop, or raise Z first"),
+        "{s}"
+    );
+}
+
+/// Each action asks, and `y` sends its own request; none during a job.
+#[test]
+fn the_taps_actions_ask_and_send() {
+    let line = Call::GcodeRun(GcodeRunParams {
+        line: "HOME_AXIS Z METHOD=tap".into(),
+    });
+    for (c, says, want) in [
+        ('t', "must be clean", line),
+        ('m', "must be clean", Call::EddySensitivity),
+        ('a', "730 Hz", Call::EddySensitivityApply),
+        ('o', "0.050 mm", Call::EddyOffsetApply),
+    ] {
+        let (mut a, clock) = tap_tool(|_| {});
+        assert_eq!(call(a.handle(key(c), clock.now())), None, "{c} asks");
+        let text = a.screen.question.as_ref().unwrap().text.clone();
+        assert!(text.contains(says), "{text}");
+        clock.sleep(Duration::from_secs(1));
+        assert_eq!(call(a.handle(key('y'), clock.now())), Some(want));
+        for summary in ["printing", "paused"] {
+            let (mut a, clock) = tap_tool(|o| o["daemon"]["summary"] = json!(summary));
+            assert_eq!(call(a.handle(key(c), clock.now())), None);
+            assert!(a.screen.question.is_none(), "{c} {summary}");
+        }
+    }
+}
+
+/// A question about a value goes when the value changes.
+#[test]
+fn a_changed_value_withdraws_the_taps_question() {
+    for (c, path) in [('a', "measured"), ('o', "offset")] {
+        let (mut a, clock) = tap_tool(|_| {});
+        a.handle(key(c), clock.now());
+        assert!(a.screen.question.is_some());
+        state(&mut a, false, |o| {
+            dump::tapped(o);
+            if path == "measured" {
+                o["calibration.eddy"]["tap"]["measured"]["recommended_hz"] = json!(500.0);
+            } else {
+                o["gcode_offset"]["z"] = json!(0.06);
+            }
+        });
+        clock.sleep(Duration::from_secs(1));
+        assert_eq!(call(a.handle(key('y'), clock.now())), None, "{path}");
+    }
+}
+
+/// The measurement runs: its progress, and one key aborts it.
+#[test]
+fn the_sensitivity_measurement_shows_and_aborts() {
+    let (mut a, clock) = tap_tool(|_| {});
+    let c = Call::EddySensitivity;
+    run(&mut a, &c, dump::tapped);
+    a.screen
+        .extra
+        .op
+        .as_mut()
+        .unwrap()
+        .push("eddy-sensitivity: descent 4 of at most 27");
+    let s = screen(&mut a);
+    assert!(s.contains("descent 4 of at most 27"), "{s}");
+    assert!(s.contains("halts the machine"), "{s}");
+    assert_eq!(
+        call(a.handle(key('x'), clock.now())),
+        Some(Call::MachineAbort)
+    );
+}

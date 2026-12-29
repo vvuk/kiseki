@@ -46,7 +46,7 @@ export function zLabel(mm: number): string {
 }
 
 /** The objects the eddy procedure follows. */
-export const EDDY_WANT: Want = { daemon: null, machine: null, toolhead: null, config: null, 'calibration.eddy': null };
+export const EDDY_WANT: Want = { daemon: null, machine: null, toolhead: null, config: null, 'calibration.eddy': null, gcode_offset: null, 'probes.*': null };
 
 /** The step for the `calibration.eddy` object (null without an eddy probe
  *  or a machine). `resultDone`: the user dismissed the result shown. */

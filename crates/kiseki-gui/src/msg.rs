@@ -195,6 +195,8 @@ pub struct Extra {
     /// The config has a load cell that probes (a `probe` object of kind
     /// `load_cell`).
     pub load_cell: bool,
+    /// The eddy probe's last probed point (`probes.<name>.last`).
+    pub eddy_last: Option<kiseki_api::objects::ProbeLast>,
     /// The input shaper in force (`shaper` object).
     pub shaper: Option<ShaperObj>,
     /// What the printer can do (`capabilities` object). `None`: the
@@ -434,6 +436,12 @@ pub enum Request {
     },
     /// `eddy.start`.
     EddyStart,
+    /// `eddy.sensitivity`.
+    TapMeasure,
+    /// `eddy.sensitivity_apply`.
+    TapApply,
+    /// `eddy.offset_apply`.
+    TapOffset,
     /// `eddy.accept` of a session.
     EddyAccept(u64),
     /// `eddy.abort`: ends the open session.
@@ -482,6 +490,9 @@ impl Request {
             Request::HeaterLast => "The heater results".into(),
             Request::HeaterGains { heater, .. } => format!("The gains of {heater}"),
             Request::EddyStart => "Start the eddy session".into(),
+            Request::TapMeasure => "Measure the sensitivity".into(),
+            Request::TapApply => "Use the sensitivity".into(),
+            Request::TapOffset => "Save the Z offset".into(),
             Request::EddyAccept(_) => "Accept the height".into(),
             Request::EddyEnd => "End the eddy session".into(),
             Request::ForceZ(d) => format!("Move Z {d:+}"),
@@ -512,6 +523,9 @@ impl Request {
             | Request::HeaterFit { .. }
             | Request::HeaterGains { .. }
             | Request::EddyStart
+            | Request::TapMeasure
+            | Request::TapApply
+            | Request::TapOffset
             | Request::EddyAccept(_) => Slot::Calib,
             Request::ForceZ(_) => Slot::Motion,
             Request::EddyEnd | Request::Abort => Slot::Abort,
@@ -620,6 +634,9 @@ impl Request {
                 method: *method,
             }),
             Request::EddyStart => Call::EddyStart,
+            Request::TapMeasure => Call::EddySensitivity,
+            Request::TapApply => Call::EddySensitivityApply,
+            Request::TapOffset => Call::EddyOffsetApply,
             Request::EddyAccept(s) => {
                 Call::EddyAccept(kiseki_api::EddyAcceptParams { session: *s })
             }

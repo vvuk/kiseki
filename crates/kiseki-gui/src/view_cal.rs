@@ -215,10 +215,29 @@ impl St {
         };
         match t {
             Topic::LiftZ => (lift && w.idle.is_none()).then(String::new),
-            Topic::Mesh | Topic::Level | Topic::ShaperX | Topic::ShaperY | Topic::CellDelay
+            Topic::Mesh
+            | Topic::Level
+            | Topic::ShaperX
+            | Topic::ShaperY
+            | Topic::CellDelay
+            | Topic::TapHome
+            | Topic::TapMeasure
                 if lift =>
             {
                 None
+            }
+            Topic::TapHome => {
+                let [x, y, _] = self.homed();
+                (self.tap().is_some() && w.idle.is_none() && x && y).then(String::new)
+            }
+            Topic::TapMeasure => (self.tap().is_some() && w.probe.is_none()).then(String::new),
+            // The value asked about: another withdraws the question.
+            Topic::TapApply => {
+                let f = self.tap()?.measured.as_ref()?;
+                w.idle.is_none().then(|| f.recommended_hz.to_string())
+            }
+            Topic::TapOffset => {
+                (self.tap().is_some() && w.idle.is_none()).then(|| doc.gcode_offset.z.to_string())
             }
             // The capability first, as the daemon refuses in that order.
             Topic::Mesh => ok(&self.extra.unavailable(|c| &c.bed_mesh).or(w.probe)),
@@ -349,6 +368,13 @@ impl St {
             Topic::EddyHome => (Request::Home(Homing::Xy), None),
             Topic::EddyHomeZ => (Request::Home(Homing::Z), None),
             Topic::EddyStart => (Request::EddyStart, None),
+            Topic::TapHome => (
+                gcode(calib::HOME_TAP_LINE, steps::TAP),
+                Some(calib::HOME_TAP),
+            ),
+            Topic::TapMeasure => (Request::TapMeasure, None),
+            Topic::TapApply => (Request::TapApply, None),
+            Topic::TapOffset => (Request::TapOffset, None),
             Topic::EddyAccept => {
                 let id = subject.rsplit_once(':')?.1.parse().ok()?;
                 (Request::EddyAccept(id), None)
@@ -459,6 +485,31 @@ impl St {
                     .into(),
                 "Touch the bed?".into(),
             ),
+            Topic::TapHome => (
+                "Home Z by tap? The nozzle touches the bed: both must be clean.".into(),
+                "Touch bed? Clean?".into(),
+            ),
+            Topic::TapMeasure => (
+                "Measure for 2 minutes? The nozzle touches the bed: both must be clean.".into(),
+                "Touch bed? Clean?".into(),
+            ),
+            Topic::TapApply => {
+                let hz = self
+                    .tap()
+                    .and_then(|t| t.measured.as_ref())
+                    .map_or(0.0, |f| f.recommended_hz);
+                (
+                    format!("Use {hz:.0} Hz from the next tap on? It is saved."),
+                    format!("Use {hz:.0} Hz?"),
+                )
+            }
+            Topic::TapOffset => {
+                let z = self.doc.as_ref().map_or(0.0, |d| d.gcode_offset.z);
+                (
+                    format!("Add {z:+.3} mm to the tap's adjust? It is saved; the live offset goes to 0."),
+                    format!("Save {z:+.3}?"),
+                )
+            }
             Topic::EddyHome => (
                 "Home X and Y? The head moves.".into(),
                 "Home X and Y?".into(),
@@ -744,6 +795,8 @@ impl St {
 
         // The eddy session's step: a new one waits like a new page.
         let step = self.doc.as_ref().and_then(calib::eddy_step);
+        c.set_tap(c.get_page() == PROBE && self.tap_open());
+        c.set_tap_button(if self.tap().is_some() { "Tap" } else { "" }.into());
         let shown = self.show_step(app, c.get_page(), &w);
         let shown = format!("{shown}|{}|{}|{step:?}", c.get_need_home(), c.get_lift());
         if shown != self.flow.shown {
@@ -800,6 +853,8 @@ impl St {
     pub(super) fn cal_output(&mut self, what: &str, lines: &[String]) {
         if what == steps::READ || what == steps::DELAY {
             self.cell_output(what, lines);
+        } else if what == steps::TAP {
+            // The page shows the tap from the state.
         } else if let Some(l) = result_line(lines) {
             self.cal_outcome[page_of(what)] = l;
         }

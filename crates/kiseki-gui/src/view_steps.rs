@@ -47,6 +47,14 @@ enum Delay {
     Homed,
 }
 
+/// The tap's steps on the eddy page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TapStep {
+    Home,
+    Offset,
+    Sensitivity,
+}
+
 /// What this display holds of the stepped pages.
 #[derive(Default)]
 pub(in crate::view) struct Flow {
@@ -76,6 +84,8 @@ pub(in crate::view) struct Flow {
     /// The model the daemon answered to a PID asked from here (it has no
     /// PID method): said of that result only.
     no_pid: Option<HeaterCalibrateResult>,
+    /// The eddy page shows the tap, at this step.
+    tap: Option<TapStep>,
     axis: Option<usize>,
     /// The axis being measured, once known.
     measuring: Option<usize>,
@@ -117,6 +127,8 @@ fn texts(full: &str, short: &str) -> Texts {
 /// them).
 pub(super) const READ: &str = "Read the load cell";
 pub(super) const DELAY: &str = "Measure the delay";
+/// The label of homing Z by tap.
+pub(super) const TAP: &str = "Home Z by tap";
 
 /// How far a target key moves, °C, and the lowest target it gives.
 const TARGET_STEP: f64 = 5.0;
@@ -469,6 +481,21 @@ impl St {
                 (HeatStep::Result, 1) => self.flow.config = !self.flow.config,
                 _ => return,
             },
+            PROBE => {
+                if self.tap().is_none() || self.taps() {
+                    return;
+                }
+                self.withdraw(app);
+                self.flow.tap = match (self.flow.tap, i) {
+                    (None, 1) => Some(TapStep::Home),
+                    (Some(TapStep::Home), 1) => Some(TapStep::Offset),
+                    (Some(TapStep::Offset), 1) => Some(TapStep::Sensitivity),
+                    (Some(TapStep::Sensitivity), 0) => Some(TapStep::Offset),
+                    (Some(TapStep::Offset), 0) => Some(TapStep::Home),
+                    (Some(TapStep::Home), 0) => None,
+                    _ => return,
+                };
+            }
             LOAD_CELL if i == 0 => {
                 if self.cal_why().idle.is_some() {
                     return;
@@ -499,7 +526,8 @@ impl St {
         match (d.queue.running.as_deref()?, self.cal_op_now()) {
             ("heater.calibrate" | "heater.apply", _) => Some(HEATERS),
             ("resonance.measure" | "resonance.apply", _) => Some(SHAPER),
-            ("eddy.start" | "eddy.accept", _) => Some(PROBE),
+            ("eddy.start" | "eddy.accept" | "eddy.sensitivity", _) => Some(PROBE),
+            ("gcode.run", Some(calib::HOME_TAP)) => Some(PROBE),
             ("gcode.run", Some("bed-mesh")) => Some(MESH),
             ("gcode.run", Some("z-tilt" | "quad-gantry-level")) => Some(super::LEVEL),
             ("gcode.run", Some(calib::CELL_READ | calib::CELL_DELAY)) => Some(LOAD_CELL),
@@ -717,6 +745,181 @@ impl St {
         self.flow.on_bed.is_some() && !self.measures() && !self.delays()
     }
 
+    /// The eddy probe's tap; none while its calibration session is open.
+    pub(super) fn tap(&self) -> Option<&kiseki_api::EddyTap> {
+        let e = self.doc.as_ref()?.eddy.as_ref()?;
+        e.tap.as_ref().filter(|_| e.session.is_none())
+    }
+
+    /// The eddy page shows the tap's steps: opened here, or a tap runs.
+    pub(super) fn tap_open(&self) -> bool {
+        self.tap().is_some() && (self.flow.tap.is_some() || self.taps())
+    }
+
+    /// Z homes by tap, or the sensitivity is measured.
+    fn taps(&self) -> bool {
+        self.measures_tap()
+            || self.cal_op_now() == Some(calib::HOME_TAP) && self.cal_running().is_some()
+    }
+
+    /// The tap's sensitivity is measured (by any client).
+    fn measures_tap(&self) -> bool {
+        self.doc
+            .as_ref()
+            .is_some_and(|d| d.queue.running.as_deref() == Some("eddy.sensitivity"))
+    }
+
+    fn tap_step(&self, w: &calib::CalWhy) -> Step {
+        let Some(t) = self.tap() else {
+            return Step::default();
+        };
+        if self.taps() {
+            return Step {
+                head: if self.measures_tap() {
+                    "Tap: measuring".into()
+                } else {
+                    "Tap: homing Z".into()
+                },
+                body: texts(
+                    "The nozzle touches the bed several times.",
+                    "The nozzle touches the bed.",
+                ),
+                ..Step::default()
+            };
+        }
+        let [x, y, z] = self.homed();
+        let idle = w.idle.is_none();
+        match self.flow.tap.unwrap_or(TapStep::Home) {
+            TapStep::Home => {
+                let tap = t.homed.as_ref().map_or(
+                    (
+                        "No homing by tap yet.".to_string(),
+                        "No homing by tap yet.".to_string(),
+                    ),
+                    |h| {
+                        // The result stays when Z is lost.
+                        let now = if z { "" } else { " Z is not homed now." };
+                        (
+                            format!(
+                                "Last homing by tap: bed {:+.3} mm from the Z 0 before, spread \
+                                 {:.3} mm, {} of {} taps used.{now}",
+                                h.z, h.spread, h.samples, h.taps
+                            ),
+                            if z {
+                                format!("Last tap: bed {:+.3} from old Z 0.", h.z)
+                            } else {
+                                format!("Z not homed. Last tap: {:+.3}.", h.z)
+                            },
+                        )
+                    },
+                );
+                let cor = self
+                    .doc
+                    .as_ref()
+                    .and_then(|d| d.eddy.as_ref()?.correction.as_ref());
+                let cor = cor.map_or(
+                    (
+                        "No correction in force.".to_string(),
+                        "No correction.".to_string(),
+                    ),
+                    |c| {
+                        (
+                            format!(
+                                "Correction in force: offset {:+.3} mm, scale {:.3}.",
+                                c.offset_mm, c.scale
+                            ),
+                            format!("Correction {:+.3} mm, x {:.3}.", c.offset_mm, c.scale),
+                        )
+                    },
+                );
+                let last = self.extra.eddy_last.as_ref().map_or(String::new(), |l| {
+                    format!(
+                        "\nLast probed point: {:+.3} mm, spread {:.3} mm, {} readings, by {}.",
+                        l.z, l.spread, l.samples, l.method
+                    )
+                });
+                Step {
+                    head: "Tap: home Z".into(),
+                    body: (
+                        format!("{}\n{}{last}", tap.0, cor.0),
+                        format!("{}\n{}", tap.1, cor.1),
+                    ),
+                    left: "Back",
+                    right: "Next",
+                    a: Some(("tap-home", "Tap Z", "Home", idle && x && y)),
+                    note: w
+                        .idle
+                        .clone()
+                        .or_else(|| (!(x && y)).then(|| "Home X and Y first.".into())),
+                    ..Step::default()
+                }
+            }
+            TapStep::Offset => {
+                let z = self.doc.as_ref().map_or(0.0, |d| d.gcode_offset.z);
+                Step {
+                    head: "Tap: save Z offset".into(),
+                    body: (
+                        format!(
+                            "Live Z offset {z:+.3} mm, the tap's adjust {:+.3} mm. Save adds the \
+                             offset to adjust and sets it to 0. Nothing moves.",
+                            t.adjust_mm
+                        ),
+                        format!("Live offset {z:+.3} mm, adjust {:+.3} mm.", t.adjust_mm),
+                    ),
+                    left: "Back",
+                    right: "Next",
+                    a: Some(("tap-offset", "Save", "Save", idle)),
+                    note: w.idle.clone(),
+                    ..Step::default()
+                }
+            }
+            TapStep::Sensitivity => {
+                let now = t.sensitivity_hz;
+                let body = match &t.measured {
+                    None => (
+                        format!(
+                            "In use: {now:.0} Hz. Measuring takes about two minutes; the nozzle \
+                             touches the bed. Nothing is saved."
+                        ),
+                        format!("In use: {now:.0} Hz. The nozzle touches the bed."),
+                    ),
+                    Some(f) => (
+                        format!(
+                            "In use: {now:.0} Hz. Measured: {:.0} to {:.0} Hz, best {:.0} Hz, \
+                             which presses {:.3} mm, at most {:.3} mm.",
+                            f.lowest_hz, f.highest_hz, f.recommended_hz, f.press_mm, f.press_max_mm
+                        ),
+                        format!(
+                            "In use {now:.0}, best {:.0} Hz ({:.0} to {:.0}).",
+                            f.recommended_hz, f.lowest_hz, f.highest_hz
+                        ),
+                    ),
+                };
+                Step {
+                    head: "Tap: sensitivity".into(),
+                    body,
+                    left: "Back",
+                    // Beside two other buttons the longer word is cut.
+                    a: Some((
+                        "tap-measure",
+                        if t.measured.is_some() {
+                            "Again"
+                        } else {
+                            "Measure"
+                        },
+                        "Measure",
+                        w.probe.is_none(),
+                    )),
+                    b: t.measured
+                        .is_some()
+                        .then_some(("tap-apply", "Use it", "Use", idle)),
+                    note: w.probe.clone(),
+                    ..Step::default()
+                }
+            }
+        }
+    }
+
     /// The load cell's delay is being measured.
     fn delays(&self) -> bool {
         self.cal_op_now() == Some(calib::CELL_DELAY) && self.cal_running().is_some()
@@ -905,6 +1108,8 @@ impl St {
                 self.heat_step(w, width >= 800.0)
             }
             LOAD_CELL | SHAPER if self.lift_now() => self.lift_step(page, w),
+            PROBE if self.tap_open() && self.lift_now() => self.lift_step(page, w),
+            PROBE if self.tap_open() => self.tap_step(w),
             LOAD_CELL => self.cell_step(w),
             SHAPER => self.shaper_step(w),
             _ => Step::default(),

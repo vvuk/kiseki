@@ -74,6 +74,14 @@ pub enum Topic {
     EddyAccept,
     /// The eddy session: home Z with the new calibration.
     EddyHomeZ,
+    /// The tap: home Z by touching the bed.
+    TapHome,
+    /// The tap: measure its sensitivity.
+    TapMeasure,
+    /// The tap: use the sensitivity recommended.
+    TapApply,
+    /// The tap: save the live Z offset in its adjust.
+    TapOffset,
 }
 
 impl Topic {
@@ -99,6 +107,10 @@ impl Topic {
                 | Topic::EddyStart
                 | Topic::EddyAccept
                 | Topic::EddyHomeZ
+                | Topic::TapHome
+                | Topic::TapMeasure
+                | Topic::TapApply
+                | Topic::TapOffset
         )
     }
 
@@ -131,6 +143,10 @@ impl Topic {
             Topic::EddyStart => "eddy-start",
             Topic::EddyAccept => "eddy-accept",
             Topic::EddyHomeZ => "eddy-home-z",
+            Topic::TapHome => "tap-home",
+            Topic::TapMeasure => "tap-measure",
+            Topic::TapApply => "tap-apply",
+            Topic::TapOffset => "tap-offset",
         }
     }
 
@@ -163,6 +179,10 @@ impl Topic {
             Topic::EddyStart,
             Topic::EddyAccept,
             Topic::EddyHomeZ,
+            Topic::TapHome,
+            Topic::TapMeasure,
+            Topic::TapApply,
+            Topic::TapOffset,
         ]
         .into_iter()
         .find(|t| t.key() == key)

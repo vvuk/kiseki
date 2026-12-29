@@ -2026,3 +2026,73 @@ fn a_shaper_figure_is_no_promise() {
     );
     assert!(unclear.contains("Not applied"), "{unclear}");
 }
+
+/// The tap: no way to it without a `tap` block; its steps say what the
+/// daemon says, a measurement another client started opens it with Abort,
+/// and nothing can be started during a job.
+#[test]
+fn the_tap_steps() {
+    let mut r = rig(
+        800,
+        480,
+        cal::with(
+            fixture("idle"),
+            [true; 3],
+            Some(cal::eddy(None, Some(true))),
+        ),
+    );
+    r.page(2);
+    assert_eq!(r.calib().get_tap_button().as_str(), "");
+    r.go(1);
+    assert!(!r.calib().get_tap(), "no tap: nothing opens");
+
+    let mut doc = cal::with(fixture("idle"), [true; 3], Some(cal::tapped()));
+    doc.gcode_offset.z = 0.05;
+    r.state(doc.clone());
+    assert_eq!(r.calib().get_tap_button().as_str(), "Tap");
+    r.go(1);
+    let body = r.calib().get_body().to_string();
+    for w in [
+        "bed +0.012 mm from the Z 0 before, spread 0.006 mm, 3 of 4 taps",
+        "offset -0.084 mm, scale 1.031",
+    ] {
+        assert!(body.contains(w), "{body}");
+    }
+    assert!(!body.contains("not homed"), "{body}");
+    r.g.render().unwrap();
+    snapshot("calibrate-tap-800x480.png", r.g.frame());
+    let mut lost = doc.clone();
+    lost.machine.as_mut().unwrap().homed = [false; 3];
+    r.state(lost);
+    for body in [r.calib().get_body(), r.calib().get_body_short()] {
+        assert!(
+            body.to_lowercase().contains("z") && body.contains("not homed"),
+            "{body}"
+        );
+    }
+    r.state(doc.clone());
+    r.go(1);
+    let body = r.calib().get_body().to_string();
+    assert!(
+        body.contains("offset +0.050 mm") && body.contains("adjust -0.020"),
+        "{body}"
+    );
+    r.go(1);
+    let body = r.calib().get_body().to_string();
+    assert!(body.contains("390 to 980 Hz, best 730 Hz"), "{body}");
+    assert_eq!(r.calib().get_b_key().as_str(), "tap-apply");
+
+    // During a job nothing starts.
+    let mut job = doc.clone();
+    job.summary = kiseki_api::Summary::Paused;
+    r.state(job);
+    assert!(!r.calib().get_on() && !r.calib().get_b_on());
+
+    doc.queue.running = Some("eddy.sensitivity".into());
+    r.state(doc);
+    assert!(r.calib().get_tap());
+    assert_eq!(r.calib().get_head().as_str(), "Tap: measuring");
+    assert_eq!(r.calib().get_abort_text().as_str(), "Abort (halts)");
+    r.calib().invoke_abort();
+    assert_eq!(r.sent(), vec![Request::Abort]);
+}

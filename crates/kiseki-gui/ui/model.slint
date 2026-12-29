@@ -443,6 +443,10 @@ export global Calib {
     in property <string> step-button;
     in property <string> step-yes;
     in property <bool> moving;
+    // The eddy page shows the tap's steps (a stepped page), and the label
+    // of the button that opens them ("" : the probe has no tap).
+    in property <bool> tap;
+    in property <string> tap-button;
     // Why each is disabled ("" : enabled).
     in property <string> why-probe;
     in property <string> why-clear;

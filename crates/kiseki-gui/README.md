@@ -124,7 +124,8 @@ Reload config, both asking; Reconnect always while halted),
 the last events and this display's version and settings problems.
 Calibrate (on More's menu on the small layouts) shows one tool at a
 time: heaters (the model or PID, the target, the run, the result, and a
-PID result's other gains), the eddy probe's session, the load cell
+PID result's other gains), the eddy probe's session and, with a `tap`
+block, its tap (home Z, save the Z offset, the sensitivity), the load cell
 (read, home, measure the delay, home Z), Level Z, the bed mesh (a grid
 of heights seen from above) and the input shaper (one axis at a time:
 measure, then apply). The steps follow the daemon's state, and a

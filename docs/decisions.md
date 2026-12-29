@@ -638,8 +638,9 @@ How-to and flags: `docs/user/04-building-firmware.md`,
   signal gives the contact. `METHOD=tap|scan` on the command chooses, `G28`
   always scans, and `HOME_AXIS Z METHOD=tap` homes by tap, at the Z homing
   spot moved by a configurable random distance. Refused above a
-  configurable nozzle temperature, 150 °C by default.
-  `docs/proposals/eddy-tap-proposal.md`.
+  configurable nozzle temperature, 150 °C by default. After it the probe's
+  readings are corrected against the height the tap found; a stored curve of
+  drift against temperature is not wanted. `docs/eddy-probe.md` "Tap".
 - Probe Z homing works from any height and may run the whole Z travel; a
   probe that never sees the bed, or a wrong Z direction, is not stopped by
   distance (trade-off accepted). Z homing never moves X/Y unless

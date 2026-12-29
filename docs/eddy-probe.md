@@ -680,7 +680,9 @@ tap that fails, ends the run.
    least 4 readings and 0.02 mm in contact), at most 0.06 mm from the
    lift's.
 
-The descent is the proof and the lift the measurement. A trigger in free
+The descent is the proof and the lift the measurement. The lift passes the
+contact at a constant speed, whatever the trigger's delay was, and the fit
+needs no calibration. A trigger in free
 air, from noise, a lost reading or a disturbed signal, leaves a descent with
 no change of slope, while play in the Z drive makes the lift after it look
 like a contact. On the Sovol Zero the contacts of the descent and the lift
