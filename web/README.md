@@ -130,7 +130,8 @@ the notice says so).
   `Aside.svelte`, shown with whole items only: `fitAside` drops the
   items that do not fit (`.pair`, `.stat`, `[data-aside-item]`; an
   aside without them is one item) from the end, the full text in its
-  title; never a cut word; "values not live", the basic/advanced switch where a
+  title; never a cut word; "values not live", the panel's own icon
+  buttons through `HeadActions.svelte` (not in edit mode or folded), the basic/advanced switch where a
   type has both, maximise, menu), remove in edit mode, an error boundary.
   It registers the type's wants while mounted and hands the panel
   `objs`: only the objects of that want, each only once the store holds
@@ -276,13 +277,15 @@ The other panels there have the same style:
   the events, merged by time in one monospace log (sent lines, output,
   refusals and event levels in their own colours); follows the newest
   line until the user scrolls up ("N new" brings it back); filters for
-  commands, events and each level (in the panel's options); the input
+  commands, events and each level (in the panel's options; a menu in the
+  frame's header, beside Clear: `HeadActions.svelte`); the input
   with Send and the typed history on up and down (`console-history.ts`,
   `localStorage` `kiseki.console.history`, 50 lines, shared by every
   Console panel, cleared in the settings; a line that never ran takes
   the newest time seen, so it sorts among the events; the log is not a
   live region, only this browser's refused lines are announced);
-  Tab completes a macro name from `macros.list`; Clear empties this
+  Tab completes a built-in command (`builtin-commands.ts`) or a macro of
+  `macros.list`, and leaves the field only when the line is empty; Clear empties this
   panel only. It has one view. The Events type stays in the library (`panels/control/EventsPanel.svelte`).
 - `FilesPanel.svelte`: name and size, the running file marked (not
   deletable, not replaceable), Print (idle only, the reason in its

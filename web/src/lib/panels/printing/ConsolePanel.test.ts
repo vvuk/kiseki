@@ -6,7 +6,7 @@
 // The Console panel on a fake socket: the shared console and the events
 // merged by time, the filters (the panel's options), one `gcode.run` per
 // Send, the typed history on up and down, the follow-the-newest scroll,
-// Tab completion of macro names, and clear (this panel only).
+// Tab completion of command and macro names, and clear (this panel only).
 import { flushSync } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ALL } from '../../api/objects-testkit';
@@ -58,20 +58,28 @@ describe('console panel', () => {
 
   it('filters commands, events and levels through the options', async () => {
     const p = await panel('console', idle);
+    // The menu's content is outside the panel; it stays open on a choice.
+    key(p.q('console-filter'), 'Enter');
+    await p.flush();
+    const item = (k: string) => document.querySelector<HTMLElement>(`[data-testid="filter-${k}"]`);
+    const label = () => p.q('console-filter')!.getAttribute('aria-label');
+    expect(label()).not.toMatch(/hidden/);
     p.s.push(line(1, 2, 'M105'));
     p.s.push(ev(1, 1, 'info', 'calm'));
     p.s.push(ev(2, 3, 'error', 'bad'));
     await p.flush();
     expect(rows(p)).toHaveLength(3);
-    p.click(p.q('filter-info'));
+    p.click(item('info'));
+    expect(item('info')!.getAttribute('aria-checked')).toBe('false');
+    expect(label()).toMatch(/hidden/);
     expect(p.options.at(-1)).toEqual({ show: { commands: true, events: true, info: false, warn: true, error: true } });
     expect(rows(p)).toEqual([expect.stringContaining('M105'), expect.stringContaining('bad')]);
-    p.click(p.q('filter-commands'));
+    p.click(item('commands'));
     expect(rows(p)).toEqual([expect.stringContaining('bad')]);
-    p.click(p.q('filter-events'));
+    p.click(item('events'));
     expect(rows(p)).toEqual([]);
     // Levels apply to events only; with events hidden they are disabled.
-    expect(p.q<HTMLButtonElement>('filter-warn')!.disabled).toBe(true);
+    expect(item('warn')!.getAttribute('aria-disabled')).toBe('true');
   });
 
   it('sends one gcode.run per Send and keeps the line in the history', async () => {
@@ -133,25 +141,41 @@ describe('console panel', () => {
     expect(log.scrollTop).toBe(1000);
   });
 
-  it('Tab completes a macro name, the view is cleared', async () => {
+  it('Tab completes a command or macro name, the view is cleared', async () => {
     const p = await panel('console', idle);
     await p.flush();
     p.s.answer('macros.list', {
-      macros: ['PURGE_LINE', 'PARK', 'PAUSE_HERE', 'LOAD'].map((name) => ({ name, description: '', visible: true, group: null, params: [] })),
+      macros: ['PURGE_LINE', 'PARK', 'PAUSE_HERE', 'WIPE'].map((name) => ({ name, description: '', visible: true, group: null, params: [] })),
     });
     await p.flush();
     const input = p.q<HTMLInputElement>('console-input')!;
-    type(input, 'lo');
+    type(input, 'wi');
     key(input, 'Tab');
-    expect(input.value).toBe('LOAD ');
+    expect(input.value).toBe('WIPE ');
     type(input, 'pa');
     key(input, 'Tab');
     expect(input.value).toBe('PA');
     expect(p.text('console-candidates')).toBe('PARK  PAUSE_HERE');
-    // Nothing more to complete: the next Tab is the browser's.
-    const tab = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
-    input.dispatchEvent(tab);
-    expect(tab.defaultPrevented).toBe(false);
+    // With text in the line Tab never moves the focus, whether or not it
+    // completes; from an empty line, and with Shift, it does.
+    const tab = (text: string, shiftKey = false) => {
+      type(input, text);
+      const e = new KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true, cancelable: true });
+      input.dispatchEvent(e);
+      flushSync();
+      return e.defaultPrevented;
+    };
+    for (const l of ['PA', 'nothing_like_it', 'G28 ', 'G1 X10']) {
+      expect(tab(l), l).toBe(true);
+      expect(input.value).toBe(l);
+    }
+    expect(tab('')).toBe(false);
+    expect(tab('PA', true)).toBe(false);
+    // Built-in commands too.
+    expect(tab('set_h')).toBe(true);
+    expect(input.value).toBe('SET_HEATER_TEMPERATURE ');
+    expect(tab('pa')).toBe(true);
+    expect(p.text('console-candidates')).toBe('PARK  PAUSE_HERE');
     // Esc (stage 4 review finding 2): first drops the candidates and keeps
     // the typing in the line, then leaves the line; nothing sent.
     input.focus();

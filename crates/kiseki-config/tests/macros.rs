@@ -1678,3 +1678,19 @@ gcode-macro "G28" rename-previous="G28_BASE" { gcode "G28_BASE {args}" }
     assert_eq!(names(&c), names(&d));
     assert_eq!(c.macros.renamed, d.macros.renamed);
 }
+
+/// The web console completes command names from a list of its own, which
+/// must be the built-in commands.
+#[test]
+fn the_web_console_completes_the_builtin_commands() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../web/src/lib/panels/printing/builtin-commands.ts"
+    );
+    let text = std::fs::read_to_string(path).unwrap();
+    let names: Vec<&str> = text
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix('\'')?.strip_suffix("',"))
+        .collect();
+    assert_eq!(names, kiseki_config::macros::BUILTIN_COMMANDS);
+}

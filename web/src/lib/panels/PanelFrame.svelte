@@ -192,6 +192,8 @@
   const headId = $derived(`ph-${place.id}`);
 
   function key(e: KeyboardEvent) {
+    // An Esc something in the panel took (an open menu, the console line).
+    if (e.defaultPrevented) return;
     if (maximised && e.key === 'Escape') onmaximise?.(false);
   }
 </script>
@@ -214,6 +216,7 @@
     {#if def && !def.ownFeed && !app.panelsLive}
       <span class="stale" role="status" title={app.staleWhy ?? ''} data-testid="panel-stale">values not live</span>
     {/if}
+    {#if aside.actions && !editing && !folded}<div class="head-actions">{@render aside.actions()}</div>{/if}
     {#if def?.hasAdvanced}
       <div class="switch" role="radiogroup" aria-label="View">
         <button role="radio" aria-checked={place.view === 'basic'} onclick={() => onview?.('basic')}>Basic</button>
@@ -467,6 +470,10 @@
   }
   .spacer {
     flex: 1;
+  }
+  .head-actions {
+    display: inline-flex;
+    flex: none;
   }
   .stale {
     font-size: 11px;

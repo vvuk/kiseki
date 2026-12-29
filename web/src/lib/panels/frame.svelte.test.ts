@@ -117,6 +117,41 @@ describe('panel frame', () => {
     f.app.stop();
   });
 
+  it('puts a panel\'s own buttons in the header, not in edit mode', async () => {
+    const f = await frame(panelDef('console'), place('console'));
+    await tick();
+    flushSync();
+    const head = f.q('panel-head')!;
+    expect(head.contains(f.q('console-filter'))).toBe(true);
+    expect(head.contains(f.q('console-clear'))).toBe(true);
+    (f.props as { editing?: boolean }).editing = true;
+    flushSync();
+    expect(f.q('console-clear')).toBeNull();
+    // Nor while folded on a phone.
+    Object.assign(f.props, { editing: false, phone: true });
+    flushSync();
+    expect(f.q('console-clear')).not.toBeNull();
+    f.q('panel-fold')!.click();
+    flushSync();
+    expect(f.q('console-clear')).toBeNull();
+    // The fold is kept outside the page: undone for the other tests.
+    f.q('panel-fold')!.click();
+  });
+
+  it('Esc taken by the console line does not end maximise', async () => {
+    const f = await frame(panelDef('console'), place('console'));
+    f.props.maximised = true;
+    flushSync();
+    const esc = (el: Element) => {
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      flushSync();
+    };
+    esc(f.q('console-input')!);
+    expect(f.props.maximised).toBe(true);
+    esc(document.body);
+    expect(f.props.maximised).toBe(false);
+  });
+
   it('shows a panel that throws as an error in its own frame', async () => {
     const def: PanelDef = { ...panelDef('events')!, type: 'throws', title: 'Throws', component: Throws, want: { daemon: null } };
     const f = await frame(def, place('throws'), { daemon: ALL.daemon });

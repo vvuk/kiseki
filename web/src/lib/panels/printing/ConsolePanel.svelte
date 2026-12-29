@@ -8,19 +8,23 @@
   // Console. The shared
   // console (every client's lines, kept by the app) with the daemon's
   // events merged in by time; toggles for commands, events and the
-  // events' levels (the panel's options); a monospace log that follows
-  // the newest line until the user scrolls up; a line to send with the
-  // typed history on up and down, Tab to complete a macro name
-  // (`macros.list`). Clear empties this panel only: the console itself is
+  // events' levels (the panel's options) in a menu of the header, beside
+  // Clear; a monospace log that follows the newest line until the user
+  // scrolls up; a line to send with the typed history on up and down, Tab
+  // to complete a command or a macro (`macros.list`). Clear empties this panel only: the console itself is
   // shared and kept by the daemon.
   import { onDestroy, tick } from 'svelte';
   import ArrowDownIcon from '@lucide/svelte/icons/arrow-down';
   import EraserIcon from '@lucide/svelte/icons/eraser';
+  import FunnelIcon from '@lucide/svelte/icons/funnel';
+  import * as Menu from '$lib/ui/dropdown-menu';
   import { reasons, stateWhy } from '../../control/controls';
   import { MacrosModel } from '../../control/macros.svelte';
   import { clock, dash } from '../../monitor/format';
   import Aside from '../Aside.svelte';
+  import HeadActions from '../HeadActions.svelte';
   import LockLine from './LockLine.svelte';
+  import { BUILTIN_COMMANDS } from './builtin-commands';
   import { complete, isStop, readHistory, Recall, remember } from './console-history';
   import type { PanelProps } from '../types';
   import type { ConsoleRow } from '../../shell/app.svelte';
@@ -168,12 +172,14 @@
         recalled = recall.recalling ? v : null;
       }
     } else if (e.key === 'Tab' && !e.shiftKey) {
-      const c = complete(line, macros.macros.map((m) => m.name));
-      // Nothing more to complete, and the candidates are shown: Tab moves on.
-      if (!c || (c.text === line && candidates.length)) return;
+      // With text in the line Tab only ever completes, also when nothing
+      // matches: the focus does not leave a half-typed line. An empty
+      // line, Shift+Tab and Esc do leave it (no keyboard trap).
+      if (!line.trim()) return;
       e.preventDefault();
-      line = c.text;
-      candidates = c.candidates.length > 1 ? c.candidates : [];
+      const c = complete(line, [...BUILTIN_COMMANDS, ...macros.macros.map((m) => m.name)]);
+      if (c) line = c.text;
+      candidates = c && c.candidates.length > 1 ? c.candidates : [];
     }
   }
 
@@ -186,23 +192,27 @@
     ['warn', 'Warn'],
     ['error', 'Error'],
   ];
+  const filtered = $derived(Object.values(show).includes(false));
 </script>
 
 <Aside><span>{app.console.length} lines · {app.events.length} events</span></Aside>
+<HeadActions>
+  <Menu.Root>
+    <Menu.Trigger class={filtered ? 'icon con-filtered' : 'icon'} title={filtered ? 'Filter (some lines are hidden)' : 'Filter'} aria-label={filtered ? 'Filter the console (some lines are hidden)' : 'Filter the console'} data-testid="console-filter"><FunnelIcon class="size-4" aria-hidden="true" /></Menu.Trigger>
+    <Menu.Content align="end" class="w-40">
+      {#each FILTERS as [k, label] (k)}
+        <Menu.CheckboxItem checked={show[k]} onCheckedChange={() => flip(k)} data-testid={`filter-${k}`}>{label}</Menu.CheckboxItem>
+      {/each}
+      <Menu.Separator />
+      {#each LEVELS as [k, label] (k)}
+        <Menu.CheckboxItem checked={show[k]} disabled={!show.events} onCheckedChange={() => flip(k)} data-testid={`filter-${k}`}>{label}</Menu.CheckboxItem>
+      {/each}
+    </Menu.Content>
+  </Menu.Root>
+  <button class="icon" onclick={clearView} title="Clear this view (the shared console is kept: a reload shows it again)" aria-label="Clear the console view" data-testid="console-clear"><EraserIcon class="size-4" aria-hidden="true" /></button>
+</HeadActions>
 
 <div class="pp con">
-  <div class="row wrap filters" role="group" aria-label="Show">
-    {#each FILTERS as [k, label] (k)}
-      <button class="tog" aria-pressed={show[k]} onclick={() => flip(k)} data-testid={`filter-${k}`}>{label}</button>
-    {/each}
-    <span class="sep" aria-hidden="true"></span>
-    {#each LEVELS as [k, label] (k)}
-      <button class="tog lv {k}" aria-pressed={show[k]} disabled={!show.events} title={show.events ? `Events of level ${k}` : 'Events are hidden'} onclick={() => flip(k)} data-testid={`filter-${k}`}>{label}</button>
-    {/each}
-    <span class="grow"></span>
-    <button class="btn sm ghost" onclick={clearView} title="Clear this view (the shared console is kept: a reload shows it again)" data-testid="console-clear"><EraserIcon aria-hidden="true" />Clear</button>
-  </div>
-
   <div class="logwrap">
     <!-- Not a live region (a print's stream of events would be read out
          line by line): only this browser's refused or failed lines are
@@ -271,57 +281,18 @@
   .con {
     gap: var(--s2);
   }
+  /* In the frame's header, outside this component: something is hidden.
+     (Three classes: over the frame's own `.icon`.) */
+  :global(.panel-head .icon.con-filtered) {
+    color: var(--accent-text);
+    background: var(--accent-soft);
+  }
   /* The line that sends: a focus ring nobody can miss (the field's usual
      1 px one is not enough for a field `/` can put the typing in). */
   .send .field:focus {
     outline: 2px solid var(--accent);
     outline-offset: 2px;
     box-shadow: 0 0 0 1px var(--accent);
-  }
-  .filters {
-    row-gap: 6px;
-    gap: 6px;
-  }
-  .tog {
-    height: 26px;
-    padding: 0 10px;
-    border-radius: 999px;
-    border: 1px solid var(--border);
-    background: transparent;
-    color: var(--text-3);
-    font: 500 var(--f-sm) var(--font);
-    cursor: pointer;
-  }
-  /* Fingers: the filters 44 px on a coarse pointer, like every control. */
-  @media (pointer: coarse) {
-    .tog {
-      height: 44px;
-    }
-  }
-  .tog[aria-pressed='true'] {
-    background: var(--accent-soft);
-    border-color: var(--accent);
-    color: var(--accent-text);
-  }
-  .tog.lv.warn[aria-pressed='true'] {
-    background: color-mix(in srgb, var(--warn) 14%, transparent);
-    border-color: color-mix(in srgb, var(--warn) 60%, transparent);
-    color: color-mix(in srgb, var(--warn) var(--tone-ink), var(--text));
-  }
-  .tog.lv.error[aria-pressed='true'] {
-    background: color-mix(in srgb, var(--fault) 14%, transparent);
-    border-color: color-mix(in srgb, var(--fault) 60%, transparent);
-    color: color-mix(in srgb, var(--fault) var(--tone-ink), var(--text));
-  }
-  .tog:disabled {
-    border-style: dashed;
-    cursor: not-allowed;
-  }
-  .sep {
-    width: 1px;
-    height: 16px;
-    background: var(--border);
-    margin: 0 2px;
   }
   .logwrap {
     position: relative;
@@ -461,12 +432,6 @@
   }
   .cands {
     overflow-wrap: anywhere;
-  }
-  @container panel (max-width: 360px) {
-    .sep,
-    .lv {
-      display: none;
-    }
   }
   .vh {
     position: absolute;

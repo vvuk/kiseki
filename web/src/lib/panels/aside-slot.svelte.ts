@@ -2,12 +2,16 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// A panel's line in its frame's header (a count, the directory shown):
-// the frame provides the slot, `Aside.svelte` fills it.
+// What a panel puts in its frame's header: its line (a count, the
+// directory shown; `Aside.svelte`) and its icon buttons
+// (`HeadActions.svelte`). The frame provides the slot.
 import { getContext, setContext, type Snippet } from 'svelte';
 
 export class AsideSlot {
   snippet = $state.raw<Snippet | null>(null);
+  /** The panel's own buttons (`class="icon"`), before the frame's; never
+   *  dropped for want of room, so keep them to one or two. */
+  actions = $state.raw<Snippet | null>(null);
 }
 
 const KEY = Symbol('kiseki.panel-aside');
