@@ -323,6 +323,11 @@ pub struct QueueOptions {
     /// second duration: a host too slow to feed the devices.
     #[doc(hidden)]
     pub test_stall: Option<(Duration, Duration)>,
+    /// TEST HOOK: most segments of a motor sent and not reported as
+    /// completed, below its device's queue depth, which the planner still
+    /// goes by: little motion queued when a completion is late.
+    #[doc(hidden)]
+    pub test_window: Option<u64>,
 }
 
 impl Default for QueueOptions {
@@ -341,6 +346,7 @@ impl Default for QueueOptions {
             stop_at_corners: false,
             capture: false,
             test_stall: None,
+            test_window: None,
         }
     }
 }
@@ -2118,7 +2124,7 @@ impl Inner {
                     sent: 0,
                     completions: Completions::default(),
                     based: false,
-                    depth,
+                    depth: self.opts.queue.test_window.unwrap_or(depth).min(depth),
                     last_progress: epoch,
                     last_probe: epoch,
                     end_sent: false,

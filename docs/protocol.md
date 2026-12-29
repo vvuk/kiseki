@@ -1311,8 +1311,13 @@ device's queue runs dry (`QueueUnderrun`).
 - **The log.** One warning per device and 10 s at most, with the motor, the
   segment, the number of segments sent again and the device's link
   counters (`kiseki/link/stats`).
-- A clock sample, which changes nothing on the device, is asked for again
-  as well: three times within the 500 ms that any request waits.
+- A clock sample and a position read (`kiseki/motion/pos`), which change
+  nothing on the device, are asked for again as well: up to five tries (30,
+  30, 30, 60 and 350 ms) within the 500 ms that any request waits. Only the
+  answer to the last try sent counts, by its sequence number. The first
+  tries are short, because the motion thread waits for them while its
+  devices run on what they have queued. The warning above counts them, also
+  without a lost segment.
 - Any other request is sent once, and no answer within 500 ms is an error.
 - Moves that wait for each answer (homing, probing, the alignment move) and
   the bench tool send nothing again: a lost segment ends them.

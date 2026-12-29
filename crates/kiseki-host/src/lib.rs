@@ -305,6 +305,11 @@ pub fn eddy_probe_busy_text(e: EddyProbeError) -> Option<&'static str> {
     }
 }
 
+/// How long each try of a request that is asked again waits, in ms of the
+/// default 500 ms of a request (in proportion with another
+/// [`Client::timeout`]).
+const TRIES_MS: [u32; 5] = [30, 30, 30, 60, 350];
+
 /// A connection to one device over one link.
 pub struct Client<L> {
     link: L,
@@ -350,6 +355,8 @@ pub struct Client<L> {
     /// fire-and-forget read), until taken ([`Client::take_link_stats`]):
     /// kept apart from the events, which many loops drain and discard.
     link_stats: Option<LinkStats>,
+    /// See [`Client::take_asked_again`].
+    asked_again: u32,
     /// Timeout for single requests.
     pub timeout: Duration,
 }
@@ -378,6 +385,7 @@ where
             keepalive_lost: None,
             stop_pressed: None,
             link_stats: None,
+            asked_again: 0,
             thermal: VecDeque::new(),
             eddy_probe: VecDeque::new(),
             load_cell: VecDeque::new(),
@@ -408,6 +416,14 @@ where
     /// call.
     pub fn take_link_stats(&mut self) -> Option<LinkStats> {
         self.link_stats.take()
+    }
+
+    /// Requests sent again because no answer came in time
+    /// ([`Client::clock_sample`], [`Client::motor_position`]) and then
+    /// answered, since the last call. A device that never answered is the
+    /// error of its request instead.
+    pub fn take_asked_again(&mut self) -> u32 {
+        std::mem::take(&mut self.asked_again)
     }
 
     /// Take the link back (e.g. after reading the identity).
@@ -724,12 +740,40 @@ where
     /// feed. Each try has its own sequence number, so an answer that comes
     /// late is never paired with a later request's send time.
     pub fn clock_sample(&mut self) -> Result<(Instant, Tick, Instant), HostError> {
+        self.ask_again(Self::clock_sample_once)
+    }
+
+    /// Where `motor` is. A read changes nothing on the device, so it is
+    /// asked for again as [`Client::clock_sample`] is, within the time of
+    /// one request.
+    ///
+    /// The answer is always to a request sent after this call began, so what
+    /// it says is not older than the call (a stop that was confirmed before
+    /// is in it): one to an earlier try that comes late is not used, by its
+    /// sequence number.
+    pub fn motor_position(&mut self, motor: u8) -> Result<PositionResult, HostError> {
+        self.ask_again(|c| c.request::<Position>(&GetPosition { motor }))
+    }
+
+    /// `ask` up to five times, each a request of its own, while no answer
+    /// comes; together as long as [`Client::timeout`]. Only for requests
+    /// that the device may get twice.
+    ///
+    /// The first tries are short: a caller that streams has about 100 ms of
+    /// motion queued on its devices, and a few messages in a row can be
+    /// lost. They still leave room for a round trip of 20 ms. A link too
+    /// slow for them gets its answer in the last.
+    fn ask_again<T>(
+        &mut self,
+        mut ask: impl FnMut(&mut Self) -> Result<T, HostError>,
+    ) -> Result<T, HostError> {
         let whole = self.timeout;
-        let mut r = Err(HostError::Timeout("a clock sample"));
-        for tenths in [1, 3, 6] {
-            self.timeout = whole * tenths / 10;
-            r = self.clock_sample_once();
+        let mut r = Err(HostError::Timeout("an answer"));
+        for (again, ms) in (0..).zip(TRIES_MS) {
+            self.timeout = whole * ms / TRIES_MS.iter().sum();
+            r = ask(self);
             if !matches!(r, Err(HostError::Timeout(_))) {
+                self.asked_again += again;
                 break;
             }
         }
@@ -1421,19 +1465,20 @@ mod load_cell_error_tests {
 }
 
 #[cfg(test)]
-mod clock_sample_tests {
+mod ask_again_tests {
     use super::*;
     use kiseki_link::{BlockingLink, Link, mem::MemError};
-    use kiseki_proto::{ClockSample, GetClock, VarSeq, encode, split};
+    use kiseki_proto::{ClockSample, EndpointId, GetClock, Position, PositionReport, VarSeq};
+    use kiseki_proto::{encode, split};
     use kiseki_time::Clock;
     use std::time::{Duration, Instant};
 
-    /// Answers the clock request `i` after `delays[i]` (`None`: never) with
-    /// the tick `i`.
+    /// Answers request `i`, for the clock or a position, after `delays[i]`
+    /// (`None`: never) with the tick `i`.
     struct Slow {
         clock: Clock,
         delays: Vec<Option<Duration>>,
-        due: Vec<(Instant, u8, u32)>,
+        due: Vec<(Instant, u8, u32, bool)>,
         sent: u32,
     }
 
@@ -1448,7 +1493,8 @@ mod clock_sample_tests {
                 panic!("{h:?}")
             };
             if let Some(d) = self.delays.get(self.sent as usize).copied().flatten() {
-                self.due.push((self.clock.now() + d, seq, self.sent));
+                let pos = h.key == Position::REQ_ID;
+                self.due.push((self.clock.now() + d, seq, self.sent, pos));
             }
             self.sent += 1;
             Ok(())
@@ -1469,17 +1515,27 @@ mod clock_sample_tests {
                 self.clock.sleep(t);
                 return Ok(None);
             }
-            let (at, seq, tick) = self.due.remove(0);
+            let (at, seq, tick, pos) = self.due.remove(0);
             self.clock.sleep(at.saturating_duration_since(now));
-            Ok(encode(buf, GetClock::RESP_ID, seq, &ClockSample { tick }).ok())
+            if !pos {
+                return Ok(encode(buf, GetClock::RESP_ID, seq, &ClockSample { tick }).ok());
+            }
+            let p = PositionReport {
+                motor: 0,
+                tick,
+                stream_ticks: 0,
+                last_completed_seq: None,
+                position: 0,
+                moving: false,
+                enabled: true,
+            };
+            Ok(encode(buf, Position::RESP_ID, seq, &PositionResult::Ok(p)).ok())
         }
     }
 
-    /// The sample (its tick, when its request went out, its round trip), or
-    /// `None`; and the time it took.
-    fn run(delays: &[Option<u64>]) -> (Option<(u32, Duration, Duration)>, Duration) {
+    fn client(delays: &[Option<u64>]) -> (Client<Slow>, Clock) {
         let clock = kiseki_time::World::new(1);
-        let mut c = Client::new(Slow {
+        let c = Client::new(Slow {
             clock: clock.clone(),
             delays: delays
                 .iter()
@@ -1488,6 +1544,13 @@ mod clock_sample_tests {
             due: Vec::new(),
             sent: 0,
         });
+        (c, clock)
+    }
+
+    /// The sample (its tick, when its request went out, its round trip), or
+    /// `None`; and the time it took.
+    fn run(delays: &[Option<u64>]) -> (Option<(u32, Duration, Duration)>, Duration) {
+        let (mut c, clock) = client(delays);
         let (t, whole) = (clock.now(), c.timeout);
         let r = c.clock_sample();
         assert_eq!(c.timeout, whole);
@@ -1504,8 +1567,8 @@ mod clock_sample_tests {
         let ms = Duration::from_millis;
         assert_eq!(run(&[Some(2)]), (Some((0, ms(0), ms(2))), ms(2)));
         // The request or its answer lost, once and twice.
-        assert_eq!(run(&[None, Some(2)]), (Some((1, ms(50), ms(2))), ms(52)));
-        assert_eq!(run(&[None, None, Some(2)]).0, Some((2, ms(200), ms(2))));
+        assert_eq!(run(&[None, Some(2)]), (Some((1, ms(30), ms(2))), ms(32)));
+        assert_eq!(run(&[None, None, Some(2)]).0, Some((2, ms(60), ms(2))));
         // A dead device: as long as one request waits.
         assert_eq!(run(&[None; 9]), (None, ms(500)));
     }
@@ -1515,8 +1578,67 @@ mod clock_sample_tests {
         let ms = Duration::from_millis;
         // The first answer comes while the second is waited for: the sample
         // is the second one, with its own round trip.
-        assert_eq!(run(&[Some(70), Some(60)]).0, Some((1, ms(50), ms(60))));
+        assert_eq!(run(&[Some(40), Some(20)]).0, Some((1, ms(30), ms(20))));
         // Only the late one comes: no sample.
-        assert_eq!(run(&[Some(70), None, None]), (None, ms(500)));
+        assert_eq!(run(&[Some(40), None, None]), (None, ms(500)));
+    }
+
+    /// Which request's answer a position read returns, and the time it took.
+    fn position(delays: &[Option<u64>]) -> (Option<u32>, Duration) {
+        let (mut c, clock) = client(delays);
+        let (t, whole) = (clock.now(), c.timeout);
+        let r = match c.motor_position(0) {
+            Ok(p) => Some(p.unwrap().tick),
+            Err(HostError::Timeout("kiseki/motion/pos")) => None,
+            Err(e) => panic!("{e}"),
+        };
+        assert_eq!(c.timeout, whole);
+        (r, clock.elapsed(t))
+    }
+
+    #[test]
+    fn a_position_is_asked_for_again() {
+        let ms = Duration::from_millis;
+        assert_eq!(position(&[Some(2)]), (Some(0), ms(2)));
+        assert_eq!(position(&[None, Some(2)]), (Some(1), ms(32)));
+        assert_eq!(position(&[None, None, Some(2)]), (Some(2), ms(62)));
+        assert_eq!(position(&[None, None, None, Some(2)]), (Some(3), ms(92)));
+        assert_eq!(
+            position(&[None, None, None, None, Some(2)]),
+            (Some(4), ms(152))
+        );
+        // A slow link: the fourth try waits for 60 ms, the last for the rest.
+        assert_eq!(position(&[Some(50); 5]), (Some(3), ms(140)));
+        assert_eq!(position(&[Some(200); 5]), (Some(4), ms(350)));
+        // A dead device: as long as one request waits.
+        assert_eq!(position(&[None; 9]), (None, ms(500)));
+        // The answer to the first try comes during the second: not used.
+        assert_eq!(position(&[Some(40), Some(20)]), (Some(1), ms(50)));
+        assert_eq!(position(&[Some(40), None, None]), (None, ms(500)));
+    }
+
+    #[test]
+    fn requests_sent_again_are_counted_once_answered() {
+        let (mut c, _) = client(&[None, None, Some(2), Some(2), None, Some(2)]);
+        c.motor_position(0).unwrap().unwrap();
+        assert_eq!(c.take_asked_again(), 2);
+        c.motor_position(0).unwrap().unwrap();
+        assert_eq!(c.take_asked_again(), 0);
+        c.clock_sample().unwrap();
+        assert_eq!(c.take_asked_again(), 1);
+        // A dead device: the request's error says it.
+        c.motor_position(0).unwrap_err();
+        assert_eq!(c.take_asked_again(), 0);
+    }
+
+    /// The answer to a try given up comes during the next read, which began
+    /// after it: not used either.
+    #[test]
+    fn a_position_is_never_older_than_its_read() {
+        let (mut c, _) = client(&[Some(50), Some(5), Some(25), Some(5)]);
+        assert_eq!(c.motor_position(0).unwrap().unwrap().tick, 1);
+        // At 35 ms; the first answer is due at 50 ms.
+        assert_eq!(c.motor_position(0).unwrap().unwrap().tick, 2);
+        assert_eq!(c.motor_position(0).unwrap().unwrap().tick, 3);
     }
 }

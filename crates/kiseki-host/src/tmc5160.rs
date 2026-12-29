@@ -500,7 +500,7 @@ where
     use crate::tmc2209::RetuneError;
     let e = RetuneError::early;
     let p = client
-        .request::<kiseki_proto::Position>(&kiseki_proto::GetPosition { motor })
+        .motor_position(motor)
         .map_err(e)?
         .map_err(|x| e(HostError::Invalid(format!("motor {motor}: {x:?}"))))?;
     if p.moving {

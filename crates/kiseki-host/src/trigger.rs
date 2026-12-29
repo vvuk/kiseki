@@ -540,7 +540,7 @@ where
         }
         let p = d
             .client
-            .request::<Position>(&GetPosition { motor: m.motor })?
+            .motor_position(m.motor)?
             .map_err(|e| HostError::Invalid(format!("{e:?}")))?;
         if p.moving {
             return Err(HostError::Invalid(format!(
@@ -1266,7 +1266,7 @@ where
             for m in members.iter() {
                 let p = devs[m.device]
                     .client
-                    .request::<Position>(&GetPosition { motor: m.motor })?
+                    .motor_position(m.motor)?
                     .map_err(|e| HostError::Invalid(format!("{e:?}")))?;
                 moving |= p.moving;
             }
@@ -1366,7 +1366,7 @@ where
         let d = &mut devs[m.device];
         let p = d
             .client
-            .request::<Position>(&GetPosition { motor: m.motor })?
+            .motor_position(m.motor)?
             .map_err(|e| HostError::Invalid(format!("{e:?}")))?;
         // A member whose stream never ran (nothing started when the
         // condition held at arm time, or the stop came before its start)

@@ -2422,6 +2422,7 @@ pub struct SimHandle {
     halt: Arc<AtomicBool>,
     reboot: Arc<AtomicBool>,
     mute: Arc<AtomicBool>,
+    lose_credits: Arc<AtomicBool>,
     disconnect: Arc<AtomicBool>,
     overrun: Arc<AtomicBool>,
     injected: Injected,
@@ -2582,6 +2583,12 @@ impl SimHandle {
         self.mute.store(mute, Ordering::Relaxed);
     }
 
+    /// Test hook: every message that only reports completed segments
+    /// (`kiseki/motion/credit`) is lost from now on (`true`).
+    pub fn lose_credits(&self, lose: bool) {
+        self.lose_credits.store(lose, Ordering::Relaxed);
+    }
+
     /// Test switches of the DMA step playback
     /// ([`SimStepOutput::PreciseDma`]): skipped motion ticks (the
     /// dead-man gate), a late tick, a stopped stream.
@@ -2722,6 +2729,7 @@ where
         halt: Arc::default(),
         reboot: Arc::default(),
         mute: Arc::default(),
+        lose_credits: Arc::default(),
         disconnect: Arc::default(),
         overrun: Arc::default(),
         injected: Arc::default(),
@@ -2749,6 +2757,7 @@ struct Hooks {
     /// [`SimHandle::reboot`]: the next run starts a fresh device core.
     reboot: Arc<AtomicBool>,
     mute: Arc<AtomicBool>,
+    lose_credits: Arc<AtomicBool>,
     disconnect: Arc<AtomicBool>,
     overrun: Arc<AtomicBool>,
     injected: Injected,
@@ -3532,6 +3541,11 @@ impl<const M: usize, const Q: usize> Core for CoreN<M, Q> {
                 }
             });
         }
+        if hooks.lose_credits.load(Ordering::Relaxed) {
+            use kiseki_proto::{CreditTopic, TopicId, split};
+            out.0
+                .retain(|m| split(m).map_or(true, |(h, _)| h.key != CreditTopic::TOPIC_ID));
+        }
         if hooks.mute.load(Ordering::Relaxed) {
             out.0.clear();
             self.can_path.clear();
@@ -3879,6 +3893,7 @@ fn parts(cfg: &SimConfig, time: &kiseki_time::Clock) -> Parts {
     let halt = Arc::new(AtomicBool::new(false));
     let reboot = Arc::new(AtomicBool::new(false));
     let mute = Arc::new(AtomicBool::new(false));
+    let lose_credits = Arc::new(AtomicBool::new(false));
     let disconnect = Arc::new(AtomicBool::new(false));
     let overrun = Arc::new(AtomicBool::new(false));
     let injected = Injected::default();
@@ -3897,6 +3912,7 @@ fn parts(cfg: &SimConfig, time: &kiseki_time::Clock) -> Parts {
         rotors: rotors.clone(),
         reboot: reboot.clone(),
         mute: mute.clone(),
+        lose_credits: lose_credits.clone(),
         disconnect: disconnect.clone(),
         overrun: overrun.clone(),
         injected: injected.clone(),
@@ -3919,6 +3935,7 @@ fn parts(cfg: &SimConfig, time: &kiseki_time::Clock) -> Parts {
             halt,
             reboot,
             mute,
+            lose_credits,
             disconnect,
             overrun,
             injected,

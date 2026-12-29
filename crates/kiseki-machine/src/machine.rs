@@ -1175,7 +1175,7 @@ pub(crate) struct Inner {
     /// Warnings raised after bring-up (a load cell's configuration failed
     /// at a recover), taken by [`Machine::take_warnings`].
     pub(crate) late_warnings: Vec<String>,
-    /// Per device: lost segments, for their warning
+    /// Per device: lost segments and repeated reads, for their warning
     /// ([`Inner::report_segment_loss`]).
     pub(crate) segment_loss: Vec<crate::resend::SegmentLoss>,
     /// The bed mesh in force (`crate::mesh`): applied while X, Y and Z are
@@ -1956,9 +1956,7 @@ impl Machine {
                 }
                 let p = devs[s.motor.device]
                     .client
-                    .request::<kiseki_proto::Position>(&GetPosition {
-                        motor: s.motor.index,
-                    })
+                    .motor_position(s.motor.index)
                     .map_err(|e| MachineError::Device {
                         device: dname.clone(),
                         source: e,
@@ -2360,9 +2358,7 @@ impl Machine {
             let dname = cfg.devices[s.motor.device].name.clone();
             let c = &mut g.devs[s.motor.device].client;
             let p = c
-                .request::<kiseki_proto::Position>(&GetPosition {
-                    motor: s.motor.index,
-                })
+                .motor_position(s.motor.index)
                 .map_err(|e| MachineError::Device {
                     device: dname.clone(),
                     source: e,
@@ -2450,11 +2446,7 @@ impl Machine {
         let mut held = false;
         for i in 0..g.motors.len() {
             let (d, m) = (g.motors[i].device, g.motors[i].index);
-            let at = g.devs[d]
-                .client
-                .request::<kiseki_proto::Position>(&GetPosition { motor: m })
-                .ok()
-                .and_then(Result::ok);
+            let at = g.devs[d].client.motor_position(m).ok().and_then(Result::ok);
             let was = at.as_ref().is_some_and(|p| p.enabled);
             same &= was && at.is_some_and(|p| p.position == g.motors[i].raw);
             same = same && g.driver_kept(i);
@@ -6636,7 +6628,7 @@ impl Inner {
         };
         self.devs[d]
             .client
-            .request::<kiseki_proto::Position>(&GetPosition { motor: m })
+            .motor_position(m)
             .map_err(|e| lost(format!("device `{dn}`: {e}")))?
             .map_err(|e| lost(format!("device `{dn}`: position: {e:?}")))
     }

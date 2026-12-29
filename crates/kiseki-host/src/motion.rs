@@ -533,7 +533,7 @@ impl Streamer {
         L::Error: std::fmt::Debug,
     {
         let r = c
-            .request::<Position>(&GetPosition { motor: self.motor })?
+            .motor_position(self.motor)?
             .map_err(|e| HostError::Invalid(format!("{e:?}")))?;
         let mirror = self
             .mirror

@@ -335,20 +335,27 @@ fn losses_that_repeat() {
     }
 }
 
-/// The same where every request can be lost but the position reads at the
-/// run's end, which are sent once: clock samples among them.
+/// The same where every request can be lost: clock samples and position
+/// reads among them.
 #[test]
 fn losses_that_repeat_among_all_requests() {
     let (m, sim) = ready();
-    let mut n = 0;
+    let (reads, mut n) = (Arc::new(Mutex::new(0)), 0);
+    let r = reads.clone();
     sim.device(0).hook_requests(Some(Box::new(move |key, _| {
         n += 1;
-        lose_if(n % 31 == 0 && key != Position::REQ_ID)
+        // The first position read, before the run, whatever its number.
+        let mut r = r.lock().unwrap();
+        let read = key == Position::REQ_ID;
+        let lost = n % 31 == 0 || read && *r == 0;
+        *r += u32::from(lost && read);
+        lose_if(lost)
     })));
     zigzag(&m, 300).unwrap();
     sim.device(0).hook_requests(None);
     settle(&m, &sim);
     assert!(m.motion_stats().lost_segments > 20);
+    assert!(*reads.lock().unwrap() >= 1);
 }
 
 /// The last segment is lost: nothing follows that would show it. Alone, or
@@ -804,8 +811,7 @@ fn frames_lost_on_the_bus() {
         let mut n = 0;
         let bus = sim.can_bus().unwrap().clone();
         // Full frames to the node (its first id is even, the second is its
-        // own): parts of segments. A request that is sent once, as a
-        // position read, is shorter.
+        // own): parts of segments. Other requests are shorter.
         bus.set_fault(Some(Box::new(move |f, _, _| {
             if f.bytes().len() < 8 || f.id % 2 != 0 {
                 return true;
@@ -881,4 +887,154 @@ fn a_device_that_answers_no_clock_sample() {
         };
         assert!(r.contains("stopped answering"), "{r}");
     }
+}
+
+/// Position reads: the request lost, its answer lost, two in a row; in
+/// runs with a stop between them (read before and after each) and in a
+/// homing. The machine goes on, and every position is exact.
+#[test]
+fn a_lost_position_read() {
+    for fate in [RequestFate::Lose, RequestFate::LoseReply] {
+        for (every, run) in [(2, 1), (3, 2)] {
+            let (m, sim) = ready();
+            let hits = Arc::new(Mutex::new(0));
+            let (f, h, mut n) = (fate.clone(), hits.clone(), 0);
+            sim.device(0).hook_requests(Some(Box::new(move |key, _| {
+                if key != Position::REQ_ID {
+                    return RequestFate::Pass;
+                }
+                n += 1;
+                if n % every < run {
+                    *h.lock().unwrap() += 1;
+                    f.clone()
+                } else {
+                    RequestFate::Pass
+                }
+            })));
+            for _ in 0..4 {
+                zigzag(&m, 3).unwrap();
+                settle(&m, &sim);
+            }
+            let runs = *hits.lock().unwrap();
+            assert!(runs >= 10, "{runs}");
+            m.home(&[]).unwrap();
+            settle(&m, &sim);
+            assert!(*hits.lock().unwrap() > runs);
+            zigzag(&m, 3).unwrap();
+            settle(&m, &sim);
+        }
+    }
+}
+
+/// A device that answers no position read any more is found in the time of
+/// one request.
+#[test]
+fn a_device_that_answers_no_position_read() {
+    let (m, sim) = ready();
+    let clk = m.clock().clone();
+    let first = Arc::new(Mutex::new(None));
+    let (f, c) = (first.clone(), clk.clone());
+    sim.device(0).hook_requests(Some(Box::new(move |key, _| {
+        if key != Position::REQ_ID {
+            return RequestFate::Pass;
+        }
+        f.lock().unwrap().get_or_insert(c.now());
+        RequestFate::Lose
+    })));
+    let e = zigzag(&m, 3).unwrap_err().to_string();
+    let took = clk.elapsed(first.lock().unwrap().unwrap());
+    println!("{took:?}: {e}");
+    assert!(took < Duration::from_millis(500 + 60), "{took:?}");
+    assert!(e.contains("timeout waiting for kiseki/motion/pos"), "{e}");
+}
+
+/// Many short runs, each with position reads before and after it, on a link
+/// that loses 1 % of all requests and 1 % of all answers.
+#[test]
+fn many_short_runs_on_a_lossy_link() {
+    for seed in 1..=2u64 {
+        let (m, sim) = ready();
+        let lost = Arc::new(Mutex::new((0, 0)));
+        let l = lost.clone();
+        let mut x = seed * 0x9E37_79B9;
+        sim.device(0).hook_requests(Some(Box::new(move |key, _| {
+            // xorshift64
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            let at = x % 100;
+            if at < 2 {
+                let mut l = l.lock().unwrap();
+                l.0 += 1;
+                l.1 += u32::from(key == Position::REQ_ID);
+            }
+            match at {
+                0 => RequestFate::Lose,
+                1 => RequestFate::LoseReply,
+                _ => RequestFate::Pass,
+            }
+        })));
+        for _ in 0..40 {
+            zigzag(&m, 4).unwrap();
+        }
+        settle(&m, &sim);
+        let (all, reads) = *lost.lock().unwrap();
+        println!("seed {seed}: {all} lost, {reads} of them position reads");
+        assert!(reads >= 3, "{reads} of {all}");
+    }
+}
+
+/// Completions are not reported, so the host reads positions in the middle
+/// of a run to know them, and it may keep little motion queued. Two tries
+/// in a row are lost, again and again: no queue runs dry.
+#[test]
+fn position_reads_lost_in_the_middle_of_a_run() {
+    let mut o = MachineOptions::default();
+    o.queue.test_window = Some(24);
+    let (sim, links) = SimPrinter::spawn(&config(ENDER), &sim_opts([100.0, 100.0, 20.0])).unwrap();
+    let m = Machine::start(config(ENDER), links, o).unwrap();
+    m.enable().unwrap();
+    m.home(&[]).unwrap();
+    m.move_to([Some(60.0), Some(60.0), Some(5.0)], 50.0)
+        .unwrap();
+    m.take_warnings();
+    sim.device(0).lose_credits(true);
+    let lost = Arc::new(Mutex::new(0));
+    let (l, mut running, mut n) = (lost.clone(), false, 0);
+    sim.device(0).hook_requests(Some(Box::new(move |key, _| {
+        running |= key == StartStream::REQ_ID;
+        running &= key != EnqueueEnd::REQ_ID;
+        if key != Position::REQ_ID || !running {
+            return RequestFate::Pass;
+        }
+        n += 1;
+        let mut l = l.lock().unwrap();
+        let lose = n % 5 < 2 && *l < 20;
+        *l += u32::from(lose);
+        lose_if(lose)
+    })));
+    // Short, uneven zigzags: many segments.
+    let (mut x, mut y) = (60.0, 60.0);
+    for i in 0..500u32 {
+        x += 0.15 * (f64::from(i * 37 % 101) / 50.0 - 1.0);
+        y += if i % 2 == 0 { 0.15 } else { -0.15 };
+        m.queue_move([Some(x), Some(y), None], None, 200.0).unwrap();
+    }
+    m.wait_idle().unwrap();
+    sim.device(0).hook_requests(None);
+    settle(&m, &sim);
+    let lost = *lost.lock().unwrap();
+    let least = m.motion_stats().min_buffered[0];
+    println!("{lost} position reads lost, least queued {least:.4} s");
+    assert_eq!(lost, 20);
+    // No segment was lost; the reads have their warnings all the same, 10 s
+    // apart, and every try sent again is in one.
+    m.clock().sleep(Duration::from_secs(11));
+    let w = m.take_warnings();
+    let counts = w
+        .iter()
+        .filter_map(|w| w.split_once("position reads sent again: "))
+        .map(|(_, n)| n.lines().next().unwrap().parse::<u32>().unwrap());
+    assert_eq!(counts.sum::<u32>(), lost, "{w:#?}");
+    assert!(!w.iter().any(|w| w.contains("segments sent again")));
 }

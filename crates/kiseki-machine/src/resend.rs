@@ -241,6 +241,9 @@ pub(crate) struct SegmentLoss {
     asked: Option<Instant>,
     /// The last warning.
     logged: Option<Instant>,
+    /// Clock samples and position reads sent again
+    /// ([`kiseki_host::Client::take_asked_again`]).
+    asked_again: u32,
 }
 
 impl SegmentLoss {
@@ -254,15 +257,19 @@ impl SegmentLoss {
 }
 
 impl Inner {
-    /// Tell of device `i`'s lost segments: one warning event with the
-    /// device's link counters, once its streams have caught up, at most
-    /// every [`LOG_EVERY`]. `end`: the machine faults, so now, and the
+    /// Tell of device `i`'s lost segments and of the reads it was asked for
+    /// again: one warning event with the device's link counters, once its
+    /// streams have caught up, at most every [`LOG_EVERY`]. `end`: the machine faults, so now, and the
     /// counters are waited for.
     pub(crate) fn report_segment_loss(&mut self, i: usize, end: bool) {
         let now = self.clock().now();
-        let Some(l) = self.segment_loss.get_mut(i).filter(|l| l.times > 0) else {
+        let Some(l) = self.segment_loss.get_mut(i) else {
             return;
         };
+        l.asked_again += self.devs[i].client.take_asked_again();
+        if l.times == 0 && l.asked_again == 0 {
+            return;
+        }
         let past = |t: Option<Instant>, d| t.is_none_or(|t| now.saturating_duration_since(t) >= d);
         let stats = if end {
             self.read_link_stats(i)
@@ -285,14 +292,25 @@ impl Inner {
         self.segment_loss[i].logged = Some(now);
         self.segment_loss[i].catching_up = l.catching_up;
         let more = match l.times {
-            1 => String::new(),
+            0 | 1 => String::new(),
             n => format!(" (the first of {n} losses since the last such message)"),
         };
+        let mut what = match l.times {
+            0 => "requests or their answers were lost or late on the link".into(),
+            _ => format!(
+                "{} or its answer was lost on the link{more}\n  segments sent again: {}",
+                l.first, l.resent
+            ),
+        };
+        if l.asked_again > 0 {
+            what += &format!(
+                "\n  clock samples and position reads sent again: {}",
+                l.asked_again
+            );
+        }
         let msg = format!(
-            "device `{}`: {} or its answer was lost on the link{more}\n  segments sent again: {}{}",
+            "device `{}`: {what}{}",
             self.dname(i),
-            l.first,
-            l.resent,
             link_stats_text(stats.as_ref(), self.devs[i].clock.rate)
         );
         note!("machine: {msg}");
