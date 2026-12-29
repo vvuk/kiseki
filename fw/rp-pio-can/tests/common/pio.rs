@@ -4,9 +4,11 @@
 //! instructions and options the programs use, and a panic for anything
 //! else.
 
-use rp_pio_can::Sm;
-use rp_pio_can::programs::{PROGRAM, Setup, setup};
+use rp_pio_can::programs::{PROGRAM, Setup, WORD_BITS, setup};
+use rp_pio_can::{RING, Sm};
 use std::collections::VecDeque;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 #[derive(Default)]
 struct Machine {
@@ -36,6 +38,14 @@ pub struct Pio {
     pub fallen: bool,
     pub tx: bool,
     pub tx_driven: bool,
+    /// The received words, and how many there have been.
+    pub ring: Arc<[AtomicU8; RING]>,
+    pub written: u32,
+    /// PIO cycles until the timer asks for the interrupt.
+    timer: Option<i64>,
+    /// Words ask for it, and one has.
+    on_word: bool,
+    word_seen: bool,
     /// Whether a forced instruction leaves the delay of the one before it
     /// running. The datasheet does not say, so the tests try both.
     pub forced_keeps_delay: bool,
@@ -60,19 +70,49 @@ impl Pio {
             fallen: false,
             tx: false,
             tx_driven: false,
+            ring: Arc::new([const { AtomicU8::new(0) }; RING]),
+            written: 0,
+            timer: None,
+            on_word: false,
+            word_seen: false,
             forced_keeps_delay: false,
             cuts: 0,
         }
     }
 
-    pub fn received(&self) -> usize {
-        self.machines[0].rx.len()
+    /// The interrupt is pending: the timer asks for it, or a word has.
+    pub fn interrupt(&self) -> bool {
+        self.timer.is_some_and(|t| t <= 0) || self.word_seen
+    }
+
+    /// The handler starts.
+    pub fn enter(&mut self) {
+        self.word_seen = false;
+    }
+
+    /// Ask for an interrupt after so many PIO cycles, or with a word.
+    pub fn request(&mut self, timer: Option<i64>, on_word: bool) {
+        (self.timer, self.on_word) = (timer, on_word);
+    }
+
+    /// What the DMA does with the receiver's words, at once.
+    fn move_words(&mut self) {
+        while let Some(word) = self.machines[0].rx.pop_front() {
+            // The FIFO is not empty for a moment, which the NVIC keeps.
+            self.word_seen |= self.on_word;
+            assert!(word < 1 << WORD_BITS);
+            self.ring[self.written as usize % RING].store(word as u8, Ordering::Relaxed);
+            self.written = self.written.wrapping_add(1);
+        }
     }
 
     /// Let the acknowledge machine have counted this many bits more.
     pub fn add_bits(&mut self, bits: u32) {
         let x = &mut self.machines[2].x;
         *x = x.wrapping_sub(bits);
+        // The ring goes with it.
+        assert_eq!(bits % (WORD_BITS * RING as u32), 0);
+        self.written = self.written.wrapping_add(bits / WORD_BITS);
     }
 
     /// One PIO cycle with this level at CAN RX.
@@ -85,6 +125,8 @@ impl Pio {
             set |= self.machine_cycle(i);
         }
         self.flags |= set;
+        self.move_words();
+        self.timer = self.timer.map(|t| t - 1);
     }
 
     /// A write to `TXFx`.
@@ -125,10 +167,6 @@ impl Pio {
         for m in &mut self.machines {
             m.enabled = true;
         }
-    }
-
-    pub fn receive(&mut self) -> Option<u32> {
-        self.machines[0].rx.pop_front()
     }
 
     pub fn pending(&self, sm: Sm) -> usize {

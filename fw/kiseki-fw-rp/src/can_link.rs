@@ -7,19 +7,19 @@
 //! The receive and transmit loops, the session handling and the monitor
 //! are the STM32 crate's `can_link_common.rs` (by `#[path]`).
 //!
-//! * The controller has PIO1 to itself. Its interrupt (`PIO1_IRQ_1`) is
-//!   above every other line of core 0 (`main.rs`,
+//! * The controller has PIO1 and DMA channels 1 and 2 to itself. Its
+//!   interrupt (`PIO1_IRQ_1`) is above every other line of core 0 (`main.rs`,
 //!   `kiseki_fw_support::irq_prio::RP2040_CAN`): it has
-//!   about 1 us to spare when it acknowledges a frame. It holds
+//!   a few us to spare when it acknowledges a frame. It holds
 //!   embassy-rp's critical section while it runs, which core 1 never takes
 //!   (`fw/check-rp-ram.sh`), so the motion tick does not wait for it.
 //! * An acknowledge that comes too late is not an error of the link: the
 //!   sender repeats the frame. It happens when a critical section on core 0
-//!   is in the way, sending a frame included (up to about 7 us), and only
+//!   is in the way, sending a frame included (up to about 9 us), and only
 //!   shows when no other node acknowledged. It is logged as a count
 //!   ([`Control::log`]) and never warned about or counted as lost.
 //! * A frame for this node that found no room, or one on the bus while the
-//!   interrupt was held up for more than 32 bit times, can be lost if
+//!   interrupt was held up for more than about 800 bit times, can be lost if
 //!   another node acknowledged it: those count as lost
 //!   ([`Control::take_rx_lost`]).
 //! * One frame at a time is given to the controller and taken back after
@@ -36,7 +36,7 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use defmt::{error, info};
 use embassy_futures::select::{Either3, select3};
 use embassy_rp::Peri;
-use embassy_rp::peripherals::PIO1;
+use embassy_rp::peripherals::{DMA_CH1, DMA_CH2, PIO1};
 use embassy_rp::pio::PioPin;
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
@@ -106,6 +106,7 @@ pub async fn run(
     pio: Peri<'static, PIO1>,
     rx: Peri<'static, impl PioPin>,
     tx: Peri<'static, impl PioPin>,
+    dma: (Peri<'static, DMA_CH1>, Peri<'static, DMA_CH2>),
     uid: &[u8; 8],
     device_id: &kiseki_proto::DeviceId,
 ) {
@@ -119,7 +120,7 @@ pub async fn run(
         filters: filters(&port),
         ..Config::default()
     };
-    let can = match Can::new(pio, rx, tx, CanIrqs, board::CAN_BITRATE, config) {
+    let can = match Can::new(pio, rx, tx, dma, CanIrqs, board::CAN_BITRATE, config) {
         Ok(can) => CAN.get_or_init(|| can),
         // The build checked the bit rate and the pins. The device's own
         // timers still act.

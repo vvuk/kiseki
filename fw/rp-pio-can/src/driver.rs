@@ -2,7 +2,8 @@
 
 //! The controller on embassy-rp.
 
-use crate::programs::{self, DividerError, PROGRAM, Setup};
+use crate::node::RING;
+use crate::programs::{self, CYCLES_PER_BIT, DividerError, PROGRAM, Setup, WORD_BITS};
 use crate::queues::Queues;
 use crate::{
     Block, BusError, BusState, Config, Counters, Encoded, EnqueueError, Filter, Frame, Sm,
@@ -10,11 +11,14 @@ use crate::{
 use core::cell::RefCell;
 use core::future::poll_fn;
 use core::marker::PhantomData;
+use core::sync::atomic::{AtomicU8, AtomicU32, Ordering, compiler_fence};
 use core::task::Poll;
 use critical_section::Mutex;
+use embassy_rp::dma::ChannelInstance;
 use embassy_rp::gpio::Bank;
 use embassy_rp::interrupt::typelevel::{Binding, Handler, Interrupt};
 use embassy_rp::pac;
+use embassy_rp::pac::dma::vals::{DataSize, TreqSel};
 use embassy_rp::pac::io::vals::Gpio0ctrlFuncsel as Function;
 use embassy_rp::pio::PioPin;
 use embassy_rp::{Peri, PeripheralType, clocks, interrupt, peripherals};
@@ -38,9 +42,27 @@ trait SealedInstance {
     fn parts() -> Parts;
 }
 
+/// Where the DMA channel writes what the receiver pushes, a byte for each
+/// word. The channel wraps the lowest 8 bits of the address.
+#[repr(align(256))]
+struct Ring([AtomicU8; RING]);
+
+const _: () = assert!(RING == 256);
+
+/// Words until the channel has to be started again: so many that their bits,
+/// counted in 32 bits, are 0.
+const TRANSFERS: u32 = 1 << (32 - WORD_BITS.trailing_zeros());
+
+/// The same, for the channel that starts the first one again. An atomic is in
+/// RAM: the flash cannot be read while it is written.
+static AGAIN: AtomicU32 = AtomicU32::new(TRANSFERS);
+
 /// What differs between the PIO blocks.
 struct Parts {
     pio: pac::pio::Pio,
+    /// The receiver's words, for the DMA.
+    request: TreqSel,
+    ring: &'static Ring,
     function: Function,
     shared: &'static Shared,
     reset: fn(&mut pac::resets::regs::Peripherals, bool),
@@ -56,12 +78,15 @@ pub trait Instance: SealedInstance + PeripheralType + 'static {
 }
 
 macro_rules! instance {
-    ($pio:ident, $function:ident, $irq:ident, $reset:ident) => {
+    ($pio:ident, $function:ident, $irq:ident, $reset:ident, $request:ident) => {
         impl SealedInstance for peripherals::$pio {
             fn parts() -> Parts {
                 static SHARED: Shared = Mutex::new(RefCell::new(None));
+                static RECEIVED: Ring = Ring([const { AtomicU8::new(0) }; RING]);
                 Parts {
                     pio: pac::$pio,
+                    request: TreqSel::$request,
+                    ring: &RECEIVED,
                     function: Function::$function,
                     shared: &SHARED,
                     reset: |r, v| r.$reset(v),
@@ -75,8 +100,8 @@ macro_rules! instance {
     };
 }
 
-instance!(PIO0, PIO0_0, PIO0_IRQ_1, set_pio0);
-instance!(PIO1, PIO1_0, PIO1_IRQ_1, set_pio1);
+instance!(PIO0, PIO0_0, PIO0_IRQ_1, set_pio0, PIO0_RX0);
+instance!(PIO1, PIO1_0, PIO1_IRQ_1, set_pio1, PIO1_RX0);
 
 /// The interrupt handler, for `bind_interrupts!`.
 pub struct InterruptHandler<T: Instance> {
@@ -120,12 +145,16 @@ pub enum NewError {
 pub struct Can<'d> {
     parts: Parts,
     pins: [usize; 2],
+    dma: Dma,
     _peripherals: PhantomData<&'d mut ()>,
 }
 
 impl<'d> Can<'d> {
-    /// Take the block and the pins, and join the bus at its next free
-    /// moment.
+    /// Take the block, the pins and two DMA channels, and join the bus at its
+    /// next free moment.
+    ///
+    /// The first channel moves the received bits to memory, and the second
+    /// starts it again after every 2^32 of them. Neither uses an interrupt.
     ///
     /// Both pins get the chip's pull-up. It holds CAN TX recessive only from
     /// here on: until then the pin has its pull-down, so if the transceiver
@@ -134,6 +163,10 @@ impl<'d> Can<'d> {
         _pio: Peri<'d, T>,
         rx: Peri<'d, impl PioPin>,
         tx: Peri<'d, impl PioPin>,
+        dma: (
+            Peri<'d, impl ChannelInstance>,
+            Peri<'d, impl ChannelInstance>,
+        ),
         _irq: impl Binding<T::Interrupt, InterruptHandler<T>> + 'd,
         bit_rate: u32,
         config: Config,
@@ -146,8 +179,14 @@ impl<'d> Can<'d> {
             programs::divider(clocks::clk_sys_freq(), bit_rate).map_err(NewError::Divider)?;
         let parts = T::parts();
         let (rx, tx) = (rx.pin(), tx.pin());
+        let dma = Dma::new(dma);
         let mut registers = Registers {
             pio: parts.pio,
+            words: &parts.ring.0,
+            left: dma.words.trans_count(),
+            // At a few bits a second it is less, and the timer early.
+            tick: ((u32::from(divider.0) << 8 | u32::from(divider.1)) * TICK_CYCLES)
+                .min(u32::MAX / 160),
             rx,
             latch: pac::IO_BANK0.intr(usize::from(rx / 8)),
             // Four bits for each pin, of which bit 2 is the falling edge.
@@ -174,6 +213,7 @@ impl<'d> Can<'d> {
             while pac::RESETS.reset_done().read().0 & released.0 == 0 {}
 
             registers.set_up(tx, divider);
+            dma.start(&parts);
             queues.start(&mut registers);
             // The pin only now becomes the PIO's: `start` made it recessive.
             for pin in [rx, tx] {
@@ -195,6 +235,7 @@ impl<'d> Can<'d> {
         Ok(Self {
             parts,
             pins: [rx, tx].map(usize::from),
+            dma,
             _peripherals: PhantomData,
         })
     }
@@ -291,6 +332,7 @@ impl Drop for Can<'_> {
             }
             self.parts.pio.ctrl().write(|w| w.set_sm_enable(0));
             self.parts.pio.irqs(1).inte().write(|w| w.0 = 0);
+            self.dma.stop();
             if let Ok(mut inner) = self.parts.shared.borrow(cs).try_borrow_mut() {
                 *inner = None;
             }
@@ -311,10 +353,91 @@ impl Drop for Abandon<'_, '_> {
     }
 }
 
-/// The registers of the PIO block, and the edge latch of CAN RX. All
-/// accesses are made in a critical section.
+/// The two DMA channels.
+#[derive(Clone, Copy)]
+struct Dma {
+    /// Moves the words.
+    words: pac::dma::Channel,
+    /// Starts the other one again.
+    again: pac::dma::Channel,
+    numbers: [u8; 2],
+}
+
+impl Dma {
+    fn new<A: ChannelInstance, B: ChannelInstance>(_: (Peri<'_, A>, Peri<'_, B>)) -> Self {
+        Self {
+            words: A::regs(),
+            again: B::regs(),
+            numbers: [A::number(), B::number()],
+        }
+    }
+
+    /// The receiver is stopped, and its FIFO is empty.
+    fn start(&self, parts: &Parts) {
+        let [_, again] = self.numbers;
+        let restart = self.words.al1_trans_count_trig();
+        let mut c = pac::dma::regs::CtrlTrig(0);
+        c.set_en(true);
+        c.set_irq_quiet(true);
+        c.set_data_size(DataSize::SIZE_WORD);
+        c.set_treq_sel(TreqSel::PERMANENT);
+        // To itself: to none.
+        c.set_chain_to(again);
+        self.again.read_addr().write_value(AGAIN.as_ptr() as u32);
+        self.again.write_addr().write_value(restart.as_ptr() as u32);
+        self.again.trans_count().write_value(1);
+        self.again.al1_ctrl().write_value(c.0);
+
+        c.set_high_priority(true);
+        c.set_data_size(DataSize::SIZE_BYTE);
+        c.set_treq_sel(parts.request);
+        c.set_chain_to(again);
+        c.set_incr_write(true);
+        c.set_ring_sel(true);
+        c.set_ring_size(RING.trailing_zeros() as u8);
+        self.words
+            .read_addr()
+            .write_value(parts.pio.rxf(0).as_ptr() as u32);
+        self.words
+            .write_addr()
+            .write_value(parts.ring.0.as_ptr() as u32);
+        self.words.al1_ctrl().write_value(c.0);
+        restart.write_value(TRANSFERS);
+    }
+
+    /// The receiver is stopped.
+    fn stop(&self) {
+        // Disabled first, and until neither is busy: RP2040-E13.
+        for (ch, number) in [self.words, self.again].iter().zip(self.numbers) {
+            let mut c = pac::dma::regs::CtrlTrig(0);
+            c.set_chain_to(number);
+            ch.al1_ctrl().write_value(c.0);
+        }
+        let both = self.numbers.iter().fold(0, |m, n| m | 1 << n);
+        pac::DMA.chan_abort().write(|w| w.set_chan_abort(both));
+        for ch in [self.words, self.again] {
+            while ch.ctrl_trig().read().busy() {}
+        }
+    }
+}
+
+/// The fourth state machine is the timer: it runs the receiver's instruction
+/// that shifts in one bit, and pushes a word after [`TICKS`] of them.
+const TIMER: usize = 3;
+const TIMER_AT: u8 = 2;
+const TICKS: u32 = 32;
+/// PIO cycles of a tick for each four bits.
+const TICK_CYCLES: u32 = 4 * CYCLES_PER_BIT / TICKS;
+
+/// The registers of the PIO block, the edge latch of CAN RX, and what the DMA
+/// has received. All accesses are made in a critical section.
 struct Registers {
     pio: pac::pio::Pio,
+    words: &'static [AtomicU8; RING],
+    /// Words until the channel is started again.
+    left: pac::common::Reg<u32, pac::common::RW>,
+    /// The timer's divider for each four bits, in 256ths.
+    tick: u32,
     rx: u8,
     /// The raw interrupt register that has the pin's edge latch, and its bit.
     latch: pac::common::Reg<pac::io::regs::Int, pac::common::RW>,
@@ -366,7 +489,17 @@ impl Registers {
                 w.set_set_count(1);
             });
         }
-        self.pio.irqs(1).inte().write(|w| w.set_sm0_rxnempty(true));
+        let m = self.pio.sm(TIMER);
+        m.execctrl().write(|w| {
+            w.set_wrap_bottom(TIMER_AT);
+            w.set_wrap_top(TIMER_AT);
+        });
+        m.shiftctrl().write(|w| {
+            w.set_autopush(true);
+            w.set_push_thresh((TICKS % 32) as u8);
+        });
+        m.instr()
+            .write(|w| w.set_instr(programs::exec::jmp(TIMER_AT)));
     }
 
     /// A load right after a store can still read the value from before it.
@@ -378,13 +511,39 @@ impl Registers {
 
 impl Block for Registers {
     #[inline]
-    fn received(&self) -> usize {
-        usize::from(self.pio.flevel().read().rx0())
+    fn received(&self) -> u32 {
+        // A word is counted once it is in memory.
+        let left = self.left.read();
+        compiler_fence(Ordering::Acquire);
+        0u32.wrapping_sub(left).wrapping_mul(WORD_BITS)
     }
 
     #[inline]
-    fn receive(&mut self) -> u32 {
-        self.pio.rxf(0).read()
+    fn ring(&self) -> &[AtomicU8; RING] {
+        self.words
+    }
+
+    #[inline]
+    fn wake_after(&mut self, bits: u32) {
+        let divider = (bits * self.tick / 4).min(0xFF_FFFF);
+        self.pio.sm(TIMER).clkdiv().write(|w| w.0 = divider << 8);
+        self.pio.ctrl().write(|w| {
+            w.set_sm_enable(0b1111);
+            w.set_sm_restart(1 << TIMER);
+            w.set_clkdiv_restart(1 << TIMER);
+        });
+        // Not before the restart, or it could push one more.
+        while self.pio.fstat().read().rxempty() & 1 << TIMER == 0 {
+            self.pio.rxf(TIMER).read();
+        }
+        self.pio.irqs(1).inte().write(|w| w.set_sm3_rxnempty(true));
+    }
+
+    // The word is in the FIFO only until the DMA takes it, but the NVIC keeps
+    // the request.
+    #[inline]
+    fn wake_on_word(&mut self) {
+        self.pio.irqs(1).inte().write(|w| w.set_sm0_rxnempty(true));
     }
 
     #[inline]
@@ -447,8 +606,8 @@ impl Block for Registers {
 
     fn enable(&mut self) {
         self.pio.ctrl().write(|w| {
-            w.set_clkdiv_restart(0b111);
-            w.set_sm_enable(0b111);
+            w.set_clkdiv_restart(0b1111);
+            w.set_sm_enable(0b1111);
         });
     }
 

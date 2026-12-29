@@ -5,13 +5,12 @@
 //! recessive.
 
 use crate::frame::Data;
-use crate::{BusError, Frame};
+use crate::programs::WORD_BITS;
+use crate::{Block, BusError, Frame, RING};
+use core::sync::atomic::{AtomicU8, Ordering};
 use embedded_can::{ExtendedId, Id, StandardId};
 
 const CRC_BITS: u16 = 15;
-/// Frame bits before the data, without stuffing.
-const HEADER_STD: u16 = 19;
-const HEADER_EXT: u16 = 39;
 
 /// CRC-15/CAN, one bit.
 const fn crc_step(crc: u16, bit: bool) -> u16 {
@@ -126,20 +125,22 @@ impl Encoded {
             .is_none_or(|w| w << (n % 32) >> 31 != 0)
     }
 
-    /// The 8 raw bits from bit `n` on, in the highest bits.
-    pub(crate) fn bits_from(&self, n: u32) -> u32 {
-        let word = |i| self.words.get(i).copied().unwrap_or(u32::MAX);
-        let i = (n / 32) as usize;
-        let shift = n % 32;
-        let mut bits = word(i) << shift;
-        if shift > 24 {
-            bits |= word(i + 1) >> (32 - shift);
+    /// The 32 raw bits before bit `n`, the last in the lowest bit. The bus is
+    /// recessive before the start of frame.
+    pub(crate) fn window(&self, n: u32) -> u32 {
+        let word = |i: u32| self.words.get(i as usize).copied().unwrap_or(u32::MAX);
+        let (i, shift) = (n / 32, n % 32);
+        let before = word(i.wrapping_sub(1));
+        if shift == 0 {
+            before
+        } else {
+            before << shift | word(i) >> (32 - shift)
         }
-        bits
     }
 
-    pub(crate) fn in_arbitration(&self, n: u32) -> bool {
-        n < u32::from(self.arbitration)
+    /// Raw bits up to and including the last bit of the arbitration field.
+    pub(crate) fn arbitration(&self) -> u32 {
+        self.arbitration.into()
     }
 
     /// The words to send. With `flag`, six dominant bits follow the
@@ -202,15 +203,51 @@ pub(crate) struct Tail {
     pub(crate) window: u32,
 }
 
-/// Whether [`Decoder::take_plain`] has taken a word.
+/// Why [`Decoder::run`] stopped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Plain {
+pub(crate) enum Stop {
+    /// There are no more words, or the next one needs [`Decoder::take`].
     No,
-    Yes,
-    /// Yes, and the bits before the CRC are complete.
+    /// A frame started, after this many raw bits.
+    Start(u32),
+    /// The bits before the CRC are complete.
     CrcDue(Tail),
-    /// The same, but the bits of the CRC in this word are wrong.
-    BadCrc,
+}
+
+/// The words of the ring from word `at` on: `words` of them, or up to where the
+/// ring begins again.
+#[inline(always)]
+fn from(b: &impl Block, at: u32, words: u32) -> &[AtomicU8] {
+    let at = at as usize % RING;
+    let words = (words as usize).min(RING - at);
+    b.ring().get(at..at + words).unwrap_or(&[])
+}
+
+#[inline(always)]
+fn load(word: &AtomicU8) -> u32 {
+    word.load(Ordering::Relaxed).into()
+}
+
+/// The 32 raw bits received before bit `end`, the last in the lowest bit.
+#[inline(never)]
+pub(crate) fn raw(b: &impl Block, end: u32) -> u32 {
+    const WORDS: usize = 32 / WORD_BITS as usize;
+    let at = end / WORD_BITS;
+    let first = at.wrapping_sub(WORDS as u32) as usize % RING;
+    let add = |bits, word| bits << WORD_BITS | load(word);
+    let ring = b.ring();
+    let bits = if let Some(words) = ring.get(first..).and_then(|w| w.first_chunk::<WORDS>()) {
+        words.iter().fold(0, add)
+    } else {
+        ring.iter().cycle().skip(first).take(WORDS).fold(0, add)
+    };
+    match end % WORD_BITS {
+        0 => bits,
+        more => {
+            let next = from(b, at, 1).first().map_or(0, load);
+            bits << more | next >> (WORD_BITS - more)
+        }
+    }
 }
 
 /// What a raw bit meant to the [`Decoder`].
@@ -250,19 +287,29 @@ enum State {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Part {
     /// From the start of frame: 11 bits of the identifier, RTR or SRR, IDE,
-    /// and the FD format bit or the first of 18 more identifier bits.
+    /// and the FD format bit and the length or 5 of 18 more identifier bits.
     Head,
-    /// The other 17 identifier bits, RTR and the FD format bit.
-    ExtendedId,
-    /// The length, behind the reserved bit of an extended frame.
-    Length,
+    /// The other 13 identifier bits, RTR, the FD format bit, a reserved one
+    /// and the length.
+    ExtendedHead,
     /// A word of data, or what there is of the last one.
     Data(usize),
     Crc,
 }
 
-/// `CRC[i]` is the checksum after the bits of `i`, for up to 8 bits. The
-/// interrupt handler has no time to go bit by bit.
+impl Part {
+    /// Whether the bits of this part say that the frame is an FD one, which
+    /// this controller cannot read. Those that have not come are 0.
+    fn is_fd(self, bits: u32) -> bool {
+        match self {
+            Self::Head => bits & 0b11 << 4 == 0b01 << 4,
+            Self::ExtendedHead => bits & 1 << 5 != 0,
+            _ => false,
+        }
+    }
+}
+
+/// `CRC[i]` is the checksum after the bits of `i`, for up to 8 bits.
 static CRC: [u16; 256] = {
     let mut table = [0; 256];
     let mut i = 0;
@@ -278,22 +325,40 @@ static CRC: [u16; 256] = {
     table
 };
 
-/// What raw bits do to a run of equal ones, `level << 3 | length`: the new
-/// run in the highest 4 bits, then how many of them are no stuff bits, and
-/// in the lowest 4 bits those.
-const fn bit_step(run: u32, bit: u32) -> u16 {
-    let length = run & 7;
-    let (run, new) = if bit != run >> 3 {
-        (bit << 3 | 1, length != 5)
-    } else {
-        // The sixth is an error, and no bit of the frame.
-        (bit << 3 | (length + 1), length != 5)
-    };
-    (run << 12 | if new { 1 << 8 | bit } else { 0 }) as u16
+/// The checksum after `n` more bits (up to 32), those of `bits`.
+fn checksum(mut crc: u32, bits: u32, mut n: u32) -> u32 {
+    let table = |i: u32| CRC.get(i as usize).copied().map_or(0, u32::from);
+    let odd = n % 8;
+    if odd != 0 {
+        n -= odd;
+        let i = (crc >> (15 - odd) ^ bits >> n) & 0xFF >> (8 - odd);
+        crc = crc << odd & 0x7FFF ^ table(i);
+    }
+    while n > 0 {
+        n -= 8;
+        let i = (crc >> 7 ^ bits >> n) & 0xFF;
+        crc = crc << 8 & 0x7FFF ^ table(i);
+    }
+    crc
 }
 
-/// Not a step: a run is never 0.
-const NO_STEP: u16 = 0;
+/// What a raw bit does to a run of equal ones, `level << 3 | length`: how many
+/// of the bits are no stuff bits, from bit 8 on, the new run in the 4 bits
+/// below, and in the lowest 4 bits those bits.
+const fn bit_step(run: u32, bit: u32) -> u16 {
+    let length = run & 7;
+    // The sixth equal bit is an error, and no bit of the frame.
+    let new = length != 5;
+    let run = if bit != run >> 3 {
+        bit << 3 | 1
+    } else {
+        bit << 3 | (length + 1)
+    };
+    (run << 4 | if new { 1 << 8 | bit } else { 0 }) as u16
+}
+
+/// Not a step: more bits than any part of a frame has.
+const NO_STEP: u16 = 0xFF00;
 
 /// `STEPS[run << 4 | bits]` for the next 4 bits; [`NO_STEP`] when they break
 /// the stuffing rule.
@@ -311,13 +376,13 @@ static STEPS: [u16; 256] = {
                 break;
             }
             let step = bit_step(run, i >> bit & 1) as u32;
-            run = step >> 12;
-            let n = step >> 8 & 7;
+            run = step >> 4 & 0xF;
+            let n = step >> 8;
             new += n;
             out = out << n | step & 0xF;
         }
         if run & 7 != 0 && run & 7 != 6 {
-            table[i as usize] = (run << 12 | new << 8 | out) as u16;
+            table[i as usize] = (new << 8 | run << 4 | out) as u16;
         }
         i += 1;
     }
@@ -341,7 +406,7 @@ const fn stuffed(n: u32) -> [u16; 256] {
                 raw += 1;
             }
             let b = i >> bit & 1;
-            run = bit_step(run, b) as u32 >> 12;
+            run = bit_step(run, b) as u32 >> 4 & 0xF;
             out = out << 1 | b;
             raw += 1;
         }
@@ -354,34 +419,61 @@ const fn stuffed(n: u32) -> [u16; 256] {
 static STUFFED1: [u16; 256] = stuffed(1);
 static STUFFED4: [u16; 256] = stuffed(4);
 
+/// A word of a free bus.
+const FREE: u32 = (1 << WORD_BITS) - 1;
+
+/// For a word in which a frame starts: the recessive bits before the start,
+/// and in the lowest 4 bits the run, as in [`bit_step`], after the word.
+static STARTS: [u8; FREE as usize] = {
+    let mut table = [0; FREE as usize];
+    let mut i = 0;
+    while i < FREE {
+        let mut free = 0;
+        while i << free & 1 << (WORD_BITS - 1) != 0 {
+            free += 1;
+        }
+        let level = i & 1;
+        let mut equal = 1;
+        while equal < WORD_BITS - free && i >> equal & 1 == level {
+            equal += 1;
+        }
+        table[i as usize] = (free << 4 | level << 3 | equal) as u8;
+        i += 1;
+    }
+    table
+};
+
 /// A receiver's view of the bus. It takes the raw bits in groups as large
-/// as they can be handled together. All numbers are words, which is what
-/// the CPU is fast with.
+/// as they can be handled together. All numbers are 32 bits wide, which is
+/// what the CPU is fast with.
 #[repr(C)]
 pub(crate) struct Decoder {
     state: State,
-    /// Raw bits so far, and the last 32 of them.
+    /// Raw bits so far.
     count: u32,
-    history: u32,
     /// The last raw bit, 0 or 1, and how many equal ones there were up to
     /// it. The stuffing rule goes by them as well: before a start of frame
     /// the bus is recessive.
     level: u32,
     equal: u32,
-    /// The bits of the present part, and how many of it are missing.
+    /// The bits of the present part, how many of it are missing, and how
+    /// many it has.
     bits: u32,
     missing: u32,
+    size: u32,
+    /// The checksum up to the present part.
     crc: u32,
-    /// Frame bits up to the end of the CRC, as far as known: the least there
-    /// can be until the length has been read.
-    left: u32,
     /// Data bits after the present part.
     data_left: u32,
+    /// [`bits_left`](Self::bits_left) when the frame was given up.
+    left: u32,
     id: u32,
     extended: bool,
     remote: bool,
+    /// The acknowledge slot was dominant.
+    acknowledged: bool,
     dlc: u32,
-    /// The bits of each word's part, the last in the lowest bit.
+    /// The bits of each data part, the last in the lowest bit.
     data: [u32; 2],
 }
 
@@ -403,17 +495,18 @@ impl Decoder {
         Self {
             state: State::Wait,
             count: 0,
-            history: 0,
             level: 1,
             equal: 0,
             bits: 0,
             missing: 0,
+            size: 0,
             crc: 0,
-            left: 0,
             data_left: 0,
+            left: 0,
             id: 0,
             extended: false,
             remote: false,
+            acknowledged: false,
             dlc: 0,
             data: [0; 2],
         }
@@ -425,6 +518,14 @@ impl Decoder {
 
     pub(crate) fn is_idle(&self) -> bool {
         self.state == State::Idle
+    }
+
+    /// The bus is free, or a frame has just ended.
+    pub(crate) fn is_between_frames(&self) -> bool {
+        matches!(
+            self.state,
+            State::Idle | State::Intermission(_) | State::Trailer(7, true)
+        )
     }
 
     /// Recessive bits since the last dominant one, up to 255.
@@ -443,6 +544,7 @@ impl Decoder {
 
     /// Give up the frame and wait for a free bus.
     pub(crate) fn abort(&mut self) {
+        self.left = self.bits_left();
         self.state = State::Wait;
     }
 
@@ -460,9 +562,54 @@ impl Decoder {
 
     /// The least number of raw bits from here to the last but one bit of
     /// the end of frame, until which every receiver can still reject it.
+    /// After an error, from there.
     pub(crate) fn bits_left(&self) -> u32 {
+        let frame = match self.state {
+            State::Stuffed(part) => match part {
+                Part::Crc => self.missing,
+                _ => self.missing + self.data_left + u32::from(CRC_BITS),
+            },
+            State::Wait => return self.left,
+            _ => return 8,
+        };
         // CRC delimiter, acknowledge slot and delimiter, 6 of the end.
-        self.left + 9
+        frame + 9
+    }
+
+    /// The least number of bits to the next thing that has to be decided, for
+    /// a frame whose bits before the CRC are not complete.
+    pub(crate) fn bits_to_decide(&self) -> Option<u32> {
+        match self.state {
+            State::Stuffed(Part::Crc) => None,
+            State::Stuffed(_) => Some(self.missing + self.data_left),
+            _ => None,
+        }
+    }
+
+    /// The frame on the bus is as it should be up to and including the CRC
+    /// delimiter, which was the bit before `count`.
+    pub(crate) fn whole(&mut self, count: u32) {
+        self.count = count;
+        self.state = State::Ack;
+        (self.level, self.equal) = (1, 1);
+    }
+
+    /// The same, and it was acknowledged and has ended: `seen` bits after the
+    /// acknowledge slot, 7 to 11, were recessive, the last before `count`.
+    pub(crate) fn over(&mut self, count: u32, seen: u32) {
+        self.count = count;
+        self.acknowledged = true;
+        self.state = match seen {
+            ..8 => State::Trailer(seen, true),
+            8..11 => State::Intermission(seen - 8),
+            _ => State::Idle,
+        };
+        (self.level, self.equal) = (1, seen);
+    }
+
+    /// Whether the acknowledge slot of the frame was dominant.
+    pub(crate) fn acknowledged(&self) -> bool {
+        self.acknowledged
     }
 
     /// The identifier; whole from [`Event::CrcDue`] on.
@@ -491,15 +638,16 @@ impl Decoder {
     }
 
     /// What the bus shows from here to the CRC delimiter if the frame is
-    /// intact, when `n` more bits before the CRC are `bits`.
+    /// intact, when `n` more bits before the CRC are `bits` and the raw bits
+    /// up to here are `history`.
     #[inline(never)]
-    fn predict(&self, bits: u32, n: u32) -> Tail {
+    fn predict(&self, bits: u32, n: u32, history: u32) -> Tail {
         // The delimiter goes through the stuffing with the rest: it takes
         // the stuff bit that can come before it, and cannot be the sixth
         // equal bit.
         let mut w = (bits << 16 | self.crc << 1 | 1) << (16 - n);
         let mut run = self.level << 3 | self.equal;
-        let (mut window, mut delimiter) = (self.history, self.count);
+        let (mut window, mut delimiter) = (history, self.count);
         let mut step = |table: &[u16; 256], n: u32| {
             let i = run << 4 | w >> (32 - n);
             let step = table.get(i as usize).copied().map_or(0, u32::from);
@@ -519,100 +667,156 @@ impl Decoder {
     }
 
     /// At [`Event::CrcDue`].
-    pub(crate) fn tail(&self) -> Tail {
-        self.predict(0, 0)
+    pub(crate) fn tail(&self, b: &impl Block) -> Tail {
+        self.predict(0, 0, raw(b, self.count))
     }
 
-    /// The 8 bits of a word (in its lowest 8), if all of them belong to the
-    /// stuffed part of a good frame and the last bit of the CRC is not among
-    /// them. Otherwise none is taken.
+    /// Take whole words while they are what a good bus shows: nothing, and
+    /// then a frame up to its CRC. It stops before a word with anything else
+    /// in it, which is for [`take`](Self::take), and where the ring begins
+    /// again.
     ///
-    /// Most words of a busy bus are like that. At 1 Mbit/s and 125 MHz one
-    /// comes every 1000 clocks, so this is written for speed.
+    /// The count is at the start of a word, and `words` of them have come.
+    /// Nearly every bit received goes through here, so this is written for
+    /// speed.
     #[inline(never)]
-    pub(crate) fn take_plain(&mut self, word: u32) -> Plain {
-        let State::Stuffed(part) = self.state else {
-            return Plain::No;
+    pub(crate) fn run(&mut self, b: &impl Block, words: u32) -> Stop {
+        let part = match self.state {
+            State::Stuffed(Part::Crc) => return Stop::No,
+            State::Stuffed(part) => part,
+            _ => return self.run_free(b, words),
         };
-        let word = word & 0xFF;
-        let step = |i: u32| STEPS.get(i as usize).copied().map_or(0, u32::from);
-        let first = step((self.level << 3 | self.equal) << 4 | word >> 4);
-        // Without a first step this is the entry of no run: none either.
-        let second = step(first >> 12 << 4 | word & 0xF);
-        if second == 0 {
-            return Plain::No;
-        }
-        let new = second >> 8 & 7;
-        let n = (first >> 8 & 7) + new;
-        let bits = (first & 0xF) << new | second & 0xF;
-
-        let mut plain = Plain::Yes;
-        if part == Part::Crc {
-            if n >= self.missing || !self.matches_crc(bits, n) {
-                return Plain::No;
+        let words = from(b, self.count / WORD_BITS, words);
+        let mut rest = words.iter();
+        let mut part = part;
+        let mut run = (self.level << 3 | self.equal) << 4;
+        let (mut bits, mut missing) = (self.bits, self.missing);
+        let mut stop = Stop::No;
+        while let Some(word) = rest.next() {
+            let i = (run | load(word)) as u8;
+            let step = STEPS.get(usize::from(i)).copied().map_or(0, u32::from);
+            let new = step >> 8;
+            if new < missing {
+                missing -= new;
+                bits = bits << new | step & 0xF;
+                run = step & 0xF0;
+                continue;
             }
-            self.missing -= n;
-            self.left -= n;
-            self.bits = self.bits << n | bits;
-        } else if n < self.missing {
-            self.add(bits, n);
-        } else {
-            plain = self.across(part, bits, n);
-        }
-        self.level = second >> 15;
-        self.equal = second >> 12 & 7;
-        self.count = self.count.wrapping_add(8);
-        self.history = self.history << 8 | word;
-        plain
-    }
-
-    /// Whether `n` more bits of the CRC are as they should be.
-    fn matches_crc(&self, bits: u32, n: u32) -> bool {
-        self.crc >> (self.missing - n) == self.bits << n | bits
-    }
-
-    /// The bits of a word that go beyond a part before the CRC. The run and
-    /// the counts are still those before the word.
-    #[inline(never)]
-    fn across(&mut self, mut part: Part, bits: u32, mut n: u32) -> Plain {
-        let all = n;
-        loop {
-            // No part is so short that its bits do not fit a step.
-            let now = n.min(self.missing);
-            n -= now;
-            self.add(bits >> n & 0xFF >> (8 - now), now);
-            if self.missing > 0 {
-                return Plain::Yes;
-            }
+            // How far this word is behind the start.
+            let before = (words.len() - rest.len() - 1) as u32 * WORD_BITS;
+            // The part ends in this word. The rest is the next one's: no part
+            // is so short that it could end here as well.
+            let taken = step & 0xF;
+            let ends = (step != u32::from(NO_STEP)).then(|| {
+                let over = new - missing;
+                (over, bits << missing | taken >> over)
+            });
+            let Some((over, whole)) = ends.filter(|(_, whole)| !part.is_fd(*whole)) else {
+                // The word is still to be taken.
+                self.count = self.count.wrapping_add(before);
+                self.set_run(run);
+                (self.bits, self.missing) = (bits, missing);
+                return Stop::No;
+            };
+            self.bits = whole;
             if self.end_of(part) == Event::CrcDue {
+                self.set_run(run);
+                self.count = self.count.wrapping_add(before);
+                let history = raw(b, self.count);
+                stop = Stop::CrcDue(self.predict(taken >> over, missing, history));
+                self.count = self.count.wrapping_add(WORD_BITS);
+            }
+            bits = taken & FREE >> (WORD_BITS - over);
+            missing = self.missing - over;
+            run = step & 0xF0;
+            if stop != Stop::No {
                 break;
             }
-            match self.state {
-                State::Stuffed(next) if n > 0 => part = next,
-                _ => return Plain::Yes,
+            if let State::Stuffed(next) = self.state {
+                part = next;
             }
         }
-        let rest = bits & 0xFF >> (8 - n);
-        if !self.matches_crc(rest, n) {
-            self.left -= n;
-            return Plain::BadCrc;
+        if stop == Stop::No {
+            self.count = self.count.wrapping_add(words.len() as u32 * WORD_BITS);
         }
-        let tail = self.predict(bits >> n, all - n);
-        self.missing -= n;
-        self.left -= n;
-        self.bits = rest;
-        Plain::CrcDue(tail)
+        self.set_run(run);
+        (self.bits, self.missing) = (bits, missing);
+        stop
     }
 
-    /// Up to 8 bits of the present part, which is not the CRC.
-    #[inline(always)]
-    fn add(&mut self, bits: u32, n: u32) {
-        self.missing -= n;
-        self.left -= n;
-        self.bits = self.bits << n | bits;
-        let i = (self.crc >> (15 - n) ^ bits) as usize;
-        let step = CRC.get(i).copied().map_or(0, u32::from);
-        self.crc = self.crc << n & 0x7FFF ^ step;
+    /// The run, 4 bits higher than in [`bit_step`].
+    fn set_run(&mut self, run: u32) {
+        (self.level, self.equal) = (run >> 7, run >> 4 & 7);
+    }
+
+    /// [`run`](Self::run) between two frames.
+    fn run_free(&mut self, b: &impl Block, words: u32) -> Stop {
+        // Recessive bits that have to come before a start of frame: a
+        // dominant bit where the last bit of the intermission would be is one.
+        let mut due = match self.state {
+            State::Idle => 0,
+            State::Intermission(seen) => 2 - seen.min(2),
+            State::Trailer(7, true) => 3,
+            State::Wait => return self.run_waiting(b, words),
+            _ => return Stop::No,
+        };
+        let mut count = self.count;
+        for word in from(b, count / WORD_BITS, words) {
+            let word = load(word);
+            if word < FREE {
+                let start = STARTS.get(word as usize).copied().map_or(0, u32::from);
+                let free = start >> 4;
+                if free < due {
+                    break;
+                }
+                self.count = count.wrapping_add(WORD_BITS);
+                self.start();
+                let more = WORD_BITS - 1 - free;
+                self.bits = word & FREE >> (WORD_BITS - more);
+                self.missing -= more;
+                (self.level, self.equal) = (start >> 3 & 1, start & 7);
+                return Stop::Start(count.wrapping_add(free));
+            }
+            self.equal = self.equal.saturating_add(WORD_BITS);
+            self.state = State::Idle;
+            due = 0;
+            count = count.wrapping_add(WORD_BITS);
+        }
+        self.count = count;
+        Stop::No
+    }
+
+    /// [`run`](Self::run) while waiting for a free bus: up to a word with a
+    /// dominant bit, or to the end of the wait.
+    #[inline(never)]
+    fn run_waiting(&mut self, b: &impl Block, words: u32) -> Stop {
+        for word in from(b, self.count / WORD_BITS, words) {
+            if load(word) < FREE {
+                break;
+            }
+            self.count = self.count.wrapping_add(WORD_BITS);
+            self.run_on(1, WORD_BITS);
+            if self.equal >= 11 {
+                self.state = State::Idle;
+                break;
+            }
+        }
+        Stop::No
+    }
+
+    /// The same on a bus that has been dominant for so long that it is too
+    /// late for an error flag, perhaps for good: take the words without a
+    /// recessive bit, and tell how many bits that were.
+    #[inline(never)]
+    pub(crate) fn run_held(&mut self, b: &impl Block, words: u32) -> u32 {
+        if !self.is_waiting() || self.dominant_run() < 6 {
+            return 0;
+        }
+        let words = from(b, self.count / WORD_BITS, words);
+        let held = words.iter().take_while(|w| load(w) == 0).count() as u32 * WORD_BITS;
+        self.count = self.count.wrapping_add(held);
+        self.run_on(0, held);
+        held
     }
 
     /// Take raw bits from the highest of `w` on, `max` of them (1 to 8) or up
@@ -642,14 +846,13 @@ impl Decoder {
         }
         let taken = max - left;
         self.count = self.count.wrapping_add(taken);
-        self.history = self.history << taken | w >> (32 - taken);
         (taken, event)
     }
 
-    /// Count a bit, the highest of `w`, and nothing else.
-    pub(crate) fn skip(&mut self, w: u32) {
+    /// Count a bit, and nothing else.
+    pub(crate) fn skip(&mut self, bit: bool) {
         self.count = self.count.wrapping_add(1);
-        self.history = self.history << 1 | w >> 31;
+        self.run_on(bit.into(), 1);
     }
 
     fn run_on(&mut self, level: u32, n: u32) {
@@ -678,6 +881,7 @@ impl Decoder {
             }
             State::CrcDelimiter => self.error(BusError::Form),
             State::Ack => {
+                self.acknowledged = true;
                 self.state = State::Trailer(0, false);
                 Event::None
             }
@@ -692,6 +896,7 @@ impl Decoder {
             State::Wait | State::Idle | State::Stuffed(_) => taken = ones,
             State::CrcDelimiter => self.state = State::Ack,
             State::Ack => {
+                self.acknowledged = false;
                 self.state = State::Trailer(0, false);
                 if ours {
                     event = Event::Unacknowledged;
@@ -742,7 +947,7 @@ impl Decoder {
         if now { Event::End } else { Event::None }
     }
 
-    pub(crate) fn error(&mut self, e: BusError) -> Event {
+    fn error(&mut self, e: BusError) -> Event {
         self.abort();
         Event::Error(e)
     }
@@ -751,9 +956,9 @@ impl Decoder {
     fn start(&mut self) -> Event {
         self.state = State::Stuffed(Part::Head);
         self.bits = 0;
-        self.missing = 14;
         self.crc = 0;
-        self.left = u32::from(HEADER_STD + CRC_BITS - 1);
+        self.data_left = 0;
+        self.expect(18);
         Event::Start
     }
 
@@ -776,8 +981,8 @@ impl Decoder {
             w <<= n;
             left -= n;
             let step = u32::from(step);
-            let new = step >> 8 & 7;
-            run = step >> 12;
+            let new = step >> 8;
+            run = step >> 4 & 0xF;
             bits = bits << new | step & 0xF;
             missing -= new;
             // After the last bit of the CRC a stuff bit can be missing still:
@@ -789,19 +994,28 @@ impl Decoder {
         let n = self.missing - missing;
         self.level = run >> 3;
         self.equal = run & 7;
+        self.missing = missing;
+        self.bits = self.bits << n | bits;
         if part == Part::Crc {
-            self.missing = missing;
-            self.left -= n;
-            self.bits = self.bits << n | bits;
             // Compared as far as it is known, so that a bad frame is noticed
             // early.
             if self.bits != self.crc >> self.missing {
                 return (max - left, self.error(BusError::Crc));
             }
-        } else {
-            self.add(bits, n);
         }
-        let event = if self.equal == 6 {
+        let over = missing == 0 || self.equal == 6;
+        // Those that have not come are at most the length and a reserved bit.
+        let known = if missing <= 5 {
+            self.bits << missing
+        } else {
+            0
+        };
+        let event = if over && part.is_fd(known) {
+            // It can go on with bits that are too short for the stuffing rule.
+            // No error: the frame is not for this controller.
+            self.state = State::Wait;
+            Event::None
+        } else if self.equal == 6 {
             self.error(BusError::Stuff)
         } else if self.missing == 0 {
             self.end_of(part)
@@ -811,32 +1025,33 @@ impl Decoder {
         (max - left, event)
     }
 
+    /// The next part has this many bits.
+    fn expect(&mut self, bits: u32) {
+        self.missing = bits;
+        self.size = bits;
+    }
+
+    #[inline(never)]
     fn end_of(&mut self, part: Part) -> Event {
         let v = core::mem::take(&mut self.bits);
+        if part != Part::Crc {
+            self.crc = checksum(self.crc, v, self.size);
+        }
         let next = match part {
             Part::Head => {
-                self.id = v >> 3;
-                self.extended = v & 2 != 0;
+                self.id = v >> 7;
+                self.extended = v & 1 << 5 != 0;
                 if self.extended {
-                    self.id = self.id << 1 | v & 1;
-                    self.left += u32::from(HEADER_EXT - HEADER_STD);
-                    self.missing = 19;
-                    Part::ExtendedId
+                    self.id = self.id << 5 | v & 0x1F;
+                    self.expect(20);
+                    Part::ExtendedHead
                 } else {
-                    self.remote = v & 4 != 0;
-                    return self.length_is_next(v & 1 != 0, 4);
+                    self.length(v)
                 }
             }
-            Part::ExtendedId => {
-                self.id = self.id << 17 | v >> 2;
-                self.remote = v & 2 != 0;
-                return self.length_is_next(v & 1 != 0, 5);
-            }
-            Part::Length => {
-                self.dlc = v & 0xF;
-                self.data_left = if self.remote { 0 } else { self.dlc.min(8) * 8 };
-                self.left += self.data_left;
-                self.data_is_next(0)
+            Part::ExtendedHead => {
+                self.id = self.id << 13 | v >> 7;
+                self.length(v)
             }
             Part::Data(i) => {
                 if let Some(d) = self.data.get_mut(i) {
@@ -862,23 +1077,20 @@ impl Decoder {
         }
     }
 
-    fn length_is_next(&mut self, fd: bool, bits: u32) -> Event {
-        self.missing = bits;
-        self.state = if fd {
-            // A frame this controller cannot read, and no error.
-            State::Wait
-        } else {
-            State::Stuffed(Part::Length)
-        };
-        Event::None
+    /// The end of both headers is alike.
+    fn length(&mut self, v: u32) -> Part {
+        self.remote = v & 1 << 6 != 0;
+        self.dlc = v & 0xF;
+        self.data_left = if self.remote { 0 } else { self.dlc.min(8) * 8 };
+        self.data_is_next(0)
     }
 
     fn data_is_next(&mut self, i: usize) -> Part {
         if self.data_left == 0 {
-            self.missing = u32::from(CRC_BITS);
+            self.expect(CRC_BITS.into());
             return Part::Crc;
         }
-        self.missing = self.data_left.min(32);
+        self.expect(self.data_left.min(32));
         self.data_left -= self.missing;
         Part::Data(i)
     }
@@ -893,6 +1105,7 @@ fn trailer(ours: bool) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Sm;
     use crate::common::Rng;
     use crate::common::frames::{self, random};
 
@@ -904,6 +1117,70 @@ mod tests {
             .flat_map(|b| (0..8).rev().map(move |i| b >> i & 1 != 0))
             .fold(0, crc_step);
         assert_eq!(crc, 0x059E);
+    }
+
+    /// These bits, and a ring with some of them.
+    struct Bits(Vec<bool>, [AtomicU8; RING]);
+
+    impl Bits {
+        fn new(bits: Vec<bool>) -> Self {
+            Self(bits, [const { AtomicU8::new(0) }; RING])
+        }
+
+        /// The ring around this bit. Beyond the last the bus is recessive.
+        fn at(&self, count: u32) -> &Self {
+            let word = count / WORD_BITS;
+            for at in word.saturating_sub(9)..word + 60 {
+                let bit = |i| self.0.get((at * WORD_BITS + i) as usize).copied();
+                let word = (0..WORD_BITS).fold(0, |w, i| w << 1 | u8::from(bit(i) != Some(false)));
+                self.1[at as usize % RING].store(word, Ordering::Relaxed);
+            }
+            self
+        }
+
+        /// The tail as the bits show it, when the last is the delimiter.
+        fn tail(&self, d: &Decoder) -> Tail {
+            assert_eq!(self.0.len() as u32, d.count);
+            let last = &self.0[self.0.len() - 32..];
+            Tail {
+                delimiter: d.count,
+                window: last.iter().fold(0, |w, b| w << 1 | u32::from(*b)),
+            }
+        }
+    }
+
+    impl Block for Bits {
+        fn ring(&self) -> &[AtomicU8; RING] {
+            &self.1
+        }
+        fn received(&self) -> u32 {
+            unreachable!()
+        }
+        fn wake_after(&mut self, _: u32) {}
+        fn wake_on_word(&mut self) {}
+        fn put(&mut self, _: Sm, _: u32) {}
+        fn pending(&self, _: Sm) -> usize {
+            0
+        }
+        fn exec(&mut self, _: Sm, _: u16) {}
+        fn exec_if_quiet(&mut self, _: Sm, _: u16) -> bool {
+            false
+        }
+        fn address(&self, _: Sm) -> u8 {
+            0
+        }
+        fn clear(&mut self, _: Sm) {}
+        fn enable(&mut self) {}
+        fn settle(&mut self) {}
+        fn rx_is_high(&self) -> bool {
+            true
+        }
+        fn rx_has_fallen(&self) -> bool {
+            false
+        }
+        fn take_rx_fall(&mut self) -> bool {
+            false
+        }
     }
 
     impl Decoder {
@@ -935,15 +1212,16 @@ mod tests {
             (0..11).for_each(|_| assert_eq!(d.feed(true, false), Event::None));
             let mut seen = Vec::new();
             let mut tail = None;
+            let mut ring = Bits::new(vec![true; 11]);
             for b in &raw {
                 let e = d.feed(*b, false);
+                ring.0.push(*b);
                 if e == Event::CrcDue {
-                    tail = Some(d.tail());
+                    tail = Some(d.tail(ring.at(d.count)));
                 }
                 seen.push(e);
             }
-            let (delimiter, window) = (d.count, d.history);
-            assert_eq!(tail, Some(Tail { delimiter, window }), "{f:?}");
+            assert_eq!(tail, Some(ring.tail(&d)), "{f:?}");
             seen.extend([false, true].map(|b| d.feed(b, false)));
             seen.extend((0..7).map(|_| d.feed(true, false)));
             seen.retain(|e| *e != Event::None);
@@ -953,15 +1231,14 @@ mod tests {
         }
     }
 
-    /// Groups of bits mean what the single bits do, on a good bus and on a
-    /// bad one.
+    /// Groups of bits, and whole words of a good bus, mean what the single
+    /// bits do, on a good bus and on a bad one.
     #[test]
     fn groups_of_bits() {
         let mut rng = Rng(5);
         let (mut one, mut many) = (Decoder::new(), Decoder::new());
-        let mut seen = [0; 3];
-        let mut plain = 0;
-        let mut bad = 0;
+        let mut bus = Bits::new(Vec::new());
+        let (mut ends, mut errors, mut remote, mut fast) = (0, 0, 0, 0);
         for _ in 0..50_000 {
             let mut raw = bits(&random(&mut rng, 0));
             raw.push(rng.range(0, 9) == 0);
@@ -973,85 +1250,84 @@ mod tests {
                 let v = rng.range(0, 1) == 0;
                 raw.iter_mut().skip(from).take(n).for_each(|b| *b = v);
             }
-            let ours = rng.range(0, 1) == 0;
-            for group in raw.chunks(rng.range(1, 8) as usize) {
-                let mut w = 0;
-                for (i, b) in group.iter().enumerate() {
-                    w |= u32::from(*b) << (31 - i);
+            bus.0.append(&mut raw);
+        }
+        let ours = |count: u32| count / 512 % 2 == 0;
+        while many.count as usize + 200 < bus.0.len() {
+            let from = many.count;
+            let mut left = rng.range(1, 60) as u32;
+            let mut events = Vec::new();
+            loop {
+                if left == 0 {
+                    // The CRC bits in the last word taken are not looked at
+                    // before the next ones.
+                    if many.state != State::Stuffed(Part::Crc) {
+                        break;
+                    }
+                    left = 1;
                 }
-                let mut left = group.len() as u32;
-                let mut events = Vec::new();
-                let mut bad_crc = None;
-                if left == 8 {
-                    match many.take_plain(w >> 24) {
-                        Plain::No => {}
-                        Plain::Yes => (left, plain) = (0, plain + 1),
-                        Plain::CrcDue(tail) => {
-                            left = 0;
-                            events.push((Event::CrcDue, Some(tail)));
+                let before = many.count;
+                if left >= 4 && before % 4 == 0 {
+                    match many.run(bus.at(before), left / 4) {
+                        Stop::No => {}
+                        Stop::Start(at) => {
+                            assert!(before <= at && at < many.count);
+                            events.push((at + 1, Event::Start, None));
                         }
-                        Plain::BadCrc => {
-                            left = 0;
-                            bad_crc = Some(many.left);
-                            events.push((many.error(BusError::Crc), None));
-                        }
+                        Stop::CrcDue(tail) => events.push((0, Event::CrcDue, Some(tail))),
+                    }
+                    left -= many.count - before;
+                    fast += many.count - before;
+                    if many.count != before {
+                        continue;
                     }
                 }
-                while left > 0 {
-                    let (taken, e) = many.take(w, left, ours);
-                    assert!((1..=left).contains(&taken));
-                    w <<= taken;
-                    left -= taken;
-                    if e == Event::CrcDue {
-                        events.push((e, Some(many.tail())));
-                    } else if e != Event::None {
-                        events.push((e, None));
+                let n = left.min(rng.range(1, 8) as u32);
+                let w = raw(bus.at(before), before + n) << (32 - n);
+                let (taken, e) = many.take(w, n, ours(from));
+                assert!((1..=n).contains(&taken));
+                left -= taken;
+                match e {
+                    Event::None => {}
+                    Event::CrcDue => events.push((0, e, Some(many.tail(bus.at(many.count))))),
+                    e => events.push((many.count, e, None)),
+                }
+            }
+            let mut single = Vec::new();
+            while one.count != many.count {
+                match one.feed(bus.0[one.count as usize], ours(from)) {
+                    Event::None => {}
+                    // The place of this one differs, but not what it says.
+                    Event::CrcDue => {
+                        single.push((0, Event::CrcDue, Some(one.tail(bus.at(one.count)))))
                     }
+                    e => single.push((one.count, e, None)),
                 }
-                let mut single = Vec::new();
-                let mut left_at_error = 0;
-                for b in group {
-                    let e = one.feed(*b, ours);
-                    left_at_error = match e {
-                        Event::Error(_) => one.left,
-                        _ => left_at_error.saturating_sub(1),
-                    };
-                    if e == Event::CrcDue {
-                        single.push((e, Some(one.tail())));
-                    } else if e != Event::None {
-                        single.push((e, None));
-                    }
-                }
-                if events.len() == 1 && events[0].0 == Event::Error(BusError::Crc) {
-                    // Not worth an acknowledge.
-                    single.retain(|e| e.0 != Event::CrcDue);
-                }
+            }
+            assert_eq!(events.len(), single.len(), "{events:?} {single:?}");
+            for (many, one) in events.iter().zip(&single) {
                 // An error in the CRC is noticed at the end of the group.
-                assert_eq!(events, single);
-                if let Some(left) = bad_crc {
-                    // Two stuff bits at most, which are no frame bits.
-                    let stuff = left.checked_sub(left_at_error);
-                    assert!(stuff.is_some_and(|n| n <= 2), "{left} {left_at_error}");
-                    bad += 1;
-                }
-                assert_eq!(many.state, one.state);
-                assert_eq!((many.level, many.equal), (one.level, one.equal));
-                assert_eq!((many.count, many.history), (one.count, one.history));
-                if let State::Stuffed(_) = one.state {
-                    assert_eq!((many.left, many.bits), (one.left, one.bits));
-                }
-                for (e, ..) in events {
-                    seen[0] += usize::from(e == Event::End);
-                    seen[1] += usize::from(matches!(e, Event::Error(_)));
-                    if e == Event::End {
-                        assert_eq!(one.frame(), many.frame());
-                        seen[2] += usize::from(one.frame().is_remote());
-                    }
+                assert_eq!((many.1, many.2), (one.1, one.2));
+                assert!(many.0.abs_diff(one.0) < 12, "{many:?} {one:?}");
+            }
+            assert_eq!(many.state, one.state);
+            assert_eq!((many.level, many.equal), (one.level, one.equal));
+            if let State::Stuffed(_) = one.state {
+                assert_eq!((many.missing, many.bits), (one.missing, one.bits));
+                assert_eq!((many.crc, many.bits_left()), (one.crc, one.bits_left()));
+            }
+            for (_, e, _) in events {
+                errors += usize::from(matches!(e, Event::Error(_)));
+                if e == Event::End {
+                    assert_eq!(one.frame(), many.frame());
+                    assert_eq!(one.acknowledged(), many.acknowledged());
+                    ends += 1;
+                    remote += usize::from(one.frame().is_remote());
                 }
             }
         }
-        assert!(seen.iter().all(|n| *n > 1_000), "{seen:?}");
-        assert!(plain > 10_000 && bad > 100, "{plain} {bad}");
+        assert!(ends > 10_000 && errors > 5_000 && remote > 1_000);
+        assert!(fast as usize > bus.0.len() / 4, "{fast} of {}", bus.0.len());
     }
 
     /// One wrong bit anywhere before the acknowledge is an error.
@@ -1138,7 +1414,7 @@ mod tests {
     fn the_longest_frame_fits() {
         // The bound: 118 stuffed bits, a stuff bit after the first five and
         // then after every four, and the delimiter.
-        let bits = HEADER_EXT + 64 + CRC_BITS;
+        let bits = 39 + 64 + CRC_BITS;
         assert!(usize::from(bits + (bits - 1) / 4 + 1 + 8) <= 32 * Encoded::WORDS);
     }
 

@@ -5,11 +5,14 @@
 use super::Rng;
 use super::pio::Pio;
 use super::reference::Reference;
+use rp_pio_can::programs::{CYCLES_PER_BIT, WORD_BITS};
 use rp_pio_can::{
-    Block, BusError, Config, Encoded, EnqueueError, Frame, Node, Outcome, Sm, TxToken,
+    Block, BusError, Config, Encoded, EnqueueError, Frame, Node, Outcome, RING, Sm, TxToken,
 };
 use std::cell::RefCell;
 use std::collections::VecDeque;
+use std::sync::Arc;
+use std::sync::atomic::AtomicU8;
 
 pub const US: i64 = 1_000_000;
 pub const BIT: i64 = US;
@@ -67,6 +70,12 @@ pub struct Controller {
     /// The test runs a node of its own on this block.
     pub manual: bool,
     pub polls: usize,
+    /// What the handler takes to decode a word that is not a regular part of
+    /// a frame: nothing, unless a test sets it.
+    pub decoding: i64,
+    /// The longest interrupt, and when the present one began.
+    pub longest: i64,
+    began: Option<i64>,
     rng: Rng,
     interrupt: Option<i64>,
 }
@@ -93,6 +102,9 @@ impl Controller {
             room: true,
             manual: false,
             polls: 0,
+            decoding: 0,
+            longest: 0,
+            began: None,
             rng: Rng(1),
             interrupt: None,
         }
@@ -277,8 +289,9 @@ impl World {
         let c = self.pio(i);
         let mut node = std::mem::replace(&mut c.node, Node::new(Config::default()));
         c.busy = true;
+        let ring = c.pio.ring.clone();
         let world = RefCell::new(&mut *self);
-        let r = f(&mut node, &mut Access { world, i });
+        let r = f(&mut node, &mut Access { world, i, ring });
         let c = self.pio(i);
         c.node = node;
         c.busy = false;
@@ -292,21 +305,31 @@ impl World {
         if c.busy || c.dead || c.manual {
             return;
         }
-        if c.interrupt.is_none() && c.pio.received() > 0 {
+        if c.interrupt.is_none() && c.pio.interrupt() {
             let usual = c.rng.range(c.latency.0, c.latency.1);
             let stalled = c.stall.filter(|_| c.rng.range(1, 20) == 1);
             c.interrupt = Some(t + stalled.unwrap_or(usual));
         }
         if c.interrupt.is_some_and(|at| at <= t) {
             c.interrupt = None;
+            c.pio.enter();
             c.polls += 1;
+            c.began = Some(t);
             let room = if c.room { 8 } else { 0 };
-            let r = self.with(i, |node, b| node.poll(b, room).copied());
-            let r = r.unwrap_or_default();
+            loop {
+                let r = self.with(i, |node, b| *node.poll(b, room));
+                let c = self.pio(i);
+                c.received.extend(r.frame);
+                c.done.extend(r.done);
+                c.errors.extend(r.error);
+                if !r.more {
+                    break;
+                }
+            }
+            let took = self.now - t;
             let c = self.pio(i);
-            c.received.extend(r.frame);
-            c.done.extend(r.done);
-            c.errors.extend(r.error);
+            c.longest = c.longest.max(took);
+            c.began = None;
         } else if let Some(f) = c.outbox.front() {
             let f = Encoded::new(f);
             match self.with(i, |node, b| node.enqueue(b, f)) {
@@ -404,6 +427,7 @@ pub fn recover(w: &mut World, i: usize) {
 pub struct Access<'a> {
     world: RefCell<&'a mut World>,
     i: usize,
+    ring: Arc<[AtomicU8; RING]>,
 }
 
 impl Access<'_> {
@@ -420,8 +444,16 @@ impl Access<'_> {
             .hold_up
             .map_or(0, |(at, t)| t * i64::from(at == c.accesses));
         c.accesses += 1;
+        let began = c.began.unwrap_or(w.now);
+        assert!(w.now - began < 50_000 * US, "the interrupt does not end");
         w.run(time);
         f(w)
+    }
+
+    fn request(&self, bits: Option<u32>, on_word: bool) {
+        assert!(bits.is_none_or(|n| (1..=160).contains(&n)));
+        let cycles = bits.map(|n| i64::from(n * CYCLES_PER_BIT));
+        self.access((), |w| w.pio(self.i).pio.request(cycles, on_word));
     }
 
     /// Let the PIO go on for `n` cycles.
@@ -434,12 +466,24 @@ impl Access<'_> {
 }
 
 impl Block for Access<'_> {
-    fn received(&self) -> usize {
-        self.access(0, |w| w.pio(self.i).pio.received())
+    fn received(&self) -> u32 {
+        self.access(0, |w| w.pio(self.i).pio.written.wrapping_mul(WORD_BITS))
+    }
+    /// From memory, which takes no time to speak of. What is done with a word
+    /// does.
+    fn ring(&self) -> &[AtomicU8; RING] {
+        let w = &mut **self.world.borrow_mut();
+        let time = w.pio(self.i).decoding;
+        w.run(time);
+        &self.ring
     }
 
-    fn receive(&mut self) -> u32 {
-        self.access(u32::MAX, |w| w.pio(self.i).pio.receive().unwrap())
+    fn wake_after(&mut self, bits: u32) {
+        self.request(Some(bits), false);
+    }
+
+    fn wake_on_word(&mut self) {
+        self.request(None, true);
     }
 
     fn put(&mut self, sm: Sm, word: u32) {

@@ -51,28 +51,30 @@ impl<const TX: usize, const RX: usize> Queues<TX, RX> {
 
     /// The interrupt handler's work.
     pub(crate) fn on_interrupt(&mut self, b: &mut impl Block) {
-        // Only the handler adds frames, so what is free now is still free
-        // when a later report brings the frame.
-        let room = RX - self.received.len();
-        let Some(report) = self.node.poll(b, room) else {
-            return;
-        };
-        // The frame by reference: taken out of the option it is copied byte
-        // by byte.
-        let &Report {
-            ref frame,
-            done,
-            error,
-        } = report;
-        if let Some(frame) = frame {
-            let _ = self.received.push_back(*frame);
-            self.receiver.wake();
-        }
-        if let Some((token, _)) = done {
-            self.done(token);
-        }
-        if error.is_some() {
-            self.last_error = error;
+        // A report has at most one frame.
+        loop {
+            let report = self.node.poll(b, RX - self.received.len());
+            // The frame by reference: taken out of the option it is copied
+            // byte by byte.
+            let &Report {
+                ref frame,
+                done,
+                error,
+                more,
+            } = report;
+            if let Some(frame) = frame {
+                let _ = self.received.push_back(*frame);
+                self.receiver.wake();
+            }
+            if error.is_some() {
+                self.last_error = error;
+            }
+            if let Some((token, _)) = done {
+                self.done(token);
+            }
+            if !more {
+                break;
+            }
         }
     }
 
@@ -234,7 +236,8 @@ mod tests {
             while self.w.now < start + us * US {
                 self.w.run(US);
                 let held = held.contains(&((self.w.now - start) / US));
-                if !held && self.w.pio(0).pio.received() > 0 {
+                if !held && self.w.pio(0).pio.interrupt() {
+                    self.w.pio(0).pio.enter();
                     self.w.with(0, |_, regs| self.q.on_interrupt(regs));
                 }
             }
@@ -353,31 +356,26 @@ mod tests {
         assert!(b.enqueue(1).is_ready() && b.enqueue(2).is_ready());
     }
 
-    /// One interrupt that comes late can see the end of a frame and the
-    /// checksum of the next, with one place left: only one of the two gets
-    /// it.
+    /// One interrupt that comes late can see several frames, with one place
+    /// left: only as many are taken as there is room for, and none is lost.
     #[test]
     fn a_backlog_and_one_place_left() {
-        let mut both = 0;
         for from in 20..90 {
-            for hold in [22, 26, 30] {
+            for hold in [22, 30, 100, 700] {
                 let mut b = Bench::new();
                 (1..3).for_each(|id| b.w.send(1, short(id)));
                 b.run(300);
                 (3..5).for_each(|id| b.w.send(1, short(id)));
-                b.run_held_up(400, from..from + hold);
+                b.run_held_up(800, from..from + hold);
                 let mut got = Vec::new();
                 for _ in 0..5 {
                     got.extend(std::iter::from_fn(|| b.q.try_receive()));
                     b.run(300);
                 }
-                if b.q.node.counters().overruns == 0 {
-                    assert_eq!(got, [1, 2, 3, 4].map(short), "{from} {hold}");
-                    both += 1;
-                }
+                assert_eq!(got, [1, 2, 3, 4].map(short), "{from} {hold}");
+                assert_eq!(b.q.node.counters().overruns, 0);
             }
         }
-        assert!(both > 100, "{both}");
     }
 
     /// With the queue full a frame is not acknowledged. Its sender repeats

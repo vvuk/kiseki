@@ -8,6 +8,10 @@ use crate::Sm;
 /// PIO cycles in one bit.
 pub const CYCLES_PER_BIT: u32 = 40;
 
+/// Bits in a word that the receiver pushes. Few, because an acknowledge can
+/// only be prepared when the word with the last bit before the CRC is there.
+pub const WORD_BITS: u32 = 4;
+
 /// The instruction memory, from address 0.
 pub const PROGRAM: [u16; 32] = [
     // receive
@@ -43,7 +47,7 @@ pub const fn setup(sm: Sm) -> Setup {
         Sm::Receive => Setup {
             wrap_bottom: 6,
             wrap_top: 9,
-            autopush: Some(8),
+            autopush: Some(WORD_BITS as u8),
             autopull: false,
             join_rx: true,
             join_tx: false,

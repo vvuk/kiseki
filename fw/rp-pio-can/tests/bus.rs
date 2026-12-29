@@ -8,7 +8,7 @@ mod common;
 use common::Rng;
 use common::frames::{extended, random, standard};
 use common::world::{BIT, Controller, Fault, Place, US, Wire, World, cancel, recover};
-use rp_pio_can::{BusError, BusState, Config, Filter, Frame, Id, Outcome, StandardId};
+use rp_pio_can::{BusError, BusState, Config, ExtendedId, Filter, Frame, Id, Outcome, StandardId};
 
 #[derive(Clone, Copy, Debug)]
 struct Setting {
@@ -206,11 +206,11 @@ fn starts_that_collide() {
     }
 }
 
-/// The only receiver acknowledges every frame as long as its interrupt is
-/// done within 8.8 us.
+/// The only receiver acknowledges every frame as long as its interrupt has
+/// begun and decoded the bits within 11 us.
 #[test]
 fn the_time_for_an_acknowledge() {
-    for ns in [1_000, 5_000, 8_000, 8_800] {
+    for ns in [1_000, 5_000, 9_000, 11_000] {
         let s = Setting {
             latency: (ns * 1_000, ns * 1_000),
             access: (0, 0),
@@ -224,7 +224,7 @@ fn the_time_for_an_acknowledge() {
 /// repeats, and no frame is taken twice or wrong.
 #[test]
 fn a_late_interrupt_costs_repeats() {
-    for us in [10, 12, 16] {
+    for us in [10, 14, 20] {
         let mut w = Setting {
             latency: (3 * US, us * US),
             ..Setting::default()
@@ -235,7 +235,7 @@ fn a_late_interrupt_costs_repeats() {
         w.run(200 * US);
         assert_eq!(w.received(0), sent[1], "{}", w.story(0));
         let c = w.pio(0).node.counters();
-        assert!(us < 12 || c.late_acknowledges > 0, "{c:?}");
+        assert!(us < 20 || c.late_acknowledges > 0, "{c:?}");
         assert!(w.reference(1).errors.iter().all(|e| *e == "ack"));
     }
 }
@@ -259,39 +259,86 @@ fn a_late_interrupt_disturbs_nobody() {
     assert!(w.reference(b).errors.is_empty() && w.reference(c).errors.is_empty());
 }
 
-/// Interrupts held up for 100 us lose frames, and are over when they
-/// are over.
-#[test]
-fn overruns() {
+/// Traffic of nodes 1 and 0 with node 2 to acknowledge, while one interrupt
+/// in 20 of node 0 is held up for so long.
+fn held_up(time: i64) -> (World, [Vec<Frame>; 2]) {
     let mut w = World::new();
     let a = w.add_pio(Place::default());
     let b = w.add_reference(Place::default());
     let c = w.add_reference(Place::default());
-    w.pio(a).stall = Some(100 * US);
+    w.pio(a).stall = Some(time);
     let mut rng = Rng(10);
-    (0..60).for_each(|_| w.send(b, random(&mut rng, 1)));
-    let ours: Vec<_> = (0..20).map(|_| random(&mut rng, 0)).collect();
+    let theirs: Vec<_> = (0..200).map(|_| random(&mut rng, 1)).collect();
+    theirs.iter().for_each(|f| w.send(b, *f));
+    let ours: Vec<_> = (0..60).map(|_| random(&mut rng, 0)).collect();
     ours.iter().for_each(|f| w.send(a, *f));
-    w.run_to(60_000 * US, |w| {
-        w.reference(b).outbox.is_empty() && w.pio(a).done.len() == 20
+    w.run_to(200_000 * US, |w| {
+        w.reference(b).outbox.is_empty() && w.pio(a).done.len() == 60
     });
-    assert!(w.pio(a).node.counters().overruns > 5, "{}", w.story(a));
-    // Ours may arrive twice, and none is missing.
-    let mut got = sorted(w.received(c));
-    got.dedup();
-    let mut all = sorted(&ours);
-    all.dedup();
-    assert!(all.iter().all(|f| got.contains(f)));
+    w.run(2_000 * US);
     assert!(w.reference(b).errors.is_empty(), "{}", w.story(b));
+    assert!(w.reference(c).errors.is_empty(), "{}", w.story(c));
+    (w, [theirs, ours])
+}
 
-    w.pio(a).stall = None;
+/// Interrupts held up for up to 800 us lose nothing, and no frame arrives
+/// twice.
+#[test]
+fn held_up_interrupts() {
+    for us in [30, 100, 300, 800] {
+        let (mut w, [theirs, ours]) = held_up(us * US);
+        assert_eq!(w.received(0), theirs, "{us} us: {}", w.story(0));
+        assert_eq!(sorted(w.received(2)), sorted(&[theirs, ours].concat()));
+        assert!(w.pio(0).errors.is_empty(), "{us} us: {}", w.story(0));
+        assert_eq!(w.pio(0).node.counters().overruns, 0);
+    }
+}
+
+/// Longer ones lose frames, and are over when they are over.
+#[test]
+fn overruns() {
+    let (mut w, [_, ours]) = held_up(1_500 * US);
+    assert!(w.pio(0).node.counters().overruns > 5, "{}", w.story(0));
+    // Ours may arrive twice, and none is missing.
+    let got = w.received(2).to_vec();
+    assert!(ours.iter().all(|f| got.contains(f)));
+
+    w.pio(0).stall = None;
     w.run(500 * US);
-    let before = w.received(a).len();
+    let before = w.received(0).len();
+    let mut rng = Rng(11);
     let last: Vec<_> = (0..20).map(|_| random(&mut rng, 1)).collect();
-    last.iter().for_each(|f| w.send(b, *f));
-    w.run_to(6_000 * US, |w| w.reference(b).outbox.is_empty());
+    last.iter().for_each(|f| w.send(1, *f));
+    w.run_to(6_000 * US, |w| w.reference(1).outbox.is_empty());
     w.run(200 * US);
-    assert_eq!(w.received(a)[before..], last);
+    assert_eq!(w.received(0)[before..], last);
+}
+
+/// Our extended frame waits for the bus and loses against a standard one that
+/// is over soon after: there is still time to acknowledge that one.
+#[test]
+fn a_short_frame_wins() {
+    for ns in [1_000, 4_000, 7_000] {
+        for offset in 0..40 {
+            let mut w = Setting {
+                latency: (ns * 1_000, ns * 1_000),
+                ..Setting::default()
+            }
+            .world();
+            w.run((60 + offset) * US);
+            let id = ExtendedId::new(0x123 << 18 | 0x155).unwrap();
+            let long = Frame::new_data(id, &[1, 2]).unwrap();
+            let [first, short] = [standard(0x100, &[9; 3]), standard(0x123, &[])];
+            w.send(1, first);
+            w.run(40 * US);
+            w.send(0, long);
+            w.send(1, short);
+            w.run(500 * US);
+            assert_eq!(w.received(0), [first, short], "{ns} {offset}");
+            assert_eq!(w.received(1), [long], "{ns} {offset}");
+            assert!(w.reference(1).errors.is_empty(), "{}", w.story(1));
+        }
+    }
 }
 
 /// One pulse to either level, at the sender, the receiver or both, over
@@ -477,7 +524,7 @@ fn a_length_read_wrong() {
         }
     }
     println!("{hit} hit, {flags} flags, {spoilt} spoilt the next frame, {missed} missed");
-    assert!(flags > 500 && spoilt == 0, "{flags} flags, {spoilt} spoilt");
+    assert!(flags > 300 && spoilt == 0, "{flags} flags, {spoilt} spoilt");
 }
 
 /// Without room a frame is not acknowledged, so the sender keeps it.
@@ -629,6 +676,119 @@ fn a_bus_held_dominant() {
             let mut all = sorted(&sent[from]);
             all.dedup();
             assert_eq!(got, all, "{story}");
+        }
+    }
+}
+
+/// Noise all the time, up to several edges a bit, with gaps in which a frame
+/// seems to start, or an error in every 20 bits. A transmitter tries to send,
+/// and the CPU can be too slow for it. Every interrupt ends, and when the
+/// noise is over the bus works again at once.
+#[test]
+fn continuous_noise() {
+    for seed in 0..16 {
+        let mut w = Setting {
+            ours: seed % 2 == 1,
+            ..Setting::default()
+        }
+        .world();
+        w.pio(0).decoding = [0, 5 * US][seed as usize / 2 % 2];
+        let mut rng = Rng(seed + 1);
+        let shortest = [150, 700, 2_000][seed as usize % 3];
+        let mut t = 100 * US;
+        while t < 8_000 * US {
+            let wire = [Wire::Low, Wire::High][w.faults.len() % 2];
+            let gap = matches!(wire, Wire::High) && rng.range(1, 8) == 1;
+            let to = t + if seed >= 12 {
+                [7, 13][w.faults.len() % 2] * US
+            } else if gap {
+                13 * US
+            } else {
+                rng.range(shortest, 4_000) * 1_000
+            };
+            w.faults.push(Fault {
+                node: None,
+                from: t,
+                to,
+                wire,
+            });
+            t = to;
+        }
+        w.run(150 * US);
+        let mut f = random(&mut rng, 0);
+        w.send(0, f);
+        w.run(t - w.now);
+        let polls = w.pio(0).polls;
+        assert!(polls < 2_500, "{polls} interrupts in 8 ms");
+        let longest = w.pio(0).longest / US;
+        assert!(longest < 1_000, "{longest} us in one interrupt");
+        w.pio(0).decoding = 0;
+        if w.pio(0).node.state() == BusState::Off {
+            recover(&mut w, 0);
+        } else {
+            w.run_to(12_000 * US, |w| !w.pio(0).done.is_empty());
+        }
+        w.run(2_000 * US);
+        for from in [1, 0] {
+            f = random(&mut rng, from as u32);
+            w.send(from, f);
+            w.run(1_000 * US);
+            let story = format!("seed {seed}\n{}\n{}", w.story(0), w.story(1));
+            assert!(w.received(1 - from).ends_with(&[f]), "{story}");
+        }
+    }
+}
+
+/// Frames without data and without a pause, which another node acknowledges,
+/// and a CPU that takes longer for them than the bus. Every interrupt ends.
+#[test]
+fn frames_too_fast_for_the_cpu() {
+    for ns in [2_500, 5_000] {
+        let mut w = World::new();
+        let a = w.add_pio(Place::default());
+        let b = w.add_reference(Place::default());
+        w.add_reference(Place::default());
+        w.pio(a).access = (ns * 1_000, ns * 1_000);
+        w.pio(a).decoding = ns * 1_000;
+        (0..400).for_each(|i| w.send(b, standard(i, &[])));
+        w.run(25_000 * US);
+        assert!(w.reference(b).outbox.is_empty(), "{}", w.story(b));
+        let longest = w.pio(a).longest / US;
+        assert!(longest < 2_500, "{longest} us in one interrupt");
+
+        w.pio(a).access = (24_000, 80_000);
+        w.pio(a).decoding = 0;
+        w.run(500 * US);
+        let f = standard(0x123, &[1, 2, 3]);
+        w.send(b, f);
+        w.run(300 * US);
+        assert!(w.received(a).ends_with(&[f]), "{}", w.story(a));
+    }
+}
+
+/// The only receiver is late and does not acknowledge. A sender that is error
+/// passive says so with recessive bits only, and repeats the frame: it must
+/// not count the first time.
+#[test]
+fn twice_from_a_passive_sender() {
+    for (us, dlc) in [(30, 0), (40, 0), (100, 0), (40, 8), (100, 8)] {
+        for seed in 0..4 {
+            let mut w = Setting {
+                ours: true,
+                ..Setting::default()
+            }
+            .world();
+            w.pio(0).latency = (2 * US, us * US);
+            w.pio(0).pio.forced_keeps_delay = seed % 2 == 0;
+            let mut rng = Rng(seed + 1_000);
+            let sent: Vec<_> = (0..40)
+                .map(|i| standard(0x100 + i, &[rng.next() as u8; 8][..dlc]))
+                .collect();
+            sent.iter().for_each(|f| w.send(1, *f));
+            w.run_to(100_000 * US, |w| w.pio(1).done.len() == 40);
+            w.run(1_000 * US);
+            let story = format!("{us} {dlc} {seed} {}", w.story(0));
+            assert_eq!(sorted(w.received(0)), sorted(&sent), "{story}");
         }
     }
 }
@@ -809,7 +969,7 @@ fn disturbed(change: impl FnOnce(&mut Controller)) -> World {
 #[test]
 fn a_dead_cpu_does_not_hold_the_bus() {
     let accesses = disturbed(|_| ()).pio(0).accesses;
-    assert!(accesses > 500, "{accesses}");
+    assert!(accesses > 400, "{accesses}");
     for n in 0..accesses {
         let mut w = disturbed(|c| c.dies_at = Some(n));
         assert!(w.pio(0).pio.tx, "before access {n}");

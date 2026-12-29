@@ -173,7 +173,16 @@ async fn main(_spawner: Spawner) {
     interrupt::TIMER_IRQ_0.set_priority(Priority::P1);
     interrupt::PIO1_IRQ_1.set_priority(Priority::P0);
 
-    let can = Can::new(p.PIO1, p.PIN_1, p.PIN_0, Irqs, 1_000_000, Config::default());
+    let dma = (p.DMA_CH0, p.DMA_CH1);
+    let can = Can::new(
+        p.PIO1,
+        p.PIN_1,
+        p.PIN_0,
+        dma,
+        Irqs,
+        1_000_000,
+        Config::default(),
+    );
     let can = defmt::unwrap!(can);
     info!("node {} on the bus", NODE);
     join3(serve(&can), load(&can), report(&can)).await;

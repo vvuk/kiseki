@@ -804,7 +804,7 @@ fn can_tables(opts: &BuildOptions, rx: u8, tx: u8, rs: &mut String) {
         rs,
         "/// CAN bit rate (`can-bitrate`, default 1 Mbit/s).\npub const CAN_BITRATE: u32 = {rate};\n\
          /// CAN RX and TX (`GPIOn`).\npub const CAN_PINS: (u8, u8) = ({rx}, {tx});\n\
-         /// (PIO1, RX pin, TX pin) for the CAN controller.\nmacro_rules! can_parts {{ ($p:ident) => {{ ($p.PIO1, $p.PIN_{rx}, $p.PIN_{tx}) }}; }}\npub(crate) use can_parts;"
+         /// (PIO1, RX pin, TX pin, DMA channels 1 and 2) for the CAN controller.\nmacro_rules! can_parts {{ ($p:ident) => {{ ($p.PIO1, $p.PIN_{rx}, $p.PIN_{tx}, ($p.DMA_CH1, $p.DMA_CH2)) }}; }}\npub(crate) use can_parts;"
     );
 }
 

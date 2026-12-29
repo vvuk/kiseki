@@ -22,11 +22,20 @@ bind_interrupts!(struct Irqs {
 #[embassy_executor::main]
 async fn main(_spawner: Spawner) {
     let p = embassy_rp::init(Default::default());
-    // Above all others: an acknowledge has to be ready within 8.8 us.
+    // Above all others: an acknowledge has to be ready within 11 us.
     interrupt::TIMER_IRQ_0.set_priority(Priority::P1);
     interrupt::PIO1_IRQ_1.set_priority(Priority::P0);
 
-    let can = Can::new(p.PIO1, p.PIN_1, p.PIN_0, Irqs, 1_000_000, Config::default());
+    let dma = (p.DMA_CH0, p.DMA_CH1);
+    let can = Can::new(
+        p.PIO1,
+        p.PIN_1,
+        p.PIN_0,
+        dma,
+        Irqs,
+        1_000_000,
+        Config::default(),
+    );
     let can = defmt::unwrap!(can);
     info!("on the bus");
 

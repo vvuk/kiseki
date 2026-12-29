@@ -7,7 +7,7 @@
 ; ---------------------------------------------------------------------
 ; State machine 0: the bit clock and the sampler.
 ;   JMP pin, IN pin 0: CAN RX.   Y = all ones.
-;   Autopush at 8 bits, shift left, RX FIFO joined.
+;   Autopush at 4 bits, shift left, RX FIFO joined.
 ; Every decision comes from one read of the pin. After a recessive bit the
 ; loop at `poll` watches for the falling edge that restarts the bit clock;
 ; after a dominant bit there is nothing to synchronise on.

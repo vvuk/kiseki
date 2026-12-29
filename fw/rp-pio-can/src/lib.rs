@@ -20,8 +20,8 @@ pub use driver::{Can, Instance, InterruptHandler, NewError, RX_QUEUE, TX_QUEUE};
 pub use embedded_can::{ExtendedId, Id, StandardId};
 pub use frame::Frame;
 pub use node::{
-    Block, BusError, BusState, Config, Counters, EnqueueError, Filter, Node, Outcome, Report, Sm,
-    TxToken,
+    Block, BusError, BusState, Config, Counters, EnqueueError, Filter, Node, Outcome, RING, Report,
+    Sm, TxToken,
 };
 
 // The test bench of `tests/common`, for the tests that need private parts.

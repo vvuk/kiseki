@@ -548,8 +548,8 @@ async fn main(_spawner: Spawner) {
     let link_task = usb_link::run(p.USB, &device_id);
     #[cfg(link_can)]
     let link_task = {
-        let (pio, rx, tx) = board::can_parts!(p);
-        can_link::run(pio, rx, tx, &uid, &device_id)
+        let (pio, rx, tx, dma) = board::can_parts!(p);
+        can_link::run(pio, rx, tx, dma, &uid, &device_id)
     };
     // The last feed before the supervisor's own, which comes one period
     // after it starts.

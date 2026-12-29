@@ -3,8 +3,8 @@
 A classic CAN controller for chips of the RP2040 family, which have none:
 CAN 2.0A and 2.0B data and remote frames at up to 1 Mbit/s, with
 arbitration, acknowledge, error signalling and bus-off. It takes one PIO
-block and an interrupt, and no DMA. A CAN transceiver connects to any two
-pins.
+block, one interrupt and two DMA channels. A CAN transceiver connects to any
+two pins.
 
 ## Use
 
@@ -15,7 +15,8 @@ bind_interrupts!(struct Irqs {
     PIO1_IRQ_1 => InterruptHandler<PIO1>;
 });
 
-let can = Can::new(p.PIO1, p.PIN_1, p.PIN_0, Irqs, 1_000_000, Config::default())?;
+let dma = (p.DMA_CH0, p.DMA_CH1);
+let can = Can::new(p.PIO1, p.PIN_1, p.PIN_0, dma, Irqs, 1_000_000, Config::default())?;
 can.send(&Frame::new_data(id, &[1, 2, 3]).unwrap()).await?;
 let frame = can.receive().await;
 ```
@@ -35,10 +36,10 @@ Three things are up to the firmware:
   goes by names, so check the result with `rp-pio-can-example/check-ram.sh`.
   What wakes a task belongs to the executor and stays in flash; it runs after
   a frame's end, where there is time.
-- **Critical sections of more than about 1 us**, on either core: the handler
+- **Critical sections of more than about 3 us**, on either core: the handler
   waits for them, and may then acknowledge a frame too late. Its sender
-  repeats it. Sending has such a section itself (7 us), so on a bus with only
-  one other node expect a repeated frame now and then while both send.
+  repeats it. Sending has such a section itself (up to 9 us), so on a bus with
+  only one other node expect a repeated frame now and then while both send.
 
 The crate `rp-pio-can-example` beside this one has two images: `echo`, and
 `bench`, which measures the handler and reports over the bus.
@@ -53,37 +54,59 @@ deadline of a bit or less. `src/can.pio` explains them.
 
 | state machine | job |
 |---|---|
-| 0, receive | recovers the bit clock from the bus and samples it, 8 bits to a word |
+| 0, receive | recovers the bit clock from the bus and samples it, 4 bits to a word |
 | 1, transmit | waits for a free bus, sends a frame, stops when it loses the arbitration or is acknowledged, signals a missing acknowledge |
 | 2, acknowledge | checks the last 32 bits of a frame and drives the acknowledge bit |
-| 3 | unused |
+| 3 | the timer that requests the interrupt |
 
-`Node::poll` does the rest, from the receiver's interrupt: one every 8 bits
-while the bus is in use or held dominant, none while it is free. A late
-interrupt never damages a bit on the bus, and a CPU that dies does not hold
-it:
+A DMA channel writes the received words into a ring of 1024 bits, and a
+second one starts the first again after every 2^32 bits. `Node::poll` does the
+rest, from an interrupt that comes only where there is something to decide:
+once the length of a frame is known, before its checksum, at its end, and
+when a frame starts on a free bus. A free bus causes none. The bits in between
+wait in the ring, so a late interrupt loses nothing. It never damages a bit on
+the bus either, and a CPU that dies does not hold it:
 
-| the interrupt is served | what happens |
+| the interrupt is served, and has decoded the bits | what happens |
 |---|---|
-| within 8.8 bit times | everything |
+| within 11 bit times | everything |
 | later | the acknowledge is not sent; without another node's, the sender repeats the frame |
-| after 32 bit times | the frame on the bus is lost and counted |
+| after more than about 800 bit times | the frames on the bus since then are lost, and counted as one overrun |
 
 A frame there is no room for is not acknowledged either.
 
 What the handler takes of a CPU at 125 MHz, on a bus at 1 Mbit/s. The numbers
 come from an emulated CPU with approximate clock counts:
 
-| interrupt | clocks | time |
-|---|---|---|
-| most of them | 380 to 660 | 3 to 5 us |
-| the one that prepares an acknowledge | 1000 | 8 us, of the 8.8 there are |
-| start or end of a frame | 1600 to 1800, at most 2600 | 13 to 14 us, at most 21 us |
+| bus | interrupts for each frame | share of the CPU | longest interrupt |
+|---|---|---|---|
+| full, frames of 8 bytes | 4 | 41 % | 31 us |
+| full, frames of any length | 3.5 | 51 % | 34 us |
+| full, frames without data | 2 | 67 % | 40 us |
+| half full, frames of 8 bytes | 6 | 27 % | 18 us |
+| full of this node's frames of 8 bytes | 2 | 24 % | 25 us |
+| held dominant | | 33 % | 21 us |
+| nothing but noise | | up to 65 % | 360 us |
+| free | | none | |
 
-A bus without a pause takes about three quarters of the CPU, a free one
-nothing. All interrupts of the core are held up for as long as the handler
-runs, and so is a critical section on the other core. `try_send` holds them up
-for up to 7 us. At 500 kbit/s there is twice the time for everything.
+On a full bus the acknowledge of an 8-byte frame is ready 3 to 9 bit times
+before it is due. Short frames without a pause between them leave less: about
+5 % of the frames of any length are acknowledged too late, and up to a third
+of those without data. On any bus one frame in about 30 000 is not
+acknowledged, because its bits look like a position to the acknowledge
+machine. The same frame goes through when it is repeated.
+
+A CPU that is slower than the emulated one, for example because a second core
+uses the same memory, acknowledges more frames too late, but still receives
+them all: down to 70 % of the speed none is lost.
+
+All interrupts of the core are held up for as long as the handler runs, and so
+is a critical section on the other core. `try_send` holds them up for up to
+9 us. At 500 kbit/s there is twice the time for everything.
+
+When the CPU cannot follow, as on a bus with nothing but noise, the handler
+leaves out 160 bits and counts an overrun. So it always ends, at the latest
+after about 2000 bit times.
 
 ## Limits
 
@@ -94,8 +117,9 @@ From the simulation, at 1 Mbit/s:
 | clock difference between two nodes | 1.5 % |
 | delay from one node to another and back, transceivers included | 750 ns |
 
-The CPU signals an error up to about 20 bits after it happened, where a
-conventional controller does it at the next bit. Three things follow:
+The CPU finds an error when it next looks at the bits, at the latest before
+the checksum or at the end of the frame, where a conventional controller
+signals it at the next bit. Three things follow:
 
 - A frame that only this node reads wrong in about its last 25 bits, and
   another node acknowledges, is lost: an error flag would come too late to
