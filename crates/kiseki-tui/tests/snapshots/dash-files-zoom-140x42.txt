@@ -12,7 +12,7 @@
 │                                                                                                                                          │
 │ directory /var/lib/kiseki/gcodes                                                                                                         │
 │ picked    -rf --leading-dash.gcode  1024 bytes                                                                                           │
-│ Modified time, print time, filament and thumbnail are not served (K-894).                                                                │
+│                                                                                                                                          │
 │                                                                                                                                          │
 │                                                                                                                                          │
 │                                                                                                                                          │

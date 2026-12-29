@@ -26,8 +26,6 @@
   import { ResonanceView } from './resonance-view.svelte';
   import { machineKnown, runningTool, sectionOf, stopText, TOOLS, toolsOf, type ToolId } from './tools';
 
-  const UNKNOWN_MS = 1000;
-
   let props: PanelProps = $props();
   const { app, objs } = $derived(props);
   // Two Calibration panels may be on a page: ids are per panel.
@@ -64,17 +62,7 @@
   const missing = $derived(daemon && chosen && !tools.includes(chosen) ? chosen : null);
   /** No machine to say whether the config has the tool asked for. */
   const waiting = $derived(missing !== null && !machineKnown(objs));
-  // A line that may be anything: shown once it has run for a second, so
-  // that short ones do not flash by.
-  let unknown = $state(false);
-  const isUnknown = $derived(running !== null && running.tool === null);
-  $effect(() => {
-    unknown = false;
-    if (!isUnknown) return;
-    const t = setTimeout(() => (unknown = true), UNKNOWN_MS);
-    return () => clearTimeout(t);
-  });
-  const elsewhere = $derived(running && running.tool !== current && (running.tool !== null || unknown) ? running : null);
+  const elsewhere = $derived(running && running.tool !== current ? running : null);
   $effect(() => {
     const id = current;
     untrack(() => {
@@ -144,8 +132,8 @@
     {@const r = elsewhere}
     {@const s = stopText(r)}
     <div class="banner note row" role="status" data-testid="elsewhere">
-      <span class="grow">{#if r.tool}<strong>{label(r.tool)}</strong>{/if}{r.tool ? ': ' : ''}{r.text}{r.stop === 'machine.abort' ? ' runs' : ''}.{s.after ? ' ' : ''}<span class="muted">{s.after}</span></span>
-      {#if r.tool}{@const to = r.tool}<button class="btn" onclick={() => open(to)} data-testid="elsewhere-show">Show</button>{/if}
+      <span class="grow"><strong>{label(r.tool)}</strong>: {r.text}{r.stop === 'machine.abort' ? ' runs' : ''}.{s.after ? ' ' : ''}<span class="muted">{s.after}</span></span>
+      <button class="btn" onclick={() => open(r.tool)} data-testid="elsewhere-show">Show</button>
       <button class="btn danger" disabled={app.link !== 'open'} onclick={() => void app.run(r.stop, {})} data-testid="elsewhere-stop">{s.label}</button>
     </div>
   {/if}

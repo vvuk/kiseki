@@ -67,10 +67,20 @@ export function allOffBlocked(
     default:
       return 'Only while the printer is idle: no machine';
   }
-  if (running) return `Only while the printer is idle: ${running} is running`;
+  if (running) return `Only while the printer is idle: ${runningWhy(running)}`;
   if (eddySession) return 'Only while the printer is idle: an eddy calibration session is open';
   return null;
 }
+
+/** Why a control waits while the daemon runs `command`. */
+export const runningWhy = (command: string): string => `${command} is running`;
+/** Why a control waits while this page's own command is on its way. */
+export const SENDING_WHY = 'A command is being sent';
+/** Why a control waits while the nozzle is lifted off the bed. */
+export const LIFTING_WHY = 'Z is being lifted';
+/** A reason that comes and goes with every command or job: only in the
+ *  control's tooltip, never as a line in the panel. */
+export const passingWhy = (why: string | null): boolean => why === JOB_WHY || why === SENDING_WHY || why === LIFTING_WHY || why?.endsWith(' is running') === true;
 
 /** What the enable rules read of the page's connection (the `App`). */
 export interface StateSource {

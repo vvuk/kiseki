@@ -60,10 +60,11 @@
 
   // What an abort does (`Machine::abort` and the `machine.abort` /
   // `heater.calibrate` docs): every case it ends; the main ones are in
-  // its line on the panel.
+  // its tooltip.
   const ABORT_ASKS =
     'Abort the running command? A move, homing or probe under way stops and faults the machine (homing lost); a heat wait (M109/M190) ends with every heater set to 0; a heater calibration ends with its heater off; a dwell with nothing moving ends (motion queued behind it is dropped); waiting commands stay queued. The emergency stop is the reliable stop.';
-  // The actions: what each does, in one line, and whether it asks first.
+  // The actions: what each does (its tooltip; why not, when disabled), and
+  // whether it asks first.
   type Act = { key: keyof MachineReasons; method: Method; label: string; does: string; asks: string | null };
   const RECOVER: Act = { key: 'recover', method: 'machine.recover', label: 'Recover', does: 'Clears the fault once its cause is fixed; homing is needed again.', asks: null };
   const RECONNECT: Act = {
@@ -144,20 +145,13 @@
       askid={`ask-${a.key}`}
       class={primary ? 'btn sm primary' : 'btn sm'}
       disabled={why[a.key] !== null || app.isBusy(a.method)}
-      aria-describedby={why[a.key] ? (blocked ? lockId : `${uid}-${a.key}`) : `${uid}-${a.key}-does`}
+      aria-describedby={blocked ? lockId : undefined}
       title={why[a.key] ?? a.does}
       onclick={() => act(a)}
       data-testid={`machine-${a.key}`}
     >
       {#if a.key === 'recover'}<RotateCcwIcon aria-hidden="true" />{:else if a.key === 'reconnect'}<PlugIcon aria-hidden="true" />{:else if a.key === 'reload'}<FileCogIcon aria-hidden="true" />{/if}{a.label}{a.asks && prefs.confirm('machine') ? '…' : ''}
     </AskButton>
-    <!-- Disabled: the reason takes the explanation's place (in the title
-         then), so the panel does not grow when a job starts. -->
-    {#if why[a.key] && !blocked}
-      <span class="why" id={`${uid}-${a.key}`} title={a.does} data-testid={`why-${a.key}`}>{why[a.key]}</span>
-    {:else}
-      <span class="does" class:asks={a.asks !== null} id={`${uid}-${a.key}-does`}>{a.does}</span>
-    {/if}
   </div>
 {/snippet}
 
@@ -172,7 +166,7 @@
     {:else}
       <span class="pp-chip" data-testid="machine-summary">{blocked ? 'State not live' : 'No state'}</span>
     {/if}
-    <span class="hint">{daemon ? SESSION[daemon.session] ?? daemon.session : ''}{daemon?.queue_running ? ` · running ${daemon.queue_running}` : ''}{daemon?.queue_pending ? ` · ${daemon.queue_pending} waiting` : ''}</span>
+    <span class="hint">{daemon ? SESSION[daemon.session] ?? daemon.session : ''}{daemon?.queue_pending ? ` · ${daemon.queue_pending} waiting` : ''}</span>
   </div>
   {#if summary === 'faulted' && machine?.reason}<p class="fault" data-testid="machine-reason">{machine.reason}{machine.fault_released ? ' · motors released' : machine.release_in_s != null ? ` · motors released in ${timeLeft(machine.release_in_s) ?? dash}` : ''}</p>{/if}
 
@@ -388,28 +382,8 @@
   }
   .acts {
     display: flex;
-    flex-direction: column;
+    flex-wrap: wrap;
     gap: 6px;
-  }
-  .act {
-    display: grid;
-    grid-template-columns: 9.5rem minmax(0, 1fr);
-    column-gap: 10px;
-    align-items: center;
-  }
-  .act :global(.btn) {
-    justify-content: flex-start;
-  }
-  .does {
-    font-size: var(--f-sm);
-    color: var(--text-2);
-    line-height: 1.3;
-  }
-  .why {
-    font-size: var(--f-sm);
-    color: var(--text-3);
-    font-style: italic;
-    line-height: 1.3;
   }
   .more summary {
     cursor: pointer;
@@ -458,17 +432,7 @@
     min-width: calc(20ch + 8px);
   }
   @container panel (max-width: 400px) {
-    .act {
-      grid-template-columns: minmax(0, 1fr);
-      row-gap: 2px;
-    }
     .board {
-      display: none;
-    }
-    /* Narrow: the explanation stays in the button's title and its
-       description; a reason why it is disabled stays in sight, and what an
-       asking action ends. */
-    .does:not(.asks) {
       display: none;
     }
   }

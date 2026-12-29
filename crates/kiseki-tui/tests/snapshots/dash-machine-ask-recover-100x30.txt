@@ -4,9 +4,9 @@
 ╭ Machine ──────────────────────────────────── devices 1/1 ╮╭ Fans and outputs ────────────────────╮
 │ ● main btt-skr-mini-e3-v3.0                              ││ ▸ part       ░░░░░░░░░░░░░░░    0%   │
 │ machine faulted  emergency stop (api)                    ││   hotend-fan ███████████████  100%   │
-│ homed   X○ Y○ Z○  motors on/off: not served (K-896)      ││   chamber    █████▎░░░░░░░░░   35%   │
+│ homed   X○ Y○ Z○                                         ││   chamber    █████▎░░░░░░░░░   35%   │
 │ queue   idle (+0 waiting)                                ││                                      │
-│ daemon  0.1.0 · instance dd71455cfbf0c025                ││ LEDs · read-only (K-895)             │
+│ daemon  0.1.0 · instance dd71455cfbf0c025                ││ LEDs · read-only                     │
 │ latch   emergency stop latched                           ││   strip      neopixel ■■■■■■■■■■     │
 │ config                                                   ││                                      │
 │   configs/printers/ender3-skr-mini-test-fixture.kdl:231: ││                                      │

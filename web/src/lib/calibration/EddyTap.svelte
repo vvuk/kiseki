@@ -11,7 +11,7 @@
   import type { EddyCalibrationObj, EddyTap, GcodeOffsetObj, ProbeObj } from '../api/types';
   import AskButton from '../control/AskButton.svelte';
   import { Ask } from '../control/ask.svelte';
-  import { reasons, stateWhy } from '../control/controls';
+  import { passingWhy, reasons, runningWhy, SENDING_WHY, stateWhy } from '../control/controls';
   import { bedText } from '../control/homing';
   import { dash, fmt } from '../monitor/format';
   import type { EddyCalView } from './eddy.svelte';
@@ -32,10 +32,12 @@
   const HALT = stopText(TAPPING);
 
   const why = $derived(
-    !view.ready
-      ? 'Not connected, or a request is running'
+    !view.linked
+      ? 'Not connected'
+      : !view.ready
+      ? SENDING_WHY
       : (reasons(stateWhy(app), daemon?.summary ?? null).tuneLine ??
-          (daemon?.queue_running ? `${daemon.queue_running} is running` : (['gcode.run', 'eddy.sensitivity', 'eddy.sensitivity_apply', 'eddy.offset_apply'] as const).some((m) => app.isBusy(m)) ? 'A command is being sent' : null)),
+          (daemon?.queue_running ? runningWhy(daemon.queue_running) : (['gcode.run', 'eddy.sensitivity', 'eddy.sensitivity_apply', 'eddy.offset_apply'] as const).some((m) => app.isBusy(m)) ? SENDING_WHY : null)),
   );
   const homeWhy = $derived(why ?? (homed?.x && homed.y ? null : 'Home X and Y first'));
   const measureWhy = $derived(why ?? (homed?.x && homed.y && homed.z ? null : 'Home all axes first'));
@@ -97,6 +99,6 @@
     {#if tap.measured}<AskButton {ask} key="apply" text={applyText} onyes={() => send('apply')} askid="tap-ask-apply" danger={false} class="btn" data-testid="tap-apply" disabled={why !== null} title={why ?? applyText} onclick={() => ask.arm('apply', applyText)}>Use {fmt(tap.measured.recommended_hz, 0, 'Hz')}…</AskButton>{/if}
     <AskButton {ask} key="offset" text={offsetText} onyes={() => send('offset')} askid="tap-ask-offset" danger={false} class="btn" data-testid="tap-offset" disabled={why !== null} title={why ?? offsetText} onclick={() => ask.arm('offset', offsetText)}>Save Z offset…</AskButton>
   </div>
-  {#if !running && measureWhy}<p class="muted" data-testid="tap-why">{measureWhy}</p>{/if}
+  {#if !running && measureWhy && !passingWhy(measureWhy)}<p class="muted" data-testid="tap-why">{measureWhy}</p>{/if}
   {#if ask.key}<p role="status" data-testid="tap-question">{ask.target}</p>{/if}
 </section>

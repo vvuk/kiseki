@@ -825,7 +825,7 @@ pub fn stage2_variants(
         f.paste("~/prints/calibration cube (0.2mm).gcode");
     }
     v.push(("files-upload-field".into(), s));
-    // Files zoomed: the directory and what is not served.
+    // Files zoomed: the directory and the picked file.
     let mut s = on(DashFixture::Printing, Tab::Files)?;
     if let Some(b) = s.board_mut() {
         b.focus_on(PanelId::Files);

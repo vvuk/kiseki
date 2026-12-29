@@ -14,7 +14,7 @@
   import type { App } from '../shell/app.svelte';
   import AskButton from './AskButton.svelte';
   import { Ask } from './ask.svelte';
-  import { JOB_WHY, reasons, stateWhy } from './controls';
+  import { passingWhy, reasons, runningWhy, SENDING_WHY, stateWhy } from './controls';
 
   let { app, objs }: { app: App; objs: Objects } = $props();
   const uid = $props.id();
@@ -22,8 +22,8 @@
   const daemon = $derived(objs.get<DaemonObj>('daemon'));
   const why = $derived(
     reasons(stateWhy(app), daemon?.summary ?? null).move ??
-      (daemon?.queue_running ? `${daemon.queue_running} is running` : null) ??
-      (app.isBusy('machine.force_move') || app.isBusy('machine.home') ? 'A command is being sent' : null),
+      (daemon?.queue_running ? runningWhy(daemon.queue_running) : null) ??
+      (app.isBusy('machine.force_move') || app.isBusy('machine.home') ? SENDING_WHY : null),
   );
   const ask = new Ask<null>(() => text !== null && why === null);
   function lift() {
@@ -36,7 +36,7 @@
     <p role="status" data-testid="on-bed-text">{text}</p>
     <p><strong>Lift Z before you home again.</strong> The daemon may refuse only once.</p>
     <div><AskButton {ask} key="lift" text="Lift the nozzle 2 mm off the bed? Z moves up only." onyes={lift} askid="on-bed-ask" danger={false} class="btn primary big" disabled={why !== null} title={why ?? 'Z moves up only'} aria-describedby={why ? `${uid}-why` : undefined} onclick={() => ask.arm('lift', null)} data-testid="on-bed-lift">Lift Z 2 mm…</AskButton></div>
-    {#if why}<p class={why === JOB_WHY ? 'sr-only' : 'why'} id={`${uid}-why`}>{why}</p>{/if}
+    {#if why}<p class={passingWhy(why) ? 'sr-only' : 'why'} id={`${uid}-why`}>{why}</p>{/if}
   </div>
 {/if}
 

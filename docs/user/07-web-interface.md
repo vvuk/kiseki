@@ -214,9 +214,9 @@ print. A refusal appears in the panel with its reason.
 ### What is enabled when
 
 Which controls are enabled follows the printer's state. A disabled
-control says why, in a line in its panel. While a job runs there is no
-such line: hover the control, or the lock in the title bar of Toolhead
-and Bed mesh.
+control says why, in its tooltip or in a line in its panel. While a job or
+a command runs there is no such line: hover the control, or, during a job,
+the lock in the title bar of Toolhead and Bed mesh.
 
 | control | idle | printing or paused | faulted, or after a stop | not ready (no device, config error, connecting) |
 |---|---|---|---|---|
@@ -302,9 +302,7 @@ steps. Only the tools your printer has the hardware for are listed:
 The tab opens at the tool that is running something, or else at the one
 you used last. Switching tools stops nothing. When something runs in a
 tool you are not looking at, its tab carries a dot, and a line at the top
-names it, with **Show** and a button that stops it. A G-code command
-that belongs to none of the tools shows there too once it has run for a
-second.
+names it, with **Show** and a button that stops it.
 
 Some of these runs cannot be stopped without halting the printer: a bed
 mesh, **Level Z**, the load cell's delay, and the eddy probe's calibration

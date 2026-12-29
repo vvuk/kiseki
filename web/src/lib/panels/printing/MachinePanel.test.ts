@@ -68,7 +68,7 @@ describe('machine panel', () => {
     const q = await panel('machine', daemon('printing'));
     expect(q.q<HTMLButtonElement>('machine-recover')!.disabled).toBe(true);
     expect(q.q<HTMLButtonElement>('machine-recover')!.classList.contains('primary')).toBe(false);
-    expect(q.text('why-recover')).toBe('Nothing to recover: the printer is printing');
+    expect(q.q('machine-recover')!.title).toBe('Nothing to recover: the printer is printing');
   });
 
   it('Reconnect and Reload config ask first, saying what happens; Keep sends nothing', async () => {
@@ -88,6 +88,14 @@ describe('machine panel', () => {
     expect(p.actions()).toHaveLength(2);
   });
 
+  it('what an action does is its tooltip, not text on the panel; nor is the running command', async () => {
+    const p = await panel('machine', daemon('idle', { queue_running: 'gcode.run', queue_pending: 2 }));
+    expect(p.q('machine-reconnect')!.title).toMatch(/^Ends the session/);
+    expect(p.q('machine-reload')!.title).toMatch(/^Reads the config file again/);
+    expect(p.target.textContent).not.toMatch(/Ends the session|Reads the config file|gcode\.run/);
+    expect(p.target.textContent).toContain('2 waiting');
+  });
+
   it('the setting sends Reconnect at once', async () => {
     prefs.setConfirm('machine', false);
     const p = await panel('machine', daemon('faulted'));
@@ -98,8 +106,8 @@ describe('machine panel', () => {
 
   it('More: abort and clear the queue ask first; skip dwell does not; each by the queue', async () => {
     const idle = await panel('machine', daemon('idle'));
-    expect(idle.text('why-abort')).toBe('No command is running');
-    expect(idle.text('why-clear')).toBe('No command is waiting');
+    expect(idle.q('machine-abort')!.title).toBe('No command is running');
+    expect(idle.q('machine-clear')!.title).toBe('No command is waiting');
     idle.click(idle.q('machine-skip'));
     // A double click skips one dwell, not two (review note 17), even
     // when the first is answered before the second click.
@@ -124,9 +132,9 @@ describe('machine panel', () => {
     ]);
     const job = await panel('machine', daemon('printing', { queue_running: 'job.start' }));
     expect(job.q<HTMLButtonElement>('machine-abort')!.disabled).toBe(true);
-    expect(job.text('why-abort')).toMatch(/Not during a job/);
+    expect(job.q('machine-abort')!.title).toMatch(/Not during a job/);
     expect(job.q<HTMLButtonElement>('machine-reconnect')!.disabled).toBe(true);
-    expect(job.q('machine-reconnect')!.getAttribute('aria-describedby')).toBe(job.q('why-reconnect')!.id);
+    expect(job.q('machine-reconnect')!.title).toMatch(/Not during a job/);
   });
 
   it('withdraws a question when the action is no longer possible', async () => {

@@ -112,7 +112,7 @@ export function pill(link: Link, objs: Objects, live: boolean, error: string | n
       detail = objs.get<MachineObj>('machine')?.reason ?? null;
       break;
     case 'idle':
-      detail = d.queue_running ? `running ${d.queue_running}` : null;
+      detail = d.queue_running ? 'busy' : null;
       break;
   }
   return { label, detail, tone };

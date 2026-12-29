@@ -317,9 +317,7 @@ describe("what the config allows (capabilities)", () => {
     const t = p.q<HTMLButtonElement>("mesh-tilt")!;
     expect(t.disabled).toBe(true);
     expect(t.title).toBe(NO_TILT.reason);
-    expect(p.text("mesh-cap-tilt")).toBe(`Level Z: ${NO_TILT.reason}`);
-    expect(t.getAttribute("aria-describedby")).toBe(p.q("mesh-cap-tilt")!.id);
-    expect(p.q("mesh-cap-measure")).toBeNull();
+    expect(p.target.textContent).not.toContain(NO_TILT.reason);
     expect(p.q<HTMLButtonElement>("mesh-measure")!.disabled).toBe(false);
     p.click(t);
     expect(p.q("mesh-ask-tilt")).toBeNull();
@@ -336,7 +334,6 @@ describe("what the config allows (capabilities)", () => {
       ...idle,
       capabilities: caps({ z_tilt: NO_TILT, quad_gantry_level: can }),
     });
-    expect(p.q("mesh-cap-tilt")).toBeNull();
     p.click(p.q("mesh-tilt"));
     expect(p.text("mesh-ask-tilt-text")).toMatch(/level the gantry/);
     p.click(p.q("mesh-ask-tilt-yes"));
@@ -364,8 +361,8 @@ describe("what the config allows (capabilities)", () => {
       capabilities: caps({ z_tilt: NO_TILT, quad_gantry_level: NO_GANTRY }),
     });
     expect(p.q<HTMLButtonElement>("mesh-tilt")!.disabled).toBe(true);
-    expect(p.text("mesh-cap-tilt")).toBe(
-      "Level Z: no `z-tilt` or `quad-gantry-level` in the printer config",
+    expect(p.q("mesh-tilt")!.title).toBe(
+      "no `z-tilt` or `quad-gantry-level` in the printer config",
     );
   });
 
@@ -377,7 +374,7 @@ describe("what the config allows (capabilities)", () => {
   it("disables Measure with the reason, Level Z stays", async () => {
     const p = await rig({ ...idle, capabilities: caps({ bed_mesh: NO_MESH }) });
     expect(p.q<HTMLButtonElement>("mesh-measure")!.disabled).toBe(true);
-    expect(p.text("mesh-cap-measure")).toBe(`Measure mesh: ${NO_MESH.reason}`);
+    expect(p.q("mesh-measure")!.title).toBe(NO_MESH.reason);
     expect(p.q<HTMLButtonElement>("mesh-tilt")!.disabled).toBe(false);
   });
 
@@ -416,7 +413,6 @@ describe("what the config allows (capabilities)", () => {
       const p = await rig({ ...idle, capabilities: c });
       expect(p.q<HTMLButtonElement>("mesh-measure")!.disabled).toBe(false);
       expect(p.q<HTMLButtonElement>("mesh-tilt")!.disabled).toBe(false);
-      expect(p.q("mesh-cap-tilt")).toBeNull();
     }
   });
 });
@@ -576,6 +572,7 @@ describe("Measure and Level Z ask first and send one line once", () => {
     }
     flushSync();
     expect(p.actions()).toEqual([]);
+    expect(p.target.textContent).not.toContain("BED_MESH_CALIBRATE");
   });
 
   // Finding 9: Clear is refused during a job by the daemon; the page too.

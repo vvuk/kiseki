@@ -4,7 +4,7 @@
 
 //! The other printing panels: Files, Macros, Objects, Fans and outputs. The
 //! Machine panel's advanced form is in [`crate::panels`]. What the daemon
-//! does not serve is said, not made up. Daemon text (file, macro, object, fan
+//! does not serve is not made up. Daemon text (file, macro, object, fan
 //! names, descriptions) is drawn through [`crate::panel::clean`] and cut to
 //! its column by width; what is sent is the daemon's text as it came.
 
@@ -322,10 +322,6 @@ impl Panel for FilesPanel {
                     Span::styled(format!("  {} bytes", f.size), th.dim()),
                 ]));
             }
-            v.push(Line::styled(
-                "Modified time, print time, filament and thumbnail are not served (K-894).",
-                th.dim(),
-            ));
         }
         Paragraph::new(v).render(area, buf);
     }
@@ -1314,10 +1310,7 @@ impl Panel for FansPanel {
         let leds = cx.leds();
         if !leds.is_empty() {
             v.push(Line::raw(""));
-            v.push(Line::styled(
-                "LEDs · read-only (K-895)",
-                th.fg(theme::TEXT_3),
-            ));
+            v.push(Line::styled("LEDs · read-only", th.fg(theme::TEXT_3)));
             for (name, l) in leds {
                 let mut s = vec![
                     Span::raw("  "),

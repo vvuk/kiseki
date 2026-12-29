@@ -10,10 +10,10 @@
 │    │                                                                                      limit      260°                                │
 │    │                                                                                      fan link   hotend-fan (held on)                │
 │    │                                                                                                                                     │
-│    │                                                                                      History: what ks-tui has seen since it         │
-│    │                                                                                      started, one sample a second, 30 minutes kept  │
-│    │                                                                                      (the daemon serves none: K-892). No presets    │
-│    │                                            ⢀⣀⡀       ⣀⣀       ⢀⣀⣀       ⢀⣀⡀       ⣀  yet (K-891 on the daemon).                     │
+│    │                                                                                                                                     │
+│    │                                                                                                                                     │
+│    │                                                                                                                                     │
+│    │                                            ⢀⣀⡀       ⣀⣀       ⢀⣀⣀       ⢀⣀⡀       ⣀                                                 │
 │    │                                 ⠠⠤⠤⠤⠤⠤⣀⣀⡀⠤⢰⠁⠤⠉⠙⠲⠤⣀⡀⠤⡸⠤⠤⠉⠑⠢⢤⣀⠤⠤⡇⠤⠈⠉⠉⠉⠉⢣⠤⢀⠇⠤⠈⠉⠒⠤⣄⡀⠤⢰⠁                                                 │
 │    │                                      ⢰⠁ ⠈⠉⠊       ⠉⠙⠁       ⠉⠛       ⠈⠉⠊       ⠈⠙⠃                                                  │
 │    │                                      ⡇                                                                                              │

@@ -9,7 +9,7 @@
 // press, never sent again.
 import { NO_OBJECTS, type Objects, type Want } from '../api/objects';
 import type { DaemonObj, Event, FanObj, HeaterCalibrateResult, HeaterGains, HeaterLast, HeaterObj, ToolheadObj } from '../api/types';
-import { stateWhy } from '../control/controls';
+import { runningWhy, SENDING_WHY, stateWhy } from '../control/controls';
 import { parseNum, type NumResult } from '../control/numbers';
 import { describe, type App } from '../shell/app.svelte';
 import { heaterRunning, runLines } from './tools';
@@ -134,8 +134,8 @@ export class HeaterCalView {
     const d = this.objs.get<DaemonObj>('daemon');
     if (!d) return 'Waiting for the current values';
     if (d.summary !== 'idle') return `The printer is ${d.summary}: calibrating needs it idle`;
-    if (d.queue_running) return `${d.queue_running} is running`;
-    return this.pending ? 'A request is in flight' : null;
+    if (d.queue_running) return runningWhy(d.queue_running);
+    return this.pending ? SENDING_WHY : null;
   }
   /** Why the other gains cannot be used now, or null. */
   get applyWhy(): string | null {

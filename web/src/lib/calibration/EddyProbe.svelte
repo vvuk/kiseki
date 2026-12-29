@@ -9,6 +9,7 @@
   // move the nozzle down to the bed, confirm, home Z. Every step is taken
   // from the daemon's objects.
   import { clock, dash, fmt } from '../monitor/format';
+  import { passingWhy } from '../control/controls';
   import AskButton from '../control/AskButton.svelte';
   import { Ask } from '../control/ask.svelte';
   import { homeAsk, LOW_Z, RAISED_Z, sidewaysText } from '../control/homing';
@@ -86,7 +87,7 @@
           <button class="btn primary big" data-testid="start" disabled={!ok || !idle} onclick={() => view.begin()}>Start eddy sensor calibration</button>
           <AskButton {ask} key="centre" text={centreText} onyes={centre} askid="centre-ask" danger={false} class="btn" data-testid="centre" disabled={view.centreWhy !== null} title={view.centreWhy ?? 'Move X and Y to the middle of the travel; Z stays (asks first)'} onclick={() => ask.arm('centre', centreText)}>Move to centre…</AskButton>
           {#if low}<button class="btn" data-testid="raise" disabled={view.raiseWhy !== null} title={view.raiseWhy ?? undefined} onclick={() => view.raise()}>Raise Z to {RAISED_Z} mm</button>{/if}
-          {#if view.centreWhy}<span class="muted" data-testid="centre-why">{view.centreWhy}</span>{/if}
+          {#if view.centreWhy && !passingWhy(view.centreWhy)}<span class="muted" data-testid="centre-why">{view.centreWhy}</span>{/if}
         </div>
         <p class="muted" data-testid="centre-check">Before <b>Move to centre</b>: {sidewaysText(!!th?.homed.z, z)}</p>
       {/if}

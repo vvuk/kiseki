@@ -47,7 +47,7 @@ describe('pill', () => {
   });
 
   it('says what runs while idle', () => {
-    expect(pill('open', objs({ daemon: daemon('idle', { queue_running: 'G28' }) }), true).detail).toBe('running G28');
+    expect(pill('open', objs({ daemon: daemon('idle', { queue_running: 'G28' }) }), true).detail).toBe('busy');
     expect(pill('open', objs({ daemon: daemon('idle') }), true).detail).toBeNull();
   });
 

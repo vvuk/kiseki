@@ -14,7 +14,7 @@
   import AskButton from '../control/AskButton.svelte';
   import { Ask } from '../control/ask.svelte';
   import { bedText, homeAsk } from '../control/homing';
-  import { reasons, stateWhy } from '../control/controls';
+  import { passingWhy, reasons, runningWhy, SENDING_WHY, stateWhy } from '../control/controls';
   import type { App } from '../shell/app.svelte';
   import Steps from './Steps.svelte';
   import { HALTING, stopText, type Running } from './tools';
@@ -62,7 +62,7 @@
 
   const why = $derived(
     reasons(stateWhy(app), daemon?.summary ?? null).tuneLine ??
-      (daemon?.queue_running ? `${daemon.queue_running} is running` : app.isBusy('gcode.run') || app.isBusy('machine.home') || app.isBusy('machine.force_move') ? 'A command is being sent' : null),
+      (daemon?.queue_running ? runningWhy(daemon.queue_running) : app.isBusy('gcode.run') || app.isBusy('machine.home') || app.isBusy('machine.force_move') ? SENDING_WHY : null),
   );
   const delayWhy = $derived(why ?? (!zHomesOnIt ? 'Z does not home on the load cell, and the delay is measured only then' : !allHomed ? 'Home all axes first' : null));
   const pressed = $derived(app.onBed.text !== null);
@@ -112,7 +112,7 @@
     <summary>The load cell's reading</summary>
     <div class="stack">
       {@render lines()}
-      <div class="row">{#if reading}{@render stop('lc-stop')}{:else}<button class="btn" disabled={why !== null} onclick={read} data-testid="lc-read-again">{reads.length ? 'Read again' : 'Read the load cell'}</button>{/if}</div>
+      <div class="row">{#if reading}{@render stop('lc-stop')}{:else}<button class="btn" disabled={why !== null} title={why ?? undefined} onclick={read} data-testid="lc-read-again">{reads.length ? 'Read again' : 'Read the load cell'}</button>{/if}</div>
     </div>
   </details>
 {/snippet}
@@ -122,25 +122,25 @@
 {/snippet}
 
 {#snippet measureButton(label: string, primary: boolean)}
-  <AskButton {ask} key="delay" text={bedText(app, 'Measure the delay? The nozzle comes down and touches the bed several times. Nozzle cold and clean, bed clean.')} onyes={measure} askid="lc-ask" danger={false} class={primary ? 'btn primary big' : 'btn'} disabled={delayWhy !== null} aria-describedby={delayWhy ? `${uid}-why` : undefined} onclick={() => ask.arm('delay', [])} data-testid="lc-measure">{label}…</AskButton>
+  <AskButton {ask} key="delay" text={bedText(app, 'Measure the delay? The nozzle comes down and touches the bed several times. Nozzle cold and clean, bed clean.')} onyes={measure} askid="lc-ask" danger={false} class={primary ? 'btn primary big' : 'btn'} disabled={delayWhy !== null} title={delayWhy ?? undefined} aria-describedby={delayWhy && !passingWhy(delayWhy) ? `${uid}-why` : undefined} onclick={() => ask.arm('delay', [])} data-testid="lc-measure">{label}…</AskButton>
 {/snippet}
 
 {#snippet homeButton(axes: string[], label: string, cls: string)}
-  <AskButton {ask} key="home" text={homeAsk(app, axes)} onyes={homeAnyway} askid="lc-ask-home" class={cls} disabled={why !== null} onclick={() => home(axes)} data-testid={axes.length || step === 4 ? 'lc-home-z' : 'lc-home'}>{label}</AskButton>
+  <AskButton {ask} key="home" text={homeAsk(app, axes)} onyes={homeAnyway} askid="lc-ask-home" class={cls} disabled={why !== null} title={why ?? undefined} onclick={() => home(axes)} data-testid={axes.length || step === 4 ? 'lc-home-z' : 'lc-home'}>{label}</AskButton>
 {/snippet}
 
 <Steps titles={TITLES} current={step} running={measuring} done={[badRead ? 'failed' : reads.length ? null : false, allHomed || (measured && !rehomed) ? null : 'open', measured ? 'saved and in force' : null]}>
   {#if step < 4 && delay?.error && !measuring}<p class="banner warn" role="status" data-testid="lc-error">The delay was not measured: {delay.error}</p>{/if}
   {#if step === 1}
     {@render lines()}
-    {#if why && !reading}<p class="muted" id={`${uid}-why`} data-testid="lc-why">{why}</p>{/if}
+    {#if why && !passingWhy(why)}<p class="muted" id={`${uid}-why`} data-testid="lc-why">{why}</p>{/if}
     <div class="row">
-      {#if reading}{@render stop('lc-stop')}{:else}<button class="btn primary big" disabled={why !== null} onclick={read} data-testid="lc-read-first">{reads.length ? 'Read again' : 'Read the load cell'}</button>{/if}
+      {#if reading}{@render stop('lc-stop')}{:else}<button class="btn primary big" disabled={why !== null} title={why ?? undefined} onclick={read} data-testid="lc-read-first">{reads.length ? 'Read again' : 'Read the load cell'}</button>{/if}
       {@render homeButton([], badRead ? 'Home all anyway' : 'Skip: home all', 'btn')}
     </div>
   {:else if step === 2}
     <p>With a cold, clean nozzle and a clean bed: the nozzle finds the bed by touching it.</p>
-    {#if why && !reading}<p class="muted" data-testid="lc-why">{why}</p>{/if}
+    {#if why && !passingWhy(why)}<p class="muted" data-testid="lc-why">{why}</p>{/if}
     <div class="row">{@render homeButton([], pressed ? 'Home all…' : 'Home all', pressed ? 'btn big' : 'btn big primary')}</div>
     {#if measured}{@render result()}{/if}
     {@render check()}
@@ -151,20 +151,20 @@
       <p class="muted" data-testid="lc-stop-after">{HALT.after}</p>
     {:else}
       <p>The reading arrives a little after the force it measures. Measuring that delay makes every height more exact. The nozzle touches the bed several times: have it cold and clean, and the bed clean.</p>
-      {#if delayWhy}<p class="muted" id={`${uid}-why`} data-testid="lc-why">{delayWhy}</p>{/if}
+      {#if delayWhy && !passingWhy(delayWhy)}<p class="muted" id={`${uid}-why`} data-testid="lc-why">{delayWhy}</p>{/if}
       <div class="row">{@render measureButton('Measure the delay', !pressed)}</div>
       {@render check()}
     {/if}
   {:else}
     <pre class="out" data-testid="lc-result">{delay?.output.join('\n')}</pre>
     {#if homed?.z}
-      {#if daemon?.queue_running}<p data-testid="lc-other">Z is homed. Another command runs now.</p>{:else}<p data-testid="lc-done">Done: Z is homed with the delay in force.</p>{/if}
-      {#if delayWhy}<p class="muted" id={`${uid}-why`} data-testid="lc-why">{delayWhy}</p>{/if}
+      <p data-testid="lc-done">Done: Z is homed with the delay in force.</p>
+      {#if delayWhy && !passingWhy(delayWhy)}<p class="muted" id={`${uid}-why`} data-testid="lc-why">{delayWhy}</p>{/if}
       <p class="muted">Measuring again touches the bed several times: nozzle cold and clean, bed clean.</p>
       <div class="row">{@render measureButton('Measure again', false)}</div>
     {:else}
       <p>The delay changed, so Z is no longer homed.</p>
-      {#if why && !reading}<p class="muted" data-testid="lc-why">{why}</p>{/if}
+      {#if why && !passingWhy(why)}<p class="muted" data-testid="lc-why">{why}</p>{/if}
       <div class="row">{@render homeButton(homed?.x && homed.y ? ['z'] : [], `${homed?.x && homed.y ? 'Home Z' : 'Home all'}${pressed ? '…' : ''}`, pressed ? 'btn big' : 'btn big primary')}</div>
     {/if}
     {@render check()}

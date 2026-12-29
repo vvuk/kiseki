@@ -717,7 +717,7 @@ pub fn format_mesh_clear(had: bool, before: Option<kiseki_machine::MeshReadout>)
     }
     match before {
         Some(r) if (r.motor_z - r.logical_z).abs() > 1e-6 => format!(
-            "bed-mesh: cleared; the motors stay put, so logical Z is now {:.4} (was {:.4} with the mesh)",
+            "bed-mesh: cleared; logical Z is now {:.4} (was {:.4} with the mesh)",
             r.motor_z, r.logical_z
         ),
         _ => "bed-mesh: cleared".into(),

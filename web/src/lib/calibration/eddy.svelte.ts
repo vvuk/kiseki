@@ -17,6 +17,7 @@
 //
 // It runs on the app's one connection (`App`): its wants join the app's
 // subscription while the page is open.
+import { SENDING_WHY } from '../control/controls';
 import { ApiFailure, apiProblem, type ApiClient, type Link } from '../api/client';
 import { NO_OBJECTS, type ObjectStore, type Objects, type Want } from '../api/objects';
 import type { DaemonObj, EddyAcceptResult, ConfigObj, EddyCalibrationObj, Hello, MachineObj, Method, Methods, ToolheadObj } from '../api/types';
@@ -156,7 +157,8 @@ export class EddyCalView {
   /** Why Move to centre cannot be pressed (null: it can). Z stays. */
   get centreWhy(): string | null {
     const th = this.toolhead;
-    if (!this.ready) return 'Not connected, or a request is running';
+    if (!this.linked) return 'Not connected';
+    if (!this.ready) return SENDING_WHY;
     // The jog is relative to the position shown: only from current values.
     if (!this.live) return 'The values are not live';
     if (this.daemon?.summary !== 'idle') return `The daemon is ${this.daemon?.summary ?? 'not known'}: moves need it idle`;
@@ -178,7 +180,8 @@ export class EddyCalView {
   /** Why Z cannot be raised to a safe height (null: it can). */
   get raiseWhy(): string | null {
     const th = this.toolhead;
-    if (!this.ready) return 'Not connected, or a request is running';
+    if (!this.linked) return 'Not connected';
+    if (!this.ready) return SENDING_WHY;
     if (!this.live) return 'The values are not live';
     if (this.daemon?.summary !== 'idle') return `The daemon is ${this.daemon?.summary ?? 'not known'}: moves need it idle`;
     if (!th?.homed.z || th.live_position.z == null) return 'Z is not homed';

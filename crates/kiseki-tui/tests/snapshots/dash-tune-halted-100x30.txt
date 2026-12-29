@@ -9,9 +9,9 @@
 │                                                ││ 100│         ⢀⣀⢀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀ │
 │ Minus is closer to the bed. A job sets speed   ││ 50 │         ⠐⠚⠉⠒⠒⠒⠒⠒⠒⠒⠋⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉ │
 │ and flow to 100 % when it starts and ends.     ││    └────────────────────────────────────────── │
-│ Pressure advance in force is not served        ││  -4m                                       now │
-│ (K-893): set it on the console line,           ││ set target: The machine is faulted: Recover    │
-│ `:SET_PRESSURE_ADVANCE ADVANCE=0.04` (idle     ││ first (Machine panel or the banner)…           │
+│                                                ││  -4m                                       now │
+│                                                ││ set target: The machine is faulted: Recover    │
+│                                                ││ first (Machine panel or the banner)…           │
 │  ↑↓  row   ←→  Z offset −/+   [ ]  Z step      ││  ↑↓  heater   t  set target   o  all off…      │
 ╰────────────────────────────────────────────────╯╰────────────────────────────────────────────────╯
 ╭ Fans and outputs ──────────────────────────────╮╭ Objects ───────────────────────────────────────╮
@@ -19,7 +19,7 @@
 │   hotend-fan ████████████████████████  100%  … ││                                                │
 │   chamber    ████████▍░░░░░░░░░░░░░░░   35%  … ││                                                │
 │                                                ││                                                │
-│ LEDs · read-only (K-895)                       ││                                                │
+│ LEDs · read-only                               ││                                                │
 │   strip      neopixel ■■■■■■■■■■               ││                                                │
 │                                                ││                                                │
 │                                                ││                                                │

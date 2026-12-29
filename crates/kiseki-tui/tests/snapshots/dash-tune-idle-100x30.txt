@@ -8,10 +8,10 @@
 │                                                ││ 100│                                           │
 │ Minus is closer to the bed. A job sets speed   ││    │             ⣀⣀⣀⣀⣀⣀      ⣀⣀⣀⣀⣀⣀      ⣀⣀⣀⣀⣀ │
 │ and flow to 100 % when it starts and ends.     ││ 50 │⠈⠉⠉⢀⡤⠒⠋⠉⠉⠉⠉⠉⠉⠁⠉⠉⠉⠉⠈⠉⠉⠉⠉⠉⠉⣀⣀⣀⣀⣀⣀⠉⠉⠉⠉⠉⠉⣀⣀⣀⣀⣀ │
-│ Pressure advance in force is not served        ││    │⢀⠤⠒⠁⠤⠤⠤⠤⠤⠤⠤⠒⠒⠒⠒⠒⠒⠒⠉⠉⠉⠉⠉⠉⠉⠁                 │
-│ (K-893): set it on the console line,           ││ 0  │                                           │
-│ `:SET_PRESSURE_ADVANCE ADVANCE=0.04` (idle     ││    └────────────────────────────────────────── │
-│ only).                                         ││  -2m                                       now │
+│                                                ││    │⢀⠤⠒⠁⠤⠤⠤⠤⠤⠤⠤⠒⠒⠒⠒⠒⠒⠒⠉⠉⠉⠉⠉⠉⠉⠁                 │
+│                                                ││ 0  │                                           │
+│                                                ││    └────────────────────────────────────────── │
+│                                                ││  -2m                                       now │
 │  ↑↓  row   ←→  Z offset −/+   [ ]  Z step      ││  ↑↓  heater   t  set target   o  all off…      │
 ╰────────────────────────────────────────────────╯╰────────────────────────────────────────────────╯
 ╭ Fans and outputs ──────────────────────────────╮╭ Objects ───────────────────────────────────────╮
@@ -19,7 +19,7 @@
 │   hotend-fan ████████████████████████  100%  … ││                                                │
 │   chamber    ████████▍░░░░░░░░░░░░░░░   35%  … ││                                                │
 │                                                ││                                                │
-│ LEDs · read-only (K-895)                       ││                                                │
+│ LEDs · read-only                               ││                                                │
 │   strip      neopixel ■■■■■■■■■■               ││                                                │
 │                                                ││                                                │
 │                                                ││                                                │

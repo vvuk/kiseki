@@ -733,23 +733,23 @@ describe('what a press can start', () => {
     expect(await at(run('gcode.run'), 'BED_MESH_CALIBRATE')).toEqual(['bed-mesh', HALTS]);
     expect(await at(run('gcode.run'), 'Z_TILT_ADJUST')).toEqual(['bed-mesh', HALTS]);
     expect(await at(run('gcode.run'), 'QUAD_GANTRY_LEVEL TOLERANCE=0.05')).toEqual(['bed-mesh', HALTS]);
-    expect(await at(run('gcode.run'))).toEqual([null, 'Stop (may halt the printer)']);
     expect(await at({ 'calibration.eddy': eddy({ session: session('sweeping') }) })).toEqual(['eddy-probe', HALTS]);
     expect(await at({ 'calibration.eddy': eddy({ session: session() }) })).toEqual(['eddy-probe', 'Abort']);
   });
 
-  it('a line of another client that is not known: named after a second, with its stop', async () => {
-    const p = await page();
-    await p.set({ daemon: daemon({ queue_running: 'gcode.run' }) });
-    expect(p.q('elsewhere')).toBeNull();
-    await new Promise((r) => setTimeout(r, 1050));
-    flushSync();
-    expect(p.text('elsewhere')).toContain('A G-code command runs.');
-    expect(p.q('elsewhere-show')).toBeNull();
-    p.click(p.q('elsewhere-stop'));
-    expect(p.sent('machine.abort').length).toBe(1);
-    await p.set({ daemon: daemon() });
-    expect(p.q('elsewhere')).toBeNull();
+  it('a G-code line of no tool says nothing on any tool; the reason is a tooltip', async () => {
+    const button = { heaters: 'heater-next', 'load-cell': 'lc-read-first', 'bed-mesh': 'mesh-home', 'input-shaper': 'home-x' };
+    for (const [id, b] of Object.entries(button)) {
+      location.hash = `#/calibrate?section=${id}`;
+      const p = await page({ 'probes.nozzle': LOAD_CELL, toolhead: toolhead(false) });
+      await p.set({ daemon: daemon({ queue_running: 'gcode.run' }) });
+      expect(runningTool(p.app.objs, { events: [], console: [], lines: [] })).toBeNull();
+      expect(p.q('elsewhere'), id).toBeNull();
+      expect(p.q('calibration')!.textContent, id).not.toMatch(/gcode\.run|G-code command/);
+      // Choosing a heater starts nothing: it waits for nothing.
+      if (id !== 'heaters') expect(p.q(b)!.title, id).toBe('gcode.run is running');
+      cleanup();
+    }
   });
 });
 
@@ -784,9 +784,9 @@ describe('load cell: what counts as a result', () => {
     homedZ(p, 70);
     await p.set({ toolhead: toolhead(true) });
     expect(p.q('lc-done')).not.toBeNull();
-    // Something else runs: not "Done".
+    // Something else runs: the line does not come and go with it.
     await p.set({ daemon: daemon({ queue_running: 'gcode.run' }) });
-    expect(p.q('lc-done')).toBeNull();
+    expect(p.q('lc-done')).not.toBeNull();
     await p.set({ daemon: daemon(), toolhead: toolhead(false) });
     expect(p.step()).toBe('Step 2 of 4: Home all axes');
     expect(p.q('lc-result')!.closest('details')!.open).toBe(false);

@@ -5,7 +5,7 @@
 //! The Dashboard's panels:
 //! Job, Temperatures, Toolhead, Live tune, Console and Machine, each with
 //! its basic and zoomed form and its key table (the enable rules of
-//! [`crate::rules`]). What the daemon does not serve is said, not made up.
+//! [`crate::rules`]). What the daemon does not serve is not made up.
 
 use crate::ask::{Question, Target};
 use crate::field::{Field, FieldUse};
@@ -179,11 +179,6 @@ impl Panel for JobPanel {
                                 .as_ref()
                                 .map_or(String::new(), |o| format!(", printing {o}"))
                         ))],
-                    ));
-                    v.push(Line::styled(
-                        "The running job's heater holds and output are not served (K-900); they \
-                         show in the last job's report once it ends.",
-                        th.dim(),
                     ));
                 }
             }
@@ -630,12 +625,9 @@ impl Panel for TempsPanel {
                 );
                 if cx.hist.series.is_empty() {
                     if rest.height > 0 {
-                        Paragraph::new(Line::styled(
-                            "the chart starts when ks-tui does (the daemon keeps no history: K-892)",
-                            th.dim(),
-                        ))
-                        .wrap(Wrap { trim: false })
-                        .render(rest, buf);
+                        Paragraph::new(Line::styled("the chart starts when ks-tui does", th.dim()))
+                            .wrap(Wrap { trim: false })
+                            .render(rest, buf);
                     }
                 } else {
                     // What has been seen, up to 10 minutes, whole minutes.
@@ -693,13 +685,6 @@ impl Panel for TempsPanel {
                         })],
                     ));
                 }
-                v.push(Line::raw(""));
-                v.push(Line::styled(
-                    "History: what ks-tui has seen since it started, one sample a second, \
-                     30 minutes kept (the daemon serves none: K-892). No presets yet (K-891 \
-                     on the daemon).",
-                    th.dim(),
-                ));
                 Paragraph::new(v)
                     .wrap(Wrap { trim: false })
                     .render(cols[1], buf);
@@ -925,11 +910,6 @@ impl Panel for ToolheadPanel {
                     ));
                 }
             }
-            v.push(Line::styled(
-                "Per-axis home, the endstops and extrude are on the Machine and Tune \
-                 tabs; whether the motors are enabled is not served (K-896).",
-                th.dim(),
-            ));
         }
         let map_w = if area.width >= 38 {
             area.width.saturating_sub(25).min(40)
@@ -1336,11 +1316,6 @@ impl Panel for TunePanel {
                  and ends.",
                 th.dim(),
             ));
-            v.push(Line::styled(
-                "Pressure advance in force is not served (K-893): set it on the console line, \
-                 `:SET_PRESSURE_ADVANCE ADVANCE=0.04` (idle only).",
-                th.dim(),
-            ));
         }
         Paragraph::new(v)
             .wrap(Wrap { trim: false })
@@ -1618,7 +1593,7 @@ fn act_why(cx: &Cx, k: char) -> Option<String> {
     }
 }
 
-fn homed_line(cx: &Cx, full: bool) -> Line<'static> {
+fn homed_line(cx: &Cx) -> Line<'static> {
     let th = cx.th;
     let mut s = vec![Span::styled("homed   ", th.fg(theme::TEXT_3))];
     match homed(cx) {
@@ -1631,9 +1606,6 @@ fn homed_line(cx: &Cx, full: bool) -> Line<'static> {
             }
         }
         None => s.push(Span::styled("—", th.dim())),
-    }
-    if full {
-        s.push(Span::styled(" motors on/off: not served (K-896)", th.dim()));
     }
     Line::from(s)
 }
@@ -1721,7 +1693,7 @@ impl Panel for MachinePanel {
             }
             v.push(Line::from(s));
         }
-        v.push(homed_line(cx, view == View::Zoomed));
+        v.push(homed_line(cx));
         if let Some(d) = cx.m.and_then(|m| m.daemon()) {
             v.push(Line::from(vec![
                 Span::styled("queue   ", th.fg(theme::TEXT_3)),

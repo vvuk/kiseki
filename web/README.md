@@ -234,8 +234,10 @@ A running job is the exception: its reason (`JOB_WHY`) is only in the
 controls' tooltips, for screen readers and, in a panel whose every
 action it locks (Toolhead, Bed mesh), on the lock in the title bar
 (`LockMark.svelte`). So is All off in Temperatures: its reason is only
-in its tooltip and for screen readers, as a line that comes and goes
-with every short command would move the panel.
+in its tooltip and for screen readers. A command that is running or being
+sent (`passingWhy`), what the config rules out in Bed mesh, and the
+reasons of Machine's actions are only in the tooltips too: a line that
+comes and goes with every short command would move the panel.
 Disabled controls are drawn in the third text tone on a dashed border
 (legible, about 4.8:1), not faded. `reasons()` in `control/controls.ts`
 is the one table; `stateWhy()` there gates every panel on a live state:
@@ -315,8 +317,8 @@ The other panels there have the same style:
   panel says so). Advanced: hidden macros, descriptions, the line before
   it is sent.
 - `MachinePanel.svelte`: the summary and session in words, the fault
-  reason, the devices (board, link), the homed axes; the actions with a
-  line each saying what they do (or, when disabled, why): Recover (the
+  reason, the devices (board, link), the homed axes; the actions, each
+  with a tooltip saying what it does (or, when disabled, why): Recover (the
   main action while faulted), Reconnect, Reload config, and under
   "More" Abort, Clear queue, Skip dwell. Reconnect, Reload, Abort and
   Clear queue ask first. Advanced: the config file and its messages,
@@ -448,8 +450,8 @@ where the config has that: `levelZ`) ask first (`Ask`)
 and need X, Y and Z homed (Home all offered; the daemon turns
 released motors on when it homes); they and Clear wait while the daemon runs a long
 command (`queue_running`: another client's mesh, tilt or homing);
-each is disabled, with the daemon's reason shown, when the config rules
-it out (`capabilities.bed_mesh`, `z_tilt`, `quad_gantry_level`: `control/capabilities.ts`);
+each is disabled, with the daemon's reason as its tooltip, when the config
+rules it out (`capabilities.bed_mesh`, `z_tilt`, `quad_gantry_level`: `control/capabilities.ts`);
 advanced: the points table, Clear mesh (`BED_MESH_CLEAR`,
 does not ask; refused during a job like the daemon), the correction now.
 Figures wrap rather than end in "…".
@@ -472,8 +474,8 @@ is it alone with fit rows, 8). It shows one tool at a time:
   as `gcode.run`. Which line it is comes from `App.lines` (sent by this
   page, not answered yet), else from the `bed-mesh`, `z-tilt` and
   `quad-gantry-level` progress events. Another client's load cell command,
-  or a mesh before its first progress, has no tool: it shows as "A G-code
-  command" after a second. `Running.halts` says whether its stop halts the
+  or a mesh before its first progress, has no tool and is
+  not shown. `Running.halts` says whether its stop halts the
   machine; `stopText` is the one text of every such stop button.
 - The tool that opens: the address's (`?section=heaters`, `eddy-probe`,
   `load-cell`, `bed-mesh`, `input-shaper`; `resonance` is the input
@@ -724,7 +726,7 @@ a version 2 document migrated (its Dashboard as stored, the Monitor and
 Calibrate tabs added). `confirm-check.mjs` asks Bed mesh's Measure (homed, idle) and Level Z
 (where the config has z-tilt or quad-gantry-level; on the test fixture,
 which has neither, it
-checks that the button is disabled with its reason shown), and its minimum-size title pass reads every type
+checks that the button is disabled with its reason as tooltip), and its minimum-size title pass reads every type
 from the registry, the monitor types, Bed mesh, Input shaper and
 Calibration included.
 

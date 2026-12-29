@@ -7,6 +7,7 @@
 <!-- Calibrating a heater: heater and method, target, the run, the result.
      The steps and the requests are `HeaterCalView`'s. -->
 <script lang="ts">
+  import { passingWhy } from '../control/controls';
   import AskButton from '../control/AskButton.svelte';
   import { Ask } from '../control/ask.svelte';
   import { fmt } from '../monitor/format';
@@ -102,9 +103,9 @@
             </select></label>
         {/if}
       </div>
-      {#if goWhy}<p class="warn-text" id={`${uid}-why`} data-testid="heater-why">{goWhy}</p>{/if}
+      {#if goWhy && !passingWhy(goWhy)}<p class="warn-text" id={`${uid}-why`} data-testid="heater-why">{goWhy}</p>{/if}
       <div class="row">
-        <AskButton {ask} key="go" text={question} onyes={go} askid="heater-ask" danger={false} class="btn primary big" disabled={goWhy !== null} aria-describedby={goWhy ? `${uid}-why` : undefined} onclick={() => ask.arm('go', question)} data-testid="heater-start">Calibrate {h}…</AskButton>
+        <AskButton {ask} key="go" text={question} onyes={go} askid="heater-ask" danger={false} class="btn primary big" disabled={goWhy !== null} title={goWhy ?? undefined} aria-describedby={goWhy && !passingWhy(goWhy) ? `${uid}-why` : undefined} onclick={() => ask.arm('go', question)} data-testid="heater-start">Calibrate {h}…</AskButton>
         <button class="btn" onclick={() => (view.form = 1)} data-testid="heater-back">Back</button>
       </div>
       <p class="muted" data-testid="heater-what">It heats up at once and takes several minutes.{view.method === 'model' && view.fan ? ` Fan ${view.fan} runs at full for a part of it.` : ''}</p>
@@ -167,7 +168,7 @@
               <span class="muted grow" id={`${uid}-${g.id}`}>{g.what}: {gainsText(g.id === 'standard' ? r.pid.gains : r.pid.ziegler_nichols)}</span>
             </div>
           {/each}
-          <p class="muted">Saved at once.{view.applyWhy ? ` ${view.applyWhy}.` : ''}</p>
+          <p class="muted">Saved at once.{view.applyWhy && !passingWhy(view.applyWhy) ? ` ${view.applyWhy}.` : ''}</p>
         </div>
       {/if}
     {/if}
