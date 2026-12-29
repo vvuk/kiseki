@@ -196,8 +196,11 @@ the accent for the main action, the heater colours):
   with a message, when a target is above its heater's `max_target`),
   All off (idle only, its reason in the tooltip). Advanced: the chart (`TempChart.svelte`, uPlot,
   loaded on demand), its span (2 min, 10 min, 1 h, the job) and legend
-  rows that hide and show series (both in the panel's options), each
-  heater's control kind and limit, the presets' editor. The chart's
+  rows that hide and show series (both in the panel's options), every
+  fan (`FanRow.svelte`, shared with `FansPanel`), each
+  heater's control kind and limit, the presets' editor. The chart draws
+  the fans' duties muted behind the temperatures on a 0..100 % scale;
+  hovering it shows every value, a heater's as "now / target". The chart's
   history (`heat-history.svelte.ts`) is sampled every second from the
   object store from the moment the page opened (`App.svelte` starts it)
   and, once, the monitor's backlog in front of it (the feed's

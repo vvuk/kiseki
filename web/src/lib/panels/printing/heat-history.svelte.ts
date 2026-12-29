@@ -5,12 +5,12 @@
 // The Temperatures chart's history. Two sources:
 //
 // - the page's own record: every second from the moment the page opened,
-//   each heater's temperature and target and each sensor's temperature,
-//   read from the app's object store (`start`, from `App.svelte`); a
+//   each heater's temperature and target, each sensor's temperature and
+//   each fan's duty, read from the app's object store (`start`, from `App.svelte`); a
 //   second without live values is a gap;
 // - the monitor's history, once, when a chart first asks (`backfill`):
 //   the feed's WebSocket opened for its backlog only (its hello names the
-//   heaters, then two snapshots per `EVERY_S` seconds for up to two
+//   heaters and fans, then two snapshots per `EVERY_S` seconds for up to two
 //   hours), closed at `backlog_end`. With telemetry off (`404`) or the
 //   feed unavailable, `telemetry` says why and the chart draws from when
 //   the page opened.
@@ -27,14 +27,15 @@
    arrays and maps on purpose (thousands of points); the chart redraws on
    `version`, which moves on every change. */
 import { NO_OBJECTS, type Objects, type Want } from '../../api/objects';
-import type { HeaterObj, SensorObj } from '../../api/types';
+import type { FanObj, HeaterObj, SensorObj } from '../../api/types';
 import type { App } from '../../shell/app.svelte';
 import { MONITOR_WS_PATH, probeFeed, type ProbeFetch } from '../../monitor/feed';
+import { fanRunning } from '../../telemetry/fan';
 import { parseRecord } from '../../telemetry/parse';
 import type { Snapshot } from '../../telemetry/types';
 
 /** What the record reads (the shell already follows the heaters). */
-export const HISTORY_WANT: Want = { 'heaters.*': ['temp', 'target'], 'sensors.*': ['temp'] };
+export const HISTORY_WANT: Want = { 'heaters.*': ['temp', 'target'], 'sensors.*': ['temp'], 'fans.*': ['duty'] };
 /** One sample per this many seconds. */
 export const SAMPLE_S = 1;
 /** Kept: two hours. */
@@ -42,14 +43,17 @@ export const KEEP_S = 2 * 3600;
 /** The backlog's thinning: two snapshots per this many seconds. */
 export const EVERY_S = 2;
 
-/** One series: a heater's `temp` or `target`, a sensor's `temp`. */
+/** One series: a heater's `temp` or `target`, a sensor's `temp` (°C), a
+ *  fan's `duty` (the duty it runs at, 0..100 %). */
 export interface Track {
-  /** `heater` or `sensor`. */
-  kind: 'heater' | 'sensor';
+  kind: 'heater' | 'sensor' | 'fan';
   name: string;
-  field: 'temp' | 'target';
+  field: 'temp' | 'target' | 'duty';
 }
 export const trackKey = (t: Track) => `${t.kind}:${t.name}:${t.field}`;
+
+/** A series' name for people: a fan says so, unless its name does. */
+export const trackLabel = (t: Pick<Track, 'kind' | 'name'>) => (t.kind === 'fan' && !/fan/i.test(t.name) ? `${t.name} fan` : t.name);
 
 /** Where the history before this page comes from. */
 export type Telemetry = { state: 'unasked' } | { state: 'loading' } | { state: 'done'; from: number | null } | { state: 'off'; why: string };
@@ -130,6 +134,10 @@ export class HeatHistory {
       v.set(trackKey({ kind: 'sensor', name, field: 'temp' }), value.temp);
       this.see({ kind: 'sensor', name, field: 'temp' });
     }
+    for (const { name, value } of objs.members<FanObj>('fans')) {
+      v.set(trackKey({ kind: 'fan', name, field: 'duty' }), value.duty == null ? null : value.duty * 100);
+      this.see({ kind: 'fan', name, field: 'duty' });
+    }
     this.push(this.nowS(), v);
     this.trim();
     this.version++;
@@ -160,7 +168,8 @@ export class HeatHistory {
   backfill(): void {
     if (this.telemetry.state !== 'unasked') return;
     this.telemetry = { state: 'loading' };
-    let names: string[] | null = null;
+    let names: string[] = [];
+    let fans: string[] = [];
     const snaps: Snapshot[] = [];
     let done = false;
     let ws: FeedSocket | undefined;
@@ -188,13 +197,16 @@ export class HeatHistory {
       if (done || typeof e.data !== 'string') return;
       const r = parseRecord(e.data);
       if (!r) return;
-      if (r.type === 'hello') names = r.heaters;
+      if (r.type === 'hello') {
+        names = r.heaters;
+        fans = r.fans ?? [];
+      }
       else if (r.type === 'snap') snaps.push(r);
       else if (r.type === 'backlog_end') {
         done = true;
         clearTimeout(timer);
         sock.close();
-        this.merge(names ?? [], snaps);
+        this.merge(names, snaps, fans);
       }
     };
     sock.onclose = () => void fail();
@@ -203,9 +215,9 @@ export class HeatHistory {
 
   /** Put the feed's snapshots older than the page's first sample in
    *  front of the record. */
-  merge(names: string[], snaps: Snapshot[]): void {
+  merge(names: string[], snaps: Snapshot[], fans: string[] = []): void {
     const newest = snaps.at(-1);
-    if (!newest || !names.length) {
+    if (!newest || (!names.length && !fans.length)) {
       this.telemetry = { state: 'done', from: null };
       return;
     }
@@ -216,6 +228,7 @@ export class HeatHistory {
       this.see({ kind: 'heater', name: n, field: 'temp' });
       this.see({ kind: 'heater', name: n, field: 'target' });
     }
+    for (const n of fans) this.see({ kind: 'fan', name: n, field: 'duty' });
     const t = older.map((s) => s.t_s + shift);
     const add = new Map<string, (number | null)[]>();
     for (const k of this.cols.keys()) add.set(k, new Array<number | null>(t.length).fill(null));
@@ -225,6 +238,10 @@ export class HeatHistory {
         if (!h) return;
         add.get(trackKey({ kind: 'heater', name: n, field: 'temp' }))![i] = h.temp_c;
         add.get(trackKey({ kind: 'heater', name: n, field: 'target' }))![i] = h.target_c;
+      });
+      fans.forEach((n, j) => {
+        const f = s.fans?.[j];
+        if (f) add.get(trackKey({ kind: 'fan', name: n, field: 'duty' }))![i] = fanRunning(f) * 100;
       });
     });
     this.t = [...t, ...this.t];

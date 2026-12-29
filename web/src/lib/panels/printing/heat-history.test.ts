@@ -14,6 +14,7 @@ function objs(over: Record<string, unknown> = {}) {
   const v = new Map<string, Record<string, unknown>>([
     ['heaters.bed', { ...ALL['heaters.bed'], ...over }],
     ['sensors.chamber', ALL['sensors.chamber']],
+    ['fans.part', { ...ALL['fans.part'], duty: 0.4 }],
   ]);
   return new Objects(1, 1, v as never, [...v.keys()], true);
 }
@@ -31,7 +32,7 @@ class Sock implements FeedSocket {
   }
 }
 
-const snap = (t: number, temp: number, target: number) => ({ type: 'snap', seq: t, t_s: t, heaters: [{ temp_c: temp, target_c: target, duty: 0 }] });
+const snap = (t: number, temp: number, target: number) => ({ type: 'snap', seq: t, t_s: t, heaters: [{ temp_c: temp, target_c: target, duty: 0 }], fans: [{ duty: 0.25, set_duty: 0.25, forced: false }] });
 
 describe('heat history', () => {
   it('samples the heaters and sensors, one column per series, and keeps two hours', () => {
@@ -44,7 +45,8 @@ describe('heat history', () => {
     expect(h.cols.get(trackKey({ kind: 'heater', name: 'bed', field: 'temp' }))).toEqual([59.8, 61]);
     expect(h.cols.get(trackKey({ kind: 'heater', name: 'bed', field: 'target' }))).toEqual([60, 70]);
     expect(h.cols.get(trackKey({ kind: 'sensor', name: 'chamber', field: 'temp' }))).toEqual([31, 31]);
-    expect(h.tracks.map(trackKey)).toEqual(['heater:bed:temp', 'heater:bed:target', 'sensor:chamber:temp']);
+    expect(h.tracks.map(trackKey)).toEqual(['heater:bed:temp', 'heater:bed:target', 'sensor:chamber:temp', 'fan:part:duty']);
+    expect(h.cols.get('fan:part:duty')).toEqual([40, 40]);
     now += KEEP_S + 1;
     h.sample(objs());
     expect(h.t).toEqual([now]);
@@ -61,7 +63,7 @@ describe('heat history', () => {
     expect(url).toMatch(/\/monitor\/ws\?full_s=0&every_s=2&cap=7200$/);
     expect(h.telemetry).toEqual({ state: 'loading' });
     sock.push({ type: 'monitor', mode: 'live', status: 'ok', ended: false, session: 1, dropped: 0 });
-    sock.push({ type: 'hello', heaters: ['bed'], format: 1 });
+    sock.push({ type: 'hello', heaters: ['bed'], fans: ['part'], format: 1 });
     // t_s 100..120: the newest (120) is "now" (5010): 100 -> 4990.
     for (const t of [100, 105, 110, 120]) sock.push(snap(t, t / 2, 60));
     sock.push({ type: 'backlog_end' });
@@ -70,6 +72,7 @@ describe('heat history', () => {
     expect(h.t).toEqual([4990, 4995, 5000]);
     expect(h.cols.get('heater:bed:temp')).toEqual([50, 52.5, 59.8]);
     expect(h.cols.get('sensor:chamber:temp')).toEqual([null, null, 31]);
+    expect(h.cols.get('fan:part:duty')).toEqual([25, 25, 40]);
     expect(h.telemetry).toEqual({ state: 'done', from: 4990 });
     // Once per page.
     h.backfill();

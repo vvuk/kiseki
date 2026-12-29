@@ -10,11 +10,12 @@
   // Enter or its Set button, Off), the sensors read-only, the preheat
   // presets and All heaters off (idle only, the reason in its title).
   // Advanced: the chart (loaded on demand) with its span and a legend
-  // whose rows hide and show their series, each heater's control kind
-  // and limit, and the presets' editor. Options: `span` and `hidden`.
+  // whose rows hide and show their series, every fan (`FanRow`: a slider,
+  // or its rule), each heater's control kind and limit, and the presets' editor. Options: `span` and `hidden`.
   import { untrack } from 'svelte';
   import { allOffBlocked, reasons, stateWhy } from '../../control/controls';
   import { parseNum, targetSpec, TARGET_MAX_UNKNOWN } from '../../control/numbers';
+  import FanRow from './FanRow.svelte';
   import LockLine from './LockLine.svelte';
   import AskButton from '../../control/AskButton.svelte';
   import { Ask } from '../../control/ask.svelte';
@@ -24,8 +25,8 @@
   import { heaterColor, heaterKinds, toolheadHeaters } from '../../shell/status';
   import Aside from '../Aside.svelte';
   import type { PanelProps } from '../types';
-  import type { DaemonObj, EddyCalibrationObj, HeaterObj, JobObj, SensorObj, Summary } from '../../api/types';
-  import { heatHistory, trackKey, type Track } from './heat-history.svelte';
+  import type { DaemonObj, EddyCalibrationObj, FanObj, HeaterObj, JobObj, SensorObj, Summary } from '../../api/types';
+  import { heatHistory, trackKey, trackLabel, type Track } from './heat-history.svelte';
   import { presets as presetStore, PRESET_NAME_MAX, PRESETS_MAX, presetsWhy, type Preset } from './presets.svelte';
 
   let { app, objs, view, options, setOptions, size }: PanelProps = $props();
@@ -43,6 +44,7 @@
   const allOffId = $derived(`${uid}-alloff`);
   const heaters = $derived(objs.members<HeaterObj>('heaters'));
   const sensors = $derived(objs.members<SensorObj>('sensors'));
+  const fans = $derived(objs.members<FanObj>('fans'));
   const names = $derived(heaters.map((h) => h.name));
   // The toolheads' heaters: the extruder colour and the presets' hotend
   // targets (by relation, never by name).
@@ -162,22 +164,26 @@
   // Every series of the record (heaters seen before a reconnect too).
   const legend = $derived.by(() => {
     void heatHistory.tracks;
-    const seen: { kind: Track['kind']; name: string; color: string }[] = [];
+    const seen: { kind: Track['kind']; name: string; id: string; color: string }[] = [];
     const add = (kind: Track['kind'], name: string) => {
       if (seen.some((s) => s.kind === kind && s.name === name)) return;
-      seen.push({ kind, name, color: heaterColor(name, seen.length, hotends, kinds) });
+      // `id`: the name in `hidden`; a fan may share a heater's name.
+      const fan = kind === 'fan';
+      seen.push({ kind, name, id: fan ? `fan:${name}` : name, color: fan ? `var(--ser-${(seen.length + 2) % 8})` : heaterColor(name, seen.length, hotends, kinds) });
     };
     for (const h of heaters) add('heater', h.name);
     for (const s of sensors) add('sensor', s.name);
-    for (const t of heatHistory.tracks) add(t.kind, t.name);
+    for (const t of heatHistory.tracks) if (t.kind !== 'fan') add(t.kind, t.name);
+    for (const f of fans) add('fan', f.name);
+    for (const t of heatHistory.tracks) if (t.kind === 'fan') add(t.kind, t.name);
     return seen;
   });
   const chartTracks = $derived(
     legend.flatMap((l) =>
-      (l.kind === 'heater' ? (['temp', 'target'] as const) : (['temp'] as const)).map((field) => ({ track: { kind: l.kind, name: l.name, field }, color: l.color })),
+      (l.kind === 'heater' ? (['temp', 'target'] as const) : l.kind === 'fan' ? (['duty'] as const) : (['temp'] as const)).map((field) => ({ track: { kind: l.kind, name: l.name, field }, id: l.id, color: l.color })),
     ),
   );
-  const hiddenKeys = $derived(chartTracks.filter((c) => hidden.includes(c.track.name)).map((c) => trackKey(c.track)));
+  const hiddenKeys = $derived(chartTracks.filter((c) => hidden.includes(c.id)).map((c) => trackKey(c.track)));
   // The chart needs room: at least 6 rows of the grid (one row of 88 px
   // by default) in the advanced view, where a lower panel says so; the
   // basic view's small chart (no axes) takes the height the table and the
@@ -186,7 +192,10 @@
   // (Or its body at least 540 px high: a tab with taller rows, stage 4.)
   const chartFits = $derived(size.h >= 6 || size.h === 0 || size.px.h >= 540);
   const rows = $derived(heaters.length + sensors.length);
-  const chartH = $derived(size.px.h ? Math.max(130, Math.min(320, Math.floor(size.px.h - 32 - 30 - 40 * rows - 80 - 34 * heaters.length - 44 - 40))) : 130);
+  // The fans' section: its heading, a row each, and the "Held on" line of
+  // one linked to a heater (always, so the chart keeps its height).
+  const fansH = $derived(fans.length ? 45 + fans.reduce((h, f) => h + (f.value.heater ? 82 : 56), 0) : 0);
+  const chartH = $derived(size.px.h ? Math.max(130, Math.min(320, Math.floor(size.px.h - 32 - 30 - 40 * rows - 80 - 34 * heaters.length - fansH - 44 - 40))) : 130);
   const miniRoom = $derived(size.px.h ? Math.min(260, Math.floor(size.px.h - 32 - 30 - 40 * rows - 44 - 20)) : 100);
   // No small chart in the top bar's popover (`popover` option).
   const miniFits = $derived(miniRoom >= 70 && options.popover !== true);
@@ -368,8 +377,9 @@
       {/if}
       <div class="row wrap legend" role="group" aria-label="Series shown">
         {#each legend as l (l.kind + l.name)}
-          <button class="lg" aria-pressed={!hidden.includes(l.name)} title={hidden.includes(l.name) ? `Show ${l.name}` : `Hide ${l.name}`} onclick={() => toggle(l.name)} data-testid={`legend-${l.name}`}>
-            <i style:background={l.color}></i>{l.name}
+          {@const label = trackLabel(l)}
+          <button class="lg" aria-pressed={!hidden.includes(l.id)} title={hidden.includes(l.id) ? `Show ${label}` : `Hide ${label}`} onclick={() => toggle(l.id)} data-testid={`legend-${l.id}`}>
+            <i style:background={l.color}></i>{label}
           </button>
         {/each}
         <span class="grow"></span>
@@ -381,6 +391,12 @@
       </div>
       <p class="hint" data-testid="chart-source">{sourceLine}</p>
     </div>
+    {#if fans.length}
+      <div class="sect" data-testid="temps-fans">
+        <span class="lbl">Fans</span>
+        {#each fans as { name, value: f } (name)}<FanRow {app} {name} fan={f} why={why.heat} {lockId} />{/each}
+      </div>
+    {/if}
     {#if heaters.length}
       <dl class="kv">
         {#each heaters as { name, value: h } (name)}

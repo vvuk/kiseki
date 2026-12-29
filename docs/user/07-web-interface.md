@@ -135,9 +135,9 @@ has these nine:
 
 Most panels have a **Basic** and an **Advanced** view, switched in the
 panel's header. The advanced view adds what is needed less often: the
-temperature chart, pressure advance and speed limits in Live tune,
-homing one axis and the endstops in Toolhead, the device counters in
-Machine, and so on.
+temperature chart's scales and the fans in Temperatures, pressure advance
+and speed limits in Live tune, homing one axis and the endstops in
+Toolhead, the device counters in Machine, and so on.
 
 The panel library has more: **Fans and outputs**, **Events**, **Bed
 mesh**, **Input shaper**, **Camera** ([A camera](#a-camera)), the Monitor tab's
@@ -189,6 +189,14 @@ A fan driven by a `with-motors` or `cool` rule shows its rule instead of
 a slider. On a touch screen every slider is locked against a stray
 touch: tap the lock beside it to use it. It locks again 5 s after you
 let go.
+
+The chart in the Temperatures panel draws each heater's temperature as a
+solid line and its target as a dashed one. The fans are fainter, behind
+the temperatures, from 0 to 100%; the advanced view has their scale on
+the right. Point at the chart to read every temperature and fan speed at
+that moment; a heater that is on shows its target too, as `230.5 /
+260.0°`. In the advanced view, click a name below the chart to hide or
+show it; the fans' sliders are under it.
 
 ### Excluding an object
 

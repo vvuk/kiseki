@@ -206,6 +206,21 @@ describe('Temperatures panel', () => {
     // Control kind and limit per heater.
     expect(p.target.textContent).toContain('model · limit 120°');
   });
+
+  it('has a row per fan in the advanced view only: a slider set by hand, or its rule', async () => {
+    const free = { ...(ALL['fans.part'] as object), rule: null, forced: false, duty: 0.4 };
+    const over = { ...idle, 'fans.part': free, 'fans.case': { ...free, rule: 'with-motors' } } as never;
+    const p = await panel('temperatures', over, 'advanced');
+    expect(p.text('fan-part')).toContain('40%');
+    expect(p.q('fan-part-slider')).not.toBeNull();
+    expect(p.q('fan-case-slider')).toBeNull();
+    expect(p.text('fan-case-rule')).toContain('with-motors');
+    // Its legend entry is its own, not that of a heater of the same name.
+    p.click(p.q('legend-fan:part'));
+    expect(p.options.at(-1)).toEqual({ hidden: ['fan:part'] });
+    cleanup();
+    expect((await panel('temperatures', over)).q('temps-fans')).toBeNull();
+  });
 });
 
 describe('Temperatures panel: fixes of the review (K-845)', () => {

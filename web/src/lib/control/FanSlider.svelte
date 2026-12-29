@@ -4,8 +4,8 @@
   file, You can obtain one at https://mozilla.org/MPL/2.0/.
 -->
 
-<!-- The duty control of one fan (Fans and outputs): a fan set by its
-     config rule (`with-motors`, `cool`) shows the rule and has no slider;
+<!-- The duty control of one fan (Fans and outputs, Temperatures): a
+     fan set by its config rule (`with-motors`, `cool`) shows the rule and has no slider;
      any other fan gets a ReleaseSlider (0..100 % in steps of 5) sending
      `fan.set` on release only. The thumb shows the fan's duty (while
      `forced`, the held duty). -->

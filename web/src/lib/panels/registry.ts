@@ -165,11 +165,12 @@ export const PANELS: PanelDef[] = [
       daemon: null,
       "heaters.*": null,
       "sensors.*": null,
+      "fans.*": null,
       "toolheads.*": ["heater"],
       job: ["state", "elapsed_s", "paused_s"],
       "calibration.eddy": ["session"],
     },
-    "Heaters and sensors: targets, presets, all off; the chart",
+    "Heaters and sensors: targets, presets, all off; the chart, fans",
   ),
   def2(
     "livetune",
