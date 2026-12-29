@@ -121,8 +121,8 @@ is decided, and [`fw/README.md`](fw/README.md) describes the firmware.
 
 ## Building from source
 
-Building needs stable Rust 1.95 or newer, and on x86_64 Linux the `mold`
-linker. From the repository root:
+Building needs stable Rust 1.95 or newer (1.99 for firmware), and on x86_64
+Linux the `mold` linker. From the repository root:
 
 ```sh
 cargo build --release -p kiseki-printer -p kiseki-cli -p kiseki-tui -p kiseki-device

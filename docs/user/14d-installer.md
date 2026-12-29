@@ -189,7 +189,7 @@ installer skips the service with a warning.
 ### Rust
 
 After that, the installer checks what a firmware build on this computer needs
-([below](#rust-for-firmware-builds)): `rustup`, Rust 1.95 or newer, the
+([below](#rust-for-firmware-builds)): `rustup`, Rust 1.99 or newer, the
 three firmware targets and `llvm-tools`. It checks the toolchain `ks-fw`
 will build with, which is the one `cargo` picks in the package's `fw/`
 directory: your default toolchain unless an override says otherwise.
@@ -214,7 +214,7 @@ Rust documentation, `clippy` and `rustfmt`: a firmware build needs none of
 them. A `rustup` it installs keeps that profile for the toolchains you add
 later. `rustup component add rust-docs clippy rustfmt` adds them.
 
-An active toolchain older than 1.95 that an update does not bring
+An active toolchain older than 1.99 that an update does not bring
 forward, such as a pinned `1.85.0` or an old dated nightly, is only
 reported, with the commands to switch to stable. When `cargo` is in
 `~/.cargo/bin` but not on the shell's `PATH`, the installer says so:
@@ -332,7 +332,7 @@ A package for a computer unpacks to a directory `kiseki/`:
 
 To build firmware on a computer you need:
 
-* Rust from `rustup`, stable 1.95 or newer;
+* Rust from `rustup`, stable 1.99 or newer;
 * a C toolchain for the host (`apt install build-essential`, or your
   distribution's `gcc`);
 * the three firmware targets and the LLVM tools:

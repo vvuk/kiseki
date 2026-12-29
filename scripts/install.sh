@@ -368,7 +368,9 @@ EOF
 
 # What a firmware build on this computer needs
 # (docs/user/14d-installer.md, "Rust for firmware builds").
-RUST_MIN=1.95
+# 1.99 is the first with LLVM 23: with LLVM 22 the Sovol Zero toolhead image
+# fails its size budget or its stack frame check.
+RUST_MIN=1.99
 RUST_TARGETS="thumbv6m-none-eabi thumbv7em-none-eabihf thumbv7m-none-eabi"
 
 # version_ge A B: dotted version A is B or newer.

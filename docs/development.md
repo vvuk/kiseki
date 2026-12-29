@@ -9,7 +9,7 @@ with `mold` (set in `.cargo/config.toml`), so `mold` must be on your
 
 | to | you need |
 |---|---|
-| build firmware | the Rust targets `thumbv6m-none-eabi` (STM32G0, RP2040), `thumbv7em-none-eabihf` (STM32H723, STM32H743, STM32H750) and `thumbv7m-none-eabi` (STM32F103) |
+| build firmware | stable Rust 1.99 or newer, and the Rust targets `thumbv6m-none-eabi` (STM32G0, RP2040), `thumbv7em-none-eabihf` (STM32H723, STM32H743, STM32H750) and `thumbv7m-none-eabi` (STM32F103) |
 | make a `.bin` file to flash by hand | `arm-none-eabi-objcopy`, `llvm-objcopy` or `rust-objcopy` |
 | run the checks | also the Rust target `x86_64-pc-windows-gnu`: the host lint compiles `ks-fw` for Windows |
 | build the web interface | Node 22 |

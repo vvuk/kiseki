@@ -90,7 +90,7 @@ chmod +x "$work/rustbin/cc"
 STABLE=stable-x86_64-unknown-linux-gnu
 rust_all() {
     echo "$STABLE" >"$work/rust/active"
-    echo 1.95.0 >"$work/rust/version"
+    echo 1.99.0 >"$work/rust/version"
     printf '%s\n' thumbv6m-none-eabi thumbv7em-none-eabihf thumbv7m-none-eabi x86_64-unknown-linux-gnu >"$work/rust/targets"
     echo llvm-tools-x86_64-unknown-linux-gnu >"$work/rust/components"
     rm -f "$work/rust/fail"
@@ -557,11 +557,11 @@ KISEKI_RUST=yes KISEKI_DIR=$work/r3 KISEKI_VERSION=v1 run
 check "Rust: yes: only the missing target added" \
     'grep -qx "rustup target add --toolchain $STABLE thumbv7m-none-eabi" "$work/rust.log" && ! grep -q "component add\|update\|toolchain install" "$work/rust.log" && grep -q "Rust for firmware builds is installed (toolchain $STABLE)" "$work/out" && ! grep -q "not on PATH" "$work/out"'
 rust_all
-echo 1.90.0 >"$work/rust/version"
+echo 1.98.0 >"$work/rust/version"
 sed -i '/llvm-tools/d' "$work/rust/components"
 KISEKI_YES=1 KISEKI_DIR=$work/r4 KISEKI_VERSION=v1 run
 check "Rust: KISEKI_YES=1, stable too old: updated (said so), llvm-tools added, no target" \
-    'grep -q "Rust 1.95 or newer ($STABLE is 1.90.0)" "$work/out" && grep -qx "rustup update $STABLE" "$work/rust.log" && grep -qx "rustup component add --toolchain $STABLE llvm-tools" "$work/rust.log" && ! grep -q "target add" "$work/rust.log"'
+    'grep -q "Rust 1.99 or newer ($STABLE is 1.98.0)" "$work/out" && grep -qx "rustup update $STABLE" "$work/rust.log" && grep -qx "rustup component add --toolchain $STABLE llvm-tools" "$work/rust.log" && ! grep -q "target add" "$work/rust.log"'
 rust_all
 sed -i '/thumbv6m/d' "$work/rust/targets"
 touch "$work/rust/fail"
@@ -573,7 +573,7 @@ rm -f "$work/rust/fail"
 # The toolchain ks-fw builds with is not stable.
 rust_all
 echo nightly-x86_64-unknown-linux-gnu >"$work/rust/active"
-echo 1.97.0 >"$work/rust/version"
+echo 1.101.0 >"$work/rust/version"
 sed -i '/thumbv7em/d' "$work/rust/targets"
 KISEKI_RUST=yes KISEKI_DIR=$work/r5n KISEKI_VERSION=v1 run
 check "Rust: a recent nightly is the active toolchain: the target added to it, named" \
@@ -582,13 +582,13 @@ rust_all
 echo 1.85.0-x86_64-unknown-linux-gnu >"$work/rust/active"
 echo 1.85.0 >"$work/rust/version"
 KISEKI_RUST=yes KISEKI_DIR=$work/r5p KISEKI_VERSION=v1 run && ok=1 || ok=
-check "Rust: a pinned toolchain older than 1.95: said, with the commands, nothing installed, exit 0" \
-    '[ -n "$ok" ] && grep -q "toolchain, 1.85.0-x86_64-unknown-linux-gnu, is older than 1.95" "$work/out" && grep -q "switch to stable (rustup default stable" "$work/out" && grep -q "rustup target add --toolchain stable thumbv6m" "$work/out" && ! grep -q "update\| add \|default" "$work/rust.log"'
+check "Rust: a pinned toolchain older than 1.99: said, with the commands, nothing installed, exit 0" \
+    '[ -n "$ok" ] && grep -q "toolchain, 1.85.0-x86_64-unknown-linux-gnu, is older than 1.99" "$work/out" && grep -q "switch to stable (rustup default stable" "$work/out" && grep -q "rustup target add --toolchain stable thumbv6m" "$work/out" && ! grep -q "update\| add \|default" "$work/rust.log"'
 rust_all
 : >"$work/rust/active"
 KISEKI_RUST=yes KISEKI_DIR=$work/r5d KISEKI_VERSION=v1 run
 check "Rust: rustup with no active toolchain: rustup default stable, then the rest on it" \
-    'grep -q "^      Rust 1.95 or newer (stable)$" "$work/out" && grep -qx "rustup toolchain install --profile minimal stable" "$work/rust.log" && grep -qx "rustup default stable" "$work/rust.log" && grep -qx "rustup target add --toolchain $STABLE thumbv6m-none-eabi thumbv7em-none-eabihf thumbv7m-none-eabi" "$work/rust.log"'
+    'grep -q "^      Rust 1.99 or newer (stable)$" "$work/out" && grep -qx "rustup toolchain install --profile minimal stable" "$work/rust.log" && grep -qx "rustup default stable" "$work/rust.log" && grep -qx "rustup target add --toolchain $STABLE thumbv6m-none-eabi thumbv7em-none-eabihf thumbv7m-none-eabi" "$work/rust.log"'
 rust_all
 echo beta-x86_64-unknown-linux-gnu >"$work/rust/active"
 : >"$work/rust/version"
@@ -681,7 +681,7 @@ rust_all
 : >"$work/rust/active"
 KISEKI_RUST=no KISEKI_DIR=$work/r6 KISEKI_VERSION=v1 norust run
 check "no rustup, answer no: all of it named, the note, no download" \
-    '[ "$(grep -A6 "Missing:" "$work/out" | sed 1d | tr -s " " | tr -d "\n")" = " rustup Rust 1.95 or newer (stable) the target thumbv6m-none-eabi the target thumbv7em-none-eabihf the target thumbv7m-none-eabi the llvm-tools component" ] && [ "$(grep -c "This is optional" "$work/out")" = 1 ] && ! grep -q "sh.rustup.rs\|rustup-init" "$work/rust.log" && ! grep -q "C compiler" "$work/out"'
+    '[ "$(grep -A6 "Missing:" "$work/out" | sed 1d | tr -s " " | tr -d "\n")" = " rustup Rust 1.99 or newer (stable) the target thumbv6m-none-eabi the target thumbv7em-none-eabihf the target thumbv7m-none-eabi the llvm-tools component" ] && [ "$(grep -c "This is optional" "$work/out")" = 1 ] && ! grep -q "sh.rustup.rs\|rustup-init" "$work/rust.log" && ! grep -q "C compiler" "$work/out"'
 KISEKI_DIR=$work/r7 KISEKI_VERSION=v1 norust run
 check "no rustup, no tty: the note once, no question, exit 0" \
     '[ "$(grep -c "This is optional" "$work/out")" = 1 ] && ! grep -q "\[y/N\]" "$work/out" && ! grep -q "rustup-init" "$work/rust.log"'
