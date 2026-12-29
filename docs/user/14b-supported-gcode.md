@@ -27,7 +27,7 @@ therefore releases every motor, not only X.
 | command | parameters | effect |
 |---|---|---|
 | `G0`, `G1` | `X` `Y` `Z` `E` (mm), `F` (mm/min) | A straight move. `F` stays in effect and starts at 3000; it must be above 0. On a move with only `E`, `F` is the filament speed. Refused if an axis it moves is not homed or the target is outside the axis limits. |
-| `G2`, `G3` | as `G1`, plus `I` `J` or `R` (mm) | An arc; see [Arcs](#arcs). |
+| `G2`, `G3` | as `G1`, plus `I` `J` or `R` (mm), `P1` | An arc; see [Arcs](#arcs). |
 | `G4` | `P` (ms) or `S` (s) | Dwell, at most 3600 s. Given both, they add up. |
 | `G28` | `X` `Y` `Z` | Home the named axes, or all three. Turns released motors on first, waits for queued moves and resets the `G92` offsets. See [Homing](#homing). |
 | `G90`, `G91` | | Absolute or relative X, Y, Z. `G91` also makes E relative. |
@@ -53,7 +53,9 @@ above. Give the centre in one of two ways:
   a negative `R` the longer one.
 
 `X`, `Y`, `E` and `F` work as on `G1`. `E` is spread evenly along the
-arc, and a `Z` word makes a helix. Kiseki cuts the arc into straight
+arc, and a `Z` word makes a helix. `P`, the number of turns, can only be
+1, which is the same as leaving it out; OrcaSlicer writes `P1` on its
+spiral lifts. Kiseki cuts the arc into straight
 moves within 0.01 mm of the true arc. Arc fitting in a slicer therefore
 makes files smaller, but prints no smoother.
 

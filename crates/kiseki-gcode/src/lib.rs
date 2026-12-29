@@ -13,7 +13,7 @@
 //! | G-code | meaning | machine call |
 //! |---|---|---|
 //! | `G0`/`G1 [X] [Y] [Z] [E] [F]` | straight move (G0 = G1; F mm/min, modal; E-only: F is the filament speed) | `queue_move` |
-//! | `G2`/`G3 [X] [Y] [Z] [E] [F] I J \| R` | arc in the XY plane, clockwise / counter-clockwise (centre offset I/J from the start, or radius R; Z: helix); cut into chords within [`arc::CHORD_TOLERANCE`], each queued as a G1 | `queue_move` per chord |
+//! | `G2`/`G3 [X] [Y] [Z] [E] [F] I J \| R` | arc in the XY plane, clockwise / counter-clockwise (centre offset I/J from the start, or radius R; Z: helix; P1, one turn, is accepted); cut into chords within [`arc::CHORD_TOLERANCE`], each queued as a G1 | `queue_move` per chord |
 //! | `G4 P<ms>` / `G4 S<s>` | dwell in print time (the toolhead stops) | `queue_dwell` |
 //! | `G17` | XY plane for arcs (the only one; `G18`/`G19` are refused) | none |
 //! | `G21` | millimetres (the only unit) | none |
@@ -2070,7 +2070,7 @@ fn parse_classic(body: &str) -> Result<Option<Command>, String> {
             Command::Move { xyz, e, feed }
         }
         "G2" | "G3" => {
-            only("XYZEFIJR")?;
+            only("XYZEFIJRP")?;
             let mut ij: [Option<f64>; 2] = [None; 2];
             let mut r = None;
             let mut axes = Vec::new();
@@ -2079,6 +2079,15 @@ fn parse_classic(body: &str) -> Result<Option<Command>, String> {
                     'I' => ij[0] = Some(num(*l, v)?),
                     'J' => ij[1] = Some(num(*l, v)?),
                     'R' => r = Some(num(*l, v)?),
+                    // The number of turns. One is the arc itself, and
+                    // OrcaSlicer writes it on every spiral lift
+                    // (`G3 Z.6 I1.2 J0 P1`); more are another path.
+                    'P' => {
+                        let turns = num(*l, v)?;
+                        if turns != 1.0 {
+                            return Err(format!("{cmd}: only one turn (P1), not P{turns}"));
+                        }
+                    }
                     _ => axes.push((*l, v.clone())),
                 }
             }
@@ -5028,7 +5037,16 @@ mod tests {
                 clockwise: false,
             })
         );
+        // P1, one turn, is the arc without it: OrcaSlicer's spiral lift.
+        assert_eq!(
+            parse_line("G3 Z.85 I-.913 J-.805 P1  F60000").unwrap(),
+            parse_line("G3 Z.85 I-.913 J-.805 F60000").unwrap()
+        );
         for (bad, want) in [
+            ("G3 Z1 I1 P2", "only one turn (P1), not P2"),
+            ("G3 Z1 I1 P0", "only one turn (P1), not P0"),
+            ("G3 Z1 I1 P", "P needs a number"),
+            ("G3 Z1 P1", "needs the centre"),
             ("G2 X1 Y1", "needs the centre"),
             ("G2 X1 I1 R1", "not both"),
             ("G2 X1 R0", "zero radius"),
