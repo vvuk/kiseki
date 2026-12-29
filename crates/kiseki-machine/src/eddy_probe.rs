@@ -482,6 +482,10 @@ pub struct EddyProbeSessionInfo {
     pub calibration: Result<FreqMap, String>,
     /// The correction in force since a homing tap.
     pub correction: Option<crate::EddyCorrection>,
+    /// The settings of the tap; `None`: the probe has no `tap` block.
+    pub tap: Option<kiseki_config::eddy_tap::TapConfig>,
+    /// The tap of the last homing of Z, if that was by tap.
+    pub tap_homed: Option<crate::TapPoint>,
     /// `None`: no session; `Some(z_known)`: a session is open (Z was
     /// homed when it started).
     pub session: Option<bool>,
@@ -967,6 +971,8 @@ impl Inner {
                 .clone()
                 .ok_or_else(|| p.problem.clone().unwrap_or_else(|| "not calibrated".into())),
             correction: self.eddy_correction(),
+            tap: p.cfg.tap,
+            tap_homed: self.tap_homed.clone(),
             session: p.session.map(|s| s.z_known),
         })
     }

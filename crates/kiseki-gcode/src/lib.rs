@@ -3771,6 +3771,24 @@ impl Interpreter {
         }
     }
 
+    /// Save the live Z offset in the tap's `adjust`
+    /// ([`Machine::save_tap_offset`]) and take it off the live one. The
+    /// G-code position stays, and so does the nozzle's height at it.
+    pub fn save_tap_offset(
+        &mut self,
+        m: &Machine,
+    ) -> Result<kiseki_machine::SavedOffset, MachineError> {
+        m.wait_idle()?;
+        let z = self.gcode_offset.get()[2];
+        let r = m.save_tap_offset(z)?;
+        self.gcode_offset.take_z(z);
+        if r.shifted {
+            // Z's reference took the offset over, applied by a move or not.
+            self.offset_applied[2] -= z;
+        }
+        Ok(r)
+    }
+
     /// `SET_GCODE_OFFSET MOVE=1`: queue a move of just the offset change
     /// not yet applied (machine-frame delta, current feed; the planner caps
     /// it by the axis limits).

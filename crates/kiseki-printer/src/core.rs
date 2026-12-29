@@ -3555,6 +3555,7 @@ fn is_abortable(method: &str) -> bool {
             | "machine.force_move"
             | "machine.jog"
             | "eddy.accept"
+            | "eddy.sensitivity"
             | "heater.calibrate"
             | "resonance.measure"
             | "accel.record"
@@ -3774,6 +3775,9 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
         call @ (Call::ResonanceMeasure(_)
         | Call::ResonanceApply(_)
         | Call::HeaterApply(_)
+        | Call::EddySensitivity
+        | Call::EddySensitivityApply
+        | Call::EddyOffsetApply
         | Call::AccelRecord(_)) => {
             let summary = s.quick_summary();
             if matches!(summary, Summary::Printing | Summary::Paused) {
@@ -5830,11 +5834,23 @@ impl CommandThread {
             Call::GcodeRun(p) => Some(format!("gcode.run `{}`", p.line)),
             Call::GcodeBatch(p) => Some(format!("gcode.batch of {} lines", p.lines.len())),
             Call::MachineDisable => Some("machine.disable: the motors were released".into()),
-            Call::EddyStatus | Call::EddyStart | Call::EddyAccept(_) | Call::EddyAbort => None,
+            Call::EddyStatus
+            | Call::EddyStart
+            | Call::EddyAccept(_)
+            | Call::EddyAbort
+            | Call::EddySensitivity
+            | Call::EddySensitivityApply
+            | Call::EddyOffsetApply => None,
             _ => Some(method.to_string()),
         };
         match call {
-            call @ (Call::EddyStatus | Call::EddyStart | Call::EddyAccept(_) | Call::EddyAbort) => {
+            call @ (Call::EddyStatus
+            | Call::EddyStart
+            | Call::EddyAccept(_)
+            | Call::EddyAbort
+            | Call::EddySensitivity
+            | Call::EddySensitivityApply
+            | Call::EddyOffsetApply) => {
                 let r = self.eddy(&m, client, call);
                 s.refresh(true, Some(client));
                 s.respond(client, Some(id), r);
@@ -6140,6 +6156,27 @@ impl CommandThread {
         }
     }
 
+    /// The answer after a setting of the tap was saved.
+    fn saved_tap(
+        &mut self,
+        m: &Machine,
+        value: f64,
+        file: &std::path::Path,
+        what: String,
+        more: Vec<String>,
+    ) -> Result<Value, ApiError> {
+        self.take_saved(m);
+        let line = format!("tap: {what} in force now and saved to {}", file.display());
+        self.s.event(Level::Info, line.clone());
+        let mut output = vec![line];
+        output.extend(more);
+        to_value(&kiseki_api::EddySavedResult {
+            value,
+            file: file.display().to_string(),
+            output,
+        })
+    }
+
     /// The `eddy.*` methods.
     fn eddy(&mut self, m: &Arc<Machine>, client: ClientId, call: Call) -> Result<Value, ApiError> {
         let s = self.s.clone();
@@ -6199,6 +6236,10 @@ impl CommandThread {
                         "  corrected by the homing tap: {c} (measured heights only)"
                     ));
                 }
+                let info = m.eddy_probe_session().ok_or_else(|| {
+                    ApiError::new(ErrorCode::Refused, "the config has no `eddy probe`")
+                })?;
+                output.extend(eddy::tap_lines(&lock(&s.eddy).state(&info)));
                 let mut reading_error = None;
                 match &st.reading {
                     Some(Ok(r)) => {
@@ -6230,9 +6271,6 @@ impl CommandThread {
                     }
                     None => (None, None),
                 };
-                let info = m.eddy_probe_session().ok_or_else(|| {
-                    ApiError::new(ErrorCode::Refused, "the config has no `eddy probe`")
-                })?;
                 let eddy = lock(&s.eddy).state(&info);
                 to_value(&kiseki_api::EddyStatusResult {
                     eddy,
@@ -6381,6 +6419,63 @@ impl CommandThread {
                         Err(merr(&err))
                     }
                 }
+            }
+            Call::EddySensitivity => {
+                let r = m
+                    .measure_tap_sensitivity(&mut |e| {
+                        if s.queue.lock().aborted {
+                            m.abort();
+                        }
+                        s.progress_event(
+                            "eddy-sensitivity",
+                            &format!("descent {} of at most {}", e.index, e.total),
+                        );
+                    })
+                    .map_err(|e| merr(&e))?;
+                let f = eddy::sensitivity(&r);
+                let output = vec![
+                    format!(
+                        "sensitivity {} to {} Hz fires at the bed in each of {} touches and never in {} descents above it",
+                        f.lowest_hz, f.highest_hz, f.touches, f.above_bed
+                    ),
+                    format!(
+                        "recommended: {} Hz, which fires {:.3} mm past the contact (at most {:.3} mm; the stop comes on top); in force: {} Hz",
+                        f.recommended_hz, f.press_mm, f.press_max_mm, r.in_force
+                    ),
+                ];
+                lock(&s.eddy).measured = Some(f.clone());
+                s.event(
+                    Level::Info,
+                    format!("eddy.sensitivity: {}", output.join("; ")),
+                );
+                to_value(&kiseki_api::EddySensitivityResult {
+                    measured: f,
+                    output,
+                })
+            }
+            Call::EddySensitivityApply => {
+                let hz = lock(&s.eddy)
+                    .measured
+                    .as_ref()
+                    .map(|f| f.recommended_hz)
+                    .ok_or_else(|| {
+                        ApiError::new(
+                            ErrorCode::Refused,
+                            format!("{method}: no measured sensitivity (eddy.sensitivity first)"),
+                        )
+                    })?;
+                let file = m.save_tap_sensitivity(hz).map_err(|e| merr(&e))?;
+                self.saved_tap(m, hz, &file, format!("sensitivity {hz} Hz"), Vec::new())
+            }
+            Call::EddyOffsetApply => {
+                let r = self.it.save_tap_offset(m).map_err(|e| merr(&e))?;
+                let what = format!("adjust {:.4} mm (before: {:.4} mm)", r.adjust.1, r.adjust.0);
+                let more = if r.shifted {
+                    "the live Z offset is 0 and Z counts from the new zero already: the nozzle's height for a G-code Z is unchanged"
+                } else {
+                    "the live Z offset is 0; home Z by tap before printing (HOME_AXIS Z METHOD=tap)"
+                };
+                self.saved_tap(m, r.adjust.1, &r.file, what, vec![more.into()])
             }
             Call::EddyAbort => {
                 m.eddy_probe_calibrate_abort();
@@ -7094,6 +7189,9 @@ impl CommandThread {
         }
         for (a, n) in held.axes.iter_mut().zip(&now.axes) {
             a.input_shaper = n.input_shaper;
+        }
+        if let (Some(h), Some(n)) = (&mut held.eddy_probe, &now.eddy_probe) {
+            h.tap = n.tap;
         }
     }
 

@@ -991,6 +991,21 @@ pub enum Call {
     /// `eddy.abort` -> [`EddyAbortResult`]: close the session without a
     /// result.
     EddyAbort,
+    /// `eddy.sensitivity` -> [`EddySensitivityResult`]: measure which
+    /// `sensitivity` of the tap fits the coil, with descents to the bed and
+    /// above it (about two minutes; progress as `progress` events,
+    /// `eddy-sensitivity`). X, Y and Z homed. Saves nothing. Refused while a
+    /// job prints or is paused.
+    EddySensitivity,
+    /// `eddy.sensitivity_apply` -> [`EddySavedResult`]: use the recommended
+    /// value of the last `eddy.sensitivity` from now on and save it in the
+    /// saved data. Refused while a job prints or is paused.
+    EddySensitivityApply,
+    /// `eddy.offset_apply` -> [`EddySavedResult`]: save the live Z offset in
+    /// the tap's `adjust` and set it to 0, with the nozzle's height for a
+    /// G-code Z unchanged. Refused unless Z was last homed by tap, and while
+    /// a job prints or is paused.
+    EddyOffsetApply,
     /// `machine.endstops` -> [`EndstopsResult`]: every endstop's level and
     /// whether it counts as triggered, read now (no motion).
     MachineEndstops,
@@ -1149,7 +1164,7 @@ pub enum Call {
 
 /// Every method of this API version with its class (the `hello` lists the
 /// names).
-pub const METHODS: [(&str, Class); 71] = [
+pub const METHODS: [(&str, Class); 74] = [
     ("state.get", Class::Read),
     ("subscribe", Class::Read),
     ("unsubscribe", Class::Read),
@@ -1177,6 +1192,9 @@ pub const METHODS: [(&str, Class); 71] = [
     ("eddy.start", Class::Queued),
     ("eddy.accept", Class::Queued),
     ("eddy.abort", Class::Queued),
+    ("eddy.sensitivity", Class::Queued),
+    ("eddy.sensitivity_apply", Class::Queued),
+    ("eddy.offset_apply", Class::Queued),
     ("machine.force_move", Class::Queued),
     ("gcode.batch", Class::Queued),
     ("machine.endstops", Class::Queued),
@@ -1308,6 +1326,9 @@ impl Call {
             Self::EddyStart => "eddy.start",
             Self::EddyAccept(_) => "eddy.accept",
             Self::EddyAbort => "eddy.abort",
+            Self::EddySensitivity => "eddy.sensitivity",
+            Self::EddySensitivityApply => "eddy.sensitivity_apply",
+            Self::EddyOffsetApply => "eddy.offset_apply",
             Self::MachineForceMove(_) => "machine.force_move",
             Self::MachineEndstops => "machine.endstops",
             Self::HeaterCalibrate(_) => "heater.calibrate",
@@ -1454,6 +1475,9 @@ impl Call {
             "eddy.start" => Self::EddyStart,
             "eddy.accept" => Self::EddyAccept(p(method, params)?),
             "eddy.abort" => Self::EddyAbort,
+            "eddy.sensitivity" => Self::EddySensitivity,
+            "eddy.sensitivity_apply" => Self::EddySensitivityApply,
+            "eddy.offset_apply" => Self::EddyOffsetApply,
             "machine.force_move" => Self::MachineForceMove(p(method, params)?),
             "machine.endstops" => Self::MachineEndstops,
             "heater.calibrate" => Self::HeaterCalibrate(p(method, params)?),
@@ -3288,6 +3312,78 @@ pub struct EddyCorrection {
     pub scale: f64,
 }
 
+/// The tap of the last homing of Z.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct EddyTapHomed {
+    /// The point of the bed the nozzle touched, X, mm.
+    #[schemars(extend("x-unit" = "mm"))]
+    pub x: f64,
+    /// Y, mm.
+    #[schemars(extend("x-unit" = "mm"))]
+    pub y: f64,
+    /// The height of the bed there against the Z 0 before, mm.
+    #[schemars(extend("x-unit" = "mm"))]
+    pub z: f64,
+    /// Largest difference between the taps used, mm.
+    #[schemars(extend("x-unit" = "mm"))]
+    pub spread: f64,
+    /// Taps used.
+    #[schemars(extend("x-unit" = "none"))]
+    pub samples: u32,
+    /// Taps made.
+    #[schemars(extend("x-unit" = "none"))]
+    pub taps: u32,
+    /// The deepest press of a tap, mm.
+    #[schemars(extend("x-unit" = "mm"))]
+    pub pressed: f64,
+}
+
+/// What `eddy.sensitivity` found.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct EddySensitivity {
+    /// The lowest `sensitivity` that fires at every contact and never above the
+    /// bed, Hz.
+    #[schemars(extend("x-unit" = "Hz"))]
+    pub lowest_hz: f64,
+    /// The highest, Hz.
+    #[schemars(extend("x-unit" = "Hz"))]
+    pub highest_hz: f64,
+    /// The value to use, Hz.
+    #[schemars(extend("x-unit" = "Hz"))]
+    pub recommended_hz: f64,
+    /// How far past the contact it fires, on average, mm. The stop comes on
+    /// top.
+    #[schemars(extend("x-unit" = "mm"))]
+    pub press_mm: f64,
+    /// At most, mm.
+    #[schemars(extend("x-unit" = "mm"))]
+    pub press_max_mm: f64,
+    /// Descents that touched the bed.
+    #[schemars(extend("x-unit" = "none"))]
+    pub touches: u32,
+    /// Descents that stayed above it.
+    #[schemars(extend("x-unit" = "none"))]
+    pub above_bed: u32,
+}
+
+/// The eddy probe's tap: its settings and what it measured.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct EddyTap {
+    /// `sensitivity` in force, Hz.
+    #[schemars(extend("x-unit" = "Hz"))]
+    pub sensitivity_hz: f64,
+    /// `adjust` in force, mm.
+    #[schemars(extend("x-unit" = "mm"))]
+    pub adjust_mm: f64,
+    /// The tap of the last homing of Z; `null`: Z was last homed another way,
+    /// or not since the machine came up. Kept when the motors are released.
+    #[schemars(extend("x-unit" = "mixed"))]
+    pub homed: Option<EddyTapHomed>,
+    /// The last `eddy.sensitivity` with a result, on the machine now up.
+    #[schemars(extend("x-unit" = "mixed"))]
+    pub measured: Option<EddySensitivity>,
+}
+
 /// An open calibration session.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct EddySessionState {
@@ -3330,6 +3426,8 @@ pub struct EddyState {
     pub uncalibrated: Option<String>,
     /// The correction in force since a homing tap.
     pub correction: Option<EddyCorrection>,
+    /// The tap; `null`: the probe has no `tap` block.
+    pub tap: Option<EddyTap>,
     /// The open session.
     pub session: Option<EddySessionState>,
     /// The last reading (`eddy.status`, `eddy.start`).
@@ -3358,6 +3456,26 @@ pub struct EddyLastResult {
     /// The new calibration (ok).
     #[schemars(extend("x-unit" = "mixed"))]
     pub calibration: Option<EddyCalibration>,
+}
+
+/// Result of `eddy.sensitivity`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EddySensitivityResult {
+    /// What was found.
+    pub measured: EddySensitivity,
+    /// The report.
+    pub output: Vec<String>,
+}
+
+/// Result of `eddy.sensitivity_apply` and `eddy.offset_apply`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EddySavedResult {
+    /// The value in force and saved: `sensitivity`, Hz, or `adjust`, mm.
+    pub value: f64,
+    /// The saved data file.
+    pub file: String,
+    /// The report.
+    pub output: Vec<String>,
 }
 
 /// Result of `eddy.status`.
@@ -3750,6 +3868,9 @@ mod tests {
                 session: (1 << 53) - 1,
             }),
             Call::EddyAbort,
+            Call::EddySensitivity,
+            Call::EddySensitivityApply,
+            Call::EddyOffsetApply,
             Call::MachineForceMove(ForceMoveParams {
                 x: Some(-10.0),
                 y: None,

@@ -82,6 +82,16 @@ impl GcodeOffset {
         self.lock().u = [0.0; 3];
     }
 
+    /// Take `mm` off the Z offset, whatever the limit: it is in Z's reference
+    /// from now on ([`crate::Interpreter::save_tap_offset`]).
+    pub(crate) fn take_z(&self, mm: f64) {
+        let mut g = self.lock();
+        g.u[2] -= mm;
+        if g.u[2].abs() < 1e-9 {
+            g.u[2] = 0.0;
+        }
+    }
+
     /// Apply a change, checked as a whole (nothing changes on a refusal):
     /// set and adjust of one axis, a non-finite value or a change of one
     /// axis above the limit (`|new - old|` for a set) are refused. Returns

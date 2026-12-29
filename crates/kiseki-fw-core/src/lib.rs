@@ -76,7 +76,7 @@ use serde::Serialize;
 pub mod accel;
 pub mod can_node;
 pub mod can_port;
-mod contact;
+pub mod contact;
 pub mod ctx;
 pub mod eddy_probe;
 mod groups;

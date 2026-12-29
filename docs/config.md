@@ -380,7 +380,8 @@ needs `format-version 1`, may `remove`, is checked and diagnosed like any
 file) except that it takes no `include`; an included file's own
 `.saved-data.kdl` is not read. A file with no nodes (empty, or only comments)
 counts as missing. Calibrations write their results there: the eddy
-probe's map ("Eddy-current probe" below), a load cell's delay, a heater's
+probe's map ("Eddy-current probe" below) and its tap's `sensitivity` and
+`adjust`, a load cell's delay, a heater's
 `control` and an axis' `input-shaper`. You never have to edit it, but may. Code: `crates/kiseki-config/src/saved_data.rs`.
 
 * A result is one block: a top-level node of the config holding

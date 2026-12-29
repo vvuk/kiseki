@@ -864,3 +864,85 @@ fn the_correction_of_a_tap_is_shown_while_it_is_in_force() {
     );
     assert_eq!(c.state().unwrap().eddy.unwrap().correction, None);
 }
+
+/// Measuring the tap's sensitivity and saving it, then a live Z offset:
+/// both are in the saved data and in the state document, and the G-code
+/// position stays while the offset goes to 0.
+#[test]
+fn the_taps_sensitivity_and_a_live_offset_are_saved() {
+    let (r, c) = Rig::up_with(1, |t| {
+        t.replace(
+            "    home-trigger-height 2 ",
+            "    tap\n    home-trigger-height 2 ",
+        )
+    });
+    let long = Duration::from_secs(400);
+    let tap = || c.state().unwrap().eddy.unwrap().tap.unwrap();
+    let z = || {
+        r.sim
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .nozzle_gap()
+            .unwrap()
+    };
+    let refused = |call: Call, what: &str| {
+        let e = c.call_within(call, long).unwrap_err();
+        assert!(e.message.contains(what), "{what}: {e:?}");
+    };
+    open(&c);
+    paper(&r, &c);
+    c.call_within(accept_call(&c), long).unwrap();
+    refused(Call::EddySensitivity, "home X, Y and Z first");
+    refused(Call::EddySensitivityApply, "eddy.sensitivity first");
+    home(&c, &["z"]).unwrap();
+    gcode(&c, "SET_GCODE_OFFSET Z=0.1").unwrap();
+    refused(Call::EddyOffsetApply, "not last homed by tap");
+
+    let m: kiseki_api::EddySensitivityResult =
+        serde_json::from_value(c.call_within(Call::EddySensitivity, long).unwrap()).unwrap();
+    println!("{:#?}", m.output);
+    let hz = m.measured.recommended_hz;
+    assert_ne!(hz, 800.0);
+    assert_eq!(tap().measured, Some(m.measured));
+    assert_eq!(tap().sensitivity_hz, 800.0);
+    c.call(Call::EddySensitivityApply).unwrap();
+    assert_eq!(tap().sensitivity_hz, hz);
+
+    let run = |line: &str| {
+        c.call_within(Call::GcodeRun(GcodeRunParams { line: line.into() }), long)
+            .unwrap()
+            .to_string()
+    };
+    run("HOME_AXIS Z METHOD=tap");
+    let homed = tap().homed.unwrap();
+    assert!(homed.samples == 3 && homed.taps >= 3 && homed.pressed > 0.0);
+    run("G1 Z0.3 F300");
+    run("M400");
+    let (before, at) = (z(), run("M114"));
+    let s: kiseki_api::EddySavedResult =
+        serde_json::from_value(c.call(Call::EddyOffsetApply).unwrap()).unwrap();
+    println!("{:#?}", s.output);
+    assert!((s.value - 0.1).abs() < 1e-9);
+    assert_eq!(z(), before);
+    // The G-code position too, within a half microstep.
+    let z_of = |t: &str| t.split_once("Z:").unwrap().1[..5].parse::<f64>().unwrap();
+    assert!((z_of(&run("M114")) - z_of(&at)).abs() < 0.0025);
+    assert_eq!(c.state().unwrap().gcode_offset.z, 0.0);
+    // The same G-code Z is the same height, now and after homing again.
+    for again in [false, true] {
+        if again {
+            run("HOME_AXIS Z METHOD=tap");
+        }
+        run("G1 Z2 F300");
+        run("G1 Z0.3 F300");
+        run("M400");
+        assert!((z() - before).abs() < 0.005, "{again}: {} {before}", z());
+    }
+    refused(Call::EddyOffsetApply, "no live Z offset");
+    // A reload reads both from the file.
+    c.call_within(Call::ConfigReload, long).unwrap();
+    wait(&c, 60, |d| d.eddy.is_some());
+    assert_eq!((tap().sensitivity_hz, tap().adjust_mm), (hz, 0.1));
+}

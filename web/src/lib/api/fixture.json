@@ -131,6 +131,9 @@
       "eddy.start",
       "eddy.accept",
       "eddy.abort",
+      "eddy.sensitivity",
+      "eddy.sensitivity_apply",
+      "eddy.offset_apply",
       "machine.force_move",
       "gcode.batch",
       "machine.endstops",
@@ -353,6 +356,28 @@
         "index": 12,
         "total": 51,
         "z": 3.75
+      },
+      "tap": {
+        "adjust_mm": 0.0625,
+        "homed": {
+          "pressed": 0.09375,
+          "samples": 3,
+          "spread": 0.0078125,
+          "taps": 4,
+          "x": 75.5,
+          "y": 74.25,
+          "z": -0.125
+        },
+        "measured": {
+          "above_bed": 12,
+          "highest_hz": 980.0,
+          "lowest_hz": 390.0,
+          "press_max_mm": 0.078125,
+          "press_mm": 0.0625,
+          "recommended_hz": 620.0,
+          "touches": 5
+        },
+        "sensitivity_hz": 800.0
       },
       "uncalibrated": "not calibrated"
     },
@@ -775,7 +800,7 @@
   },
   "requests": {
     "accel.data": {
-      "id": 55,
+      "id": 58,
       "method": "accel.data",
       "params": {
         "count": 4096,
@@ -785,7 +810,7 @@
       }
     },
     "accel.record": {
-      "id": 54,
+      "id": 57,
       "method": "accel.record",
       "params": {
         "accel": "toolhead",
@@ -800,7 +825,7 @@
       "params": {}
     },
     "driver.reg.read": {
-      "id": 61,
+      "id": 64,
       "method": "driver.reg.read",
       "params": {
         "motor": "stepper-x",
@@ -808,7 +833,7 @@
       }
     },
     "driver.reg.write": {
-      "id": 62,
+      "id": 65,
       "method": "driver.reg.write",
       "params": {
         "motor": "stepper-x",
@@ -828,6 +853,21 @@
         "session": 4503599627370495
       }
     },
+    "eddy.offset_apply": {
+      "id": 30,
+      "method": "eddy.offset_apply",
+      "params": {}
+    },
+    "eddy.sensitivity": {
+      "id": 28,
+      "method": "eddy.sensitivity",
+      "params": {}
+    },
+    "eddy.sensitivity_apply": {
+      "id": 29,
+      "method": "eddy.sensitivity_apply",
+      "params": {}
+    },
     "eddy.start": {
       "id": 25,
       "method": "eddy.start",
@@ -844,19 +884,19 @@
       "params": {}
     },
     "ext.data_dir": {
-      "id": 70,
+      "id": 73,
       "method": "ext.data_dir",
       "params": {}
     },
     "ext.restart": {
-      "id": 60,
+      "id": 63,
       "method": "ext.restart",
       "params": {
         "plugin": "tune"
       }
     },
     "ext.state.set": {
-      "id": 71,
+      "id": 74,
       "method": "ext.state.set",
       "params": {
         "values": {
@@ -865,7 +905,7 @@
       }
     },
     "factors.set": {
-      "id": 43,
+      "id": 46,
       "method": "factors.set",
       "params": {
         "flow": 105.0,
@@ -873,7 +913,7 @@
       }
     },
     "fan.set": {
-      "id": 34,
+      "id": 37,
       "method": "fan.set",
       "params": {
         "duty": 0.5,
@@ -893,7 +933,7 @@
       "params": {}
     },
     "gcode.batch": {
-      "id": 29,
+      "id": 32,
       "method": "gcode.batch",
       "params": {
         "lines": [
@@ -912,7 +952,7 @@
       }
     },
     "gcode_offset.adjust": {
-      "id": 42,
+      "id": 45,
       "method": "gcode_offset.adjust",
       "params": {
         "x": 0.01,
@@ -921,7 +961,7 @@
       }
     },
     "gcode_offset.set": {
-      "id": 41,
+      "id": 44,
       "method": "gcode_offset.set",
       "params": {
         "x": 0.1,
@@ -930,7 +970,7 @@
       }
     },
     "heater.apply": {
-      "id": 37,
+      "id": 40,
       "method": "heater.apply",
       "params": {
         "gains": "aggressive",
@@ -938,7 +978,7 @@
       }
     },
     "heater.calibrate": {
-      "id": 35,
+      "id": 38,
       "method": "heater.calibrate",
       "params": {
         "fan": "part",
@@ -948,17 +988,17 @@
       }
     },
     "heater.last": {
-      "id": 36,
+      "id": 39,
       "method": "heater.last",
       "params": {}
     },
     "heater.off_all": {
-      "id": 33,
+      "id": 36,
       "method": "heater.off_all",
       "params": {}
     },
     "heater.set_target": {
-      "id": 32,
+      "id": 35,
       "method": "heater.set_target",
       "params": {
         "heater": "hotend",
@@ -1025,12 +1065,12 @@
       "params": {}
     },
     "machine.endstops": {
-      "id": 30,
+      "id": 33,
       "method": "machine.endstops",
       "params": {}
     },
     "machine.force_move": {
-      "id": 28,
+      "id": 31,
       "method": "machine.force_move",
       "params": {
         "distance": -0.5,
@@ -1052,7 +1092,7 @@
       }
     },
     "machine.jog": {
-      "id": 31,
+      "id": 34,
       "method": "machine.jog",
       "params": {
         "e": 5.0,
@@ -1073,17 +1113,17 @@
       "params": {}
     },
     "macros.list": {
-      "id": 40,
+      "id": 43,
       "method": "macros.list",
       "params": {}
     },
     "mesh.get": {
-      "id": 39,
+      "id": 42,
       "method": "mesh.get",
       "params": {}
     },
     "motion.history": {
-      "id": 67,
+      "id": 70,
       "method": "motion.history",
       "params": {
         "times": [
@@ -1093,7 +1133,7 @@
       }
     },
     "motion.moves": {
-      "id": 66,
+      "id": 69,
       "method": "motion.moves",
       "params": {
         "moves": [
@@ -1102,12 +1142,12 @@
       }
     },
     "motion.position": {
-      "id": 59,
+      "id": 62,
       "method": "motion.position",
       "params": {}
     },
     "objects.get": {
-      "id": 46,
+      "id": 49,
       "method": "objects.get",
       "params": {
         "select": {
@@ -1119,12 +1159,12 @@
       }
     },
     "objects.list": {
-      "id": 44,
+      "id": 47,
       "method": "objects.list",
       "params": {}
     },
     "objects.schema": {
-      "id": 45,
+      "id": 48,
       "method": "objects.schema",
       "params": {
         "kinds": [
@@ -1134,7 +1174,7 @@
       }
     },
     "objects.subscribe": {
-      "id": 47,
+      "id": 50,
       "method": "objects.subscribe",
       "params": {
         "min_interval_s": 1.0,
@@ -1144,12 +1184,12 @@
       }
     },
     "objects.unsubscribe": {
-      "id": 48,
+      "id": 51,
       "method": "objects.unsubscribe",
       "params": {}
     },
     "probe.at": {
-      "id": 38,
+      "id": 41,
       "method": "probe.at",
       "params": {
         "method": "tap",
@@ -1163,7 +1203,7 @@
       "params": {}
     },
     "resonance.apply": {
-      "id": 53,
+      "id": 56,
       "method": "resonance.apply",
       "params": {
         "axis": "x",
@@ -1171,7 +1211,7 @@
       }
     },
     "resonance.check": {
-      "id": 49,
+      "id": 52,
       "method": "resonance.check",
       "params": {
         "accel": "toolhead",
@@ -1185,7 +1225,7 @@
       }
     },
     "resonance.data": {
-      "id": 52,
+      "id": 55,
       "method": "resonance.data",
       "params": {
         "axis": "x",
@@ -1194,12 +1234,12 @@
       }
     },
     "resonance.last": {
-      "id": 51,
+      "id": 54,
       "method": "resonance.last",
       "params": {}
     },
     "resonance.measure": {
-      "id": 50,
+      "id": 53,
       "method": "resonance.measure",
       "params": {
         "accel": "toolhead",
@@ -1213,7 +1253,7 @@
       }
     },
     "session.call": {
-      "id": 57,
+      "id": 60,
       "method": "session.call",
       "params": {
         "gcode": "G1 X10 F6000",
@@ -1238,14 +1278,14 @@
       }
     },
     "session.close": {
-      "id": 58,
+      "id": 61,
       "method": "session.close",
       "params": {
         "session": 1
       }
     },
     "session.open": {
-      "id": 56,
+      "id": 59,
       "method": "session.open",
       "params": {}
     },
@@ -1255,7 +1295,7 @@
       "params": {}
     },
     "stage.clear": {
-      "id": 64,
+      "id": 67,
       "method": "stage.clear",
       "params": {
         "motor": "stepper-x",
@@ -1264,7 +1304,7 @@
       }
     },
     "stage.configure": {
-      "id": 63,
+      "id": 66,
       "method": "stage.configure",
       "params": {
         "controls": {
@@ -1278,7 +1318,7 @@
       }
     },
     "stage.set": {
-      "id": 65,
+      "id": 68,
       "method": "stage.set",
       "params": {
         "controls": {
@@ -1294,14 +1334,14 @@
       "params": {}
     },
     "stream.close": {
-      "id": 69,
+      "id": 72,
       "method": "stream.close",
       "params": {
         "stream": 1
       }
     },
     "stream.open": {
-      "id": 68,
+      "id": 71,
       "method": "stream.open",
       "params": {
         "range": 16,
@@ -1526,6 +1566,34 @@
         "few points"
       ]
     },
+    "eddy.offset_apply": {
+      "file": "printer.saved-data.kdl",
+      "output": [
+        "tap: adjust 0.0625 mm in force now"
+      ],
+      "value": 0.0625
+    },
+    "eddy.sensitivity": {
+      "measured": {
+        "above_bed": 12,
+        "highest_hz": 980.0,
+        "lowest_hz": 390.0,
+        "press_max_mm": 0.078125,
+        "press_mm": 0.0625,
+        "recommended_hz": 620.0,
+        "touches": 5
+      },
+      "output": [
+        "recommended: 620 Hz"
+      ]
+    },
+    "eddy.sensitivity_apply": {
+      "file": "printer.saved-data.kdl",
+      "output": [
+        "tap: adjust 0.0625 mm in force now"
+      ],
+      "value": 0.0625
+    },
     "eddy.start": {
       "output": [
         "at the calibration X/Y; Z is not homed now"
@@ -1602,6 +1670,28 @@
           "index": 12,
           "total": 51,
           "z": 3.75
+        },
+        "tap": {
+          "adjust_mm": 0.0625,
+          "homed": {
+            "pressed": 0.09375,
+            "samples": 3,
+            "spread": 0.0078125,
+            "taps": 4,
+            "x": 75.5,
+            "y": 74.25,
+            "z": -0.125
+          },
+          "measured": {
+            "above_bed": 12,
+            "highest_hz": 980.0,
+            "lowest_hz": 390.0,
+            "press_max_mm": 0.078125,
+            "press_mm": 0.0625,
+            "recommended_hz": 620.0,
+            "touches": 5
+          },
+          "sensitivity_hz": 800.0
         },
         "uncalibrated": "not calibrated"
       },
@@ -2208,6 +2298,28 @@
             "index": 12,
             "total": 51,
             "z": 3.75
+          },
+          "tap": {
+            "adjust_mm": 0.0625,
+            "homed": {
+              "pressed": 0.09375,
+              "samples": 3,
+              "spread": 0.0078125,
+              "taps": 4,
+              "x": 75.5,
+              "y": 74.25,
+              "z": -0.125
+            },
+            "measured": {
+              "above_bed": 12,
+              "highest_hz": 980.0,
+              "lowest_hz": 390.0,
+              "press_max_mm": 0.078125,
+              "press_mm": 0.0625,
+              "recommended_hz": 620.0,
+              "touches": 5
+            },
+            "sensitivity_hz": 800.0
           },
           "uncalibrated": "not calibrated"
         },
@@ -3954,6 +4066,196 @@
             },
             {
               "class": "live",
+              "doc": "The tap (`null`: the probe has no `tap` block).",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "tap",
+              "type": "object",
+              "unit": "mixed"
+            },
+            {
+              "class": "live",
+              "doc": "`adjust` in force, mm.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "tap.adjust_mm",
+              "type": "number",
+              "unit": "mm"
+            },
+            {
+              "class": "live",
+              "doc": "The tap of the last homing of Z; `null`: Z was last homed another way, or not since the machine came up. Kept when the motors are released.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "tap.homed",
+              "type": "object",
+              "unit": "mixed"
+            },
+            {
+              "class": "live",
+              "doc": "The deepest press of a tap, mm.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "tap.homed.pressed",
+              "type": "number",
+              "unit": "mm"
+            },
+            {
+              "class": "live",
+              "doc": "Taps used.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "tap.homed.samples",
+              "type": "integer",
+              "unit": "none"
+            },
+            {
+              "class": "live",
+              "doc": "Largest difference between the taps used, mm.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "tap.homed.spread",
+              "type": "number",
+              "unit": "mm"
+            },
+            {
+              "class": "live",
+              "doc": "Taps made.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "tap.homed.taps",
+              "type": "integer",
+              "unit": "none"
+            },
+            {
+              "class": "live",
+              "doc": "The point of the bed the nozzle touched, X, mm.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "tap.homed.x",
+              "type": "number",
+              "unit": "mm"
+            },
+            {
+              "class": "live",
+              "doc": "Y, mm.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "tap.homed.y",
+              "type": "number",
+              "unit": "mm"
+            },
+            {
+              "class": "live",
+              "doc": "The height of the bed there against the Z 0 before, mm.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "tap.homed.z",
+              "type": "number",
+              "unit": "mm"
+            },
+            {
+              "class": "live",
+              "doc": "The last `eddy.sensitivity` with a result, on the machine now up.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "tap.measured",
+              "type": "object",
+              "unit": "mixed"
+            },
+            {
+              "class": "live",
+              "doc": "Descents that stayed above it.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "tap.measured.above_bed",
+              "type": "integer",
+              "unit": "none"
+            },
+            {
+              "class": "live",
+              "doc": "The highest, Hz.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "tap.measured.highest_hz",
+              "type": "number",
+              "unit": "Hz"
+            },
+            {
+              "class": "live",
+              "doc": "The lowest `sensitivity` that fires at every contact and never above the bed, Hz.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "tap.measured.lowest_hz",
+              "type": "number",
+              "unit": "Hz"
+            },
+            {
+              "class": "live",
+              "doc": "At most, mm.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "tap.measured.press_max_mm",
+              "type": "number",
+              "unit": "mm"
+            },
+            {
+              "class": "live",
+              "doc": "How far past the contact it fires, on average, mm. The stop comes on top.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "tap.measured.press_mm",
+              "type": "number",
+              "unit": "mm"
+            },
+            {
+              "class": "live",
+              "doc": "The value to use, Hz.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "tap.measured.recommended_hz",
+              "type": "number",
+              "unit": "Hz"
+            },
+            {
+              "class": "live",
+              "doc": "Descents that touched the bed.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "tap.measured.touches",
+              "type": "integer",
+              "unit": "none"
+            },
+            {
+              "class": "live",
+              "doc": "`sensitivity` in force, Hz.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "tap.sensitivity_hz",
+              "type": "number",
+              "unit": "Hz"
+            },
+            {
+              "class": "live",
               "doc": "Why there is none.",
               "enum": null,
               "items": null,
@@ -3978,6 +4280,18 @@
             },
             {
               "method": "eddy.abort",
+              "param": null
+            },
+            {
+              "method": "eddy.sensitivity",
+              "param": null
+            },
+            {
+              "method": "eddy.sensitivity_apply",
+              "param": null
+            },
+            {
+              "method": "eddy.offset_apply",
               "param": null
             }
           ]
@@ -6120,6 +6434,28 @@
             "total": 51,
             "z": 3.75
           },
+          "tap": {
+            "adjust_mm": 0.0625,
+            "homed": {
+              "pressed": 0.09375,
+              "samples": 3,
+              "spread": 0.0078125,
+              "taps": 4,
+              "x": 75.5,
+              "y": 74.25,
+              "z": -0.125
+            },
+            "measured": {
+              "above_bed": 12,
+              "highest_hz": 980.0,
+              "lowest_hz": 390.0,
+              "press_max_mm": 0.078125,
+              "press_mm": 0.0625,
+              "recommended_hz": 620.0,
+              "touches": 5
+            },
+            "sensitivity_hz": 800.0
+          },
           "uncalibrated": "not calibrated"
         },
         "capabilities": {
@@ -7198,6 +7534,28 @@
           "index": 12,
           "total": 51,
           "z": 3.75
+        },
+        "tap": {
+          "adjust_mm": 0.0625,
+          "homed": {
+            "pressed": 0.09375,
+            "samples": 3,
+            "spread": 0.0078125,
+            "taps": 4,
+            "x": 75.5,
+            "y": 74.25,
+            "z": -0.125
+          },
+          "measured": {
+            "above_bed": 12,
+            "highest_hz": 980.0,
+            "lowest_hz": 390.0,
+            "press_max_mm": 0.078125,
+            "press_mm": 0.0625,
+            "recommended_hz": 620.0,
+            "touches": 5
+          },
+          "sensitivity_hz": 800.0
         },
         "uncalibrated": "not calibrated"
       },

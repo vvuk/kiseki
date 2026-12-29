@@ -32,6 +32,7 @@ pub mod lift_fit;
 pub mod load_cell;
 pub mod motion;
 pub mod relay;
+pub mod sensitivity;
 pub mod tmc2209;
 pub mod tmc5160;
 pub mod trigger;

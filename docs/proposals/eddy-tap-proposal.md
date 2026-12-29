@@ -213,7 +213,9 @@ starts in this order: level, tap, mesh.
    and the reference point that follows the last homing. Built.
 5. **Probing.** `PROBE` with `last`, and `METHOD` on the procedures. Built.
 6. **Correction.** Built.
-7. **Convenience.** Measuring the trigger's sensitivity, tap results in
-   the front ends, and saving a live Z offset into `adjust`.
+7. **Convenience.** Measuring the trigger's sensitivity and saving a live Z
+   offset into `adjust`: built, in the daemon and `ks`. Not built: in the
+   terminal UI, the touch screen and the web page, homing Z by tap, the tap's
+   result, the correction, and these two actions.
 
 `PROBE` and `last` for the present probes need none of the other stages.

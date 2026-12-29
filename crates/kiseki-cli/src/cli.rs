@@ -112,6 +112,10 @@ error. The whole file is one request; a file over the daemon's request limit is 
         /// The axes: x, y, z.
         #[arg(value_name = "AXIS")]
         axes: Vec<String>,
+        /// Home Z alone by touching the bed with the nozzle (eddy probe with
+        /// a `tap` block).
+        #[arg(long)]
+        tap: bool,
     },
     /// Relative move, homed or not, with no limit check; every moved axis becomes unhomed.
     #[command(
@@ -243,6 +247,10 @@ from the console it never follows.")]
         x: f64,
         /// Y, mm.
         y: f64,
+        /// How: `scan`, or `tap` to touch the bed with the nozzle (eddy
+        /// probe with a `tap` block).
+        #[arg(long)]
+        method: Option<String>,
     },
     /// The live G-code offset: adjust or set (none: show it).
     #[command(
@@ -476,6 +484,13 @@ pub enum EddyCmd {
     Accept,
     /// Abort the calibration session.
     Abort,
+    /// Measure which `sensitivity` of the tap fits the coil: touches the
+    /// bed.
+    Sensitivity,
+    /// Use and save the sensitivity measured last.
+    ApplySensitivity,
+    /// Save the live Z offset in the tap's `adjust` (after homing by tap).
+    ApplyOffset,
 }
 
 /// `monitor`.

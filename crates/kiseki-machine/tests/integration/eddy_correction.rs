@@ -22,7 +22,7 @@ use std::time::Duration;
 /// too high, by more the higher it is.
 const DRIFT: f64 = -2500.0;
 
-fn drift(sim: &SimPrinter, hz: f64) {
+pub(crate) fn drift(sim: &SimPrinter, hz: f64) {
     sim.eddy_probe().unwrap().lock().unwrap().spec.f_far += hz;
 }
 

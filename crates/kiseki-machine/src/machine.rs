@@ -1031,6 +1031,9 @@ pub(crate) struct Inner {
     /// correction of the eddy probe's readings. Read it through
     /// [`Inner::tapped_at`] and [`Inner::eddy_correction`].
     pub tapped: Option<crate::eddy_correction::Tapped>,
+    /// The tap of the last homing of Z, if that was by tap; unlike `tapped`
+    /// kept when the motors are released.
+    pub tap_homed: Option<crate::TapPoint>,
     /// State of the generator that draws a homing tap's point.
     pub tap_rng: u64,
     pub state: State,
@@ -2033,6 +2036,7 @@ impl Machine {
                 guard_stop: None,
                 guard_blind_lift: false,
                 tapped: None,
+                tap_homed: None,
                 tap_rng: opts.tap_seed.unwrap_or_else(crate::tap::system_seed),
                 mesh: None,
                 last_probe: None,
@@ -2271,7 +2275,7 @@ impl Machine {
     }
 
     /// Change the config in force, both copies, under the machine lock.
-    fn change_config(&self, g: &mut Inner, change: impl FnOnce(&mut PrinterConfig)) {
+    pub(crate) fn change_config(&self, g: &mut Inner, change: impl FnOnce(&mut PrinterConfig)) {
         let mut c = self
             .config
             .lock()

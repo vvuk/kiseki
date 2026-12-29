@@ -171,6 +171,9 @@ impl Inner {
             // The tapped point and the correction of the eddy probe with
             // it. Only a homing tap sets them, after this.
             self.tapped = None;
+            if matches!(change, MotorChange::Homed | MotorChange::Unhomed) {
+                self.tap_homed = None;
+            }
         }
         self.refs.last += 1;
         let epoch = self.refs.last;

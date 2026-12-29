@@ -176,6 +176,21 @@ impl Edit {
     }
 }
 
+/// The children of the node `child` in the block of `path` that saving
+/// `block` would replace; none without such a block.
+pub(crate) fn children_of(path: &Path, block: &str, child: &str) -> Result<Vec<KdlNode>, String> {
+    let new = kiseki_kdl::parse_kdl(block).map_err(|e| format!("bad result block ({e})"))?;
+    let id = new.nodes().first().map(identity);
+    let (_, doc) = read(path)?;
+    // The last one is in force.
+    let last = doc.nodes().iter().rfind(|n| Some(identity(n)) == id);
+    Ok(last
+        .and_then(KdlNode::children)
+        .and_then(|c| c.get(child))
+        .map(|n| kiseki_kdl::children(n).to_vec())
+        .unwrap_or_default())
+}
+
 /// [`save`] without the write.
 pub fn prepare(path: &Path, block: &str) -> Result<Edit, String> {
     let new =

@@ -19,6 +19,9 @@ pub const FILTER_SETTLE_S: f64 = 0.35;
 /// mm: the first tap expects it where the drifting coil says.
 pub const LEAST_ARM: f64 = 0.3;
 
+/// The largest `adjust` either way, mm.
+pub const ADJUST_MAX: f64 = 0.5;
+
 /// The settings of a tap.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TapConfig {
@@ -123,6 +126,62 @@ impl TapConfig {
     }
 }
 
+/// The saved data block of these settings for the probe `name`, with `kept`,
+/// the lines of the block it replaces that it does not write.
+fn saved_block(name: &str, kept: &[String], set: &[(&str, f64)]) -> String {
+    let mut node = KdlNode::new("eddy-probe");
+    node.push(kiseki_kdl::kdl::KdlEntry::new(name.to_string()));
+    let id = kiseki_kdl::effective::plain(&node);
+    let lines: String = kept
+        .iter()
+        .cloned()
+        .chain(set.iter().map(|(k, v)| format!("{k} {v:?}")))
+        .map(|l| format!("        {l}\n"))
+        .collect();
+    format!("{id} {{\n    depends-on {id} tap\n    tap {{\n{lines}    }}\n}}\n")
+}
+
+impl crate::PrinterConfig {
+    /// `sensitivity` and `adjust` (those given) of the eddy probe's tap in
+    /// the saved data: the settings the next start would use and the edit
+    /// that saves them. The rest of a `tap` block already there is kept.
+    pub fn with_saved_tap(
+        &self,
+        sensitivity: Option<f64>,
+        adjust: Option<f64>,
+    ) -> Result<(TapConfig, crate::saved_data::Edit), String> {
+        let name = &self
+            .eddy_probe
+            .as_ref()
+            .ok_or("the config has no eddy probe")?
+            .name;
+        let set: Vec<(&str, f64)> = [("sensitivity", sensitivity), ("adjust", adjust)]
+            .into_iter()
+            .filter_map(|(k, v)| Some((k, v?)))
+            .collect();
+        let first = saved_block(name, &[], &set);
+        let kept: Vec<String> = crate::saved_data::children_of(&self.saved_data, &first, "tap")?
+            .into_iter()
+            .filter(|n| set.iter().all(|(k, _)| n.name().value() != *k))
+            .map(|n| kiseki_kdl::effective::plain(&n))
+            .collect();
+        let (cfg, edit) = self.with_saved(&saved_block(name, &kept, &set))?;
+        let got = cfg
+            .eddy_probe
+            .and_then(|p| p.tap)
+            .ok_or("the config file has no `tap` block any more")?;
+        if sensitivity.is_some_and(|v| v != got.sensitivity)
+            || adjust.is_some_and(|v| v != got.adjust)
+        {
+            return Err(format!(
+                "the config would still set another value: another block of {} overrides it",
+                edit.path.display()
+            ));
+        }
+        Ok((got, edit))
+    }
+}
+
 /// Parse `tap { ... }`; `None` after an error.
 pub(crate) fn parse(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<TapConfig> {
     shape(ctx, node, 0, &[], true);
@@ -144,7 +203,7 @@ pub(crate) fn parse(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<TapConfig> {
                 "samples" => t.samples = int_child(ctx, c, 1, 10)? as usize,
                 "max-samples" => t.max_samples = int_child(ctx, c, 1, 20)? as usize,
                 "tolerance" => t.tolerance = ranged(ctx, c, 0.001, 0.2)?,
-                "adjust" => t.adjust = ranged(ctx, c, -0.5, 0.5)?,
+                "adjust" => t.adjust = ranged(ctx, c, -ADJUST_MAX, ADJUST_MAX)?,
                 "max-nozzle-temperature" => {
                     t.max_nozzle_temperature = ranged(ctx, c, 30.0, 300.0)?;
                 }

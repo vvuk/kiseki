@@ -89,6 +89,7 @@ file yet.
 | Z homing with an eddy probe | tested |
 | Z homing by tap with an eddy probe | not tested |
 | probing, bed mesh and levelling by tap with an eddy probe | not tested |
+| measuring the tap's sensitivity, and saving the live Z offset for it | not tested |
 | eddy probe calibration | tested |
 | sensorless homing | tested |
 | emergency stop button on a board input | not tested |

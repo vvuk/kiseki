@@ -208,6 +208,28 @@ fn eddy_state() -> EddyState {
             offset_mm: -0.125,
             scale: 0.9375,
         }),
+        tap: Some(EddyTap {
+            sensitivity_hz: 800.0,
+            adjust_mm: 0.0625,
+            homed: Some(EddyTapHomed {
+                x: 75.5,
+                y: 74.25,
+                z: -0.125,
+                spread: 0.0078125,
+                samples: 3,
+                taps: 4,
+                pressed: 0.09375,
+            }),
+            measured: Some(EddySensitivity {
+                lowest_hz: 390.0,
+                highest_hz: 980.0,
+                recommended_hz: 620.0,
+                press_mm: 0.0625,
+                press_max_mm: 0.078125,
+                touches: 5,
+                above_bed: 12,
+            }),
+        }),
         session: Some(EddySessionState {
             id: 4_503_599_627_370_495,
             started_by: 2,
@@ -804,6 +826,7 @@ fn kinds() -> Vec<(&'static str, Object)> {
                     calibrated: e.calibrated,
                     uncalibrated: e.uncalibrated,
                     correction: e.correction,
+                    tap: e.tap.clone(),
                     session: e.session,
                     last_reading: e.last_reading,
                     last_reading_t_s: e.last_reading_t_s,
@@ -893,6 +916,9 @@ fn fixture() -> Value {
             session: 4_503_599_627_370_495,
         }),
         Call::EddyAbort,
+        Call::EddySensitivity,
+        Call::EddySensitivityApply,
+        Call::EddyOffsetApply,
         // Every field, for the shape: the daemon takes axes or a stepper.
         Call::MachineForceMove(ForceMoveParams {
             x: Some(-10.0),
@@ -1215,6 +1241,17 @@ fn fixture() -> Value {
                 output: vec!["Z is not homed: home it with the eddy probe now".into()],
             }),
             Call::EddyAbort => serde_json::to_value(EddyAbortResult { was_open: true }),
+            Call::EddySensitivity => serde_json::to_value(EddySensitivityResult {
+                measured: eddy_state().tap.and_then(|t| t.measured).unwrap(),
+                output: vec!["recommended: 620 Hz".into()],
+            }),
+            Call::EddySensitivityApply | Call::EddyOffsetApply => {
+                serde_json::to_value(EddySavedResult {
+                    value: 0.0625,
+                    file: "printer.saved-data.kdl".into(),
+                    output: vec!["tap: adjust 0.0625 mm in force now".into()],
+                })
+            }
             Call::MachineEndstops => serde_json::to_value(EndstopsResult {
                 endstops: vec![EndstopState {
                     axis: "x".into(),

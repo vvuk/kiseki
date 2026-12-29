@@ -10,8 +10,8 @@
 //! brought to the bed by `machine.force_move` (user decision 2026-12-02).
 
 use kiseki_api::{
-    EddyCalibration, EddyCorrection, EddyLastResult, EddyPolls, EddyReading, EddySessionState,
-    EddyState, EddySweep,
+    EddyCalibration, EddyCorrection, EddyLastResult, EddyPolls, EddyReading, EddySensitivity,
+    EddySessionState, EddyState, EddySweep, EddyTap, EddyTapHomed,
 };
 use kiseki_config::eddy_probe::{FreqMap, MapHeight};
 use kiseki_machine::{EddyProbeMeasurement, EddyProbeSessionInfo};
@@ -69,6 +69,8 @@ pub(crate) struct EddyLive {
     pub sweep: Option<EddySweep>,
     pub last_result: Option<EddyLastResult>,
     pub closed: Option<String>,
+    /// The last `eddy.sensitivity` with a result.
+    pub measured: Option<EddySensitivity>,
 }
 
 impl EddyLive {
@@ -96,6 +98,12 @@ impl EddyLive {
                 offset_mm: c.offset(),
                 scale: c.scale(),
             }),
+            tap: info.tap.map(|t| EddyTap {
+                sensitivity_hz: t.sensitivity,
+                adjust_mm: t.adjust,
+                homed: info.tap_homed.as_ref().map(homed),
+                measured: self.measured.clone(),
+            }),
             session: self.session.as_ref().map(|s| EddySessionState {
                 id: s.id,
                 started_by: s.started_by,
@@ -107,6 +115,49 @@ impl EddyLive {
             last_result: self.last_result.clone(),
             closed: self.closed.clone(),
         }
+    }
+}
+
+fn homed(p: &kiseki_machine::TapPoint) -> EddyTapHomed {
+    EddyTapHomed {
+        x: p.at.0,
+        y: p.at.1,
+        z: p.z,
+        spread: p.spread,
+        samples: p.used.len() as u32,
+        taps: p.taps.len() as u32,
+        pressed: p.taps.iter().map(|t| t.pressed).fold(0.0, f64::max),
+    }
+}
+
+/// The `eddy.status` lines of the tap.
+pub(crate) fn tap_lines(e: &EddyState) -> Vec<String> {
+    let Some(t) = &e.tap else {
+        return Vec::new();
+    };
+    let mut out = vec![format!(
+        "  tap: sensitivity {} Hz, adjust {:.4} mm",
+        t.sensitivity_hz, t.adjust_mm
+    )];
+    if let Some(h) = &t.homed {
+        out.push(format!(
+            "  Z last homed by tap at X{:.2} Y{:.2}: {} of {} taps within {:.4} mm, pressed at most {:.3} mm; the bed was {:+.4} mm from the Z 0 before",
+            h.x, h.y, h.samples, h.taps, h.spread, h.pressed, h.z
+        ));
+    }
+    out
+}
+
+/// What `eddy.sensitivity` found.
+pub(crate) fn sensitivity(r: &kiseki_machine::TapSensitivity) -> EddySensitivity {
+    EddySensitivity {
+        lowest_hz: r.found.range.0,
+        highest_hz: r.found.range.1,
+        recommended_hz: r.found.recommended,
+        press_mm: r.found.press.0,
+        press_max_mm: r.found.press.1,
+        touches: r.touches as u32,
+        above_bed: r.free as u32,
     }
 }
 

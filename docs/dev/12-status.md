@@ -255,7 +255,7 @@ Image sizes and their budgets are in "Size" in
 | housekeeping in an interrupt of its own | issue K-1345 |
 | the simulator's model of the `precise-pio` output's timing (it runs that output as `burst`) | issue K-1078 |
 | lighter USB traffic on a shared hub | `docs/proposals/usb-traffic-proposal.md` |
-| eddy probe: probing by touching the bed with the nozzle (tap) | `docs/proposals/eddy-tap-proposal.md` |
+| eddy probe: homing and probing by tap in the terminal UI, the touch screen and the web page | `docs/proposals/eddy-tap-proposal.md` |
 | the CAN link on the RP2350 | issue K-1347 |
 | a firmware backup of an RP2040 through its ROM bootloader | issue K-1165 |
 | conditionals in a config | `docs/config.md` |

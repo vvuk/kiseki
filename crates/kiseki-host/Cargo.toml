@@ -21,6 +21,8 @@ serde_json.workspace = true
 thiserror.workspace = true
 kiseki-time.workspace = true
 thread-priority.workspace = true
+# The contact trigger's filter, to replay recorded descents.
+kiseki-fw-core.workspace = true
 
 [dev-dependencies]
 # `sensor-only` and `kiseki-fw-support`: the STM32F042 image's loop against

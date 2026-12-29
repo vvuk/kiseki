@@ -25,10 +25,10 @@
 
 use crate::{
     ApiError, ConfigState, DeviceDiagnostics, DeviceState, Diagnostics, EddyCalibration,
-    EddyCorrection, EddyLastResult, EddyReading, EddySessionState, EddyState, EddySweep, ErrorCode,
-    FanState, FileInfo, GcodeOffsetState, HeaterDiagnostics, HeaterHold, HeaterState, JobReport,
-    JobStatus, LedState, LinkCounters, MachineState, MeshCorrection, MeshState, MotorDiagnostics,
-    QueueState, SensorState, Session, StateDoc, Summary,
+    EddyCorrection, EddyLastResult, EddyReading, EddySessionState, EddyState, EddySweep, EddyTap,
+    ErrorCode, FanState, FileInfo, GcodeOffsetState, HeaterDiagnostics, HeaterHold, HeaterState,
+    JobReport, JobStatus, LedState, LinkCounters, MachineState, MeshCorrection, MeshState,
+    MotorDiagnostics, QueueState, SensorState, Session, StateDoc, Summary,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -1085,6 +1085,9 @@ pub struct EddyCalibrationObj {
     /// The correction in force since a homing tap (`null`: none).
     #[schemars(extend("x-unit" = "mixed", "x-class" = "live"))]
     pub correction: Option<EddyCorrection>,
+    /// The tap (`null`: the probe has no `tap` block).
+    #[schemars(extend("x-unit" = "mixed"))]
+    pub tap: Option<EddyTap>,
     /// The open session.
     #[schemars(extend("x-unit" = "none", "x-class" = "live"))]
     pub session: Option<EddySessionState>,
@@ -1468,6 +1471,7 @@ impl Model {
                 calibrated: e.calibrated.clone(),
                 uncalibrated: e.uncalibrated.clone(),
                 correction: e.correction,
+                tap: e.tap.clone(),
                 session: e.session.clone(),
                 last_reading: e.last_reading.clone(),
                 last_reading_t_s: e.last_reading_t_s,
@@ -2421,6 +2425,9 @@ fn methods_of(kind: Kind) -> Vec<MethodRef> {
             m("eddy.start", None),
             m("eddy.accept", None),
             m("eddy.abort", None),
+            m("eddy.sensitivity", None),
+            m("eddy.sensitivity_apply", None),
+            m("eddy.offset_apply", None),
         ],
         Kind::Probe => vec![m("probe.at", None)],
         Kind::Accelerometer => vec![m("accel.record", Some("accel"))],

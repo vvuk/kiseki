@@ -94,6 +94,8 @@ pub use shaping::Shaping;
 pub mod sim;
 mod stall;
 mod tap;
+mod tap_save;
+mod tap_sensitivity;
 mod tmc_field;
 pub use tmc_field::{TmcField, TmcFieldSet};
 pub mod telemetry;
@@ -137,3 +139,5 @@ pub use queue::{
 pub use references::{MotorChange, MotorEvent, MotorMark};
 pub use stall::StallTuneReport;
 pub use tap::{Tap, TapPoint};
+pub use tap_save::SavedOffset;
+pub use tap_sensitivity::{SensitivityEvent, TapSensitivity};

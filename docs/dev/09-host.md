@@ -1251,6 +1251,12 @@ layer owns the session; the daemon adds the session id that
 Z is brought to the bed with `machine.force_move`. An emergency stop
 closes the session.
 
+`eddy.sensitivity` measures the tap's sensitivity, with `progress` events
+(`eddy-sensitivity`); `eddy.sensitivity_apply` and `eddy.offset_apply` save
+that value and the live Z offset ([eddy-probe.md](../eddy-probe.md)). All
+three are refused during a job. `calibration.eddy.tap` has the settings in
+force, the tap of the last Z homing and the last measured sensitivity.
+
 ### Access control
 
 Code: `crates/kiseki-printer/src/auth.rs` (`Tokens`), `server.rs`.

@@ -626,7 +626,8 @@ zero. Its tick is that of the reading that showed it.
   does. A move that reaches its planned end can report a trigger. The host has
   to take a trigger tick after the move began to slow down as no contact.
 
-A fall of 800 Hz fits the Sovol Zero from 1 to 5 mm/s. On its recorded
+A fall of 800 Hz fits the Sovol Zero from 1 to 5 mm/s; another coil needs its
+own value ("Measuring the sensitivity"). On its recorded
 descents, a selection of which is in `data/test-data/eddy-descents`, the
 device's filter fires with the nozzle pressed 0.04 mm at 1 mm/s, 0.06 mm at
 3 mm/s and 0.08 to 0.09 mm at 5 mm/s. The stop's delay comes on top. The margin
@@ -651,12 +652,15 @@ the probe holds its bus.
 point is drawn once, evenly over the disc of `random-distance` about the
 place where the nozzle stands when Z homes by scan (`xy-position` minus the
 probe's `offset`). The coil goes over the point and reads the bed there at
-`scan-height`, which gives the expected contact. Then the nozzle goes there,
+`scan-height`, which gives the expected contact. Z then moves 0.5 mm up, and
+the coil reads again to prove that its reading follows Z
+(`Inner::tap_follows`, "How deep a tap can press"). Then the nozzle goes there,
 no lower than it stands and at least `start-height` above that reading.
 Both travels are guarded. Taps follow until `samples` of them lie within
 `tolerance`, at most `max-samples`. Their mean plus `adjust` is the height,
-and each tap expects the contact where the one before found it. The first
-tap that fails ends the run.
+and each tap expects the contact where the one before found it. A contact
+that lies too far above the coil's reading ("A false contact"), or the first
+tap that fails, ends the run.
 
 **One tap** (`tap_once`):
 
@@ -690,10 +694,56 @@ leaves Z where it stopped, which may be on the bed. If the host is lost, a
 device that has both the probe and the Z motors finishes the queued descent,
 so the nozzle is pressed by at most `max-press`.
 
-**Bounds that rest on the calibration.** The first tap expects the contact
-where the coil reads the bed. If the sensor drifted, that tap may press
-deeper than `max-press` by the drift when its trigger does not fire. A bed
-that lies more than `max-press` lower than read is not reached.
+**A tap that is cut short.** A fault, an abort or an emergency stop between the
+start of a descent and the end of its lift leaves Z where it stopped, so the
+nozzle may press on the bed. The error of the command says so. Home all axes
+only with a `hop` in Z's `homing` ([config.md](config.md) "Tap"): it lifts the
+nozzle before X and Y move. Without one, and before homing X or Y alone, which
+does not run Z's hop, raise Z first (`FORCE_MOVE Z=2`).
+
+**How deep a tap can press.** Every descent has a planned end, `max-press`
+below the expected contact, which holds if the trigger never fires.
+
+- *The first tap of a point* expects the contact where the coil reads the bed.
+  A coil that reads the bed too low by some distance, and a trigger that does
+  not fire, press deeper by that distance: 0.55 mm for 0.3 mm and 0.85 mm for
+  0.6 mm, with the default `max-press` of 0.25 mm. Homing by scan refuses a
+  coil that is 0.9 mm off. This bound rests on the calibration.
+- *A frozen reading* would be wrong by any distance. The proof before the first
+  tap of every point excludes it: over a move of 0.5 mm the bed the coil reads
+  may move by 0.25 mm at most, and with a frozen reading it moves by the whole
+  0.5 mm. If the higher place lies beyond the calibration or the axis, Z goes
+  0.5 mm down instead. The reading that gives the expected contact is the first
+  of the two, so a coil that freezes later cannot move the end of the descent.
+- *Later taps of the point* count from the contact before, so they press at most
+  `max-press` and the error of that contact's fit: 0.003 mm for a rigid bed and
+  about 0.05 mm for a soft one.
+
+A bed more than `max-press` lower than read is not reached, and the tap fails
+with "no contact down to". A coil that drifted to read the bed too high does
+this. On the simulated coil a drift of 0.10 mm still works and one of 0.14 mm
+fails, less than `max-press` because the trigger needs some travel at full
+speed. The tap does not look lower. The probe has to be calibrated at the
+temperature the tap is made at.
+
+**A false contact.** A signal that stands still over a band of heights, as at
+6 MHz, looks like a contact on the way down and on the way up, at the same
+height every time. The contact is therefore compared with where the coil read
+the bed at that place (`Expected::check`):
+
+- It may lie at most 0.5 mm above, the largest offset the correction accepts.
+- For a procedure and the sensitivity it may lie at most 0.2 mm above when a
+  correction is in force and the coil read the bed within 1 mm of
+  `scan-height`. The correction leaves up to 0.09 mm there, and a soft contact
+  (0.05 mm) and play in the Z drive (0.06 mm) add to it. The bed's difference
+  between coil and nozzle does not count, because the coil reads the bed at the
+  place that is touched.
+- A homing by tap always has the 0.5 mm, because it is there to find what the
+  coil drifted since the last one.
+
+A band lower than these limits is not detected: it makes the height wrong by
+up to 0.5 mm, or 0.2 mm, and always too high. `arm-height` below the band
+avoids it.
 
 **After it** the tapped point is Z 0, and a bed mesh takes its zero there
 until Z loses this reference. Three readings above the point then correct
@@ -776,7 +826,7 @@ measurement, with `settle-ms`, `samples`, `dwell-ms` and `sample-tolerance`
 of `probing`. The descent between the heights is not guarded: the tap has
 just shown where the bed under the coil is.
 
-The heights are `scan-height` and 0.5 mm to either side of it. They move
+The heights are Z `scan-height` and 0.5 mm to either side of it. They move
 together, and closer to each other if they must, to stay
 
 - at least 1.5 mm above the bed, clear of the height of about 1 mm where the
@@ -784,6 +834,8 @@ together, and closer to each other if they must, to stay
 - 0.5 mm below the top of the calibration, so that a drifted reading still
   has a height;
 - 0.5 mm below Z's `position-max`.
+
+The first two are heights above the bed, which lies at Z -`adjust`.
 
 A printer that leaves less than 0.5 mm between the lowest and the highest
 is refused before anything moves.
@@ -835,6 +887,86 @@ that runs after a tap measures with it until its own homing.
 both the calibration's height and the corrected one for its reading. In the
 API and in macros it is `calibration.eddy.correction`, `null` when there is
 none; `last_reading.height_mm` is the corrected height.
+
+## Measuring the sensitivity
+
+`eddy.sensitivity` (`ks eddy sensitivity`) measures which `sensitivity` of the
+tap fits a coil (`kiseki-machine/src/tap_sensitivity.rs`). It needs X, Y and Z
+homed and everything a tap needs, and works at the Z homing spot, within
+`random-distance`.
+
+**The descents.** No contact trigger is armed, so nothing depends on the value
+being measured: every descent runs to its planned end at the tap's `speed`,
+and is recorded with the lift after it, as a tap's are. A sensor error, an
+abort or a lost device ends it as it ends a tap.
+
+1. The search. The first descent ends 1 mm above where the coil reads the bed,
+   each further one 0.1 mm lower, until a descent and its lift both show the
+   contact at the same height. The coil's reading is proven first, as for a
+   tap. The search ends with an error when the two show it at different heights,
+   and when two descents running show something of a contact but not all of it:
+   only one of the moves shows it, or the signal changes in contact at more
+   than 0.8 of its speed above the bed. One such descent is allowed because a
+   touch of a few hundredths of a millimetre is too short for one of the fits.
+   The contact must lie no higher above the reading than a tap's may ("A false
+   contact").
+2. Five touches, each planned to `max-press` below the contact before it. Their
+   contacts have to agree within `tolerance`, which is checked after each.
+3. Three descents that end 0.1 mm above the contact. Those of the search that
+   ended at least as far above it count too.
+
+**How deep the search presses.** A touch that either move shows is pressed by
+at most about 0.3 mm, however wrong the coil reads. A Z drive with 0.05 mm of
+play or more shows a contact on every lift, so the search ends above the bed;
+the sensitivity cannot be measured on such a printer. What remains is a bed that
+gives way so much that neither move shows anything. Then the search goes on to
+its lowest end, `max-press` below the coil's reading, and presses deeper than
+`max-press` by as much as the coil reads the bed too low: 0.85 mm at worst in
+the simulator, with a coil that was 0.6 mm wrong.
+
+**The replay** (`kiseki_host::sensitivity`). Every value of two significant
+digits from 10 Hz to 100 kHz is tried on every descent, with the filter the
+device runs (`kiseki_fw_core::contact`) and from the reading at which a tap
+would begin to look. A value fits when, in every touch, it fires in contact
+before Z slows down, and late enough that the descent, stopped there, shows
+the contact as a tap demands; and when it fires in no descent above the bed.
+The widest range of such values without a gap is the result. How far Z goes on
+after the reading that fires is not known, only its longest time, which the
+range assumes. The recommended value is therefore the geometric middle of the
+part of the range that would also do if Z stopped at that reading. A range whose upper end is less than 1.7 times
+the lower is refused, as is a run in which no value fits. On the Sovol Zero's
+recorded descents the range is 390 to 980 Hz with those at 1 mm/s, and wider
+at the faster speeds alone. The press given is where the filter fires; the
+stop comes on top.
+
+`eddy.sensitivity_apply` saves the recommended value of the last run in the
+saved data and uses it from the next tap on. A value there wins over the
+config's, as for every calibration ([config.md](config.md) "Saved data"). The
+block holds the tap's `sensitivity` and `adjust` together and counts only while
+the config has a `tap` block.
+
+## Saving the live offset
+
+`eddy.offset_apply` (`ks eddy apply-offset`) adds the live Z offset to the tap's
+`adjust` and sets the live one to 0 (`kiseki-machine/src/tap_save.rs`). Both
+raise Z 0 when positive: homed by tap, the nozzle at G-code Z `h` is
+`adjust + offset + h` above the contact. The `adjust` that counts is the one Z
+was homed with.
+
+With Z homed, Z's reference moves by the offset at the same time, and so do the
+tapped point's correction and the queue's end. Nothing moves, and a G-code Z is
+the same height as before, at once and after homing by tap again. The bed mesh
+stays. With the motors released after a print there is no reference to move:
+the next homing by tap uses the new `adjust`.
+
+It is refused with nothing changed when the last homing of Z was not by tap
+(a Z tilt or gantry level ends with one by scan), without a live Z offset, when
+`adjust` would be more than 0.5 mm, when Z would lie outside its limits, and,
+like the other results that are saved, while a job prints or is paused.
+
+A large `adjust` makes no later homing fail. The limit of the correction leaves
+it out, its heights count from the bed, and a tap after a homing by tap expects the contact `adjust` away from
+Z 0.
 
 ## Bed mesh by static readings, probe-at and Z tilt
 

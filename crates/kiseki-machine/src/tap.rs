@@ -27,7 +27,7 @@ use crate::probe::{BedProbe, PointProbe, ProbeKind, mm};
 use crate::references::{MotorChange, Which};
 use crate::scan::RowScan;
 use crate::{HomingReport, Machine, MachineError, State};
-use kiseki_config::eddy_probe::MapHeight;
+use kiseki_config::eddy_probe::{EddyProbeConfig, MapHeight};
 use kiseki_config::eddy_tap::TapConfig;
 use kiseki_config::{Axis, HeaterKind};
 use kiseki_host::HostError;
@@ -42,7 +42,7 @@ use std::time::Duration;
 const SLOW_LIFT: f64 = 1.0;
 /// How far apart the contacts of the descent and the lift may lie, mm: the
 /// play of the Z drive, and what the readings lag.
-const AGREE: f64 = 0.06;
+pub(crate) const AGREE: f64 = 0.06;
 /// How far the coil's height at the start may be from the start height, mm:
 /// the slope of the bed between coil and nozzle.
 const START_AGREE: f64 = 1.0;
@@ -66,6 +66,14 @@ pub(crate) const CUT: &str =
 const WATCH_POLLS: Duration = Duration::from_millis(300);
 /// A reading at the start height.
 const START_READ: Duration = Duration::from_millis(100);
+
+/// Never true: the move runs to its end, and a sensor error stops it.
+pub(crate) const NEVER: TriggerCondition = TriggerCondition::EddyProbe {
+    eddy_probe: 0,
+    above: true,
+    threshold: 0x0FFF_FFFF,
+    count: 1,
+};
 
 /// A bed point measured by tapping ([`Inner::tap_point`]).
 #[derive(Debug, Clone, PartialEq)]
@@ -124,14 +132,14 @@ impl Expected {
 }
 
 /// A fault between the start of a tap's descent and the end of its lift.
-fn cut_short(e: MachineError) -> MachineError {
+pub(crate) fn cut_short(e: MachineError) -> MachineError {
     match e {
         MachineError::Faulted(m) => MachineError::Faulted(m + CUT),
         e => e,
     }
 }
 
-fn err(msg: impl Into<String>) -> MachineError {
+pub(crate) fn err(msg: impl Into<String>) -> MachineError {
     MachineError::Probe(msg.into())
 }
 
@@ -154,7 +162,7 @@ fn random(state: &mut u64) -> f64 {
 }
 
 /// A point of the disc of radius `r` about `centre`, each as likely.
-fn random_point(state: &mut u64, centre: (f64, f64), r: f64) -> (f64, f64) {
+pub(crate) fn random_point(state: &mut u64, centre: (f64, f64), r: f64) -> (f64, f64) {
     let (d, a) = (
         r * random(state).sqrt(),
         std::f64::consts::TAU * random(state),
@@ -172,7 +180,7 @@ fn closest(z: &[f64], n: usize) -> Option<Vec<f64>> {
 }
 
 /// Of sorted values.
-fn spread(v: &[f64]) -> f64 {
+pub(crate) fn spread(v: &[f64]) -> f64 {
     v.last().copied().unwrap_or(0.0) - v.first().copied().unwrap_or(0.0)
 }
 
@@ -342,7 +350,7 @@ impl Inner {
 
     /// Refused with a hotend above `max-nozzle-temperature`, by its reading
     /// or its target, or of unknown temperature.
-    fn tap_cool(&self, t: &TapConfig) -> Result<(), MachineError> {
+    pub(crate) fn tap_cool(&self, t: &TapConfig) -> Result<(), MachineError> {
         let most = t.max_nozzle_temperature;
         for (h, s) in self.cfg.heaters.iter().zip(&self.peripherals.status()) {
             if h.kind != HeaterKind::Hotend {
@@ -587,7 +595,7 @@ impl Inner {
     /// `seen`, once that reading is proven ([`Inner::tap_follows`]); the
     /// contact expected there. See [`Inner::tap_over`].
     #[allow(clippy::too_many_arguments)]
-    fn tap_go(
+    pub(crate) fn tap_go(
         &mut self,
         bp: &BedProbe,
         op: &str,
@@ -726,13 +734,14 @@ impl Inner {
             .is_ok_and(|p| p[2] >= start - self.z_half_microstep())
     }
 
-    fn tap_held(
+    /// To the start of a tap at Z `start`; the probe's settings and the raw
+    /// reading from which the trigger looks.
+    pub(crate) fn tap_look(
         &mut self,
         op: &str,
         t: &TapConfig,
-        expected: f64,
         start: f64,
-    ) -> Result<Tap, MachineError> {
+    ) -> Result<(EddyProbeConfig, u32), MachineError> {
         self.probe_move_z(start)?;
         self.probe_abort_point(op)?;
         // From where the trigger looks, by what the coil reads here: the bed
@@ -755,25 +764,37 @@ impl Inner {
             }
         };
         let from = h - (t.start_height - t.arm());
-        let (cfg, look) = self
-            .eddy_probe
+        self.eddy_probe
             .as_ref()
-            .and_then(|p| Some((p.cfg.clone(), p.map.as_ref()?.freq_at(from))))
-            .ok_or_else(|| err("the probe is not calibrated"))?;
-        let cond = look
-            .and_then(|f| {
-                contact_trigger(
-                    0,
-                    1.0 / cfg.conversion_s(),
-                    cfg.data_of_freq(f),
-                    tap_drop(&cfg, t),
-                )
+            .ok_or_else(|| err("the config has no eddy probe"))
+            .and_then(|p| {
+                let look = p
+                    .map
+                    .as_ref()
+                    .ok_or_else(|| err("the probe is not calibrated"))?
+                    .freq_at(from);
+                Ok((p.cfg.clone(), look))
             })
-            .ok_or_else(|| {
-                err(format!(
-                    "no contact trigger from {from:.2} mm: it lies outside the calibration"
-                ))
-            })?;
+            .and_then(|(cfg, look)| {
+                let raw = look.map(|f| cfg.data_of_freq(f)).ok_or_else(|| {
+                    err(format!(
+                        "no contact trigger from {from:.2} mm: it lies outside the calibration"
+                    ))
+                })?;
+                Ok((cfg, raw))
+            })
+    }
+
+    fn tap_held(
+        &mut self,
+        op: &str,
+        t: &TapConfig,
+        expected: f64,
+        start: f64,
+    ) -> Result<Tap, MachineError> {
+        let (cfg, from) = self.tap_look(op, t, start)?;
+        let cond = contact_trigger(0, 1.0 / cfg.conversion_s(), from, tap_drop(&cfg, t))
+            .ok_or_else(|| err("no contact trigger with this `sensitivity`"))?;
         let here = self.toolhead()?;
         let down = self
             .plan_guarded([here[0], here[1], expected - t.max_press], t.speed, None)?
@@ -789,23 +810,7 @@ impl Inner {
                 Descent::None(why) => Err(err(why)),
             }?;
             let stop = self.toolhead()?;
-
-            // Never true: it runs to its end, and a sensor error stops it.
-            let never = TriggerCondition::EddyProbe {
-                eddy_probe: 0,
-                above: true,
-                threshold: 0x0FFF_FFFF,
-                count: 1,
-            };
-            let up = self
-                .plan_guarded([stop[0], stop[1], stop[2] + SLOW_LIFT], t.lift_speed, None)?
-                .ok_or_else(|| err("the lift has no travel"))?;
-            let mut scan = RowScan::new(cfg.device);
-            let rep = self.tap_move(op, "lift", &up, cfg.device, never, &mut scan)?;
-            if !matches!(rep.outcome, Outcome::NotTriggered) {
-                return Err(err("the eddy probe disturbed the lift"));
-            }
-            let lift = self.tap_readings(&up, &rep, &mut scan)?;
+            let lift = self.tap_lift(op, t, cfg.device)?;
             self.probe_move_z(start)?;
             Ok((descent, stop, lift))
         };
@@ -839,10 +844,29 @@ impl Inner {
         })
     }
 
+    /// The slow part of the lift from where Z stands, with its readings.
+    pub(crate) fn tap_lift(
+        &mut self,
+        op: &str,
+        t: &TapConfig,
+        sensor: usize,
+    ) -> Result<Vec<(f64, f64)>, MachineError> {
+        let stop = self.toolhead()?;
+        let up = self
+            .plan_guarded([stop[0], stop[1], stop[2] + SLOW_LIFT], t.lift_speed, None)?
+            .ok_or_else(|| err("the lift has no travel"))?;
+        let mut scan = RowScan::new(sensor);
+        let rep = self.tap_move(op, "lift", &up, sensor, NEVER, &mut scan)?;
+        if !matches!(rep.outcome, Outcome::NotTriggered) {
+            return Err(err("the eddy probe disturbed the lift"));
+        }
+        self.tap_readings(&up, &rep, &mut scan)
+    }
+
     /// Run one recorded move of a tap. A failure that leaves motors in an
     /// unknown state faults the machine; the motors' positions are taken
     /// over from the device.
-    fn tap_move(
+    pub(crate) fn tap_move(
         &mut self,
         op: &str,
         what: &str,
@@ -941,7 +965,7 @@ impl Inner {
 
     /// The readings taken while the move ran: toolhead Z and frequency, in
     /// time order. Refused when one is missing or not a value.
-    fn tap_readings(
+    pub(crate) fn tap_readings(
         &mut self,
         plan: &Planned,
         rep: &TriggeredReport,
@@ -965,9 +989,8 @@ impl Inner {
             .collect()
     }
 
-    /// Tap within `random-distance` of the homing spot, make the contact Z 0
-    /// and correct the probe there.
-    fn home_tap_run(&mut self, op: &str, t: &TapConfig) -> Result<HomingReport, MachineError> {
+    /// A point within `random-distance` of the homing spot, drawn anew.
+    pub(crate) fn tap_spot(&mut self) -> Result<(f64, f64), MachineError> {
         let h = self
             .cfg
             .axis(Axis::Z)
@@ -979,7 +1002,17 @@ impl Inner {
         };
         // Where the nozzle stands when Z homes by scan.
         let off = self.cfg.probe_xy_offset();
-        let at = random_point(&mut self.tap_rng, (spot.0 - off.0, spot.1 - off.1), r);
+        Ok(random_point(
+            &mut self.tap_rng,
+            (spot.0 - off.0, spot.1 - off.1),
+            r,
+        ))
+    }
+
+    /// Tap within `random-distance` of the homing spot, make the contact Z 0
+    /// and correct the probe there.
+    fn home_tap_run(&mut self, op: &str, t: &TapConfig) -> Result<HomingReport, MachineError> {
+        let at = self.tap_spot()?;
         let p = self.tap_point(op, t, at)?;
         let z = self.toolhead()?[2] - p.z;
         self.set_axis_here(Axis::Z, z)?;
@@ -990,6 +1023,7 @@ impl Inner {
         self.guard_blind_lift = false;
         self.reference_changed(Which::Axis(Axis::Z), MotorChange::Homed);
         self.tapped = Some(tapped);
+        self.tap_homed = Some(p.clone());
         let pressed = p.taps.iter().map(|t| t.pressed).fold(0.0, f64::max);
         Ok(HomingReport {
             axis: Axis::Z,
@@ -1016,8 +1050,8 @@ impl Inner {
 }
 
 /// `sensitivity` in raw counts.
-fn tap_drop(cfg: &kiseki_config::eddy_probe::EddyProbeConfig, t: &TapConfig) -> u32 {
-    let hz = cfg.freq_of_data(1 << 27) / f64::from(1u32 << 27);
+fn tap_drop(cfg: &EddyProbeConfig, t: &TapConfig) -> u32 {
+    let hz = crate::tap_sensitivity::hz_per_count(cfg);
     (t.sensitivity / hz).round() as u32
 }
 

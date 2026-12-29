@@ -287,7 +287,7 @@ counters.
 | command | does |
 |---|---|
 | `enable`, `disable` | Enable or release the motors (`M17`, `M84`). |
-| `home [AXIS]...` | Home the axes named, `x`, `y` or `z`, or all of them (`G28`). |
+| `home [AXIS]...` | Home the axes named, `x`, `y` or `z`, or all of them (`G28`). `home z --tap` homes Z by touching the bed with the nozzle. |
 | `gcode LINE...` | Run one console line. Returns when its motion has ended. |
 | `batch FILE\|- [--stats]` | Run a file's lines as console G-code, with lookahead across them and no job. Stops at the first failure. At most 1 MiB; for a larger file use `upload` and `print`. `-` reads standard input, not in the console. |
 | `force-move [x=MM] [y=MM] [z=MM] [speed=MM/S]` | A relative move without limits, homed or not. The axes moved become unhomed. |
@@ -327,8 +327,10 @@ a bare value below 10 is refused with a hint, and `speed 1.2%` means
 | command | does |
 |---|---|
 | `mesh [show\|calibrate\|clear]` | Show, measure or clear the bed mesh ([Z tilt and bed mesh](11-calibration.md#z-tilt-and-bed-mesh)). |
-| `probe-at X Y` | Measure the bed with the nozzle at X, Y. |
+| `probe-at X Y [--method tap]` | Measure the bed with the nozzle at X, Y; with `--method tap` by touching it there ([Homing Z by tap](13a-eddy-probe.md#homing-z-by-tap)). |
 | `eddy status\|start\|accept\|abort` | The eddy probe and its calibration ([Calibrating the eddy probe](13a-eddy-probe.md#calibrating-the-eddy-probe)). |
+| `eddy sensitivity\|apply-sensitivity` | Measure which `sensitivity` of the tap fits the coil, and save it ([The tap's sensitivity](13a-eddy-probe.md#the-taps-sensitivity)). |
+| `eddy apply-offset` | Save the live Z offset in the tap's `adjust` ([Saving the Z offset](13a-eddy-probe.md#saving-the-z-offset)). |
 | `resonance check\|measure X\|Y`, `resonance last [X\|Y]`, `resonance save X\|Y FILE`, `resonance apply X\|Y [SHAPER]` | Measure resonances and apply a shaper ([Measuring resonances](13e-accelerometer.md#measuring-resonances)). |
 | `accel record NAME [--rate HZ] [--range G] [--seconds S] [FILE]` | Record an accelerometer at rest; nothing moves. |
 

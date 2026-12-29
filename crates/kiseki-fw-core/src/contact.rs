@@ -15,6 +15,9 @@
 //! of an `i32` and an `i16`, in an `i64`, and the values kept saturate.
 //! Coefficients that make no sense fire early or never, as a wrong threshold
 //! does, and the move is bounded either way.
+//!
+//! Public because the host replays recorded descents through it
+//! (`kiseki_host::sensitivity`).
 
 use kiseki_proto::{EDDY_CONTACT_COEF_BITS, EDDY_CONTACT_DROP_SHIFT, eddy_contact_unpack};
 
@@ -22,15 +25,18 @@ use kiseki_proto::{EDDY_CONTACT_COEF_BITS, EDDY_CONTACT_DROP_SHIFT, eddy_contact
 ///
 /// [`TriggerCondition::EddyContact`]: kiseki_proto::TriggerCondition::EddyContact
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct ContactParams {
+pub struct ContactParams {
+    /// The fall that fires.
     pub drop: u16,
+    /// Coefficients of the first section.
     pub first: u32,
+    /// Of the second.
     pub second: u32,
 }
 
 /// The filter and the peak its output is compared with.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct ContactFilter {
+pub struct ContactFilter {
     c: ContactParams,
     /// The last two readings, and the last two outputs of each section, the
     /// newest first.
@@ -41,7 +47,8 @@ pub(crate) struct ContactFilter {
 }
 
 impl ContactFilter {
-    pub(crate) const IDLE: Self = Self {
+    /// Not started.
+    pub const IDLE: Self = Self {
         c: ContactParams {
             drop: 0,
             first: 0,
@@ -54,7 +61,7 @@ impl ContactFilter {
     };
 
     /// Start over with `c`, at rest at the reading `v`.
-    pub(crate) fn start(&mut self, c: ContactParams, v: u32) {
+    pub fn start(&mut self, c: ContactParams, v: u32) {
         *self = Self {
             c,
             x: [v as i32; 2],
@@ -65,7 +72,7 @@ impl ContactFilter {
     /// Take in the next reading (28 bits); `true` when it shows the contact,
     /// which only a reading of at least `from` can.
     #[inline(never)]
-    pub(crate) fn step(&mut self, v: u32, from: u32) -> bool {
+    pub fn step(&mut self, v: u32, from: u32) -> bool {
         let x = v as i32;
         let [x1, x2] = self.x;
         let [u1, u2] = self.u;

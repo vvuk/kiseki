@@ -138,6 +138,21 @@ pub(crate) struct Tapped {
     adjust: f64,
 }
 
+impl Tapped {
+    /// After `by` mm more of `adjust`: every Z is lower by it, and so is the
+    /// height that a reading means.
+    pub(crate) fn shifted(self, by: f64) -> Self {
+        Self {
+            correction: EddyCorrection {
+                offset: self.correction.offset - by,
+                ..self.correction
+            },
+            adjust: self.adjust + by,
+            ..self
+        }
+    }
+}
+
 /// Z of the three readings, highest first, mm. The bed is at Z -`adjust`, so
 /// a height above it is Z plus `adjust`.
 fn heights(scan: f64, h_hi: f64, z_max: f64, adjust: f64) -> Result<[f64; 3], String> {

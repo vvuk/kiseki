@@ -48,7 +48,7 @@
 //!   probe-at X Y                 measure the bed at one point (Z probe)
 //!   offset [z+MM|z-MM ...|z=MM ...]  live G-code offset: adjust or set
 //!                                (several axes, all one form); none: show
-//!   eddy status|start|accept|abort
+//!   eddy status|start|accept|abort|sensitivity|apply-sensitivity|apply-offset
 //!   console                      interactive session (`console.rs`)
 //! ```
 //!
@@ -1314,7 +1314,15 @@ pub fn run(c: &mut Conn, cmd: &Cmd, out: &mut dyn Write, console: bool) -> Res<u
         },
         Cmd::Gcode { line } => gcode(c, &line.join(" "), out)?,
         Cmd::Batch { file, stats } => return batch(c, file, *stats, out, console),
-        Cmd::Home { axes } => {
+        Cmd::Home { axes, tap: true } => {
+            if !matches!(axes.as_slice(), [a] if a.eq_ignore_ascii_case("z")) {
+                return Err(Fail::usage("`--tap` homes Z alone: `home z --tap`"));
+            }
+            let line = "HOME_AXIS Z METHOD=tap".to_string();
+            let o = call_live(c, &Call::GcodeRun(GcodeRunParams { line }), out)?;
+            output(out, o)?;
+        }
+        Cmd::Home { axes, tap: false } => {
             let axes = axes.iter().map(|a| a.to_lowercase()).collect();
             let o = call_live(c, &Call::MachineHome(HomeParams { axes }), out)?;
             output(out, o)?;
@@ -1546,7 +1554,7 @@ pub fn run(c: &mut Conn, cmd: &Cmd, out: &mut dyn Write, console: bool) -> Res<u
         }
         Cmd::Resonance { what } => resonance(c, what, out)?,
         Cmd::Accel { what } => accel(c, what, out)?,
-        Cmd::ProbeAt { x, y } => {
+        Cmd::ProbeAt { x, y, method } => {
             let num = |v: f64| {
                 Some(v)
                     .filter(|v| v.is_finite())
@@ -1555,7 +1563,7 @@ pub fn run(c: &mut Conn, cmd: &Cmd, out: &mut dyn Write, console: bool) -> Res<u
             let p = ProbeAtParams {
                 x: num(*x)?,
                 y: num(*y)?,
-                method: None,
+                method: method.clone(),
             };
             let r: ProbeAtResult = call_live(c, &Call::ProbeAt(p), out)?;
             for l in &r.output {
@@ -2126,6 +2134,24 @@ fn eddy(c: &mut Conn, what: &EddyCmd, out: &mut dyn Write) -> Res {
             )?;
             let r: EddyAcceptResult =
                 c.call(&Call::EddyAccept(EddyAcceptParams { session }), ignore)?;
+            for l in &r.output {
+                writeln!(out, "{l}")?;
+            }
+        }
+        EddyCmd::Sensitivity => {
+            let r: kiseki_api::EddySensitivityResult = call_live(c, &Call::EddySensitivity, out)?;
+            for l in &r.output {
+                writeln!(out, "{l}")?;
+            }
+            writeln!(out, "`eddy apply-sensitivity` uses and saves it")?;
+        }
+        EddyCmd::ApplySensitivity | EddyCmd::ApplyOffset => {
+            let call = if *what == EddyCmd::ApplyOffset {
+                Call::EddyOffsetApply
+            } else {
+                Call::EddySensitivityApply
+            };
+            let r: kiseki_api::EddySavedResult = c.call(&call, ignore)?;
             for l in &r.output {
                 writeln!(out, "{l}")?;
             }

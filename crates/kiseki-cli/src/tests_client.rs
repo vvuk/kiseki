@@ -1350,3 +1350,38 @@ fn a_send_whose_write_fails_is_answered() {
         assert!(e.contains("not sent") && e.contains("broken pipe"), "{e}");
     }
 }
+
+/// The tap's words reach the daemon as its calls, and `--tap` is for Z
+/// alone.
+#[test]
+fn the_words_of_the_tap() {
+    use crate::cli::{Cli, Cmd, EddyCmd};
+    use clap::Parser as _;
+    let cmd = |words: &[&str]| {
+        Cli::try_parse_from(std::iter::once("ks").chain(words.iter().copied()))
+            .unwrap()
+            .cmd
+    };
+    assert_eq!(
+        cmd(&["home", "z", "--tap"]),
+        Cmd::Home {
+            axes: vec!["z".into()],
+            tap: true
+        }
+    );
+    assert_eq!(
+        cmd(&["probe-at", "10", "-2", "--method", "tap"]),
+        Cmd::ProbeAt {
+            x: 10.0,
+            y: -2.0,
+            method: Some("tap".into())
+        }
+    );
+    for (word, what) in [
+        ("sensitivity", EddyCmd::Sensitivity),
+        ("apply-sensitivity", EddyCmd::ApplySensitivity),
+        ("apply-offset", EddyCmd::ApplyOffset),
+    ] {
+        assert_eq!(cmd(&["eddy", word]), Cmd::Eddy { what });
+    }
+}

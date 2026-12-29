@@ -406,6 +406,48 @@ export interface EddyCorrection {
   scale: number;
 }
 
+/** The tap of the last homing of Z. */
+export interface EddyTapHomed {
+  x: number;
+  y: number;
+  /** Height of the bed there against the Z 0 before, mm. */
+  z: number;
+  spread: number;
+  samples: number;
+  taps: number;
+  pressed: number;
+}
+
+/** What eddy.sensitivity found. */
+export interface EddySensitivity {
+  lowest_hz: number;
+  highest_hz: number;
+  recommended_hz: number;
+  press_mm: number;
+  press_max_mm: number;
+  touches: number;
+  above_bed: number;
+}
+
+export interface EddyTap {
+  sensitivity_hz: number;
+  adjust_mm: number;
+  /** null: Z was last homed another way. */
+  homed: EddyTapHomed | null;
+  measured: EddySensitivity | null;
+}
+
+export interface EddySensitivityResult {
+  measured: EddySensitivity;
+  output: string[];
+}
+
+export interface EddySavedResult {
+  value: number;
+  file: string;
+  output: string[];
+}
+
 export interface EddySessionState {
   /** Below 2^53 (exact as a number). Named by eddy.accept. */
   id: number;
@@ -433,6 +475,8 @@ export interface EddyState {
   uncalibrated: S;
   /** Since a homing tap; null: none. */
   correction: EddyCorrection | null;
+  /** null: the probe has no tap block. */
+  tap: EddyTap | null;
   session: EddySessionState | null;
   last_reading: EddyReading | null;
   last_reading_t_s: N;
@@ -1383,6 +1427,8 @@ export interface EddyCalibrationObj {
   uncalibrated: S;
   /** Since a homing tap; null: none. */
   correction: EddyCorrection | null;
+  /** null: the probe has no tap block. */
+  tap: EddyTap | null;
   session: EddySessionState | null;
   last_reading: EddyReading | null;
   last_reading_t_s: N;
@@ -1529,6 +1575,9 @@ export interface Methods {
   /** Names the open session; another is refused `state`. */
   'eddy.accept': { params: { session: number }; result: EddyAcceptResult };
   'eddy.abort': { params: Empty; result: EddyAbortResult };
+  'eddy.sensitivity': { params: Empty; result: EddySensitivityResult };
+  'eddy.sensitivity_apply': { params: Empty; result: EddySavedResult };
+  'eddy.offset_apply': { params: Empty; result: EddySavedResult };
   'machine.endstops': { params: Empty; result: EndstopsResult };
   /** Several minutes with the heater energised; progress as `progress` events; machine.abort ends it, heater off. The result is saved and in force. */
   'heater.calibrate': { params: { heater: string; target: number; fan?: string; method?: 'model' | 'pid' }; result: HeaterCalibrateResult };
