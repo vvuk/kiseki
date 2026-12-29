@@ -120,7 +120,16 @@ fn values() -> impl Iterator<Item = f64> {
 
 /// The range of `sensitivity` that fits every descent. `rate`: conversions a
 /// second; `hz`: what one raw count is worth.
-pub fn measure(descents: &[RecordedDescent], rate: f64, hz: f64) -> Result<Sensitivity, String> {
+///
+/// This takes seconds on a slow host. `between` runs before each value is
+/// tried, for the caller to service what cannot wait that long; its error
+/// ends the calculation.
+pub fn measure(
+    descents: &[RecordedDescent],
+    rate: f64,
+    hz: f64,
+    between: &mut dyn FnMut() -> Result<(), String>,
+) -> Result<Sensitivity, String> {
     let touches = descents.iter().filter(|d| d.contact.is_some()).count();
     if touches == 0 || touches == descents.len() {
         return Err("it takes descents to the bed and descents that stay above it".into());
@@ -130,6 +139,7 @@ pub fn measure(descents: &[RecordedDescent], rate: f64, hz: f64) -> Result<Sensi
     // Bad values: too low ones fire above the bed, too high ones not at all.
     let (mut early, mut late) = (None, None);
     for v in values() {
+        between()?;
         let (mut e, mut n) = (false, false);
         for d in descents {
             match replay(d, rate, v / hz, d.stop) {
@@ -183,6 +193,7 @@ pub fn measure(descents: &[RecordedDescent], rate: f64, hz: f64) -> Result<Sensi
     };
     let mut from = None;
     for v in values().filter(|v| (range.0..=range.1).contains(v)) {
+        between()?;
         match (sure(v), from) {
             (true, None) => from = Some(v),
             (false, _) => from = None,
@@ -288,7 +299,7 @@ mod tests {
                 .chain(&FREE)
                 .map(|n| recorded(n, arm))
                 .collect();
-            let s = measure(&d, RATE, HZ).unwrap();
+            let s = measure(&d, RATE, HZ, &mut || Ok(())).unwrap();
             println!("{touches:?}: {s:?}");
             assert!(s.range.0 < 800.0 && 800.0 < s.range.1, "{s:?}");
             assert!(s.range.0 < s.recommended && s.recommended < s.range.1);
@@ -304,7 +315,7 @@ mod tests {
             let d: Vec<_> = ["cold-s1-001.csv", FREE[0]]
                 .map(|n| recorded(n, arm))
                 .to_vec();
-            measure(&d, RATE, HZ).unwrap().range.0
+            measure(&d, RATE, HZ, &mut || Ok(())).unwrap().range.0
         };
         let (without, with) = (low(0.5), low(1.4));
         println!("{without} {with}");
@@ -315,14 +326,14 @@ mod tests {
     fn what_gives_no_range_is_refused() {
         let touch = recorded("cold-main-001.csv", 0.6);
         let free = recorded(FREE[1], 0.6);
-        assert!(measure(std::slice::from_ref(&touch), RATE, HZ).is_err());
-        assert!(measure(std::slice::from_ref(&free), RATE, HZ).is_err());
+        assert!(measure(std::slice::from_ref(&touch), RATE, HZ, &mut || Ok(())).is_err());
+        assert!(measure(std::slice::from_ref(&free), RATE, HZ, &mut || Ok(())).is_err());
         // A touch taken for a descent above the bed: nothing fits both.
         let not = RecordedDescent {
             contact: None,
             ..touch.clone()
         };
-        let e = measure(&[touch.clone(), not], RATE, HZ).unwrap_err();
+        let e = measure(&[touch.clone(), not], RATE, HZ, &mut || Ok(())).unwrap_err();
         assert!(
             e.contains("no value fires") || e.contains("too narrow"),
             "{e}"
@@ -332,7 +343,35 @@ mod tests {
         for r in &mut slow.readings {
             r.steady &= r.z > 0.0;
         }
-        let e = measure(&[slow, free], RATE, HZ).unwrap_err();
+        let e = measure(&[slow, free], RATE, HZ, &mut || Ok(())).unwrap_err();
         assert!(e.contains("no value fires"), "{e}");
+    }
+
+    #[test]
+    fn the_caller_has_its_turn_before_every_value() {
+        let d = ["cold-main-001.csv", FREE[1]].map(|n| recorded(n, 0.6));
+        let mut turns = 0;
+        let s = measure(&d, RATE, HZ, &mut || {
+            turns += 1;
+            Ok(())
+        })
+        .unwrap();
+        let again = values()
+            .filter(|v| (s.range.0..=s.range.1).contains(v))
+            .count();
+        assert_eq!(turns, values().count() + again);
+        // Its error ends the calculation, in either pass.
+        for last in [1, turns] {
+            let mut n = 0;
+            let e = measure(&d, RATE, HZ, &mut || {
+                n += 1;
+                if n == last {
+                    Err("stop".into())
+                } else {
+                    Ok(())
+                }
+            });
+            assert_eq!((e, n), (Err("stop".to_string()), last));
+        }
     }
 }

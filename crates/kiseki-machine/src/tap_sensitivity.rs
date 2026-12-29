@@ -21,6 +21,7 @@ use kiseki_config::eddy_tap::TapConfig;
 use kiseki_host::lift_fit::{LiftContact, LiftFitError, LiftLimits, descent_contact, fit_lift};
 use kiseki_host::sensitivity::{DescentReading, RecordedDescent, Sensitivity, measure};
 use kiseki_host::trigger::Outcome;
+use std::time::Duration;
 
 const OP: &str = "measuring the tap's sensitivity";
 
@@ -171,6 +172,16 @@ impl Machine {
     }
 }
 
+impl Machine {
+    /// Test setting (`sim` feature): how long the host calculates for each
+    /// value of [`Machine::measure_tap_sensitivity`]. Virtual time stands
+    /// still during a calculation; this lets it pass, as on a slow host.
+    #[cfg(feature = "sim")]
+    pub fn sim_value_cost(&self, cost: Duration) {
+        lock(&self.inner).sim_value_cost = cost;
+    }
+}
+
 impl Inner {
     fn sensitivity_run(
         &mut self,
@@ -282,7 +293,22 @@ impl Inner {
             .as_ref()
             .ok_or_else(|| err("the config has no eddy probe"))?
             .cfg;
-        let found = measure(&all, 1.0 / cfg.conversion_s(), hz_per_count(cfg)).map_err(err)?;
+        let (rate, hz) = (1.0 / cfg.conversion_s(), hz_per_count(cfg));
+        // Seconds on a slow host, and a heater that is on hears from the host
+        // only through the service passes: one for every value.
+        let mut ended = None;
+        let found = measure(&all, rate, hz, &mut || {
+            #[cfg(feature = "sim")]
+            self.clock().sleep(self.sim_value_cost);
+            self.wait_serviced(Duration::ZERO)
+                .and_then(|()| self.probe_abort_point(OP))
+                .map_err(|e| {
+                    let why = e.to_string();
+                    ended = Some(e);
+                    why
+                })
+        });
+        let found = found.map_err(|why| ended.unwrap_or_else(|| err(why)))?;
         Ok(TapSensitivity {
             found,
             in_force: t.sensitivity,

@@ -6,13 +6,15 @@
 //! (`docs/eddy-probe.md` "Measuring the sensitivity", "Saving the live
 //! offset").
 
-#![allow(clippy::unwrap_used)]
+#![allow(clippy::unwrap_used, clippy::panic)]
 
 use crate::tap::{cfg, error, opts, start, tap};
 use kiseki_config::eddy_tap::TapConfig;
 use kiseki_config::{Axis, PrinterConfig};
 use kiseki_machine::sim::SimPrinter;
-use kiseki_machine::{Machine, MachineError, TapSensitivity};
+use kiseki_machine::{Machine, MachineError, State, TapSensitivity};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 fn measure(m: &Machine) -> Result<TapSensitivity, MachineError> {
     m.measure_tap_sensitivity(&mut |_| {})
@@ -54,6 +56,64 @@ fn a_range_is_found_and_the_value_in_it_taps() {
     let (sim, m) = start(c, &opts());
     tap(&m).unwrap();
     assert!(error(&sim, &m).abs() < 0.01);
+}
+
+/// The calculation takes longer than a heater waits for the host (2 s), and
+/// than a device does before it takes the host for lost (5 s).
+#[test]
+fn a_slow_calculation_keeps_the_heater_on() {
+    let (_sim, m) = start(cfg(|_| {}), &opts());
+    m.home(&[Axis::Z]).unwrap();
+    m.set_temperature("bed", 60.0).unwrap();
+    m.sim_value_cost(Duration::from_millis(20));
+    let clock = m.clock().clone();
+    let mut last = clock.now();
+    m.measure_tap_sensitivity(&mut |_| last = clock.now())
+        .unwrap();
+    let took = clock.elapsed(last);
+    assert!(took > Duration::from_secs(6), "{took:?}");
+    // Whatever the device found meanwhile has arrived.
+    clock.sleep(Duration::from_secs(1));
+    assert_eq!(m.status().state, State::Ready);
+    assert_eq!(m.homed(), [true; 3]);
+    let bed = m.temperatures().into_iter().find(|h| h.name == "bed");
+    assert_eq!(bed.unwrap().target, 60.0);
+}
+
+/// An abort is not left until the calculation is over.
+#[test]
+fn an_abort_ends_the_calculation() {
+    let (_sim, m) = start(cfg(|_| {}), &opts());
+    m.home(&[Axis::Z]).unwrap();
+    // More than half a minute in all.
+    m.sim_value_cost(Duration::from_millis(100));
+    let clock = m.clock().clone();
+    let t0 = clock.now();
+    let last = AtomicU64::new(0);
+    let since = || clock.elapsed(t0) - Duration::from_millis(last.load(Ordering::SeqCst));
+    let e = std::thread::scope(|s| {
+        let watch = clock
+            .spawn_scoped(s, "watch", || {
+                // No descent takes this long.
+                for _ in 0..10_000 {
+                    if since() > Duration::from_secs(10) {
+                        return m.abort();
+                    }
+                    clock.sleep(Duration::from_millis(50));
+                }
+                panic!("the calculation never began");
+            })
+            .unwrap();
+        let r = m.measure_tap_sensitivity(&mut |_| {
+            last.store(clock.elapsed(t0).as_millis() as u64, Ordering::SeqCst);
+        });
+        let took = since();
+        watch.join().unwrap();
+        assert!(took < Duration::from_millis(10_500), "{took:?}");
+        r.unwrap_err()
+    });
+    assert!(matches!(e, MachineError::Faulted(_)), "{e:?}");
+    assert!(e.to_string().contains("aborted"), "{e}");
 }
 
 /// What the coil reads wrongly does not decide how deep a touch goes: the

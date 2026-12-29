@@ -1064,6 +1064,9 @@ pub(crate) struct Inner {
     /// State of the generator that draws the point where a homing touches
     /// the bed (`random-distance`).
     pub tap_rng: u64,
+    /// See [`Machine::sim_value_cost`].
+    #[cfg(feature = "sim")]
+    pub(crate) sim_value_cost: Duration,
     pub state: State,
     pub homed: [bool; 3],
     /// A sensorless homing could not restore a driver's run settings (run
@@ -2072,6 +2075,8 @@ impl Machine {
                 tap_left_down: false,
                 load_cell_homed_at: None,
                 tap_rng: opts.tap_seed.unwrap_or_else(crate::tap::system_seed),
+                #[cfg(feature = "sim")]
+                sim_value_cost: Duration::ZERO,
                 mesh: None,
                 last_probe: None,
                 measuring: false,

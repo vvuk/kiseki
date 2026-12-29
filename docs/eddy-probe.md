@@ -973,6 +973,10 @@ recorded descents the range is 390 to 980 Hz with those at 1 mm/s, and wider
 at the faster speeds alone. The press given is where the filter fires; the
 stop comes on top.
 
+The replay takes seconds on a slow host, longer than a heater's deadline. The
+machine is serviced before every value, so heaters stay on, and an abort or a
+lost device ends the calculation as it ends a descent.
+
 `eddy.sensitivity_apply` saves the recommended value of the last run in the
 saved data and uses it from the next tap on. A value there wins over the
 config's, as for every calibration ([config.md](config.md) "Saved data"). The
