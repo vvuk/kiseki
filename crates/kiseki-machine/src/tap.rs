@@ -60,8 +60,7 @@ const CORRECTED_ABOVE: f64 = 0.2;
 /// How far from `scan-height` the correction is that good, mm.
 const CORRECTED_SPAN: f64 = 1.0;
 /// What the error of a tap that was cut short ends with.
-pub(crate) const CUT: &str =
-    "; the nozzle may be on the bed: home all axes with a Z `hop`, or raise Z first";
+pub(crate) const CUT: &str = "; the nozzle may be on the bed: home all axes, which lifts it first (with a Z `hop` of 0, or to home X or Y alone, raise Z first)";
 /// How long the polls are watched before a tap.
 const WATCH_POLLS: Duration = Duration::from_millis(300);
 /// A reading at the start height.

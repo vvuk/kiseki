@@ -1015,6 +1015,8 @@ fn homing_travel_to_the_xy_position_is_guarded() {
             "ender" => config("ender3-skr-mini-eddy.kdl"),
             _ => config("ender3-skr-mini-test-fixture.kdl"),
         };
+        // The travel at Z3, not 5 mm higher.
+        let cfg = no_z_hop(cfg);
         let (m, sim) = up(&cfg, &so(BedSurface::default()));
         m.move_to([Some(start.0), Some(start.1), Some(3.0)], 50.0)
             .unwrap();
@@ -1325,6 +1327,8 @@ fn oblique(
         );
     }
     let k = (start.0 + a * u.0, start.1 + a * u.1);
+    // The homing travel at `z`, not 5 mm higher.
+    let cfg = &no_z_hop(cfg.clone());
     let (m, sim) = bring_up(cfg, &sim_opts([100.0, 100.0, 30.0]));
     m.home(&[]).unwrap();
     m.move_to([Some(start.0), Some(start.1), Some(10.0)], 50.0)
@@ -1443,10 +1447,11 @@ fn oblique_slope_trident_mirrored_offset() {
 /// 4. A flat bed: `G28 Z` homes; after a release, a new stop lifts again
 ///    (the count starts afresh once Z has homed).
 ///
-/// Across 1-3 Z went up by one lift, not three.
+/// Across 1-3 Z went up by one lift, not three. The guard's lifts alone:
+/// without Z's hop.
 #[test]
 fn guard_stop_in_g28_unhomes_every_axis_and_lifts_an_unhomed_z_blind_once() {
-    let cfg = config("ender3-skr-mini-eddy.kdl");
+    let cfg = no_z_hop(config("ender3-skr-mini-eddy.kdl"));
     // Nozzle at Y10 (the coil at Y0, where the bed is at the frame's 0).
     let (m, sim) = bring_up(&cfg, &sim_opts([100.0, 10.0, 3.0]));
     // gap = c + bx x + by y: the bed rises 0.06 x bed Y.
@@ -1573,10 +1578,10 @@ fn guard_stop_in_g28_unhomes_every_axis_and_lifts_an_unhomed_z_blind_once() {
 /// at the X/Y home corner: `G28 Z` lifts blind, an abort 1 mm into the lift
 /// faults the machine; after `M999` and `G28 X Y`, with the bed near the
 /// coil again, `G28 Z` is refused with no Z motion (before the fix it
-/// lifted blind a second time).
+/// lifted blind a second time). The guard's lift alone: without Z's hop.
 #[test]
 fn an_aborted_blind_lift_before_the_homing_move_still_counts() {
-    let cfg = config("ender3-skr-mini-eddy.kdl");
+    let cfg = no_z_hop(config("ender3-skr-mini-eddy.kdl"));
     let (m, sim) = bring_up(&cfg, &sim_opts([100.0, 10.0, 3.0]));
     m.home(&[Axis::X, Axis::Y]).unwrap();
     let z0 = sim.toolhead()[2];

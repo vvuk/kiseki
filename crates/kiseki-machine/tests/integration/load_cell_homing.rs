@@ -437,7 +437,8 @@ fn the_delay_calibration_needs_z_homing_through_the_load_cell() {
 /// Home Z from `z` with `extra` merged over the config; the gap at Z0, or
 /// the error (Z then not homed).
 fn homes_from(test: &str, extra: &str, spec: SimLoadCellSpec, z: f64) -> Result<f64, String> {
-    let cfg = lc_with(test, extra);
+    // The approach starts from `z`.
+    let cfg = no_z_hop(lc_with(test, extra));
     let (m, sim) = bring_up(
         &cfg,
         &SimOptions {
@@ -595,8 +596,9 @@ fn a_reading_shifted_since_the_last_homing_is_the_new_tare() {
 fn a_nozzle_pressed_since_the_last_homing_is_pressed_by_the_trigger_at_most() {
     // Homed, then the nozzle lowered 0.3 mm into the bed: homing tares on
     // the press, stops at the threshold above it, and has no free air to
-    // fit a contact from.
-    let cfg = sv06_lc();
+    // fit a contact from. Without the hop,
+    // which lifts the nozzle first.
+    let cfg = no_z_hop(sv06_lc());
     let (m, sim) = bring_up(&cfg, &so(SimLoadCellSpec::default()));
     home(&m).unwrap();
     m.move_to([Some(110.0), Some(110.0), Some(0.0)], 5.0)
@@ -642,8 +644,9 @@ fn retries_on_a_nozzle_started_pressed_do_not_press_further() {
     // Unhomed with the nozzle 0.2 mm into the bed, G28 four times (a
     // START_PRINT retry): each try is refused, and moves Z back up off
     // the bed before it reports, so the next one tares where the first
-    // started and presses no deeper than the first did.
-    let cfg = sv06_lc();
+    // started and presses no deeper than the first did. Without the hop,
+    // which lifts the nozzle first.
+    let cfg = no_z_hop(sv06_lc());
     let (m, sim) = bring_up(
         &cfg,
         &SimOptions {
@@ -712,7 +715,14 @@ fn the_readings_of_homing_and_a_read_reach_the_feed() {
     use kiseki_machine::telemetry::{INTERVAL, Sink, Tap, TapOptions};
     use kiseki_telemetry::{LoadCellRec, Record};
     let cfg = sv06_lc();
-    let (m, sim) = bring_up(&cfg, &so(SimLoadCellSpec::default()));
+    // Z 6 after the hop: a longer approach has more readings than are kept.
+    let (m, sim) = bring_up(
+        &cfg,
+        &SimOptions {
+            load_cell_spec: Some(SimLoadCellSpec::default()),
+            ..sim_opts([60.0, 80.0, 1.0])
+        },
+    );
     let m = std::sync::Arc::new(m);
     let (sink, rx) = Sink::channel_with(100_000);
     let tap = Tap::start(

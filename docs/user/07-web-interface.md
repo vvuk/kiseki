@@ -302,8 +302,9 @@ Some of these runs cannot be stopped without halting the printer: a bed
 mesh, **Level Z**, the load cell's delay, and the eddy probe's calibration
 moves and taps. Their button says **Stop (halts the printer)**. Afterwards,
 press **Recover** and home again. If a tap was stopped, the nozzle may
-still press on the bed: home all axes with a Z `hop`, or raise Z first
-(`FORCE_MOVE Z=2`). Homing X or Y alone does not lift it. The other stops end
+still press on the bed: home all axes, which lifts it first. Homing X or Y
+alone does not lift it, nor does a Z `hop` of 0: then raise Z first
+(`FORCE_MOVE Z=2`). The other stops end
 the run and leave the printer ready.
 
 What moves or heats the printer needs a second press, on **Confirm**.

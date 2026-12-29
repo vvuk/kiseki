@@ -1171,13 +1171,28 @@ fn single_approach_homing() {
     assert!(has(&e, "`second-speed` with `second-approach #false`"));
 }
 
-/// `homing { hop }`: default 0, signed, below the axis travel.
+/// `homing { hop }`: signed, below the axis travel. By default 5 mm for a Z
+/// that homes to `min`, at most half its travel; 0 for every other axis.
 #[test]
 fn homing_hop() {
     let c = load("hop-none", &[("p.kdl", MIN)]).unwrap();
-    assert_eq!(c.axis(Axis::Z).homing.as_ref().unwrap().hop, 0.0);
+    let hop = |c: &PrinterConfig, a| {
+        let h = c.axis(a).homing.as_ref().unwrap();
+        (h.hop, h.hop_set)
+    };
+    assert_eq!(hop(&c, Axis::Z), (5.0, false));
+    assert_eq!(hop(&c, Axis::X), (0.0, false));
+    assert_eq!(hop(&c, Axis::Y), (0.0, false));
+    for (travel, want) in [(12.0, 5.0), (10.0, 5.0), (9.0, 4.5), (0.5, 0.25)] {
+        for (d, want) in [(Direction::Min, want), (Direction::Max, 0.0)] {
+            assert_eq!(kiseki_config::default_hop(Axis::Z, d, travel), want);
+        }
+    }
     let z = |hop: &str| MIN.replace("speed 5; }", &format!("speed 5; hop {hop}; }}"));
+    let c = load("hop-zero", &[("p.kdl", &z("0"))]).unwrap();
+    assert_eq!(hop(&c, Axis::Z), (0.0, true));
     let c = load("hop-up", &[("p.kdl", &z("5"))]).unwrap();
+    assert_eq!(hop(&c, Axis::Z), (5.0, true));
     assert_eq!(c.axis(Axis::Z).homing.as_ref().unwrap().hop, 5.0);
     assert_eq!(c.axis(Axis::X).homing.as_ref().unwrap().hop, 0.0);
     let c = load("hop-down", &[("p.kdl", &z("-2.5"))]).unwrap();

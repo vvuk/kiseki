@@ -529,7 +529,7 @@ Errors and a stopped stream are caught on the device.
 by distance stops a probe that never sees the bed** before the end of the
 Z travel: homing must work from 200 mm and more (a print ends at any
 height), so the bound is the Z travel plus `2 x retract`, or a tighter
-`home-max-approach` when set. Unbounded short of that: no metal under the
+`home-max-approach` when set, from where Z stood before its hop. Unbounded short of that: no metal under the
 coil, a coil unplugged or lifted during the far move, every reading far,
 a value frozen far, and Z moving the wrong way from a far start
 ([decisions.md](decisions.md) "Probing"). What
@@ -539,7 +539,8 @@ mm above the bed before the first homing on a new setup).
 
 | hazard | mechanism | bound |
 |---|---|---|
-| implausible start reading | refused before motion (`plausible_start`) | no motion |
+| implausible start reading | refused (`plausible_start`): read before the hop of Z, wherever the coil is, with nothing moved; again before the approach; and, after a hop, where the far move pauses at the height Z stood at before it (not when that is known to be above the calibrated range) | no lower than Z was found; not bounded where the coil reads far there too (next row) |
+| reading frozen before the homing | without a guarded move to `xy-position`, a height read before the hop must rise by at least half the hop, or leave the range; a height at or below the trigger height right after the far move ended at the entry height is a fault; else the checked steps | no lower than one step below where Z was found |
 | reading never in range | unhomed: the far move runs to the bound and the machine faults; homed: the floor `trigger height - 1.5 mm` of the known Z, at least 0.3 mm | not bounded short of the Z travel when unhomed; the floor when homed |
 | reading enters the range, then does not follow | the far move stops at the entry height; the reading after must be in range | the entry stop's overshoot |
 | in range but not following (frozen, coil lifted) | each step of `d` mm must lower the height by at least `0.5 d`, and it may not return to far; else fault | worst stop `trig - 0.5 d1 - d2` above the bed: with near-trigger steps of `trig / 3` at least half the trigger height, minus the reading's noise |
@@ -552,6 +553,15 @@ Less than one Z microstep of approach left counts as none (the bound's
 fault, not a progress fault); once in range the limit is 0.05 mm
 (`APPROACH_MIN_STEP`), since a step of a few microsteps cannot show the
 fall the progress check wants against the noise.
+
+The reading before the hop is taken where the toolhead stands. There the coil
+can be off the bed and over metal that does not move with it (the frame of a
+printer whose bed moves in Z), which reads a height that does not rise with the
+hop. When a guarded move to `xy-position` follows, the hop is therefore not
+judged, and a frequency above the plausible span is let through, since that
+move lifts Z off what is near; a frozen reading is then found by the checks of
+the approach. Homing in place, or with the guard off, judges both: move the
+toolhead so that the coil is over the bed first.
 
 Not covered: a numeric reading that moves with the wrong slope (a wrong
 saved calibration within the plausible span) is caught only by the
@@ -581,7 +591,12 @@ Before Z homing's move, a coil already within the guard height (+0.25 mm)
 first lifts Z by the homing lift (blind when Z is not homed) and must then
 read farther. With Z not homed the guard lifts Z blind at most once until
 Z homes; after that a homing that would need the lift is refused before
-it moves, and a stop leaves Z where it stopped.
+it moves, and a stop leaves Z where it stopped. The default hop of Z has a
+limit of its own ([config.md](config.md) "Hop"): until Z homes, the hop and
+the guard together raise an unhomed Z by at most the hop and one lift. Two
+other lifts are not counted and can come at every homing: the one of a coil
+that reads too close when the approach is about to start, and the one before
+the second try of a trigger already met at arm.
 
 ## Contact trigger
 
@@ -698,10 +713,10 @@ so the nozzle is pressed by at most `max-press`.
 
 **A tap that is cut short.** A fault, an abort or an emergency stop between the
 start of a descent and the end of its lift leaves Z where it stopped, so the
-nozzle may press on the bed. The error of the command says so. Home all axes
-only with a `hop` in Z's `homing` ([config.md](config.md) "Tap"): it lifts the
-nozzle before X and Y move. Without one, and before homing X or Y alone, which
-does not run Z's hop, raise Z first (`FORCE_MOVE Z=2`).
+nozzle may press on the bed. The error of the command says so. Homing all axes
+lifts the nozzle before X and Y move, by Z's `hop` ([config.md](config.md)
+"Hop"). With `hop 0`, and before homing X or Y alone, which does not run Z's
+hop, raise Z first (`FORCE_MOVE Z=2`).
 
 **How deep a tap can press.** Every descent has a planned end, `max-press`
 below the expected contact, which holds if the trigger never fires.

@@ -191,7 +191,7 @@ out exchanged or mirrored.
 | `[extruder_stepper ...]` | a second `stepper`, named on the `stepper` line of the toolhead's [`extruder`](03f-motion.md#the-toolhead) |
 | `[temperature_sensor ...]` | [`temperature-sensor`](13f-temperature-sensors.md) for a thermistor. The temperature of a board's chip or of the computer has no counterpart. |
 | `[neopixel ...]`, a light on an `[output_pin]` | [`neopixel`, `led`](03g-heaters-fans-and-lights.md#lights) |
-| `[safe_z_home]` | `xy-position` and `hop` in the Z axis's [`homing`](03f-motion.md#homing) |
+| `[safe_z_home]` | `xy-position` and `hop` in the Z axis's [`homing`](03f-motion.md#homing). Without a `hop` Z goes up 5 mm |
 | `[probe]` | the Z axis's endstop with a `probe-offset`. `z_offset` becomes `position` in `homing` ([A switch probe](13c-endstops-and-switch-probes.md#a-switch-probe)). |
 | `[probe_eddy_current ...]` | [`eddy-probe`](13a-eddy-probe.md) |
 | a `virtual_endstop` with `driver_SGTHRS` | `endstop stall=... threshold=...` ([Sensorless homing](13d-sensorless-homing.md)) |

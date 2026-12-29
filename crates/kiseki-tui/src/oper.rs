@@ -282,7 +282,7 @@ pub fn quit_text(o: &Op) -> String {
 pub const HALTS: &str = " (halts the machine: recover and home after)";
 /// The same for a tap, which may leave the nozzle on the bed.
 pub const HALTS_TAP: &str =
-    " (halts the machine: recover, then home all axes with a Z hop, or raise Z first)";
+    " (halts the machine: recover, then home all axes, or raise Z first if its hop is 0)";
 
 /// What a long request is: its panel, its words, its progress name.
 #[derive(Debug, Clone, PartialEq)]

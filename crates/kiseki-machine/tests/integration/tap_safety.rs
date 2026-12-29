@@ -354,8 +354,8 @@ fn dragged<R>(sim: &SimPrinter, m: &Machine, f: impl FnOnce() -> R) -> (R, f64, 
 type Stop = (&'static str, fn(&Machine));
 
 /// A tap cut short with the nozzle on the bed, a recover, and all axes
-/// homed on a printer with a hop of Z: it comes before X and Y, also with the motors released
-/// meanwhile.
+/// homed: the default hop of Z comes before X and Y, also with the motors
+/// released meanwhile.
 fn left_on_the_bed(by: By) {
     let stops: [Stop; 2] = [
         ("abort", |m| m.abort()),
@@ -363,14 +363,13 @@ fn left_on_the_bed(by: By) {
     ];
     for (what, stop) in stops {
         for released in [false, true] {
-            let mut never = cfg(|t| t.sensitivity = 10_000.0);
-            never.axes[2].homing.as_mut().unwrap().hop = 5.0;
+            let never = cfg(|t| t.sensitivity = 10_000.0);
             let (sim, m) = homed(never, |_| {});
             let r = on(&sim, &m, |g| g <= -0.1, |_, m| stop(m), || by.run(&m));
             let e = r.unwrap_err().to_string();
             println!("{by:?} {what}: {e}");
             assert!(
-                e.contains("home all axes with a Z `hop`, or raise Z first"),
+                e.contains("home all axes, which lifts it first (with a Z `hop` of 0"),
                 "{e}"
             );
             m.recover().unwrap();

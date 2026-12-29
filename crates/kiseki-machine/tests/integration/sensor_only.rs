@@ -159,7 +159,8 @@ impl Rig {
 
 /// Homes Z from the far range; the stop latency, ms.
 fn homes(cfg: &kiseki_config::PrinterConfig, khz: u16, pull_ups: bool) -> f64 {
-    let r = rig(cfg, 15.0);
+    // 15 mm after the hop.
+    let r = rig(cfg, 10.0);
     let mode = r.env.lock().unwrap().bus_mode.unwrap();
     assert_eq!((mode.khz, mode.internal_pull_ups), (khz, pull_ups));
     let rep = r.m.home(&[Axis::Z]).unwrap();

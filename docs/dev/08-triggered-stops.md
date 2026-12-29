@@ -321,7 +321,7 @@ down in one continuous triggered move until the reading enters the
 calibrated range, then continues in triggered steps of at most 1 mm with
 a reading between them, which must show the bed approaching. With Z
 unhomed, the first move is bounded by the Z travel, or by
-`home-max-approach` if that is tighter. An approach that does not trigger
+`home-max-approach` if that is tighter, from where Z stood before its hop. An approach that does not trigger
 faults the machine. A probe that never sees the bed can therefore drive
 the nozzle into it over that bound. This is an accepted trade-off; see
 `docs/eddy-probe.md`.

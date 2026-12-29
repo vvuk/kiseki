@@ -66,7 +66,8 @@ fn switch_homing_halted_from_outside_faults_and_says_so() {
 #[test]
 fn sensorless_homing_halted_from_outside_faults_and_says_so() {
     let cfg = config("trident-manta-ebb36.kdl");
-    let (m, sim) = bring_up(&cfg, &sim_opts([150.0, 150.0, 100.0]));
+    // Z 100 after the hop.
+    let (m, sim) = bring_up(&cfg, &sim_opts([150.0, 150.0, 95.0]));
     sim.device(0).tmc().lock().unwrap().chips[0].stall_fault = kiseki_sim::StallFault::NeverStalls;
     let r = home_and_halt(&m, &sim, Axis::X, 0, Duration::from_millis(1000));
     assert_halted_report(r, &m);
@@ -149,8 +150,8 @@ fn a_sensor_only_device_halted_at_the_end_of_the_approach_faults_and_says_so() {
     m.home(&[Axis::X, Axis::Y]).unwrap();
     sim.device(idx.device)
         .set_input(usize::from(idx.index), InputSource::Level(false));
-    // The approach travels 256.5 mm down from Z 100 (a healthy miss ends
-    // at -156.5, about 52 s).
+    // The approach ends 256.5 mm below where Z stood before its hop (a
+    // healthy miss at -156.5, after about 53 s).
     let r = std::thread::scope(|s| {
         let h = m
             .clock()
@@ -196,7 +197,8 @@ fn home_z_and_at_the_end(
     let cfg = config("trident-manta-ebb36.kdl");
     let idx = cfg.axis(Axis::Z).endstop.clone().unwrap();
     assert_ne!(idx.device, 0);
-    let (m, sim) = bring_up(&cfg, &sim_opts([150.0, 150.0, 100.0]));
+    // Z 100 after the hop.
+    let (m, sim) = bring_up(&cfg, &sim_opts([150.0, 150.0, 95.0]));
     m.home(&[Axis::X, Axis::Y]).unwrap();
     sim.device(idx.device)
         .set_input(usize::from(idx.index), InputSource::Level(false));

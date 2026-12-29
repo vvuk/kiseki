@@ -174,6 +174,21 @@ impl Inner {
             if matches!(change, MotorChange::Homed | MotorChange::Unhomed) {
                 self.tap_homed = None;
             }
+            if matches!(change, MotorChange::Homed) {
+                // Z has been at its endstop.
+                self.default_hop_from = None;
+            }
+        }
+        if matches!(change, MotorChange::Homed) {
+            for a in Axis::ALL {
+                if match which {
+                    Which::All => true,
+                    Which::Axis(b) => a == b,
+                    Which::One(i) => self.kin.motor_axes(i)[a.index()],
+                } {
+                    self.hop_from[a.index()] = None;
+                }
+            }
         }
         if let (Which::Axis(a), MotorChange::Homed) = (which, change) {
             // Measured in the reference this one replaces.

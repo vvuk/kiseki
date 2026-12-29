@@ -67,6 +67,13 @@ impl Rig {
 
     /// The test fixture with `extra` KDL appended to its config.
     fn with(seed: u64, extra: &str) -> Rig {
+        // Low: with the hop of Z a `G28` takes about as long as the scripts
+        // of keys allow for.
+        Rig::from(seed, extra, 1.0)
+    }
+
+    /// [`Rig::with`], Z starting at `z`.
+    fn from(seed: u64, extra: &str, z: f64) -> Rig {
         let dir = std::env::temp_dir().join(format!(
             "kiseki-tui-e2e-{}-{}",
             std::process::id(),
@@ -108,7 +115,7 @@ impl Rig {
         let (source, _sim) = kiseki_printer::sim_source(SimOptions {
             clock: Some(clock.clone()),
             seed,
-            start: Some([100.0, 100.0, 10.0]),
+            start: Some([100.0, 100.0, z]),
             ..SimOptions::default()
         });
         let opts = DaemonOptions::new("ender3-skr-mini-test-fixture", Ok(cfg), source, &dir);
@@ -2510,6 +2517,9 @@ impl Rig {
         )
         .unwrap();
         cfg.saved_data = dir.join("saved-data.kdl");
+        // Homing starts on the bed: the hop would lift the nozzle off it.
+        let h = cfg.axes[2].homing.as_mut().unwrap();
+        (h.hop, h.hop_set) = (0.0, true);
         let clock = kiseki_time::World::new(seed);
         let (source, _sim) = kiseki_printer::sim_source(SimOptions {
             clock: Some(clock.clone()),
@@ -2963,7 +2973,7 @@ fn an_eddy_session_starts_and_x_aborts_it() {
 /// height taken, and Z homed with the result.
 #[test]
 fn an_eddy_calibration_by_keys_to_a_homed_z() {
-    let r = Rig::up(81);
+    let r = Rig::from(81, "", 10.0);
     let mut keys = colon(0, "enable");
     keys.push(at(1_000, KeyCode::Tab));
     keys.extend(keys_at(1_500, "h"));
@@ -3729,7 +3739,7 @@ fn the_keys_stop_beside_the_mouse() {
 /// taken, Z homed by tap, the live offset saved into `adjust`.
 #[test]
 fn an_eddy_tap_by_keys() {
-    let r = Rig::with(83, TAP);
+    let r = Rig::from(83, TAP, 10.0);
     let mut keys = colon(0, "enable");
     keys.push(at(1_000, KeyCode::Tab));
     keys.extend(keys_at(1_500, "h"));

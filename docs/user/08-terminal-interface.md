@@ -417,9 +417,9 @@ An eddy probe calibration that is open and waits for you is marked `●`.
 Aborting a bed mesh measure, Z levelling, a homing by tap, the tap's
 sensitivity measurement or the load cell's delay measurement halts the machine, as `ks abort` does: the key's
 label says so beforehand, and afterwards you recover and home again.
-After a tap was stopped, the nozzle may still press on the bed: home all axes
-with a Z `hop`, or raise Z first (`FORCE_MOVE Z=2`). Homing X or Y alone does
-not lift it.
+After a tap was stopped, the nozzle may still press on the bed: home all axes,
+which lifts it first. Homing X or Y alone does not lift it, nor does a Z `hop`
+of 0: then raise Z first (`FORCE_MOVE Z=2`).
 One abort goes out per operation: once the daemon has answered it,
 Ctrl-C and `x` say "abort sent and answered" and send nothing more, and
 holding the key never aborts what runs next. An operation another

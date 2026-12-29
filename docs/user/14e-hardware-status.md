@@ -93,7 +93,8 @@ file yet.
 | eddy probe calibration | tested |
 | sensorless homing | tested |
 | emergency stop button on a board input | not tested |
-| homing `hop`, Z `xy-speed` | tested |
+| homing `hop` written in the config, Z `xy-speed` | tested |
+| the default `hop` of Z | not tested |
 | switch probe | tested |
 | Z homing and probing with a load cell | tested |
 | Z tilt | tested |

@@ -735,7 +735,8 @@ fn homing_reach_check_on_unhomed_coordinates_known_defect() {
 /// needs a known X/Y): Z never moved, every axis unhomed, Ready.
 #[test]
 fn eddy_z_homing_without_a_position_is_refused_after_x_and_y() {
-    let lin = config("ender3-skr-mini-test-fixture.kdl");
+    // Its position comes back above a Z that the hop would reach.
+    let lin = no_z_hop(config("ender3-skr-mini-test-fixture.kdl"));
     let cfg = nl(
         lin.clone(),
         TestOptions {
@@ -1242,7 +1243,8 @@ fn no_position_homing_texts() {
     assert!(!e.contains("homing"), "{e}");
     stop(m, sim);
 
-    let lin = config("ender3-skr-mini-test-fixture.kdl");
+    // Its position comes back above a Z that the hop would reach.
+    let lin = no_z_hop(config("ender3-skr-mini-test-fixture.kdl"));
     let cfg = nl(
         lin.clone(),
         TestOptions {

@@ -2705,6 +2705,15 @@ fn pressure_advance_runs_beside_the_stages() {
 /// Homing, probing, Z tilt and a bed mesh with stages installed on every
 /// motor that can have one: the same results to the last digit, the stage
 /// never asked, and what lost its position reference muted.
+///
+/// The last `G28` comes after a print path, which with stages ends a little
+/// later (they keep the motors standing longer). The probe is on the
+/// toolhead board, whose image looks at its inputs every 100 µs, so the
+/// time a homing starts decides how far Z runs past the contact before the
+/// trigger: up to one poll at 5 mm/s in the first approach and at 2 mm/s in
+/// the second. Plain motors alone give corrections from 0 to 2 microsteps
+/// when the same homing starts a few dozen microseconds later. So that
+/// correction, and nothing else, may differ by those two polls.
 #[test]
 fn matrix_homing_probing_z_tilt_and_mesh_run_as_without_stages() {
     let cfg = trident_ungrouped("stages-levelling");
@@ -2775,16 +2784,23 @@ fn matrix_homing_probing_z_tilt_and_mesh_run_as_without_stages() {
         assert_eq!(sim.motor_steps(), host);
         out.push(format!("{host:?}"));
         let homed = m.home(&[]).unwrap();
-        out.push(format!(
-            "{:?}",
-            homed.iter().map(|r| r.correction).collect::<Vec<_>>()
-        ));
+        let corrections: Vec<f64> = homed.iter().map(|r| r.correction).collect();
+        out.push(format!("{:?}", &corrections[..2]));
         assert_eq!(muted(X).is_some(), staged && !free);
-        out
+        (out, corrections[2])
     };
-    let plain = run(false, false);
-    assert_eq!(run(true, false), plain);
-    assert_eq!(run(true, true), plain, "without the position");
+    let z = cfg.axis(Axis::Z).homing.as_ref().unwrap();
+    let polls = (z.speed + z.second_speed.unwrap()) * 100e-6;
+    let (plain, plain_z) = run(false, false);
+    for free in [false, true] {
+        let (staged, staged_z) = run(true, free);
+        assert_eq!(staged, plain, "without the position: {free}");
+        let d = (staged_z - plain_z).abs();
+        assert!(
+            d <= polls,
+            "free {free}: Z corrected by {staged_z}, plain {plain_z}"
+        );
+    }
 }
 
 /// Stops of every kind at many instants of a job in which the stages are

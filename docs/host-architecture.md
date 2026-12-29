@@ -652,9 +652,24 @@ word to read, `driver-registers`, does not allow it
 0. Hop: each axis of the call with a `homing { hop }` moves by it, Z
    first (it lifts the nozzle before any X/Y motion), then X, Y, at its homing speed and acceleration, before any axis of the call
    moves: a homed axis to its position + hop clamped to its limits, an
-   unhomed one blind by the hop (its motors alone; it stays unhomed). The
-   hops are planned, and the first axis's homing checked, before the first
-   hop moves, so a refusal still moves nothing. Z tilt's internal re-homing
+   unhomed one blind by the hop (its motors alone; it stays unhomed). A Z
+   that homes to `min` has a hop by default (`kiseki_config::default_hop`).
+   The default hop of an unhomed Z ends at most the hop above where the
+   first one found it (`Inner::blind_hop`, `Inner::default_hop_from`), which
+   holds until Z gets a reference; a written `hop` is moved whole every
+   time (`HomingConfig::hop_set`). The start is kept over a recover and a
+   release of the motors, as the motors' positions are, but not over a
+   restart of the daemon. The hops are planned, and the first axis's homing
+   checked, before the first hop moves, so a refusal still moves nothing.
+   `Inner::check_before_hop` then asks what can be asked before the hop:
+   that every endstop of the call can be read, the clocks of the devices of
+   every approach, and an eddy probe's start reading
+   ([eddy-probe.md](eddy-probe.md) "Approach bounds"). A failure there keeps
+   the homed axes homed (an implausible reading unhomes Z). These are found
+   out only after the hop, which unhomes every axis: an endstop that reads
+   triggered at the far end or after the back-off; a clock that turns poor
+   during the hop; a known Z that is below the approach floor after the hop
+   too; an eddy trigger refused at arm; a refused move to `xy-position`. Z tilt's internal re-homing
    of Z (`home_axis`) does not hop.
 
 Then per axis:
@@ -670,7 +685,8 @@ Then per axis:
    reference, later homings of the unhomed axis back off no further than
    where that back-off was to end (`Inner::back_off_end`), so a switch
    that always reads triggered moves the axis once, not at every attempt.
-3. Fast approach (at most the axis travel + 2 x retract), retract to
+3. Fast approach (at most the axis travel + 2 x retract, from where the
+   axis stood before its hop: `Inner::hopped_away`), retract to
    `position -/+ retract` (absolute, limit-checked), slow approach (at
    most 2 x retract), retract again. With `second-approach #false` the
    fast approach's trigger is the reference. The whole plan is validated
@@ -860,7 +876,12 @@ nozzle, probe, z, samples, spread, kind }`:
   is `GuardSpeeds::stop_s`, 11 ms and one conversion for each of
   `trigger-samples` after the first). Eddy Z homing's move to `xy-position` is guarded the same way;
   with Z not homed the guard lifts Z blind at most once until Z homes
-  (`Inner::guard_blind_lift`). A guard height above `scan-height - D -
+  (`Inner::guard_blind_lift`). This lift and the default hop do not share
+  their limit: the guard lifts because the coil reads the bed close, and
+  must still be able to after a hop. Until Z homes, these two together
+  raise an unhomed Z by at most one of each. Not counted: the lift of a coil
+  that reads too close when Z's own homing starts, and the one before a
+  second try of a trigger already met at arm. A guard height above `scan-height - D -
   0.25` is refused before motion. A guard stop keeps the machine Ready:
   the read-back is the position, Z lifts by `scan-height - g + 1` mm
   (`GUARD_LIFT_MARGIN`), and if the planned speed where the motors stopped

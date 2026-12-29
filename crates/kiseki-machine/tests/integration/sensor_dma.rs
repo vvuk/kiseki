@@ -53,7 +53,8 @@ struct Rig {
 }
 
 fn rig() -> Rig {
-    let cfg = config_zero();
+    // Without the hop, so that a refused Z homing has moved nothing.
+    let cfg = no_z_hop(config_zero());
     let dev = cfg.eddy_probe.as_ref().unwrap().device;
     assert_eq!(cfg.accelerometers[0].device, dev);
     let (m, sim) = bring_up(&cfg, &sim_opts([100.0, 100.0, 30.0]));

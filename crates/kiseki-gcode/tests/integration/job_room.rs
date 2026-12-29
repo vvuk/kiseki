@@ -358,8 +358,10 @@ const JOB_MOVES_DIGEST: (usize, u64) = (121, 0x0cf9_b793_25c6_d554);
 /// virtual time; with it answered locally the digest is the earlier
 /// `0xb51d_9ed2_5318_56aa`. Again for K-1203: Z homing's move to its
 /// `xy-position` runs at the X/Y homing speed, which shifts later requests
-/// in virtual time the same way (the trapezoids are unchanged).
-const JOB_SEGMENTS_DIGEST: (usize, u64) = (292, 0x8354_65ca_239d_3766);
+/// in virtual time the same way (the trapezoids are unchanged). Again for
+/// the default Z hop (K-1577), the same way: the old value still comes out
+/// with `hop 0`.
+const JOB_SEGMENTS_DIGEST: (usize, u64) = (292, 0x97f6_3f31_dd25_48bb);
 
 fn fnv(bytes: impl Iterator<Item = u8>) -> u64 {
     let mut h = 0xcbf2_9ce4_8422_2325u64;

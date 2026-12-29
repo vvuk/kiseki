@@ -103,6 +103,16 @@ pub fn sim_opts(start: [f64; 3]) -> SimOptions {
     }
 }
 
+/// `cfg` with `hop 0` for Z: for a test of what comes after the hop, which
+/// chooses the height that starts from. The hop has its own tests
+/// (`homing_hop.rs`).
+#[must_use]
+pub fn no_z_hop(mut cfg: PrinterConfig) -> PrinterConfig {
+    let h = cfg.axes[Axis::Z.index()].homing.as_mut().unwrap();
+    (h.hop, h.hop_set) = (0.0, true);
+    cfg
+}
+
 pub fn bring_up(cfg: &PrinterConfig, so: &SimOptions) -> (Machine, SimPrinter) {
     let (sim, links) = SimPrinter::spawn(cfg, so).unwrap();
     let m = Machine::start(cfg.clone(), links, MachineOptions::default()).unwrap();

@@ -320,6 +320,11 @@ representative and machine configs, `PROTOCOL_VERSION`).
   first, every motor as `M17` does, then homes; a homing refused after
   that leaves them on. Faulted, Shutdown, a running job and a busy
   daemon are still refused (user, 2026-12-16).
+- A Z that homes to `min` goes up 5 mm before a homing that includes it,
+  unless the config says otherwise (`hop 0`: not at all). An unhomed Z is not
+  walked up by it: failed homings one after another lift it once. Accepted:
+  an unhomed Z within the hop of its top drives into it. Homing X or Y alone
+  does not lift Z (user, 2026-12-28). `docs/config.md` "Hop".
 - Halt, faults and triggered stops keep the drivers enabled (releasing
   loses position); the host releases them after the machine
   has sat Faulted for `faulted-release-timeout` (2026-11-26).

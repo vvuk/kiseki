@@ -88,6 +88,10 @@ pub(crate) struct Hop {
 /// first one ended on a whole microstep.
 const BACK_OFF_LEAST: f64 = 0.05;
 
+/// What is left of a default hop below this is not moved, mm: the first one
+/// ended on a whole microstep.
+const HOP_LEAST: f64 = 0.05;
+
 /// Group slot used for homing.
 pub(crate) const HOMING_GROUP: u8 = 1;
 
@@ -505,9 +509,10 @@ impl Inner {
 
     /// The hop of `axis` before a homing that includes it (`homing { hop }`,
     /// [`crate::Machine::home_moved`]), planned without moving: `None` for
-    /// no hop (unset, 0, or a homed axis already at the limit it hops
-    /// toward). Homed: to here + hop clamped to the axis limits; unhomed:
-    /// a blind move of the axis's motors by the hop. Any problem is a
+    /// no hop (0, a homed axis already at the limit it hops toward, or
+    /// [`Inner::blind_hop`] leaves none). Homed: to here + hop clamped to
+    /// the axis limits; unhomed: a blind move of the axis's motors by
+    /// [`Inner::blind_hop`]. Any problem is a
     /// [`MachineError::Refused`] (nothing moved).
     pub(crate) fn plan_hop(&self, axis: Axis) -> Result<Option<Hop>, MachineError> {
         let ac = self.cfg.axis(axis);
@@ -531,7 +536,11 @@ impl Inner {
             for i in 0..self.motors.len() {
                 self.axis_share(i, axis).map_err(refuse)?;
             }
-            (HopKind::Blind(h.hop), h.hop)
+            let d = self.blind_hop(axis, h)?;
+            if d == 0.0 {
+                return Ok(None);
+            }
+            (HopKind::Blind(d), d)
         };
         let mut u = [0.0; 3];
         u[axis.index()] = 1.0;
@@ -545,12 +554,41 @@ impl Inner {
         }))
     }
 
+    /// How far an unhomed `axis` hops, mm: a written `hop` whole, every
+    /// time. The default one only as far as Z then stands no higher than
+    /// the hop above where the first one found it
+    /// ([`Inner::default_hop_from`]): nothing after a homing that failed
+    /// up there, the whole hop after one that was cut short at the bed.
+    fn blind_hop(&self, axis: Axis, h: &kiseki_config::HomingConfig) -> Result<f64, MachineError> {
+        let Some((from, absolute)) = self.default_hop_from.filter(|_| !h.hop_set) else {
+            return Ok(h.hop);
+        };
+        let (here, now_absolute) = self.homing_coord_here(axis)?;
+        if absolute != now_absolute {
+            // Not comparable: not lifted again.
+            return Ok(0.0);
+        }
+        let d = (from + h.hop - here).min(h.hop);
+        Ok(if d < HOP_LEAST { 0.0 } else { d })
+    }
+
     /// Run a hop from [`Inner::plan_hop`]; `moved` is set once it may have
     /// moved (anything but a refusal), then the abort point.
     pub(crate) fn run_hop(&mut self, hop: &Hop, moved: &mut bool) -> Result<(), MachineError> {
         // A move outside the queue, as every homing move.
         self.last_dir = None;
         self.seg_budget.reset();
+        // Before the move: one that is cut short counts too. A homed Z's hop
+        // counts as well, for the homings after one that failed up there.
+        let here = self.homing_coord_here(hop.axis)?;
+        if hop.axis == Axis::Z {
+            self.default_hop_from.get_or_insert(here);
+        }
+        let away = |z: f64| -self.homing_dir(hop.axis) * z;
+        let from = &self.hop_from[hop.axis.index()];
+        if from.is_none_or(|f| f.1 != here.1 || away(here.0) < away(f.0)) {
+            self.hop_from[hop.axis.index()] = Some(here);
+        }
         let r = match hop.kind {
             HopKind::To(to) => {
                 let homed = self.homed;
@@ -561,6 +599,97 @@ impl Inner {
         *moved |= !matches!(r, Err(MachineError::Refused(_)));
         r?;
         self.abort_point(hop.axis)
+    }
+
+    /// +1 for an `axis` that homes toward `max`, else -1.
+    fn homing_dir(&self, axis: Axis) -> f64 {
+        match self.cfg.axis(axis).homing.as_ref().map(|h| h.direction) {
+            Some(Direction::Max) => 1.0,
+            _ => -1.0,
+        }
+    }
+
+    /// How much farther from its endstop than without the hop `axis` stands
+    /// now, mm, at most its `hop`. An approach's bound counts from where the
+    /// axis stood before the hop, so it runs this much longer: it finds the
+    /// endstop from every place it did without a hop and ends no lower.
+    /// Also right after a homing that failed before this axis's turn, whose
+    /// hop the next one need not repeat.
+    pub(crate) fn hopped_away(&self, axis: Axis) -> Result<f64, MachineError> {
+        let ai = axis.index();
+        let (Some(h), Some((from, absolute))) = (&self.cfg.axis(axis).homing, self.hop_from[ai])
+        else {
+            return Ok(0.0);
+        };
+        let (here, now_absolute) = self.homing_coord_here(axis)?;
+        if absolute != now_absolute {
+            return Ok(0.0);
+        }
+        Ok((-self.homing_dir(axis) * (here - from)).clamp(0.0, h.hop.abs()))
+    }
+
+    /// What can stop the homing of `axes` and can be asked before the hop:
+    /// asked here, while nothing has moved and every axis keeps its homing.
+    /// An error leaves the homed axes homed, but for Z with an implausible
+    /// eddy probe reading. `Some`: the height that probe read
+    /// ([`Inner::eddy_before_hop`]).
+    pub(crate) fn check_before_hop(
+        &mut self,
+        axes: &[Axis],
+        z_hops: bool,
+    ) -> Result<Option<f64>, MachineError> {
+        for &axis in axes {
+            // A switch that cannot be read; how it reads is judged later.
+            if let Err(e) = self.endstop_state(axis) {
+                return Err(MachineError::Refused(format!("homing {axis}: {e}")));
+            }
+            self.clocks_before_hop(axis)?;
+        }
+        if z_hops && axes.contains(&Axis::Z) && self.cfg.axis(Axis::Z).eddy_probe.is_some() {
+            let r = self.eddy_before_hop();
+            self.abort_point(Axis::Z)?;
+            if r.is_err() {
+                // As by a homing without a hop.
+                self.homed[2] = false;
+            }
+            return r;
+        }
+        Ok(None)
+    }
+
+    /// The clock check of `axis`'s approach, with its retries.
+    fn clocks_before_hop(&mut self, axis: Axis) -> Result<(), MachineError> {
+        let ac = self.cfg.axis(axis);
+        let sensor = if axis == Axis::Z && ac.eddy_probe.is_some() {
+            self.cfg.eddy_probe.as_ref().map(|p| p.device)
+        } else {
+            ac.endstop.as_ref().map(|e| e.device)
+        };
+        let mut involved: Vec<usize> = sensor.into_iter().collect();
+        for &i in self.kin.axis_motors(axis) {
+            involved.push(self.motors[i].device);
+        }
+        involved.sort_unstable();
+        involved.dedup();
+        let mut retries = 0;
+        loop {
+            let policy = kiseki_host::trigger::ClockPolicy::default();
+            match kiseki_host::trigger::ensure_clocks(policy, &mut self.devs, &involved) {
+                Ok(()) => return Ok(()),
+                Err(HostError::ClockQuality { .. }) if retries < 3 => retries += 1,
+                Err(HostError::ClockQuality {
+                    device,
+                    uncertainty,
+                }) => {
+                    return Err(MachineError::Refused(format!(
+                        "homing {axis}: clock model of device `{}` too poor ({uncertainty:?}, limit {:?}) after {retries} retries; nothing moved; try again",
+                        self.dname(device),
+                        self.clock_limit(device)
+                    )));
+                }
+                Err(e) => return Err(MachineError::Refused(format!("homing {axis}: {e}"))),
+            }
+        }
     }
 
     /// The error of a [`crate::Machine::home_moved`] that failed on `a`
@@ -672,7 +801,7 @@ impl Inner {
         } else {
             1.0
         };
-        let travel = (ac.max - ac.min) + 2.0 * h.retract;
+        let travel = (ac.max - ac.min) + 2.0 * h.retract + h.hop.abs();
         self.plan_triggered(axis, dir * travel, h.speed, h.accel)
             .map_err(|m| MachineError::Refused(format!("homing {axis}: fast approach: {m}")))?;
         if let Some(s) = h.second_speed {
@@ -781,6 +910,8 @@ impl Inner {
         } else {
             1.0
         };
+        // Before a back-off, which is not part of the hop.
+        let hopped = self.hopped_away(axis)?;
         let mut backed_off = false;
         if triggered {
             // Pressed before the approach (an axis resting on its switch):
@@ -835,8 +966,8 @@ impl Inner {
         // the endstop is within the travel. Wrong polarity is caught above;
         // a wrong direction or a dead sensor drives into the far end for at
         // most this distance at `speed` (verify both with `endstops` and a
-        // short jog before the first homing).
-        let travel = (ac.max - ac.min) + 2.0 * h.retract;
+        // short jog before the first homing). Counted from below the hop.
+        let travel = (ac.max - ac.min) + 2.0 * h.retract + hopped;
         let cond = TriggerCondition::Digital {
             input: es.index,
             level: es.active_high,

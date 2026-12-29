@@ -303,6 +303,20 @@ pub fn plausible_start(m: &EddyProbeMeasurement, map: &FreqMap) -> Result<(), St
     Ok(())
 }
 
+/// A hop shorter than this does not show whether the reading follows it, mm.
+const HOP_JUDGED: f64 = 0.5;
+
+/// Whether the reading `now` follows a hop of `up` mm from the height
+/// `seen`: out of the range upwards, or higher by at least
+/// [`APPROACH_MIN_RATIO`] of the hop.
+pub fn hop_followed(seen: f64, now: MapHeight, up: f64) -> bool {
+    match now {
+        MapHeight::AboveRange => true,
+        MapHeight::BelowRange => false,
+        MapHeight::Height(v) => v - seen >= APPROACH_MIN_RATIO * up,
+    }
+}
+
 /// The eddy probe at run time.
 #[derive(Debug, Clone)]
 pub(crate) struct EddyProbeRt {
@@ -1165,7 +1179,7 @@ impl Inner {
                 )));
             }
         }
-        let travel = (ac.max - ac.min) + 2.0 * h.retract;
+        let travel = (ac.max - ac.min) + 2.0 * h.retract + h.hop.abs();
         self.plan_triggered(axis, -travel, h.speed, h.accel)
             .map_err(|m| MachineError::Refused(format!("homing z: approach: {m}")))?;
         let to = p.cfg.trigger_height + h.retract;
@@ -1298,6 +1312,8 @@ impl Inner {
         let safe = trig + p.cfg.safe_start;
         let lift = (2.0 * h.retract).max(safe + 1.0);
         let mut lifted = false;
+        // Before the lifts, which are not part of the hop.
+        let hopped = self.hopped_away(axis)?;
         // 1. The coil over the bed: `xy-position` is where the coil goes,
         // the nozzle goes there minus the coil offset (both inside the X/Y
         // limits, checked at config load).
@@ -1362,7 +1378,8 @@ impl Inner {
         let full_travel = (ac.max - ac.min) + 2.0 * h.retract;
         // Unhomed: the whole Z travel plus a margin (user decision
         // 2026-12-02), or `home-max-approach` when set (never more).
-        let unhomed_bound = unhomed_approach_bound(p.cfg.max_approach, full_travel);
+        // From where Z stood before its hop.
+        let unhomed_bound = unhomed_approach_bound(p.cfg.max_approach, full_travel) + hopped;
         let floor = homed_approach_floor(trig);
         let z_microstep = self
             .kin
@@ -1414,11 +1431,16 @@ impl Inner {
                     )
                 } else {
                     format!(
-                        "homing z: the eddy probe did not see the bed within the unhomed approach bound {unhomed_bound:.1} mm ({}); the last reading was {}. The eddy probe does not see the bed (no metal under the coil, the coil not over the bed, a lifted or unplugged coil, a stuck reading), or the nozzle started higher than that above the bed. Check `eddy probe` a few mm above the bed before `recover`",
+                        "homing z: the eddy probe did not see the bed within the unhomed approach bound {unhomed_bound:.1} mm ({}{}); the last reading was {}. The eddy probe does not see the bed (no metal under the coil, the coil not over the bed, a lifted or unplugged coil, a stuck reading), or the nozzle started higher than that above the bed. Check `eddy probe` a few mm above the bed before `recover`",
                         if p.cfg.max_approach.is_some_and(|m| m < full_travel) {
                             "`home-max-approach`"
                         } else {
                             "the Z travel"
+                        },
+                        if hopped > 0.0 {
+                            format!(" and the {hopped:.1} mm Z hopped")
+                        } else {
+                            String::new()
                         },
                         match prev {
                             Some(v) => format!("{v:.3} mm"),
@@ -1434,7 +1456,15 @@ impl Inner {
             // reading enters the calibrated range; in range: the checked
             // steps with the trigger at the trigger height.
             let far_move = prev.is_none();
-            let d = approach_move(trig, prev, left);
+            // After a hop the far move pauses where Z would have started
+            // without it: there the reading is judged as a start reading,
+            // which it could not be from higher up. Not where Z is known
+            // to have stood above the calibrated range.
+            let to_start = hopped - ran;
+            let low =
+                !known || self.homing_toolhead(axis)?[2] - to_start <= map.h_hi + APPROACH_STEP_MAX;
+            let pause = far_move && to_start > APPROACH_MIN_STEP && low;
+            let d = approach_move(trig, prev, if pause { left.min(to_start) } else { left });
             let (z_before, _) = self.homing_coord_here(axis)?;
             let (rep, members) = match self.triggered(
                 axis,
@@ -1511,13 +1541,29 @@ impl Inner {
                     let moved_now = (z_before - self.homing_coord_here(axis)?.0).max(0.0);
                     ran += moved_now;
                     self.abort_point(axis)?;
-                    let verdict = match self.eddy_probe_measure(Duration::from_millis(STEP_READ_MS))
-                    {
+                    let m = self.eddy_probe_measure(Duration::from_millis(STEP_READ_MS));
+                    if pause && let Ok(m) = &m {
+                        // Nothing has gone below that place: no fault, as
+                        // for a start reading.
+                        plausible_start(m, &map).map_err(|e| self.homing_error(e))?;
+                    }
+                    // The lowest a reading that follows the bed can show
+                    // after the far move: the entry height less what Z ran
+                    // on after the trigger and during its samples.
+                    let ran_on = self.overshoot_mm(&rep)
+                        + h.speed * (f64::from(p.cfg.trigger_samples) + 1.0) * p.cfg.conversion_s();
+                    let lowest = entry - ran_on - APPROACH_SLACK;
+                    let verdict = match m {
                         Ok(m) if m.errors > 0 => Err(format!("eddy probe reading has errors: {m}")),
                         Ok(m) => match m.height.unwrap_or(MapHeight::AboveRange) {
                             MapHeight::AboveRange if entered => Err(format!(
                                 "the eddy probe crossed the range entry height {entry:.3} mm during the approach, then read far or above the calibrated range ({m}): the reading does not follow the bed"
                             )),
+                            MapHeight::Height(v) if far_move && v <= trig && trig < lowest => {
+                                Err(format!(
+                                    "the eddy probe reads {v:.3} mm where the far move ended, which is at least {lowest:.3} mm above the bed: the reading is stuck or does not follow the bed"
+                                ))
+                            }
                             now => approach_progress(prev, now, moved_now, trig),
                         },
                         Err(MachineError::Faulted(f)) => return Err(MachineError::Faulted(f)),
@@ -1635,15 +1681,7 @@ impl Inner {
         // 5. Retract to an absolute height.
         let homed = self.homed;
         self.retract_axis_to(axis, trig + h.retract, h.speed, h.accel, homed)?;
-        let overshoot = rep
-            .motors
-            .iter()
-            .zip(self.kin.axis_motors(axis))
-            .filter_map(|(r, &i)| {
-                r.overshoot
-                    .map(|o| (o as f64 / kiseki_motion_eval::ONE as f64 / self.motors[i].spm).abs())
-            })
-            .fold(0.0, f64::max);
+        let overshoot = self.overshoot_mm(&rep);
         // No position before the probe set Z: nothing was corrected.
         let shift = if stop_known { z - stop_z } else { 0.0 };
         Ok(HomingReport {
@@ -1662,6 +1700,81 @@ impl Inner {
             eddy_probe: Some(m),
             notes,
         })
+    }
+
+    /// How far the Z motors ran on after the trigger of `rep`, mm.
+    fn overshoot_mm(&self, rep: &kiseki_host::trigger::TriggeredReport) -> f64 {
+        rep.motors
+            .iter()
+            .zip(self.kin.axis_motors(Axis::Z))
+            .filter_map(|(r, &i)| {
+                r.overshoot
+                    .map(|o| (o as f64 / kiseki_motion_eval::ONE as f64 / self.motors[i].spm).abs())
+            })
+            .fold(0.0, f64::max)
+    }
+
+    /// The start reading of Z homing, taken before its hop, from where the
+    /// coil may read only far: not plausible is a homing error with nothing
+    /// moved. The coil is wherever the toolhead stands: over no metal it
+    /// reads far or free air, which is plausible. `Some`: the height it
+    /// reads, for [`Inner::eddy_hop`].
+    pub(crate) fn eddy_before_hop(&mut self) -> Result<Option<f64>, MachineError> {
+        let p = self.eddy_probe_ready()?;
+        let Some(map) = p.map.clone() else {
+            return Err(MachineError::Refused(format!(
+                "homing z: eddy probe `{}`: {}",
+                p.cfg.name,
+                p.problem.clone().unwrap_or_else(|| "not calibrated".into())
+            )));
+        };
+        let (m, h) = self.eddy_probe_height_now()?;
+        if let Err(e) = plausible_start(&m, &map) {
+            // Nearer than plausible: with the guarded move to `xy-position`
+            // Z is lifted off whatever is there before it is judged.
+            if !(m.freq > map.f_hi && self.guarded_homing_travel()) {
+                return Err(self.homing_error(format!(
+                    "{e}. The coil is where the toolhead stands; nothing moved"
+                )));
+            }
+        }
+        Ok(match h {
+            MapHeight::Height(v) => Some(v),
+            MapHeight::BelowRange | MapHeight::AboveRange => None,
+        })
+    }
+
+    /// Z homing goes on with a guarded move to its `xy-position`.
+    fn guarded_homing_travel(&self) -> bool {
+        let h = self.cfg.axis(Axis::Z).homing.as_ref();
+        !self.cfg.probing.guard.off && h.is_some_and(|h| h.xy.is_some())
+    }
+
+    /// Z's hop where the eddy probe read `seen` mm before it: the reading
+    /// must rise with it. Not judged when a guarded move to `xy-position`
+    /// follows: the coil may be off the bed until then, over metal that does
+    /// not move with it, and what comes after that move finds a frozen
+    /// reading.
+    pub(crate) fn eddy_hop(
+        &mut self,
+        hop: &crate::homing::Hop,
+        seen: f64,
+        moved: &mut bool,
+    ) -> Result<(), MachineError> {
+        let (from, _) = self.homing_coord_here(Axis::Z)?;
+        self.run_hop(hop, moved)?;
+        let up = self.homing_coord_here(Axis::Z)?.0 - from;
+        if up < HOP_JUDGED || self.guarded_homing_travel() {
+            return Ok(());
+        }
+        let (m, now) = self.eddy_probe_height_now()?;
+        self.abort_point(Axis::Z)?;
+        if hop_followed(seen, now, up) {
+            return Ok(());
+        }
+        Err(self.homing_error(format!(
+            "the eddy probe read {seen:.3} mm, then {m} after Z went up by {up:.2} mm: the reading is stuck, or the coil is over metal that is not the bed. Check the eddy probe, or move the toolhead so that the coil is over the bed"
+        )))
     }
 
     /// Eddy Z homing's move of the nozzle to `to` (the coil over the Z

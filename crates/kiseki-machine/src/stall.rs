@@ -245,7 +245,7 @@ impl Inner {
         } else {
             1.0
         };
-        let travel = (ac.max - ac.min) + 2.0 * h.retract;
+        let travel = (ac.max - ac.min) + 2.0 * h.retract + self.hopped_away(axis)?;
         let cond = TriggerCondition::Digital {
             input,
             level: true,

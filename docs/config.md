@@ -634,21 +634,41 @@ without homing is a warning. Mechanism: [host-architecture.md](host-architecture
 | `xy-position X Y` | none | Z only: home Z there (inside the X/Y limits; needs X/Y homed) |
 | `xy-speed` | the slower X/Y homing `speed` | Z only, with `xy-position`: mm/s of the move there; its acceleration is the smaller X/Y homing `accel` |
 | `random-distance` | 0 | Z only, with `xy-position` and an eddy probe's `tap`: mm, up to 100; how far from the nozzle's place at the homing spot a homing tap may touch the bed. Nozzle and coil must reach the whole disc |
-| `hop` | 0 | mm, signed (+ toward `position-max`), below the axis travel: the axis moves by it before a homing that includes it (below) |
+| `hop` | 5 for a Z with `direction "min"`, at most half its travel; else 0 | mm, signed (+ toward `position-max`), below the axis travel: the axis moves by it before a homing that includes it (below) |
 
 **Hop** (`hop`): at the start of every homing that includes the axis
 (`G28`, `G28 Z`, `ks home`, the API), before any axis of that homing
-moves, each included axis with a `hop` moves by it, Z first (so the
+moves, each included axis with a `hop` other than 0 moves by it, Z first (so the
 nozzle is lifted before any X/Y motion), then X, Y, at its homing
 `speed` and `accel`. A homed axis moves to its position plus the hop,
 clamped to its limits (no move at the limit). An unhomed axis moves the
 hop blind, its motors alone, and stays unhomed: an axis already at the end
 it hops toward drives into it for that distance. Positive is toward
-`position-max`, so `hop 5` on Z lifts the nozzle on every kinematics. Use
-it on Z when the nozzle can sit on the plate and X/Y home somewhere that
-would drag it across. A homing that is refused moves nothing, its hops
-included; a failure after a hop moved leaves every axis unhomed. Z tilt's
-own re-homing of Z does not hop.
+`position-max`, so `hop 5` on Z lifts the nozzle on every kinematics. A
+homing that is refused moves nothing, its hops included; a failure after a
+hop moved leaves every axis unhomed. What can be found out before the hop is:
+an endstop that cannot be read, a device clock too poor for the approach, an
+eddy probe reading that is not plausible. Z tilt's own re-homing of Z does not
+hop, and homing X or Y alone does not run Z's hop.
+
+A Z that homes to `min` hops without being told to, so that a nozzle on the
+plate is not dragged across it: 5 mm, or half the Z travel where that is
+less. `hop 0` turns it off. The default and a written `hop` differ in one
+thing, an unhomed Z. A written one lifts it at every homing. The default one
+lifts it to 5 mm above where the first such hop found it and no higher,
+until Z has its reference again, so homings that fail one after another do
+not walk Z into its top. A homing cut short at the bed leaves Z low again,
+and the next one lifts it. An unhomed Z that stands within the hop of its top
+drives into it. Two limits of the default hop, after a homing that failed:
+
+- Z that moves with the motors released is not noticed, whether it is turned
+  by hand or sinks by its own weight. The next homing may then not lift it.
+- Where Z was found is forgotten when the daemon restarts, so each restart
+  allows one more lift.
+
+The distance an approach may cover (the axis travel plus twice the `retract`,
+or an eddy probe's `home-max-approach`) counts from where the axis stood before
+the hop.
 
 **Trigger inputs**: any pin the board breaks out: a board `input`
 (`main:X-STOP`), a header pin (`main:EXP1.8`, `tool:Probe.1`) or a raw MCU
@@ -1854,7 +1874,7 @@ eddy-probe "eddy" bus="probe" {
     offset x=0 y=0          // coil minus nozzle, mm (default 0 0)
     home-trigger-height 2   // mm, 1..10 (default 2): the device trigger's height
     safe-start-offset 1     // mm (default 1): homing lifts first below trigger + this
-    home-max-approach 50    // mm, 1..1000, optional: tighter bound on the approach with Z unhomed
+    home-max-approach 50    // mm, 1..1000, optional: tighter bound on the approach with Z unhomed, from where Z stood before its hop
     calibration-xy 117.5 117.5   // COIL X/Y of the calibration (default: Z homing xy-position)
     far-flags "amplitude-high"   // chip flags read as "far" (default; `far-flags` alone: all fatal)
     calibrate { height 5; step 0.1; settle-ms 50; dwell-ms 100; speed 2; }  // defaults
@@ -1870,8 +1890,9 @@ axis "z" {
 
 `tap { ... }` allows homing Z and measuring the bed by touching it with the
 nozzle ([eddy-probe.md](eddy-probe.md) "Tap", "Probing by tap"). Every setting has a default.
-Give Z's `homing` a `hop` (`hop 5`) with it: a tap that is cut short can leave
-the nozzle on the bed, and homing X or Y alone does not run Z's hop.
+Do not set `hop 0` in Z's `homing` with it: a tap that is cut short can leave
+the nozzle on the bed, and the hop lifts it before X and Y home. Homing X or Y
+alone does not run Z's hop.
 
 | setting | default | |
 |---|---|---|
@@ -1958,7 +1979,10 @@ stepper "y" motor="main:Y" { driver bus="drivers"; }   // a soldered TMC5160
   claimed. A bus the firmware cannot drive is refused (`Bus`) at bring-up.
 * **Chip settings**: `reference-clock` required; external 2..40 MHz
   (SNOSCY9A p. 6); f_REF <= 35 MHz and the RCOUNT range checked at load.
-  `far-flags` names only `amplitude-high` ([eddy-probe.md](eddy-probe.md)
+  `far-flags` names only `amplitude-high`; with none named, a start from about
+  3 to 8 mm above the bed does not home, because the hop of Z lifts the coil to
+  where the chip reports the flag: use `hop 0` or a small `hop` with it
+  ([eddy-probe.md](eddy-probe.md)
   "Chip error flags").
 * **Z endstop**: only on Z, `direction "min"`; `position`, `second-speed`
   and `second-approach` refused (one approach; the reading sets Z).

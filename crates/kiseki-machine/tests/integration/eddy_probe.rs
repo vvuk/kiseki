@@ -369,7 +369,9 @@ fn amplitude_error_mid_approach_stops_and_faults() {
 #[test]
 fn near_the_bed_lifts_first_and_stuck_near_refuses() {
     let cfg = ender();
-    // 1 mm above the bed: below trigger 2 + safe-start 1.
+    // Without the hop, which would lift it out of range first: 1 mm above
+    // the bed, below trigger 2 + safe-start 1.
+    let cfg = no_z_hop(cfg);
     let (m, sim) = bring_up(&cfg, &opts(BED_Z + 1.0));
     m.home(&[Axis::X, Axis::Y]).unwrap();
     let r = m.home(&[Axis::Z]).unwrap();
@@ -564,7 +566,7 @@ fn valid_free_air_reading_stops_at_the_unhomed_bound() {
 
 /// A start reading far outside the calibration (here the coil board's
 /// clock runs at 16 MHz while the config says 12 MHz, so every frequency
-/// reads 25 % low): refused before anything moves.
+/// reads 25 % low): refused before anything moves, the hop included.
 #[test]
 fn implausible_start_reading_is_refused_before_motion() {
     let cfg = ender();
@@ -590,7 +592,9 @@ fn implausible_start_reading_is_refused_before_motion() {
 
 /// A reading frozen inside the calibrated range above the trigger height
 /// (stuck chip or stream): the first approach step does not lower it and
-/// the approach stops there, well above the bed.
+/// the approach stops there, well above the bed. (The hop lifts the coil to
+/// where this chip reads far, frozen or not: the approach goes back to where
+/// it started before the reading can be judged.)
 #[test]
 fn stuck_in_range_reading_stops_after_one_step() {
     let cfg = ender();
@@ -611,6 +615,228 @@ fn stuck_in_range_reading_stops_after_one_step() {
     sim.stop();
 }
 
+/// Every start that is refused without a hop for a wrong clock is refused
+/// with the default one, with nothing moved and X and Y still homed.
+#[test]
+fn a_wrong_clock_is_refused_before_the_hop() {
+    for (hz, starts) in [
+        (16.0e6, &[0.0, 1.0, 3.0, 5.0, 7.0][..]),
+        (13.0e6, &[0.0, 1.0, 3.0, 5.0, 7.0]),
+        (12.3e6, &[5.0, 7.0]),
+    ] {
+        for &start in starts {
+            for all in [true, false] {
+                let mut so = opts(BED_Z + start);
+                so.eddy_probe_spec = Some(kiseki_sim::SimEddyProbeSpec {
+                    external_hz: hz,
+                    ..Default::default()
+                });
+                let (m, sim) = bring_up(&ender(), &so);
+                if !all {
+                    m.home(&[Axis::X, Axis::Y]).unwrap();
+                }
+                let steps = sim.motor_steps();
+                let axes: &[Axis] = if all { &[] } else { &[Axis::Z] };
+                let mut moved = false;
+                let e = m.home_moved(axes, &mut moved).unwrap_err();
+                assert!(e.to_string().contains("plausible"), "{hz} {start}: {e}");
+                assert!(!moved);
+                assert_eq!(sim.motor_steps(), steps, "{hz} {start}");
+                assert_eq!(m.homed(), [!all, !all, false]);
+                drop(m);
+                sim.stop();
+            }
+        }
+    }
+}
+
+/// The same wrong clock where the coil reads far before the hop and only
+/// the homing spot is near enough to show it: refused once Z is back at the
+/// height it was found at, which is where a homing without a hop refuses.
+#[test]
+fn a_wrong_clock_seen_only_at_the_homing_spot_is_refused_at_the_start_height() {
+    for cfg in [no_z_hop(ender()), ender()] {
+        let mut so = opts(BED_Z + 12.0);
+        so.eddy_probe_spec = Some(kiseki_sim::SimEddyProbeSpec {
+            external_hz: 16.0e6,
+            ..Default::default()
+        });
+        let (m, sim) = bring_up(&cfg, &so);
+        // The bed rises to about 5 mm below the nozzle at the homing spot.
+        sim.set_bed_tilt([0.0, 0.0, -0.06]);
+        let z0 = sim.toolhead()[2];
+        let e = m.home(&[]).unwrap_err();
+        println!("{e}");
+        assert!(matches!(e, MachineError::Homing { .. }), "{e:?}");
+        assert!(e.to_string().contains("plausible"), "{e}");
+        let z = sim.toolhead()[2];
+        assert!((z - z0).abs() < 0.02, "{z} vs {z0}");
+        drop(m);
+        sim.stop();
+    }
+}
+
+/// The fixture with `hop 5` written, which moves at every homing.
+fn written_hop() -> kiseki_config::PrinterConfig {
+    let mut cfg = ender();
+    let h = cfg.axes[2].homing.as_mut().unwrap();
+    (h.hop, h.hop_set) = (5.0, true);
+    cfg
+}
+
+/// The coil at the home corner is over metal that does not move with the bed
+/// (a frame, on a printer whose bed moves in Z): its height does not rise
+/// with the hop. The first homing homes, with every kind of hop.
+#[test]
+fn metal_that_does_not_move_at_the_home_corner_does_not_stop_homing() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    for (name, cfg) in [
+        ("hop 0", no_z_hop(ender())),
+        ("default", ender()),
+        ("written", written_hop()),
+    ] {
+        for metal in [2.0, 4.0] {
+            let mut so = opts(BED_Z + 20.0);
+            so.start = Some([1.0, 1.0, BED_Z + 20.0]);
+            let (m, sim) = bring_up(&cfg, &so);
+            let corner = Arc::new(AtomicBool::new(true));
+            {
+                let p = sim.eddy_probe().unwrap();
+                let mut p = p.lock().unwrap();
+                let bed = p.height.clone().unwrap();
+                let c = corner.clone();
+                p.height = Some(Arc::new(move || {
+                    if c.load(Ordering::SeqCst) {
+                        metal
+                    } else {
+                        bed()
+                    }
+                }));
+            }
+            m.clock().sleep(Duration::from_millis(50));
+            let done = AtomicBool::new(false);
+            let r = std::thread::scope(|s| {
+                let h = m
+                    .clock()
+                    .spawn_scoped(s, "op", || {
+                        let r = m.home(&[]);
+                        done.store(true, Ordering::SeqCst);
+                        r
+                    })
+                    .unwrap();
+                for _ in 0..60_000 {
+                    if done.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    let t = sim.toolhead();
+                    corner.store(t[0] < 15.0 && t[1] < 15.0, Ordering::SeqCst);
+                    m.clock().sleep(Duration::from_millis(1));
+                }
+                h.join().unwrap()
+            });
+            assert!(r.is_ok(), "{name}, metal at {metal}: {r:?}");
+            let err = m.position().toolhead[2].unwrap() - height(&sim);
+            assert!(err.abs() < HOME_TOL, "{name}, metal at {metal}: {err}");
+            drop(m);
+            sim.stop();
+        }
+    }
+}
+
+/// Homing in place, where no travel follows the hop: a frozen reading is
+/// found by the hop itself.
+#[test]
+fn a_reading_that_does_not_follow_the_hop_is_refused_in_place() {
+    let mut cfg = ender();
+    cfg.axes[2].homing.as_mut().unwrap().xy = None;
+    for start in [1.6, 2.0, 2.6] {
+        let (m, sim) = bring_up(&cfg, &opts(BED_Z + start));
+        m.home(&[Axis::X, Axis::Y]).unwrap();
+        m.move_to([Some(100.0), Some(100.0), None], 50.0).unwrap();
+        m.wait_idle().unwrap();
+        m.clock().sleep(Duration::from_millis(50));
+        sim.eddy_probe().unwrap().lock().unwrap().fault = SimEddyProbeFault::Stuck;
+        let e = m.home(&[Axis::Z]).unwrap_err();
+        let up = height(&sim) - start;
+        println!("{start}: up {up:.3}: {e}");
+        assert!((up - 5.0).abs() < 0.02, "{start}: up {up}");
+        assert!(e.to_string().contains("after Z went up"), "{e}");
+        drop(m);
+        sim.stop();
+    }
+}
+
+/// A reading frozen before the homing, from anywhere the coil reads a
+/// height: never a success, and the nozzle no lower than without a hop. Also
+/// at the homings after the first, which hop only with a written `hop`.
+#[test]
+fn a_frozen_reading_never_homes() {
+    for cfg in [no_z_hop(ender()), ender(), written_hop()] {
+        for start in [0.5, 1.0, 1.4, 1.6, 1.8, 2.0, 2.2, 2.6, 3.5, 5.0] {
+            let (m, sim) = bring_up(&cfg, &opts(BED_Z + start));
+            m.home(&[Axis::X, Axis::Y]).unwrap();
+            m.clock().sleep(Duration::from_millis(50));
+            sim.eddy_probe().unwrap().lock().unwrap().fault = SimEddyProbeFault::Stuck;
+            for k in 0..3 {
+                let from = height(&sim);
+                let e = m.home(&[]).unwrap_err();
+                println!("{start} #{k}: {:.3} {e}", height(&sim));
+                assert!(!m.homed()[2]);
+                assert!(height(&sim) > from.min(start) - 1.02, "{start} #{k}");
+                let _ = m.recover();
+            }
+            drop(m);
+            sim.stop();
+        }
+    }
+}
+
+/// The same with Z homed, low enough that the reading showed it before the
+/// hop: one step below where Z stood, not down at the approach floor.
+#[test]
+fn a_reading_frozen_on_a_homed_printer_stops_after_one_step() {
+    for cfg in [no_z_hop(ender()), ender()] {
+        let (m, sim) = bring_up(&cfg, &opts(BED_Z + 20.0));
+        m.home(&[]).unwrap();
+        m.move_to([None, None, Some(4.9)], 5.0).unwrap();
+        m.wait_idle().unwrap();
+        m.clock().sleep(Duration::from_millis(50));
+        sim.eddy_probe().unwrap().lock().unwrap().fault = SimEddyProbeFault::Stuck;
+        let e = m.home(&[Axis::Z]).unwrap_err();
+        assert!(e.to_string().contains("stuck"), "{e}");
+        assert!((height(&sim) - 3.9).abs() < 0.03, "{}", height(&sim));
+        drop(m);
+        sim.stop();
+    }
+}
+
+/// A healthy probe with the nozzle on or near the bed, all axes unhomed: the
+/// reading before the hop, near or below the calibrated range, stops
+/// nothing.
+#[test]
+fn a_healthy_probe_homes_from_on_the_bed() {
+    let mut in_place = ender();
+    in_place.axes[2].homing.as_mut().unwrap().xy = None;
+    for (cfg, axes) in [(ender(), &[][..]), (in_place, &[Axis::Z])] {
+        for start in [-0.05, 0.0, 0.1, 0.5, 2.0, 4.0] {
+            let mut so = opts(BED_Z + start);
+            so.start = Some([100.0, 100.0, BED_Z + start]);
+            let (m, sim) = bring_up(&cfg, &so);
+            if !axes.is_empty() {
+                m.home(&[Axis::X, Axis::Y]).unwrap();
+                m.move_to([Some(100.0), Some(100.0), None], 50.0).unwrap();
+                m.wait_idle().unwrap();
+            }
+            m.home(axes).unwrap();
+            let err = m.position().toolhead[2].unwrap() - height(&sim);
+            assert!(err.abs() < HOME_TOL, "{start}: {err}");
+            drop(m);
+            sim.stop();
+        }
+    }
+}
+
 /// Home Z from far above; inject `fault` once the nozzle is below `at` mm
 /// above the bed (inside the calibrated range); returns the error and the
 /// height where it stopped.
@@ -621,7 +847,7 @@ fn fault_in_range(fault: SimEddyProbeFault, at: f64) -> (MachineError, f64, f64)
 /// As `fault_in_range`, homing from `start` mm above the bed (the start
 /// height sets the phase of the approach steps against the freeze point).
 fn fault_in_range_from(fault: SimEddyProbeFault, at: f64, start: f64) -> (MachineError, f64, f64) {
-    let cfg = ender();
+    let cfg = no_z_hop(ender());
     let (m, sim) = bring_up(&cfg, &opts(BED_Z + start));
     m.home(&[Axis::X, Axis::Y]).unwrap();
     let p = sim.eddy_probe().unwrap();
@@ -823,7 +1049,8 @@ fn eddy_probe_device_clock_too_poor_is_a_refusal_not_a_fault() {
         "    link \"usb\" id=\"eddy-usb\"\n",
         "    link \"usb\" id=\"eddy-usb\"\n    max-clock-uncertainty-us 100\n",
     );
-    let cfg = config_text("eddy-probe-clock-too-poor", &t);
+    // Without the hop, after which any failure unhomes X and Y too.
+    let cfg = no_z_hop(config_text("eddy-probe-clock-too-poor", &t));
     let p = cfg.eddy_probe.as_ref().unwrap();
     assert_eq!(cfg.devices[p.device].max_clock_uncertainty_us, 100);
     assert_eq!(
@@ -858,6 +1085,37 @@ fn eddy_probe_device_clock_too_poor_is_a_refusal_not_a_fault() {
     sim.stop();
 }
 
+/// The same with the default hop: found out before it, so nothing moves and
+/// X and Y stay homed.
+#[test]
+fn a_clock_too_poor_is_refused_before_the_hop() {
+    let t = eddy_usb_config(
+        &std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini-test-fixture.kdl"))
+            .unwrap(),
+    )
+    .replace(
+        "    link \"usb\" id=\"eddy-usb\"\n",
+        "    link \"usb\" id=\"eddy-usb\"\n    max-clock-uncertainty-us 100\n",
+    );
+    let cfg = config_text("eddy-probe-clock-before-hop", &t);
+    let mut so = opts(BED_Z + 15.0);
+    so.jitter = vec![Duration::ZERO, Duration::from_micros(400)];
+    let (m, sim) = bring_up(&cfg, &so);
+    m.home(&[Axis::X, Axis::Y]).unwrap();
+    let steps = sim.motor_steps();
+    let mut moved = false;
+    let e = m.home_moved(&[Axis::Z], &mut moved).unwrap_err();
+    println!("{e}");
+    assert!(matches!(e, MachineError::Refused(_)), "{e:?}");
+    assert!(e.to_string().contains("too poor"), "{e}");
+    assert!(!moved);
+    assert_eq!(sim.motor_steps(), steps);
+    assert_eq!(m.homed(), [true, true, false]);
+    assert_eq!(m.leftover_stop_state(), (vec![Some(0), Some(0)], 0));
+    drop(m);
+    sim.stop();
+}
+
 /// The probe device's clock turns poor after the approach has started:
 /// a LATER step is refused (ksk-94fx review finding 3b). The refusal is a
 /// homing error, not a fault: Z moved down part of the way; every axis is
@@ -884,7 +1142,7 @@ fn eddy_probe_clock_refused_on_a_later_step_leaves_nothing_armed() {
     // A low trigger height: steps of 0.5 mm, enough arms in the
     // calibrated range for the noisy model to show.
     .replace("    home-trigger-height 2 ", "    home-trigger-height 1 ");
-    let cfg = config_text("eddy-probe-clock-later-step", &t);
+    let cfg = no_z_hop(config_text("eddy-probe-clock-later-step", &t));
     let p = cfg.eddy_probe.as_ref().unwrap().device;
     // In range from the start: the approach is checked steps only (a far
     // start is one continuous move, armed once).
@@ -964,7 +1222,8 @@ fn eddy_probe_trigger_at_the_end_of_an_approach_step_homes() {
         "        speed 5                     // at most the probe's limit (10 mm/s)",
         "        speed 3",
     );
-    let cfg = config_text("eddy-probe-step-end-trigger", &t);
+    // Starts in range, so without the hop.
+    let cfg = no_z_hop(config_text("eddy-probe-step-end-trigger", &t));
     let mut bad = Vec::new();
     for i in 0..30 {
         let start = 4.0 + f64::from(i) * 0.023;
@@ -1136,7 +1395,8 @@ fn eddy_probe_on_an_eddy_probe_only_usb_device() {
 #[test]
 fn homed_approach_just_above_the_floor_never_steps_below_it() {
     for above in [0.4, 1.6, 3.5] {
-        let cfg = ender();
+        // The hop would lift it away from the floor first.
+        let cfg = no_z_hop(ender());
         let (m, sim) = bring_up(&cfg, &opts(BED_Z + 20.0));
         m.home(&[Axis::X, Axis::Y, Axis::Z]).unwrap();
         let trig = cfg.eddy_probe.as_ref().unwrap().trigger_height;
@@ -1252,7 +1512,7 @@ fn homing_moves_the_coil_not_the_nozzle_to_the_xy_position() {
 /// a precondition, test 191.)
 #[test]
 fn steps_longer_than_believed_stop_the_approach() {
-    let real = ender();
+    let real = no_z_hop(ender());
     let mut wrong = real.clone();
     for s in wrong
         .steppers
@@ -1474,7 +1734,8 @@ fn eddy_probe_trigger_after_the_step_with_the_motors_at_rest_homes() {
 /// returns the simulated time of the Z homing.
 fn home_from_200(name: &str, cfg_text: &str, drift: Vec<f64>) -> Duration {
     let cfg = config_text(name, cfg_text);
-    let mut so = opts(BED_Z + 200.0);
+    // 200 mm with the hop.
+    let mut so = opts(BED_Z + 195.0);
     so.drift_ppm = drift;
     let (m, sim) = bring_up(&cfg, &so);
     m.home(&[Axis::X, Axis::Y]).unwrap();
@@ -1652,7 +1913,7 @@ fn far_start_then_in_range_steps_and_rehome_works() {
 /// threshold): only the checked steps run, Z homes.
 #[test]
 fn start_in_range_homes_with_steps() {
-    let cfg = ender();
+    let cfg = no_z_hop(ender());
     for start in [3.5, 4.8] {
         let (m, sim) = bring_up(&cfg, &opts(BED_Z + start));
         m.home(&[Axis::X, Axis::Y]).unwrap();

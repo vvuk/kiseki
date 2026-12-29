@@ -337,11 +337,24 @@ The move there runs at `xy-speed`, by default the slower of X's and Y's
 homing speeds.
 
 `hop` moves the axis before every homing that includes it, before
-anything else of that homing moves. `hop 5` on Z lifts the nozzle 5 mm
-first, so a nozzle resting on the plate is not dragged across it while X
-and Y home and the toolhead travels to `xy-position`. When Z is homed the
-lift stops at `position-max`. When Z is not homed the lift is blind: a Z
-already at the top of its travel drives into its end for those 5 mm.
+anything else of that homing moves. A Z that homes to `"min"` goes up 5 mm
+by itself, so a nozzle resting on the plate is not dragged across it while X
+and Y home and the toolhead travels to `xy-position`. With a Z travel of less
+than 10 mm it goes up by half of it. Write another height, or `hop 0` for no
+lift. The other axes, and a Z that homes to `"max"`, do not hop unless you
+write one. Homing X or Y alone never lifts Z.
+
+When Z is homed the lift stops at `position-max`. When Z is not homed the lift
+is blind: a Z that stands less than 5 mm below the top of its travel drives
+into its end. If homing fails several times, Z is lifted only once until it
+has homed, or has come down again. A `hop` you wrote yourself is not limited
+like that: it lifts Z at every attempt.
+
+> **Note:** If Z goes down with the motors released after a homing that failed,
+> by hand or by its own weight, `G28` may not lift it. Raise it with
+> `FORCE_MOVE Z=5` first. If you restart the daemon after a homing that failed,
+> the next one lifts Z by 5 mm once more: after several restarts look where Z
+> stands.
 
 ## Input shaping
 

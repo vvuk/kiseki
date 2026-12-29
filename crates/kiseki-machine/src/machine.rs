@@ -1034,6 +1034,17 @@ pub(crate) struct Inner {
     /// that reads the switch open and where the axis gets a reference
     /// ([`Inner::reference_lost`]).
     pub back_off_end: [Option<(f64, bool)>; 3],
+    /// Where the first hop since Z last got a reference found it
+    /// ([`Inner::homing_coord_here`]): later ones lift it to
+    /// their height above this and no further, so failed homings cannot
+    /// walk it into its top. Not shared with `guard_blind_lift`: each is
+    /// bounded by itself. Cleared where Z gets a reference
+    /// ([`Inner::reference_lost`]).
+    pub default_hop_from: Option<(f64, bool)>,
+    /// Per axis, where it stood before its hop, or lower if a later hop
+    /// started lower: the bound of an approach counts from there
+    /// ([`Inner::hopped_away`]). Cleared where the axis gets a reference.
+    pub hop_from: [Option<(f64, bool)>; 3],
     /// What the last Z homing left when it was a tap (`crate::tap`): the bed
     /// point where Z's reference is, instead of the config's spot, and the
     /// correction of the eddy probe's readings. Read it through
@@ -2044,6 +2055,8 @@ impl Machine {
                 guard_stop: None,
                 guard_blind_lift: false,
                 back_off_end: [None; 3],
+                default_hop_from: None,
+                hop_from: [None; 3],
                 tapped: None,
                 tap_homed: None,
                 tap_rng: opts.tap_seed.unwrap_or_else(crate::tap::system_seed),
@@ -3892,9 +3905,10 @@ impl Machine {
     ///
     /// Before any axis of the call moves, each of them with a `homing {
     /// hop }` moves by it, X, Y, Z: a homed axis to here + hop clamped to
-    /// its limits, an unhomed one blind by the hop (it stays unhomed). The
-    /// hops are planned, and the first axis's homing checked, before the
-    /// first hop moves.
+    /// its limits, an unhomed one blind by the hop (it stays unhomed; the
+    /// default hop of Z: `Inner::blind_hop`). The
+    /// hops are planned, and the first axis's homing checked, and
+    /// [`Inner::check_before_hop`] run, before the first hop moves.
     ///
     /// Released motors (Configured) are enabled first ([`Machine::enable`],
     /// settle time and alignment included; user decision 2026-12-16,
@@ -3925,12 +3939,13 @@ impl Machine {
     /// and on every fault, which may cut a move before it reported back).
     /// After a [`MachineError::Refused`] (`moved` false) the homed state
     /// is as it was. Any other error with `moved` still false unhomes the
-    /// axis being homed and no other (with a `hop` configured `moved` is
-    /// already true by then, so these cases unhome every axis) (an endstop that cannot be read or
+    /// axis being homed and no other (an endstop that cannot be read or
     /// reads triggered at the far end, an eddy probe reading that is not
     /// plausible or a Z known to be below the approach floor, the eddy
     /// trigger refused at arm or the first step's clock check, the move
     /// to `xy-position` refused: `docs/host-architecture.md` "Homing").
+    /// After a hop `moved` is true, so any of these unhomes every axis;
+    /// what can be asked before the hops is ([`Inner::check_before_hop`]).
     /// Two rare cases set `moved` although nothing moved (a sensorless
     /// DIAG active at arm, an eddy reading past the range entry height at
     /// arm): on the safe side.
@@ -4003,10 +4018,19 @@ impl Machine {
         {
             g.validate_homing(first)?;
         }
+        let read = if hops.is_empty() {
+            None
+        } else {
+            g.check_before_hop(&axes, z_hopped)?
+        };
         let mut out = Vec::new();
         self.forget_tail();
         for hop in &hops {
-            if let Err(e) = g.run_hop(hop, moved) {
+            let r = match read {
+                Some(seen) if hop.axis == Axis::Z => g.eddy_hop(hop, seen, moved),
+                _ => g.run_hop(hop, moved),
+            };
+            if let Err(e) = r {
                 if !*moved {
                     return Err(e);
                 }

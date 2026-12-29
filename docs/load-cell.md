@@ -525,8 +525,8 @@ force of that press is the resting force plus at most `limit`. After a
 fault (the force limit, for one) nothing moves back, and the next approach
 tares where Z stands: with a trigger that never fires (a wrong
 `direction`) each round of recover and homing presses deeper by the whole
-`limit`. Raise Z first, as the fault says, or give Z a homing `hop`, which
-does it at every homing.
+`limit`, unless Z goes up in between. Z's `hop` does that at every homing
+that includes Z; with `hop 0` raise Z first, as the fault says.
 
 Clients can still offer to lift Z on a refusal marked
 `data.nozzle_on_bed` (`ApiError::nozzle_on_bed` in `kiseki-api`). The

@@ -126,8 +126,8 @@ fn wrong_trigger_polarity_fails_after_one_bounded_back_off() {
     // A normally-open switch to GND with the board's pull-up reads high
     // when open; `trigger="high"` (wrong) sees it triggered all the time.
     // The input is pulled, so homing cannot tell this from an axis resting
-    // on its switch: it backs off once (blind, 2 x retract = 4 mm on this
-    // unhomed Z) and fails before any approach.
+    // on its switch: after the 5 mm hop it backs off once (blind, 2 x
+    // retract = 4 mm on this unhomed Z) and fails before any approach.
     let cfg = config_text("polarity", &ender_z_switch());
     let z0 = {
         let mut so = sim_opts([20.0, 20.0, 4.0]);
@@ -141,7 +141,7 @@ fn wrong_trigger_polarity_fails_after_one_bounded_back_off() {
             "{err}"
         );
         let moved = sim.toolhead()[2] - z0;
-        assert!((moved - 4.0).abs() < 1e-3, "back-off {moved}");
+        assert!((moved - 9.0).abs() < 1e-3, "hop and back-off {moved}");
         drop(m);
         sim.stop();
         z0
@@ -151,7 +151,8 @@ fn wrong_trigger_polarity_fails_after_one_bounded_back_off() {
 
 #[test]
 fn repeated_homings_on_a_stuck_switch_back_off_only_once() {
-    let cfg = config_text("stuck-repeat", &ender_z_switch());
+    // The back-off alone, without the hop.
+    let cfg = no_z_hop(config_text("stuck-repeat", &ender_z_switch()));
     let (m, sim) = bring_up(&cfg, &sim_opts([20.0, 20.0, 4.0]));
     let idx = usize::from(cfg.axis(Axis::Z).endstop.as_ref().unwrap().index);
     let stuck = |on| {
@@ -195,7 +196,7 @@ fn a_homed_axis_that_backed_off_to_its_limit_does_not_pass_it_unhomed() {
     // From just below position-max, and from position-max itself, where the
     // homed axis has no room to back off at all.
     for (from, first) in [(249.0, "after backing off 1 mm"), (250.0, "at the far end")] {
-        let cfg = config_text("stuck-limit", &ender_z_switch());
+        let cfg = no_z_hop(config_text("stuck-limit", &ender_z_switch()));
         let (m, sim) = bring_up(&cfg, &sim_opts([20.0, 20.0, 4.0]));
         m.home(&[Axis::Z]).unwrap();
         m.move_to([None, None, Some(from)], 5.0).unwrap();
@@ -219,7 +220,8 @@ fn a_homed_axis_that_backed_off_to_its_limit_does_not_pass_it_unhomed() {
 
 #[test]
 fn back_off_of_a_homed_axis_stays_inside_its_limits() {
-    let cfg = config_text("backoff", &ender_z_switch());
+    // The back-off alone: the hop would take the axis to its end first.
+    let cfg = no_z_hop(config_text("backoff", &ender_z_switch()));
     let (m, sim) = bring_up(&cfg, &sim_opts([20.0, 20.0, 4.0]));
     m.home(&[Axis::Z]).unwrap();
     m.move_to([None, None, Some(249.0)], 5.0).unwrap();

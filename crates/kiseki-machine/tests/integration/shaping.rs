@@ -272,7 +272,9 @@ fn stream_digest(sim: &SimPrinter, from: usize) -> (usize, u64) {
 /// Again for K-1203: Z homing's move to its `xy-position` runs at the X/Y
 /// homing speed, which shifts the eddy Z homing as above (the request
 /// count moved from 428 to 425).
-const LEGACY_STREAM: (usize, u64) = (425, 0xe6bb_c284_dbbd_e0ff);
+/// Again for the default Z hop (K-1577), which shifts the eddy Z homing as
+/// above: the old value still comes out with `hop 0`.
+const LEGACY_STREAM: (usize, u64) = (422, 0x624d_9a5e_e088_3aad);
 
 /// The same stream with the default fit (corner tolerance tied to the
 /// merge tolerance, cubic fit; user decision 2026-11-30). Re-recorded
@@ -296,7 +298,9 @@ const LEGACY_STREAM: (usize, u64) = (425, 0xe6bb_c284_dbbd_e0ff);
 /// trip per device), which shifts the eddy Z homing as above.
 /// Again for K-1203: Z homing's move to its `xy-position` runs at the X/Y
 /// homing speed, which shifts the eddy Z homing as above.
-const UNSHAPED_STREAM: (usize, u64) = (346, 0xe034_f7a7_0812_7a6e);
+/// Again for the default Z hop (K-1577), which shifts the eddy Z homing as
+/// above: the old value still comes out with `hop 0`.
+const UNSHAPED_STREAM: (usize, u64) = (344, 0xe2ad_4456_0596_b701);
 
 /// [`LEGACY_STREAM`] and [`UNSHAPED_STREAM`] were recorded with the SKR's
 /// device at 20 kHz (500 simulator ticks per motion tick). Since the G0
@@ -331,7 +335,9 @@ const PINNED_TICK: Option<u32> = Some(500);
 /// trip per device), which shifts the eddy Z homing as above.
 /// Again for K-1203: Z homing's move to its `xy-position` runs at the X/Y
 /// homing speed, which shifts the eddy Z homing as above.
-const UNSHAPED_STREAM_10K: (usize, u64) = (344, 0x1a90_a95b_0e1a_7e48);
+/// Again for the default Z hop (K-1577), which shifts the eddy Z homing as
+/// above: the old value still comes out with `hop 0`.
+const UNSHAPED_STREAM_10K: (usize, u64) = (344, 0x4895_2cd6_5eba_9066);
 
 /// A segment request as the simulated device logs it (motor, stream
 /// start, segment).

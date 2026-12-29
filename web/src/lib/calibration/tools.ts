@@ -68,7 +68,7 @@ export interface Running {
   /** Its stop halts the machine: it has to be recovered and homed again.
    *  `maybe`: that depends on the line. */
   halts: boolean | 'maybe';
-  /** It may leave the nozzle on the bed: homing lifts it only with a hop of Z. */
+  /** It may leave the nozzle on the bed: homing all axes lifts it, unless the hop of Z is 0. */
   taps?: true;
 }
 
@@ -76,7 +76,7 @@ export interface Running {
 export function stopText(r: Pick<Running, 'stop' | 'halts' | 'taps'>): { label: string; after: string | null } {
   if (r.stop === 'eddy.abort') return { label: 'Abort', after: null };
   if (r.halts === 'maybe') return { label: 'Stop (may halt the printer)', after: 'If it halts the printer: Recover, then home again.' };
-  return r.halts ? { label: 'Stop (halts the printer)', after: r.taps ? 'After it: Recover, then home all axes with a Z hop, or raise Z first (FORCE_MOVE Z=2).' : 'After it: Recover, then home again.' } : { label: 'Stop', after: null };
+  return r.halts ? { label: 'Stop (halts the printer)', after: r.taps ? 'After it: Recover, then home all axes. If the hop of Z is 0, or to home X or Y alone, raise Z first (FORCE_MOVE Z=2).' : 'After it: Recover, then home again.' } : { label: 'Stop', after: null };
 }
 
 /** What stops the eddy probe's calibration moves. */

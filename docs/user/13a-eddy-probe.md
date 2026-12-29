@@ -303,9 +303,10 @@ Before it touches anything the printer moves Z by 0.5 mm and checks that the
 probe's reading follows.
 
 > **Warning:** After an abort, an emergency stop or a fault during a tap the
-> nozzle may still press on the bed. Recover, then raise Z with `FORCE_MOVE Z=2`
-> before you home. With a `hop` in the `homing` block of axis `z` (`hop 5`),
-> `G28` lifts the nozzle by itself. Homing X or Y alone (`G28 X`) never does.
+> nozzle may still press on the bed. Recover, then home all axes: `G28` lifts
+> the nozzle first. Homing X or Y alone (`G28 X`) does not, and neither does
+> `G28` with `hop 0` in the `homing` block of axis `z`: raise Z with
+> `FORCE_MOVE Z=2` first.
 
 `max-nozzle-temperature` can be set up to 300 °C. A value near the printing
 temperature switches this protection off: a hot nozzle marks the bed.
@@ -492,7 +493,7 @@ that has moved since homing.
 | A tap fails with "no contact down to" | The probe has probably drifted since its calibration and reads the bed too high; about 0.14 mm is enough. Calibrate it with the bed at the temperature you tap at. If the nozzle did press on the bed, lower `sensitivity`. |
 | A tap fails with "does not follow Z" | The probe's reading is frozen, or far from its calibration. Check the probe and its cable, then calibrate it. |
 | A tap fails with "above where the coil reads the bed" | Something disturbs the coil's signal at that height: set `arm-height` lower. If the probe has warmed up since, home by tap again or calibrate it. |
-| A tap ends with "the nozzle may be on the bed" | It was cut short. Recover, raise Z with `FORCE_MOVE Z=2`, then home. With a `hop` of axis `z`, `G28` lifts the nozzle by itself. |
+| A tap ends with "the nozzle may be on the bed" | It was cut short. Recover, then home all axes with `G28`, which lifts the nozzle first. With `hop 0` for axis `z`, or to home X or Y alone, raise Z with `FORCE_MOVE Z=2` first. |
 | A tap fails with "it fired above the bed" | Something disturbs the coil's signal. Set `arm-height` below the height where it fired, or raise `sensitivity`. |
 | A tap is refused because readings are lost | Set the probe's `sample-rate` to 250. |
 | A tap fails with "too far from its calibration to be corrected" | Clean the nozzle and home again. If it stays so, calibrate the probe with the bed at printing temperature. |

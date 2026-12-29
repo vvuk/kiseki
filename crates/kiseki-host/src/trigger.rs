@@ -516,7 +516,7 @@ where
             all.push(sensor);
         }
         // Clock check first: a refusal must leave the devices untouched.
-        ensure_clocks(mv, devs, &all)?;
+        ensure_clocks(mv.clock, devs, &all)?;
         for &d in &all {
             let l = devs[d].client.request::<GroupListEp>(&())?;
             for g in l.armings.into_iter().flatten() {
@@ -570,7 +570,7 @@ where
     if !remote.is_empty() {
         mv.keepalive.validate()?;
     }
-    ensure_clocks(mv, devs, &involved)?;
+    ensure_clocks(mv.clock, devs, &involved)?;
     mv.aborted()?;
     let mut guard = Guard {
         devs,
@@ -894,15 +894,14 @@ fn speed_at<L>(m: &Member, t: f64, d: &Device<L>) -> Option<f64> {
 
 /// Re-sync clock models that are too old or too poor; refuse if they stay
 /// poor.
-fn ensure_clocks<L: BlockingLink>(
-    mv: &TriggeredMove,
+pub fn ensure_clocks<L: BlockingLink>(
+    p: ClockPolicy,
     devs: &mut [Device<L>],
     involved: &[usize],
 ) -> Result<(), HostError>
 where
     L::Error: std::fmt::Debug,
 {
-    let p = mv.clock;
     for &d in involved {
         let mut tries = 0;
         loop {

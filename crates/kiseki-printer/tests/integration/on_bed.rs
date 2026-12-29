@@ -55,6 +55,9 @@ fn a_nozzle_on_the_bed_is_marked_nowhere() {
     )
     .unwrap();
     cfg.saved_data = dir.join("saved-data.kdl");
+    // Homing starts on the bed: the hop would lift the nozzle off it.
+    let h = cfg.axes[2].homing.as_mut().unwrap();
+    (h.hop, h.hop_set) = (0.0, true);
     let clock = kiseki_time::World::new(7);
     let (source, _sim) = kiseki_printer::sim_source(SimOptions {
         clock: Some(clock.clone()),

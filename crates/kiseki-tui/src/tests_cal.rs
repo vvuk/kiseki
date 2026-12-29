@@ -1025,14 +1025,14 @@ fn a_homing_by_tap_is_not_shown_as_the_present_state() {
     }
 }
 
-/// Stopping a tap says to home with a hop of Z, or to raise Z first.
+/// Stopping a tap says to home all axes, or to raise Z first without a hop.
 #[test]
 fn stopping_a_tap_says_to_lift_the_nozzle() {
     let (mut a, _) = tap_tool(|_| {});
     run(&mut a, &Call::EddySensitivity, dump::tapped);
     let s = screen(&mut a);
     assert!(
-        s.contains("home all axes with a Z hop, or raise Z first"),
+        s.contains("home all axes, or raise Z first if its hop is 0"),
         "{s}"
     );
 }

@@ -259,8 +259,8 @@ need are not homed.
 **Abort (halts)** always ends the measurement of the sensitivity. It ends a
 homing by tap only if this display started it and has not lost its connection
 since; otherwise use **STOP**. Afterwards recover. The nozzle may still press
-on the bed: home all axes with a Z `hop`, or raise Z first. Homing X and Y
-alone does not lift it. Every button that acts asks first, and none works
+on the bed: home all axes, which lifts it first. Homing X and Y alone does not
+lift it, nor does a Z `hop` of 0: then raise Z first. Every button that acts asks first, and none works
 while a job prints or is paused. See [Homing Z by
 tap](13a-eddy-probe.md#homing-z-by-tap).
 

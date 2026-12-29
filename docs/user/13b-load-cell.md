@@ -134,11 +134,10 @@ bed. From the top of a tall printer that can take two minutes. Each
 approach prints a line that says how far the nozzle pressed.
 
 The force at rest is taken as it is, whatever it was the last time: a hot
-nozzle shifts it. If the nozzle already rests on the bed when homing
-starts, it presses a little harder, homing fails, and Z moves back up. A
-`hop` in the Z axis's `homing` raises Z before every homing and avoids
-this. Without one, raise Z yourself (`FORCE_MOVE Z=2` if it is not homed)
-and home again.
+nozzle shifts it. `G28` raises Z by 5 mm first, so a nozzle that rests on
+the bed comes off it. With `hop 0` in the Z axis's `homing` it does not: the
+nozzle presses a little harder, homing fails, and Z moves back up. Then raise
+Z yourself (`FORCE_MOVE Z=2` if it is not homed) and home again.
 
 ## Measuring the bed
 
@@ -224,6 +223,6 @@ far.
 | "a soft or moving contact" | The bed or its sheet gives way, or something soft lies between nozzle and bed. Clean the nozzle. |
 | The start of an approach is too close to the bed | Raise `retract` in the axis's `homing`, or `lift` or `sample-retract` in `probing`, as the message says. |
 | The config is refused because of `probe-speed` | The nozzle could press further than `max-overtravel`. Lower `probe-speed`. |
-| The printer faults with a force-limit error | The nozzle pressed with `limit` or more, and stays there. Raise Z before you home again, or it presses deeper each time. Then find out what it hit, and check `direction`. |
+| The printer faults with a force-limit error | The nozzle pressed with `limit` or more, and stays there. Find out what it hit, and check `direction`. Then home all axes, which lifts the nozzle first. With `hop 0` for axis `z` raise Z yourself before you home again, or it presses deeper each time. |
 | The start-up warns that the firmware has no load-cell reader | Build and flash the board's firmware from this config. |
 | `M999` answers that the load cell could not be set up again | The printer runs without it, and Z cannot home. Check the wiring, then `ks reload`. |

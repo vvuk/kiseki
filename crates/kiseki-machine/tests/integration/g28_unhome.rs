@@ -268,8 +268,9 @@ fn sensorless_early_stall_twice_unhomes_every_axis() {
 /// error, not a fault): X and Y are unhomed too.
 #[test]
 fn eddy_probe_still_near_after_the_lift_unhomes_every_axis() {
-    let cfg = config("ender3-skr-mini-test-fixture.kdl");
-    // 1 mm above the simulated bed (0.37): below trigger + safe start.
+    // 1 mm above the simulated bed (0.37): below trigger + safe start, and
+    // no hop to lift it out of there first.
+    let cfg = no_z_hop(config("ender3-skr-mini-test-fixture.kdl"));
     let (m, sim) = bring_up(&cfg, &sim_opts([100.0, 100.0, 1.37]));
     m.home(&[Axis::X, Axis::Y]).unwrap();
     m.clock().sleep(Duration::from_millis(50));

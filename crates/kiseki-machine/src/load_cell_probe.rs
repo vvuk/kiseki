@@ -779,7 +779,7 @@ impl Inner {
             e => e,
         })?;
         let (v, a) = (lc.cfg.probe_speed, lc.cfg.probe_accel);
-        let travel = (zc.max - zc.min) + 2.0 * h.retract;
+        let travel = (zc.max - zc.min) + 2.0 * h.retract + h.hop.abs();
         self.plan_triggered(Axis::Z, -travel, v, a)
             .map_err(|m| refuse(format!("approach: {m}")))?;
         if h.second_speed.is_some() {
@@ -829,6 +829,8 @@ impl Inner {
             });
         };
         self.move_to_homing_xy(Axis::Z, &h, moved)?;
+        // Before the lift, which is not part of the hop.
+        let hopped = self.hopped_away(Axis::Z)?;
         let lift_to = h.position + h.retract;
         if self.homed[2]
             && let Ok(t) = self.toolhead()
@@ -855,7 +857,7 @@ impl Inner {
         };
         let mut notes = Vec::new();
         let mut approaches = Vec::new();
-        let travel = (zc.max - zc.min) + 2.0 * h.retract;
+        let travel = (zc.max - zc.min) + 2.0 * h.retract + hopped;
         let mut a = self
             .lc_approach(name, -travel, None, moved)
             .map_err(|e| lc_err(*moved, e))?;

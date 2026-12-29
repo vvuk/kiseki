@@ -1034,7 +1034,25 @@ pub struct HomingConfig {
     /// Move the axis by this much, mm (positive toward `position-max`),
     /// before any axis of a homing that includes it moves: clamped to the
     /// limits when the axis is homed, blind when it is not. 0: none.
+    /// Without one written: [`default_hop`].
     pub hop: f64,
+    /// `hop` is written in the config. A default one lifts an unhomed Z
+    /// only to its height above where the first such hop found it.
+    pub hop_set: bool,
+}
+
+/// The default `hop` of a Z that homes toward `min`, mm.
+pub const DEFAULT_Z_HOP: f64 = 5.0;
+
+/// The `hop` of an axis with none written: for a Z that homes toward `min`
+/// [`DEFAULT_Z_HOP`], at most half of its `travel`; else 0.
+#[must_use]
+pub fn default_hop(axis: Axis, direction: Direction, travel: f64) -> f64 {
+    if axis == Axis::Z && direction == Direction::Min {
+        DEFAULT_Z_HOP.min(travel / 2.0).max(0.0)
+    } else {
+        0.0
+    }
 }
 
 /// One toolhead axis.
@@ -5560,7 +5578,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
                     Some(if ax == Axis::Z { "add `xy-position`, or remove `xy-speed`".into() } else { "remove `xy-speed`".into() }),
                 );
             }
-            let hop = h.hop.unwrap_or(0.0);
+            let hop = h.hop.unwrap_or_else(|| default_hop(ax, direction, max - min));
             if !(hop.is_finite() && hop.abs() < max - min) {
                 e.at(
                     a.spots.at(&["homing/hop", "position-min", "position-max"]),
@@ -5582,6 +5600,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
                 xy_accel: 0.0,
                 random_distance: h.random_distance.unwrap_or(0.0),
                 hop,
+                hop_set: h.hop.is_some(),
             })
         });
         let mut homing = homing;

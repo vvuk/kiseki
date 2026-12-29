@@ -44,7 +44,9 @@ use std::time::{Duration, Instant};
 /// segment-rate limit and the simulated devices advertise 127 segments
 /// per motor instead of 64, so the moves' speed limits changed (the circle
 /// takes 3.56 s of motion; 4.14 s at depth 64). Same move count.
-const MOVES_DIGEST: (u64, u64) = (3000, 0x8709_8ddf_24cc_25e6);
+/// Again for the default Z hop (K-1577), the same eddy sampling shift: the
+/// old value still comes out with `hop 0`.
+const MOVES_DIGEST: (u64, u64) = (3000, 0x3ac2_0e63_f57b_ddeb);
 /// The wire segments sent, in order per motor: (segments, digest).
 /// Re-recorded for ksk-23tv (clock samples dithered by 0 to 1 ms, a new
 /// clock fit; again in its fix round: the queue's asynchronous samples at
@@ -55,7 +57,9 @@ const MOVES_DIGEST: (u64, u64) = (3000, 0x8709_8ddf_24cc_25e6);
 /// Again for K-841 and K-1203, as [`MOVES_DIGEST`].
 /// Again for K-1215, as [`MOVES_DIGEST`]: the circle runs faster and its
 /// segments merge less (518 where 169 were).
-const SEGMENTS_DIGEST: (usize, u64) = (518, 0x5e5b_634d_0e13_ab75);
+/// Again for the default Z hop (K-1577), the same eddy sampling shift: the
+/// old value still comes out with `hop 0`.
+const SEGMENTS_DIGEST: (usize, u64) = (519, 0xb048_821a_ade3_50f4);
 
 fn up_capture(cfg: &PrinterConfig, so: &SimOptions) -> (Machine, SimPrinter) {
     let (sim, links) = SimPrinter::spawn(cfg, so).unwrap();
@@ -139,13 +143,17 @@ fn run(test: &str) -> ((u64, u64), (usize, u64), u64) {
 /// for K-355, as [`MOVES_DIGEST`].
 /// Again for K-841 and K-1203, as [`MOVES_DIGEST`].
 /// Again for K-1215, as [`MOVES_DIGEST`]: the job takes 13.38 s of motion.
-const MIXED_MOVES_DIGEST: (u64, u64) = (400, 0x042e_324e_e8c7_6fcd);
+/// Again for the default Z hop (K-1577), the same eddy sampling shift: the
+/// old value still comes out with `hop 0`.
+const MIXED_MOVES_DIGEST: (u64, u64) = (400, 0x3421_da3f_6cd0_5ec3);
 /// The mixed job's wire segments: (segments, digest). Re-recorded for
 /// ksk-23tv and K-355, as [`SEGMENTS_DIGEST`].
 /// Again for K-841 and K-1203, as [`MOVES_DIGEST`].
 /// Again for K-1215, as [`MIXED_MOVES_DIGEST`] (1481 segments where 1503
 /// were); the action instants after the dwell moved with the moves.
-const MIXED_SEGMENTS_DIGEST: (usize, u64) = (1481, 0x081d_f6b0_bc00_0212);
+/// Again for the default Z hop (K-1577), the same eddy sampling shift: the
+/// old value still comes out with `hop 0`.
+const MIXED_SEGMENTS_DIGEST: (usize, u64) = (1481, 0x5b41_2e33_d014_af42);
 /// The mixed job's print actions in firing order, with their instants
 /// (`ActionContext::at`) as nanoseconds after the first action's: digest
 /// of the debug text of the log.
