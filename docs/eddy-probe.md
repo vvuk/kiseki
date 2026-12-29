@@ -717,6 +717,12 @@ with Z not homed, by a guard stop too fast to keep the homing, and by a tap
 whose lift did not get back up (the nozzle may be on the bed, and X and Y must
 not move).
 
+The same holds for every other command that taps (`PROBE`, the bed mesh, Z
+tilt, the quad gantry level, the sensitivity's measurement). If a tap fails
+with no fault and the nozzle is not back up when the command ends, no axis
+stays homed, and the error says so (`Inner::unhome_left_down`). If a later
+lift of the same command succeeded, the axes stay homed.
+
 Every failed tap that is no fault, of a homing or of a procedure that measures
 the bed (not of the sensitivity's measurement), leaves one
 warning in the event log and in the daemon's output: the reason, where the

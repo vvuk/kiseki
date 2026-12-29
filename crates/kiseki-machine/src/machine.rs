@@ -1055,9 +1055,10 @@ pub(crate) struct Inner {
     pub tap_homed: Option<crate::TapPoint>,
     /// The last descent of the tap that runs or ran last.
     pub tap_descent: Option<crate::tap::DescentSeen>,
-    /// A tap of the homing by tap that runs or ran last failed, and its lift
-    /// did not get back up: the nozzle may be on the bed.
-    pub tap_left_down: bool,
+    /// A tap has begun to go down from this Z and is not known to be back up
+    /// there: the nozzle may be on the bed. Taken where the command ends
+    /// ([`Inner::take_left_down`]).
+    pub tap_left_down: Option<f64>,
     /// The bed point the last homing of Z through a load cell touched. Read
     /// it through [`Inner::z_reference_point`].
     pub load_cell_homed_at: Option<(f64, f64)>,
@@ -2072,7 +2073,7 @@ impl Machine {
                 tapped: None,
                 tap_homed: None,
                 tap_descent: None,
-                tap_left_down: false,
+                tap_left_down: None,
                 load_cell_homed_at: None,
                 tap_rng: opts.tap_seed.unwrap_or_else(crate::tap::system_seed),
                 #[cfg(feature = "sim")]
@@ -4118,7 +4119,8 @@ impl Machine {
         self.forget_tail();
         g.last_dir = None;
         g.seg_budget.reset();
-        g.gantry_level_run(params, progress)
+        let r = g.gantry_level_run(params, progress);
+        r.map_err(|e| g.unhome_left_down(e))
     }
 
     /// Z tilt levelling (`z-tilt` in the config, G-code `Z_TILT_ADJUST`):
@@ -4156,7 +4158,8 @@ impl Machine {
         self.forget_tail();
         g.last_dir = None;
         g.seg_budget.reset();
-        g.z_tilt_run(method, progress)
+        let r = g.z_tilt_run(method, progress);
+        r.map_err(|e| g.unhome_left_down(e))
     }
 
     /// What the eddy travel guard recorded at its last stop
@@ -4207,7 +4210,7 @@ impl Machine {
         self.forget_tail();
         g.last_dir = None;
         g.seg_budget.reset();
-        let r = g.probe_run(req)?;
+        let r = g.probe_run(req).map_err(|e| g.unhome_left_down(e))?;
         g.last_probe = Some(r.clone());
         Ok(r)
     }
@@ -4265,7 +4268,8 @@ impl Machine {
         self.forget_tail();
         g.last_dir = None;
         g.seg_budget.reset();
-        g.mesh_calibrate(area, method, progress)
+        let r = g.mesh_calibrate(area, method, progress);
+        r.map_err(|e| g.unhome_left_down(e))
     }
 
     /// The grid [`Machine::bed_mesh_calibrate_area`] would measure for

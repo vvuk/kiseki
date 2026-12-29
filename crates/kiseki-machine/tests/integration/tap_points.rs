@@ -637,3 +637,95 @@ fn last_is_the_last_tap() {
     assert_eq!(last(&m), None);
     assert_eq!((m.state(), m.homed()), (State::Ready, [true; 3]));
 }
+
+type Stuck = (&'static str, fn(&mut SimOptions) -> PrinterConfig, f64, Do);
+
+/// A command that taps, with a lift that is refused, as for a homing. The
+/// link turns bad where the clock model is too poor by the lift.
+fn could_not_lift(all: &[Stuck]) {
+    for &(what, make, from, run) in all {
+        let mut so = SimOptions::default();
+        let mut c = make(&mut so);
+        c.eddy_probe.as_mut().unwrap().tap = Some(TapConfig::default());
+        crate::tap_safety::deaf(&mut c);
+        seen(&mut so);
+        let (sim, m) = start(c, &so);
+        m.home(&[Axis::Z]).unwrap();
+        crate::tap_safety::cannot_lift(what, &sim, &m, from, run);
+    }
+}
+
+#[test]
+fn a_procedure_whose_tap_could_not_lift_keeps_no_axis_homed() {
+    could_not_lift(&[
+        ("mesh", plain, 0.8, MESH),
+        ("z tilt", trident, 0.8, TILT_BY_TAP),
+        // Its first descents end above the bed.
+        ("sensitivity", plain, -0.05, |m| {
+            m.measure_tap_sensitivity(&mut |_| {}).map(|_| ())
+        }),
+    ]);
+}
+
+#[test]
+fn a_gantry_level_whose_tap_could_not_lift_keeps_no_axis_homed() {
+    could_not_lift(&[("gantry", sv08, 1.2, LEVEL)]);
+}
+
+/// The first corner lies higher than the travel height.
+#[test]
+fn a_tap_on_a_high_corner_that_could_not_lift_keeps_no_axis_homed() {
+    let high = |so: &mut SimOptions| {
+        let c = sv08(so);
+        so.gantry_corners = [-4.2, -1.0, 4.2, 1.0];
+        c
+    };
+    could_not_lift(&[("a high corner", high, 1.2, LEVEL)]);
+}
+
+/// A descent that is refused before it begins leaves the nozzle up: the axes
+/// stay homed, and nothing says that it may be on the bed.
+#[test]
+fn a_descent_that_never_began_keeps_the_axes_homed() {
+    let (sim, m) = homed(plain, Some(TapConfig::default()));
+    let r = crate::tap_safety::on(
+        &sim,
+        &m,
+        // In the first descent of several.
+        |g| g < 1.2,
+        |s, _| crate::tap_safety::jitter(s, 12),
+        || m.measure_tap_sensitivity(&mut |_| {}),
+    );
+    let e = r.unwrap_err().to_string();
+    println!("{e}, gap {:?}", sim.nozzle_gap());
+    assert!(e.contains("for the descent"), "{e}");
+    assert!(!e.contains("may be on the bed"), "{e}");
+    assert!(sim.nozzle_gap().unwrap() > 2.9);
+    assert_eq!(m.homed(), [true; 3]);
+}
+
+/// A tap that found nothing, and an abort in the lift after it: the error
+/// says where the nozzle may be.
+#[test]
+fn an_abort_in_the_lift_after_a_failed_tap_warns_of_the_bed() {
+    let homing: Do = |m| tap(m).map(|_| ());
+    for (what, run) in [("homing", homing), ("probe", PROBE), ("mesh", MESH)] {
+        let mut so = SimOptions::default();
+        let mut c = plain(&mut so);
+        c.eddy_probe.as_mut().unwrap().tap = Some(TapConfig::default());
+        crate::tap_safety::deaf(&mut c);
+        let (sim, m) = start(c, &so);
+        m.home(&[Axis::Z]).unwrap();
+        let mut low = 0.0f64;
+        let lifting = |g: f64| {
+            low = low.min(g);
+            low < -0.1 && g > low + 0.02
+        };
+        let r = crate::tap_safety::on(&sim, &m, lifting, |_, m| m.abort(), || run(&m));
+        let e = r.unwrap_err().to_string();
+        println!("{what}: {e}");
+        assert_eq!(e.matches("may be on the bed").count(), 1, "{what}: {e}");
+        assert!(matches!(m.state(), State::Faulted(_)));
+        assert_eq!(m.homed(), [false; 3]);
+    }
+}

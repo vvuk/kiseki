@@ -15,7 +15,7 @@
 
 use crate::machine::{Inner, lock};
 use crate::scan::RowScan;
-use crate::tap::{AGREE, CUT, NEVER, cut_short, err, fit_text, reach_deeper, spread};
+use crate::tap::{AGREE, NEVER, cut_short, err, fit_text, reach_deeper, spread};
 use crate::{Machine, MachineError};
 use kiseki_config::eddy_tap::TapConfig;
 use kiseki_host::lift_fit::{LiftContact, LiftFitError, LiftLimits, descent_contact, fit_lift};
@@ -156,18 +156,16 @@ impl Machine {
         g.eddy_release();
         r.map_err(|e| {
             if matches!(e, MachineError::Faulted(_)) {
-                return e;
+                return g.unhome_left_down(e);
             }
             let up = t.start_height.max(g.cfg.probing.height.z());
-            let mut tail = g.probe_safe_lift(up);
-            if g.left_down(up) {
-                tail.push_str(CUT);
-            }
+            let up = g.clear_of_tap(up);
+            let tail = g.probe_safe_lift(up);
             let why = match e {
                 MachineError::Probe(m) => m,
                 e => e.to_string(),
             };
-            err(format!("{OP}: {why}{tail}"))
+            g.unhome_left_down(err(format!("{OP}: {why}{tail}")))
         })
     }
 }
@@ -335,6 +333,7 @@ impl Inner {
             .plan_guarded([here[0], here[1], end], t.speed, None)?
             .ok_or_else(|| err("the descent has no travel"))?;
         let mut scan = RowScan::new(cfg.device);
+        self.tap_left_down = Some(start);
         let mut touch = || {
             let rep = self.tap_move(OP, "descent", &down, cfg.device, NEVER, &mut scan)?;
             if !matches!(rep.outcome, Outcome::NotTriggered) {
@@ -344,6 +343,7 @@ impl Inner {
             let end = self.toolhead()?[2];
             let lift = self.tap_lift(OP, t, cfg.device)?;
             self.probe_move_z(start)?;
+            self.tap_left_down = None;
             Ok((descent, end, lift))
         };
         let (descent, end, lift) = touch().map_err(cut_short)?;

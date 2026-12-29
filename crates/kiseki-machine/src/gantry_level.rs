@@ -1026,9 +1026,11 @@ impl Inner {
             let z = (l.top(&run.first, at) + l.clear(0.0))
                 .max(l.top(&run.before, at) + l.clear(run.step))
                 .max(l.s.travel_height);
+            let z = self.clear_of_tap(z);
             if here[2] < z {
                 self.probe_move_z(z)?;
             }
+            self.tap_lifted();
             self.probe_abort_point(OP)?;
             self.gantry_level_move(l, &run.total.map(|d| -d))
         })();
@@ -1058,7 +1060,7 @@ impl Inner {
                     run.complete = true;
                     MachineError::Faulted(format!("{OP}: {m}"))
                 } else {
-                    err(format!("{m}: home Z (G28 Z) before printing"))
+                    err(format!("{m}{}", self.home_z_advice()))
                 }
             }
         }
@@ -1068,12 +1070,16 @@ impl Inner {
     /// corrected: a correction moves the bed at the homing point too.
     fn gantry_level_fail(&mut self, l: &Level, run: &Run, m: String) -> MachineError {
         if run.total == [0.0; 4] {
-            err(format!("{m}; nothing was corrected, Z stays homed"))
+            err(format!(
+                "{m}; nothing was corrected{}",
+                self.z_stays_homed()
+            ))
         } else {
             self.homed[2] = false;
             err(format!(
-                "{m}; the corrections made stay applied ({}); Z is no longer homed: home Z (G28 Z) before printing",
-                l.list(&run.total)
+                "{m}; the corrections made stay applied ({}); Z is no longer homed{}",
+                l.list(&run.total),
+                self.home_z_advice()
             ))
         }
     }

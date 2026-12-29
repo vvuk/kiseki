@@ -283,7 +283,6 @@ impl Machine {
         g.begin_op()?;
         let mut t = ready(&mut g)?;
         g.tap_descent = None;
-        g.tap_left_down = false;
         let mut out = Vec::new();
         let z_was_homed = g.homed[2];
         if !z_was_homed {
@@ -314,6 +313,8 @@ impl Inner {
     /// the nozzle did not come back up.
     /// `z_was_homed`: before the command, so without its scan.
     fn home_tap_failed(&mut self, op: &str, e: MachineError, z_was_homed: bool) -> MachineError {
+        let down = self.take_left_down();
+        let e = if down { with_cut(e, "") } else { e };
         self.log_failed_tap(op, &e);
         let e = match e {
             MachineError::Probe(msg) => MachineError::Homing { axis: Axis::Z, msg },
@@ -322,7 +323,7 @@ impl Inner {
         let kept = matches!(self.state, State::Ready)
             && self.homed == [true; 3]
             // X and Y must not move with the nozzle on the bed.
-            && !self.tap_left_down
+            && !down
             && !self.abort.load(Ordering::SeqCst);
         if kept && z_was_homed {
             return stays(e, "X, Y and Z stay homed, with Z 0 where it was");
@@ -336,6 +337,64 @@ impl Inner {
             return stays(e, "X and Y stay homed, Z is not homed");
         }
         self.homing_failed_after_move(Axis::Z, e, false)
+    }
+
+    /// Whether the nozzle may still be on the bed after a tap that failed.
+    /// Asked once, where the command ends: something in between may have
+    /// lifted it.
+    pub(crate) fn take_left_down(&mut self) -> bool {
+        self.tap_lifted();
+        self.tap_left_down.take().is_some()
+    }
+
+    /// Forget a tap that is back up where it began. After a fault it is not
+    /// known where Z stands.
+    pub(crate) fn tap_lifted(&mut self) {
+        if !matches!(self.state, State::Faulted(_))
+            && self.tap_left_down.is_some_and(|up| !self.left_down(up))
+        {
+            self.tap_left_down = None;
+        }
+    }
+
+    /// `z`, or where a tap that may still be down began, if that is higher:
+    /// how far to lift.
+    pub(crate) fn clear_of_tap(&self, z: f64) -> f64 {
+        self.tap_left_down.map_or(z, |up| up.max(z))
+    }
+
+    /// The error of a command other than a homing that ended with `e`: with
+    /// the nozzle left on the bed by a tap no axis stays homed, so that X and
+    /// Y cannot drag it, and homing all axes lifts it first.
+    pub(crate) fn unhome_left_down(&mut self, e: MachineError) -> MachineError {
+        if !self.take_left_down() {
+            return e;
+        }
+        if matches!(self.state, State::Faulted(_)) {
+            // The fault has unhomed every axis, and says so.
+            return with_cut(e, "");
+        }
+        self.homed = [false; 3];
+        with_cut(e, "; no axis is homed any more")
+    }
+
+    /// What a levelling that failed without a correction says of Z.
+    pub(crate) fn z_stays_homed(&self) -> &'static str {
+        if self.tap_left_down.is_some() {
+            ""
+        } else {
+            ", Z stays homed"
+        }
+    }
+
+    /// What to do about a Z that a levelling left unhomed. With the nozzle on
+    /// the bed the end of the message says to home all axes instead.
+    pub(crate) fn home_z_advice(&self) -> &'static str {
+        if self.tap_left_down.is_some() {
+            ""
+        } else {
+            ": home Z (G28 Z) before printing"
+        }
     }
 
     /// One line in the log for a tap that failed: why, and what is known of
@@ -559,7 +618,10 @@ impl Inner {
             }),
             Err(e @ (MachineError::Faulted(_) | MachineError::NotHomed { .. })) => Err(e),
             Err(e) => {
-                let tail = self.probe_safe_lift(bp.travel_z());
+                // Tried once more if the tap could not lift.
+                let up = self.clear_of_tap(bp.travel_z());
+                let tail = self.probe_safe_lift(up);
+                self.tap_lifted();
                 let why = match e {
                     MachineError::Probe(m) => m,
                     e => e.to_string(),
@@ -759,7 +821,7 @@ impl Inner {
     /// One tap where the nozzle stands in X and Y, with the contact
     /// expected at Z `expected`: from `start-height` above it, at most
     /// `max-press` below it, back to the start. A [`MachineError::Probe`]
-    /// has gone back too; its message says if it could not.
+    /// has gone back too; if it could not, `Inner::tap_left_down` says so.
     pub(crate) fn tap_once(
         &mut self,
         op: &str,
@@ -777,15 +839,12 @@ impl Inner {
                 return e;
             }
             // An abort or fault meanwhile moves nothing.
-            let mut tail = if self.abort.load(Ordering::SeqCst) {
+            let tail = if self.abort.load(Ordering::SeqCst) {
                 String::new()
             } else {
                 self.probe_safe_lift(start)
             };
-            if self.left_down(start) {
-                self.tap_left_down = true;
-                tail.push_str(CUT);
-            }
+            self.tap_lifted();
             let why = match e {
                 MachineError::Probe(m) => m,
                 e => e.to_string(),
@@ -869,6 +928,7 @@ impl Inner {
             .ok_or_else(|| err("the descent has no travel"))?;
         let mut scan = RowScan::new(cfg.device);
         scan.through_stop = true;
+        self.tap_left_down = Some(start);
         let mut touch = || {
             let rep = self.tap_move(op, "descent", &down, cfg.device, cond, &mut scan)?;
             // Read before the lift moves the motors.
@@ -893,6 +953,7 @@ impl Inner {
             let stop = self.toolhead()?;
             let lift = self.tap_lift(op, t, cfg.device)?;
             self.probe_move_z(start)?;
+            self.tap_left_down = None;
             Ok((descent, stop, lift))
         };
         let (descent, stop, lift) = touch().map_err(cut_short)?;
@@ -1129,6 +1190,26 @@ impl Inner {
                 },
             ],
         })
+    }
+}
+
+/// `e` with `text` and [`CUT`] after its words, unless it has that already.
+fn with_cut(e: MachineError, text: &str) -> MachineError {
+    let add = |m: String| {
+        if m.contains(CUT) { m } else { m + text + CUT }
+    };
+    match e {
+        MachineError::Probe(m) => MachineError::Probe(add(m)),
+        MachineError::Refused(m) => MachineError::Refused(add(m)),
+        MachineError::Mesh(m) => MachineError::Mesh(add(m)),
+        MachineError::ZTilt(m) => MachineError::ZTilt(add(m)),
+        MachineError::GantryLevel(m) => MachineError::GantryLevel(add(m)),
+        MachineError::Homing { axis, msg } => MachineError::Homing {
+            axis,
+            msg: add(msg),
+        },
+        MachineError::Faulted(m) => MachineError::Faulted(add(m)),
+        e => MachineError::Probe(add(e.to_string())),
     }
 }
 

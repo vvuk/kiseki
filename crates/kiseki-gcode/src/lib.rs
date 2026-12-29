@@ -2878,6 +2878,7 @@ impl Interpreter {
                 m.wait_idle()?;
                 let mut out = Vec::new();
                 let sink = self.progress.clone();
+                let was = m.homed();
                 let r = m.z_tilt_adjust_with(method, &mut |ev| {
                     let l = format_ztilt_event(ev);
                     if let Some(p) = &sink {
@@ -2890,6 +2891,7 @@ impl Interpreter {
                 self.offset[2] = 0.0;
                 self.hop = 0.0;
                 self.offset_applied[2] = 0.0;
+                self.clear_unhomed(was, m.homed(), [false; 3], false);
                 let r = r?;
                 out.push(format_ztilt_report(&r));
                 return Ok(Some(out.join("\n")));
@@ -2900,6 +2902,7 @@ impl Interpreter {
                 m.wait_idle()?;
                 let mut out = Vec::new();
                 let sink = self.progress.clone();
+                let was = m.homed();
                 let r = m.quad_gantry_level(&params, &mut |ev| {
                     let l = format_gantry_level_event(ev);
                     if let Some(p) = &sink {
@@ -2910,6 +2913,7 @@ impl Interpreter {
                 self.offset[2] = 0.0;
                 self.hop = 0.0;
                 self.offset_applied[2] = 0.0;
+                self.clear_unhomed(was, m.homed(), [false; 3], false);
                 out.push(format_gantry_level_report(&r?));
                 return Ok(Some(out.join("\n")));
             }
@@ -2927,6 +2931,7 @@ impl Interpreter {
                     }
                     out.push(l);
                 }
+                let was = m.homed();
                 let mesh = m.bed_mesh_calibrate_with(area, method, &mut |ev| {
                     let l = format_mesh_event(ev);
                     if let Some(p) = &sink {
@@ -2937,7 +2942,10 @@ impl Interpreter {
                         return;
                     }
                     out.push(l);
-                })?;
+                });
+                // A failure can unhome axes: their offsets no longer apply.
+                self.clear_unhomed(was, m.homed(), [false; 3], false);
+                let mesh = mesh?;
                 out.push(format_mesh_result(&mesh));
                 out.push("bed-mesh: applied".into());
                 return Ok(Some(out.join("\n")));
@@ -2946,7 +2954,11 @@ impl Interpreter {
                 m.wait_idle()?;
                 // Probing moves Z: the z-hop is gone.
                 self.hop = 0.0;
-                return Ok(Some(format_probe(&m.probe(&req)?)));
+                let was = m.homed();
+                let r = m.probe(&req);
+                // As for the mesh.
+                self.clear_unhomed(was, m.homed(), [false; 3], false);
+                return Ok(Some(format_probe(&r?)));
             }
             Command::BedMeshClear => {
                 m.wait_idle()?;

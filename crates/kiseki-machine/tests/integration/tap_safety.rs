@@ -72,7 +72,7 @@ fn homed(c: PrinterConfig, change: impl FnOnce(&mut SimOptions)) -> (SimPrinter,
 }
 
 /// Run `f`, and `then` once `when` holds for the nozzle's gap.
-fn on<R>(
+pub(crate) fn on<R>(
     sim: &SimPrinter,
     m: &Machine,
     mut when: impl FnMut(f64) -> bool + Send,
@@ -515,42 +515,67 @@ fn trouble_in_the_sensitivity_with_the_probe_on_its_own_board_ends_it() {
     trouble(true, false, 3..6);
 }
 
-/// A link that turns bad while the nozzle is on the bed: the lift is refused
-/// with the machine Ready. Nothing stays homed, so X cannot drag the nozzle,
-/// and homing all axes lifts it first.
+/// Delay on the link that makes the clock model too poor for a move.
+pub(crate) fn jitter(sim: &SimPrinter, ms: u64) {
+    for (a, b) in (0..8).map_while(|d| sim.jitter(d)) {
+        a.set(Duration::from_millis(ms));
+        b.set(Duration::from_millis(ms));
+    }
+}
+
+/// `run` with a link that turns bad `from` mm above the bed: the lift is
+/// refused with the machine Ready. Nothing stays homed, so X cannot drag the
+/// nozzle, and homing all axes lifts it first.
+pub(crate) fn cannot_lift(
+    what: &str,
+    sim: &SimPrinter,
+    m: &Machine,
+    from: f64,
+    run: impl FnOnce(&Machine) -> Result<(), MachineError>,
+) {
+    let r = on(sim, m, |g| g < from, |s, _| jitter(s, 12), || run(m));
+    let e = r.unwrap_err().to_string();
+    println!("{what}: {e}");
+    assert_eq!(m.state(), State::Ready, "{what}");
+    assert_eq!(e.matches("may be on the bed").count(), 1, "{what}: {e}");
+    assert!(!e.contains("stay"), "{what}: {e}");
+    assert!(sim.nozzle_gap().unwrap() < -0.1, "{what}");
+    assert_eq!(m.homed(), [false; 3], "{what}");
+    jitter(sim, 0);
+    m.clock().sleep(Duration::from_secs(5));
+    let steps = sim.motor_steps();
+    m.move_to([Some(60.0), None, None], 100.0).unwrap_err();
+    assert_eq!(sim.motor_steps(), steps, "{what}");
+    let (r, far, up) = dragged(sim, m, || m.home(&[]));
+    r.unwrap();
+    assert_eq!(far, 0.0, "{what}: dragged");
+    assert!(
+        up > 0.99 * m.config().axis(Axis::Z).homing.as_ref().unwrap().hop,
+        "{what}: {up}"
+    );
+}
+
+/// The trigger never fires, and the pressed Z is inside the limits: they do
+/// not stop X.
+pub(crate) fn deaf(c: &mut PrinterConfig) {
+    let tap = c.eddy_probe.as_mut().unwrap().tap.as_mut().unwrap();
+    tap.sensitivity = 10_000.0;
+    c.axes[2].min = -1.0;
+}
+
 #[test]
 fn a_tap_that_could_not_lift_keeps_no_axis_homed() {
     for z_homed in [true, false] {
-        let mut c = cfg(|t| t.sensitivity = 10_000.0);
-        // The pressed Z is inside the limits: they do not stop X.
-        c.axes[2].min = -1.0;
+        let mut c = cfg(|_| {});
+        deaf(&mut c);
         let (sim, m) = start(c, &opts());
         if z_homed {
             m.home(&[Axis::Z]).unwrap();
         }
-        let jitter = |sim: &SimPrinter, d: Duration| {
-            let (a, b) = sim.jitter(0).unwrap();
-            a.set(d);
-            b.set(d);
-        };
-        // Early enough in the descent for the clock model to go bad by its end.
-        let bad = Duration::from_millis(12);
-        let r = on(&sim, &m, |g| g < 0.3, |s, _| jitter(s, bad), || tap(&m));
-        let e = r.unwrap_err().to_string();
-        println!("{z_homed}: {e}");
-        assert_eq!(m.state(), State::Ready);
-        assert!(e.contains("may be on the bed"), "{e}");
-        assert!(!e.contains("stay homed"), "{e}");
-        assert!(sim.nozzle_gap().unwrap() < -0.1);
-        assert_eq!(m.homed(), [false; 3]);
-        jitter(&sim, Duration::ZERO);
-        m.clock().sleep(Duration::from_secs(5));
-        let steps = sim.motor_steps();
-        m.move_to([Some(60.0), None, None], 100.0).unwrap_err();
-        assert_eq!(sim.motor_steps(), steps);
-        let (r, far, up) = dragged(&sim, &m, || m.home(&[]));
-        r.unwrap();
-        assert_eq!(far, 0.0, "dragged");
-        assert!(up > 4.99, "{up}");
+        cannot_lift("homing", &sim, &m, 0.3, |m| tap(m).map(|_| ()));
     }
+    let mut c = cfg(|_| {});
+    deaf(&mut c);
+    let (sim, m) = homed(c, |_| {});
+    cannot_lift("probe", &sim, &m, 0.3, |m| By::Probe.run(m));
 }

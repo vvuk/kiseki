@@ -766,7 +766,10 @@ impl Inner {
                 .ok_or_else(|| Self::zt_err("the pivots do not define a plane"))?
                 .abs();
         }
-        self.probe_move_z(here[2] + reach * most)?;
+        // A tap that failed may have left Z lower than the travel height.
+        let from = here[2].max(self.clear_of_tap(g.bp.travel_z()));
+        self.probe_move_z(from + reach * most)?;
+        self.tap_lifted();
         self.zt_abort_point()
     }
 
@@ -828,7 +831,7 @@ impl Inner {
             // The bed under the nozzle over G rises by at most the largest
             // pivot total (+ = the bed was lowered there).
             let rise = run.phase.iter().copied().fold(0.0, f64::max);
-            let z = Self::zt_park_z(g, run, rise);
+            let z = self.clear_of_tap(Self::zt_park_z(g, run, rise));
             let v = self.zt_speed(g, run);
             r = self.zt_park(g, z, v);
             // A guard stop on the way (eddy): Z was lifted and, at the
@@ -840,6 +843,7 @@ impl Inner {
         } else {
             r = self.zt_tap_lift(g, &run.phase);
         }
+        self.tap_lifted();
         let r = r.and_then(|()| self.apply_corrections("Z tilt", Some(Axis::Z), &undo, speed));
         match r {
             Ok(_) => {
@@ -874,7 +878,8 @@ impl Inner {
                     MachineError::Faulted(format!("z-tilt: {m}; {state}; Z is no longer homed"))
                 } else {
                     Self::zt_err(format!(
-                        "{m}; {state}; Z is no longer homed: home Z (G28 Z) before printing"
+                        "{m}; {state}; Z is no longer homed{}",
+                        self.home_z_advice()
                     ))
                 }
             }
@@ -890,16 +895,21 @@ impl Inner {
             // stale.
             self.homed[2] = false;
             Self::zt_err(format!(
-                "{msg}; corrections applied so far stay applied ({}); Z is no longer homed: home Z (G28 Z) before printing",
-                applied_list(g.names, &run.total)
+                "{msg}; corrections applied so far stay applied ({}); Z is no longer homed{}",
+                applied_list(g.names, &run.total),
+                self.home_z_advice()
             ))
         } else if run.total.iter().any(|d| *d != 0.0) {
             Self::zt_err(format!(
-                "{msg}; the coarse steps' corrections stay applied ({}), Z stays homed",
-                applied_list(g.names, &run.total)
+                "{msg}; the coarse steps' corrections stay applied ({}){}",
+                applied_list(g.names, &run.total),
+                self.z_stays_homed()
             ))
         } else {
-            Self::zt_err(format!("{msg}; nothing was corrected, Z stays homed"))
+            Self::zt_err(format!(
+                "{msg}; nothing was corrected{}",
+                self.z_stays_homed()
+            ))
         }
     }
 
